@@ -12,6 +12,7 @@ import { isolate, type MessageKey } from '../../i18n/registry';
 import { InfoBubble } from '../InfoBubble';
 import type { MCPServerStatus, Settings } from '../../types';
 import { SaveError } from './SaveError';
+import { DeveloperWorkspace } from './DeveloperWorkspace';
 import { RadioGroup } from '../RadioGroup';
 import '../SettingsModal.css';
 import './DeveloperSettings.css';
@@ -229,6 +230,10 @@ export function DeveloperSettings() {
                 {loadError && <p className="settings-error" role="alert">{t('settings.developer.loadFailed', { reason: loadError })}</p>}
                 {savedError && <p className="settings-error" role="alert"><bdi dir="ltr">{savedError}</bdi></p>}
             </section>
+
+            {on && !blockedBy && coder && !savingMode && (
+                <DeveloperWorkspace native={coder.developer_coder === 'gaia'} />
+            )}
 
             {coder && (
                 <section className="settings-card" aria-labelledby="developer-coder-label">

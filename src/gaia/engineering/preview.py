@@ -1,0 +1,282 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Run one verified revision on loopback with its own profile, token and browser origin."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+from gaia import developer_mode
+from gaia.engineering import checks, visual
+from gaia.engineering.candidate import current
+from gaia.engineering.isolation import isolated_profile, while_enabled
+from gaia.gaiacpp_client import find_gaiacpp
+from gaia.ui.api_token import load_or_create_secret_file
+from gaia.utils import process_tree
+
+MAX_LIFETIME = 30 * 60
+START_TIMEOUT = 90
+# Native mail, media and skill helpers use python -I, which ignores PYTHONPATH.
+# Bind a short-lived interpreter to this export. The selected installation
+# supplies dependencies, with the preview source ahead of the installed GAIA.
+_RUNTIME = r"""
+import os, sys, sysconfig, venv
+from pathlib import Path
+folder, runtime = map(Path, sys.argv[1:])
+venv.EnvBuilder(with_pip=False).create(runtime)
+site = Path(sysconfig.get_path('purelib', vars={'base':str(runtime),'platbase':str(runtime)}))
+if not site.resolve().is_relative_to(runtime.resolve()):
+    raise RuntimeError('Unexpected preview site directory')
+site.mkdir(parents=True, exist_ok=True)
+roots = [str(folder/'src'), str(folder/'hub/agents/gaia/python')]
+packages = list(dict.fromkeys(sysconfig.get_path(k) for k in ('purelib', 'platlib')))
+line = "import sys, site; sys.path[:0] = " + ascii(roots)
+for path in packages:
+    line += "; site.addsitedir(" + ascii(path) + ")"
+(site/'gaia-preview.pth').write_text(line + '\n', encoding='ascii')
+"""
+_BOOT = """
+import sys
+from pathlib import Path
+import uvicorn
+from gaia.ui import server
+root, dist, port = sys.argv[1:]
+if not Path(server.__file__).resolve().is_relative_to(Path(root).resolve()):
+    raise RuntimeError('Unexpected GAIA installation')
+app = server.create_app(webui_dist=dist, port=int(port))
+uvicorn.run(app, host="127.0.0.1", port=int(port), access_log=False, log_level="warning")
+"""
+
+
+def _verified(repairs, key, revision):
+    candidate = current(repairs, key, revision)
+    job = repairs.get(key)
+    if job["status"] != "verified" or job.get("verified") != candidate.tree:
+        raise ValueError("Only an unchanged, verified fix can be previewed")
+    return candidate
+
+
+def _launch_path(port, token):
+    # The token belongs to the throwaway server. It never reaches the main
+    # browser session or an HTTP proxy. Return only the one-use launch path.
+    with httpx.Client(timeout=3, trust_env=False) as client:
+        response = client.post(
+            f"http://127.0.0.1:{port}/api/auth/launch-code",
+            headers={"X-Gaia-UI": "1", "Authorization": "Bearer " + token},
+        )
+        response.raise_for_status()
+        path = response.json()["path"]
+    if not re.fullmatch(r"/\?launch=[a-zA-Z0-9_-]{16,128}", path):
+        raise ValueError("Unexpected preview launch response")
+    return path
+
+
+def _preview_python(folder, env):
+    python = developer_mode.interpreter()
+    if not python:
+        raise RuntimeError("Preview requires a local GAIA Python installation")
+    runtime = Path(env["HOME"]) / "runtime"
+    status, _ = checks.run(
+        [python, "-I", "-B", "-c", _RUNTIME, str(folder), str(runtime)],
+        folder,
+        env,
+        timeout=60,
+    )
+    path = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if status != "passed" or not path.is_file():
+        raise RuntimeError("Could not prepare the preview runtime")
+    return str(path)
+
+
+def _preview_agent(folder, env, paths):
+    if any(p.startswith("cpp/") for p in paths):
+        _, native = checks.build_native(folder, env, "gaiacpp")
+        if not native:
+            raise RuntimeError("Cannot build the preview agent")
+    else:
+        native = find_gaiacpp()
+    # A bundle beside the binary takes precedence over the embedded copy.
+    # Copy only edited skill packages, never write beside the installed agent.
+    skills = {p.split("/")[2] for p in paths if p.startswith("hub/skills/")}
+    if not skills:
+        return native
+    target = Path(env["HOME"]) / "agent"
+    target.mkdir()
+    for name in sorted(skills):
+        package = folder / "hub/skills" / name
+        if not (package / "SKILL.md").is_file() or any(
+            p.is_symlink() or p.resolve() != p for p in [package, *package.rglob("*")]
+        ):
+            raise ValueError("Only complete skill directories can be previewed")
+        shutil.copytree(package, target / "skills" / name)
+    return Path(shutil.copy2(native, target))
+
+
+def _start_server(folder, env, port, native):
+    python = _preview_python(folder, env)
+    root = folder / "src"
+    dist = folder / checks.UI / "dist"
+    work = Path(env["HOME"]) / "work"
+    work.mkdir()
+    env = dict(
+        env,
+        GAIA_WORKING_DIR=str(work),
+        GAIA_ALLOWED_PATHS=str(work),
+        GAIA_APP_PID=str(os.getpid()),
+        GAIA_GAIACPP_PATH=str(native),
+        GAIA_UI_TOKEN_FILE=str(Path(env["HOME"]) / "preview-token"),
+        GAIA_DEVELOPER_MODE="0",
+    )
+    options = process_tree.popen_kwargs()
+    if os.name == "nt":
+        options["creationflags"] |= subprocess.CREATE_NO_WINDOW
+    return subprocess.Popen(
+        [python, "-I", "-B", "-c", _BOOT, str(root), str(dist), str(port)],
+        cwd=work,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **options,
+    )
+
+
+class Preview:
+    """Owned by the local UI. No process IDs, paths or commands are accepted from users."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._state = None
+        self._link = None
+        self._thread = None
+
+    def status(self):
+        with self._lock:
+            return dict(self._state) if self._state else None
+
+    def _set(self, status, **fields):
+        with self._lock:
+            self._state.update(status=status, **fields)
+
+    def start(self, repairs, key: str, revision: str):
+        repairs.require()
+        candidate = _verified(repairs, key, revision)
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                raise ValueError("Stop the active preview first")
+            self._cancel.clear()
+            self._state = dict(fix_id=key, revision=revision, status="building")
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(repairs, candidate),
+                name="gaia-preview",
+                daemon=True,
+            )
+            self._thread.start()
+            return dict(self._state)
+
+    def stop(self, *, wait=False):
+        with self._lock:
+            self._cancel.set()
+            thread = self._thread
+            if thread and thread.is_alive():
+                self._state["status"] = "stopping"
+            else:
+                self._state = None
+        if wait and thread:
+            thread.join(timeout=12)
+
+    def open(self, repairs, key):
+        repairs.require()
+        with self._lock:
+            if (
+                not self._link
+                or self._cancel.is_set()
+                or not self._state
+                or self._state["status"] != "ready"
+                or self._state["fix_id"] != key
+            ):
+                raise ValueError("Preview unavailable")
+            port, token = self._link
+        path = _launch_path(port, token)
+        # A different localhost hostname keeps the user's GAIA cookies and
+        # service workers out of the preview, even on the same browser.
+        return f"http://gaia-{key}.localhost:{port}" + path
+
+    def _run(self, repairs, candidate):
+        def require():
+            if self._cancel.is_set():
+                raise PermissionError("Preview stopped")
+            repairs.require()
+
+        try:
+            with (
+                while_enabled(require),
+                tempfile.TemporaryDirectory(prefix="gaia-preview-") as tmp,
+                isolated_profile() as env,
+            ):
+                folder = Path(tmp) / "source"
+                repo = repairs.service.repository
+                candidate.export(repo, folder)
+                env["npm_config_cache"] = str(repo.root / "tools/npm")
+                env["VITE_GAIA_REPAIR_PREVIEW"] = "1"
+                if visual.build_ui(folder, env).status != "passed":
+                    raise RuntimeError("Cannot build the preview UI")
+                require()
+                if any(p.startswith("cpp/") for p in candidate.files):
+                    self._set("compiling")
+                native = _preview_agent(folder, env, candidate.files)
+                _verified(repairs, candidate.key, candidate.tree)
+                require()
+                self._set("starting")
+                self._serve(folder, env, native, require)
+        except Exception:
+            if not self._cancel.is_set():
+                with self._lock:
+                    stage = self._state["status"]
+                    self._state.update(status="failed", stage=stage)
+                return
+        with self._lock:
+            self._state = None
+
+    def _serve(self, folder, env, native, require):
+        port = visual.free_port()
+        token_file = Path(env["HOME"]) / "preview-token"
+        if token_file.exists() or token_file.is_symlink():
+            raise ValueError("Preview must start with a fresh profile")
+        token = load_or_create_secret_file(token_file)
+        proc = _start_server(folder, env, port, native)
+        try:
+            deadline = time.monotonic() + START_TIMEOUT
+            while proc.poll() is None and time.monotonic() < deadline:
+                require()
+                try:
+                    _launch_path(port, token)
+                except httpx.ConnectError:
+                    self._cancel.wait(0.4)
+                    continue
+                with self._lock:
+                    self._link = (port, token)
+                    self._state.update(status="ready")
+                break
+            else:
+                raise RuntimeError("Preview did not start")
+            deadline = time.monotonic() + MAX_LIFETIME
+            while not self._cancel.wait(0.5) and time.monotonic() < deadline:
+                require()
+                if proc.poll() is not None:
+                    raise RuntimeError("Preview stopped unexpectedly")
+        finally:
+            with self._lock:
+                self._link = None
+            process_tree.kill_tree(proc)

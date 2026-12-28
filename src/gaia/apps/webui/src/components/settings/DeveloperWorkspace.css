@@ -1,0 +1,136 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.repair-workspace {
+    min-inline-size: 0;
+    font-size: var(--fs-ui);
+    overflow-wrap: anywhere;
+}
+
+.repair-workspace p { margin: 0; }
+.repair-workspace :is(button, a, select) {
+    white-space: normal;
+    max-inline-size: 100%;
+}
+
+.repair-workspace .repair-row,
+.repair-workspace .repair-buttons,
+.repair-workspace .repair-tools,
+.repair-workspace .repair-panels {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.repair-workspace .repair-row { justify-content: space-between; }
+.repair-workspace .repair-row .settings-hint { flex: 1 1 220px; }
+.repair-workspace .repair-tools { gap: 6px 14px; }
+.repair-workspace .repair-panels { gap: 2px; max-inline-size: 100%; }
+.repair-workspace .repair-panels button { flex: 1 1 auto; }
+.repair-workspace .repair-buttons { justify-content: flex-start; }
+.repair-workspace :is(.btn-primary, .btn-secondary, .link-btn) { align-self: flex-start; }
+.repair-workspace .repair-row :is(.btn-primary, .btn-secondary, .link-btn) { align-self: center; }
+
+.repair-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-label);
+    color: var(--text-secondary);
+}
+
+.repair-state svg { flex: none; }
+.repair-state.is-ok { color: var(--accent-green); }
+.repair-state.is-error { color: var(--accent-orange); }
+@media (prefers-reduced-motion: no-preference) {
+    .repair-state .is-running { animation: repair-rotate 1.2s linear infinite; }
+}
+@keyframes repair-rotate { to { transform: rotate(360deg); } }
+
+.repair-actions {
+    margin: 0;
+    padding-inline-start: 18px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+
+.repair-entry, .repair-form, .repair-scenes, .repair-meta {
+    display: flex;
+    min-inline-size: 0;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.repair-entry {
+    padding-block-start: 12px;
+    border-block-start: 1px solid var(--border-light);
+}
+
+.repair-workspace label { line-height: 1.45; }
+.repair-workspace :is(textarea, input:not([type="checkbox"]), select) {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    font: inherit;
+    padding: 8px 10px;
+    min-inline-size: 0;
+}
+
+.repair-workspace :is(textarea, input:not([type="checkbox"])) {
+    inline-size: 100%;
+    line-height: 1.5;
+    resize: vertical;
+}
+
+.repair-workspace label :is(input:not([type="checkbox"]), select) {
+    display: block;
+    margin-block-start: 6px;
+}
+
+.repair-workspace .repair-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.repair-check input {
+    accent-color: var(--accent);
+    flex: none;
+    margin-block-start: 3px;
+}
+
+.repair-task, .repair-meta, .repair-diff {
+    background: var(--bg-primary);
+    padding: 10px;
+    border-radius: var(--radius-md);
+    white-space: pre-wrap;
+    line-height: 1.5;
+    text-align: start;
+}
+
+.repair-diff, .repair-meta code { font: var(--fs-label)/1.6 var(--font-mono); }
+.repair-diff { max-block-size: 360px; margin: 0; overflow: auto; }
+.repair-diff span { display: block; }
+.repair-diff .added { background: var(--accent-green-dim); color: var(--accent-green); }
+.repair-diff .removed { background: var(--accent-orange-dim); color: var(--accent-orange); }
+.repair-checks { list-style: none; padding: 0; margin: 0; }
+.repair-checks li {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-block: 5px;
+}
+
+.repair-capture { margin: 0; text-align: center; }
+.repair-capture img {
+    display: block;
+    margin-inline: auto;
+    max-inline-size: 100%;
+    max-block-size: 420px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+}
+.repair-capture figcaption { margin-block-start: 6px; font-size: var(--fs-label); color: var(--text-secondary); }

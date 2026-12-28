@@ -4,12 +4,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../../../services/api';
+import { developer } from '../../../services/developer';
 import { useChatStore } from '../../../stores/chatStore';
 import { SETTINGS } from '../../../test/setupApiMocks';
 import type { Settings } from '../../../types';
 import { DeveloperSettings } from '../DeveloperSettings';
 
 vi.mock('../../../services/api');
+vi.mock('../../../services/developer', () => ({
+    developer: { status: vi.fn(() => new Promise(() => {})) },
+}));
 const mockedApi = vi.mocked(api);
 
 const settings = (over: Partial<Settings> = {}): Settings => ({ ...SETTINGS, ...over });
@@ -27,6 +31,7 @@ describe('DeveloperSettings', () => {
         const toggle = await screen.findByRole('switch', { name: 'Developer mode' });
         await waitFor(() => expect(toggle).toBeEnabled());
         expect(toggle).not.toBeChecked();
+        expect(developer.status).not.toHaveBeenCalled();
 
         fireEvent.mouseEnter(screen.getByRole('button', { name: 'About developer mode' }));
         const bubble = await screen.findByRole('tooltip');
@@ -53,6 +58,7 @@ describe('DeveloperSettings', () => {
         await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ developer_mode: true }));
         expect(await screen.findByText("On. New chats can work on GAIA's code.")).toBeInTheDocument();
         expect(toggle).toBeChecked();
+        expect(developer.status).toHaveBeenCalled();
     });
 
     it('lets Claude Code be chosen as the coder and hides the model GAIA would use', async () => {

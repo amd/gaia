@@ -1863,6 +1863,8 @@ async def update_settings(
         # Changes what the agent on this PC may do, so only someone at it may ask.
         security.require_local_pc(http_request)
         await run_in_threadpool(_set_developer_mode, request.developer_mode)
+        if not request.developer_mode:
+            http_request.app.state.developer_preview.stop()
 
     if (
         "developer_coder" in request.model_fields_set

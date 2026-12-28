@@ -4461,6 +4461,155 @@
     "title": "DeliveryMarked",
     "type": "object"
   },
+  "DeveloperFeedback": {
+    "additionalProperties": false,
+    "properties": {
+      "previous": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Previous"
+      },
+      "text": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "title": "DeveloperFeedback",
+    "type": "object"
+  },
+  "DeveloperFinding": {
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "maxLength": 64,
+        "title": "Code",
+        "type": "string"
+      }
+    },
+    "required": [
+      "code"
+    ],
+    "title": "DeveloperFinding",
+    "type": "object"
+  },
+  "DeveloperProposals": {
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "DeveloperProposals",
+    "type": "object"
+  },
+  "DeveloperPublish": {
+    "additionalProperties": false,
+    "properties": {
+      "approval": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Approval",
+        "type": "string"
+      },
+      "confirmation": {
+        "const": "PUBLISH",
+        "title": "Confirmation",
+        "type": "string"
+      }
+    },
+    "required": [
+      "approval",
+      "confirmation"
+    ],
+    "title": "DeveloperPublish",
+    "type": "object"
+  },
+  "DeveloperRepair": {
+    "additionalProperties": false,
+    "properties": {
+      "allow_code": {
+        "title": "Allow Code",
+        "type": "boolean"
+      },
+      "code": {
+        "maxLength": 64,
+        "title": "Code",
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "allow_code"
+    ],
+    "title": "DeveloperRepair",
+    "type": "object"
+  },
+  "DeveloperRevision": {
+    "additionalProperties": false,
+    "properties": {
+      "allow_code": {
+        "const": true,
+        "title": "Allow Code",
+        "type": "boolean"
+      },
+      "revision": {
+        "pattern": "^[a-f0-9]{40}$",
+        "title": "Revision",
+        "type": "string"
+      }
+    },
+    "required": [
+      "allow_code",
+      "revision"
+    ],
+    "title": "DeveloperRevision",
+    "type": "object"
+  },
+  "DeveloperSuite": {
+    "additionalProperties": false,
+    "properties": {
+      "allow_code": {
+        "const": true,
+        "title": "Allow Code",
+        "type": "boolean"
+      },
+      "repair": {
+        "default": false,
+        "title": "Repair",
+        "type": "boolean"
+      },
+      "suite": {
+        "enum": [
+          "quick",
+          "ui",
+          "all"
+        ],
+        "title": "Suite",
+        "type": "string"
+      }
+    },
+    "required": [
+      "allow_code",
+      "suite"
+    ],
+    "title": "DeveloperSuite",
+    "type": "object"
+  },
   "DeviceAccessStatus": {
     "description": "What the PC shows about access from the home network. Carries no secret.",
     "properties": {

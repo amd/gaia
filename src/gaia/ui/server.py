@@ -82,6 +82,7 @@ from .routers import automations as automations_router_mod
 from .routers import changes as changes_router_mod
 from .routers import chat as chat_router_mod
 from .routers import connectors as connectors_router_mod
+from .routers import developer as developer_router_mod
 from .routers import devices as devices_router_mod
 from .routers import documents as documents_router_mod
 from .routers import environment as environment_router_mod
@@ -653,6 +654,7 @@ def create_app(
         yield
 
         # Shutdown
+        await asyncio.to_thread(app.state.developer_preview.stop, wait=True)
         await app.state.devices.shutdown()
         remove_local_work(active_turns_in_flight)
         # ngrok is its own process: left running, it keeps the public URL open.
@@ -739,6 +741,9 @@ def create_app(
 
     # Store shared state on app.state so routers can access via Depends
     app.state.db = db
+    from gaia.engineering.preview import Preview
+
+    app.state.developer_preview = Preview()
     app.state.ui_api_token = api_token.load_or_create_token()
     app.state.launch_codes = api_token.LaunchCodes()
     app.state.indexing_tasks = indexing_tasks
@@ -824,6 +829,7 @@ def create_app(
 
     # ── Include Routers ──────────────────────────────────────────────────
     app.include_router(system_router_mod.router)
+    app.include_router(developer_router_mod.router)
     app.include_router(agent_programs_router_mod.router)
     app.include_router(onboarding_router_mod.router)
     app.include_router(setup_router_mod.router)

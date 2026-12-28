@@ -1,0 +1,195 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Only the local authenticated UI can control developer workflows."""
+
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from gaia.engineering.preview import Preview
+from gaia.ui.routers import developer as api
+
+BASE = "/api/developer"
+HEADER = {"X-Gaia-UI": "1"}
+KEY = "a" * 32
+REVISION = "b" * 40
+
+
+@pytest.fixture
+def private(tmp_path, monkeypatch):
+    root = tmp_path / "private"
+    monkeypatch.setenv("GAIA_ENGINEERING_HOME", str(root))
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    monkeypatch.setattr(api.developer_mode, "saved_coder", lambda: "gaia")
+    monkeypatch.setattr(
+        api.developer_mode,
+        "saved_coder_model",
+        lambda: api.developer_mode.RECOMMENDED_MODEL,
+    )
+    monkeypatch.setattr(
+        api.preflight, "readiness", lambda check_github=False: {"checked": check_github}
+    )
+    return root
+
+
+@pytest.fixture
+def client(private):
+    app = FastAPI()
+    app.state.developer_preview = Preview()
+    app.include_router(api.router)
+    with TestClient(app, client=("127.0.0.1", 15321), headers=HEADER) as local:
+        yield local
+
+
+def test_every_route_requires_mode_header_and_local_computer(
+    client, private, monkeypatch
+):
+    for route in api.router.routes:
+        path = route.path.format(key=KEY, scene="chat-light", kind="tests")
+        method = next(iter(route.methods))
+        assert (
+            client.request(method, path, headers={"X-Gaia-UI": "0"}).status_code == 403
+        )
+        assert (
+            client.request(
+                method, path, headers={"X-Forwarded-For": "192.0.2.1"}
+            ).status_code
+            == 403
+        )
+        monkeypatch.setenv("GAIA_DEVELOPER_MODE", "0")
+        assert client.request(method, path).status_code == 403
+        monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    assert not private.exists()
+
+
+def test_settings_status_no_network_and_feedback_is_never_returned_or_stored(
+    client, private
+):
+    response = client.get(BASE + "/status")
+    assert response.json()["readiness"] == {"checked": False}
+    assert response.headers["cache-control"] == "no-store"
+    assert not response.json()["proposals"]["enabled"]
+    assert client.post(BASE + "/doctor").json()["checked"] is True
+    message = "mail search hung for my customer PrivateX-2326 at name@example.invalid"
+    result = client.post(BASE + "/feedback", json={"text": message}).json()
+    assert result["code"] == "mail-search/timeout"
+    assert "PrivateX-2326" not in str(result)
+    bad = client.post(BASE + "/feedback", json={"text": message, "task": message})
+    assert bad.status_code == 422 and "PrivateX-2326" not in bad.text
+    assert client.get(BASE + "/status").json()["findings"] == [dict(result, count=1)]
+    assert not any("PrivateX-2326" in p.read_text() for p in private.rglob("*.json"))
+    code = result["code"]
+    assert client.post(BASE + "/dismiss", json={"code": code}).status_code == 200
+    assert not client.get(BASE + "/status").json()["findings"]
+    assert (
+        client.post(
+            BASE + "/repair", json={"code": code, "allow_code": False}
+        ).status_code
+        == 422
+    )
+
+
+def test_only_a_known_reproduction_can_be_scheduled(client, monkeypatch):
+    calls = []
+
+    def start(self, event, coder, model, *, run_tests):
+        calls.append((event.task(), coder, model, run_tests))
+        return dict(fix_id=KEY)
+
+    monkeypatch.setattr(api.Repairs, "start", start)
+    problem = "private-token-733 my inbox showed a result twice"
+    scope = client.post(BASE + "/feedback", json={"text": problem}).json()
+    assert (
+        client.post(
+            BASE + "/repair", json={"code": scope["code"], "allow_code": "yes"}
+        ).status_code
+        == 422
+    )
+    assert not calls
+    assert client.post(
+        BASE + "/repair", json={"code": scope["code"], "allow_code": True}
+    ).json() == dict(fix_id=KEY)
+    assert calls == [
+        (scope["task"], "gaia", api.developer_mode.RECOMMENDED_MODEL, True)
+    ]
+    assert "private-token-733" not in str(calls)
+    assert client.post(BASE + "/proposals", json={"enabled": True}).json()["enabled"]
+    assert not client.post(BASE + "/proposals", json={"enabled": False}).json()[
+        "enabled"
+    ]
+
+
+@pytest.mark.parametrize("grant", [False, 1, "True", None])
+def test_no_execution_without_an_explicit_true(client, grant):
+    assert (
+        client.post(
+            BASE + "/self-test", json=dict(suite="quick", allow_code=grant)
+        ).status_code
+        == 422
+    )
+    for op in ("preview", "verify"):
+        assert (
+            client.post(
+                f"{BASE}/repairs/{KEY}/{op}",
+                json=dict(revision=REVISION, allow_code=grant),
+            ).status_code
+            == 422
+        )
+
+
+def test_self_test_exposes_only_predefined_screenshot_names(client, monkeypatch):
+    monkeypatch.setattr(
+        api.SelfTests, "start", lambda self, suite, repair: self._create(suite, repair)
+    )
+    result = client.post(BASE + "/self-test", json=dict(suite="ui", allow_code=True))
+    key = result.json()["test_id"]
+    root = api.SelfTests(api._repairs()).root
+    screen = f"{BASE}/screens/tests/{key}/chat-dark"
+    assert client.get(screen).status_code == 404
+    path = root / (key + ".json")
+    path.write_text(json.dumps(dict(result.json(), scenes=[{"scene": "chat-dark"}])))
+    (root / key).mkdir()
+    (root / key / "chat-dark.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    res = client.get(screen)
+    assert res.headers["content-type"] == "image/png"
+    assert res.headers["cache-control"] == "no-store"
+    assert client.get(f"{BASE}/screens/tests/{key}/secret").status_code == 404
+
+
+def test_approval_and_publication_are_distinct_from_local_review(client, monkeypatch):
+    approval = "c" * 64
+    calls = []
+
+    def publish(repairs, key, token):
+        calls.append((key, token))
+        return dict(
+            status="published",
+            approval=token,
+            stamp=123,
+            pr="https://github.com/amd/gaia/pull/1",
+        )
+
+    monkeypatch.setattr(api.publication, "publish", publish)
+    monkeypatch.setattr(api.publication, "preview", lambda *a: {"approval": approval})
+    base = f"{BASE}/repairs/{KEY}"
+    assert client.post(base + "/submission").json() == {"approval": approval}
+    assert (
+        client.post(base + "/publish", json={"approval": approval}).status_code == 422
+    )
+    assert not calls
+    res = client.post(
+        base + "/publish", json=dict(approval=approval, confirmation="PUBLISH")
+    )
+    assert calls == [(KEY, approval)] and res.json()["status"] == "published"
+    assert approval not in res.text and "stamp" not in res.text
+
+
+def test_host_failures_and_local_details_are_never_reflected(client, monkeypatch):
+    def fail(*a):
+        raise RuntimeError("name@private.invalid")
+
+    monkeypatch.setattr(api.candidate, "current", fail)
+    res = client.get(f"{BASE}/repairs/{KEY}/review")
+    assert res.status_code == 409 and "private.invalid" not in res.text

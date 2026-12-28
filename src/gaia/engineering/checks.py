@@ -104,20 +104,12 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
     return Check("pytest", status, passed, failed)
 
 
-def native_tests(folder: Path, tests: list[str], env: dict) -> Check:
+def build_native(folder: Path, env: dict, target: str) -> tuple[str, Path | None]:
+    if target not in ("tests_mock", "gaiacpp"):
+        raise ValueError("Unknown native build target")
     cmake = shutil.which("cmake")
     if not cmake:
-        return Check("gtest", "unavailable")
-    suites = set()
-    for path in tests:
-        source = (folder / path).read_text(encoding="utf8")
-        suites.update(
-            re.findall(
-                r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,", source, re.MULTILINE
-            )
-        )
-    if not suites:
-        return Check("gtest", "no_tests")
+        return "unavailable", None
     build = folder / "cpp" / "build"
     child = env.copy()
     if os.environ.get("VCPKG_ROOT"):
@@ -149,26 +141,41 @@ def native_tests(folder: Path, tests: list[str], env: dict) -> Check:
             "--config",
             "Release",
             "--target",
-            "tests_mock",
+            target,
             "--parallel",
             "6",
         ],
     ):
         status, _ = run(cmd, folder, child, timeout=1200)
         if status != "passed":
-            return Check("gtest", "build_failed" if status == "failed" else status)
-    name = "tests_mock.exe" if os.name == "nt" else "tests_mock"
+            return ("build_failed" if status == "failed" else status), None
+    name = target + (".exe" if os.name == "nt" else "")
     exe = next(
         (p for p in (build / name, build / "Release" / name) if p.is_file()), None
     )
-    if not exe:
-        return Check("gtest", "build_failed")
+    return ("passed", exe) if exe else ("build_failed", None)
+
+
+def native_tests(folder: Path, tests: list[str], env: dict) -> Check:
+    suites = set()
+    for path in tests:
+        source = (folder / path).read_text(encoding="utf8")
+        suites.update(
+            re.findall(
+                r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,", source, re.MULTILINE
+            )
+        )
+    if not suites:
+        return Check("gtest", "no_tests")
+    status, exe = build_native(folder, env, "tests_mock")
+    if exe is None:
+        return Check("gtest", status)
     report = Path(env["TMP"]) / "native.json"
     pattern = ":".join(s + ".*" for s in sorted(suites))
     status, _ = run(
         [str(exe), "--gtest_filter=" + pattern, "--gtest_output=json:" + str(report)],
         folder,
-        child,
+        env,
         timeout=300,
     )
     if status != "passed" or not report.is_file():
@@ -218,7 +225,7 @@ def verify(repairs, key: str, revision: str) -> dict:
         if record["status"] in ("checking", "publishing"):
             raise ValueError("The repair is busy")
         started = time.monotonic()
-        repairs.save(record, status="checking", verified=None, checks=[])
+        repairs.save(record, status="checking", verified=None, checks=[], scenes=[])
         results = []
         try:
             try:
@@ -253,7 +260,7 @@ def verify(repairs, key: str, revision: str) -> dict:
                         repairs.require()
                         results.append(native_tests(folder, selected["gtest"], env))
                     if selected["ui"]:
-                        from gaia.engineering.visual import check_ui
+                        from gaia.engineering.visual import assessments, check_ui
 
                         repairs.require()
                         results.extend(
@@ -265,6 +272,7 @@ def verify(repairs, key: str, revision: str) -> dict:
                                 repairs.service.repository.root / "tools",
                             )
                         )
+                        record["scenes"] = assessments(repairs.root / key)
         except SyntaxError:
             results.append(Check("syntax", "failed"))
         except Exception:
