@@ -1378,13 +1378,13 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
 }
 
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
-std::string builtinPdfText(const std::string& path) {
+std::string builtinPdfText(const std::string& path, std::vector<int>* damaged) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
     if (!in) throw std::runtime_error("Can't read PDF " + path + ": the file can't be opened.");
     std::ostringstream bytes;
     bytes << in.rdbuf();
     try {
-        return detail::pdfText(bytes.str(), kMaxExtractBytes);
+        return detail::pdfText(bytes.str(), kMaxExtractBytes, damaged);
     } catch (const detail::PdfTextTooLong&) {
         throw std::runtime_error("PDF " + path + " has more than " + std::to_string(kMaxExtractBytes >> 20) +
                                  " MB of text; split it before indexing.");
@@ -2243,6 +2243,13 @@ DocumentIndex::DocumentIndex(EmbedFunction embed, std::string embeddingModel,
 std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path,
                                                                     std::vector<int>* withoutText,
                                                                     bool docxBodyOnly) {
+    return extractPages(path, withoutText, docxBodyOnly, nullptr);
+}
+
+std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path,
+                                                                    std::vector<int>* withoutText,
+                                                                    bool docxBodyOnly,
+                                                                    std::vector<int>* damaged) {
     std::error_code ec;
     if (!fs::is_regular_file(fs::u8path(path), ec)) throw std::runtime_error("No such file: " + path);
     const std::string ext = lowerExt(path);
@@ -2285,10 +2292,11 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             noPdftotext = false;
         }
 #endif
+        std::vector<int> unread;
         if (noPdftotext) {
             // No reader program on this PC (a clean Windows or Linux): GAIA's own.
             r = ProcessResult{};
-            r.stdout_output = builtinPdfText(path);
+            r.stdout_output = builtinPdfText(path, damaged ? &unread : nullptr);
             r.exitCode = 0;
         }
         if (r.cancelled || r.timedOut || r.exitCode != 0) {
@@ -2308,13 +2316,18 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             const std::string body = t.substr(start, ff == std::string::npos ? std::string::npos : ff - start);
             if (body.find_first_not_of(" \t\r\n") != std::string::npos) {
                 pages.emplace_back(page, body);
-            } else if (withoutText && ff != std::string::npos) {
+            } else if (withoutText && ff != std::string::npos && !std::binary_search(unread.begin(), unread.end(), page)) {
                 withoutText->push_back(page);  // each page ends in a form feed; what follows the last is no page
             }
             if (ff == std::string::npos) break;
             start = ff + 1;
             ++page;
         }
+        if (pages.empty() && !unread.empty()) {
+            throw std::runtime_error("Can't read PDF " + path + ": " + detail::damagedPagesText(unread) +
+                                     ", and the other pages have no text.");
+        }
+        if (damaged) *damaged = std::move(unread);
         if (pages.empty()) {
             throw std::runtime_error("PDF " + path +
                                      " has no text layer (scanned pages?). Read it with an OCR "
@@ -2492,21 +2505,16 @@ struct PassageCoverage {
 
 // The old evaluate_retrieval heuristic measures word overlap, not factual accuracy.
 // Only use passages actually returned to the caller, without filenames or hidden hits.
-// "3, 5-9"
-std::string pageRanges(const std::vector<int>& pages) {
-    std::string out;
-    for (size_t i = 0; i < pages.size(); ++i) {
-        const size_t first = i;
-        while (i + 1 < pages.size() && pages[i + 1] == pages[i] + 1) ++i;
-        out += (out.empty() ? "" : ", ") + std::to_string(pages[first]);
-        if (i > first) out += "-" + std::to_string(pages[i]);
-    }
-    return out;
-}
-
 constexpr const char* kNoTextNote =
     "The pages in pages_without_text hold no text, so they are blank or scanned images and were not searched. Tell "
     "the user when their question may depend on those pages.";
+constexpr const char* kDamagedNote =
+    "The pages in pages_damaged are damaged in the file, so they could not be read and were not searched. They are not "
+    "blank. Tell the user which pages are missing when their question may depend on them.";
+
+void addNote(json& out, const char* note) {
+    out["note"] = out.contains("note") ? out.value("note", "") + " " + note : note;
+}
 
 json retrievalResult(const json& args, const std::string& mode, json results) {
     json response = {{"status", "success"}, {"retrieval", mode}};
@@ -2681,6 +2689,7 @@ void DocumentIndex::clear() {
     lastUsed_.clear();
     extracts_.clear();
     pagesWithoutText_.clear();
+    damagedPages_.clear();
     if (vectors_) vectors_->clear();
 }
 
@@ -2716,6 +2725,7 @@ void DocumentIndex::removeFileLocked(const std::string& path) {
     lastUsed_.erase(found);
     extracts_.erase(file);
     pagesWithoutText_.erase(file);
+    damagedPages_.erase(file);
     std::vector<DocumentChunk> chunks;
     std::vector<std::vector<TermCount>> tf;
     std::vector<size_t> lens;
@@ -2768,8 +2778,8 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     Extract extracted{};
     // Other readers number chapters or slides, which are not PDF page numbers.
     const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
-    std::vector<int> withoutText;
-    for (const auto& [page, text] : extractPages(file, &withoutText)) {
+    std::vector<int> withoutText, damaged;
+    for (const auto& [page, text] : extractPages(file, &withoutText, /*docxBodyOnly=*/false, &damaged)) {
         if (retainText_) {
             if (!extracted.text.empty()) extracted.text += "\n\n";
             extracted.text += text;
@@ -2843,6 +2853,7 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     if (!fresh.empty()) {
         lastUsed_[file] = ++accessOrder_;
         if (!withoutText.empty()) pagesWithoutText_[file] = std::move(withoutText);
+        if (!damaged.empty()) damagedPages_[file] = std::move(damaged);
         if (retainText_) {
             extracted.revision = ++nextRevision_;
             extracts_[file] = std::move(extracted);
@@ -2863,6 +2874,13 @@ std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const 
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = pagesWithoutText_.find(file);
     return it == pagesWithoutText_.end() ? std::vector<int>{} : it->second;
+}
+
+std::vector<int> DocumentIndex::damagedPages(const std::string& path) const {
+    const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = damagedPages_.find(file);
+    return it == damagedPages_.end() ? std::vector<int>{} : it->second;
 }
 
 std::string DocumentIndex::exportText(const std::string& file, uint64_t revision) const {
@@ -2891,8 +2909,10 @@ DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file,
         previous = end;
     }
     const auto blank = pagesWithoutText_.find(file);
-    return {pageRanges(covered), pageRanges(partial), pageRanges(missing),
-            blank == pagesWithoutText_.end() ? "" : pageRanges(blank->second)};
+    const auto damaged = damagedPages_.find(file);
+    return {detail::pageRanges(covered), detail::pageRanges(partial), detail::pageRanges(missing),
+            blank == pagesWithoutText_.end() ? "" : detail::pageRanges(blank->second),
+            damaged == damagedPages_.end() ? "" : detail::pageRanges(damaged->second)};
 }
 
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
@@ -3283,7 +3303,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json done = json::array(), failed = json::array();
         std::vector<std::string> evicted;
         size_t total = 0;
-        bool pagesMissed = false;
+        bool pagesMissed = false, pagesDamaged = false;
         for (const auto& t : targets) {
             // Each file too: a folder inside the granted one can be a junction to elsewhere.
             std::string why = checkPath && t != path ? checkPath(t) : "";
@@ -3301,8 +3321,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 total += n;
                 json entry = {{"file", file}, {"chunks", n}};
                 if (const auto blank = pagesWithoutText(t); !blank.empty()) {
-                    entry["pages_without_text"] = pageRanges(blank);
+                    entry["pages_without_text"] = detail::pageRanges(blank);
                     pagesMissed = true;
+                }
+                if (const auto damaged = damagedPages(t); !damaged.empty()) {
+                    entry["pages_damaged"] = detail::pageRanges(damaged);
+                    pagesDamaged = true;
                 }
                 done.push_back(std::move(entry));
             } catch (const MissingDocumentReader& e) {
@@ -3313,7 +3337,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         }
         json out = {{"status", done.empty() ? "error" : "success"}, {"indexed", done},
                     {"chunks", total}, {"retrieval", mode}};
-        if (pagesMissed) out["note"] = kNoTextNote;
+        if (pagesMissed) addNote(out, kNoTextNote);
+        if (pagesDamaged) addNote(out, kDamagedNote);
         if (!evicted.empty()) out["evicted"] = evicted;
         if (!failed.empty()) out["failed"] = failed;
         if (skipped.total() != 0) {
@@ -3371,6 +3396,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
         if (maxChunks) k = std::min(k, maxChunks);
         std::vector<DocumentHit> hits;
+        json damaged = json::object();
+        const auto addDamaged = [&damaged](json& response) {
+            if (damaged.empty()) return;
+            response["pages_damaged"] = damaged;
+            addNote(response, kDamagedNote);
+        };
         try {
             const bool exact = args.contains("exact_file");
             const auto filter = args.value(exact ? "exact_file" : "file", "");
@@ -3378,6 +3409,13 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 return {{"status", "error"}, {"error", "Supply a nonempty exact_file without file."}};
             }
             const auto text = args.value("query", "");
+            {
+                // Every file searched, not just those with a hit: the answer may be on the damaged page.
+                std::lock_guard<std::mutex> lock(mutex_);
+                for (const auto& [file, pages] : damagedPages_) {
+                    if (matchesDocument(file, filter, exact)) damaged[file] = detail::pageRanges(pages);
+                }
+            }
             if (args.value("literal", false)) {
                 const auto pattern = searchLower(text);
                 if (pattern.find_first_not_of(" \t\r\n") == std::string::npos) {
@@ -3397,6 +3435,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 }
                 auto response = retrievalResult(args, "literal", std::move(results));
                 response["count"] = count;
+                addDamaged(response);
                 return response;
             }
             hits = rank(text, args.contains("top_k") ? k : 0, filter, exact, true, maxChunks, embed_);
@@ -3415,12 +3454,13 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json response = retrievalResult(args, mode, std::move(results));
         json missed = json::object();
         for (const auto& file : cited) {
-            if (const auto blank = pagesWithoutText(file); !blank.empty()) missed[file] = pageRanges(blank);
+            if (const auto blank = pagesWithoutText(file); !blank.empty()) missed[file] = detail::pageRanges(blank);
         }
         if (!missed.empty()) {
             response["pages_without_text"] = std::move(missed);
-            response["note"] = kNoTextNote;
+            addNote(response, kNoTextNote);
         }
+        addDamaged(response);
         return response;
     };
     registry.registerTool(std::move(query));
@@ -3434,7 +3474,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json items = json::array();
         for (const auto& [f, n] : files()) {
             json item = {{"file", f}, {"chunks", n}};
-            if (const auto blank = pagesWithoutText(f); !blank.empty()) item["pages_without_text"] = pageRanges(blank);
+            if (const auto blank = pagesWithoutText(f); !blank.empty()) item["pages_without_text"] = detail::pageRanges(blank);
+            if (const auto damaged = damagedPages(f); !damaged.empty()) item["pages_damaged"] = detail::pageRanges(damaged);
             items.push_back(std::move(item));
         }
         return {{"status", "success"}, {"documents", items}, {"retrieval", mode},

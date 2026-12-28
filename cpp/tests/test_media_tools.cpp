@@ -21,6 +21,7 @@
 #include "../src/sha256.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/pdf_with_damaged_pages.h"
 #include "support/stored_zip.h"
 #include "support/wait_until.h"
 
@@ -1146,6 +1147,25 @@ TEST_F(AudioGenerationTest, DictatesAsWrittenOnlyAfterApprovalAndRejectsBadSelec
     EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
     EXPECT_EQ(requests, 1);
 }
+
+#ifdef __linux__
+TEST_F(AudioGenerationTest, DictationSaysWhichDamagedPagesAreNotInTheRecording) {
+    testsupport::EnvGuard path("PATH");
+    path.set("/nonexistent-gaia-test");
+    approve();
+    const auto source = home.path / "report.pdf";
+    std::ofstream(source, std::ios::binary) << gaia::test::pdfWithDamagedPages(4, {3});
+    json args = {{"file_path", source.u8string()}, {"audio_format", "wav"}, {"form", "as_written"}};
+    auto result = tools.executeTool("dictate_document", args);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_NE(result.value("pages_left_out", "").find("page 3 is damaged"), std::string::npos) << result;
+    args["pages"] = "1-2";
+    EXPECT_FALSE(tools.executeTool("dictate_document", args).contains("pages_left_out"));
+    args["pages"] = "3";
+    result = tools.executeTool("dictate_document", args);
+    EXPECT_NE(result.value("error", "").find("page 3 is damaged"), std::string::npos) << result;
+}
+#endif
 
 TEST_F(AudioGenerationTest, DictationRewritesTablesAndReportsOmittedFigures) {
     MediaUndo undo(tools, home.path);

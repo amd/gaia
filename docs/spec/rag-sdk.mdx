@@ -144,6 +144,10 @@ class RAGSDK:
                 "vlm_pages": int (pages enhanced with VLM),
                 "total_images": int (images processed),
                 "image_pages_skipped": int (pages whose images were left unread),
+                "damaged_pages": List[int] (only when a PDF has pages whose text
+                    could not be read; the other pages are indexed),
+                "damaged_pages_note": str (with damaged_pages: a sentence naming
+                    them),
                 "evicted": List[str] (only when the library hit max_indexed_files
                     or max_total_chunks; paths removed to make room, oldest first),
                 "error": str (if failed),
