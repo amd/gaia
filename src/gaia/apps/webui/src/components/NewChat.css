@@ -310,6 +310,10 @@
     font-size: 12.5px;
 }
 
+.new-chat-doc.is-missing { border-color: var(--accent-light); }
+.new-chat-doc.is-missing > svg { flex-shrink: 0; color: var(--accent); }
+.new-chat-doc.is-missing .new-chat-doc-remove { min-width: 24px; min-height: 24px; }
+
 .new-chat-doc span {
     overflow: hidden;
     text-overflow: clip;

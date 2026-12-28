@@ -1,8 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronRight, FilePlus2, Files, FileText, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronRight, FilePlus2, Files, FileText, FileWarning, X } from 'lucide-react';
 import { Popover } from './Popover';
 import { editInterrupted, editingDraft, forgetInterrupted, keepInterrupted, type Interrupted } from '../utils/interruptedDrafts';
 import { AgentRecovery } from './AgentRecovery';
@@ -176,7 +176,7 @@ export const DOCS_SHOWN = 5;
  * A chat searches only the documents attached to it: show what this one will
  * get, and offer the rest of the library.
  */
-const LibraryDocuments = memo(function LibraryDocuments({ hideOffer }: { hideOffer: boolean }) {
+const LibraryDocuments = memo(function LibraryDocuments({ hideOffer, missing }: { hideOffer: boolean; missing: string[] }) {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
     const documents = useChatStore((s) => s.documents);
@@ -188,17 +188,40 @@ const LibraryDocuments = memo(function LibraryDocuments({ hideOffer }: { hideOff
     const labels = attached.length ? duplicateFolders(documents) : new Map<string, string>();
     // Keep selected files visible. Defer the unrelated library offer during a tour.
     const n = hideOffer ? 0 : documents.filter((d) => d.indexing_status === 'complete' && !held.has(d.id)).length;
-    if (!attached.length && !n) return null;
-    const hidden = attached.length - DOCS_SHOWN;
-    const shown = expanded || hidden <= 0 ? attached : attached.slice(0, DOCS_SHOWN);
+    // Names are only kept for the attached files in this mounted composer.
+    // If the library changes, keep a removable chip until the user decides.
+    const lastNames = useRef(new Map<string, string>());
+    useLayoutEffect(() => {
+        for (const id of lastNames.current.keys()) if (!held.has(id)) lastNames.current.delete(id);
+        for (const d of attached) {
+            const suffix = labels.get(d.id);
+            lastNames.current.set(d.id, visibleName(d.filename) + (suffix ? ' · ' + visibleName(suffix) : ''));
+        }
+    });
+    if (!draftIds.length && !n) return null;
+    const hidden = draftIds.length - DOCS_SHOWN;
+    const missingShown = expanded ? missing : missing.slice(0, DOCS_SHOWN);
+    const shown = expanded || hidden <= 0 ? attached : attached.slice(0, DOCS_SHOWN - missingShown.length);
     return (
         <div className="new-chat-docs">
-            {attached.length > 0 && (
+            {!!missing.length && <p className="new-chat-error" role="alert">{t('work.checkAttachments')}</p>}
+            {draftIds.length > 0 && (
                 <ul
                     id="new-chat-doc-list"
                     className={`new-chat-doc-list${expanded ? ' is-expanded' : ''}`}
                     aria-label={t('newChat.docs.forChat')}
                 >
+                    {missingShown.map((id, i) => {
+                        const name = lastNames.current.get(id) ?? '#' + (i + 1);
+                        return <li key={id} className="new-chat-doc is-missing" title={name}>
+                            <FileWarning size={14} aria-hidden="true" />
+                            <span>{t('work.missingAttachment')} · <bdi>{name}</bdi></span>
+                            <button type="button" className="new-chat-doc-remove"
+                                onClick={() => removeDraftDocument(id)} aria-label={t('newChat.docs.dontAttach', { name })}>
+                                <X size={12} aria-hidden="true" />
+                            </button>
+                        </li>;
+                    })}
                     {shown.map((d) => (
                         <li key={d.id} className="new-chat-doc" title={visibleName(d.filepath)}>
                             <FileText size={12} aria-hidden="true" />
@@ -314,6 +337,12 @@ function useDraftLibrary(check?: Interrupted) {
     return { waiting, failed, kept, missing, retry: () => setAttempt(n => n + 1) };
 }
 
+function unavailableFiles(ids: string[], documents: Document[] | null) {
+    if (!ids.length) return [];
+    const available = new Set(documents?.map(d => d.id));
+    return ids.filter(id => !available.has(id));
+}
+
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
 export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
     const t = useT();
@@ -326,7 +355,11 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const draftPrivate = useChatStore((s) => s.draftPrivate);
     const interrupted = useChatStore((s) => s.unsentDrafts[0]);
     const compactLibrary = useWorkStore((s) => s.desk?.mode === 'personal' || s.desk?.mode === 'hidden');
-    const hasLibraryFiles = useChatStore((s) => s.draftDocumentIds.length > 0);
+    const selected = useChatStore((s) => s.draftDocumentIds);
+    const hasLibraryFiles = selected.length > 0;
+    const checking = useWorkStore(s => hasLibraryFiles ? s.library : 'ready');
+    const draftLibrary = useChatStore(s => hasLibraryFiles ? s.documents : null);
+    const missing = useMemo(() => unavailableFiles(selected, draftLibrary), [selected, draftLibrary]);
     // Always ask before restoring an earlier message and its file or browser context.
     const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, initialText, draftPrivate);
     useEffect(() => useChatStore.subscribe((now, prev) => {
@@ -433,6 +466,10 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
             setText('');
             return;
         }
+        // A skill lookup can have finished after a cross-window deletion.
+        const current = useChatStore.getState();
+        if (current.draftDocumentIds.length && (useWorkStore.getState().library !== 'ready' ||
+            unavailableFiles(current.draftDocumentIds, current.documents).length)) return;
         sendingRef.current = true;
         setSending(true);
         setError(null);
@@ -656,6 +693,8 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                         value={text}
                         onChange={setText}
                         onSubmit={submit}
+                        submitBlock={sending ? undefined : missing.length ? t('work.checkAttachments') :
+                            checking === 'failed' ? t('work.libraryFailed') : checking === 'checking' ? t('work.loading') : undefined}
                         creatingChat={sending}
                         attachments={attachments}
                         starting={starting}
@@ -718,7 +757,12 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                 {folder.picker}
                 <div className="day-attachments">
                     {!draftPrivate && <DraftProject />}
-                    <LibraryDocuments hideOffer={tour !== null || compactLibrary} />
+                    {checking === 'failed' && <p className="new-chat-error" role="alert">
+                        {t('work.libraryFailed')}{' '}
+                        <button type="button" className="link-btn"
+                            onClick={() => window.dispatchEvent(new Event('gaia:check-work-files'))}>{t('agentNotice.retry')}</button>
+                    </p>}
+                    <LibraryDocuments hideOffer={tour !== null || compactLibrary} missing={missing} />
                 </div>
                 {warming !== null && !starting && warming.seconds >= WARM_UP_SHOWN_AFTER_S && (
                     <p className="new-chat-warmup" role="status">{warmUpLine(warming, t)}</p>

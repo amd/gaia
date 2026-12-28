@@ -115,6 +115,10 @@ test('a product manager collects only the relevant answer and edits a brief with
     await panel.locator('.work-book .work-primary').first().click();
     await panel.locator('.work-brief .work-secondary').first().click();
     await panel.locator('.work-brief .work-answer').click();
+    const question = panel.locator('.work-brief textarea');
+    await expect(question).toBeFocused();
+    expect(await question.evaluate((box: HTMLTextAreaElement) =>
+        box.selectionStart === box.value.length && box.scrollTop + box.clientHeight >= box.scrollHeight - 1)).toBe(true);
     await panel.locator('.work-brief label').first().click();
     await panel.locator('.work-brief .work-primary').click();
     await expect(composer(page)).toHaveValue(/Should we open.*Group feedback.*Invite twelve/s);
@@ -686,6 +690,7 @@ test('a requested follow-up is reachable while writing even with personal cards 
     await panel.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(composer(page)).toHaveValue(draft);
     await expect(shortcut).toHaveCount(0);
+    await expect(composer(page)).toBeFocused();
     expect(app.issues).toEqual([]);
 });
 
@@ -706,5 +711,109 @@ test('a library watch checks for a re-index on return without a scheduled job', 
     await panel.getByRole('button', { name: 'Mark reviewed' }).click();
     await expect(panel).toContainText('keep watching');
     expect(app.desk.watches).toMatchObject([{ seen: [report.indexed_at, 'complete', 9854].join('/') }]);
+    expect(app.issues).toEqual([]);
+});
+
+test('the brief stays editable when a watched file disappears in another window', async ({ page }) => {
+    const report = file('april', 'April.pdf', 'Suppliers');
+    const watch = { kind: 'document' as const, id: report.id, due: null, seen: [report.indexed_at, 'complete', report.file_size].join('/'),
+        note: '', paused: false, shelved: false };
+    const app = await desktop(page, { docs: [report], desk: { ...empty(), watches: [watch] } });
+    await face(page, report.filename).click();
+    const panel = pane(page);
+    const question = 'Are these costs still within the budget?';
+    await panel.locator('textarea').fill(question);
+    app.docs.splice(0);
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await expect(panel.getByRole('button', { name: 'Put in composer' })).toBeDisabled();
+    await expect(panel.locator('textarea')).toHaveValue(question);
+    await panel.getByRole('button', { name: 'Continue without this file' }).click();
+    await expect(panel).toContainText('no longer includes a file');
+    await panel.getByRole('button', { name: 'Put in composer' }).click();
+    await expect(composer(page)).toHaveValue(question);
+    await expect(page.locator('.new-chat-doc')).toHaveCount(0);
+    expect(app.issues).toEqual([]);
+});
+
+test('deleting a file elsewhere keeps a removable attachment and blocks the first send', async ({ page }) => {
+    const report = file('april', 'April.pdf', 'Suppliers');
+    const app = await desktop(page, { docs: [report] });
+    await face(page, report.filename).click();
+    const question = 'Compare the supplier rates';
+    await pane(page).locator('textarea').fill(question);
+    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await expect(composer(page)).toHaveValue(question);
+    await expect(page.locator('.new-chat-doc')).toContainText(report.filename);
+    app.docs.splice(0);
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    await expect(send).toBeDisabled();
+    await composer(page).press('Enter');
+    await expect(composer(page)).toHaveValue(question);
+    await expect(page.locator('.new-chat-doc')).toContainText('File unavailable');
+    await page.locator('.new-chat-doc-remove').click();
+    await expect(send).toBeEnabled();
+    await expect(composer(page)).toHaveValue(question);
+    expect(app.issues).toEqual([]);
+});
+
+test('a changed watch list is checked against the same library on return, with no private file flash', async ({ page }) => {
+    const report = file('april', 'April.pdf', 'Suppliers');
+    const app = await desktop(page, { docs: [report] });
+    await expect(face(page, report.filename)).toBeVisible();
+    const hold = gate();
+    let refreshing = false;
+    const updated = { ...report, file_size: 888 };
+    const watch = { kind: 'document' as const, id: report.id, due: null, seen: [report.indexed_at, 'complete', 888].join('/'),
+        note: 'Check the balance', paused: false, shelved: false };
+    app.desk = { ...empty(), revision: app.desk.revision + 1, watches: [watch] };
+    await page.route(u => u.pathname === '/api/documents', async r => {
+        refreshing = true;
+        await hold.wait;
+        await r.fulfill({ json: { documents: [updated, { ...file('hide', 'Sensitive.pdf', 'Private'), sessions_using: 1 }],
+            total: 2, total_size_bytes: 2122, total_chunks: 4 } });
+    });
+    await page.evaluate(() => {
+        const leaked = () => document.querySelector('.sb-follow') || document.querySelector('.day-desk')?.textContent?.includes('Sensitive.pdf');
+        const check = new MutationObserver(() => {
+            if (leaked()) document.body.dataset.flashing = 'yes';
+        });
+        check.observe(document.body, { subtree: true, childList: true, characterData: true });
+        window.dispatchEvent(new Event('focus'));
+    });
+    await expect.poll(() => refreshing).toBe(true);
+    await expect(page.locator('.sb-follow')).toHaveCount(0);
+    hold.release();
+    await expect(face(page, report.filename)).toBeVisible();
+    await expect(page.locator('.day-desk')).not.toContainText('Sensitive.pdf');
+    await expect(page.locator('.sb-follow')).toHaveCount(0);
+    expect(await page.locator('body').getAttribute('data-flashing')).toBeNull();
+    expect(app.issues).toEqual([]);
+});
+
+test('retry a failed library check without sending or losing the selected file or any typing', async ({ page }) => {
+    const report = file('march', 'March.pdf', 'Analysis');
+    const app = await desktop(page, { docs: [report] });
+    await face(page, report.filename).click();
+    const draft = 'Check these monthly numbers';
+    await pane(page).locator('textarea').fill(draft);
+    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await expect(composer(page)).toHaveValue(draft);
+    let offline = true;
+    await page.route(u => u.pathname === '/api/documents', r => offline
+        ? r.fulfill({ status: 503, json: { detail: 'unavailable' } }) : r.fallback());
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    const error = page.locator('.new-chat-error').filter({ hasText: /check your library/ });
+    await expect(error).toBeVisible();
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    await expect(send).toBeDisabled();
+    await composer(page).press('End');
+    await composer(page).pressSequentially(' and total them.');
+    await composer(page).press('Enter');
+    offline = false;
+    await error.getByRole('button', { name: 'Try again' }).click();
+    await expect(send).toBeEnabled();
+    await expect(composer(page)).toHaveValue(draft + ' and total them.');
+    await expect(page.locator('.new-chat-doc')).toContainText(report.filename);
     expect(app.issues).toEqual([]);
 });

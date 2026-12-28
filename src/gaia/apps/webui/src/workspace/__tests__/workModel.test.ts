@@ -227,6 +227,14 @@ describe('follow-up state and project lifecycle', () => {
         expect(withWatch(desk, timed).watches).toHaveLength(0);
     });
 
+    it('does not offer a used file before its owners are known', () => {
+        const docs = [file('tax', { sessions_using: 1 })];
+        const publicChat = chat('paperwork', { document_ids: ['tax'] });
+        expect(workSources([], docs, [], []).publicFiles.size).toBe(0);
+        expect(workSources([{ ...publicChat, private: true }], docs, [], []).publicFiles.size).toBe(0);
+        expect(workSources([publicChat], docs, [], []).publicFiles.has('tax')).toBe(true);
+    });
+
     it('only shows actionable, public follow-ups outside the folder', () => {
         const due = { ...wake, due: now };
         const privateFiles = workSources([chat('alpha'), chat('s', { private: true, document_ids: ['beta'] })],

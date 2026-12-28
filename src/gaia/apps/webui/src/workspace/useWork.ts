@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type RefObject } from 'react';
 import { listDocuments } from '../services/api';
 import { log } from '../utils/logger';
 import { useChatStore } from '../stores/chatStore';
@@ -25,7 +25,7 @@ function watchesLibrary(desk: WorkDesk | null) {
         !p.archived && projects.has(p.id) && p.links.some(l => l.kind === 'document'));
 }
 
-export function useWorkAccess(ready: boolean) {
+export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconnect?: boolean) => void>) {
     const connected = useChatStore((s) => s.backendConnected);
     useEffect(() => useChatStore.subscribe((next, prev) => {
         if (next.currentSessionId === prev.currentSessionId) return;
@@ -34,55 +34,75 @@ export function useWorkAccess(ready: boolean) {
     }), []);
     useEffect(() => {
         if (!ready || !connected) return;
-        const refresh = () => {
-            const work = useWorkStore.getState();
-            if (document.hidden || work.request || work.problem === 'conflict') return;
-            void work.load();
-        };
-        // A different window may have re-indexed a file while this one
-        // was in the background. Read only on return, only for a library
-        // watch, and never overwrite a local edit with an older response.
+        // Recheck new watches against fresh library metadata. The composer
+        // and editor keep their own contents while we verify ownership.
         let pending: AbortController | undefined;
         const resume = async () => {
-            refresh();
-            const work = useWorkStore.getState();
-            const chat = useChatStore.getState();
-            if (document.hidden || !work.sessionsReady || !watchesLibrary(work.desk) ||
-                chat.draftPrivate || chat.sessions.find(s => s.id === chat.currentSessionId)?.private) return;
+            if (document.hidden) return;
             pending?.abort();
             const request = new AbortController();
             pending = request;
-            const timeout = window.setTimeout(() => request.abort(), 8000);
+            let timeout: number | undefined;
+            let failed = false;
+            const before = useWorkStore.getState();
+            useWorkStore.setState({ library: 'checking' });
             try {
+                if (!before.request && before.problem !== 'conflict') await before.load();
+                if (pending !== request) return;
+                const work = useWorkStore.getState();
+                const chat = useChatStore.getState();
+                if (work.unavailable || (!chat.draftDocumentIds.length && !work.request?.file &&
+                    !watchesLibrary(work.desk))) return;
+                timeout = window.setTimeout(() => request.abort(), 8000);
                 const { documents, total } = await listDocuments(request.signal);
-                if (request.signal.aborted || useChatStore.getState().documents !== chat.documents) return;
-                if (!Array.isArray(documents) || documents.length !== total) throw new Error('Incomplete document list');
-                if (!useWorkStore.getState().unavailable) chat.setDocuments(documents);
+                if (pending !== request || useWorkStore.getState().unavailable) return;
+                if (request.signal.aborted || !Array.isArray(documents) || documents.length !== total) {
+                    throw new Error('Incomplete document list');
+                }
+                // Never replace a newer local edit or upload with an older reply.
+                if (useChatStore.getState().documents !== chat.documents) return;
+                if (documents.some(d => d.sessions_using > 0)) {
+                    useWorkStore.setState({ sessionsReady: false });
+                    reloadSessions.current(true);
+                }
+                chat.setDocuments(documents);
             } catch (err) {
-                if (pending === request) log.doc.warn('Could not check followed library items', err);
+                if (pending === request) {
+                    failed = true;
+                    log.doc.warn('Could not check followed library items', err);
+                }
             } finally {
                 window.clearTimeout(timeout);
-                if (pending === request) pending = undefined;
+                if (pending === request) {
+                    pending = undefined;
+                    useWorkStore.setState({ library: failed ? 'failed' : 'ready' });
+                }
             }
         };
-        refresh();
+        const work = useWorkStore.getState();
+        if (!document.hidden && !work.request && work.problem !== 'conflict') void work.load();
         window.addEventListener('focus', resume);
+        window.addEventListener('gaia:check-work-files', resume);
         return () => {
             window.removeEventListener('focus', resume);
+            window.removeEventListener('gaia:check-work-files', resume);
             const active = pending;
             pending = undefined;
             active?.abort();
+            if (active) useWorkStore.setState({ library: 'ready' });
         };
-    }, [ready, connected]);
+    }, [ready, connected, reloadSessions]);
 }
 
 export function useSources() {
     const projects = useWorkStore((s) => s.desk?.projects ?? NONE);
+    const verified = useWorkStore(s => s.library === 'ready' && s.sessionsReady);
     const sessions = useChatStore((s) => s.sessions);
     const documents = useChatStore((s) => s.documents);
     const schedules = useScheduleStore((s) => s.schedules);
-    return useMemo(() => workSources(sessions, documents, schedules, projects),
+    const sources = useMemo(() => workSources(sessions, documents, schedules, projects),
         [sessions, documents, schedules, projects]);
+    return useMemo(() => verified ? sources : { ...sources, publicFiles: new Set<string>() }, [verified, sources]);
 }
 
 export function useActivity(): Activity {

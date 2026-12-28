@@ -76,6 +76,18 @@ describe('edits shared by windows', () => {
         }
     });
 
+    it('lets two focus events await the same fresh profile before checking linked files', async () => {
+        let answer!: () => void;
+        api.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({ ...blank(), revision: 4 }); }));
+        const first = getState().load();
+        const other = getState().load();
+        expect(api).toHaveBeenCalledTimes(1);
+        expect(other).toBe(first);
+        answer();
+        await other;
+        expect(getState().desk?.revision).toBe(4);
+    });
+
     it('does not let a delayed refresh roll back a save', async () => {
         let release!: () => void;
         api.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(blank()); }));

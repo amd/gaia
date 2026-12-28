@@ -27,6 +27,7 @@ interface WorkState {
     problem: Problem | null;
     unavailable: boolean;
     sessionsReady: boolean;
+    library: 'ready' | 'checking' | 'failed';
     loading: boolean;
     saving: boolean;
     request: WorkRequest | null;
@@ -73,30 +74,36 @@ async function profile(method: 'GET' | 'PUT', body?: WorkDesk) {
 export const useWorkStore = create<WorkState>((set, get) => {
     let writes = Promise.resolve(true);
     let reads = 0;
+    let reading: Promise<void> | undefined;
     let pendingWrites = 0;
     let pendingEdits = 0;
+    const refresh = async () => {
+        const request = ++reads;
+        set({ loading: true });
+        try {
+            const desk = await profile('GET');
+            if (request !== reads) return;
+            const previous = get().desk;
+            set({ desk: previous?.revision === desk.revision ? previous : desk, loading: false, unavailable: false, problem: null });
+        } catch (err) {
+            if (request !== reads) return;
+            const unavailable = status(err) === 403;
+            if (!unavailable) log.ui.warn('Could not load My work', status(err));
+            set({ loading: false, unavailable, problem: unavailable ? null : 'load',
+                ...(unavailable && noAccess) });
+        }
+    };
     return {
-        desk: null, problem: null, unavailable: false, sessionsReady: false, loading: false, saving: false, request: null,
+        desk: null, problem: null, unavailable: false, sessionsReady: false, library: 'ready', loading: false, saving: false, request: null,
         open: (request = {}) => set({ request }),
         close: () => set({ request: null }),
         held: false, jump: null, draftProject: null, drafting: false,
         reveal: (jump) => set({ jump }),
-        load: async () => {
-            if (get().loading || pendingWrites) return;
-            const request = ++reads;
-            set({ loading: true });
-            try {
-                const desk = await profile('GET');
-                if (request !== reads) return;
-                const previous = get().desk;
-                set({ desk: previous?.revision === desk.revision ? previous : desk, loading: false, unavailable: false, problem: null });
-            } catch (err) {
-                if (request !== reads) return;
-                const unavailable = status(err) === 403;
-                if (!unavailable) log.ui.warn('Could not load My work', status(err));
-                set({ loading: false, unavailable, problem: unavailable ? null : 'load',
-                    ...(unavailable && noAccess) });
-            }
+        load: () => {
+            if (get().loading && reading) return reading;
+            if (pendingWrites) return Promise.resolve();
+            reading = refresh();
+            return reading;
         },
         save: (change, background) => {
             if (!get().desk || get().problem === 'conflict') return Promise.resolve(false);

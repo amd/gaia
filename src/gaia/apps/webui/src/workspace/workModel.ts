@@ -64,7 +64,9 @@ export function workSources(sessions: Session[], documents: Document[], schedule
     const publicFiles = new Set<string>();
     for (const doc of documents) {
         docs.set(doc.id, doc);
-        if (!hidden.has(doc.id) || shared.has(doc.id)) publicFiles.add(doc.id);
+        // A new library reply can precede the owner's chat list. Unknown
+        // ownership is not evidence that this is a public document.
+        if (shared.has(doc.id) || (!hidden.has(doc.id) && !(doc.sessions_using > 0))) publicFiles.add(doc.id);
     }
     const first = new Map<string, string>();
     const repeatedTitles = new Set<string>();

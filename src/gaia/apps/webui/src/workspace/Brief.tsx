@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { visibleName } from '../utils/calendarApproval.core';
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, FileText } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { useChatStore } from '../stores/chatStore';
+import { useWorkStore } from '../stores/workStore';
 import type { WorkLink } from '../types/api.gen';
 import { useDesk, type Page } from './deskContext';
 import { useCollectedAnswers } from './Exchanges';
@@ -26,24 +27,40 @@ export function Brief({ page }: { page: Extract<Page, { view: 'brief' }> }) {
         : t.bare('work.filePrompt'));
     const [docs, setDocs] = useState<string[]>(() => page.file ? [page.file] : []);
     const [keep, setKeep] = useState(true);
+    const question = useRef<HTMLTextAreaElement>(null);
+    const appended = useRef(false);
+    useLayoutEffect(() => {
+        const box = question.current;
+        if (!appended.current || !box) return;
+        appended.current = false;
+        box.focus({ preventScroll: true });
+        box.setSelectionRange(text.length, text.length);
+        box.scrollTop = box.scrollHeight;
+        box.scrollIntoView?.({ block: 'nearest' });
+    }, [text]);
     const links = project?.links ?? EMPTY;
     const choices = useMemo(() => links.filter((l) => l.kind === 'document'), [links]);
     const { excerpts, error, retry } = useCollectedAnswers(links);
+    const checking = useWorkStore(s => s.library !== 'ready');
     const invalid = docs.some((id) => {
         const doc = index.docs.get(id);
         return !doc || !readyFile(doc);
     });
     const add = (value: string) => {
         dirty(true);
+        appended.current = true;
         setText((current) => [current.trimEnd(), value].filter(Boolean).join('\n\n'));
     };
-    if (!project && !file) return <p role="alert">{t('work.unavailable')}</p>;
+    // A refresh may remove the source while the user is mid-sentence.
+    // Never drop the text or detach a selected file behind their back.
+    if (!project && !page.file) return <p role="alert">{t('work.unavailable')}</p>;
     return <section className="work-sheet work-brief">
         <span className="work-caption">{t('work.suggestContext')}</span>
-        <h2><bdi>{project?.name || (file && visibleName(file.filename))}</bdi></h2>
-        {file && <small><bdi>{visibleName(file.filepath)}</bdi></small>}
+        <h2><bdi>{project?.name || (file && docs.length ? visibleName(file.filename)
+            : docs.length ? t('work.missingAttachment') : t('work.noFile'))}</bdi></h2>
+        {file && docs.length > 0 && <small><bdi>{visibleName(file.filepath)}</bdi></small>}
         <p className="work-hint">{t('work.chooseContext')}</p>
-        <textarea data-focus rows={6} aria-label={t('work.suggestContext')} dir="auto" value={text}
+        <textarea ref={question} data-focus rows={6} aria-label={t('work.suggestContext')} dir="auto" value={text}
             onChange={(e) => { dirty(true); setText(e.target.value); }} />
         {project?.notes && <button className="work-secondary" type="button"
             disabled={text.includes(project.notes)} onClick={() => add(project.notes)}>
@@ -77,9 +94,13 @@ export function Brief({ page }: { page: Extract<Page, { view: 'brief' }> }) {
             <input type="checkbox" checked={keep} onChange={() => setKeep(!keep)} />
             {t('work.collectChat')}
         </label>}
-        {invalid && <p role="alert">{t('work.unavailable')}</p>}
+        {invalid && <div role="alert" className="work-status">
+            <span>{t('work.unavailable')}</span>
+            {page.file && <button type="button" className="work-secondary"
+                onClick={() => { dirty(true); setDocs([]); }}>{t('work.continueWithout')}</button>}
+        </div>}
         <div className="work-actions">
-            <button type="button" className="work-primary" disabled={invalid || !text.trim()}
+            <button type="button" className="work-primary" disabled={invalid || (!!docs.length && checking) || !text.trim()}
                 onClick={() => prepare(text, docs, keep && !draftPrivate && !project?.archived ? project?.id : undefined)}>
                 {t('work.toComposer')}<ArrowUpRight size={15} />
             </button>

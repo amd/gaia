@@ -20,10 +20,13 @@ export function useDialogFocus(
     containerRef: RefObject<HTMLElement | null>,
     isOpen: boolean,
     initialFocus?: () => HTMLElement | null | undefined,
+    whenOpenerGone?: () => HTMLElement | null,
 ): void {
     const initialRef = useRef(initialFocus);
+    const fallback = useRef(whenOpenerGone);
     useEffect(() => {
         initialRef.current = initialFocus;
+        fallback.current = whenOpenerGone;
     });
 
     // Read during render, before React commits: an `autoFocus` child takes
@@ -55,7 +58,9 @@ export function useDialogFocus(
             // Don't steal focus from something the close moved it to (e.g. the composer).
             const active = document.activeElement;
             const lost = !active || active === document.body || container?.contains(active);
-            if (lost && previous?.isConnected) previous.focus();
+            if (!lost) return;
+            if (previous?.isConnected && previous !== document.body) previous.focus();
+            else fallback.current?.()?.focus({ preventScroll: true });
         };
     }, [containerRef, isOpen]);
 }

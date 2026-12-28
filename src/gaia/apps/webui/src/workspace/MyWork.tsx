@@ -84,7 +84,7 @@ export function MyWork({ onOpen, onPrepare }: {
     onPrepare: (text: string, docs: string[], project?: string) => boolean;
 }) {
     const t = useT();
-    const { desk, request, saving, loading, problem, load, save, close, held, reveal } = useWorkStore();
+    const { desk, request, saving, loading, problem, library, load, save, close, held, reveal } = useWorkStore();
     const ready = useWorkStore((s) => s.sessionsReady);
     const [trail, setTrail] = useState<Page[]>(() => [firstPage(request)]);
     const page = trail[trail.length - 1];
@@ -138,7 +138,11 @@ export function MyWork({ onOpen, onPrepare }: {
     };
     const exit = () => confirm ? setConfirm(null) : guard(back);
     useFocusTrap(dialog, true);
-    useDialogFocus(dialog, true, () => search.current);
+    // Completing the last follow-up removes the shortcut that opened us.
+    // Leave the cursor in the draft if that control is no longer present.
+    useDialogFocus(dialog, true, () => search.current, () =>
+        document.querySelector<HTMLElement>('.composer-input:not(:disabled)') ??
+        document.querySelector<HTMLElement>('.sb-nav-item[data-destination="my-work"]'));
     useEscapeToClose(true, exit);
     const first = useRef(true);
     useEffect(() => {
@@ -203,6 +207,11 @@ export function MyWork({ onOpen, onPrepare }: {
                         {tab === 'watching' && changed && <span className="work-dot" role="img" aria-label={t('work.reason.changed')} />}
                     </button>)}
                 </nav>}
+                {library === 'failed' && <div role="alert" className="work-status">
+                    <span>{t('work.libraryFailed')}</span>
+                    <button type="button" className="work-secondary"
+                        onClick={() => window.dispatchEvent(new Event('gaia:check-work-files'))}>{t('agentNotice.retry')}</button>
+                </div>}
                 {problem && <div role="alert" className="work-status">
                     <span>{t(`work.problem.${problem}`)}</span>
                     <button type="button" className="work-secondary" onClick={() => void load()} disabled={loading}>{t('work.reload')}</button>

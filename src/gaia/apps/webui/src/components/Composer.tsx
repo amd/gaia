@@ -49,6 +49,8 @@ interface ComposerProps {
     answering?: boolean;
     /** Blocks typing and sending, with the reason shown as the placeholder. */
     disabledReason?: string | null;
+    /** The draft can still be edited while a selected file needs attention. */
+    submitBlock?: string;
     /** GAIA is starting: typing and sending work (the message waits), and only the plus menu is off. */
     starting?: boolean;
     /** The first send owns the files until a chat opens. Text follow-ups may still queue. */
@@ -87,7 +89,7 @@ export { MAX_MESSAGE_CHARS };
 
 export function Composer({
     value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
-    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
+    placeholder, autoFocus, inputRef, submitBlock, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
@@ -124,7 +126,7 @@ export function Composer({
     const selectionBlock = useElementChipsBlock(streaming || starting || waitingMessages);
     const pageWaiting = !answering && (streaming || creatingChat || waitingMessages)
         && browserPaneApi() && hasGaiaBrowserCommand(sentText);
-    const chipsBlock = selectionBlock ?? (pageWaiting ? t('browserPane.block.streaming') : null);
+    const chipsBlock = submitBlock ?? selectionBlock ?? (pageWaiting ? t('browserPane.block.streaming') : null);
     // A refused file would silently vanish on send, so it must be removed first.
     const showSummary = manyErrors && !batchOpen;
     // Put failures first on the shelf without changing the order sent to GAIA.

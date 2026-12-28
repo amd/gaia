@@ -1666,7 +1666,12 @@ for (const locale of ['en', 'ar']) {
         const menu = page.getByRole('menu');
         await expect(menu).toBeVisible();
         await expect(menu).toHaveCSS('opacity', '1');
-        await expect(menu.getByRole('menuitem')).toHaveCount(6);
+        await expect(menu.getByRole('menuitem')).toHaveCount(8);
+        // Arabic also shows the English control name, in its own bidi isolate.
+        const actions = locale === 'ar'
+            ? [/إضافة إلى مشروع.*Add to project/, /تابع هذا.*Keep an eye on this/]
+            : [/^Add to project$/, /^Keep an eye on this$/];
+        for (const name of actions) await expect(menu.getByRole('menuitem', { name })).toBeVisible();
         const idEl = menu.locator('.sb-row-menu-id');
         await expect(idEl).toHaveAttribute('dir', 'ltr');
         await expect(idEl).toHaveCSS('direction', 'ltr');

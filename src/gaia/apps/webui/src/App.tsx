@@ -1223,7 +1223,7 @@ function App() {
     const mainUiUp = !showStartup && setup.state !== 'needed' && setup.state !== 'backendDown';
     if (mainUiUp) mainUiShownRef.current = true;
     useEffect(() => { if (mainUiUp) void warmPages(); }, [mainUiUp]);
-    useWorkAccess(mainUiUp && !damagedFile && !signInRequired);
+    useWorkAccess(mainUiUp && !damagedFile && !signInRequired, reloadSessions);
 
     // A remount on the same screen can already belong to a newer request.
     // Release only on navigation or an explicit New chat.

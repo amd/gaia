@@ -110,6 +110,24 @@ describe('NewChat and the document library', () => {
         expect(attached).toHaveTextContent('notes.md');
     });
 
+    it('keeps a deleted library item removable without losing the other file or the draft', async () => {
+        const onSend = vi.fn();
+        render(<NewChat onSend={onSend} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Attach all 2' }));
+        const input = screen.getByRole('textbox');
+        fireEvent.change(input, { target: { value: 'Use the available report' } });
+        act(() => useChatStore.getState().setDocuments([docs[0]]));
+        expect(screen.getByText('Remove unavailable files before sending.')).toBeVisible();
+        const submit = screen.getByRole('button', { name: 'Send' });
+        expect(submit).toBeDisabled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onSend).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: "Don't attach notes.md" }));
+        expect(input).toHaveValue('Use the available report');
+        expect(useChatStore.getState().draftDocumentIds).toEqual(['d1']);
+        expect(submit).toBeEnabled();
+    });
+
     it('lets one attached document be dropped again', async () => {
         useChatStore.setState({ draftDocumentIds: ['d1', 'd2'] });
         render(<NewChat onSend={vi.fn()} />);
