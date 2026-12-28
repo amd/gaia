@@ -3,6 +3,12 @@
 
 import type { Session } from '../types';
 
+/** A delayed completion is evidence of a turn's outcome, not a new
+ * privacy choice. Leave the chat's settings and files to the list poll. */
+export function turnOutcome({ last_run_status, unread }: Session) {
+    return { last_run_status, unread };
+}
+
 /** Compare two server snapshots in order, without building a string of every
  * title and file ID on every poll. */
 export function sameChatList(previous: readonly Session[], next: readonly Session[]): boolean {

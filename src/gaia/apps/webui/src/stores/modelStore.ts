@@ -7,7 +7,7 @@ import { forgetModelChecks } from './modelNeededStore';
 import { create } from 'zustand';
 import * as api from '../services/api';
 import { readModels } from '../services/modelReads';
-import { useChatStore } from './chatStore';
+import { startSessionRead, useChatStore } from './chatStore';
 import { log } from '../utils/logger';
 import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
@@ -230,10 +230,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
         const active = await api.selectModel(model);
         dismissedRestore = null;
         // Sessions name the model they run; refetch so the chip doesn't lag a poll behind.
+        const read = startSessionRead();
         let sessions: Session[] | null = null;
         try {
             const refreshed = await api.listSessions();
-            if (!refreshed.partial) sessions = refreshed.sessions;
+            if (!refreshed.partial && refreshed.sessions.length === refreshed.total) sessions = refreshed.sessions;
         } catch (err) {
             log.system.error('Could not refresh chats after a model switch; the next poll will', err);
         }
@@ -246,7 +247,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
             watchPickLoad(model, set);
         }
         // An empty list has no model to report, and must not wipe the sidebar.
-        if (sessions?.length) useChatStore.getState().setSessions(sessions);
+        if (sessions?.length) useChatStore.getState().setSessions(sessions, read);
     },
     queue: (model) => {
         set({ queued: model, queueError: null });
@@ -308,8 +309,9 @@ export async function syncModelAfterSettingChange(before?: string | null): Promi
         watchPickLoad(active.model, useModelStore.setState);
     }
     try {
-        const { sessions, partial } = await api.listSessions();
-        if (!partial && sessions.length) useChatStore.getState().setSessions(sessions);
+        const read = startSessionRead();
+        const { sessions, total, partial } = await api.listSessions();
+        if (!partial && sessions.length && sessions.length === total) useChatStore.getState().setSessions(sessions, read);
     } catch (err) {
         log.system.error('Could not refresh chats after a model setting change; the next poll will', err);
     }

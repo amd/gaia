@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { draftChoices, startDocumentRead, useChatStore } from '../chatStore';
+import { draftChoices, restoreDraftChoices, startDocumentRead, useChatStore } from '../chatStore';
 import type { AgentStep, Document } from '../../types';
 
 describe('document replies shared by the composer, chat and library', () => {
@@ -27,6 +27,20 @@ describe('document replies shared by the composer, chat and library', () => {
         releaseDraftChoices();
         expect(names()).toEqual([]);
         setDocuments([]);
+    });
+
+    it('keeps the newer upload and its temporary label together when merging draft choices', () => {
+        const { addDraftDocuments, clearDraftDocuments } = useChatStore.getState();
+        const older = { ...draftChoices(), draftDocumentIds: ['previous'] };
+        addDraftDocuments(['current'], [{ id: 'current', name: 'Estimate.pdf' }]);
+        restoreDraftChoices(older, false);
+        expect(draftChoices().draftDocumentIds).toEqual(['current']);
+        expect([...useChatStore.getState().draftUploadNames]).toEqual([['current', 'Estimate.pdf']]);
+        clearDraftDocuments();
+        restoreDraftChoices(older, false);
+        expect(draftChoices().draftDocumentIds).toEqual(['previous']);
+        expect(useChatStore.getState().draftUploadNames.size).toBe(0);
+        clearDraftDocuments();
     });
 
     it('accepts newer results in either response order', () => {

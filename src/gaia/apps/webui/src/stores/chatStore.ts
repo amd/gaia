@@ -311,7 +311,7 @@ interface ChatState {
     currentSessionId: string | null;
     /** IDs of sessions whose backend delete is in flight; polls must not resurrect them. */
     pendingDeleteIds: string[];
-    setSessions: (sessions: Session[]) => void;
+    setSessions: (sessions: Session[], read?: number) => void;
     setCurrentSession: (id: string | null) => void;
     addSession: (session: Session) => void;
     removeSession: (id: string) => void;
@@ -613,6 +613,24 @@ export function startDocumentRead(): number {
     return ++documentRead;
 }
 
+// A poll and both model pickers read the same list. Even an unchanged
+// poll confirms privacy, so an older reply must not restore a public row
+// and cause savePrivacy to persist messages waiting in a private chat.
+let sessionRead = 0;
+let appliedSessionRead = 0;
+export function startSessionRead(): number {
+    return ++sessionRead;
+}
+
+/** Return the revision being replaced, or null if a newer read or a
+ * local privacy change already took effect. A failed read changes nothing. */
+export function acceptSessionRead(read: number): number | null {
+    if (read < appliedSessionRead) return null;
+    const previous = appliedSessionRead;
+    appliedSessionRead = read;
+    return previous;
+}
+
 export const useChatStore = create<ChatState>((set, get) => ({
     agents: [],
     setAgents: (agents) => set({ agents }),
@@ -699,8 +717,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set({ queuesReturningToDraft });
         return saved;
     },
-    setSessions: (sessions) =>
+    setSessions: (sessions, read = startSessionRead()) =>
         set((state) => {
+            if (acceptSessionRead(read) === null) return state;
             savePrivacy(state.messageQueues, sessions);
             // Filter out any sessions that are pending backend deletion so poll
             // results don't resurrect sessions the user already deleted.
@@ -761,7 +780,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     updateSessionInList: (id, updates) =>
         set((state) => {
             const sessions = state.sessions.map((s) => (s.id === id ? { ...s, ...updates } : s));
-            savePrivacy(state.messageQueues, sessions);
+            if (updates.private !== undefined) {
+                appliedSessionRead = startSessionRead();
+                savePrivacy(state.messageQueues, sessions);
+            }
             return { sessions };
         }),
     addPendingDelete: (id) =>

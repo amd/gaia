@@ -33,7 +33,7 @@ import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
 import { hasPickedElements, usePickedElementsStore } from './stores/pickedElementsStore';
 import { hasGaiaBrowserCommand } from './utils/builtinCommands';
-import { draftChoices, researchOn, restoreDraftChoices, useChatStore } from './stores/chatStore';
+import { acceptSessionRead, draftChoices, researchOn, restoreDraftChoices, startSessionRead, useChatStore } from './stores/chatStore';
 import { isResearchMessage } from './utils/research';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
@@ -590,7 +590,7 @@ function App() {
     // ── Chats ───────────────────────────────────────────────────────────
     const [chatListState, setChatListState] = useState<ChatListState>('loading');
     // Keep the last server snapshot separate from optimistic edits in the store.
-    const previousList = useRef<Session[] | null>(null);
+    const previousList = useRef<{ read: number; list: Session[] } | null>(null);
     /** The ids the server listed last time; a chat created here since is not yet among them. */
     const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
@@ -621,6 +621,7 @@ function App() {
                 cancel();
                 failed(new Error('Timed out loading chats'));
             }, CHAT_LIST_TIMEOUT_MS);
+            const read = startSessionRead();
             return api.listSessions(until ? AbortSignal.any([signal, until]) : signal)
                 .then(({ sessions: list, total, partial }) => {
                     if (signal.aborted) return false;
@@ -629,6 +630,8 @@ function App() {
                     const store = useChatStore.getState();
                     // Never wipe a populated list on a transient empty reply.
                     if (loaded && !list.length && store.sessions.length) return verified(false);
+                    const previous = acceptSessionRead(read);
+                    if (previous === null) return false;
                     // A moving list cannot resolve a startup link, confirm
                     // deletion or relax privacy. Apply only tighter privacy
                     // until a complete read reconciles the whole sidebar.
@@ -637,14 +640,21 @@ function App() {
                         verified(false);
                         const hidden = new Set(list.filter((s) => s.private).map((s) => s.id));
                         if (store.sessions.some((s) => !s.private && hidden.has(s.id))) {
-                            setSessions(store.sessions.map((s) => hidden.has(s.id) ? { ...s, private: true } : s));
+                            setSessions(store.sessions.map((s) => hidden.has(s.id) ? { ...s, private: true } : s), read);
                         }
                         previousList.current = null;
                         return false;
                     }
                     if (!loaded) setChatListState('ready');
                     loaded = true;
-                    if (previousList.current && sameChatList(previousList.current, list)) return verified(true);
+                    // A model refresh or a privacy toggle between polls may
+                    // have changed the store even if the server list matches.
+                    const prior = previousList.current;
+                    if (prior?.read === previous && sameChatList(prior.list, list)) {
+                        prior.read = read;
+                        return verified(true);
+                    }
+                    previousList.current = { read, list };
                     const ids = new Set(list.map((s) => s.id));
                     const openId = store.currentSessionId;
                     if (openId && listedIds.current.has(openId) && !ids.has(openId)) {
@@ -653,8 +663,7 @@ function App() {
                     // A chat created during this read keeps its privacy flag until the server lists it.
                     const local = store.sessions.filter((s) => !listedIds.current.has(s.id) && !ids.has(s.id));
                     listedIds.current = ids;
-                    previousList.current = list;
-                    setSessions(local.length ? [...local, ...list] : list);
+                    setSessions(local.length ? [...local, ...list] : list, read);
                     verified(true);
                     // Another window or the TUI switched models: re-read it, or the footer and picker go stale.
                     const picked = useModelStore.getState().active?.model;

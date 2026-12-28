@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
+import { turnOutcome } from '../utils/sessionList';
 import {
     selectPromptingSessionIds,
     useAlertSettings,
@@ -123,7 +124,7 @@ export function useChatAlerts(): void {
             // The list polls every 5 s; the banner needs this turn's outcome now.
             api.getSession(sessionId)
                 .then((fresh: Session) => {
-                    useChatStore.getState().updateSessionInList(sessionId, fresh);
+                    useChatStore.getState().updateSessionInList(sessionId, turnOutcome(fresh));
                     const { title, body } = alertText(event, fresh, t);
                     showBanner(sessionId, title, body);
                 })
