@@ -1324,6 +1324,61 @@ TEST(LearningRoutine, AnExecutionLimitWinsOverEarlierVerificationAndTestOrder) {
               std::string::npos);
 }
 
+TEST(LearningRoutine, PastedChangeTitlesAreEvidenceRatherThanRequestsForCodeWork) {
+    const std::vector<UserSignal> saved{{"runner","pytest",true,"p"},{"package","pnpm",true,"j"},
+                                        {"order","test-first",true,"t"}};
+    for (const auto* q : {"Rewrite this title in plain language: fix(ui): update panel.ts (#12)",
+                          "Shorten this release note.\nPatch the Python parser in preview.py.",
+                          "Could you reword this subject line?\r\nfix(db): repair store.cpp"}) {
+        EXPECT_TRUE(UserPractice::codingTask(q).empty()) << q;
+        EXPECT_TRUE(UserPractice::context(q, saved).empty()) << q;
+    }
+    const std::string fix = "Fix the rounding bug in tax.py.";
+    const auto expected = UserPractice::context(fix, saved);
+    ASSERT_NE(expected.find("pytest"), std::string::npos);
+    for (const auto* note : {"\nContext: feat(ui): add npm command (#21)",
+                             "\r\nRelated change: build JS with yarn instead of npm (#123)",
+                             "\nBackground: fix(test)!: run unittest after switching branches"}) {
+        EXPECT_EQ(UserPractice::context(fix + note, saved), expected) << note;
+        EXPECT_EQ(UserPractice::codingTask(fix + note), "code-fix");
+    }
+    EXPECT_EQ(UserPractice::codingTask("Rewrite the title component in app.ts: add a label."), "code-feature");
+    for (const auto* limit : {"\nContext: Do not run tests.", "\nBackground: Use unittest instead.",
+                              "\nRelated change: fix(ui): example\nDo not run tests.",
+                              "\nNever run tests.\nContext: fix(ui): example"})
+        EXPECT_EQ(UserPractice::context(fix + limit, saved).find("pytest"), std::string::npos) << limit;
+}
+
+TEST(LearningRoutine, ActualConstraintsSurviveAReferenceAndStylesStayOutOfHeadlines) {
+    const std::vector<UserSignal> saved{{"runner","pytest",true,"p"},{"order","test-first",true,"t"}};
+    const std::string fix = "Fix the rounding bug in tax.py.\n";
+    for (const auto* tail : {"Context: constraint: do not run tests.",
+                             "Related commit: fix(ui): show a grid. Don't run tests.",
+                             "Reference: feat(db): new code. Use unittest.",
+                             "Background: use unittest (#123)",
+                             "Context: Do not run tests for this ticket (#42)"})
+        EXPECT_EQ(UserPractice::context(fix + tail, saved).find("pytest"), std::string::npos) << tail;
+    EXPECT_NE(UserPractice::context(fix + "Related commit: Update npm in panel.ts", saved).find("pytest"),
+              std::string::npos);
+    const std::vector<UserSignal> style{{"format","bullets",true,"f"},{"length","detail",true,"l"}};
+    for (const auto* q : {"Rewrite this title:\nFix tax.py\nReturn only JSON. No bullets.",
+                          "Turn this commit message into a headline: Improve the account model."})
+        EXPECT_TRUE(UserPractice::context(q, style).empty()) << q;
+    EXPECT_NE(UserPractice::context(fix + "Background: feat(api): ship a JS-only SDK (#23)", saved)
+              .find("pytest"), std::string::npos);
+    EXPECT_EQ(UserPractice::context(fix + "Related commit: fix(core): only use unittest", saved)
+              .find("pytest"), std::string::npos);
+    UserSignal old{"runner","unittest",true,"chat"};
+    EXPECT_FALSE(UserPractice::reviewStored(old, "Always use the title: Use unittest."));
+    const auto cite = fix + "Related commit: fix(db): repair filter. ";
+    EXPECT_TRUE(UserPractice::context(cite + "Return only JSON.", style).empty());
+    EXPECT_TRUE(UserPractice::context(cite + "Read-only.", saved).empty());
+    EXPECT_TRUE(UserPractice::codingTask(cite + "Read-only.").empty());
+    EXPECT_TRUE(UserPractice::extract("Use this title: Always use unittest.").empty());
+    EXPECT_TRUE(UserPractice::extract("Always use this heading: We use pnpm.").empty());
+    EXPECT_FALSE(UserPractice::extract("Always use pytest.").empty());
+}
+
 TEST(LearningRoutine, OnlySyntaxRequestsWithARelevantDefaultGetTheDraftCue) {
     const std::vector<UserSignal> habits{{"runner", "pytest", true, "test"}, {"package", "pnpm", true, "deps"},
                                          {"validation", "run", true, "verify"}};

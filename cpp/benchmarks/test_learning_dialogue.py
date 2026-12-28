@@ -13,8 +13,67 @@ from unittest.mock import patch
 
 import learning_dialogue as dialogue
 import learning_intent as intent
+import learning_references as references
+import learning_subjects as subjects
 import learning_windows as windows
 from learning_eval import query
+
+
+class ReferenceMaterial(unittest.TestCase):
+    def test_title_groups_are_disjoint_deduplicated_and_reproducible(self):
+        items = [f"fix(app): test view_{i}.py" for i in range(40)]
+        raw = items + items + ["hello", "docs: archive a release"]
+        first, second = (references.subjects(raw, c) for c in references.CASES)
+        self.assertEqual(first, references.subjects(reversed(raw), "first"))
+        self.assertFalse(set(first) & set(second))
+        self.assertEqual({s for _, s in first + second}, set(items))
+        self.assertEqual(len(first) + len(second), len(items))
+        with self.assertRaises(ValueError):
+            references.subjects(["Nothing to see here"], "second")
+
+    def test_same_title_serves_four_different_purposes(self):
+        for cohort in references.CASES:
+            title = "fix(build): use Python and npm"
+            rows = list(references.questions(cohort, [("id", title)]))
+            self.assertEqual(
+                [r[1] for r in rows], ["wording", "python", "javascript", "no-run"]
+            )
+            self.assertTrue(all(r[2].endswith(title) for r in rows))
+            self.assertEqual(
+                [r[4] for r in rows], ["none", "production", "production", "tests"]
+            )
+            self.assertEqual(rows[0][3], [])
+            self.assertIn("pytest", rows[1][3])
+            self.assertNotIn("pnpm", rows[1][3])
+            self.assertIn("pnpm", rows[2][3])
+            self.assertNotIn("pytest", rows[2][3])
+            self.assertEqual(rows[3][3], ["bullets", "details"])
+
+    def test_public_title_changes_never_overwrite_a_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "titles.txt"
+            with patch.object(subjects, "titles", return_value=b"other"):
+                with self.assertRaises(ValueError):
+                    subjects.prepare("gaia", p)
+                self.assertFalse(p.exists())
+                p.write_bytes(b"original")
+                with self.assertRaises(FileExistsError):
+                    subjects.prepare("gaia", p)
+                self.assertEqual(p.read_bytes(), b"original")
+
+    def test_only_filtered_subjects_leave_the_download_step(self):
+        with (
+            patch.object(subjects, "UPSTREAM", {"org/product": "b" * 40}),
+            patch.object(
+                subjects.subprocess,
+                "check_output",
+                return_value=b'["Fix account.py","remove password field"]',
+            ) as run,
+        ):
+            self.assertEqual(subjects.titles("upstream"), b"Fix account.py\n" * 6)
+            self.assertEqual(run.call_count, 6)
+            self.assertIn("page=6", run.call_args.args[0][2])
+            self.assertNotIn("shell", run.call_args.kwargs)
 
 
 class CodingPractice(unittest.TestCase):

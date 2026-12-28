@@ -173,7 +173,7 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 #stability .q4grid th:first-child{width:22%}
 #stability .q4grid th:nth-child(2){width:29%}
 #stability span.loss{font-weight:700;color:var(--bad)}
-#overlap .path{margin-bottom:18px}
+#overlap .path,#commit-titles .path{margin-bottom:18px}
 @media(max-width:760px){
  #stability .q4grid,#stability .q4grid :is(tbody,tr,td){display:block;width:auto}
  #stability .q4grid thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -492,12 +492,13 @@ draw();
 <div class="scroll"><table class="q4grid"><thead><tr><th>What could go wrong?</th><th>What the test found</th><th>What it means for a user</th></tr></thead><tbody>
 <tr><td><a href="#replayed-history">One project borrows another’s rules</a></td><td class="gain">26,050 / 26,050 checks passed in 256 projects</td><td>Opposing tool choices stayed separate. The test read what Gaia sent to a scripted responder.</td></tr>
 <tr><td><a href="#overlap">A slow reply reverses a correction</a></td><td class="gain">551 mistakes → 0 in 1,728 checks</td><td>Four chats changed the same project. We checked the choice again after a full restart and after undo.</td></tr>
+<tr><td><a href="#commit-titles">Pasted text triggers the wrong skill</a></td><td class="gain">30.4% → 96.7% correct on 415 fresh titles</td><td>Rewriting a headline did not trigger coding advice. Some wording in older titles still suppressed useful reminders on code tasks.</td></tr>
 <tr><td><a href="#field-confusion">A familiar file changes meaning</a></td><td class="gain">72 wrong shortcuts → 0</td><td>Gaia rechecks a suspect shortcut when previously linked columns stop agreeing. A different kind of change can still escape that check.</td></tr>
 <tr><td><a href="#overflow">New work crowds out useful skills</a></td><td class="gain">480 of 550 available, up from 384</td><td>Recent reuse helps a skill survive. The library holds 512 entries. A missing method means doing the work again.</td></tr>
 <tr><td><a href="#extreme">History fills the prompt or the disk</a></td><td>1 million simulated sessions, <span class="loss">3.76 GB on disk</span></td><td>The longest system message stayed the same size in this run. Chat storage still grows. The profile contained about 523 million tokens of saved text.</td></tr>
 <tr><td><a href="#history-live">The model ignores the right reminder</a></td><td>Live Qwen4 scored <b>35 / 40</b> with long history and <b>30 / 40</b> with a short history</td><td>The longer history gained five successes overall, lost three earlier successes and used <span class="loss">9.2% more tokens</span>. Visible answers began 1.96 seconds later at the median.</td></tr>
 </tbody></table></div>
-<p class="small">These tests ask different questions. The first five rows check the native memory and tool logic with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
+<p class="small">These tests ask different questions. The first six rows check the native memory and tool logic with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
 </article>
 <p class="kicker">Heavy use · memory and restarts</p>
 <h2>Does a year of work drown out a new instruction?</h2>
@@ -762,6 +763,37 @@ draw();
 <p>Each build saved 5,376 turns using 576 native processes. The maximum system message stayed at 15,987 bytes. Total message bytes across all calls rose 0.02%. The temporary profile grew from 12.63 to 13.15 MB (+4.1%). Storing missing corrections costs some disk space even when it barely changes what the model reads.</p>
 <p>We changed Python test runners and JavaScript package managers in both directions. We repeated twelve switch phrases, twelve exceptions and six withdrawal phrases across projects. The histories included up to 15 prior replies and 15,820 records from NYC 311 and flight data. A scripted responder let us check the new note beside the current question separately from older messages. This measures memory selection. It does not tell us whether a model will follow a note when old messages disagree.</p>
 <p>Gaia recognizes a limited set of intentions. An unfamiliar instruction can still go unrecorded. We caught a rule that also suppressed “Never assume test first” and “Assume no background knowledge”. After narrowing it to named tools, all 1,350 checks in eleven earlier scenarios passed again. Removing an assumption is reversible. Explicitly resetting a category clears its older choices.</p></details>
+</article>
+<article class="box pad space" id="commit-titles">
+<p class="kicker">A technical phrase can be part of a quote · 518 real titles from seven projects</p>
+<h3>Does pasting a change description make Gaia think it should write code?</h3>
+<p class="takeaway"><b>It used to bring the wrong habits into the conversation.</b> On 415 fresh titles, the right reminder or deliberate silence rose from 30.4% to 96.7%. The revision kept every previously correct decision. These are checks of instructions sent to the model. The script did not grade live answers or code.</p>
+<div class="path" aria-label="How Gaia separates a request from its background">
+<div><h3>A familiar phrase</h3><p>Imagine a change titled “Update npm in the web client.” The project normally uses pnpm and follows a test-first workflow.</p></div><span aria-hidden="true">→</span>
+<div><h3>Ask for wording</h3><p>“Shorten this title.” The job is editing a sentence. A reminder to write tests or use bullets would get in the way.</p></div><span aria-hidden="true">→</span>
+<div><h3>Ask for code</h3><p>“Fix the Python parser.” The same title is a related commit. The Python test preference should still apply.</p></div><span aria-hidden="true">→</span>
+<div><h3>Set a limit</h3><p>“Write tests. Do not run them.” This is a test-writing task. A saved preference must not push the model to run a command.</p></div>
+</div>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Same titles, different requests</th><th>Original</th><th>Revised</th><th>Gain in accuracy</th></tr></thead><tbody>
+<tr><td>Edit a title</td><td class="loss">7 / 518 (1.4%)</td><td class="gain">518 / 518 (100.0%)</td><td class="gain">+98.6 points</td></tr>
+<tr><td>Fix Python code</td><td class="loss">245 / 518 (47.3%)</td><td class="gain">501 / 518 (96.7%)</td><td class="gain">+49.4 points</td></tr>
+<tr><td>Extend a JavaScript or TypeScript module</td><td class="loss">117 / 518 (22.6%)</td><td class="gain">490 / 518 (94.6%)</td><td class="gain">+72.0 points</td></tr>
+<tr><td>Write tests without running them</td><td class="loss">258 / 518 (49.8%)</td><td class="gain">509 / 518 (98.3%)</td><td class="gain">+48.5 points</td></tr>
+</tbody></table></div>
+<details open><summary>How well did it work on new projects?</summary>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Where the titles came from</th><th>Titles</th><th>Original</th><th>Revised</th><th>Gain in accuracy</th></tr></thead><tbody>
+<tr><td>GAIA · used for development</td><td>103</td><td class="loss">122 / 412 (29.6%)</td><td class="gain">412 / 412 (100.0%)</td><td class="gain">+70.4 points</td></tr>
+<tr><td>GAIA · held out</td><td>117</td><td class="loss">110 / 468 (23.5%)</td><td class="gain">462 / 468 (98.7%)</td><td class="gain">+75.2 points</td></tr>
+<tr><td>Six other projects · held out</td><td>298</td><td class="loss">395 / 1,192 (33.1%)</td><td class="gain">1,144 / 1,192 (96.0%)</td><td class="gain">+62.8 points</td></tr>
+<tr><td><b>All fresh titles</b></td><td>415</td><td class="loss">505 / 1,660 (30.4%)</td><td class="gain">1,606 / 1,660 (96.7%)</td><td class="gain">+66.3 points</td></tr>
+<tr><td>All titles, including development</td><td>518</td><td class="loss">627 / 2,072 (30.3%)</td><td class="gain">2,018 / 2,072 (97.4%)</td><td class="gain">+67.1 points</td></tr>
+</tbody></table></div></details>
+<details><summary>What went wrong on the remaining 54 checks?</summary>
+<p>Thirty-two titles still looked like part of the active request. A change about a read-only database component looked like a direction to avoid edits. A note about skipping a release step sounded like a new restriction. Labels alone cannot reliably resolve those cases. Gaia keeps ambiguous text when deciding what advice to offer. The model always receives the complete request.</p>
+<p>The first revision fixed many coding mistakes but still let saved format preferences into a single headline. The expanded study taught five preferences, including bullets and detail, and demonstrated four coding methods twice. It checked the exact set of preferences and the kind of method offered. The method score groups fixes and features. Of 518 requests to edit words, 369 initially received a coding preference. None did after the change. Of 518 requests to write tests without running them, seven initially received a coding preference and none did afterward.</p>
+<p>Each group replayed across new sessions and full process restarts. No example marker appeared in any probe, and no action preceded the first request to the responder. The longest system message stayed at 16,043 bytes. The total text added after the user question fell by 5.1%. This reduced total request bytes by only 0.16%. It is too small to predict a visible speedup.</p>
+<p>The titles came from public histories of <a href="https://github.com/amd/gaia/commits/e3675c9bdcaaa465773a9e5836de6a131e4cc084">GAIA</a>, <a href="https://github.com/nodejs/node/commits/9f4a64fbfc6ceeace5b06f794530b8af88bafca1">Node.js</a>, <a href="https://github.com/pandas-dev/pandas/commits/e398c4f39b69f77267604d3497d8a5d25175c459">pandas</a>, <a href="https://github.com/pnpm/pnpm/commits/08991043ca02981f4050808795716e2282fe3bf9">pnpm</a>, <a href="https://github.com/pytest-dev/pytest/commits/7e39deb2c29710126057a64899e0770f433b6822">pytest</a>, <a href="https://github.com/astral-sh/uv/commits/26bb5c78b06c26b55bf29f766eeb5ab703ad0f1d">uv</a>, and <a href="https://github.com/microsoft/vscode/commits/97b635a8255ca02a193f0b871d14739430fa1589">VS Code</a>. The four surrounding requests were written for this study. We split GAIA titles by digest before making changes. The 103 development titles are excluded from the 415 fresh titles. The independent projects repeat the request patterns on new, sometimes ambiguous material. The study treats each reference as background. A user may intend it to be a genuine constraint.</p>
+</details>
 </article>
 <article class="box pad space" id="coding-advice">
 <p class="kicker">Confusing similar jobs · 197 requests to the native agent</p>

@@ -111,6 +111,60 @@ bool fitsScope(const std::string& q, const std::vector<UserSignal>& signals) {
     return !std::regex_search(rest, limited);
 }
 
+// Classify the job the user assigned, not a release note pasted next to it.
+// This view is only for selecting advice. The model still gets the full
+// request and every restriction. Leave ambiguous multi-line work intact.
+struct AdviceRequest {
+    std::string text;
+    bool copyEdit = false;
+};
+
+AdviceRequest focusRequest(const std::string& input) {
+    auto q = normal(input);
+    const auto line = q.find('\n');
+    const auto end = q.find_first_of(":\r\n");
+    if (end == q.npos || end > 512) return {q};
+    const auto heading = normal(q.substr(0, end));
+    // Require an editorial action and its object before the pasted text.
+    // "Rewrite the title component in app.ts" is still a code request.
+    static const std::regex writing(
+        R"(^(?:(?:can|could|would) you |please ){0,2}(?:rewrite|shorten|condense|rephrase|reword|proofread|)"
+        R"(polish|edit|simplify|translate|trim|turn|convert|summari[sz]e|tighten) .{0,90}\b)"
+        R"((?:title|headline|subject line|wording|paragraph|release notes?|changelog entry|commit (?:message|subject))\b)");
+    static const std::regex implementation(
+        R"(\.(?:pyw?|[jt]sx?|cpp|go|rs|java|h)\b|\b(?:component|property|function|variable|field|module|)"
+        R"(class|method|handler|parser|source code|refactor|implement|run tests|add tests|then|also)\b)");
+    if (std::regex_search(heading, writing) && !std::regex_search(heading, implementation))
+        return {heading, true};
+
+    // A single, labelled commit subject is reference material. "Context:"
+    // alone is not sufficient. Preserve possible instructions, even if
+    // the line also looks like a reference or ends in a ticket number.
+    if (line == q.npos || line == 0 || q.find('\n', line + 1) != q.npos) return {q};
+    static const std::regex label(
+        R"(^[ \t]*(?:(related commit|previous commit|commit (?:message|title|subject))|)"
+        R"(background|context|reference|related change|previous change):[ \t]+(.+)$)");
+    if (q.size() - line > 512) return {q};
+    const auto tail = q.substr(line + 1);
+    std::smatch match;
+    if (!std::regex_match(tail, match, label)) return {q};
+    const std::string body = match[2].str();
+    static const std::regex commit(
+        R"((?:(?:fix|feat|build|chore|ci|docs|perf|refactor|revert|style|test)(?:\([^)\r\n]{1,64}\))?!?: .+|.+ \(#\d+\)))");
+    // Do not eat a second sentence after a citation. Existing output and
+    // read-only restrictions must still see instructions on that line.
+    static const std::regex instruction(
+        R"([.!?]\s+|\b(?:read[- ]only|(?:return|reply|answer|respond|print|give|output|show) (?:only|just|in|with)|)"
+        R"(do not|don't|must|never|should|please|cannot|can't|no (?:edits?|tests?|changes?|code)|)"
+        R"((?:skip|without|avoid) (?:adding|running|testing|tests?|edits?|changes?)|prefer|always use)\b|)"
+        R"(\bonly (?:use|write|run|change|reply|report|return|edit|show|give|read|inspect|touch|modify|answer)\b|)"
+        R"((?:^|[.!?,;:)]\s+| (?:but|then|and) )(?:only|use (?:pytest|unittest|npm|pnpm|yarn|uv)|run tests|avoid|skip)\b)");
+    if ((!match[1].matched && !std::regex_match(body, commit)) ||
+        std::regex_search(body, instruction)) return {q};
+    const auto length = q[line - 1] == '\r' ? line - 1 : line;
+    return {normal(q.substr(0, length))};
+}
+
 // Keep filenames for language detection. Their stems are not requests
 // for writing or measurement advice (report.py, weather.csv, etc.).
 std::string proseOnly(const std::string& q) {
@@ -210,6 +264,13 @@ std::string replacement(const std::string& q) {
     return next;
 }
 
+bool quotedLabel(const std::string& q) {
+    if (q.find(':') == q.npos) return false;
+    static const std::regex label(
+        R"(\b(?:title|heading|headline|subject(?: line)?|commit message|example|quotation|excerpt)\s*:)");
+    return std::regex_search(q, label);
+}
+
 bool toolAssumption(const std::string& q) {
     // The word "assume" alone can describe an audience or test order.
     if (!contains(q, {"assume ", "assuming ", "assumption "})) return false;
@@ -236,7 +297,9 @@ const Rule* ruleFor(const UserSignal& item) {
 // of work. This classification never authorizes a tool or an edit.
 std::string UserPractice::codingTask(const std::string& request) {
     if (request.empty() || request.size() > 4096) return {};
-    const auto q = normal(request);
+    const auto focus = focusRequest(request);
+    if (focus.copyEdit) return {};
+    const auto& q = focus.text;
     static const std::regex textTask(
         R"(^(?:please )?(?:translate|quote|copy|repeat|proofread|extract|summari[sz]e|explain|describe|list|locate|run|execute|invoke|)"
         R"((?:write|draft|prepare) (?:a |an |the )?(?:blog|article|post|readme|description|guide|email|report))\b|)"
@@ -308,6 +371,7 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
         contains(request, {"\xe2\x80\x9c", "\xe2\x80\x9d", "\xe2\x80\x98"})) return {};
     std::string q = normal(request);
     if (toolAssumption(q)) return {};
+    if (quotedLabel(q)) return {};
     const auto next = replacement(q);
     if (!next.empty()) return {{toolSlot(next), next, true, {}}};
     if (q == "undo my last preference" || q == "undo the last preference") return {{"undo", "", true, {}}};
@@ -490,6 +554,7 @@ bool UserPractice::reviewStored(UserSignal& saved, const std::string& source) {
     // Recheck only possibly affected sources. Never create a new preference,
     // promote a weak vote, or put the original text in a prompt.
     const auto q = normal(source);
+    if (quotedLabel(q)) return false;
     // Older builds recorded a withdrawn assumption as a prohibition.
     // Convert it in memory only when both its source and tool match.
     if (toolAssumption(q)) {
@@ -519,7 +584,11 @@ bool UserPractice::reviewStored(UserSignal& saved, const std::string& source) {
 
 std::string UserPractice::context(const std::string& request, const std::vector<UserSignal>& history, bool inspect) {
     if ((!inspect && history.empty()) || request.size() > 4096) return {};
-    const auto q = normal(request);
+    const auto focus = focusRequest(request);
+    // A single edited title has its own format. Even a normally useful
+    // style reminder (e.g. bullets) can violate this output contract.
+    if (focus.copyEdit) return {};
+    const auto& q = focus.text;
     if (toolAssumption(q)) return {};
     // Text being copied, translated or used as a title is data. The
     // technologies it names cannot decide how to perform this task.
