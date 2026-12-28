@@ -989,7 +989,9 @@ constexpr SectionEntry kSections[] = {
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
      "  If the first send fails after you switch chats, check **New chat**.\n"
          "  Open **An earlier message was not sent** to review it. Finish your current\n"
-         "  draft first, then choose **Restore draft**. You decide when to send.\n"
+         "  draft first, then choose **Restore draft**. A folder you've picked since\n"
+         "  stays, and permissions or Internet access may be stricter. Review them\n"
+         "  before you send.\n"
          "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
          "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
          "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
@@ -1139,7 +1141,10 @@ constexpr SectionEntry kSections[] = {
          "Press Enter while GAIA is still starting and the message waits above the box,\n"
          "marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\n"
          "it back into the box and **Remove** drops it. It is still there if the window\n"
-         "reloads or GAIA restarts while it waits. If GAIA can't start, the message stays\n"
+         "reloads or GAIA restarts while it waits, except in a private chat,\n"
+         "where closing or reloading the window loses it. One typed before your chats have\n"
+         "loaded is saved once they have. Close or reload the window before then and it is\n"
+         "lost. If GAIA can't start, the message stays\n"
          "and the bar at the top says why. The **+** menu turns on once GAIA is ready.",
      "",
      ""},
@@ -1168,7 +1173,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Each chat keeps its own queue. Switch to another chat and the queued messages\n"
          "still go out when their chat's reply ends, and the chat list shows how many are\n"
-         "waiting. They survive a reload of the app too. A message that can't be sent\n"
+         "waiting. They survive a reload of the app too, except in a\n"
+         "private chat. A message that can't be sent\n"
          "stays in the queue marked **Not sent**, with the reason and **Send again**, and\n"
          "the messages after it wait so the order holds. Deleting a chat deletes its\n"
          "queued messages when the delete commits; they stay queued through the\n"
@@ -1358,9 +1364,13 @@ constexpr SectionEntry kSections[] = {
          "Once you make a draft private, GAIA keeps it in this window only. You can\n"
          "switch chats and come back to it. Closing or reloading the window loses that\n"
          "unsent draft, even if you turned **Private** back off. Send or clear it to\n"
-         "start a new draft with the current setting. Messages you already queued still\n"
-         "follow the queue rules above. If you left before a private\n"
-         "chat could open, a failed message stays hidden until you choose to review it.",
+         "start a new draft with the current setting. If you left before a private\n"
+         "chat could open, a failed message stays hidden until you choose to review it.\n"
+         "\n"
+         "Messages waiting in a private chat's queue still go out on their own, but they\n"
+         "aren't saved. A note under them says they wait only in this window: close or\n"
+         "reload it, and any that haven't been sent are lost. Turn **Private** off and\n"
+         "GAIA saves the ones still waiting.",
      "",
      ""},
     {"agent_ui",
@@ -2005,7 +2015,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Outputs",
-     "**Outputs** lists what the chat made, newest first. Each file has one row.\n"
+     "**Outputs** lists results from the chat, newest first. Each file has one row.\n"
+         "If a file changed in a folder while a command ran, GAIA may have seen the\n"
+         "change without knowing which app saved it. A note on that row says another\n"
+         "app may have saved the file. **Undo** leaves it in place. You can show it\n"
+         "in its folder. GAIA does not add it to the chat editor on that evidence alone.\n"
+         "\n"
          "**Go to turn** takes you to the last change still in effect. Undo the latest\n"
          "edit and the row returns to the earlier version. The line counts cover the\n"
          "whole chat, so a file GAIA created and then edited still says **Created**\n"
@@ -2147,6 +2162,11 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
      "- **Review changes** shows what the turn did to each file, as a diff.\n"
+         "- GAIA leaves temporary working files out of the count. It still lists files its\n"
+         "  answer names, media and transcripts it saves, and images or documents it\n"
+         "  made in its temporary folder when there is no other output. If you want to\n"
+         "  keep a file from that folder, save a copy elsewhere before you delete the\n"
+         "  chat or close GAIA.\n"
          "- **Undo this turn** asks you to confirm. It restores edited or deleted files\n"
          "  and removes new files, even after you restart GAIA.\n"
          "\n"
@@ -2164,18 +2184,18 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Undo saves a copy of any version you or a script left that it doesn't put back,\n"
          "and names the folder. GAIA's own drafts are not saved unless you undo anyway. The\n"
-         "copies stay for as long as the undo history is kept.\n"
-         "\n"
-         "GAIA compares each file with the bytes it wrote. This covers direct writes,\n"
-         "edits, downloads, images, audio, 3D models and transcripts. Undo also covers\n"
-         "a separate copy you asked GAIA to save, a listening script and transcript\n"
-         "timings. Even an edit you made before the answer appeared can trigger a\n"
-         "conflict.",
+         "copies stay for as long as the undo history is kept.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
-     "If GAIA couldn't record a finished media file or transcript, it leaves the\n"
+     "GAIA compares each file with the bytes it wrote. This covers direct writes,\n"
+         "edits, downloads, images, audio, 3D models and transcripts. Undo also covers\n"
+         "a separate copy you asked GAIA to save, a listening script and transcript\n"
+         "timings. Even an edit you made before the answer appeared can trigger a\n"
+         "conflict.\n"
+         "\n"
+         "If GAIA couldn't record a finished media file or transcript, it leaves the\n"
          "file in place and warns that Undo may be incomplete. For shell commands,\n"
          "GAIA checks the state of the recorded files at the end of the turn.\n"
          "\n"
@@ -2203,6 +2223,11 @@ constexpr SectionEntry kSections[] = {
          "files within the same limits. For example, if a script sorts your inbox into\n"
          "subfolders, Undo can return the recorded files to their old locations. A\n"
          "folder above the limit or with a file GAIA can\342\200\231t copy may be left out.\n"
+         "\n"
+         "A script can save a picture or document in its working folder without GAIA\n"
+         "recording a copy for Undo. The file can still appear under **Outputs**.\n"
+         "Undo leaves it in place. Check the file before removing it. A file another\n"
+         "app saved in that folder while the command ran can appear here too.\n"
          "\n"
          "Review the list of actions outside Undo before restoring files. A script\n"
          "can also write elsewhere. Installations, changes to connected services and\n"
@@ -3630,12 +3655,15 @@ constexpr SectionEntry kSections[] = {
          "  GAIA is told only where it went.\n"
          "- **Frames from another site ask for that site.** GAIA can read, click and\n"
          "  type inside frames, including ones from another site, but a frame doesn't\n"
-         "  inherit the page's approval: before reading or acting in a frame from a\n"
-         "  site other than the page's own or the chat's dev servers, GAIA asks for that\n"
-         "  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n"
-         "  you approve it, the frame is left out of what GAIA reads, and GAIA takes no\n"
-         "  picture of a page that shows it. A sandboxed or `data:` frame has no site\n"
-         "  to approve, so GAIA never reads or acts in one.",
+         "  inherit the page's approval. In Fast and light, a click or typing in a frame\n"
+         "  from another site asks each time, dev servers included, with no\n"
+         "  **Always allow**, unless you already chose it for that site. The Python agent\n"
+         "  offers **Always allow** there and doesn't ask for the chat's dev servers.\n"
+         "  Until a frame's site is approved, the frame is left out of what GAIA reads,\n"
+         "  and GAIA takes no picture of a page that shows it; a dev server's frame needs\n"
+         "  no approval for that. In Fast and light, GAIA is told which sites were left\n"
+         "  out and can ask for the one it needs. A sandboxed or `data:` frame has no\n"
+         "  site to approve, so GAIA never reads or acts in one.",
      "",
      ""},
     {"agent_ui",

@@ -858,6 +858,25 @@ TEST(HelperAgentTest, ItIsBuiltWithReadToolsOnly) {
     EXPECT_LT(helper.systemPrompt().size(), 6000u) << "a helper's instructions stay short";
 }
 
+TEST(HelperAgentTest, BinaryFilesAreReportedAsUnreadWithoutSuggestingUnavailableTools) {
+    Workdir w;
+    w.write("letter.docx", std::string("PK\x03\x04\0\0\x08\0", 8));
+    w.write("report.pdf", "%PDF-1.4\n1 0 obj\nendobj");
+    for (const bool confined : {true, false}) {
+        auto workspace = std::make_shared<const Workspace>(std::vector<std::string>{w.path.u8string()});
+        HelperAgent helper(cfgFor("http://127.0.0.1:9/api/v1"), confined ? workspace : nullptr);
+        for (const char* name : {"letter.docx", "report.pdf"}) {
+            const auto reply = helper.toolRegistry().executeTool("file_read", {{"path", w.str(name)}});
+            const auto error = reply.value("error", "");
+            EXPECT_TRUE(has(error, "Report this file as unread")) << reply.dump();
+            for (const char* advice : {"index_document", "query_documents", "analyze_data_file",
+                                       "inspect it with a program"}) {
+                EXPECT_FALSE(has(error, advice)) << error;
+            }
+        }
+    }
+}
+
 TEST(HelperAgentTest, ItCannotReadOutsideTheParentsFolders) {
     Workdir inside, outside;
     outside.write("secret.txt", "TOP-SECRET-42");

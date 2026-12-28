@@ -31,6 +31,8 @@ interface QueuedMessagesProps {
     busyRetry?: boolean;
     /** GAIA is not up yet, so nothing goes out until it is. */
     starting?: boolean;
+    /** A private chat: its queue isn't saved, so closing the window loses it. */
+    windowOnly?: boolean;
 }
 
 /** What a queued message is waiting on: this reply, a busy chat, or nothing. */
@@ -81,7 +83,7 @@ function QueuedFiles({ files }: Pick<ReturnType<typeof preview>, 'files'>) {
     );
 }
 
-type RowProps = Omit<QueuedMessagesProps, 'items'> & { item: QueuedMessage; position?: number };
+type RowProps = Omit<QueuedMessagesProps, 'items' | 'windowOnly'> & { item: QueuedMessage; position?: number };
 
 function QueueRow({ item, position, onRemove, onEdit, onSteer, onRetry, replying = true, busyRetry = false, starting = false }: RowProps) {
     const t = useT();
@@ -154,7 +156,7 @@ function QueueRow({ item, position, onRemove, onEdit, onSteer, onRetry, replying
 }
 
 /** Fold only messages waiting for the same thing. Failures and distinct states stay in view. */
-export function QueuedMessages({ items, ...props }: QueuedMessagesProps) {
+export function QueuedMessages({ items, windowOnly, ...props }: QueuedMessagesProps) {
     const t = useT();
     const shown = items.filter((m) => m.state !== 'starting');
     const firstFailure = shown.find((m) => m.state === 'failed')?.id;
@@ -210,6 +212,7 @@ export function QueuedMessages({ items, ...props }: QueuedMessagesProps) {
                     ))}
                 </ul>
             )}
+            {windowOnly && <p className="queue-window-only">{t('queue.windowOnly')}</p>}
         </div>
     );
 }

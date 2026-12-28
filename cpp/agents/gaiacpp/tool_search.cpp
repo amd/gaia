@@ -102,10 +102,19 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
         toolScores.emplace_back(name, score(wanted, name, tool.description));
         byName[name] = &tool;
     }
-    for (const auto& tool : skillTools) {
-        if (!registry.offReason(tool.name.substr(tool.name.find('/') + 1)).empty()) continue;
-        toolScores.emplace_back(tool.name, score(wanted, tool.name, tool.description));
-        byName[tool.name] = &tool;
+    const auto available = [&](const std::string& name, bool listed) {
+        const auto* tool = registry.findTool(name);
+        return tool && tool->listed == listed && tool->enabled && tool->policy != ToolPolicy::DENY &&
+               !registry.isWithheld(name);
+    };
+    const bool throughCaller = available("call_tool", true);
+    const bool directRunner = available("run_skill_tool", true);
+    if (directRunner || (throughCaller && available("run_skill_tool", false))) {
+        for (const auto& tool : skillTools) {
+            if (!registry.offReason(tool.name.substr(tool.name.find('/') + 1)).empty()) continue;
+            toolScores.emplace_back(tool.name, score(wanted, tool.name, tool.description));
+            byName[tool.name] = &tool;
+        }
     }
     std::vector<std::pair<std::string, int>> skillScores;
     for (const auto& [name, description] : skills) skillScores.emplace_back(name, score(wanted, name, description));
@@ -132,14 +141,18 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
     }
     json skillList = json::array();
     for (const auto& [name, _] : skillHits) skillList.push_back({{"name", name}, {"description", skills.at(name)}});
-    return {{"status", "success"},
-            {"tools", toolNames},
-            {"skills", skillList},
-            {"docs", docs},
-            // A held-back hit runs through call_tool, which keeps the sent list (and the
-            // prompt cache behind it) unchanged for the rest of the run.
-            {"next_step", "Call a tool above directly, or through call_tool when it is not in your tool list. "
-                          "Call load_skill first for a skill."}};
+    // A host can offer search without call_tool. Give the same route as load_skill
+    // without adding an open skill's tools to the model's fixed list.
+    std::string next = "Call listed tools directly.";
+    if (directRunner && std::any_of(tools.begin(), tools.end(), [&](const auto& hit) {
+            return std::any_of(skillTools.begin(), skillTools.end(),
+                               [&](const ToolInfo& tool) { return tool.name == hit.first; });
+        })) {
+        next += " For a skill/tool name, call run_skill_tool with skill, tool and arguments.";
+    }
+    if (throughCaller) next += " For other tools outside the list, use call_tool(name, arguments).";
+    if (!skillHits.empty() && available("load_skill", true)) next += " Call load_skill first for a skill.";
+    return {{"status", "success"}, {"tools", toolNames}, {"skills", skillList}, {"docs", docs}, {"next_step", next}};
 }
 
 std::vector<ToolInfo> searchableSkillTools(const std::vector<std::pair<std::string, SkillTool>>& open) {
@@ -160,9 +173,9 @@ ToolInfo callToolTool(ToolRegistry& registry) {
     ToolInfo info;
     info.name = "call_tool";
     info.description =
-        "Run a tool that search_tools found but that is not in your tool list, by name, with its arguments. "
+        "Run a tool outside your tool list that search_tools found or GAIA's note names, with its arguments. "
         "Every check a direct call gets applies, approval included.";
-    info.parameters = {{"name", ToolParamType::STRING, true, "The tool's name, as search_tools returned it."},
+    info.parameters = {{"name", ToolParamType::STRING, true, "The tool's name, exactly as given."},
                        {"arguments", ToolParamType::OBJECT, true, "The arguments the tool takes, as an object."}};
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
@@ -172,14 +185,30 @@ ToolInfo callToolTool(ToolRegistry& registry) {
     return info;
 }
 
-std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest) {
+std::string toolHintLine(const ToolInfo& tool) {
+    constexpr size_t kMaxChars = 160;
+    std::string what = tool.description.substr(0, tool.description.find('\n'));
+    // A sentence ends before a capital, so "e.g. a" and "report.pdf" don't end one.
+    for (size_t at = what.find(". "); at != std::string::npos; at = what.find(". ", at + 1)) {
+        if (at + 2 < what.size() && std::isupper(static_cast<unsigned char>(what[at + 2]))) {
+            what.resize(at + 1);
+            break;
+        }
+    }
+    if (what.size() > kMaxChars) {
+        size_t cut = what.rfind(' ', kMaxChars);
+        what = what.substr(0, cut == std::string::npos ? 0 : cut) + "...";
+    }
+    return "- " + toolSignature(tool) + ": " + what;
+}
+
+std::vector<std::string> toolsForRequest(const std::vector<std::string>& candidates, const std::string& request) {
     // One leading segment of a tool name, at least five letters, that a word in
     // the request starts with. Longer segments win, so "screenshot" matching
     // take_screenshot does not also pull in every "take_*" tool on noise alone.
-    const std::vector<std::string> wanted = words(firstRequest);
+    const std::vector<std::string> wanted = words(request);
     std::vector<std::pair<std::string, size_t>> hits;
-    for (const auto& [name, tool] : registry.allTools()) {
-        if (!tool.enabled || tool.listed || name == "search_tools" || name == "call_tool") continue;
+    for (const auto& name : candidates) {
         size_t best = 0;
         for (const auto& part : [&] {
                  std::vector<std::string> parts;
@@ -193,8 +222,10 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
                  parts.push_back(cur);
                  return parts;
              }()) {
-            if (part.size() < 5) continue;
+            // "Write a poem" is no sign of write_clipboard: writing goes in the reply or a file.
+            if (part.size() < 5 || part == "write") continue;
             for (const auto& w : wanted) {
+                if (w.size() < 4) continue;  // "his" is no reason to offer get_generation_history.
                 const bool prefix = w.size() >= part.size() ? w.compare(0, part.size(), part) == 0
                                                             : part.compare(0, w.size(), w) == 0;
                 if (prefix) best = std::max(best, part.size());
@@ -208,7 +239,7 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
     std::vector<std::string> picked;
     for (const auto& [name, width] : hits) {
         if (picked.size() >= 4) break;
-        if (registry.setListed(name, true)) picked.push_back(name);
+        picked.push_back(name);
     }
     return picked;
 }

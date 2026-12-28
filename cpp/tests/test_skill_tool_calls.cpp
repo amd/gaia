@@ -429,6 +429,39 @@ TEST_F(SkillToolCalls, ANameTwoOpenSkillsShareNeedsTheFullOne) {
     EXPECT_TRUE(ran_.empty());
 }
 
+TEST_F(SkillToolCalls, SearchNamesOnlyTheSkillRouteInTheSentList) {
+    reg_.registerTool(searchToolsTool(reg_, nullptr, [] { return 0; },
+                                      [this] { return searchableSkillTools(lib_->openTools()); }));
+    open("office");
+    const auto search = [&] {
+        const json before = reg_.buildOpenAiToolSchemas();
+        const json found = reg_.executeTool("search_tools", {{"query", "recalculate workbook"}});
+        EXPECT_EQ(found.value("status", ""), "success") << found.dump();
+        EXPECT_EQ(reg_.buildOpenAiToolSchemas(), before);
+        EXPECT_TRUE(ran_.empty());
+        return found;
+    };
+    const auto check = [&](const std::string& route, const std::string& absent) {
+        const json found = search();
+        EXPECT_EQ(found.at("tools"), json::array({"office/check_book"})) << found.dump();
+        const auto advice = found.value("next_step", "");
+        EXPECT_NE(advice.find(route), std::string::npos) << advice;
+        EXPECT_EQ(advice.find(absent), std::string::npos) << advice;
+    };
+
+    check("call_tool", kSkillTool);
+    ASSERT_TRUE(reg_.setListed(kSkillTool, true));
+    ASSERT_TRUE(reg_.setListed("call_tool", false));
+    check("run_skill_tool with skill, tool and arguments", "call_tool");
+    ASSERT_TRUE(reg_.setListed("call_tool", true));
+    ASSERT_TRUE(reg_.setEnabled("call_tool", false));
+    check(kSkillTool, "call_tool");
+    ASSERT_TRUE(reg_.removeTool("call_tool"));
+    check(kSkillTool, "call_tool");
+    ASSERT_TRUE(reg_.setListed(kSkillTool, false));
+    EXPECT_TRUE(search().at("tools").empty());
+}
+
 TEST_F(SkillToolCalls, WhereSkillToolsCantRunNothingOffersThem) {
     reg_.removeTool(kSkillTool);
     EXPECT_NE(open("office").find("do not exist in this agent: check_book"), std::string::npos);

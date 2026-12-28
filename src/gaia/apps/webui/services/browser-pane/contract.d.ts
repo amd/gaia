@@ -416,6 +416,8 @@ export interface FrameEval {
   /** null for the main frame, else "processId:routingId". Main comes first. */
   frameId: string | null;
   url: string;
+  /** The http(s) origin the frame acts as: a blank or srcdoc frame's is the page's that made it. null when it has none, as in a sandboxed frame. */
+  origin: string | null;
   ok: boolean;
   value?: unknown;
   error?: string;
