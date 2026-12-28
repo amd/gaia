@@ -387,7 +387,7 @@ class World:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.backend_port}"
 
-    def start_backend(self) -> None:
+    def start_backend(self, *, working_dir: Optional[Path] = None) -> None:
         self.backend_port = free_port()
         argv = [
             sys.executable,
@@ -402,8 +402,11 @@ class World:
         log = log_path.open("ab")
         # From the checkout: the source-run Python agent is found from where its
         # caller runs (git's top level), as a developer's `gaia chat --ui` is.
+        env = self.env()
+        if working_dir is not None:
+            env["GAIA_WORKING_DIR"] = str(working_dir.resolve())
         self.backend = subprocess.Popen(
-            argv, env=self.env(), cwd=self.src, stdout=log, stderr=log
+            argv, env=env, cwd=self.src, stdout=log, stderr=log
         )
         self._wait(
             lambda: _ok(f"{self.url}/api/health"),
