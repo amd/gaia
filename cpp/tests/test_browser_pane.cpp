@@ -3936,6 +3936,9 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
         {"box open", {{"dialog", {{"type", "confirm"}, {"message", "Really buy?"}}}}, {}, false, "\"Really buy?\"", false},
         {"no reply", none, {}, true, "may have been done", true},
         {"nothing readable, no reply", none, {"timeout", "Took too long."}, true, "may have been done", false},
+        {"held up halfway", {{"did", "The field was clicked, but nothing was typed into it."}, {"openedUnapproved", true},
+                             {"dialog", {{"type", "beforeunload"}, {"message", "Leave?"}}}},
+         {}, false, "Only part of this step was done. The field was clicked, but nothing was typed", false},
         {"half done", {{"did", "The field was clicked, but nothing was typed into it."}}, {}, false, "Only part of this step was done.", true},
     };
     const std::vector<std::pair<std::string, gaia::json>> steps = {
@@ -3991,6 +3994,20 @@ TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndO
     rig.run("browser_click", {{"ref", "g1e3"}});
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 5);
+}
+
+TEST(BrowserPaneActOnceTest, AClickAnUnsavedPageHeldUpIsStillReportedAsDone) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.actReply = {{"dialog", {{"type", "beforeunload"}, {"openedBy", "agent"}, {"message", "Leave?"}}},
+                    {"after", gaia::json::array({"It opened a new tab (tab-9)."})}};
+    rig.readError = {"timeout", "Busy"};
+    const auto res = rig.run("browser_click", {{"ref", "g1e3"}});
+    EXPECT_EQ(res.value("status", ""), "ok") << res;
+    EXPECT_TRUE(res.value("acted", false));
+    for (const char* says : {"The click was done", "aren't saved", "tab-9"}) {
+        EXPECT_NE(res.value("message", "").find(says), std::string::npos) << res;
+    }
 }
 
 TEST(BrowserPaneLongPageTest, AScrolledPageSaysWhereItsTextStarts) {
