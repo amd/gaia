@@ -1467,6 +1467,25 @@ TEST(AllowedPathsTest, AnApprovedFolderIsCutToTheSetting) {
     EXPECT_TRUE(ws.contains(u8(d.work / "sub" / "a.txt")));
 }
 
+TEST(AllowedPathsTest, AWholeDriveOrRootOpensEverythingOnIt) {
+    Dirs d;
+    const fs::path drive = fs::absolute(d.other).root_path();
+    const std::string file = u8(d.other / "a.txt");
+    Workspace ws({u8(d.work)});
+    ASSERT_FALSE(ws.contains(file));
+    ws.addRoot(u8(drive));
+    EXPECT_TRUE(ws.contains(file));
+    EXPECT_TRUE(ws.judgePath(u8(drive)).refusal.empty());
+    // A copy, as each call takes, resolves its folders again.
+    Workspace again(ws.roots());
+    EXPECT_TRUE(again.contains(file));
+    EXPECT_TRUE(again.judgePath(u8(drive)).refusal.empty());
+    EXPECT_EQ(again.roots().size(), 2u);
+#ifdef _WIN32
+    EXPECT_FALSE(ws.contains(drive.u8string()[0] == 'Q' ? "R:/a.txt" : "Q:/a.txt")) << "another drive stays closed";
+#endif
+}
+
 TEST(AllowedPathsTest, ASiblingThatSharesAPrefixIsOutside) {
     Dirs d;
     fs::create_directories(d.base / "workx");
