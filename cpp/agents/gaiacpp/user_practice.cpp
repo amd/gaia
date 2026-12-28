@@ -7,6 +7,7 @@
 #include <map>
 #include <regex>
 #include <set>
+#include <string_view>
 
 namespace gaia {
 namespace {
@@ -38,7 +39,7 @@ constexpr Rule rules[] = {
     {"runner", "unittest", "python", "Use Python's unittest for tests."},
     {"runner", "no-pytest", "python", "Avoid pytest."},
     {"runner", "no-unittest", "python", "Avoid Python's unittest."},
-    {"order", "test-first", "code", "Start with a failing regression test, then implement and rerun it."},
+    {"order", "test-first", "code", "Start with a failing regression test. Rerun it."},
     {"order", "code-first", "code", "Implement first, then verify the change with tests."},
     {"order", "neutral", "code", "Choose test order for this task. No test-first requirement."},
     {"package", "pnpm", "js", "Use pnpm with the project's existing lockfile."},
@@ -47,12 +48,12 @@ constexpr Rule rules[] = {
     {"package", "no-yarn", "js", "Avoid Yarn."},
     {"package", "no-npm", "js", "Avoid npm."},
     {"package", "no-pnpm", "js", "Avoid pnpm."},
-    {"install", "uv", "python", "Prefer uv in the project's own Python environment."},
+    {"install", "uv", "python", "Prefer uv in this project's environment."},
     {"install", "no-uv", "python", "Avoid uv."},
     {"review", "findings", "review", "Lead with bugs and regressions, ordered by impact. Cite the affected locations."},
     {"review", "overview", "review", "Start a review with a short overview, then findings."},
-    {"change", "minimal", "code", "Keep the fix focused. Preserve unrelated behavior and public interfaces."},
-    {"validation", "run", "code", "Verify changes with relevant tests. Report what actually ran and any failures."},
+    {"change", "minimal", "code", "Keep the fix focused. Preserve unrelated behavior and APIs."},
+    {"validation", "run", "code", "Verify changes with relevant tests. Report actual results."},
     {"report", "summary", "report", "Start with a short executive summary before the details."},
     {"sources", "evidence", "report", "Support conclusions with the underlying sources and report uncertainties."},
     {"visual", "diagram", "explain", "Include a diagram of the main steps where it helps."},
@@ -110,7 +111,29 @@ bool fitsScope(const std::string& q, const std::vector<UserSignal>& signals) {
     return !std::regex_search(rest, limited);
 }
 
-std::set<std::string> topics(const std::string& q) {
+// Keep filenames for language detection. Their stems are not requests
+// for writing or measurement advice (report.py, weather.csv, etc.).
+std::string proseOnly(const std::string& q) {
+    if (q.find('.') == q.npos) return q;
+    static const std::regex filename(
+        R"(\b[\w-]{1,128}\.(?:csv|tsv|jsonl?|toml|md|txt|ya?ml|xlsx?|pyw?|[jt]sx?|go|rs|cpp|h|java|cs|rb)\b)");
+    return std::regex_replace(q, filename, " ");
+}
+
+// Passing tests and requests to add coverage also identify code work
+// when the user never names a programming language.
+bool asksForTests(const std::string& q) {
+    static const std::regex tests(
+        R"(\b(?:(?:existing tests?|test suite|regression tests?) (?:\w+ ){0,3}(?:pass(?:ing)?|green)|)"
+        R"((?:add|write|create|implement|update) (?:\w+ ){0,3}(?:unit tests?|regression tests?|test coverage|test suites?|tests))\b)");
+    static const std::regex software(
+        R"(\b(?:readme|unit tests?|regression tests?|test suite|test coverage|repository|codebase|repo|api|)"
+        R"(modules?|functions?|methods?|refactor|library|compiler|source code|code change|implementation)\b|\.(?:pyw?|[jt]sx?|cpp|go|rs|java)\b)");
+    return std::regex_search(q, tests) &&
+           (q.find('`') != q.npos || std::regex_search(q, software));
+}
+
+std::set<std::string> topics(const std::string& q, const std::string& prose, bool testing) {
     std::set<std::string> result{"general"};
     // Short substrings used to make "latest" a test task and ".tsv" a
     // TypeScript file. Require a programming context and complete words.
@@ -128,8 +151,14 @@ std::set<std::string> topics(const std::string& q) {
     const bool js = std::regex_search(q, node);
     const bool other = js || std::regex_search(q, language) ||
                        (std::regex_search(q, ambiguous) && std::regex_search(q, projectWords));
-    const bool code = python || other || std::regex_search(q, engineering);
-    if (code) {
+    const bool code = python || other || testing || std::regex_search(q, engineering);
+    // Running an existing script is different from fixing its code.
+    static const std::regex run(
+        R"(\b(?:use|run|execute|invoke) (?:the (?:existing )?)?[\w./\\-]+\.(?:py|js|ts)\b)");
+    static const std::regex edit(
+        R"(\b(?:implement|debug|fix|repair|refactor|rewrite|change|modify|edit|update|patch|review|test)\b)");
+    const bool runOnly = !testing && std::regex_search(q, run) && !std::regex_search(prose, edit);
+    if (code && !runOnly) {
         if (contains(q, {"review", "audit", "spot the bug", "look for bugs", "inspect this change"}))
             result.insert("review");
         result.insert("code");
@@ -138,9 +167,12 @@ std::set<std::string> topics(const std::string& q) {
     }
     // Word starts matter here too. "Show" need not ask "how".
     static const std::regex report(R"(\b(?:reports?\b|reporting\b|summar|analy[sz]|compar|briefing|findings|recap|benchmark))");
-    static const std::regex explain(R"(\b(?:explain|teach|how|why|architecture|describe|guide|walk me)\b)");
-    if (std::regex_search(q, report)) result.insert("report");
-    if (result.count("report") || std::regex_search(q, explain)) result.insert("explain");
+    // "How tall" asks for a quantity. "How does it work" asks for an explanation.
+    static const std::regex explain(
+        R"(\b(?:explain|teach|why|architecture|describe|guide|walk me|)"
+        R"(how(?! (?:many|much|far|long|large|heavy|deep|wide|tall|high|fast|hot|cold|big)\b))\b)");
+    if (std::regex_search(prose, report)) result.insert("report");
+    if (result.count("report") || std::regex_search(prose, explain)) result.insert("explain");
     return result;
 }
 
@@ -353,34 +385,83 @@ std::string UserPractice::context(const std::string& request, const std::vector<
     if (!inspect && contains(q, {"use the sentence ", "use the word ", "use the phrase ",
             "as a heading", "repeat verbatim", "translate ", "reproduce this text", "print the words",
             "without commentary", "one time only", "just today", "only today", "this once", "just once"})) return {};
-    const auto task = topics(q);
-    const bool strict = contains(q, {"return only", "return just", "exactly", "json", "csv", "verbatim", "nothing else",
-                                     "only the", "one word", "answer only", "no bullets", "one sentence"});
+    const auto prose = proseOnly(q);
+    const bool testing = asksForTests(q);
+    const auto task = topics(q, prose, testing);
+    // Filenames such as settings.json describe inputs, not reply formats.
+    static const std::regex structured(R"(\b(?:json|csv)\b)");
+    // A function can be required to match an exact result while the
+    // user still wants their usual coding workflow. Explicit restrictions
+    // on our reply and one-time exceptions always win.
+    const bool limited = std::regex_search(prose, structured) ||
+                         contains(q, {"exactly", "nothing else", "only the ", "instead"});
+    const bool strict = (!testing && limited) ||
+        contains(q, {"return only", "return just", "verbatim", "one word", "answer only", "value only",
+                     "number only", "no bullets", "one sentence", "reply only", "reply with exactly", "respond only",
+                     "reply in json", "reply in csv", "answer in json", "answer in csv"});
     // A strict answer format suppresses unsolicited style suggestions, but
     // "what is my preferred runner? One word." explicitly asks for recall.
     const bool recall = contains(q, {"saved preference", "preference saved", "preferred ", "my usual ",
                                      "do i usually use", "do i normally use", "do i prefer"});
-    if (!inspect && ((strict && !recall) || contains(q, {"this time", "for this ", "instead", "ignore my preferences",
+    if (!inspect && ((strict && !recall) || contains(q, {"this time", "for this ", "ignore my preferences",
                                            "disregard my preferences", "one-off", "use a different"}))) return {};
-    const bool readOnly = contains(q, {"no code", "no edits", "do not change anything", "don't change anything",
+    // A request for new tests can protect a named source tree while
+    // still permitting edits to the tests. Keep whole-project limits.
+    static const std::regex protectedTree(
+        R"(\b(?:do not|don't) change anything (?:under|in|inside) [\x60"']?(?:\./)?[\w.-]+[/\\])");
+    std::string editLimits;
+    if (testing) editLimits = std::regex_replace(q, protectedTree, " ");
+    const bool readOnly = contains(testing ? editLimits : q, {"no code", "no edits", "do not change anything", "don't change anything",
                                       "without changing files", "read only", "read-only", "without modifying files",
                                       "do not edit", "no implementation", "explain only", "just explain"});
-    const bool noTests = contains(q, {"no test", "skip test", "without test", "without running tests",
-                                     "without running any test", "don't test", "do not test", "don't run test",
-                                     "do not run test", "don't run any test", "do not run any test"});
+    // "The module has no tests. Add tests." describes a gap, not a ban.
+    static const std::regex missingTests(R"(\b(?:has|have|contains|there are) no tests\b)");
+    if (testing) editLimits = std::regex_replace(editLimits, missingTests, " ");
+    const auto& constraints = testing ? editLimits : q;
+    static const std::regex forbidExecution(
+        R"(\b(?:(?:do not|don't|never) (?:run|execute)|without (?:running|executing)) )"
+        R"((?:(?:the|any|these|new) )*(?:tests?|them|anything|commands?|it|suite)\b)");
+    const bool noTests = contains(constraints, {"no test", "skip test", "without test", "don't test", "do not test",
+                                                "do not add test", "don't add test", "without adding test"}) ||
+                         std::regex_search(constraints, forbidExecution);
     static const std::regex units(R"(\b(?:imperial|metric|feet|foot|inches|yards|miles|pounds|kilometers?|kilometres?|kilograms?|meters?|metres?|celsius|fahrenheit)\b)");
     // A proposed command doesn't authorize a change. Its syntax can
     // depend on the runner, but test order and verification don't help.
     static const std::regex commandText(R"(\b(?:commands?|invocation|cli syntax)\b)");
-    const bool commandOnly = std::regex_search(q, commandText) &&
-        contains(q, {"without running", "do not execute", "don't execute", "command only", "just the command",
-                     "without executing", "syntax only", "one-line command"});
-    // Keep unit advice for physical quantities, including a conversion
-    // feature. It otherwise competes with programming preferences.
+    static const std::regex draftRequest(
+        R"((?:^|[.!?,] )(?:(?:please|can you|could you) )?(?:draft|give|suggest|show|propose|provide|print|what is)\b)");
+    static const std::regex executeRequest(
+        R"((?:^|[.!?,] |\b(?:and|then) )(?:(?:please|can you|could you) )?(?:run|execute|launch|install|invoke|try)\b)");
+    const bool execution = std::regex_search(q, executeRequest);
+    const bool runOnly = execution && !testing &&
+        !contains(q, {"implement", "patch", "fix ", "edit ", "change ", "refactor", "repair ", "write "});
+    const bool commandOnly = std::regex_search(q, commandText) && !execution &&
+        (std::regex_search(q, forbidExecution) || contains(q, {"command only", "just the command", "syntax only",
+                                                            "one-line command", "single command", "one command"}));
+    const bool draftOnly = commandOnly && !inspect && !recall &&
+        (std::regex_search(q, draftRequest) || std::regex_search(q, forbidExecution)) &&
+        contains(q, {"no explanation", "without explanation", "without explaining", "or explaining", "command only",
+                     "just the command", "syntax only"}) &&
+        !contains(q, {"commands", "two ", "each ", "both ", "several ", "multiple ", " or another ",
+                      "look up", "inspect", "check ", "open ", "search ", "read ", "find ", "verify ",
+                      "based on", "according to", "use the file", "from the file", "from the docs"});
+    // Reminders compete for a small budget. A preference about a
+    // measurement or comparison is useful only on that kind of request.
+    static const std::regex comparison(
+        R"(\b(?:compar(?:e|ing|isons?|ative)|versus|vs|differences?|pros and cons|side[- ]by[- ]side|contrast|weigh up|trade[- ]?offs?)\b)");
     static const std::regex quantities(
-        R"(\b(?:units?(?![ -]tests?\b)|convert|conversion|measurements?|distances?|length|height|width|weight|volume|temperature|)"
-        R"(mass|speed|area|road|travel|mileage|weather|pressure|altitude|elevation|dimensions?)\b)");
-    const bool abstractCode = task.count("code") && !std::regex_search(q, quantities);
+        R"(\b(?:units?(?![ -]tests?\b)|convert|conversion|measurements?|distances?|length|height|width|weight|volume|temperatures?|)"
+        R"(mass|speed|mileage|weather|pressure|altitude|elevation|dimensions?|measure|weighs?|)"
+        R"(depth|rainfall|fuel|capacity|surface area|how (?:far|large|heavy|deep|wide|tall|high|fast|hot|cold|big))\b)");
+    static const std::regex abstractLength(
+        R"(\b(?:(?:list|array|string|queue|buffer|token|character|line|record|row) length|)"
+        R"(length of (?:an? |the )?(?:list|array|string|queue|buffer|line|record|row))\b)");
+    static const std::regex noVisual(
+        R"(\b(?:without|no|omit|skip|leave out|don't (?:include|add|show)|do not (?:include|add|show)) )"
+        R"((?:any |the |an? )?(?:examples? (?:or|and) )?(?:diagrams?|visuals?|flowcharts?)\b)");
+    static const std::regex noExample(
+        R"(\b(?:without|no|omit|skip|leave out|don't (?:include|add|show)|do not (?:include|add|show)) )"
+        R"((?:any |the |an? )?(?:(?:diagrams?|visuals?|flowcharts?) (?:or|and) )?(?:worked )?examples?\b)");
     std::set<std::string> explicitSlots;
     std::set<std::string> reset;
     for (const auto& s : history) {
@@ -425,16 +506,20 @@ std::string UserPractice::context(const std::string& request, const std::vector<
             if (!relevant) continue;
         }
         if (!inspect && !recall) {
-            if (abstractCode && signal.slot == "units") continue;
-            if (commandOnly && (signal.slot == "order" || signal.slot == "change" || signal.slot == "validation"))
+            if (testing && limited && (std::string_view(rule->intent) == "general" ||
+                                      std::string_view(rule->intent) == "report" ||
+                                      std::string_view(rule->intent) == "explain")) continue;
+            if ((commandOnly || runOnly) && signal.slot != "runner" && signal.slot != "install" && signal.slot != "package")
                 continue;
+            if (signal.choice == "table" && !std::regex_search(prose, comparison)) continue;
+            if (signal.slot == "units" && (!std::regex_search(prose, quantities) ||
+                                            (task.count("code") && std::regex_search(prose, abstractLength)))) continue;
             if (readOnly && (signal.slot == "change" || signal.slot == "install" || signal.slot == "package")) continue;
-            if ((readOnly || noTests) && (signal.slot == "runner" || signal.slot == "order" ||
+            if ((readOnly || (noTests && !commandOnly)) && (signal.slot == "runner" || signal.slot == "order" ||
                                           signal.slot == "validation")) continue;
-            if (signal.slot == "visual" && contains(q, {"without a diagram", "without diagrams", "no diagram",
-                                                        "text only", "no visuals", "no flowchart"})) continue;
-            if (signal.slot == "teaching" && contains(q, {"no example", "without example", "omit example"})) continue;
-            if (signal.slot == "units" && std::regex_search(q, units)) continue;
+            if (signal.slot == "visual" && (std::regex_search(q, noVisual) || q.find("text only") != q.npos)) continue;
+            if (signal.slot == "teaching" && std::regex_search(q, noExample)) continue;
+            if (signal.slot == "units" && std::regex_search(prose, units)) continue;
         }
         if (!inspect && signal.slot == "runner" && contains(q, {"pytest", "unittest"})) continue;
         if (!inspect && signal.slot == "package" && contains(q, {"npm", "yarn", "bun "})) continue;
@@ -447,10 +532,15 @@ std::string UserPractice::context(const std::string& request, const std::vector<
         if (signal.choice == "pytest") pytest = true;
         if (signal.slot == "order") order = true;
     }
-    if (pytest && !strict && !order && !commandOnly && context.size() < 185 && (inspect ||
+    if (pytest && !strict && !order && !commandOnly && !runOnly && context.size() < 185 && (inspect ||
         (contains(q, {"fix", "fails", "bug", "regression", "incorrect"}) &&
          !contains(q, {"before", "after", "first", "no test", "skip", "just explain", "without"}))))
         context += " Possible preference. Consider a failing test to reproduce the bug before editing.";
+    // When a user only requests syntax, a saved tool choice already
+    // supplies the missing decision. Avoid unrequested project discovery.
+    static const std::string draft = " Draft a single command directly. No tools, assumed file paths or commentary.";
+    if (draftOnly && !context.empty() && context.size() + draft.size() <= 280)
+        context += draft;
     if (inspect && context.empty()) return "\nNo learned preferences are active in this workspace.";
     if (context.empty()) return {};
     return "\nWorkspace preferences. The current request takes priority." + context;

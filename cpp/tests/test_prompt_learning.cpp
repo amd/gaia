@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <future>
 #include <fstream>
@@ -904,6 +905,108 @@ TEST(LearningRoutine, AskingForCommandSyntaxDoesNotImportUnrelatedHabits) {
     EXPECT_NE(feature.find("failing"),std::string::npos);
     EXPECT_NE(feature.find("Verify changes"),std::string::npos);
     EXPECT_NE(UserPractice::context("How far is the trip?",history).find("metric"),std::string::npos);
+}
+
+TEST(LearningRoutine, CrowdedProjectKeepsItsRunnerRegardlessOfTeachingOrder) {
+    std::vector<UserSignal> habits;
+    for (const auto* q : {"Always use unittest.", "Always use uv.", "Always write tests first.",
+                          "Always keep fixes small.", "Always verify the fix.", "I prefer short answers.",
+                          "Always include an executive summary.", "Always cite sources.", "Always use tables.",
+                          "Always use metric units.", "Always include diagrams.", "Always show examples."}) {
+        auto parsed = UserPractice::extract(q);
+        ASSERT_EQ(parsed.size(), 1u) << q;
+        habits.push_back(parsed.front());
+    }
+    const auto header = std::string("\nWorkspace preferences. The current request takes priority.");
+    for (size_t i = 0; i < habits.size(); ++i) {
+        std::rotate(habits.begin(), habits.begin() + 1, habits.end());
+        const auto advice = UserPractice::context("Repair report.py to ignore blanks in weather.csv.", habits);
+        EXPECT_LE(advice.size(), header.size() + 280);
+        for (const auto* key : {"unittest", "Prefer uv", "failing regression", "focused", "Verify", "brief"})
+            EXPECT_NE(advice.find(key), std::string::npos) << key << " after rotation " << i;
+        for (const auto* key : {"summary", "metric", "table", "example", "diagram", "sources"})
+            EXPECT_EQ(advice.find(key), std::string::npos) << key << " after rotation " << i;
+        const auto config = UserPractice::context("Update alerts.py to read defaults.json.", habits);
+        EXPECT_NE(config.find("unittest"), std::string::npos);
+        EXPECT_TRUE(UserPractice::context("Read defaults.json and reply in JSON.", habits).empty());
+        EXPECT_TRUE(UserPractice::context("Convert readings.csv to CSV.", habits).empty());
+    }
+}
+
+TEST(LearningRoutine, RemindersFollowTheQuestionAndRespectCombinedExclusions) {
+    const std::vector<UserSignal> habits{{"units", "metric", true, "a"}, {"teaching", "example", true, "b"},
+                                         {"visual", "diagram", true, "c"}, {"format", "table", true, "d"}};
+    const auto advice = [&](const std::string& q) { return UserPractice::context(q, habits); };
+    EXPECT_TRUE(advice("Who owns the queue?").empty());
+    EXPECT_TRUE(advice("Explain the queue without diagrams or examples.").empty());
+    EXPECT_TRUE(advice("Explain dispatch. No examples or diagrams.").empty());
+    EXPECT_TRUE(advice("Fix the length of the array in route.py.").empty());
+    EXPECT_NE(advice("Implement speed conversion in route.py.").find("metric"), std::string::npos);
+    EXPECT_NE(advice("Compare both routes.").find("table"), std::string::npos);
+    const auto distance = advice("How far is the warehouse from the airport?");
+    EXPECT_NE(distance.find("metric"), std::string::npos);
+    EXPECT_EQ(distance.find("example"), std::string::npos);
+    EXPECT_EQ(distance.find("diagram"), std::string::npos);
+    EXPECT_TRUE(advice("How wide is the runway in feet?").empty());
+}
+
+TEST(LearningRoutine, TestsCanBeMissingWithoutBeingForbidden) {
+    const std::vector<UserSignal> habits{{"validation", "run", true, "v"}, {"change", "minimal", true, "m"}};
+    for (const auto* request : {"The parser has no tests. Write a test suite for its public API.",
+                                "This module has no tests. Write unit tests. Don't change anything under src/core/.",
+                                "Fix the CSV exporter to match the README exactly. Keep existing tests passing.",
+                                "Update the `parser` instead of the client. Existing tests should still pass."}) {
+        const auto advice = UserPractice::context(request, habits);
+        EXPECT_NE(advice.find("Verify changes"), std::string::npos) << request;
+        EXPECT_NE(advice.find("Keep the fix focused"), std::string::npos) << request;
+    }
+    for (const auto* request : {"Run invoices.py and give me the totals.",
+                                "Use tools/convert.py to convert thirty degrees.",
+                                "Write placement tests for the spring class.",
+                                "Write some practice tests for fifth graders.",
+                                "Write a test suite in your reply. Don't change anything.",
+                                "Keep existing tests passing in app.py. Return only JSON."})
+        EXPECT_TRUE(UserPractice::context(request, habits).empty()) << request;
+    EXPECT_EQ(UserPractice::context("The module has no tests. Add tests but don't run tests.", habits)
+              .find("Verify changes"), std::string::npos);
+}
+
+TEST(LearningRoutine, AnExecutionLimitWinsOverEarlierVerificationAndTestOrder) {
+    const std::vector<UserSignal> saved{{"order", "test-first", true, "1"}, {"validation", "run", true, "2"}};
+    for (const auto* q : {"Write unit tests for the module but don't run them.",
+                          "Write unit tests but don\xe2\x80\x99t execute them.",
+                          "Write tests for fix.py without running them.",
+                          "Add regression tests. Do not execute anything."})
+        EXPECT_TRUE(UserPractice::context(q, saved).empty()) << q;
+    EXPECT_NE(UserPractice::context("Write tests for app.py and run them.", saved).find("Verify changes"),
+              std::string::npos);
+}
+
+TEST(LearningRoutine, OnlySyntaxRequestsWithARelevantDefaultGetTheDraftCue) {
+    const std::vector<UserSignal> habits{{"runner", "pytest", true, "test"}, {"package", "pnpm", true, "deps"},
+                                         {"validation", "run", true, "verify"}};
+    const auto advice = [&](const std::string& q) { return UserPractice::context(q, habits); };
+    const auto inspect = advice("Check package.json before you draft a one-line command. No explanation.");
+    EXPECT_EQ(inspect.find("Verify changes"), std::string::npos);
+    EXPECT_EQ(inspect.find("Draft a single command"), std::string::npos);
+    EXPECT_NE(inspect.find("pnpm"), std::string::npos);
+    EXPECT_NE(advice("Draft a one-line command for our JavaScript dependencies. No explanation.")
+              .find("Draft a single command"), std::string::npos);
+    const auto one = advice("Give one command to run our Python tests. No explanation.");
+    EXPECT_EQ(one.find("Verify changes"), std::string::npos);
+    EXPECT_NE(one.find("Draft a single command"), std::string::npos);
+    EXPECT_NE(advice("One command for the Python test suite. Do not run it. No explanation.")
+              .find("Draft a single command"), std::string::npos);
+    for (const auto* q : {"Check package.json and draft a one-line command. No explanation.",
+                          "Inspect the README and give me the JavaScript command only.",
+                          "Show a Python test command and explain its flags.",
+                          "Run the JavaScript tests. No explanation.",
+                          "Run the JavaScript tests with a one-line command. No explanation.",
+                          "Run a one-line command to execute the Python test suite. No explanation.",
+                          "Show a one-line command for the Python test suite and run it. No explanation.",
+                          "Draft two commands for the Python test suite without running them. No explanation.",
+                          "Give a one-line command to list disks. No explanation."})
+        EXPECT_EQ(advice(q).find("Draft a single command"), std::string::npos) << q;
 }
 
 TEST(LearningRoutine, NewDirectionsAreSpecificAndIndependentPreferencesCanCoexist) {

@@ -21,10 +21,14 @@ from learning_evidence import checkpoints
 from learning_interference import BOUNDARIES, CASES, regular, variation
 from learning_lifetime import (
     RULES,
+    command_scenario,
     correction_scenario,
+    crowded_scenario,
     exception_scenario,
     identity,
     mixed_scenario,
+    public_requests,
+    public_scenario,
     scenario,
     signals,
     storage,
@@ -33,6 +37,7 @@ from learning_lifetime import (
 )
 from learning_loaded import archived
 from learning_loaded import schedule as loaded_schedule
+from learning_loaded import verify_preferences
 from learning_preferences import classify, expected_advice, schedule
 from learning_public_data import digest, get
 
@@ -60,6 +65,36 @@ class Pressure(unittest.TestCase):
         self.assertEqual(len(variants(first)), 34)
         self.assertEqual(len(variants(second)), 34)
         self.assertTrue(variants(first).isdisjoint(variants(second)))
+
+    def test_copy_with_missing_or_reversed_preferences_cannot_enter_upgrade_test(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            with closing(sqlite3.connect(root / "memory.db")) as db:
+                db.execute("CREATE TABLE conversations (content TEXT)")
+                db.execute(
+                    "INSERT INTO conversations VALUES ('Always use pytest here.')"
+                )
+                db.commit()
+            projects = [(0, root, "pytest", "npm")]
+            capture = SimpleNamespace(messages=None)
+
+            def answer(*args, **kwargs):
+                capture.messages = [dict(content=RULES["unittest"])]
+                return {"failed": False}
+
+            with (
+                patch(
+                    "learning_loaded.serving",
+                    return_value=nullcontext(("local", capture)),
+                ),
+                patch("learning_loaded.sidecar", return_value=nullcontext(None)),
+                patch("learning_loaded.query", side_effect=answer),
+            ):
+                with self.assertRaisesRegex(ValueError, "preference mismatch"):
+                    verify_preferences("original", root, projects, root / "probe")
 
     def test_archive_validates_both_oracles_and_copies_only_matching_history(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
@@ -131,6 +166,9 @@ class Pressure(unittest.TestCase):
                 encoding="utf8",
             )
             relative = root.relative_to(Path.cwd())
+            with self.assertRaisesRegex(ValueError, "original executable"):
+                archived(relative, p, "wrong-binary", root / "wrong")
+            self.assertFalse((root / "wrong").exists())
             _, cases = archived(relative, p, "binary", root / "verified")
             self.assertEqual(
                 [case[1] for case in cases], [path.resolve() for path in paths]
@@ -369,10 +407,57 @@ class Pressure(unittest.TestCase):
             self.assertEqual(case[3][-1], [])
             self.assertEqual(case[5][-1], [])
 
+    def test_only_single_drafts_expect_the_command_cue(self):
+        probes = {k: w for _, k, _, w in command_scenario(0, 2) if w is not None}
+        self.assertEqual(len(probes), 13)
+        self.assertEqual(
+            {k for k, w in probes.items() if "draft" in w}, {"draft", "draft-js", "one"}
+        )
+        for k in ("no-run", "no-exec", "no-action"):
+            self.assertEqual(probes[k], [])
+
+    def test_independent_defaults_rotate_and_never_depend_on_the_order_taught(self):
+        groups = []
+        for extra, size in ((False, 17), (True, 20)):
+            first, probes = set(), set()
+            for i in range(14):
+                cases = list(crowded_scenario(i, 8, extra))
+                self.assertEqual(len(cases), 15 + size)
+                self.assertEqual({p for p, *_ in cases}, {i % 8})
+                self.assertEqual(cases[0][1], "reset")
+                first.add(cases[1][2])
+                self.assertEqual(len({q for _, t, q, _ in cases if t == "teach"}), 14)
+                for _, t, q, expected in cases[15:]:
+                    probes.add(q)
+                    self.assertFalse(set(expected) - RULES.keys())
+                    if t.startswith("py-") or t == "python-fix":
+                        self.assertIn("pytest" if i % 2 else "unittest", expected)
+            self.assertEqual(len(first), 14)
+            self.assertEqual(len(probes), size)
+            groups.append(probes)
+        self.assertTrue(groups[0].isdisjoint(groups[1]))
+
+    def test_public_request_routing_uses_prompt_only_and_separates_coding(self):
+        probes = list(public_scenario({"code": "repair"}, {"doc": "summarize"}))
+        self.assertEqual(
+            probes[2:],
+            [
+                (0, "code", "repair", ["minimal", "verify"]),
+                (0, "doc", "summarize", []),
+            ],
+        )
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch("learning_everyday.inputs", return_value={}),
+            patch("learning_office.tasks", return_value={}),
+        ):
+            with self.assertRaisesRegex(ValueError, "task set"):
+                public_requests(Path(d))
+
     def test_late_preferences_coexist_and_each_round_resets(self):
         steps = [v for r in range(2) for v in mixed_scenario(r, 2)]
-        self.assertEqual(121, len(steps))
-        self.assertEqual(69, sum(w is not None for _, _, _, w in steps))
+        self.assertEqual(123, len(steps))
+        self.assertEqual(71, sum(w is not None for _, _, _, w in steps))
         self.assertEqual([w for p, t, _, w in steps if t == "previous"], [["unittest"]])
         self.assertTrue(all(set(w) <= RULES.keys() for _, _, _, w in steps if w))
 

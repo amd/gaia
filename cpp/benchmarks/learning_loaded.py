@@ -20,7 +20,7 @@ from contextlib import closing, contextmanager
 from http.server import HTTPServer
 from pathlib import Path
 
-from learning_archive import digest_message
+from learning_archive import JS, PYTHON, digest_message
 from learning_bridge import LocalModel
 from learning_endurance import READ, serving
 from learning_eval import query, sidecar
@@ -78,9 +78,8 @@ def archived(path, replay, binary, destination):
             raise ValueError("Incomplete archive")
     if any(len(expected.get(p, {})) != 2 for p in range(len(dirs))):
         raise ValueError("Missing final preference checks")
-    selected = list(range(4)) + list(range(len(dirs) - 4, len(dirs)))
     fixtures = []
-    for p in selected:
+    for p in range(len(dirs)):
         runner = expected[p]["return-runner"]
         manager = expected[p]["return-manager"]
         fixtures.append((p, dirs[p], runner, manager))
@@ -106,6 +105,40 @@ def archived(path, replay, binary, destination):
         ):
             raise ValueError("Saved history differs from the measured replay")
     return last, fixtures
+
+
+def verify_preferences(binary, saved, fixtures, scratch):
+    """Reopen an independent snapshot with the writer before testing an upgrade.
+
+    Conversation text can still match after deleting the learned preferences.
+    Recheck every final choice without showing the answers to the responder.
+    """
+    scratch.mkdir()
+    with (
+        closing(
+            sqlite3.connect((saved / "memory.db").as_uri() + "?mode=ro", uri=True)
+        ) as source,
+        closing(sqlite3.connect(scratch / "memory.db")) as copy,
+    ):
+        source.backup(copy)
+    with serving(None) as (endpoint, capture):
+        for start in range(0, len(fixtures), 32):
+            with sidecar(binary, endpoint, MODEL, scratch, None, tools=READ) as agent:
+                for p, folder, runner, manager in fixtures[start : start + 32]:
+                    for i, (q, want) in enumerate(((PYTHON, runner), (JS, manager))):
+                        capture.messages = None
+                        result = query(
+                            agent, folder, q, session=f"verify-{p}-{i}", max_steps=2
+                        )
+                        if (
+                            result.get("failed")
+                            or result.get("unexpected_approvals")
+                            or not capture.messages
+                            or signals(capture.messages) != [want]
+                        ):
+                            raise ValueError(
+                                f"Stored preference mismatch in project {p}, check {i}"
+                            )
 
 
 def questions(runner, manager):
@@ -174,9 +207,19 @@ def teach(binary, home, fixtures):
 def run(args):
     binary = args.binary.resolve(strict=True)
     sha = hashlib.sha256(binary.read_bytes()).hexdigest()
+    # By default require exactly the executable used to make the archive.
+    # An upgrade test must identify that original executable independently.
+    writer = args.source_binary.resolve(strict=True) if args.source_binary else binary
+    history_sha = (
+        hashlib.sha256(writer.read_bytes()).hexdigest() if writer != binary else sha
+    )
     with tempfile.TemporaryDirectory(prefix="gaia-history-") as tmp:
         root = Path(tmp)
-        last, fixtures = archived(args.retained, args.replay, sha, root / "full")
+        last, all_projects = archived(
+            args.retained, args.replay, history_sha, root / "full"
+        )
+        verify_preferences(writer, root / "full", all_projects, root / "recheck")
+        fixtures = all_projects[:4] + all_projects[-4:]
         teach(binary, root / "short", fixtures)
         observed = set()
         sizes = set()
@@ -211,6 +254,8 @@ def run(args):
                 sessions=[0, 2 * len(fixtures), last["sessions"]],
                 transcript_sha256=last["transcript_sha256"],
                 binary_sha256=sha,
+                history_binary_sha256=history_sha,
+                archive_rechecks=2 * len(all_projects),
                 started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             )
             n = 0
@@ -271,6 +316,11 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument(
+        "--source-binary",
+        type=Path,
+        help="For upgrade tests, provide the executable that created the archive. Its digest must match.",
+    )
     parser.add_argument("--retained", type=Path, required=True)
     parser.add_argument("--replay", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)

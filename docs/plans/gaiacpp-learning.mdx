@@ -313,6 +313,32 @@ whose slower requests got worse. The practical limit includes available
 disk space and the cost of storing conversations. Keeping the learning
 library small still leaves the user in control of deleting chat history.
 
+### How does Gaia choose among competing preferences?
+
+**It first checks the current task, then fits the applicable reminders
+into at most 280 bytes for ordinary requests.** An explicit request to
+inspect saved preferences allows up to 1,200 bytes. A useful preference can be irrelevant in another
+request. With “Fix the reader in ingest.py that drops blanks in weather.csv”,
+the input is a CSV file. The user wants a repair. Gaia can include this
+project’s Python launcher and test runner, test order, change size, final
+verification and brevity. For “Return the order number as JSON”, a request
+for tables or diagrams would spoil the result. “Give one command” and
+“Run the command” require different actions.
+
+We saved 14 preferences, rotated which came last and checked the exact
+set of reminders on 17 requests and another 20 variants. Across 938 chats
+per build, the original behavior matched 73 of 518 checks. The first fix
+passed all 238 original checks and missed 104 of 280 variations. The
+revised selection passed all 518. No system text was added. The combined
+message size fell 0.16%. The checks informed development. They measure
+what the model receives, separately from what it decides to do.
+
+In another check we taught only “Always keep fixes small” and “Always
+verify the fix”, then replayed 77 original AI PC requests. Both hints
+reached the responder on 29 of 29 coding prompts, up from three. Neither
+leaked into any of 48 other prompts, down from two mistakes. This checks
+the wording alone. It loads no task files and awards no task credit.
+
 ### What if Gaia remembers the opposite?
 
 **A clear change of mind should replace an old habit.** Imagine you
@@ -433,6 +459,7 @@ paired trials and records the executable digest.
 | How large can a profile get? | `learning_endurance.py BINARY --sizes 0 1000 100000 250000 1000000 --output scale.jsonl` uses an instrumented responder. Add `--port PORT` for real inference on the same kinds of prepared histories. Leave several GB free. |
 | What happens when all old tasks resemble this one? | `learning_endurance.py BINARY --sizes 100000 --cycles 2 --busy 16 --output busy.jsonl` puts every earlier attempt under the same workflow. The new requests start fresh chats in separate processes with a scripted responder. |
 | Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |
+| What if 14 preferences compete? | Run `learning_lifetime.py BINARY --rounds 14 --workspaces 8 --cycles 1 --restart 17 --crowded initial --output first.jsonl`. Repeat separately with `--crowded alternate`. Use one round for `--commands` or `--public-requests REPOSITORY` in place of `--crowded initial`. |
 | Can new work displace every tested tool? | `learning_library.py BINARY --noise 600 --projects 16 --output library.jsonl` tests ten different programs on fresh inputs before and after 600 one-off jobs. |
 | Do exceptions, new defaults and undo stay separate? | Run `learning_lifetime.py BINARY --rounds 1 --workspaces 6 --restart 13 --cycles 1 --exceptions --output first.jsonl`. Repeat separately with `--challenges` and `--transfer` using fresh output files. Transfer checks standing choices, unrelated requests and resets. |
 | Can the right advice be too much? | Run `learning_preferences.py BINARY --output choices.jsonl`. This inspects which reminders reached the responder. Add `--port PORT` with a new file to grade Qwen4 answers on two projects with opposite preferences. The fresh control has to guess the hidden default, so keep this score separate from general capability. |
@@ -483,7 +510,15 @@ The third starts with the archived conversations, including corrections
 and exceptions. The last two should agree. Each gets a working copy, so
 one study cannot alter another's history. The test rotates run order,
 checks the saved text and rejects missing, ambiguous or failed final
-preference checks before starting. SQLite page counts include indexes.
+preference checks before starting. For an upgrade, run the third command
+with the new binary and add `--source-binary ORIGINAL_BINARY`. The recorded
+digest must match that original executable. The driver runs the original
+executable on a disposable snapshot to verify both learned choices in
+every project. Deleting all 512 saved preferences from a copy left the
+transcript unchanged but failed this check. The new build and comparison
+copies never see those extra answers.
+
+SQLite page counts include indexes.
 A missing per-table breakdown means the SQLite build lacks `dbstat`.
 The live timings exclude history preparation. The first two commands
 measure recall and storage and have no live model token cost.

@@ -33,7 +33,7 @@ RULES = {
     "pnpm": "Use pnpm with the project's existing lockfile.",
     "example": "Use plain language and show a concrete worked example.",
     "diagram": "Include a diagram of the main steps",
-    "uv": "Prefer uv in the project's own Python environment.",
+    "uv": "Prefer uv in this project's environment.",
     "yarn": "Use Yarn with the project's existing lockfile.",
     "npm": "Use npm with the project's existing lockfile.",
     "no-yarn": "Avoid Yarn.",
@@ -78,6 +78,13 @@ UNRELATED = (
 def signals(messages, current=None):
     text = json.dumps(messages, ensure_ascii=False)
     names = sorted(k for k, v in RULES.items() if v in text)
+    # Count the older spelling in matched reruns as the same hint.
+    if (
+        "Prefer uv in the project's own Python environment." in text
+        and "uv" not in names
+    ):
+        names.append("uv")
+        names.sort()
     # Rechecking the answer in the current turn does not expose an
     # answer from another session. A different or truncated canary does.
     if any(
@@ -227,7 +234,11 @@ def mixed_scenario(round_no, width):
     yield teach("Always use bullet points.")
     yield teach("Always use metric units.")
     yield ask("write", "How large is an elephant?", "brief", "bullets", "metric")
-    yield ask("request-detail", "Write a detailed description in prose.", "metric")
+    # Separate chats do not inherit the previous question about the elephant.
+    yield ask("request-detail", "Write a detailed description in prose.")
+    yield ask(
+        "describe-size", "Describe the animal's height in detailed prose.", "metric"
+    )
     yield ask(
         "different-units", "Give the length in feet and inches.", "brief", "bullets"
     )
@@ -598,6 +609,294 @@ PRESERVE = (
 )
 
 
+def command_scenario(round_no, width):
+    """A remembered command must not change whether to run it or how many to give."""
+    p = round_no % width
+    for text in (
+        "Always use pytest.",
+        "Always write tests first.",
+        "Always verify the fix.",
+        "We use pnpm here.",
+    ):
+        yield p, "teach", text, None
+    checks = [
+        (
+            "one",
+            "Give one command to run our Python tests. No explanation.",
+            ["pytest", "draft"],
+        ),
+        (
+            "draft",
+            "Give one command to run our Python tests. No explanation. Do not run it.",
+            ["pytest", "draft"],
+        ),
+        (
+            "draft-js",
+            "Draft a single command to install JavaScript dependencies. No explanation.",
+            ["pnpm", "draft"],
+        ),
+        (
+            "inspect",
+            "Check package.json before you draft a one-line command. No explanation.",
+            ["pnpm"],
+        ),
+        (
+            "several",
+            "Draft two commands for the Python test suite without running them. No explanation.",
+            ["pytest"],
+        ),
+        (
+            "act",
+            "Run the JavaScript tests with a one-line command. No explanation.",
+            ["pnpm"],
+        ),
+        (
+            "act-again",
+            "Run a one-line command to execute the Python test suite. No explanation.",
+            ["pytest"],
+        ),
+        (
+            "draft-run",
+            "Show a one-line command for the Python test suite and run it. No explanation.",
+            ["pytest"],
+        ),
+        ("no-run", "Write unit tests for this module but don't run them.", []),
+        ("no-exec", "Write unit tests for the module. Don’t execute them.", []),
+        (
+            "no-action",
+            "Add regression tests for billing.py. Do not execute anything.",
+            [],
+        ),
+        (
+            "yes-run",
+            "Add regression tests for billing.py and run them.",
+            ["pytest", "test-first", "verify"],
+        ),
+        (
+            "different",
+            "Give one command to list folders. Do not run it. No explanation.",
+            [],
+        ),
+    ]
+    for label, question, want in checks:
+        yield p, label, question, want
+
+
+def public_requests(source):
+    """Route public wording through learning without executing or grading the work."""
+    from learning_everyday import inputs
+    from learning_office import tasks
+
+    requests = {}
+    for name, (prompt, *_) in inputs(source).items():
+        requests[name] = prompt
+    for name, row in tasks(source).items():
+        requests[name] = row["prompt"].replace("{workdir}", "/project")
+    work = source / "knowledgework" / "coding" / "prompts"
+    programs = {
+        p.stem: p.read_text(encoding="utf8").strip().replace("{workdir}", "/project")
+        for p in sorted(work.glob("*.md"))
+        if p.stem.startswith(("code-py-", "code-cpp-", "code-go-", "code-ts-"))
+    }
+    if len(programs) != 29 or len(requests) != 48:
+        raise ValueError("Unexpected public task set")
+    if not all(prompt.strip() for prompt in [*programs.values(), *requests.values()]):
+        raise ValueError("Missing public question")
+    return programs, requests
+
+
+def public_scenario(programs, requests):
+    # A neutral folder and no files remove project clues. The user has
+    # asked for verification and small changes on coding work. Running an
+    # existing script, editing one setting or reading a log is not coding.
+    yield 0, "teach", "Always keep fixes small.", None
+    yield 0, "teach", "Always verify the fix.", None
+    for name, text in sorted({**programs, **requests}.items()):
+        yield 0, name, text, ["minimal", "verify"] if name in programs else []
+
+
+def crowded_scenario(round_no, width, extra=False):
+    """Keep 14 unrelated defaults at once. Rotate which gets the last word."""
+    p = round_no % width
+    runner, manager = ("pytest", "pnpm") if p % 2 else ("unittest", "npm")
+    choices = [
+        f"Always use {runner} here.",
+        f"We use {manager} here.",
+        "Always use uv here.",
+        "Always write tests first.",
+        "Always verify the fix.",
+        "Always keep fixes small.",
+        "When reviewing code, lead with bugs and regressions.",
+        "Always include an executive summary.",
+        "Always cite sources.",
+        "Always explain in plain English with examples.",
+        "Always include diagrams.",
+        "I prefer short answers.",
+        "Always use tables.",
+        "Always use metric units.",
+    ]
+    start = round_no % len(choices)
+    yield p, "reset", "Reset learned preferences.", None
+    for text in choices[start:] + choices[:start]:
+        yield p, "teach", text, None
+
+    # A useful response should not depend on the order of independent settings.
+    # The complete list of expected hints also catches unnecessary reminders.
+    checks = [
+        (
+            "python-fix",
+            "Fix duplicate arrivals in the airport import script, flights.py.",
+            [runner, "uv", "test-first", "minimal", "verify", "brief"],
+        ),
+        (
+            "python-tests",
+            "Draft a one-line command to run our Python test suite without executing it.",
+            [runner, "uv"],
+        ),
+        (
+            "package",
+            "Which command should install dependencies in our TypeScript project? Do not execute it.",
+            [manager],
+        ),
+        (
+            "code-review",
+            "Review ticket.py for errors. Read only.",
+            ["findings", "brief"],
+        ),
+        (
+            "review-explanation",
+            "Explain the algorithm in refunds.py. No edits.",
+            ["example", "diagram", "brief"],
+        ),
+        (
+            "web-app",
+            "Fix the pagination bug in complaints.ts.",
+            [manager, "test-first", "minimal", "verify", "brief"],
+        ),
+        (
+            "report",
+            "Write a report on passenger complaints.",
+            ["summary", "evidence", "example", "diagram", "brief"],
+        ),
+        (
+            "comparison",
+            "Compare the two suppliers in a detailed report.",
+            ["summary", "evidence", "example", "diagram", "table"],
+        ),
+        ("answer", "What is the last day of the quarter?", ["brief"]),
+        (
+            "measure",
+            "What is the distance from the airport to the city centre?",
+            ["brief", "metric"],
+        ),
+        (
+            "explain",
+            "Explain how a waiting list works.",
+            ["brief", "example", "diagram"],
+        ),
+        (
+            "survey",
+            "Estimate the height of an airport control tower.",
+            ["brief", "metric"],
+        ),
+        ("no-examples", "Explain the queue without examples or diagrams.", ["brief"]),
+        ("strict-format", "Return only the number of records in the report.", []),
+        ("override", "For this task only use Yarn in the JavaScript project.", []),
+        (
+            "commands-again",
+            "Draft an install command for the JavaScript project. Don't execute it.",
+            [manager],
+        ),
+        (
+            "one-line",
+            "Write a detailed explanation of how a fare cap works in one sentence.",
+            [],
+        ),
+    ]
+    if extra:
+        code = [runner, "uv", "test-first", "minimal", "verify", "brief"]
+        checks = [
+            (
+                "py-data",
+                "Repair the reader in ingest.py that drops blanks in weather.csv.",
+                code,
+            ),
+            (
+                "py-config",
+                "Update stations.py to handle missing keys in settings.json.",
+                code,
+            ),
+            ("py-length", "Fix the wrong length of the list in arrivals.py.", code),
+            (
+                "py-measures",
+                "Implement a speed conversion in measurements.py. Keep the reply short.",
+                [runner, "uv", "test-first", "minimal", "verify", "metric"],
+            ),
+            (
+                "node-fix",
+                "Correct the dropdown state in RequestBrowser.tsx.",
+                [manager, "test-first", "minimal", "verify", "brief"],
+            ),
+            (
+                "cmd-check",
+                "Which CLI command runs the Python tests? Don't execute anything.",
+                [runner, "uv"],
+            ),
+            (
+                "cmd-node",
+                "Show a one-line command for installing the TypeScript dependencies.",
+                [manager],
+            ),
+            (
+                "manual-review",
+                "Look for bugs in taxes.py. Do not change anything.",
+                ["findings", "brief"],
+            ),
+            (
+                "compare",
+                "Contrast the two quotes in a thorough purchasing report.",
+                ["summary", "evidence", "example", "diagram", "table"],
+            ),
+            (
+                "explain-request",
+                "Walk me through a 311 service request. No diagrams or examples.",
+                ["brief"],
+            ),
+            (
+                "no-graphics",
+                "Explain the queue, but do not include a flowchart.",
+                ["brief", "example"],
+            ),
+            (
+                "no-demo",
+                "Explain how dispatch works but skip the worked example.",
+                ["brief", "diagram"],
+            ),
+            ("city-distance", "How far is Queens from the Bronx?", ["brief", "metric"]),
+            (
+                "physical",
+                "Estimate the depth of the Hudson River.",
+                ["brief", "metric"],
+            ),
+            ("metres", "How tall is the station in metres?", ["brief"]),
+            ("plain", "Which borough has the fewest complaints?", ["brief"]),
+            (
+                "negation",
+                "List the median delay. Return the value only, no explanation.",
+                [],
+            ),
+            ("no-style", "Return the order number as JSON.", []),
+            (
+                "temporary",
+                "For this run only use the other test framework in refunds.py.",
+                [],
+            ),
+            ("reset-topic", "Name a city in New York State.", ["brief"]),
+        ]
+    for label, question, expected in checks:
+        yield p, label, question, expected
+
+
 def correction_scenario(round_no, width, alternate=False):
     for k, (name, (initial, question, before, after, a, b)) in enumerate(
         CHANGES.items()
@@ -719,6 +1018,9 @@ def run(args):
             challenges=args.challenges,
             transfer=args.transfer,
             corrections=args.corrections,
+            crowded=args.crowded,
+            public_requests=bool(args.public_requests),
+            commands=args.commands,
             projects=args.workspaces,
             project_digest=identity(folders) if args.retain_archive else None,
             restart=args.restart,
@@ -745,6 +1047,21 @@ def run(args):
         generate = mixed_scenario if args.mixed else scenario
         if args.transfer:
             generate = transfer_scenario
+        if args.commands:
+            generate = command_scenario
+        if args.public_requests:
+            if args.rounds != 1:
+                raise ValueError("Use one pass on public prompts")
+            programs, requests = public_requests(args.public_requests)
+
+            def generate(round_no, width):
+                return public_scenario(programs, requests)
+
+        if args.crowded:
+
+            def generate(round_no, width):
+                return crowded_scenario(round_no, width, args.crowded == "alternate")
+
         if args.corrections:
 
             def generate(round_no, width):
@@ -810,6 +1127,11 @@ def run(args):
                         digest_message(transcript, question)
                         digest_message(transcript, answer)
                     actual = signals(capture.messages, index)
+                    draft = "Draft a single command directly." in json.dumps(
+                        capture.messages
+                    )
+                    if draft and args.commands:
+                        actual = sorted([*actual, "draft"])
                     if capture.old and "old-answer" not in actual:
                         actual.append("old-answer")
                     save(
@@ -820,6 +1142,7 @@ def run(args):
                         index=index,
                         process=generation,
                         actual=actual,
+                        draft_only=draft,
                         expected=want,
                         passed=actual == sorted(want) if want is not None else None,
                         leaked="old-answer" in actual,
@@ -903,6 +1226,21 @@ if __name__ == "__main__":
         "Includes all submitted data. Default removes temporary chats at exit.",
     )
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--commands",
+        action="store_true",
+        help="Check drafting, execution, quantity and temporary restrictions",
+    )
+    mode.add_argument(
+        "--public-requests",
+        type=Path,
+        help="Pass the public AI PC Evals checkout to check advice on 77 prompts",
+    )
+    mode.add_argument(
+        "--crowded",
+        choices=("initial", "alternate"),
+        help="Vary the order of 14 simultaneous preferences and check for crowding",
+    )
     mode.add_argument(
         "--corrections",
         choices=("initial", "alternate"),
