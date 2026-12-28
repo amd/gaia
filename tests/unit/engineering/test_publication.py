@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from gaia.engineering import candidate, checks, preflight, publication
-from gaia.engineering.findings import Finding
+from gaia.engineering.findings import AREAS, SYMPTOMS, Finding
 from gaia.engineering.repairs import Repairs
 from gaia.engineering.repository import OFFICIAL_REMOTE
 from gaia.engineering.service import EngineeringService
@@ -171,6 +171,16 @@ def test_literal_contract_update_is_proven_and_disclosed(managed):
     assert "1 assertion" in publication._description(result)[1]
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\r", "\v", "\x85"])
+def test_every_byte_of_added_text_must_be_reviewable(managed, separator):
+    m = managed
+    path = m.folder / "src/gaia/fixture.py"
+    path.write_bytes(f"# text{separator}customer@example.invalid\nVALUE = 2\n".encode())
+    # Test capture itself. A changed hash alone is too late for a fresh edit.
+    with pytest.raises(ValueError, match="private data|line separator"):
+        candidate.capture(m.repo, m.key, m.base)
+
+
 def test_unexpected_files_changes_and_links_cannot_pass_review(managed):
     m = managed
     for name, text in (
@@ -297,8 +307,44 @@ def destination(managed, monkeypatch, tmp_path):
     return state
 
 
+def test_public_metadata_describes_the_fixed_scenario_without_personal_context():
+    record = dict(
+        checks=[dict(suite="pytest", status="passed", passed=3, failed=0)],
+        conversation="example-customer-2701",
+        feedback="private test user's mailbox",
+        error="test.person@example.invalid",
+        summary="user-authored private context",
+    )
+    for area in AREAS:
+        for symptom in SYMPTOMS:
+            record["finding"] = Finding(area, symptom).code
+            title, body = publication._description(record)
+            assert title.startswith("fix(gaia): ") and len(title) <= 72
+            assert "Synthetic reproduction" in body
+            assert "pytest passed 3 checks" in body
+            assert not any(
+                record[field] in title + body
+                for field in ("conversation", "feedback", "error", "summary")
+            )
+    record["finding"] = "inbox/duplicate"
+    title, body = publication._description(record)
+    assert "duplicate results" in title and "urgent-first" in body
+    record["finding"] = "inbox/example-customer-2701"
+    with pytest.raises(ValueError):
+        publication._description(record)
+
+
 def test_local_commit_and_single_draft_survive_lost_response(managed, destination):
     m, d = managed, destination
+
+    def objects():
+        return set(
+            git(
+                d.sink, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"
+            ).splitlines()
+        )
+
+    before = objects()
     review = publication.preview(m.repairs, m.key)
     assert (
         review["draft"] and review["email"] == "42+dev-example@users.noreply.github.com"
@@ -324,6 +370,22 @@ def test_local_commit_and_single_draft_survive_lost_response(managed, destinatio
     assert raw.count("dev-example <42+dev-example@users.noreply.github.com>") == 2
     assert "private-" not in str(d.calls) + raw
     assert "private-local-marker" not in git(d.sink, "show", result["commit"])
+    # Inspect even unreferenced objects delivered to the Git destination.
+    # Checking a diff alone would miss extra objects or commit metadata.
+    kinds = []
+    for oid in objects() - before:
+        kind = git(d.sink, "cat-file", "-t", oid)
+        kinds.append(kind)
+        data = subprocess.run(
+            ["git", "-C", str(d.sink), "cat-file", kind, oid],
+            capture_output=True,
+            check=True,
+        ).stdout
+        for marker in (b"private-", b"example.invalid", str(m.folder).encode()):
+            assert marker not in data
+    assert kinds.count("commit") == 1
+    assert kinds.count("blob") == len(m.frozen.files)
+    assert set(kinds) == {"tree", "commit", "blob"}
     assert git(d.sink, "for-each-ref", "--format=%(refname)").splitlines() == [
         "refs/heads/gaia/engineering-" + m.key,
         "refs/heads/main",

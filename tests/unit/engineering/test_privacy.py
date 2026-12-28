@@ -19,6 +19,15 @@ from gaia.engineering.privacy import public_task
         "person＠example.invalid",
         "From: Example Person",
         "Subject: synthetic project",
+        "    # Subject: Private event",
+        "    Received: private message",
+        "mailto:private-alias",
+        "person @ example.invalid",
+        "private%40example.invalid",
+        "Personal\u2028detail",
+        "Personal\u2029detail",
+        "Contact number +1 (202) 555-0182",
+        "IP address 2001:db8::10",
         r"C:\Users\Example\notes",
         "/home/test/work",
         "~/private",
@@ -46,6 +55,11 @@ def test_explicit_source_task_is_verbatim_and_separate_from_feedback():
     task = "Fix the boolean parser in src/gaia/developer_mode.py and test both truth values."
     assert public_task(task) == task
     assert Finding.feedback(task).task() != task
+
+
+def test_native_namespaces_are_not_network_addresses():
+    task = "Check std::array and std::bad_alloc handling in cpp/src/agent.cpp."
+    assert public_task(task) == task
 
 
 def test_private_feedback_cannot_supply_the_coders_input_or_record(

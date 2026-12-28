@@ -10,27 +10,42 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from ipaddress import AddressValueError, IPv6Address
 
 from gaia.engineering.store import clean_context
 
 _PRIVATE = re.compile(
     r"(?i)(?:"
-    r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-    r"|(?:https?|file|ssh|ftp)://|www\."
+    r"(?<![\w.+-])[\w.+-]+[ \t]*(?:@|%40)[ \t]*[\w-]+(?:\.[\w-]+)+"
+    r"|(?:https?|file|ssh|ftp)://|www\.|\bmailto:"
     r"|(?:[a-z]:[\\/]|\\\\[\w.-]+\\|~[/\\]|/(?:home|users|private|root|var|tmp|mnt|volumes)/)"
     r"|\b(?:\d{1,3}\.){3}\d{1,3}\b"
-    r"|(?<!\w)(?:\+?\d[\s().-]?){9,16}(?!\w)"
+    r"|(?<!\w)(?:\+?\d[ \t().-]{0,3}){9,16}(?!\w)"
     r"|\b(?:bearer|basic)\s+[a-z0-9._~+/-]{6,}"
     r"|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|fw_)[a-z0-9_-]{8,}"
     r"|\b(?:password|api[_ -]?key|authorization|cookie|credential|access[_ -]?token|secret)"
     r"""[\s"']*[:=]\s*\S"""
     r"|-----BEGIN [^-]+KEY-----"
     r"|(?<![\w-])[a-z0-9+=]{48,}(?![\w-])"
-    r"|^(?:from|to|cc|bcc|subject|reply-to|message-id|received|sent|date):\s"
+    r"|^[ \t]*(?:(?:#|//|>|[*])[ \t]*)?"
+    r"(?:from|to|cc|bcc|subject|reply-to|message-id|received|sent|date):\s"
     r"|\[redacted(?: private key)?\]"
     r")",
     re.MULTILINE,
 )
+
+
+def _contains_ipv6(text: str) -> bool:
+    # Require the whole token. The middle of std::array is also valid hex.
+    for token in re.findall(r"(?i)(?<![\w:])[0-9a-f:]{3,39}(?![\w:])", text):
+        if token.count(":") < 2:
+            continue
+        try:
+            IPv6Address(token)
+        except AddressValueError:
+            continue
+        return True
+    return False
 
 
 def check_public(text: str) -> None:
@@ -38,10 +53,12 @@ def check_public(text: str) -> None:
     normalized = unicodedata.normalize("NFKC", text)
     if (
         any(
-            ch not in "\t\r\n" and unicodedata.category(ch) in ("Cc", "Cf", "Cs")
+            ch not in "\t\n"
+            and unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")
             for ch in normalized
         )
         or _PRIVATE.search(normalized)
+        or _contains_ipv6(normalized)
         or (normalized.strip() and clean_context(normalized) != normalized)
     ):
         raise ValueError(

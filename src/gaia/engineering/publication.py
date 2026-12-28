@@ -17,7 +17,8 @@ import time
 from gaia.engineering import preflight
 from gaia.engineering.candidate import SHA, current
 from gaia.engineering.checks import VERIFICATION_VERSION
-from gaia.engineering.findings import AREAS, Finding
+from gaia.engineering.findings import AREAS, REPRODUCTIONS, SYMPTOMS, Finding
+from gaia.engineering.privacy import check_public
 from gaia.engineering.repository import OFFICIAL_REMOTE, repository_lock
 from gaia.llm.local_only import assert_provider_permitted
 
@@ -35,13 +36,32 @@ CHECKS = {
 }
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
+_CHANGE = {
+    "disclosure": "omit private input from diagnostics",
+    "failed": "handle a failed operation",
+    "timeout": "handle timeouts",
+    "slow": "reduce delays",
+    "repeated": "prevent repeated attempts",
+    "empty": "handle empty responses",
+    "duplicate": "prevent duplicate results",
+    "missing": "handle missing results",
+    "layout": "keep content visible",
+    "accessibility": "improve keyboard access",
+    "unexpected-action": "preserve read-only behavior",
+    "feedback": "correct unexpected behavior",
+}
+
 
 def _description(record: dict) -> tuple[str, str]:
     """Use only closed categories and numeric verification results. Never model prose."""
-    area = "GAIA"
+    title = "fix(gaia): correct a source regression"
+    scope = "Includes a focused synthetic regression test."
     if record["finding"] != "source":
         finding = Finding.from_code(record["finding"])
-        area = AREAS[finding.area][0]
+        area, exercise = AREAS[finding.area]
+        title = f"fix(gaia): {_CHANGE[finding.symptom]} in {area}"
+        symptom = REPRODUCTIONS.get(finding.code, SYMPTOMS[finding.symptom])
+        scope = f"## Synthetic reproduction\n\n{symptom}\n\n{exercise}"
     lines = []
     for check in record["checks"]:
         suite = check["suite"]
@@ -67,11 +87,9 @@ def _description(record: dict) -> tuple[str, str]:
         lines.append(
             f"- Existing expected values changed in {changed} assertions. Review the intended behavior."
         )
-    return (
-        f"fix(gaia): correct {area} behavior",
-        f"Updates {area} with a focused regression check. The reproduction uses synthetic data.\n\n"
-        "## Verification\n\n" + "\n".join(lines),
-    )
+    body = scope + "\n\n## Verification\n\n" + "\n".join(lines)
+    check_public(title + "\n" + body)
+    return title, body
 
 
 def _require(repairs):

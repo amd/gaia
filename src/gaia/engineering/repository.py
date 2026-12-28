@@ -70,19 +70,25 @@ def repository_lock(path: Path, timeout: float = 15):
 def _run_git(cmd, env, timeout, raw):
     stop = current_stop.get()
     errors = "strict" if raw else "replace"
+
+    def result(code, out, err):
+        # Preserve Git's exact line boundaries. Universal newline decoding
+        # would let a carriage return in an addition hide its remaining bytes.
+        return subprocess.CompletedProcess(
+            cmd, code, out.decode("utf-8", errors), err.decode("utf-8", errors)
+        )
+
     if stop is None:
-        return subprocess.run(
+        proc = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors=errors,
             stdin=subprocess.DEVNULL,
             timeout=timeout,
             env=env,
             check=False,
             **windows_hidden_popen_kwargs(),
         )
+        return result(proc.returncode, proc.stdout, proc.stderr)
     # Background jobs can be stopped even during a clone, a fetch or checkout.
     if stop.is_set():
         raise PermissionError("Developer session stopped")
@@ -104,12 +110,7 @@ def _run_git(cmd, env, timeout, raw):
             raise PermissionError("Developer session stopped") from None
         if expired:
             raise subprocess.TimeoutExpired(cmd, timeout)
-        return subprocess.CompletedProcess(
-            cmd,
-            code,
-            out.read_text(encoding="utf-8", errors=errors),
-            err.read_text(encoding="utf-8", errors=errors),
-        )
+        return result(code, out.read_bytes(), err.read_bytes())
 
 
 class Repository:

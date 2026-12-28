@@ -166,8 +166,10 @@ def capture(repo: Repository, key: str, base: str) -> Candidate:
             or "Binary files " in patch
         ):
             raise ValueError("A repair must have a text patch of at most 128 KiB")
+        # Git terminates patch lines with LF only. splitlines() would split
+        # again at embedded Unicode and control characters, losing the suffix.
         check_public(
-            "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+"))
+            "\n".join(line[1:] for line in patch.split("\n") if line.startswith("+"))
         )
         git("diff", "--cached", "--check", *DIFF, base)
         return Candidate(key, base, tree, files, patch)
