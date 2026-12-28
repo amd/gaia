@@ -3,10 +3,9 @@
 //
 // Text extraction and semantic chunking for GAIA retrieval.
 //
-// The splitter is a line-for-line port of RAGSDK._split_text_into_chunks
-// (src/gaia/rag/sdk.py) so that a document chunked by the C++ runtime and the
-// same document chunked by the Python runtime produce identical chunk text.
-// tests/test_chunking.cpp pins that contract against a committed fixture.
+// The splitter follows RAGSDK._split_text_into_chunks (src/gaia/rag/sdk.py).
+// tests/test_chunking.cpp checks exact agreement on shared fixtures. The
+// differences for other documents are described below.
 
 #pragma once
 
@@ -20,8 +19,8 @@
 namespace gaia {
 
 /// Chunking parameters. Defaults mirror RAGConfig in src/gaia/rag/sdk.py.
-/// Sizes are in estimated tokens, where one token is approximated as four
-/// characters — the same estimate the Python SDK uses.
+/// C++ estimates one token per four Unicode code points. When packing
+/// sentences, even a single-character cut uses at least one token.
 struct GAIA_API ChunkingConfig {
     std::size_t chunkSize = 500;    ///< Target chunk size in estimated tokens.
     std::size_t chunkOverlap = 100; ///< Overlap carried into the next chunk.
@@ -51,7 +50,8 @@ struct GAIA_API ExtractedText {
 ///      on blank lines.
 ///   3. Accumulate paragraphs until the token budget is hit; a paragraph larger
 ///      than the budget is split on sentence boundaries first.
-///   4. Carry `chunkOverlap` tokens of the previous chunk into the next one.
+///   4. Carry up to `chunkOverlap` estimated tokens into the next chunk.
+///      Tiny pieces can use up the budget before there is enough text to overlap.
 ///
 /// Deliberate divergences from Python:
 ///   - LLM-assisted chunking (RAGConfig.use_llm_chunking) is not ported; the C++
@@ -59,11 +59,14 @@ struct GAIA_API ExtractedText {
 ///     to when no LLM is reachable.
 ///   - VLM image blocks are not kept atomic. Python emits those markers only
 ///     from its PDF/PPTX extractors, which are out of scope here (see
-///     extractFile), so text that carries them verbatim is the one input where
-///     the two runtimes chunk differently.
-///   - A paragraph with no sentence breaks (a PDF table, one row per line) is
-///     cut at its line breaks; Python keeps it as one oversized chunk. A
-///     single line longer than the budget stays whole in both.
+///     extractFile), so the two runtimes can split that text differently.
+///   - A sentence that spans several lines and is longer than the budget (a PDF
+///     table, one row per line) is cut at its line breaks here; Python may group
+///     the same rows differently. Both split long lines at whitespace, then
+///     punctuation, then character boundaries where possible. Exact cuts can
+///     differ. Python counts a wide character such as a Chinese ideograph as
+///     one token, while C++ estimates one token per four code points. Overlap
+///     counts code points and can start inside a sequence of joined characters.
 ///   - An unusable config throws instead of degrading: Python accepts
 ///     chunkOverlap >= chunkSize and produces chunks that never advance.
 ///   - The uppercase table is pinned to one Unicode release (see
@@ -71,10 +74,9 @@ struct GAIA_API ExtractedText {
 ///     code points in rare scripts; until the table is regenerated, a heading
 ///     starting with one of those cuts sections differently.
 ///
-/// Character counts are Unicode code points, matching Python's len(str);
-/// whitespace and uppercase tests match str.isspace() and str.isupper(). The
-/// sentence-boundary capital test stays ASCII, because Python's regex uses the
-/// literal [A-Z] class.
+/// Character counts use Unicode code points. The C++ sentence splitter checks
+/// for an ASCII capital after the break. Python recognizes additional scripts
+/// and sentence endings.
 ///
 /// @param text  Document text. Empty or whitespace-only text yields no chunks.
 /// @param config Chunk size and overlap.
@@ -83,8 +85,7 @@ struct GAIA_API ExtractedText {
 GAIA_API std::vector<std::string> splitTextIntoChunks(const std::string& text,
                                                      const ChunkingConfig& config = {});
 
-/// Split text into sentences using the same heuristics as
-/// RAGSDK._split_into_sentences: break after `.`/`!`/`?` followed by whitespace
+/// Split sentences after `.`/`!`/`?` followed by whitespace
 /// and an ASCII capital, with common abbreviations (Dr., e.g., etc.) protected.
 /// Exposed because chunk boundaries depend on it and it is worth testing directly.
 GAIA_API std::vector<std::string> splitIntoSentences(const std::string& text);

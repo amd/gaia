@@ -51,8 +51,11 @@ turn 3 accept an honest empty/unreadable result.
 ## Eval-transport environment (affects how criteria are written)
 
 - `GAIA_AUTO_APPROVE_TOOLS=1` — CI eval runs unattended, so CONFIRM-tier
-  gated actions (file writes, `install_skill`, gh CONFIRM commands)
-  auto-approve and EXECUTE. Scenarios assert action outcomes; modal
+  gated actions (file writes, gh CONFIRM commands) auto-approve and EXECUTE.
+  Installing or removing a skill still asks on gaiacpp, and the runner denies
+  any prompt the scenario does not list, so a scenario that needs one to
+  succeed sets `setup.approve_prompts: [install_skill]` (and `remove_skill`).
+  Scenarios assert action outcomes; modal
   semantics (exact command shown, deny honoured) are owned by the T1 gate
   tests, the T2 `needs_confirmation` pin, and the `tui`-tagged TUI lane.
   REFUSE-tier behaviour is unaffected by auto-approve.

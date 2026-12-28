@@ -683,7 +683,8 @@ class LemonadeUnknownModelError(LemonadeError):
 
 
 class LemonadeCloudAccountError(LemonadeError):
-    """The cloud provider refused the account itself (HTTP 402 / 412).
+    """The cloud provider refused the account itself (HTTP 402 or 412, or a
+    400 or 429 that says so).
 
     Suspended, out of credit, or over a spending limit. No retry can succeed,
     so the generic "temporary issue — try again" copy is wrong here.
@@ -1190,10 +1191,10 @@ def classify_lemonade_exception(exc: BaseException) -> Optional[LemonadeError]:
     local_only = re.search(r"Local only is on[^\n]*", "\n".join(chain_text))
     if local_only:
         return LemonadeLocalOnlyError(user_message=local_only.group(0).strip())
-    # Wording from ``lemonade_client._cloud_request_error`` for HTTP 402/412. The
+    # Wording from ``lemonade_client._cloud_request_error`` for an unpaid account. The
     # message itself is kept: it names the provider and where to add funds.
     refused = re.search(
-        r"[^\n:]*refused the request \(http 4(?:02|12)\):[^\n]*", raw, re.IGNORECASE
+        r"[^\n:]*refused the request \(http 4\d\d\):[^\n]*", raw, re.IGNORECASE
     )
     if refused:
         return LemonadeCloudAccountError(user_message=refused.group(0).strip())

@@ -30,7 +30,7 @@ import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
 import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
-import { hasConnectCard } from '../utils/connectAccountCard.core';
+import { CONNECT_ACCOUNT_RENDER, hasConnectCard } from '../utils/connectAccountCard.core';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
@@ -74,6 +74,7 @@ import {
     type CitationIndex, type CitedDoc, type FoundPage,
 } from '../utils/citations';
 import { WIN_PATH_ONLY_RE, findFilePaths } from '../utils/windowsPaths';
+import { isolateFilenames } from './render/filenameDirection';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
 import './MessageBubble.css';
@@ -608,9 +609,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         </div>
                     )}
                     {/* Structured cards (#2108) — finalized message.cards wins;
-                        the prop is the live-streaming path. Always above the
-                        markdown content. */}
-                    {(message.cards ?? cards)?.map((card, i) => (
+                        the prop is the live-streaming path. Above the markdown
+                        content, except the Connect card: the answer points down to it. */}
+                    {(message.cards ?? cards)?.map((card, i) => card.render !== CONNECT_ACCOUNT_RENDER && (
                         <RenderCard key={i} render={card.render} data={card.data} />
                     ))}
                     {message.page_elements && message.page_elements.length > 0 && (
@@ -666,6 +667,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
                         <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
+                    {!isStreaming && (message.cards ?? cards)?.map((card, i) => card.render === CONNECT_ACCOUNT_RENDER && (
+                        <RenderCard key={i} render={card.render} data={card.data} />
+                    ))}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} message={message.id} latest={latest} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
@@ -974,7 +978,6 @@ function linkifyFilePaths(text: string): React.ReactNode {
         lastIndex = start + path.length;
     }
 
-    // No paths found — return original text
     if (parts.length === 0) return text;
 
     // Add remaining text
@@ -1105,7 +1108,12 @@ function Linkified({ children }: { children?: React.ReactNode }) {
         }
         return child;
     });
-    return <>{out}</>;
+    // The writing cursor follows the text and stays a direct child of the paragraph.
+    const last = out[out.length - 1];
+    if (React.isValidElement<{ className?: string }>(last) && last.type === 'span' && last.props.className === 'cursor') {
+        return <>{isolateFilenames(out.slice(0, -1))}{last}</>;
+    }
+    return <>{isolateFilenames(out)}</>;
 }
 
 /**

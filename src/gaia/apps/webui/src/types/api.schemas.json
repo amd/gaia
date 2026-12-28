@@ -20421,6 +20421,17 @@
         },
         "title": "Paths",
         "type": "array"
+      },
+      "uncertain": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Uncertain"
       }
     },
     "required": [

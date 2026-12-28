@@ -2057,7 +2057,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn",
-     "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.",
+     "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, in the same words as its steps, such as **Undo doesn't cover this: Ran 1 command** or **Saved a draft in your mailbox**; click it to see everything that stays. It also lists what changed in GAIA's memory and automations: a memory it erased, one you asked it to save, or a reminder it set, changed, paused or removed. Where you can still change it, the note says where.",
      "",
      ""},
     {"agent_ui",
@@ -2112,7 +2112,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "If a command, script or connected tool may have changed files outside these\n"
          "backups, the answer lists what Undo cannot cover. Click the notice to see\n"
-         "the actions and why they may need a separate check.\n"
+         "the actions and why they may need a separate check. \"Possibly\" in front of an\n"
+         "action means GAIA lost touch before it ended, so check whether it happened.\n"
          "\n"
          "When a script names a folder by its full path, GAIA can save that folder\342\200\231s\n"
          "files within the same limits. For example, if a script sorts your inbox into\n"
@@ -3561,8 +3562,9 @@ constexpr SectionEntry kSections[] = {
          "network can reach it. The server answers only requests addressed to\n"
          "`127.0.0.1`, `[::1]` or `localhost` on its port, lists no folders, and serves no dotfiles (`.env`,\n"
          "`.git`) and nothing a link leads to outside the folder. Its port is picked at\n"
-         "random; the folder keeps it until GAIA desktop restarts, so **Always allow**\n"
-         "keeps covering it until then.\n"
+         "random. If you restart the server, GAIA reuses the port when it's still\n"
+         "available. If the folder has no HTML page yet, GAIA tells you what's missing\n"
+         "without asking to start a server.\n"
          "\n"
          "An app with its own dev command defines its servers in `.gaia/launch.json` at\n"
          "the top of the project. When that file exists, GAIA uses it:\n"
@@ -3611,14 +3613,14 @@ constexpr SectionEntry kSections[] = {
          "  when the command has none, and refuses one bound elsewhere; the approval\n"
          "  shows the command with it. Servers also get `HOST=127.0.0.1`, and `env`\n"
          "  may set `HOST` or `HOSTNAME` only to a loopback address.\n"
-         "- **Starting asks first** and shows the exact command, folder and port.\n"
-         "  **Always allow** covers that exact command for this chat; if the command,\n"
-         "  folder, port or `env` changes, GAIA asks again. Writing or editing the file\n"
-         "  approves nothing. Asking for a server that is already running exactly as\n"
-         "  written reuses it without asking.\n"
-         "- **One at a time per name.** Asking again for a running server returns it; a\n"
-         "  changed configuration restarts it. If the server exits before its port\n"
-         "  answers, GAIA shows its last 30 log lines.\n"
+         "- **Each new start needs your approval**, even with Full access. Check the\n"
+         "  command, folder and port on the card. If the server stops or crashes,\n"
+         "  GAIA asks again before restarting it.\n"
+         "- **Reopening a running preview** in the same chat needs no new approval\n"
+         "  if the command, folder, port and `env` still match. If any of them changes,\n"
+         "  GAIA asks before starting the new configuration.\n"
+         "- **One server runs at a time per name.** If the server exits before its\n"
+         "  port answers, GAIA shows its last 30 log lines.\n"
          "- **Logs.** Each server's output goes to one log file of at most 1 MB in the\n"
          "  app's data folder. Ask \"any errors in the dev server\?\" and GAIA reads the\n"
          "  error lines, or lines holding some text.",
@@ -3917,7 +3919,8 @@ constexpr SectionEntry kSections[] = {
          "to labels such as the document search step and leaves the language of GAIA's\n"
          "replies unchanged. Each paragraph follows its own direction as GAIA writes,\n"
          "so an English paragraph stays left-aligned in the Arabic app even after an\n"
-         "Arabic paragraph. Code always reads left to right.\n"
+         "Arabic paragraph. An English sentence that starts with an Arabic filename\n"
+         "like `\330\247\331\204\330\252\331\202\330\261\331\212\330\261.pdf` also stays left-aligned. Code always reads left to right.\n"
          "\n"
          "**Appearance** switches the app between **Light** and **Dark**, or **Match\n"
          "system** to follow your computer's setting. It is the dark mode switch; the\n"
