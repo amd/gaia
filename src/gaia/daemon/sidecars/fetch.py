@@ -13,8 +13,8 @@ Three verified sources, checked in order; there is NO 'use it anyway' path:
    Re-checked against that record before every spawn, like source 1.
 3. **Lock fetch** — resolve the host platform -> look up the artifact in
    binaries.lock.json -> download -> **verify its SHA-256 against the lock and
-   raise loudly on any mismatch** -> write atomically into the cache -> chmod +x
-   on POSIX. Source 3 is a repo-checkout/npm-package convenience: the lock is
+   raise loudly on any mismatch** -> write to a temp file -> chmod +x on POSIX ->
+   move atomically into the cache. Source 3 is a repo-checkout/npm-package convenience: the lock is
    NOT wheel package data, so on a pip install the Hub install (source 1, which
    verifies against the hub manifest) is the only path — an absent lock reports
    "not installed" with an install remedy, never a broken-install error.
