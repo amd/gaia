@@ -168,6 +168,19 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 @media(max-width:600px){.q4grid td,.q4grid th{padding:9px 10px}#q4overview .q4row label{width:100%}}
 @media print{#q4list{max-height:none;overflow:visible}}
 
+#stability .q4grid{table-layout:fixed;white-space:normal}
+#stability .q4grid :is(th,td){text-align:left;white-space:normal;max-width:none;min-width:0;line-height:1.5;overflow-wrap:anywhere}
+#stability .q4grid th:first-child{width:22%}
+#stability .q4grid th:nth-child(2){width:29%}
+#stability span.loss{font-weight:700;color:var(--bad)}
+#overlap .path{margin-bottom:18px}
+@media(max-width:760px){
+ #stability .q4grid,#stability .q4grid :is(tbody,tr,td){display:block;width:auto}
+ #stability .q4grid thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #stability .q4grid tr{margin:0 0 14px;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+ #stability .q4grid td:first-child{background:#eef3f0;font-size:1rem}
+ #stability .q4grid td:nth-child(2)::before{content:"Test result  ";display:block;font-size:.72rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+}
 </style>
 </head>
 <body>
@@ -472,6 +485,20 @@ draw();
 <div class="note"><strong>What the first 85 tasks taught us</strong><p>With large tables included, total time fell 56.5%. Removing just those five tasks, the other 80 still finished 22.9% faster. Four table answers had the correct figures wrapped in extra text. They failed the original format checks. Five successes were lost overall, on filtering, chart columns, configuration, scheduling and stale evidence. The first four drove changes to output guidance. The last exposed missing helper coverage.</p></div>
 </section>
 <section class="section" id="scale">
+<article class="box pad space" id="stability">
+<p class="kicker">Heavy use · what breaks first?</p>
+<h3>Does Gaia mix things up or grow too large?</h3>
+<p class="takeaway"><b>The main risks are following the wrong lesson and waiting longer for an answer.</b> We reproduced both. The largest simulated history did not lengthen the main instructions. It did cost several gigabytes of disk space. The live model still made mistakes when it had the right reminder.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>What could go wrong?</th><th>What the test found</th><th>What it means for a user</th></tr></thead><tbody>
+<tr><td><a href="#replayed-history">One project borrows another’s rules</a></td><td class="gain">26,050 / 26,050 checks passed in 256 projects</td><td>Opposing tool choices stayed separate. The test read what Gaia sent to a scripted responder.</td></tr>
+<tr><td><a href="#overlap">A slow reply reverses a correction</a></td><td class="gain">551 mistakes → 0 in 1,728 checks</td><td>Four chats changed the same project. We checked the choice again after a full restart and after undo.</td></tr>
+<tr><td><a href="#field-confusion">A familiar file changes meaning</a></td><td class="gain">72 wrong shortcuts → 0</td><td>Gaia rechecks a suspect shortcut when previously linked columns stop agreeing. A different kind of change can still escape that check.</td></tr>
+<tr><td><a href="#overflow">New work crowds out useful skills</a></td><td class="gain">480 of 550 available, up from 384</td><td>Recent reuse helps a skill survive. The library holds 512 entries. A missing method means doing the work again.</td></tr>
+<tr><td><a href="#extreme">History fills the prompt or the disk</a></td><td>1 million simulated sessions, <span class="loss">3.76 GB on disk</span></td><td>The longest system message stayed the same size in this run. Chat storage still grows. The profile contained about 523 million tokens of saved text.</td></tr>
+<tr><td><a href="#history-live">The model ignores the right reminder</a></td><td>Live Qwen4 scored <b>35 / 40</b> with long history and <b>30 / 40</b> with a short history</td><td>The longer history gained five successes overall, lost three earlier successes and used <span class="loss">9.2% more tokens</span>. Visible answers began 1.96 seconds later at the median.</td></tr>
+</tbody></table></div>
+<p class="small">These tests ask different questions. The first five rows check the native memory and tool logic with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
+</article>
 <p class="kicker">Heavy use · memory and restarts</p>
 <h2>Does a year of work drown out a new instruction?</h2>
 <p class="takeaway">A busy profile kept the same maximum system prompt size as an empty one. The first version still missed a direct request to recall a preference. That error also happened with empty history. Fixing the selection rule improved the checks from 48 of 96 to 144 of 144 across three profile sizes.</p>
@@ -487,17 +514,18 @@ draw();
 <div><b>Getting bigger</b><p>The 100,000-session database occupied about 354 MB. Storing chats still costs disk space. Gaia looks up a few matching lessons so a larger history need not mean a longer prompt.</p></div>
 </div>
 <article class="box pad space" id="extreme">
-<p class="kicker">Second test · workflow history included</p>
+<p class="kicker">Repeat after the four-chat fix · workflow history included</p>
 <h3>One million simulated sessions</h3>
-<p class="takeaway">The large profile passed all 16 checks, including project separation, a one-time exception, switching preferences and undo. Local processing took 40 ms longer at the median. The extra data cost disk space without increasing peak prompt length.</p>
+<p class="takeaway">The large profile passed all 16 checks, including project separation, a one-time exception, switching preferences and undo. The median local turn took 103 ms, up 22 ms from an empty profile. The extra data cost disk space without increasing peak prompt length.</p>
 <div class="scroll"><table class="q4grid"><thead><tr><th>Prior sessions</th><th>Database</th><th>Median startup</th><th>Median local turn</th><th>Peak system bytes</th><th>Passed</th></tr></thead><tbody>
-<tr><td>0</td><td>0.22 MB</td><td>125 ms</td><td>239 ms</td><td>16,256</td><td>16/16</td></tr>
-<tr><td>1,000</td><td>3.49 MB</td><td>124 ms</td><td>251 ms</td><td>16,256</td><td>16/16</td></tr>
-<tr><td>100,000</td><td>368 MB</td><td>125 ms</td><td>271 ms</td><td>16,256</td><td>16/16</td></tr>
-<tr><td>250,000</td><td>927 MB</td><td>127 ms</td><td>232 ms</td><td>16,256</td><td>16/16</td></tr>
-<tr><td>1,000,000</td><td>3.72 GB</td><td>125 ms</td><td>279 ms</td><td>16,256</td><td>16/16</td></tr>
+<tr><td>0</td><td>0.24 MB</td><td>105 ms</td><td>81 ms</td><td>16,271</td><td class="gain">16/16</td></tr>
+<tr><td>1,000</td><td>3.54 MB</td><td>105 ms</td><td>85 ms</td><td>16,271</td><td class="gain">16/16</td></tr>
+<tr><td>100,000</td><td>372 MB</td><td>104 ms</td><td>68 ms</td><td>16,271</td><td class="gain">16/16</td></tr>
+<tr><td>250,000</td><td>937 MB</td><td>105 ms</td><td>105 ms</td><td>16,271</td><td class="gain">16/16</td></tr>
+<tr><td>1,000,000</td><td>3.76 GB</td><td>105 ms</td><td>103 ms</td><td>16,271</td><td class="gain">16/16</td></tr>
 </tbody></table></div>
-<p class="small space">One run at each size. Two messages and one tool history per session, across 12 kinds of simulated work. The largest fixture held 305,416,627 words and 510 unrelated routines. The local Qwen4 tokenizer counted 2,140,895 tokens in a random sample of 4,096 sessions (seed 31795). That puts the entire history at about 523 million tokens of text. No model generated or processed that history during the test. Peak serialized messages were 16,869 bytes at all five sizes. All five local database checks passed. The harness populated old records directly and ran a new agent process for each probe. These figures measure retrieval, persistence and prompt size. They do not measure years of human teaching, live model inference or concurrent writers.</p>
+<p class="small space">One run at each size. Two messages and one tool history per session, across 12 kinds of simulated work. The largest fixture held 305,416,627 words and 510 unrelated routines. The local Qwen4 tokenizer counted 2,140,895 tokens in a random sample of 4,096 sessions (seed 31795). That puts the entire history at about 523 million tokens of text. No model generated or processed that history during the test. Peak serialized messages were 16,848 bytes at all five sizes. All five local database checks passed. The harness populated old records directly and ran a new agent process for each probe. These figures measure retrieval, persistence and prompt size. They do not measure years of human teaching, live model inference or concurrent writers.</p>
+<p class="small">An earlier build on the same amount of text used 3.72 GB. This build used another 41.6 MB (+1.1%). These totals include the conversations, workflow records and database indexes. They are not all learning overhead. A retained chat can be much larger if it contains long messages. Timing varied with other activity, so compare sizes within a run.</p>
 </article>
 <article class="box pad space" id="field-confusion">
 <p class="kicker">Real records · deliberately flawed tools · two separate sets of examples</p>
@@ -688,6 +716,30 @@ draw();
 <p>We trained four different rules with identical wording. Each project got four practice chats, two new inputs in separate processes, one changed request and one replacement. The matched runs used 24 Windows and 128 Linux projects per build. We then deleted and recreated 32 Windows and 128 Linux directories. All 160 kept the shortcut before removal and used the responder after replacement. These are real native decisions with a scripted responder. The responder supplies the new rule on demand. This measures avoiding the wrong shortcut. It cannot tell us whether a live model would know the replacement rule.</p>
 <p>Neither filesystem reissued an ID during the deletion test. Reuse of an ID on a filesystem without a dependable creation time can still cause a mix-up. Replacing just the contents of a folder keeps its identity. If the agreement changes, correct Gaia or remove the old skill. Earlier lessons saved by path alone need to be learned again. Messages in an open conversation remain visible to that conversation.</p>
 </details></article>
+<article class="box pad space" id="overlap">
+<p class="kicker">Four chats at once · 288 projects · all 24 orders in which replies can finish</p>
+<h3>Which choice wins when the first reply comes back last?</h3>
+<p class="takeaway"><b>The newest permanent choice should win.</b> The original version let the slowest answer win. Accuracy went from 68.1% to 100% after we changed when Gaia records the order and how it handles corrections to unfinished work.</p>
+<div class="path" aria-label="Two chats give different instructions">
+<div><h3>9:00 · First chat</h3><p>“Always use pytest here.” Gaia assigns the request a number. The answer takes two minutes.</p></div><span aria-hidden="true">→</span>
+<div><h3>9:01 · Second chat</h3><p>“Always use unittest here.” This gets the next number. That reply finishes first.</p></div><span aria-hidden="true">→</span>
+<div><h3>The first reply arrives</h3><p>Gaia saves the older choice in its original place. It cannot replace the newer instruction.</p></div><span aria-hidden="true">→</span>
+<div><h3>Tomorrow</h3><p>A fresh chat gets unittest. “Undo my last preference” can bring pytest back. Other project choices stay put.</p></div>
+</div>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Decisions checked</th><th>Original</th><th>After ordering</th><th>After reviewing inferred habits</th><th>Gain vs original</th></tr></thead><tbody>
+<tr><td>Change a default and restore an earlier one</td><td class="loss">248 / 432</td><td class="gain">432 / 432</td><td class="gain">432 / 432</td><td class="gain">+42.6 points</td></tr>
+<tr><td>Clear one or all categories</td><td class="loss">250 / 432</td><td class="gain">432 / 432</td><td class="gain">432 / 432</td><td class="gain">+42.1 points</td></tr>
+<tr><td>Undo a change</td><td class="loss">175 / 288</td><td class="gain">288 / 288</td><td class="gain">288 / 288</td><td class="gain">+39.2 points</td></tr>
+<tr><td>Withdraw a named preference while a reply is pending</td><td class="loss">216 / 288</td><td class="gain">288 / 288</td><td class="gain">288 / 288</td><td class="gain">+25.0 points</td></tr>
+<tr><td>Withdraw a habit inferred from repeated requests</td><td>288 / 288</td><td class="loss">192 / 288</td><td>288 / 288</td><td>Unchanged</td></tr>
+<tr><td><b>All decisions</b></td><td class="loss">1,177 / 1,728</td><td class="loss">1,632 / 1,728</td><td class="gain">1,728 / 1,728</td><td class="gain">+31.9 points</td></tr>
+
+</tbody></table></div>
+<details><summary>How did a fix introduce 96 new mistakes?</summary>
+<p>“Use unittest” in two different chats can become a tentative preference. The first fix for simultaneous chats looked only at explicit choices when deciding whether to remove an assumption. It could discard a valid withdrawal, or keep an irrelevant one that consumed the next undo. Gaia now uses the same evidence to suggest, withdraw and restore a choice.</p>
+<p>In each of twelve scenarios, four native processes shared one test profile. We held all four replies and released them in each possible order. We checked Python and JavaScript choices immediately, after restarting every process and after an undo. Each build handled 3,528 turns in 1,156 process starts. The longest system message was 15,981 bytes. Total request bytes rose 0.03%. We checked the message count (7,056) and the database integrity. A script controlled the replies to isolate memory behavior. These are 1,728 checks of those scenarios, not 1,728 different user tasks.</p>
+<p>Order follows receipt by the shared database. Until a request finishes, its choice is not offered as a saved preference. Unfinished changes are bounded to 512 requests and expire after a day. Resetting a category clears its older choices. An undo targets the change Gaia knew about when asked, so it cannot accidentally remove a later, unrelated choice.</p></details>
+</article>
 <article class="box pad space" id="change-mind">
 <p class="kicker">Changing your mind · 576 chats in 192 projects</p>
 <h3>Can Gaia remember a correction without losing another preference?</h3>
@@ -726,6 +778,12 @@ draw();
 <details><summary>What did we measure, and did the prompt grow?</summary>
 <p>A scripted tutor demonstrated each kind of work twice. We restarted the native agent with independent copies of that history for 84 public prompts and 113 contrast cases, including cases used to refine the rules. We inspected the first message sent to the responder. The production category groups bug fixes and features. These are checks of advice selection. They do not grade generated code or predict the success rate on new tasks.</p>
 <p>The longest coding reminder shrank from 181 to 134 bytes. Together they shrank from 19,441 to 12,295 bytes (−36.8%). The system message stayed at 16,043 bytes. No prompt included the marker in the old example, and no tool ran early. In a separate continuous replay, the 100 requests needing no coding advice ran twelve times against one memory. We checked all four methods before and after. The earlier build offered three correctly at the start and none at the end. The revised build offered four both times. An unanswered question or a blocked operation no longer counts as a failed edit.</p></details>
+</article>
+<article class="box pad space" id="timeouts">
+<p class="kicker">A live coding failure · Qwen4</p>
+<h3>Can a slow test teach Gaia to work faster?</h3>
+<p class="takeaway"><b>It can change what Gaia tries next.</b> One optional check the model wrote hit the ten-minute limit. That task still passed, but took about 954 seconds with learning and 866 without it. The cost of an unnecessary test can be higher than the time saved elsewhere.</p>
+<p>Gaia now treats a timeout after an edit as a reason to start optional checks with a few representative cases. Required tests still apply. The reminder goes beside the task, stays within the same project and kind of edit, and expires after two successful edits. A controlled test verifies that it appears and goes away. We have not established a live speedup from this reminder.</p>
 </article>
 <article class="box pad space" id="whole-file">
 <p class="kicker">Learning when to read · 30 controlled requests</p>

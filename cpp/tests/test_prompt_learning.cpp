@@ -1426,6 +1426,270 @@ TEST(LearningRoutine, EachChatGetsOneWeakVoteWhichExpiresButExplicitPreferencesS
     EXPECT_TRUE(db.userSignals("project",1).empty());
 }
 
+TEST(LearningRoutine, TwoWindowsOrderCorrectionsBySubmissionNotByCompletion) {
+    Study s;
+    auto& db = s.store;
+    MemoryStore other(s.home.memory());
+    const auto first = db.reservePreferenceOrder("p", 0, {{"runner","",true,{}}});
+    const auto cancelled = other.reservePreferenceOrder("p", 0, {{"runner","",true,{}}});
+    const auto latest = db.reservePreferenceOrder("p", 0, {{"runner","",true,{}}});
+    ASSERT_LT(first, cancelled);
+    ASSERT_LT(cancelled, latest);
+    other.cancelPreferenceOrder(0, cancelled);
+    EXPECT_TRUE(db.userSignals("p", 0).empty());
+    const auto b = other.storeExperiencedTurn("b", "user", "Always use unittest.", std::nullopt);
+    ASSERT_TRUE(other.saveUserSignals("p", 0, "b", b, {{"runner","unittest",true,{}}}, latest));
+    const auto a = db.storeExperiencedTurn("a", "user", "Always use pytest.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "a", a, {{"runner","pytest",true,{}}}, first));
+    MemoryStore restarted(s.home.memory());
+    const auto saved = restarted.userSignals("p", 0);
+    ASSERT_EQ(saved.size(), 2u);
+    EXPECT_EQ(saved.front().choice, "unittest");
+    const auto undo = restarted.reservePreferenceOrder("p", 0, {{"undo","",true,{}}});
+    const auto package = other.reservePreferenceOrder("p", 0, {{"package","",true,{}}});
+    const auto c = other.storeExperiencedTurn("c", "user", "Always use npm.", std::nullopt);
+    ASSERT_TRUE(other.saveUserSignals("p", 0, "c", c, {{"package","npm",true,{}}}, package));
+    const auto u = db.storeExperiencedTurn("d", "user", "Undo my last preference.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "d", u, {{"undo","",true,{}}}, undo));
+    const auto remaining = restarted.userSignals("p", 0);
+    ASSERT_EQ(remaining.size(), 2u);
+    EXPECT_EQ(remaining.front().choice, "npm");
+    EXPECT_EQ(remaining.back().choice, "pytest");
+    Database audit(s.home.memory());
+    auto q = audit.prepare("SELECT count(*) FROM gaiacpp_signal_order WHERE request NOT IN "
+                           "(SELECT request FROM gaiacpp_user_signals)");
+    ASSERT_TRUE(q.step());
+    EXPECT_EQ(q.columnInt(0), 0);
+}
+
+TEST(LearningRoutine, OlderRepliesCannotCancelAResetOrCrowdOutMoreRecentChoices) {
+    Study s;
+    auto& db = s.store;
+    std::vector<std::int64_t> order;
+    for (int i = 0; i < 13; ++i) order.push_back(
+        db.reservePreferenceOrder("p", 0, {{"runner",i == 4 ? "reset" : "pytest",true,{}}}));
+    for (int i = 12; i >= 0; --i) {
+        auto session = std::to_string(i);
+        const auto choice = i == 4 ? "reset" : (i % 2 == 0 ? "pytest" : "unittest");
+        auto id = db.storeExperiencedTurn(session, "user", choice, std::nullopt);
+        // The reset cancels all four older in-flight writes, even if the
+        // reset itself has since aged out of the six-entry history.
+        EXPECT_EQ(db.saveUserSignals("p", 0, session, id, {{"runner",choice,true,{}}}, order[i]), i >= 4)
+            << "submission " << i;
+    }
+    const auto choices = db.userSignals("p", 0);
+    ASSERT_EQ(choices.size(), 6u);
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(choices[i].session, std::to_string(12-i));
+    const auto early = db.reservePreferenceOrder("p", 0, {{"runner","",true,{}}});
+    const auto change = db.reservePreferenceOrder("p", 0, {{"runner","reset",true,{}}});
+    const auto reset = db.storeExperiencedTurn("new", "user", "Reset test runner.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "new", reset, {{"runner","reset",true,{}}}, change));
+    const auto undo = db.storeExperiencedTurn("u", "user", "Undo my last preference.", std::nullopt);
+    const auto u = db.reservePreferenceOrder("p", 0, {{"undo","",true,{}}});
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "u", undo, {{"undo","",true,{}}}, u));
+    const auto late = db.storeExperiencedTurn("late", "user", "Always use pytest.", std::nullopt);
+    EXPECT_FALSE(db.saveUserSignals("p", 0, "late", late, {{"runner","pytest",true,{}}}, early));
+    const auto cleared = db.userSignals("p", 0);
+    ASSERT_EQ(cleared.size(), 1u);
+    EXPECT_EQ(cleared.front().choice, "reset");
+    EXPECT_EQ(db.reservePreferenceOrder("p", 1, {{"runner","pytest",true,{}}}), 0);
+}
+
+TEST(LearningRoutine, WindowOrderPreservesLegacyRowsAndExpiresWithTheLastSource) {
+    Study s;
+    auto& db = s.store;
+    const auto prior = db.storeExperiencedTurn("original", "user", "Use pytest.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "original", prior, {{"runner","pytest",true,{}}}));
+    Database audit(s.home.memory());
+    // Simulate a pre-order database, including its existing triggers.
+    audit.execute("DROP TRIGGER signal_order_cleanup; DROP VIEW gaiacpp_ordered_signals; "
+                  "DROP TABLE gaiacpp_signal_order");
+    MemoryStore newer(s.home.memory());
+    const auto legacy = newer.userSignals("p", 0);
+    ASSERT_EQ(legacy.size(), 1u);
+    EXPECT_EQ(legacy.front().session, "original");
+    const auto issued = newer.reservePreferenceOrder("p", 0, {{"runner","unittest",true,{}},{"order","test-first",true,{}}});
+    ASSERT_GT(issued, prior);
+    ASSERT_NE(newer.storeExperiencedTurn("delay","user","unrelated",std::nullopt), 0);
+    const auto saved = newer.storeExperiencedTurn("recent","user","two settings",std::nullopt);
+    ASSERT_TRUE(newer.saveUserSignals("p", 0, "recent", saved,
+        {{"runner","unittest",true,{}},{"order","test-first",true,{}}}, issued));
+    auto count = [&] {
+        auto q = audit.prepare("SELECT count(*) FROM gaiacpp_signal_order");
+        EXPECT_TRUE(q.step());
+        return q.columnInt(0);
+    };
+    EXPECT_EQ(count(), 1);
+    audit.execute("DELETE FROM gaiacpp_user_signals WHERE slot='order'");
+    EXPECT_EQ(count(), 1);
+    audit.execute("INSERT INTO deleted_sessions VALUES('recent','now')");
+    EXPECT_EQ(count(), 0);
+    const auto restored = newer.userSignals("p", 0);
+    ASSERT_EQ(restored.size(), 1u);
+    EXPECT_EQ(restored.front().session, "original");
+}
+
+TEST(LearningRoutine, UndoCanTargetAnotherWindowsPendingChoiceAndLeaveSavedChoicesIntact) {
+    Study s;
+    auto& db = s.store;
+    const auto seed = db.storeExperiencedTurn("seed", "user", "Always use pnpm.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "seed", seed, {{"package","pnpm",true,{}}}));
+    const std::vector<UserSignal> signals{{"runner","pytest",true,{}}};
+    const auto earlier = db.reservePreferenceOrder("p", 0, signals);
+    std::vector<std::string> pending;
+    const auto saved = db.userSignals("p", 0, nullptr, &pending);
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(pending, std::vector<std::string>{"runner"});
+    EXPECT_TRUE(UserPractice::withdraw("Never assume I prefer pytest.", saved).empty());
+    EXPECT_EQ(UserPractice::withdraw("Never assume I prefer pytest.", saved, pending).size(), 1u);
+    MemoryStore other(s.home.memory());
+    const std::vector<UserSignal> undo{{"undo","",true,{}}};
+    const auto later = other.reservePreferenceOrder("p", 0, undo);
+    const auto id = other.storeExperiencedTurn("now", "user", "Undo my last preference.", std::nullopt);
+    ASSERT_TRUE(other.saveUserSignals("p", 0, "now", id, undo, later));
+    const auto delayed = db.storeExperiencedTurn("slow", "user", "Use pytest.", std::nullopt);
+    EXPECT_FALSE(db.saveUserSignals("p", 0, "slow", delayed, signals, earlier));
+    const auto remaining = db.userSignals("p", 0, nullptr, &pending);
+    ASSERT_EQ(remaining.size(), 1u);
+    EXPECT_EQ(remaining.front().choice, "pnpm");
+    EXPECT_TRUE(pending.empty());
+}
+
+TEST(LearningRoutine, LegacyChatIdsCannotMakeAnUndoDeleteTwoSeparateChoices) {
+    Study s;
+    auto& db = s.store;
+    const std::vector<UserSignal> choice{{"runner","pytest",true,{}}};
+    const auto order = db.reservePreferenceOrder("p", 0, choice);
+    const auto legacy = db.storeExperiencedTurn("older-client", "user", "Always use pnpm.", std::nullopt);
+    ASSERT_EQ(legacy, order);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "older-client", legacy, {{"package","pnpm",true,{}}}));
+    const auto local = db.storeExperiencedTurn("new-client", "user", "Always use pytest.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "new-client", local, choice, order));
+    const std::vector<UserSignal> undo{{"undo","",true,{}}};
+    const auto reverse = db.reservePreferenceOrder("p", 0, undo);
+    const auto request = db.storeExperiencedTurn("undo", "user", "Undo my last preference.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "undo", request, undo, reverse));
+    const auto left = db.userSignals("p", 0);
+    ASSERT_EQ(left.size(), 1u);
+    EXPECT_EQ(left.front().choice, "pnpm");
+}
+
+TEST(LearningRoutine, WithdrawingASupportedWeakHabitUsesTheSameRulesAsRecall) {
+    Study s;
+    auto& db = s.store;
+    const std::vector<std::string> messages{
+        "Always use pytest.", "Never assume I prefer pytest.", "Use unittest.", "Use unittest.",
+        "Never assume I prefer unittest.", "Undo my last preference."};
+    const std::string ask = "Draft a command to run the Python tests.";
+    int i = 0;
+    for (const auto& msg : messages) {
+        auto choices = UserPractice::extract(msg);
+        if (choices.empty()) choices = UserPractice::withdraw(msg, db.userSignals("p", 0));
+        ASSERT_EQ(choices.size(), 1u) << msg;
+        const auto n = db.reservePreferenceOrder("p", 0, choices);
+        const auto session = std::to_string(++i);
+        const auto request = db.storeExperiencedTurn(session, "user", msg, std::nullopt);
+        ASSERT_TRUE(db.saveUserSignals("p", 0, session, request, choices, n));
+        const auto advice = UserPractice::context(ask, db.userSignals("p", 0, UserPractice::reviewStored));
+        if (i == 4 || i == 6) EXPECT_NE(advice.find("unittest"), std::string::npos);
+        if (i == 2 || i == 3 || i == 5) EXPECT_TRUE(advice.empty()) << msg << " " << advice;
+    }
+}
+
+TEST(LearningRoutine, WithdrawalSettlementAndRecallBothReviewTheOriginalMessage) {
+    for (bool weak : {false, true}) {
+        Study s;
+        auto& db = s.store;
+        const auto prior = db.storeExperiencedTurn("first", "user", "Always use pytest.", std::nullopt);
+        ASSERT_TRUE(db.saveUserSignals("p", 0, "first", prior, {{"runner","pytest",true,{}}}));
+        const std::string name = weak ? "pytest" : "unittest";
+        const auto legacy = db.storeExperiencedTurn("old", "user", "Never assume I prefer " + name + ".", std::nullopt);
+        ASSERT_TRUE(db.saveUserSignals("p", 0, "old", legacy, {{"runner","no-" + name,true,{}}}));
+        if (weak) {
+            for (const auto* chat : {"left", "right"}) {
+                auto vote = db.storeExperiencedTurn(chat, "user", "Use unittest.", std::nullopt);
+                ASSERT_TRUE(db.saveUserSignals("p", 0, chat, vote, {{"runner","unittest",false,{}}}));
+            }
+        }
+        const std::string remove = weak ? "Never assume I prefer unittest." : "Never assume I prefer pytest.";
+        auto read = [&] { return db.userSignals("p", 0, UserPractice::reviewStored); };
+        auto clear = UserPractice::withdraw(remove, read());
+        ASSERT_EQ(clear.size(), 1u);
+        const auto ticket = db.reservePreferenceOrder("p", 0, clear);
+        const auto turn = db.storeExperiencedTurn("new", "user", remove, std::nullopt);
+        EXPECT_TRUE(db.saveUserSignals("p", 0, "new", turn, clear, ticket, UserPractice::reviewStored));
+        EXPECT_TRUE(UserPractice::context("Draft a command to run the Python tests.", read()).empty());
+    }
+}
+
+TEST(LearningRoutine, AResetCannotRedirectAnOutstandingUndoToAnUnrelatedSetting) {
+    Study s;
+    auto& db = s.store;
+    const auto id = db.storeExperiencedTurn("base", "user", "Use pnpm.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "base", id, {{"package","pnpm",true,{}}}));
+    const std::vector<UserSignal> set{{"runner","pytest",true,{}}}, undo{{"undo","",true,{}}},
+        reset{{"runner","reset",true,{}}};
+    const auto old = db.reservePreferenceOrder("p", 0, set);
+    const auto reverse = db.reservePreferenceOrder("p", 0, undo);
+    const auto clear = db.reservePreferenceOrder("p", 0, reset);
+    const auto save = [&](const std::string& session, const auto& signal, std::int64_t token) {
+        const auto request = db.storeExperiencedTurn(session, "user", "Change.", std::nullopt);
+        return db.saveUserSignals("p", 0, session, request, signal, token);
+    };
+    EXPECT_TRUE(save("clear", reset, clear));
+    EXPECT_TRUE(save("undo", undo, reverse));
+    EXPECT_FALSE(save("old", set, old));
+    const auto remaining = db.userSignals("p", 0);
+    ASSERT_EQ(remaining.size(), 2u);
+    EXPECT_EQ(remaining.back().choice, "pnpm");
+}
+
+TEST(LearningRoutine, DeletingTheResetChatBeforeAnOldReplyStillCancelsOnlyTheResetCategory) {
+    Study s;
+    auto& db = s.store;
+    const std::vector<UserSignal> choices{{"runner","pytest",true,{}},{"package","npm",true,{}}};
+    const auto earlier = db.reservePreferenceOrder("p", 0, choices);
+    const std::vector<UserSignal> reset{{"runner","reset",true,{}}};
+    const auto next = db.reservePreferenceOrder("p", 0, reset);
+    const auto request = db.storeExperiencedTurn("now", "user", "Reset test runner.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "now", request, reset, next));
+    Database audit(s.home.memory());
+    audit.execute("INSERT INTO deleted_sessions VALUES('now','today')");
+    const auto delayed = db.storeExperiencedTurn("old", "user", "Always use pytest and npm.", std::nullopt);
+    EXPECT_TRUE(db.saveUserSignals("p", 0, "old", delayed, choices, earlier));
+    const auto saved = db.userSignals("p", 0);
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved.front().choice, "npm");
+}
+
+TEST(LearningRoutine, ReservationsLeaveNoChoicesWhenCancelledErasedOrAbandoned) {
+    Study s;
+    auto& db = s.store;
+    const std::vector<UserSignal> choices{{"runner","pytest",true,{}}};
+    const auto a = db.reservePreferenceOrder("p", 0, choices);
+    db.cancelPreferenceOrder(0, a);
+    std::vector<std::string> pending;
+    EXPECT_TRUE(db.userSignals("p", 0, nullptr, &pending).empty());
+    EXPECT_TRUE(pending.empty());
+    const auto b = db.reservePreferenceOrder("p", 0, choices);
+    Database audit(s.home.memory());
+    audit.execute("UPDATE gaiacpp_pending_signals SET started=datetime('now','-2 days')");
+    const auto expired = db.storeExperiencedTurn("expired", "user", "Use pytest.", std::nullopt);
+    EXPECT_FALSE(db.saveUserSignals("p", 0, "expired", expired, choices, b));
+    const auto c = db.reservePreferenceOrder("q", 0, choices);
+    EXPECT_GT(c, b);
+    EXPECT_TRUE(db.userSignals("p", 0, nullptr, &pending).empty());
+    EXPECT_TRUE(pending.empty());
+    auto n = [&] {
+        auto q = audit.prepare("SELECT COUNT(*) FROM gaiacpp_pending_signals");
+        EXPECT_TRUE(q.step());
+        return q.columnInt(0);
+    };
+    EXPECT_EQ(n(), 1);
+    db.clearAll();
+    EXPECT_EQ(n(), 0);
+}
+
 TEST(LearningRoutine, DelayedPreferenceCannotUndoAnErasureAfterDeletingTheResetChat) {
     Study s;
     auto& db = s.store;

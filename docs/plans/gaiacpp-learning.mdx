@@ -501,6 +501,46 @@ these project lessons. A continued chat can still contain the previous
 conversation. Project lessons from earlier builds of this draft that
 only recorded the path have to be learned again.
 
+### What happens after a million sessions?
+
+**Disk space grows as Gaia saves conversations. It does not send every old chat to the model.** Imagine two projects with opposite defaults. Gaia looks up a short list for the active project and kind of work. If the model sees an open conversation, that conversation still adds tokens. A large file, long document or repeated tool output can fill the window on its own.
+
+We inserted up to two million messages, one million workflow records and 510 unrelated routines into isolated profiles. That was about 523 million tokens of stored text, estimated from a sample. The largest database occupied 3.76 GB. Across five sizes the longest system message stayed at 16,271 bytes and the longest set of messages was 16,848 bytes. All 80 reminder checks and five database checks passed. An empty profile took 81 ms at the median for local processing. The largest took 103 ms. Both took 105 ms to start.
+
+This is a storage and retrieval test with scripted replies. It does not establish a limit on disk use, how long a long conversation will take, or whether a model will obey a correct reminder. The live Qwen4 experiment with 28,610 saved chats tests that last question separately.
+
+### What happens when two chats disagree?
+
+**Gaia uses the order in which it received the instructions.** Say you ask for pytest at 9:00. At 9:01, in another window, you change to unittest. The second answer returns first. Tomorrow, Gaia should remember unittest. An undo should bring back pytest.
+
+```mermaid
+sequenceDiagram
+    participant A as First chat
+    participant M as Shared memory on disk
+    participant B as Second chat
+    A->>M: Start change 1 to the test runner
+    B->>M: Start change 2 to the test runner
+    B->>M: Save unittest for change 2
+    A->>M: Save pytest for change 1
+    Note over M: Change 2 is newer
+    B->>M: Ask which runner to use
+    M-->>B: unittest
+    B->>M: Undo the last preference
+    M-->>B: pytest is active again
+```
+
+When a request expresses a recognized preference, the native agent takes a number in the local database before waiting for the model. The initial entry holds a project identifier, category, order, time, reset flag and any undo target. It does not contain the message or the name of the chosen tool. The agent then releases the database. Other chats can continue working.
+
+After a successful, saved turn the choice gets that original number. This also works with old databases. Unnumbered choices keep their earlier chat order. A change that is still in progress does not appear as confirmed advice. Cancelling, forgetting or resetting a choice can invalidate a late write. An undo refers to the change it targeted when submitted. A reset can cancel the Python part of a request without clearing its JavaScript part.
+
+The same selection rules determine which choice is active and whether a withdrawal actually applies, including habits inferred from two separate chats. Old choices are bounded to six explicit changes and two hints per category. At most 512 requests can await completion. Unfinished entries expire after a day. A crash can leave a pending entry until expiry. Two truly simultaneous submissions are ordered by the database. This does not synchronize separate machines or recover files changed by a tool.
+
+In a replay with four native processes, the first version made 551 errors in 1,728 checks. The ordering fix reduced that to 96, all involving inferred habits. The revised logic made no errors. Each of twelve scenarios ran in all 24 reply orders with checks before restart, after restart and after undo. A script supplied the replies.
+
+### Can a very slow test teach Gaia to cut corners?
+
+**A timeout can change the size of an optional check. Required verification still applies.** During the live coding trial an extra test the model wrote hit a ten-minute limit. On a timeout after an edit, Gaia can suggest a small representative sample before more expensive optional checks. The reminder applies to the matching project and type of coding work. It expires after two successful edits. Gaia adds it beside the task. It does not rewrite the system instructions or make a failed check pass. This is a tested response to a timeout. A live time saving from this change is still unproven.
+
 ### What if I change my mind?
 
 **A lasting switch replaces one default. An exception applies to the current job. Withdrawing a preference leaves the choice open.** For example, “Stop using unittest. We use pytest here” changes the Python runner. “Use unittest for this file only” takes priority for the current job. “Don't assume I prefer pytest anymore” withdraws the active suggestion. It creates no ban. “Undo my last preference” can restore the choice across a restart. The other project's choices and the JavaScript package manager are independent.
@@ -553,6 +593,8 @@ paired trials and records the executable digest.
 | --- | --- |
 | How large can a profile get? | `learning_endurance.py BINARY --sizes 0 1000 100000 250000 1000000 --output scale.jsonl` uses an instrumented responder. Add `--port PORT` for real inference on the same kinds of prepared histories. Leave several GB free. |
 | What happens when all old tasks resemble this one? | `learning_endurance.py BINARY --sizes 100000 --cycles 2 --busy 16 --output busy.jsonl` puts every earlier attempt under the same workflow. The new requests start fresh chats in separate processes with a scripted responder. |
+| How much history fits before retrieval suffers? | Run `learning_endurance.py BINARY --sizes 0 1000 100000 250000 1000000 --repeats 1 --output pressure.jsonl` on a machine with several GB of temporary disk space. This directly inserts synthetic histories and uses a scripted responder. |
+| Which choice wins across four simultaneous chats? | Run `learning_windows.py BINARY --output overlap.jsonl`. Four native processes share one isolated home. A scripted responder holds every reply until all four requests arrive. Check all 24 completion orders for each of twelve cases, including a pending reset, undo and conditional withdrawal. |
 | When does a coding reminder belong? | Run `learning_intent.py BINARY --source AI_PC_EVALS --noise-rounds 12 --output coding-intent.jsonl`. This inspects the first request on 197 inputs and checks four learned methods before and after 1,200 unrelated requests. |
 | Do corrections survive an old conversation, a new session and undo? | Run `learning_dialogue.py BINARY --data PUBLIC_DATA --depth 7 --rounds 4 --withdrawals --output dialogue.jsonl` with data from `learning_public_data.py`. Each of 192 projects starts three native processes. Only the note added to the current message counts. |
 | Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |

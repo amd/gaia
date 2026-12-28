@@ -239,6 +239,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 bool GaiaAgent::fastMode() const { return skillSuggester_->settings.fast; }
 
 GaiaAgent::~GaiaAgent() {
+    abandonPreference();
     code_.reset();  // stop the project worker before the state it observes is destroyed
     // The resolver reads memory_, which is destroyed before skills_.
     if (skills_) skills_->setBodyResolver({});
@@ -497,6 +498,7 @@ void GaiaAgent::saveTurnForSearch(const std::string& sessionId, const std::strin
         } catch (const std::exception& e) {
             std::cerr << "learning: could not save automatic skill: " << e.what() << std::endl;
         }
+        abandonPreference();
     }
     if (experienceEpoch_ && request == turnRequest() && sessionId == memorySessionId_) {
         promptTurn_.savedTurn = turn;
@@ -3632,6 +3634,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
         userMessages.front().content.size() <= 65536) routineText_ = userMessages.front().content;
     // Resolve a workspace pause before slash commands or a learned skill
     // can contribute text. Keep the same erase generation for the entire turn.
+    abandonPreference();
     turnEraseCount_.reset();
     routine_ = {};
     if (memory_ && !memoryOff() && !memoryPrivate()) {

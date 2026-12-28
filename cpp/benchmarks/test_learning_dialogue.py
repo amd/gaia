@@ -4,6 +4,7 @@
 """Tests for selecting coding workflows and replaying a user's corrections."""
 
 import io
+import itertools
 import json
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 import learning_dialogue as dialogue
 import learning_intent as intent
+import learning_windows as windows
 from learning_eval import query
 
 
@@ -149,3 +151,41 @@ class Dialogue(unittest.TestCase):
                     ("npm", "pnpm"),
                 },
             )
+
+
+class WindowOrder(unittest.TestCase):
+    def test_every_schedule_covers_all_reply_orders_without_changing_semantics(self):
+        cases = list(windows.schedule(2))
+        self.assertEqual(len(cases), 2 * 24 * len(windows.CASES))
+        for round_number in range(2):
+            for name, spec in windows.CASES.items():
+                entries = [
+                    (order, (seed, edits, first, last))
+                    for epoch, kind, order, seed, edits, first, last in cases
+                    if epoch == round_number and kind == name
+                ]
+                self.assertEqual(
+                    {k for k, _ in entries}, set(itertools.permutations(range(4)))
+                )
+                self.assertEqual({v for _, v in entries}, {spec})
+                self.assertEqual(len(spec[1]), 4)
+
+    def test_the_runner_and_manager_are_checked_independently(self):
+        for _, _, before, after in windows.CASES.values():
+            for a, b in [before, after]:
+                self.assertIn(a, (*dialogue.RUNNERS, None))
+                self.assertIn(b, (*dialogue.MANAGERS, None))
+        self.assertEqual(windows.CASES["undo-pending"][-2], (None, "pnpm"))
+        self.assertEqual(windows.CASES["undo-reset"][-1], (None, "pnpm"))
+        self.assertEqual(windows.CASES["withdraw-different"][-1], (None, "pnpm"))
+        self.assertEqual(windows.CASES["weak-withdraw"][-1], ("unittest", "pnpm"))
+
+    def test_the_gate_rejects_extra_model_calls_and_wrong_questions(self):
+        gate = windows.Gate("Original", False)
+        with self.assertRaises(ValueError):
+            gate.reply([dict(role="user", content="Another question")])
+        messages = [dict(role="user", content="Original")]
+        self.assertEqual(gate.reply(messages)["content"], "OK")
+        self.assertTrue(gate.ready.is_set())
+        with self.assertRaises(RuntimeError):
+            gate.reply(messages)

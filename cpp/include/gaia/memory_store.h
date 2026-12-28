@@ -207,10 +207,18 @@ public:
     // or return false to ignore an invalid vote. The source text and the
     // temporary correction never become part of the stored revision.
     using SignalReview = bool (*)(UserSignal&, const std::string&);
+    static std::vector<UserSignal> activeChoices(const std::vector<UserSignal>& newestFirst);
     std::vector<UserSignal> userSignals(const std::string& scope, std::int64_t epoch,
-                                        SignalReview review = nullptr);
+                                        SignalReview review = nullptr, std::vector<std::string>* pending = nullptr);
+    // Mark only the scope digest and affected categories before inference,
+    // never the actual choices. Consume this reservation on success or drop
+    // it on failure. A newer undo or reset can also cancel it.
+    std::int64_t reservePreferenceOrder(const std::string& scope, std::int64_t epoch,
+                                        const std::vector<UserSignal>& signals);
+    void cancelPreferenceOrder(std::int64_t epoch, std::int64_t issued, SignalReview review = nullptr);
     bool saveUserSignals(const std::string& scope, std::int64_t epoch, const std::string& session,
-                         std::int64_t request, const std::vector<UserSignal>& signals);
+                         std::int64_t request, const std::vector<UserSignal>& signals,
+                         std::int64_t issued = 0, SignalReview review = nullptr);
 
     /// A key is the digest of the operation, input shape and output contract.
     RoutineSnapshot routine(const std::string& scope, const std::string& key, std::int64_t epoch);

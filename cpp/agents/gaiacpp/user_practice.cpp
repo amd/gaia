@@ -226,44 +226,6 @@ std::string withdrawnDefault(const std::string& q) {
     return std::regex_match(q, m, withdraw) ? m[1].str() : "";
 }
 
-std::vector<UserSignal> activeChoices(const std::vector<UserSignal>& history) {
-    // Replay this bounded history from oldest to newest. An explicit
-    // preference survives weak votes. Withdrawing X hides it, without
-    // deleting its source (undo), banning X, or reviving an older default.
-    struct Selection {
-        const UserSignal* active = nullptr;
-        const UserSignal* vote = nullptr;
-    };
-    std::map<std::string, Selection> latest;
-    for (auto it = history.rbegin(); it != history.rend(); ++it) {
-        const auto& s = *it;
-        if (s.slot == "all" && s.choice == "reset") {
-            latest.clear();
-            continue;
-        }
-        auto& item = latest[s.slot];
-        if (s.choice == "reset") {
-            item = {};
-        } else if (s.choice.rfind("withdraw-", 0) == 0) {
-            if (!item.active || s.choice.substr(9) == item.active->choice) item = {};
-        } else if (s.direct) {
-            item = {&s, nullptr};
-        } else if (!item.active || !item.active->direct) {
-            const auto* vote = item.vote;
-            if (vote && vote->session == s.session && vote->choice == s.choice) continue;
-            item.active = vote && vote->session != s.session && vote->choice == s.choice ? &s : nullptr;
-            item.vote = &s;
-        }
-    }
-    // Keep the most recent advice first when the reminder is full.
-    std::vector<UserSignal> choices;
-    for (const auto& s : history) {
-        const auto it = latest.find(s.slot);
-        if (it != latest.end() && it->second.active == &s) choices.push_back(s);
-    }
-    return choices;
-}
-
 const Rule* ruleFor(const UserSignal& item) {
     for (const auto& r : rules) if (item.slot == r.slot && item.choice == r.value) return &r;
     return nullptr;
@@ -506,11 +468,17 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
 // "Don't assume I prefer X" withdraws that assumption. Keep a
 // different current choice and its undo history.
 std::vector<UserSignal> UserPractice::withdraw(const std::string& request,
-                                              const std::vector<UserSignal>& history) {
+                                              const std::vector<UserSignal>& history,
+                                              const std::vector<std::string>& pending) {
     if (request.size() > 512 || request.find('?') != request.npos) return {};
     const auto name = withdrawnDefault(normal(request));
     if (name.empty()) return {};
-    for (const auto& signal : activeChoices(history)) {
+    // The named default might still be in flight in another window.
+    // A withdrawal is conditional when replayed, even if that reply is late.
+    const auto slot = toolSlot(name);
+    if (std::find(pending.begin(), pending.end(), slot) != pending.end())
+        return {{slot, "withdraw-" + name, true, {}}};
+    for (const auto& signal : MemoryStore::activeChoices(history)) {
         if (signal.choice == name) return {{signal.slot, "withdraw-" + name, true, {}}};
     }
     return {};
@@ -637,7 +605,7 @@ std::string UserPractice::context(const std::string& request, const std::vector<
         R"((?:any |the |an? )?(?:(?:diagrams?|visuals?|flowcharts?) (?:or|and) )?(?:worked )?examples?\b)");
     std::string context;
     bool pytest = false, order = false;
-    for (const auto& signal : activeChoices(history)) {
+    for (const auto& signal : MemoryStore::activeChoices(history)) {
         const auto* rule = ruleFor(signal);
         const bool runnerQuery = recall && signal.slot == "runner" && contains(q, {"test runner", "python runner"}) &&
                                  !task.count("js");

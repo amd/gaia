@@ -950,6 +950,7 @@ private:
     void registerScriptRunner();
     void selectRoutinePolicy();
     void beginRoutine();
+    void abandonPreference();
     bool routineAllowed() const;
     bool routineLive() const;
     std::string routineContext() const;
@@ -969,6 +970,7 @@ private:
         std::vector<std::string> reads;
         RoutineSnapshot prior;
         std::vector<UserSignal> signals;
+        std::int64_t preferenceOrder = 0;
         std::string preferences;
         json input, prediction;
         bool offer = false, applied = false, audited = false, advised = false;

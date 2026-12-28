@@ -12,7 +12,8 @@ namespace gaia {
 struct UserPractice {
     static std::string codingTask(const std::string& request);
     static std::vector<UserSignal> extract(const std::string& request);
-    static std::vector<UserSignal> withdraw(const std::string& request, const std::vector<UserSignal>& history);
+    static std::vector<UserSignal> withdraw(const std::string& request, const std::vector<UserSignal>& history,
+                                            const std::vector<std::string>& pending = {});
     static std::string context(const std::string& request, const std::vector<UserSignal>& newestFirst,
                                bool inspect = false);
     static bool reviewStored(UserSignal& saved, const std::string& source);

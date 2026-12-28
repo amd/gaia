@@ -415,6 +415,17 @@ void GaiaAgent::selectRoutinePolicy() {
     }
 }
 
+void GaiaAgent::abandonPreference() {
+    auto& order = routine_.preferenceOrder;
+    if (!order || !memory_ || !turnEraseCount_) return;
+    try {
+        memory_->cancelPreferenceOrder(*turnEraseCount_, order, UserPractice::reviewStored);
+    } catch (const std::exception& e) {
+        std::cerr << "learning: could not release pending preference: " << e.what() << std::endl;
+    }
+    order = 0;
+}
+
 void GaiaAgent::beginRoutine() {
     for (const char* name : {"build_transform", "inspect_learned_skills"}) {
         if (toolRegistry().isEnabled(name)) toolRegistry().setEnabled(name, false);
@@ -435,10 +446,19 @@ void GaiaAgent::beginRoutine() {
             t.signals = UserPractice::extract(question);
             const bool inspect = UserPractice::inspecting(question);
             if (t.signals.empty()) {
-                const auto choices = memory_->userSignals(t.scope, epoch, UserPractice::reviewStored);
-                t.signals = UserPractice::withdraw(question, choices);
+                std::vector<std::string> pending;
+                const auto choices = memory_->userSignals(t.scope, epoch, UserPractice::reviewStored,
+                    prefix.find("assume ") == prefix.npos ? nullptr : &pending);
+                t.signals = UserPractice::withdraw(question, choices, pending);
                 if (t.signals.empty()) t.preferences = UserPractice::context(question, choices, inspect);
                 if (inspect) t.event = "inspected";
+            }
+            if (!t.signals.empty() && !hasTurnMaterial()) {
+                t.preferenceOrder = memory_->reservePreferenceOrder(t.scope, epoch, t.signals);
+                if (!t.preferenceOrder) {
+                    routine_ = {};
+                    return;
+                }
             }
         }
         if (question.size() <= 2048 && PromptCoach::rejectsPreviousAnswer(question) &&
@@ -528,6 +548,7 @@ void GaiaAgent::beginRoutine() {
             t.event = "matched";
         }
     } catch (const std::exception& e) {
+        abandonPreference();
         routine_ = {};
         std::cerr << "learning: cannot select automatic skill: " << e.what() << std::endl;
     }
@@ -915,9 +936,13 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
     auto& t = routine_;
     if (!routineLive() || hasTurnMaterial()) return;
     if (!t.signals.empty() && complete) {
-        if (!memory_->saveUserSignals(t.scope, *turnEraseCount_, memorySessionId_, request, t.signals))
+        if (!t.preferenceOrder || !memory_->saveUserSignals(t.scope, *turnEraseCount_, memorySessionId_, request,
+                                                             t.signals, t.preferenceOrder, UserPractice::reviewStored))
             t.event = "stale";
-        else t.event = t.signals.front().direct ? "preference" : "preference_observed";
+        else {
+            t.preferenceOrder = 0;
+            t.event = t.signals.front().direct ? "preference" : "preference_observed";
+        }
     }
     if (t.key.empty()) return;
     json state = t.prior.state;

@@ -11,6 +11,7 @@
 #include <ctime>
 #include <filesystem>
 #include <random>
+#include <map>
 #include <set>
 #include <regex>
 #include <sstream>
@@ -1505,33 +1506,198 @@ bool MemoryStore::recordPromptTrial(const std::string& scope, const std::string&
     return true;
 }
 
-std::vector<UserSignal> MemoryStore::userSignals(const std::string& scope, std::int64_t epoch, SignalReview review) {
+std::vector<UserSignal> MemoryStore::activeChoices(const std::vector<UserSignal>& history) {
+    // Replay this bounded history from oldest to newest. An explicit
+    // preference survives weak votes. Withdrawing X hides it, without
+    // deleting its source (undo), banning X, or reviving an older default.
+    struct Selection {
+        const UserSignal* active = nullptr;
+        const UserSignal* vote = nullptr;
+    };
+    std::map<std::string, Selection> latest;
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        const auto& s = *it;
+        if (s.slot == "all" && s.choice == "reset") {
+            latest.clear();
+            continue;
+        }
+        auto& item = latest[s.slot];
+        if (s.choice == "reset") {
+            item = {};
+        } else if (s.choice.rfind("withdraw-", 0) == 0) {
+            if (!item.active || s.choice.substr(9) == item.active->choice) item = {};
+        } else if (s.direct) {
+            item = {&s, nullptr};
+        } else if (!item.active || !item.active->direct) {
+            const auto* vote = item.vote;
+            if (vote && vote->session == s.session && vote->choice == s.choice) continue;
+            item.active = vote && vote->session != s.session && vote->choice == s.choice ? &s : nullptr;
+            item.vote = &s;
+        }
+    }
+    // Keep the most recent advice first when the reminder is full.
+    std::vector<UserSignal> choices;
+    for (const auto& s : history) {
+        const auto it = latest.find(s.slot);
+        if (it != latest.end() && it->second.active == &s) choices.push_back(s);
+    }
+    return choices;
+}
+
+namespace {
+void ensurePendingPreferences(Database& db) {
+    if (db.tableExists("gaiacpp_pending_signals")) return;
+    // Contains no text, tool choice or session id. The category lets a
+    // reset in another window cancel only the affected part of a turn.
+    db.execute(R"SQL(
+        CREATE TABLE gaiacpp_pending_signals (
+            issued INTEGER NOT NULL, scope TEXT NOT NULL, slot TEXT NOT NULL,
+            clearing INTEGER NOT NULL, target INTEGER NOT NULL, started TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(issued,slot)
+        );
+        CREATE INDEX pending_scope ON gaiacpp_pending_signals(scope,issued DESC);
+    )SQL");
+}
+
+// Bind an undo to the change it can see now. A later reset, cancellation
+// or deletion of that change must never redirect the undo to another one.
+std::int64_t undoTarget(Database& db, const std::string& scope, std::int64_t issued) {
+    // Legacy chat ids and reservation numbers may coincide. Use negative
+    // chat ids for unreserved records so undo can remove only one target.
+    std::string saved;
+    if (db.tableExists("gaiacpp_user_signals")) {
+        saved = db.tableExists("gaiacpp_signal_order") ?
+            "SELECT issued,identity,choice='reset' AS clearing FROM gaiacpp_ordered_signals WHERE scope=?1 AND issued<?2 " :
+            "SELECT request AS issued,-request AS identity,choice='reset' AS clearing FROM gaiacpp_user_signals "
+            "WHERE scope=?1 AND request<?2 ";
+        saved += "UNION ALL ";
+    }
+    auto q = db.prepare("SELECT identity,clearing FROM (" + saved +
+        "SELECT issued,issued AS identity,clearing FROM gaiacpp_pending_signals WHERE scope=?1 AND issued<?2 AND slot<>'undo') "
+        "WHERE identity NOT IN (SELECT target FROM gaiacpp_pending_signals WHERE scope=?1 AND slot='undo' "
+        "AND issued<?2) ORDER BY issued DESC,identity DESC LIMIT 1");
+    return q.bindAll(scope, issued).step() && !q.columnInt(1) ? q.columnInt64(0) : 0;
+}
+
+// A legacy choice may mean something different once checked against
+// its source. Review it the same way for selection and conflict resolution.
+void readSignal(Statement& row, std::vector<UserSignal>& out, MemoryStore::SignalReview review) {
+    out.push_back({row.columnText(0), row.columnText(1), row.columnInt(2) != 0, row.columnText(3)});
+    if (review && !review(out.back(), row.columnText(4))) out.pop_back();
+}
+
+// A withdrawal can finish before the other window tells us which tool
+// it chose. Recheck only unresolved or newer withdrawals in this project.
+// Use exactly the same rules for explicit choices and weak votes as recall.
+void settleWithdrawals(Database& db, const std::string& scope, std::int64_t issued, MemoryStore::SignalReview review) {
+    auto rows = db.prepare(
+        "SELECT w.slot,w.choice,w.request,w.issued FROM gaiacpp_ordered_signals w "
+        "WHERE w.scope=? AND w.issued>=? AND w.choice LIKE 'withdraw-%' AND NOT EXISTS ("
+        "SELECT 1 FROM gaiacpp_pending_signals p WHERE p.scope=w.scope AND p.slot=w.slot AND p.issued<w.issued) "
+        "ORDER BY w.issued");
+    rows.bindAll(scope, issued);
+    struct Candidate { std::string slot, choice; std::int64_t request, issued; };
+    std::vector<Candidate> checks;
+    while (rows.step())
+        checks.push_back({rows.columnText(0), rows.columnText(1), rows.columnInt64(2), rows.columnInt64(3)});
+    for (const auto& c : checks) {
+        auto history = db.prepare(
+            "SELECT s.slot,s.choice,s.direct,s.session,u.content FROM gaiacpp_ordered_signals s "
+            "JOIN conversations u ON u.id=s.request WHERE s.scope=? AND s.slot=? AND s.issued<? AND "
+            "(s.direct=1 OR datetime(u.timestamp)>=datetime('now','-30 days')) ORDER BY s.issued DESC,s.request DESC");
+        history.bindAll(scope, c.slot, c.issued);
+        std::vector<UserSignal> votes;
+        while (history.step()) readSignal(history, votes, review);
+        const auto active = MemoryStore::activeChoices(votes);
+        if (active.empty() || "withdraw-" + active.front().choice != c.choice)
+            db.prepare("DELETE FROM gaiacpp_user_signals WHERE request=? AND slot=?").bindAll(c.request, c.slot).execute();
+    }
+}
+}  // namespace
+
+std::int64_t MemoryStore::reservePreferenceOrder(const std::string& scope, std::int64_t epoch,
+                                                 const std::vector<UserSignal>& signals) {
+    if (scope.empty() || signals.empty() || signals.size() > 4) return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch) return 0;
+    // A single counter shared by all windows. Legacy rows use the chat's
+    // row id, so stay ahead of both that id and any unfinished requests.
+    // A failed or cancelled turn leaves only a gap in this sequence.
+    db_->execute("INSERT INTO meta(key,value) VALUES('gaiacpp_preference_order',"
+                 "(SELECT coalesce(max(id),0)+1 FROM conversations)) "
+                 "ON CONFLICT(key) DO UPDATE SET value=max(CAST(value AS INTEGER)+1,CAST(excluded.value AS INTEGER))");
+    auto q = db_->prepare("SELECT value FROM meta WHERE key='gaiacpp_preference_order'");
+    if (!q.step()) throw std::runtime_error("Missing preference order");
+    const auto order = q.columnInt64(0);
+    ensurePendingPreferences(*db_);
+    // Owners normally clean up immediately. Bound abandoned reservations
+    // after a crash. A missing ticket can never publish a late choice.
+    db_->execute("DELETE FROM gaiacpp_pending_signals WHERE started<datetime('now','-1 day') OR issued IN ("
+                 "SELECT DISTINCT issued FROM gaiacpp_pending_signals ORDER BY issued DESC LIMIT -1 OFFSET 511)");
+    for (const auto& s : signals) {
+        if (s.slot.empty() || s.slot.size() > 32) return 0;
+        const auto target = s.slot == "undo" ? undoTarget(*db_, scope, order) : 0;
+        db_->prepare("INSERT INTO gaiacpp_pending_signals(issued,scope,slot,clearing,target) VALUES(?,?,?,?,?)")
+            .bindAll(order, scope, s.slot, int(s.choice == "reset"), target).execute();
+    }
+    tx.commit();
+    return order;
+}
+
+void MemoryStore::cancelPreferenceOrder(std::int64_t epoch, std::int64_t issued, SignalReview review) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_pending_signals")) return;
+    std::string scope;
+    {
+        auto q = db_->prepare("SELECT scope FROM gaiacpp_pending_signals WHERE issued=? LIMIT 1");
+        if (q.bindAll(issued).step()) scope = q.columnText(0);
+    }
+    db_->prepare("DELETE FROM gaiacpp_pending_signals WHERE issued=?").bindAll(issued).execute();
+    if (!scope.empty() && db_->tableExists("gaiacpp_signal_order")) settleWithdrawals(*db_, scope, issued, review);
+    tx.commit();
+}
+
+std::vector<UserSignal> MemoryStore::userSignals(const std::string& scope, std::int64_t epoch,
+                                                SignalReview review, std::vector<std::string>* pending) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_);
     std::vector<UserSignal> result;
-    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_user_signals")) return result;
+    if (pending) pending->clear();
+    if (eraseCountOf(*db_) != epoch) return result;
+    if (pending && db_->tableExists("gaiacpp_pending_signals")) {
+        auto slots = db_->prepare("SELECT DISTINCT slot FROM gaiacpp_pending_signals WHERE scope=? AND clearing=0 "
+                                  "AND started>=datetime('now','-1 day')");
+        slots.bindAll(scope);
+        while (slots.step()) pending->push_back(slots.columnText(0));
+    }
+    if (!db_->tableExists("gaiacpp_user_signals")) return result;
     // At most six corrections and two incidental signals for each of
     // fifteen slots. Busy style history must not obscure a runner choice.
     // Repeated incidental requests are a weak indication of present
     // intent. Expire them after 30 days. Direct choices survive until a
     // correction, deletion or reset. Never treat a stale hint as policy.
+    const bool ordered = db_->tableExists("gaiacpp_signal_order");
+    const std::string source = ordered ? "gaiacpp_ordered_signals" : "gaiacpp_user_signals";
+    const std::string newest = ordered ? "s.issued DESC," : "";
     auto q = db_->prepare("SELECT CASE WHEN s.slot='report' AND s.choice='evidence' THEN 'sources' ELSE s.slot END,"
-                          "s.choice,s.direct,s.session,u.content FROM gaiacpp_user_signals s "
+                          "s.choice,s.direct,s.session,u.content FROM " + source + " s "
                           "JOIN conversations u ON u.id=s.request WHERE s.scope=? AND "
                           "(s.direct=1 OR datetime(u.timestamp)>=datetime('now','-30 days')) "
-                          "ORDER BY s.request DESC,s.slot LIMIT 128");
+                          "ORDER BY " + newest + "s.request DESC,s.slot LIMIT 128");
     q.bindAll(scope);
-    while (q.step()) {
-        result.push_back({q.columnText(0), q.columnText(1), q.columnInt(2) != 0, q.columnText(3)});
-        if (review && !review(result.back(), q.columnText(4))) result.pop_back();
-    }
+    while (q.step()) readSignal(q, result, review);
     tx.commit();
     return result;
 }
 
 bool MemoryStore::saveUserSignals(const std::string& scope, std::int64_t epoch, const std::string& session,
-                                  std::int64_t request, const std::vector<UserSignal>& signals) {
-    if (scope.empty() || !request || session.empty() || signals.empty() || signals.size() > 4) return false;
+                                  std::int64_t request, const std::vector<UserSignal>& signals, std::int64_t issued,
+                                  SignalReview review) {
+    if (scope.empty() || !request || session.empty() || signals.empty() || signals.size() > 4 || issued < 0) return false;
+    const bool reserved = issued != 0;
+    if (!issued) issued = request;  // A caller with already ordered saved turns.
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_, Transaction::Behavior::Immediate);
     if (eraseCountOf(*db_) != epoch) return false;
@@ -1559,43 +1725,78 @@ bool MemoryStore::saveUserSignals(const std::string& scope, std::int64_t epoch, 
                 WHEN NEW.key='erase_count' BEGIN DELETE FROM gaiacpp_user_signals; END;
         )SQL");
     }
+    // Keep the previous six-column table compatible with older clients.
+    // One ordering row per source turn disappears with its last signal.
+    if (!db_->tableExists("gaiacpp_signal_order")) {
+        db_->execute(R"SQL(
+            CREATE TABLE gaiacpp_signal_order (request INTEGER PRIMARY KEY, issued INTEGER NOT NULL);
+            CREATE VIEW gaiacpp_ordered_signals AS
+                SELECT s.*, coalesce(o.issued,s.request) AS issued, coalesce(o.issued,-s.request) AS identity
+                FROM gaiacpp_user_signals s
+                LEFT JOIN gaiacpp_signal_order o ON o.request=s.request;
+            CREATE TRIGGER signal_order_cleanup AFTER DELETE ON gaiacpp_user_signals
+                WHEN NOT EXISTS(SELECT 1 FROM gaiacpp_user_signals WHERE request=OLD.request)
+                BEGIN DELETE FROM gaiacpp_signal_order WHERE request=OLD.request; END;
+        )SQL");
+    }
+    ensurePendingPreferences(*db_);
+    bool current = false;
     for (const auto& s : signals) {
         if (s.slot.empty() || s.slot.size() > 32 || s.choice.size() > 32) return false;
-        // Turn order, never completion order, decides which instruction is newer.
+        std::int64_t target = 0;
+        if (reserved) {
+            auto stillPending = db_->prepare("SELECT target FROM gaiacpp_pending_signals WHERE issued=? AND scope=? "
+                                             "AND slot=? AND started>=datetime('now','-1 day')");
+            if (!stillPending.bindAll(issued, scope, s.slot).step()) continue;
+            target = stillPending.columnInt64(0);
+        }
+        current = true;
         if (s.slot == "undo") {
-            db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND request=("
-                         "SELECT MAX(request) FROM gaiacpp_user_signals WHERE scope=? AND request<?)")
-                .bindAll(scope, scope, request).execute();
+            if (!reserved) target = undoTarget(*db_, scope, issued);
+            if (target) {
+                db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND request IN ("
+                             "SELECT request FROM gaiacpp_ordered_signals WHERE scope=? AND identity=?)")
+                    .bindAll(scope, scope, target).execute();
+                db_->prepare("DELETE FROM gaiacpp_pending_signals WHERE scope=? AND issued=?")
+                    .bindAll(scope, target).execute();
+            }
             continue;
         }
-        // A delayed save of a pre-reset observation must not become
-        // visible again when the reset's chat is later deleted.
-        auto reset = db_->prepare("SELECT 1 FROM gaiacpp_user_signals WHERE scope=? "
-                                  "AND (slot=? OR slot='all') AND choice='reset' AND request>? LIMIT 1");
-        if (reset.bindAll(scope, s.slot, request).step()) continue;
+        auto reset = db_->prepare("SELECT 1 FROM gaiacpp_ordered_signals WHERE scope=? "
+                                  "AND (slot=? OR slot='all') AND choice='reset' AND issued>? LIMIT 1");
+        if (reset.bindAll(scope, s.slot, issued).step()) continue;
         if (!s.direct) {
             // A single long conversation gets one vote per preference.
-            // Repeating a choice there must not evict another chat's vote.
-            auto duplicate = db_->prepare("SELECT 1 FROM gaiacpp_user_signals WHERE scope=? AND slot=? "
-                                          "AND session=? AND direct=0 AND request>=? LIMIT 1");
-            if (duplicate.bindAll(scope, s.slot, session, request).step()) continue;
+            auto duplicate = db_->prepare("SELECT 1 FROM gaiacpp_ordered_signals WHERE scope=? AND slot=? "
+                                          "AND session=? AND direct=0 AND issued>=? LIMIT 1");
+            if (duplicate.bindAll(scope, s.slot, session, issued).step()) continue;
             db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND slot=? AND session=? AND direct=0")
                 .bindAll(scope, s.slot, session).execute();
         }
         if (s.choice == "reset") {
-            db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND (slot=? OR ?='all') AND request<?")
-                .bindAll(scope, s.slot, s.slot, request).execute();
+            db_->prepare("DELETE FROM gaiacpp_pending_signals WHERE scope=? AND (slot=? OR ?='all') AND issued<?")
+                .bindAll(scope, s.slot, s.slot, issued).execute();
+            db_->prepare("DELETE FROM gaiacpp_user_signals WHERE (request,slot) IN ("
+                         "SELECT request,slot FROM gaiacpp_ordered_signals WHERE scope=? AND "
+                         "(slot=? OR ?='all') AND issued<?)")
+                .bindAll(scope, s.slot, s.slot, issued).execute();
         }
-        // A reset is a barrier for an older turn that finishes after the reset.
         db_->prepare("INSERT OR IGNORE INTO gaiacpp_user_signals VALUES(?,?,?,?,?,?)")
             .bindAll(request, session, scope, s.slot, s.choice, int(s.direct)).execute();
+        if (db_->changes() && reserved) {
+            db_->prepare("INSERT OR IGNORE INTO gaiacpp_signal_order VALUES(?,?)").bindAll(request, issued).execute();
+        }
         db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND slot=? AND request IN ("
-                     "SELECT request FROM gaiacpp_user_signals WHERE scope=? AND slot=? AND direct=? "
-                     "ORDER BY request DESC LIMIT -1 OFFSET ?)")
+                     "SELECT request FROM gaiacpp_ordered_signals WHERE scope=? AND slot=? AND direct=? "
+                     "ORDER BY issued DESC,request DESC LIMIT -1 OFFSET ?)")
             .bindAll(scope, s.slot, scope, s.slot, int(s.direct), s.direct ? 6 : 2).execute();
     }
+    if (reserved)
+        db_->prepare("DELETE FROM gaiacpp_pending_signals WHERE scope=? AND issued=?")
+            .bindAll(scope, issued).execute();
+    if (reserved && current) settleWithdrawals(*db_, scope, issued, review);
     tx.commit();
-    return true;
+    return current;
 }
 
 namespace {
@@ -2740,6 +2941,8 @@ MemoryClearCounts MemoryStore::clearAll() {
         if (db_->tableExists("procedure_goals")) {
             db_->prepare("DELETE FROM procedure_goals").execute();
         }
+        if (db_->tableExists("gaiacpp_pending_signals")) db_->execute("DELETE FROM gaiacpp_pending_signals");
+        db_->execute("DELETE FROM meta WHERE key='gaiacpp_preference_order'");
         // Work begun before this must not refill memory.
         db_->prepare(
                "INSERT INTO meta (key, value) VALUES ('erase_count', ?) "
