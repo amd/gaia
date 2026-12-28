@@ -907,7 +907,10 @@ textarea:focus-visible {
     display: flex;
     flex-direction: column;
     padding: 2px 12px 14px;
-    margin: -2px -12px -14px;
+    margin-block: -2px -14px;
+}
+@media (max-width: 768px) {
+    .presence-inner:has(> .page-return) { padding-inline: 0; }
 }
 .page-return > svg { flex: none; color: var(--accent); }
 .page-return > span { flex: 1 1 auto; overflow-wrap: anywhere; }
