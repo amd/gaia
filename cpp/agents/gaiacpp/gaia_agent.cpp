@@ -1676,6 +1676,9 @@ void GaiaAgent::registerTools() {
             int n = 0;
             for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
             return n;
+        },
+        [this] {
+            return skills_ ? searchableSkillTools(skills_->openTools()) : std::vector<ToolInfo>{};
         }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
@@ -4047,21 +4050,21 @@ void GaiaAgent::onTurnStart() {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
         if ((name == "generate_image" || name == "list_sd_models" || name == "get_generation_history") &&
             !options_.imageModel.empty()) on = true;
-        if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
-        if (name == "remember" || name == "update_memory" || name == "forget" || name == "forget_everything")
-            on = on && !memOff && !memPrivate;
+        const bool readMemory = name == "recall" || name == "search_past_conversations";
+        const bool writeMemory = name == "remember" || name == "update_memory" || name == "forget" ||
+                                 name == "forget_everything";
+        const bool switchedOff = (readMemory && memOff) || (writeMemory && (memOff || memPrivate));
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         // Listed follows the same decision, except for a held-back tool: the tier
         // switching it on must not list it mid-run, or the sent list changes under
         // the prompt cache.
         const bool heldBack =
             std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
-        const bool wantListed = on && !heldBack;
-        if (toolRegistry().hasTool(name) &&
-            (toolRegistry().isEnabled(name) != on || toolRegistry().isListed(name) != wantListed)) {
-            toolRegistry().setEnabled(name, on);
-            toolRegistry().setListed(name, wantListed);
-        }
+        if (!toolRegistry().hasTool(name)) continue;
+        using Limit = ToolRegistry::TurnLimit;
+        toolRegistry().setTurnLimit(name, switchedOff ? Limit::Chat : on ? Limit::Unrestricted : Limit::Model);
+        const bool wantListed = toolRegistry().isEnabled(name) && !heldBack;
+        if (toolRegistry().isListed(name) != wantListed) toolRegistry().setListed(name, wantListed);
     }
     // The sidecar may pick its chat model after the agent was constructed.
     if (updateEngineeringTools(toolRegistry(), developerModel(config().modelId) &&
