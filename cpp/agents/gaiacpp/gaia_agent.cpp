@@ -10958,6 +10958,24 @@ const std::regex& memoryClaimDenied() {
                                std::regex::icase);
     return re;
 }
+// Only a denial of the whole action can retract an explicit claim about another item.
+std::regex memoryActionDenial(const std::string& verb, const std::string& past, bool anyItem = false) {
+    const std::string subject = anyItem ? "" : R"((?:it|that|this|these|those|they|memor(?:y|ies))\s+)";
+    const std::string end = anyItem ? "" :
+        R"((?=\s*(?:[.!?,:;]|$)|\s+(?:(?:to|in|from)\s+(?:(?:your|my)\s+)?memory|for\s+this\s+(?:chat|run)|because)\b))";
+    return std::regex(
+        R"(\b(?:(?:(?:nothing|no\s+memor(?:y|ies))\s+(?:was|were|is|are|(?:has|have)\s+been)|)" + subject +
+        R"((?:(?:was|were|is|are)(?:n't|\s+not)|(?:has|have)(?:n't|\s+not)\s+been)|have(?:n't|\s+not))\s+(?:)" + past +
+        R"()|(?:can't|cannot|couldn't|didn't|(?:could|did)\s+not|unable\s+to|wasn't\s+able\s+to)\s+(?:)" + verb +
+        R"())(?:\s+(?:it|that|this|anything|everything|(?:any(?:\s+of)?\s+)?)"
+        R"((?:(?:your|my|the)\s+)?memor(?:y|ies)))?\b)" + end,
+        std::regex::icase);
+}
+std::string memoryClaimText(const std::string& answer) {
+    std::string text = plainPunctuation(answer, "-");
+    text.erase(std::remove(text.begin(), text.end(), '*'), text.end());
+    return text;
+}
 std::vector<std::string> claimSentences(const std::string& text) {
     std::vector<std::string> out;
     for (std::size_t from = 0; (from = text.find_first_not_of(".!?\n", from)) != std::string::npos;) {
@@ -11095,8 +11113,39 @@ std::optional<std::string> GaiaAgent::unbackedMergeClaim(const std::string& requ
 }
 
 bool GaiaAgent::claimsMemorySave(const std::string& answer) {
-    const bool turnsMemoryOn = std::regex_search(answer, memoryBackOn());
-    for (const std::string& sentence : claimSentences(answer)) {
+    // A setting explains an acknowledgment like "Noted". It cannot retract an explicit save claim.
+    static const std::regex memoryOff(
+        R"((?:^|[.!?,:;\n-]|\b(?:but|though|although)\b)\s*(?:(?:since|because|as)\s+)?)"
+        R"((?:(?:my|your|the|gaia's)\s+)?memory(?:'s|\s+is)\s+(?:currently\s+)?)"
+        R"((?:(?:turned|switched)\s+)?(?:off|disabled)\b)",
+        std::regex::icase);
+    static const std::string verb = "save|store|remember|record", past = "saved|stored|remembered|recorded";
+    static const std::regex denied = memoryActionDenial(verb, past);
+    static const std::regex itemDenied = memoryActionDenial(verb, past, true);
+    static const std::regex noted(R"(^\W*noted\b)", std::regex::icase);
+    // "I'll remember it in this chat" promises no storage. Keep "after this chat" and "for next time".
+    static const std::regex chatOnly(
+        R"(\bi(?:'ll|\s+will)\s+(?:(?:also|now)\s+)?(?:remember|note)\b)"
+        R"((?=\s+(?:(?:it|that|this|them|these|those|(?:your|the)(?:\s+[\w'-]+){1,3})\s+)?)"
+        R"((?:(?:only|just)\s+)?(?:in|during|for|within)\s+(?:the\s+rest\s+of\s+)?(?:this|our)\s+)"
+        R"((?:current\s+)?(?:chat|conversation|run|session)(?:\s+only)?\s*$))",
+        std::regex::icase);
+    const std::string text = memoryClaimText(answer);
+    if (std::regex_search(text, denied)) return false;
+    const bool turnsMemoryOn = std::regex_search(text, memoryBackOn());
+    const bool memoryIsOff = std::regex_search(text, memoryOff);
+    const bool ignoreNoted = memoryIsOff || std::regex_search(text, itemDenied);
+    for (std::string& sentence : claimSentences(text)) {
+        // Remove only the limited promise. The same sentence can still say "I've saved it".
+        if (memoryIsOff) sentence = std::regex_replace(sentence, chatOnly, "Acknowledged");
+        // Only a bare "Noted" can just acknowledge the request. "I've noted it in memory" is explicit.
+        if (ignoreNoted && std::regex_search(sentence, noted)) {
+            // "Noted in memory" claims a save. Advice after "memory is off" can mention memory again.
+            std::smatch setting;
+            const bool off = std::regex_search(sentence, setting, memoryOff);
+            if (!std::regex_search(sentence.cbegin(), off ? setting[0].first : sentence.cend(), memoryWords()))
+                sentence = std::regex_replace(sentence, noted, "Acknowledged");
+        }
         if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
             !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn))
             return true;
@@ -11104,7 +11153,12 @@ bool GaiaAgent::claimsMemorySave(const std::string& answer) {
     return false;
 }
 
-bool GaiaAgent::claimsMemoryErase(const std::string& answer) { return claimsInSentence(answer, memoryEraseClaim()); }
+bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
+    static const std::regex denied = memoryActionDenial("erase|forget|delete|wipe|clear|remove|purge",
+                                                       "erased|forgotten|deleted|wiped|cleared|removed|purged");
+    const std::string text = memoryClaimText(answer);
+    return claimsInSentence(text, memoryEraseClaim()) && !std::regex_search(text, denied);
+}
 
 bool GaiaAgent::claimsReminderSet(const std::string& answer) {
     static const std::regex re(
