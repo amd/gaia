@@ -264,7 +264,7 @@ constexpr const char* kSnapshotJs = R"JS(
     elements.push(rec);
   }
   const rawText = squash(((document.body && document.body.innerText) || '') + ' ' + shadowText(document));
-  return {
+  const page = {
     url: window.location.href,
     title: document.title || '',
     elements,
@@ -272,6 +272,76 @@ constexpr const char* kSnapshotJs = R"JS(
     text: rawText.slice(0, maxTextChars),
     text_truncated: rawText.length > maxTextChars,
   };
+  // What scrolled: the page, or the largest box in it, as SCROLL_JS in input.cjs picks it.
+  const scroller = () => {
+    if (window.scrollY > 0) return document.body;
+    // The page scrolls before any box in it, so a scrolled box is only a sidebar.
+    const root = document.documentElement;
+    const locked = [root, document.body].some((el) => /hidden|clip/.test(window.getComputedStyle(el).overflowY));
+    if (!locked && root.scrollHeight > window.innerHeight + 1) return null;
+    let box = null;
+    for (const el of document.querySelectorAll('*')) {
+      if (el.scrollHeight <= el.clientHeight || el.clientHeight <= window.innerHeight / 2) continue;
+      if (!/auto|scroll/.test(window.getComputedStyle(el).overflowY)) continue;
+      if (!box || el.clientWidth * el.clientHeight > box.clientWidth * box.clientHeight) box = el;
+    }
+    return box && box.scrollTop > 0 ? box : null;
+  };
+  const scrolled = page.text_truncated ? scroller() : null;
+  if (scrolled) {
+    const range = document.createRange();
+    const isAbove = (node, at) => {
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      const r = range.getBoundingClientRect();
+      return r.height > 0 && r.bottom <= 0;
+    };
+    const maxPinnedChars = 1000;
+    // Room for the spaces at both ends, which are trimmed.
+    const below = { text: '', max: maxTextChars + 2, last: null };
+    const pinned = { text: '', max: maxPinnedChars + 2, last: null };
+    const add = (into, node) => {
+      if (into.text.length > into.max || !node.data.trim()) return;
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      if ((r.width < 1 && r.height < 1) || r.bottom <= 0) return;
+      if (into === pinned && r.top >= window.innerHeight) return;
+      if (window.getComputedStyle(node.parentElement || node.getRootNode().host).visibility === 'hidden') return;
+      let from = 0;
+      if (r.top < 0) {
+        let end = node.length - 1;
+        while (from < end) {
+          const mid = (from + end) >> 1;
+          if (isAbove(node, mid)) from = mid + 1; else end = mid;
+        }
+      }
+      const last = into.last;
+      const joined = last && Math.abs(last.top - r.top) < last.height && Math.abs(r.left - last.right) < 1;
+      into.text = (into.text + (joined ? '' : ' ') + node.data.slice(from)).replace(/\s+/g, ' ');
+      into.last = r;
+    };
+    const walk = (node, into) => {
+      if (into.text.length > into.max || (node === scrolled && into === pinned)) return;
+      if (node.nodeType === Node.TEXT_NODE) { add(into, node); return; }
+      if (node.nodeType === Node.ELEMENT_NODE && node !== scrolled) {
+        const position = window.getComputedStyle(node).position;
+        if (position === 'fixed' || position === 'sticky') into = pinned;
+      }
+      const slotted = node.tagName === 'SLOT' ? node.assignedNodes() : [];
+      for (const child of slotted.length ? slotted : (node.shadowRoot || node).childNodes) walk(child, into);
+    };
+    walk(scrolled, below);
+    if (scrolled !== document.body) walk(document.body, pinned);
+    page.page_start = page.text;
+    page.scrolled = true;
+    const text = squash(below.text);
+    page.text = text.slice(0, maxTextChars);
+    page.text_truncated = text.length > maxTextChars;
+    const pinnedText = squash(pinned.text);
+    page.pinned_text = pinnedText.slice(0, maxPinnedChars);
+    page.pinned_truncated = pinnedText.length > maxPinnedChars;
+  }
+  return page;
 }
 )JS";
 
@@ -952,8 +1022,18 @@ json BrowserPaneSession::postAct(const json& action, const json& target, const s
     });
 }
 
+bool BrowserPaneSession::stayOnUnsavedPage() const {
+    const json sid = requireSessionId();
+    const json reply = postBridge("dialog", {{"sessionId", sid}, {"op", "get"}, {"tabId", nullptr}});
+    const json box = reply.value("dialog", json());
+    if (!box.is_object() || box.value("type", "") != "beforeunload" || box.value("openedBy", "") != "agent") return false;
+    postBridge("dialog", {{"sessionId", sid}, {"op", "answer"}, {"tabId", nullptr}, {"accept", false},
+                          {"text", nullptr}, {"allowedOrigins", json::array()}});
+    return true;
+}
+
 json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did) {
-    const bool uncertain = reply.value("uncertain", false);
+    bool uncertain = reply.value("uncertain", false);
     const std::string part = reply.value("did", "");
     std::string next;
     if (reply.contains("after") && reply["after"].is_array()) {
@@ -961,14 +1041,29 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
     }
 
     json out;
+    bool heldUp = false;  // the page asked before it could be left
     bool approvalNeeded = reply.contains("blockedUrl") || reply.value("openedUnapproved", false);
     if (reply.contains("blockedUrl")) next += " To open it, call browser_open with the address in blocked_url, which asks the user first.";
     if (reply.contains("dialog") && reply["dialog"].is_object()) {
         const json& box = reply["dialog"];
-        const std::string words = box.value("message", "");
-        next += " The page now shows a box" + (words.empty() ? std::string() : " that says " + quotedForCard(words)) +
-                ". GAIA can't answer it, and it closes unanswered when this turn ends. If it asks a question, tell "
-                "the user to do this step themselves in the browser pane.";
+        if (box.value("type", "") == "beforeunload") {
+            heldUp = true;
+            uncertain = false;  // the box says how far the step got
+            next += " The page has changes that aren't saved, so GAIA stayed on it. To go to another address, call "
+                    "browser_open, which opens it in a new tab and keeps this page. If this step was meant to send or "
+                    "save something, that did not go through: tell the user to do it themselves in the browser pane.";
+            try {
+                stayOnUnsavedPage();
+                out = takeSnapshot("Observing page...");
+            } catch (const std::exception& e) {
+                next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+            }
+        } else {
+            const std::string words = box.value("message", "");
+            next += " The page now shows a box" + (words.empty() ? std::string() : " that says " + quotedForCard(words)) +
+                    ". GAIA can't answer it, and it closes unanswered when this turn ends. If it asks a question, tell "
+                    "the user to do this step themselves in the browser pane.";
+        }
     } else {
         try {
             out = takeSnapshot("Observing page...");
@@ -1005,7 +1100,7 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
                     "again unless the page shows it wasn't." + next
         : !part.empty() ? "Only part of this step was done. " + part + next +
                               " Don't start it again: read the page and do only what is missing."
-                        : did + next + " This step is done; don't do it again.";
+                        : did + next + (heldUp ? " Don't do this step again." : " This step is done; don't do it again.");
     return out;
 }
 
@@ -1089,14 +1184,22 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         return takeSnapshot("Observing page...");
     }
 
+    std::string kept;
     if (reuseActive) {
-        postBridge("navigate", {
-            {"sessionId", sid},
-            {"tabId", activeId},
-            {"to", url},
-            {"allowedOrigins", originsJson},
-        });
-    } else {
+        try {
+            postBridge("navigate", {
+                {"sessionId", sid},
+                {"tabId", activeId},
+                {"to", url},
+                {"allowedOrigins", originsJson},
+            });
+        } catch (const BridgeHttpError& e) {
+            if (e.code() != "dialog_open" || !stayOnUnsavedPage()) throw;
+            reuseActive = false;
+            kept = "The page before it has changes that aren't saved, so it stays open in its own tab.";
+        }
+    }
+    if (!reuseActive) {
         postBridge("tabs", {
             {"sessionId", sid},
             {"op", "open"},
@@ -1113,7 +1216,9 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
-    return takeSnapshot("Observing page...");
+    json out = takeSnapshot("Observing page...");
+    if (!kept.empty()) out["message"] = kept;
+    return out;
 }
 
 json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
@@ -1247,7 +1352,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
             lastClickSlot_.clear();
             sameSlotClickStreak_ = 0;
         }
-        std::string shows = merged.value("text", "");
+        // Scrolling shows other text, but it isn't a new page.
+        std::string shows = merged.value("page_start", merged.value("text", ""));
         for (const auto& el : merged["elements"]) {
             shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
         }
@@ -1303,9 +1409,17 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
         body << "\n";
     }
     const std::string text = merged.value("text", "");
-    if (!text.empty()) {
+    if (merged.value("scrolled", false)) {
+        body << "Page text from where the page is scrolled to (scroll up for what comes before):\n"
+             << (text.empty() ? "(no text from here down)" : text);
+        if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
+        if (const std::string pinned = merged.value("pinned_text", ""); !pinned.empty()) {
+            body << "\n\nText that stays on screen:\n" << pinned;
+            if (merged.value("pinned_truncated", false)) body << "\n(text truncated)";
+        }
+    } else if (!text.empty()) {
         body << "Page text:\n" << text;
-        if (merged.value("text_truncated", false)) body << "\n(text truncated)";
+        if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
     }
     const std::string page = fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
     if (!body.str().empty()) return page;
@@ -1679,7 +1793,8 @@ json BrowserPaneSession::back() {
         {"to", "back"},
         {"allowedOrigins", json(origins)},
     });
-    return readAfterStep(reply, "GAIA went back a page.");
+    const bool stayed = reply.contains("dialog") && reply["dialog"].is_object() && reply["dialog"].value("type", "") == "beforeunload";
+    return readAfterStep(reply, stayed ? "GAIA did not go back." : "GAIA went back a page.");
 }
 
 std::string BrowserPaneSession::unapprovedTab(const json& tab, const json& listing) const {
@@ -2563,7 +2678,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_scroll";
-        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot.";
+        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot, with the page's text from there on.";
         info.parameters = {
             {"direction", ToolParamType::STRING, false, "Scroll direction: \"down\" or \"up\" (default \"down\")."},
             {"pages", ToolParamType::NUMBER, false, "Viewport pages to scroll (default 0.8)."},
