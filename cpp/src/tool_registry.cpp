@@ -150,33 +150,19 @@ const ToolInfo* ToolRegistry::findTool(const std::string& name) const {
 
 std::string ToolRegistry::resolveName(const std::string& name) const {
     if (tools_.count(name)) return name;
+    if (isKeptOut(name)) return "";
 
-    // Try case-insensitive suffix match (handles unprefixed MCP names)
-    std::string lower = toLower(name);
-    std::string suffix = "_" + lower;
-
-    std::vector<std::string> matches;
+    // The same name in another case, before a unique ending (an MCP name without its prefix).
+    const std::string lower = toLower(name);
+    const std::string suffix = "_" + lower;
+    std::vector<std::string> same, ending;
     for (const auto& [registeredName, _] : tools_) {
-        std::string regLower = toLower(registeredName);
-        if (regLower.size() >= suffix.size() &&
-            regLower.substr(regLower.size() - suffix.size()) == suffix) {
-            matches.push_back(registeredName);
-        }
+        const std::string regLower = toLower(registeredName);
+        if (regLower == lower) same.push_back(registeredName);
+        else if (detail::endsWith(regLower, suffix)) ending.push_back(registeredName);
     }
-    if (matches.size() == 1) {
-        return matches[0];
-    }
-
-    // Try exact case-insensitive match
-    matches.clear();
-    for (const auto& [registeredName, _] : tools_) {
-        if (toLower(registeredName) == lower) {
-            matches.push_back(registeredName);
-        }
-    }
-    if (matches.size() == 1) {
-        return matches[0];
-    }
+    const auto& matches = same.empty() ? ending : same;
+    if (matches.size() == 1) return matches[0];
 
     return "";
 }
@@ -344,6 +330,18 @@ bool ToolRegistry::isWithheld(const std::string& name) const {
                        [&](const std::vector<std::string>& allowed) { return !matchesAny(allowed, name); });
 }
 
+bool ToolRegistry::isKeptOut(const std::string& name) const {
+    if (tools_.count(name)) return false;
+    if (!offNotice(name).empty()) return true;
+    if (name.size() > detail::kMaxToolName) return false;
+    // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
+    if (matchesAny(withheldPatterns_, name, GlobOptions{false, true})) return true;
+    if (allowedPatternSets_.empty()) return false;
+    const std::string lower = toLower(name);
+    return std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                       [&](const std::string& n) { return toLower(n) == lower; });
+}
+
 bool ToolRegistry::preApprove(const std::string& name) {
     const ToolInfo* tool = findTool(name);
     if (!tool || !tool->allowAlways) return false;
@@ -356,8 +354,12 @@ bool ToolRegistry::preApprove(const std::string& name) {
 }
 
 std::string ToolRegistry::offNotice(const std::string& name) const {
-    const auto it = offNotices_.find(name);
-    return it == offNotices_.end() || tools_.count(name) ? std::string() : it->second;
+    if (offNotices_.empty() || tools_.count(name)) return "";
+    const std::string lower = toLower(name);
+    for (const auto& [off, why] : offNotices_) {
+        if (toLower(off) == lower) return tools_.count(off) ? std::string() : why;
+    }
+    return "";
 }
 
 const std::map<std::string, ToolInfo>& ToolRegistry::allTools() const {
@@ -540,19 +542,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (const std::string off = offNotice(name); !off.empty()) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
     }
-    // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
     const json notAvailable = {{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
-    if (!tools_.count(name) && name.size() <= detail::kMaxToolName &&
-        matchesAny(withheldPatterns_, name, GlobOptions{false, true})) {
-        return notAvailable;
-    }
-    if (!tools_.count(name) && !allowedPatternSets_.empty() && name.size() <= detail::kMaxToolName) {
-        const std::string lower = toLower(name);
-        if (std::any_of(withheldNames_.begin(), withheldNames_.end(),
-                        [&](const std::string& n) { return toLower(n) == lower; })) {
-            return notAvailable;
-        }
-    }
+    if (isKeptOut(name)) return notAvailable;
     const ToolInfo* tool = findTool(name);
     if (!tool) {
         std::string resolved = resolveName(name);
