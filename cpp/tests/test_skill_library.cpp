@@ -198,6 +198,17 @@ Check the totals.
     online = true;
     EXPECT_NE(error("verify_sheet").find(call), std::string::npos);
 
+    // Two connectors offer the same short name. A skill is a third possible meaning.
+    for (const auto* connector : {"mcp_left_verify_sheet", "mcp_right_verify_sheet"}) {
+        reg.registerTool(connector, "Check totals.", [](const json&) -> json { return json::object(); });
+    }
+    EXPECT_EQ(error("verify_sheet"), missing);
+    EXPECT_NE(error("sheet-check/verify_sheet").find(call), std::string::npos);
+    reg.removeTool("mcp_right_verify_sheet");
+    EXPECT_EQ(reg.resolveName("verify_sheet"), "mcp_left_verify_sheet");
+    reg.removeTool("mcp_left_verify_sheet");
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos);
+
     ASSERT_NE(open("cost-check").find("call run_skill_tool with skill=cost-check"), std::string::npos);
     EXPECT_EQ(error("verify_sheet"), missing);
     EXPECT_NE(error("sheet-check/verify_sheet").find(call), std::string::npos);

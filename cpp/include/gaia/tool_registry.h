@@ -301,7 +301,7 @@ public:
     void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
 
     /// Given the name of a tool that isn't registered, says how to reach it, or "".
-    /// Added to the "not found" answer.
+    /// Added to the "not found" answer unless the name already matches more than one registered tool.
     void setMissingToolHint(std::function<std::string(const std::string&)> hint) { missingToolHint_ = std::move(hint); }
 
 private:
@@ -309,6 +309,9 @@ private:
     std::optional<json> declinedRefusal(const std::string& tool, const json& args) const;
     void noteDeclined(const std::string& tool, const json& args);
     void noteApproved(const std::string& tool, const json& args);
+
+    /// As resolveName, distinguishing several registered matches from no match at all.
+    std::string resolveNameForCall(const std::string& name, bool& ambiguous) const;
 
     std::map<std::string, std::string> declinedCalls_;  // call key -> as shown; kept for the chat
     std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
