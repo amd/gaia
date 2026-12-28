@@ -985,6 +985,3 @@ TEST(ContextEviction, ALongChatClearsOldResultsInBatchesNotOnePerTurn) {
     EXPECT_FALSE(brokeAt.empty()) << "the chat never grew enough to clear anything";
     EXPECT_LE(brokeAt.size(), 5u) << ::testing::PrintToString(brokeAt);
 }
-
-// A local model reuses what it has read up to the first change. An id that changed every turn made each
-// new message read the whole chat again: minutes on a laptop.

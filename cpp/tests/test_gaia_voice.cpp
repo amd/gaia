@@ -209,7 +209,9 @@ TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
     mock.pushResponse(answer("Hello."));
     GaiaAgent::Options o = optionsFor(w);
     o.skills = true;
-    GaiaAgent agent(cfgFor(mock), o);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.promptSize = "full";
+    GaiaAgent agent(cfg, o);
     agent.processQuery("hello");
 
     const auto bodies = mock.receivedBodies();
