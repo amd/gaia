@@ -15,7 +15,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from gaia.engineering.check_runner import UI, Check, run
-from gaia.engineering.store import private_directory, read_json
+from gaia.engineering.store import is_json_integer, private_directory, read_json
 
 SCENES = tuple(
     f"{scene}-{theme}"
@@ -242,7 +242,7 @@ def assessments(output: Path) -> list[dict]:
         }
         issues = record.get("issues")
         if (
-            any(type(n) is not int or n < 0 or n > 100000 for n in counts.values())
+            any(not is_json_integer(n) or n < 0 or n > 100000 for n in counts.values())
             or not isinstance(issues, list)
             or not set(issues).issubset(ISSUES)
         ):

@@ -3,6 +3,7 @@
 """Developer mode checks never send account details or credentials to the agent."""
 
 import json
+import os
 import subprocess
 from types import SimpleNamespace
 
@@ -53,6 +54,26 @@ def test_native_probe_has_no_model_or_user_context(code, expected, monkeypatch):
 
     monkeypatch.setattr(preflight.subprocess, "run", run)
     assert preflight._probe("synthetic", code, 1) is expected
+
+
+def test_replacing_the_native_binary_invalidates_the_probe(tmp_path, monkeypatch):
+    native = tmp_path / "gaiacpp"
+    native.write_bytes(b"one")
+    stamp = native.stat().st_mtime_ns
+    calls = []
+
+    def probe(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0, stdout=b"gaiacpp 1")
+
+    monkeypatch.setattr(preflight.subprocess, "run", probe)
+    assert preflight._capable(native) and preflight._capable(native)
+    assert len(calls) == 1
+    native.write_bytes(b"longer")
+    os.utime(native, ns=(stamp, stamp))
+    assert preflight._capable(native) and len(calls) == 2
+    os.utime(native, ns=(stamp, stamp + 5_000_000_000))
+    assert preflight._capable(native) and len(calls) == 3
 
 
 def test_older_worker_support_does_not_imply_inbox_benchmark_support(

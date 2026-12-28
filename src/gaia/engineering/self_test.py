@@ -133,7 +133,7 @@ class SelfTests:
 
     def _create(self, suite, repair):
         self.repairs.require()
-        if suite not in SUITES or type(repair) is not bool:
+        if suite not in SUITES or not isinstance(repair, bool):
             raise ValueError("Select a self-test suite")
         record = dict(
             test_id=uuid.uuid4().hex,

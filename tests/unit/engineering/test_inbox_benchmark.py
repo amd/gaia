@@ -99,6 +99,12 @@ def comparison(monkeypatch, tmp_path):
     return repairs, candidate
 
 
+def test_comparison_rejects_a_boolean_trial_count(comparison):
+    repairs, _ = comparison
+    with pytest.raises(ValueError, match="one to five"):
+        inbox.run(repairs, "a" * 32, True)
+
+
 def test_comparison_alternates_order_and_never_emits_answers(
     comparison, monkeypatch, tmp_path
 ):

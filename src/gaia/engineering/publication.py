@@ -32,6 +32,7 @@ from gaia.engineering.repository import (
     repair_branch,
     repository_lock,
 )
+from gaia.engineering.store import is_json_integer
 from gaia.llm.local_only import assert_provider_permitted
 
 URL = re.compile(r"https://github\.com/amd/gaia/pull/[1-9][0-9]*")
@@ -92,8 +93,9 @@ def _description(record: dict) -> tuple[str, str]:
         if (
             suite not in CHECKS
             or check["status"] != "passed"
-            or type(passed) is not int
+            or not is_json_integer(passed)
             or not 0 < passed < 1_000_000
+            or not is_json_integer(check.get("failed"))
             or check.get("failed") != 0
         ):
             raise ValueError("Invalid verification record")
@@ -110,7 +112,7 @@ def _description(record: dict) -> tuple[str, str]:
     if not lines:
         raise ValueError("Verification is missing")
     changed = record.get("changed_expectations", 0)
-    if type(changed) is not int or not 0 <= changed < 1_000_000:
+    if not is_json_integer(changed) or not 0 <= changed < 1_000_000:
         raise ValueError("Invalid verification record")
     if changed:
         noun = "assertion" if changed == 1 else "assertions"

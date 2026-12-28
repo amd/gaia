@@ -350,7 +350,7 @@ def test_allowlisted_host_plans_use_only_matching_test_files():
                 "src/gaia/developer_mode.py",
                 "tests/unit/test_example.py",
                 "cpp/src/agent.cpp",
-                "cpp/tests/test_agent.cpp",
+                "cpp/tests/test_example.cpp",
                 "src/gaia/apps/webui/src/app.tsx",
                 "src/gaia/apps/webui/src/app.test.tsx",
             )
@@ -358,7 +358,7 @@ def test_allowlisted_host_plans_use_only_matching_test_files():
     )
     assert plan == dict(
         pytest=["tests/unit/test_example.py"],
-        gtest=["cpp/tests/test_agent.cpp"],
+        gtest=["cpp/tests/test_example.cpp"],
         ui=True,
         vitest=["src/app.test.tsx"],
     )

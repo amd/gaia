@@ -68,8 +68,9 @@ def test_neither_unreproduced_nor_unverifiable_tasks_count(tmp_path, monkeypatch
         monkeypatch.setattr(benchmark, "grade", lambda *a: state)
         with pytest.raises(RuntimeError, match="Cannot reproduce"):
             benchmark.run(service)
-    with pytest.raises(ValueError):
-        benchmark.run(service, trials=0)
+    for trials in (0, True, 1.0):
+        with pytest.raises(ValueError, match="one to five"):
+            benchmark.run(service, trials=trials)
 
 
 @pytest.mark.parametrize("reason", ["skipped", "error", "failed", "timeout"])
@@ -91,6 +92,7 @@ def test_control_diagnostic_excludes_unknown_status_and_non_numeric_counts():
     for result in (
         Check("pytest", "private-output"),
         Check("pytest", "failed", "private-count", 1),
+        Check("pytest", "failed", True, 1),
     ):
         assert benchmark._summary(result) == "unknown"
 

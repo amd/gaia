@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -13,7 +14,7 @@ import tempfile
 import time
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TypeGuard
 
 from gaia.credential_shapes import mask_private_keys
 from gaia.engineering.repository import repository_lock
@@ -25,6 +26,11 @@ BACKENDS = frozenset({"claude", "codex"})
 MAX_CONTEXT_BYTES = 128 * 1024
 MAX_RECORD_BYTES = 2 * 1024 * 1024
 _ID = re.compile(r"[a-f0-9]{32}\Z")
+
+
+def is_json_integer(value: object) -> TypeGuard[int]:
+    """A JSON boolean cannot stand in for a count or revision."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def default_root() -> Path:
@@ -179,7 +185,14 @@ class JobStore:
 
     def read(self, job_id: str) -> dict:
         job = read_json(self.path(job_id))
-        if job.get("schema") != 1 or job.get("id") != job_id:
+        if (
+            not is_json_integer(job.get("schema"))
+            or job["schema"] != 1
+            or job.get("id") != job_id
+            or not is_json_integer(job.get("revision"))
+            or job["revision"] < 1
+            or not isinstance(job.get("code_approved"), bool)
+        ):
             raise ValueError("Unsupported or corrupt engineering job")
         return job
 
@@ -193,7 +206,10 @@ class JobStore:
         path = self.path(job_id)
         with repository_lock(path.parent / "job.lock"):
             job = self.read(job_id)
-            if expected_revision is not None and job["revision"] != expected_revision:
+            if expected_revision is not None and (
+                not is_json_integer(expected_revision)
+                or job["revision"] != expected_revision
+            ):
                 raise ValueError("Job changed; read its current revision and retry")
             mutate(job)
             job["revision"] += 1
@@ -246,20 +262,24 @@ class JobStore:
 
     @staticmethod
     def require_access(job: dict, backend: str) -> None:
-        grant = job["grant"]
+        grant = job.get("grant")
+        expiry = grant.get("expires_at") if isinstance(grant, dict) else None
         if (
             job["backend"] != validate_backend(backend)
-            or grant["revoked"]
-            or grant["expires_at"] <= time.time()
+            or not isinstance(grant, dict)
+            or grant.get("mode") != "snapshot"
+            or grant.get("revoked") is not False
+            or not (
+                is_json_integer(expiry)
+                or isinstance(expiry, float)
+                and math.isfinite(expiry)
+            )
+            or expiry <= time.time()
         ):
             raise PermissionError("No active sharing grant for this client and job")
 
     def context(self, job_id: str, backend: str, after_seq: int = 0) -> dict:
-        if (
-            isinstance(after_seq, bool)
-            or not isinstance(after_seq, int)
-            or after_seq < 0
-        ):
+        if not is_json_integer(after_seq) or after_seq < 0:
             raise ValueError("after_seq must be a nonnegative integer")
         job = self.read(job_id)
         self.require_access(job, backend)

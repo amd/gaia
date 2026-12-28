@@ -47,7 +47,7 @@ class EngineeringHost:
         elif name == "start_gaia_self_test":
             suite = args["suite"]
             repair = args.get("repair", False)
-            if suite not in SUITES or type(repair) is not bool:
+            if suite not in SUITES or not isinstance(repair, bool):
                 raise ValueError("Select quick, ui or all and an optional repair flag")
             scope = "Fetch official GAIA source and run synthetic tests with your account permissions."
             if suite in ("ui", "all"):

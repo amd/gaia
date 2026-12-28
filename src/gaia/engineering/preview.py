@@ -353,7 +353,7 @@ class Preview:
                     self._state.update(status="failed", stage=stage)
                 # The stage comes from this worker. Build errors can include local paths.
                 logging.getLogger(__name__).error(
-                    "Repair preview failed during %s. Check local build tools.", stage
+                    "Repair preview failed during %s.", stage
                 )
                 return
         with self._lock:

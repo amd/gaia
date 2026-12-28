@@ -506,6 +506,26 @@ def test_draft_summary_uses_the_count_for_each_noun(
     ]
 
 
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("passed", True),
+        ("failed", False),
+        ("failed", 0.0),
+        ("changed_expectations", True),
+    ],
+)
+def test_draft_never_formats_non_integer_check_counts(field, value):
+    check = dict(suite="pytest", status="passed", passed=1, failed=0)
+    record = dict(finding="source", checks=[check], changed_expectations=0)
+    if field in check:
+        check[field] = value
+    else:
+        record[field] = value
+    with pytest.raises(ValueError, match="Invalid verification record"):
+        publication._description(record)
+
+
 def test_public_metadata_describes_the_fixed_scenario_without_personal_context():
     record = dict(
         checks=[dict(suite="pytest", status="passed", passed=3, failed=0)],

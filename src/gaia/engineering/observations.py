@@ -9,7 +9,7 @@ import time
 from gaia import developer_mode
 from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.repository import repository_lock
-from gaia.engineering.store import atomic_json, read_json
+from gaia.engineering.store import atomic_json, is_json_integer, read_json
 
 WINDOW = 24 * 60 * 60
 MAX_DAILY = 2
@@ -33,7 +33,7 @@ class Proposals:
         self.repairs.require()
         state = read_json(self.path) if self.path.exists() else {}
         recent = state.get("recent", {})
-        if type(state.get("enabled", False)) is not bool or not isinstance(
+        if not isinstance(state.get("enabled", False), bool) or not isinstance(
             recent, dict
         ):
             raise ValueError("Invalid proposal settings")
@@ -46,7 +46,7 @@ class Proposals:
         valid = {}
         for code, when in recent.items():
             Finding.from_code(code)
-            if type(when) is not int or when < 0:
+            if not is_json_integer(when) or when < 0:
                 raise ValueError("Invalid proposal budget")
             if now - when < WINDOW:
                 valid[code] = when
@@ -68,7 +68,7 @@ class Proposals:
 
     def configure(self, enabled: bool):
         self.repairs.require()
-        if type(enabled) is not bool:
+        if not isinstance(enabled, bool):
             raise ValueError("Select on or off for automatic repairs")
         if enabled and developer_mode.saved_coder() != developer_mode.CODER_GAIA:
             raise ValueError(

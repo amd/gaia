@@ -13,6 +13,7 @@ from gaia import developer_mode as mode
 from gaia.engineering.findings import Finding
 from gaia.engineering.handoff import ENGINEERING_TOKEN_ENV_VAR
 from gaia.engineering.service import EngineeringService
+from gaia.engineering.store import is_json_integer
 
 
 def create_engineering_mcp(
@@ -45,18 +46,14 @@ def create_engineering_mcp(
             Finding.from_code(context["summary"])
         except ValueError as exc:
             raise PermissionError("Create a new synthetic handoff in GAIA") from exc
-        if (
-            type(context["revision"]) is not int
-            or type(context["code_approved"]) is not bool
-        ):
-            raise PermissionError("Create a new synthetic handoff in GAIA")
         # Send only a generated sequence and the exact approved template.
         # Local timestamps, hashes and any future evidence fields stay local.
         evidence = []
         for seq, item in enumerate(context["evidence"], after_seq + 1):
             text = item.get("text")
             if (
-                item.get("seq") != seq
+                not is_json_integer(item.get("seq"))
+                or item["seq"] != seq
                 or not isinstance(text, str)
                 or text not in allowed
             ):

@@ -26,7 +26,7 @@ from gaia.engineering.isolation import (
 from gaia.engineering.repairs import Repairs
 from gaia.engineering.repository import Repository, repository_lock
 from gaia.engineering.service import EngineeringService
-from gaia.engineering.store import private_directory
+from gaia.engineering.store import is_json_integer, private_directory
 
 # Pin the public prompt, commits, source and hidden test list. A modified local
 # task file must not accidentally send a private example or select another tree.
@@ -178,7 +178,7 @@ def _summary(check: checks.Check) -> str:
         "timeout",
         "no_tests",
     } or any(
-        type(count) is not int or not 0 <= count < 1_000_000
+        not is_json_integer(count) or not 0 <= count < 1_000_000
         for count in (check.passed, check.failed)
     ):
         return "unknown"
@@ -190,7 +190,7 @@ def run(service, *, explicit=False, trials=1, only=None, emit=None):
         developer_mode.require(explicit=explicit)
 
     require()
-    if type(trials) is not int or not 1 <= trials <= 5:
+    if not is_json_integer(trials) or not 1 <= trials <= 5:
         raise ValueError("Choose one to five trials per task")
     rows = []
     model = developer_mode.saved_coder_model()

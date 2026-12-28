@@ -87,6 +87,26 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             assert not result.is_error
             assert "inbox/duplicate" in result.content[0].text
             assert "violet-otter-92" not in result.content[0].text
+            # A corrupt permission, revision or sequence must not become an
+            # authorization or a valid evidence item by numeric coercion.
+            malformed = service.share(backend, *Finding.handoff("Inbox duplicates"))
+            key = malformed["id"]
+            path = service.store.path(key)
+            original = path.read_bytes()
+            for field, value in (
+                ("code_approved", 1),
+                ("revision", True),
+                ("seq", True),
+            ):
+                record = json.loads(original)
+                target = record["evidence"][0] if field == "seq" else record
+                target[field] = value
+                path.write_text(json.dumps(record), encoding="utf-8")
+                blocked = await session.call_tool("get_context", {"job_id": key})
+                assert (
+                    blocked.is_error
+                    and "inbox/duplicate" not in blocked.content[0].text
+                )
             # Specialized findings use the same closed vocabulary as GAIA's
             # own repair worker, including evidence added after the grant.
             problem = Finding.handoff(

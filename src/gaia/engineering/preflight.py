@@ -14,6 +14,7 @@ from pathlib import Path
 
 from gaia import developer_mode
 from gaia.engineering.isolation import isolated_profile
+from gaia.engineering.store import is_json_integer
 from gaia.env import child_env, without_git_overrides
 from gaia.gaiacpp_client import find_gaiacpp
 from gaia.gaiacpp_client.errors import GaiacppNotFoundError
@@ -25,9 +26,10 @@ UPGRADE = "Update gaiacpp to a build with managed repairs or set GAIA_GAIACPP_PA
 
 @lru_cache(maxsize=4)
 def _probe(
-    binary: str, modified: int, size: int, switch: str = "--repair-worktree"
+    binary: str, _modified_ns: int, _size: int, switch: str = "--repair-worktree"
 ) -> bool:
-    """The native parser rejects an unknown switch before it sees --version."""
+    """Probe once per binary and switch. Timestamp and size invalidate cached results."""
+    # The native parser rejects an unknown switch before it sees --version.
     with isolated_profile() as env:
         result = subprocess.run(
             [binary, switch, "--version"],
@@ -139,7 +141,7 @@ def account() -> Account:
     if (
         not isinstance(login, str)
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}", login)
-        or type(number) is not int
+        or not is_json_integer(number)
         or number < 1
     ):
         raise RuntimeError("Cannot confirm GitHub account. Run gh auth login.")

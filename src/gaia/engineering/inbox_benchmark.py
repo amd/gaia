@@ -15,6 +15,7 @@ from gaia import developer_mode
 from gaia.engineering import checks, coder, preflight, preview
 from gaia.engineering.isolation import isolated_profile, while_enabled
 from gaia.engineering.repository import OFFICIAL_REMOTE
+from gaia.engineering.store import is_json_integer
 from gaia.llm.local_only import assert_provider_permitted
 
 SKILL = "hub/skills/inbox-triage/SKILL.md"
@@ -199,7 +200,7 @@ def run(repairs, key: str, trials: int, emit=None):
         assert_provider_permitted("Fireworks")
 
     require()
-    if type(trials) is not int or not 1 <= trials <= 5:
+    if not is_json_integer(trials) or not 1 <= trials <= 5:
         raise ValueError("Choose one to five trials")
     repo = repairs.service.repository
     if repo.remote != OFFICIAL_REMOTE:

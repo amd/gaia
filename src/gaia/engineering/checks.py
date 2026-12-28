@@ -35,6 +35,7 @@ from gaia.engineering.isolation import (
     while_enabled,
 )
 from gaia.engineering.repository import repository_lock
+from gaia.engineering.store import is_json_integer, private_directory
 from gaia.engineering.visual import PreviewBuild, assessments, before_ui, check_ui
 from gaia.frozen import is_frozen
 
@@ -153,7 +154,7 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
     if (
         not isinstance(counts, list)
         or len(counts) != 3
-        or any(type(n) is not int or n < 0 for n in counts)
+        or any(not is_json_integer(n) or n < 0 for n in counts)
     ):
         return Check("pytest", "failed")
     passed, assertions, errors = counts
@@ -183,8 +184,6 @@ def build_native(
     if cache is not None:
         # Share only vcpkg's content-addressed packages across local checks
         # and previews. Each source/build directory and profile stays fresh.
-        from gaia.engineering.store import private_directory
-
         packages = private_directory(cache / "vcpkg")
         child["VCPKG_DEFAULT_BINARY_CACHE"] = str(packages)
     configure = [

@@ -114,7 +114,7 @@ def requested(environ: Optional[Mapping[str, str]] = None) -> Tuple[bool, bool]:
     from gaia.config import GaiaConfig
 
     saved = GaiaConfig.load().developer_mode
-    if type(saved) is not bool:
+    if not isinstance(saved, bool):
         raise ValueError(
             "developer_mode must be true or false. Run `gaia config set developer_mode false`."
         )

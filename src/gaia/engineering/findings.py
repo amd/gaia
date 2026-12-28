@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from gaia.engineering.repository import repository_lock
-from gaia.engineering.store import atomic_json, read_json
+from gaia.engineering.store import atomic_json, is_json_integer, read_json
 
 # Keep the pointers narrow. A guided read is much cheaper than a repository walk.
 AREAS = {
@@ -530,7 +530,7 @@ class Findings:
         counts = read_json(self.path) if self.path.exists() else {}
         for code, count in counts.items():
             Finding.from_code(code)
-            if type(count) is not int or not 1 <= count <= 999:
+            if not is_json_integer(count) or not 1 <= count <= 999:
                 raise ValueError("Invalid developer count")
         return counts
 
