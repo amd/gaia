@@ -6634,6 +6634,20 @@ TEST(GaiaAgentTest, ADeniedMemoryChangeNeitherRunsTheToolNorAddsACorrection) {
         bench::MockLlmServer mock;
         auto options = optionsFor(w);
         options.memory = enabled;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        const std::string fact = "My favorite shade is periwinkle.";
+        {
+            MemoryStore store(options.memoryPath);
+            store.remember(fact);
+            ASSERT_EQ(store.count(), 1u);
+        }
+        // A denial can look correct on screen even if an automatic action changed the store.
+        const auto checkStore = [&] {
+            MemoryStore store(options.memoryPath);
+            const auto facts = store.recall("", "", 10, true);
+            ASSERT_EQ(facts.size(), 1u);
+            EXPECT_EQ(facts.front().content, fact);
+        };
         GaiaAgent agent(cfgFor(mock), options);
         const std::string saveReply = enabled ? "Noted. I haven't saved anything to memory." : memoryOffReply;
         mock.pushResponse(answer(saveReply));
@@ -6641,12 +6655,14 @@ TEST(GaiaAgentTest, ADeniedMemoryChangeNeitherRunsTheToolNorAddsACorrection) {
         EXPECT_EQ(result["result"], saveReply);
         EXPECT_EQ(result["tool_calls"], 0);
         ASSERT_EQ(mock.receivedBodies().size(), 1u);
+        checkStore();
 
         mock.pushResponse(answer(eraseReply));
         result = agent.processQuery("Forget everything you remember about me.");
         EXPECT_EQ(result["result"], eraseReply);
         EXPECT_EQ(result["tool_calls"], 0);
         EXPECT_EQ(mock.receivedBodies().size(), 2u);
+        checkStore();
     }
 }
 
