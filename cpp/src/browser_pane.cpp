@@ -257,10 +257,9 @@ constexpr const char* kSnapshotJs = R"JS(
       const around = squash(up.innerText);
       const isRow = up.matches(ROW);
       if (around.length > maxNameChars && !(isRow && !near)) {
-        // Too much to show whole: its last heading before the control, and the words closest to it.
-        const heading = Array.from(up.querySelectorAll('h1,h2,h3,h4,h5,h6'))
-          .filter((h) => visible(h) && el.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_PRECEDING).pop();
-        const title = heading ? squash(heading.innerText) : '';
+        // Too much to show whole: its heading and the words closest to the control. With several, any could be its own.
+        const headings = Array.from(up.querySelectorAll('h1,h2,h3,h4,h5,h6')).filter(visible);
+        const title = headings.length === 1 ? squash(headings[0].innerText) : '';
         return clean(near.includes(title) ? near : title + ' ' + near);
       }
       if (around.toLowerCase() !== name.toLowerCase()) near = clean(around);
@@ -282,6 +281,13 @@ constexpr const char* kSnapshotJs = R"JS(
       return clean(after);
     }
     // Nothing wraps the item, so only a heading above it says which one it is.
+    // One after the last of them means the headings may come after their controls instead.
+    let headingLast = false;
+    for (let node = card.nextElementSibling; node; node = node.nextElementSibling) {
+      if (same.some((other) => node.contains(other.el))) headingLast = false;
+      else if (visible(node) && (/^H[1-6]$/.test(node.nodeName) || node.querySelector('h1,h2,h3,h4,h5,h6'))) headingLast = true;
+    }
+    if (headingLast) return '';
     let before = '';
     for (let node = card.previousSibling; node; node = node.previousSibling) {
       if (same.some((other) => node.contains(other.el))) break;

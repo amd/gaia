@@ -102,7 +102,9 @@ app.whenReady().then(async () => {
     if (req.url === "/unsure") return res.setHeader("Content-Type", "text/html").end(
       `<!doctype html><title>Unsure</title><div><button>Delete</button> File A <button>Delete</button> File B</div>
        <form><input type="checkbox"> Tea<br><input type="checkbox"> Coffee</form><div>Milk <input type="radio"> Sugar <input type="radio"></div>
-       <h3>Icon</h3><svg width="9" height="9"><rect width="9" height="9"/></svg><button>Go</button><h3>Plain</h3><button>Go</button>
+       <div><h3>Icon</h3><svg width="9" height="9"><rect width="9" height="9"/></svg><button>Go</button><h3>Plain</h3><button>Go</button></div>
+       <div><h2>Files</h2><button>Remove</button><h3>Item A</h3><button>Remove</button><p>Old</p><h3>Item B</h3></div>
+       ${["X", "Y"].map((it) => `<div><h3>First ${it}</h3><p>${"Some words. ".repeat(12)}</p><button>Erase</button><h3>Second ${it}</h3></div>`).join("")}
        ${["Lamp", "Chair"].map((it) => `<div><h4>${it}</h4><p>${"Made to last. ".repeat(12)}</p><div><b>$5</b> <button>Add</button></div></div>`).join("")}
        ${table("Ann", 9)}${table("Bob", 4)}`
     );
