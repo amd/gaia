@@ -141,6 +141,8 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"insert_data":              RiskWrite,
 	"drop_table":               RiskDestructive,
 	"run_skill_tool":           RiskDestructive,
+	"edit_learned_tool":        RiskWrite,
+	"edit_learning_prompt":     RiskWrite,
 	"review_skill_suggestion":  RiskWrite,
 	"dismiss_skill_suggestion": RiskWrite,
 	"undo_skill_changes":       RiskWrite,
@@ -150,11 +152,11 @@ var confirmationRiskTiers = map[string]RiskTier{
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
 	// Private data on screen or clipboard, or a page in the user's own browser.
-	"read_clipboard":           RiskRead,
-	"list_windows":             RiskRead,
-	"write_clipboard":          RiskWrite,
-	"open_url":                 RiskWrite,
-	"search_documentation":     RiskExecute,
+	"read_clipboard":       RiskRead,
+	"list_windows":         RiskRead,
+	"write_clipboard":      RiskWrite,
+	"open_url":             RiskWrite,
+	"search_documentation": RiskExecute,
 	// gaiacpp's names for its gated tools.
 	"bash_execute":           RiskDestructive,
 	"file_write":             RiskWrite,
@@ -224,6 +226,8 @@ var actionTitles = map[string]string{
 	"insert_data":                "Add rows to a saved table?",
 	"drop_table":                 "Permanently delete a saved table?",
 	"run_skill_tool":             "Run this installed skill's Python code with your account permissions?",
+	"edit_learned_tool":          "Change this saved calculation?",
+	"edit_learning_prompt":       "Change these instructions for future chats?",
 	"review_skill_suggestion":    "Review this skill correction?",
 	"dismiss_skill_suggestion":   "Dismiss this skill correction?",
 	"undo_skill_changes":         "Undo learned changes to this skill?",
@@ -500,6 +504,8 @@ type ConfirmationDecidedMsg struct {
 // EXACT_SUMMARY_TOOLS in PermissionPrompt.tsx. The flagship runs them from its
 // send-email skill, so they arrive namespaced.
 var wholeTextActions = map[string]bool{
+	"edit_learned_tool":           true,
+	"edit_learning_prompt":        true,
 	"review_skill_suggestion":     true,
 	"send_now":                    true,
 	"send_draft":                  true,

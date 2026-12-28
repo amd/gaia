@@ -50,11 +50,21 @@ from learning_public_data import digest, get
 
 
 class Pressure(unittest.TestCase):
+    def test_only_the_explicit_catalog_probe_drops_the_fixture_tool_filter(self):
+        from learning_eval import tool_settings
+
+        self.assertEqual(tool_settings(["file_read"]), {"allowedTools": ["file_read"]})
+        self.assertEqual(tool_settings([]), tool_settings(None))
+        self.assertIn("allowedTools", tool_settings(None))
+        self.assertEqual(tool_settings(None, native_catalog=True), {})
+        with self.assertRaises(ValueError):
+            tool_settings(["file_read"], native_catalog=True)
+
     def test_reopened_chat_preserves_current_question_last_batch_and_latest_preference(
         self,
     ):
         from learning_archive import PYTHON
-        from learning_context import RESERVE, verify
+        from learning_context import HIDDEN, RESERVE, verify
 
         prior = [
             dict(role="user", content="old"),
@@ -64,13 +74,21 @@ class Pressure(unittest.TestCase):
         ]
         current = dict(role="user", content=PYTHON + RULES["unittest"])
         sent = [
-            dict(role="user", content="Earlier messages hidden. most recent"),
+            dict(role="user", content=HIDDEN + "most recent"),
             prior[-1],
             current,
         ]
         at = verify(sent, prior, True, 16384 - RESERVE, 16384)
         self.assertTrue(at["intact"] and at["correct"] and at["reserve"])
         self.assertEqual(at["prior_replies"], 1)
+        dropped = verify(
+            [dict(role="user", content=HIDDEN + current["content"])],
+            prior,True,1000,16384,
+        )
+        self.assertFalse(dropped["intact"])
+        self.assertTrue(dropped["correct"])
+        injected = [dict(role="user",content="unrelated most recent"), *sent[1:]]
+        self.assertFalse(verify(injected, prior, True, 1000,16384)["intact"])
         over = verify(sent, prior, False, 16385, 16384)
         self.assertFalse(over["correct"] or over["fits"] or over["reserve"])
         for context in [[], prior[:2], prior[-2:-1], prior[-1:], [prior[0], prior[-1]]]:
@@ -260,6 +278,21 @@ class Pressure(unittest.TestCase):
         empty = read_stream([start, event(dict(usage=usage)), end], time.perf_counter())
         self.assertIsNone(empty["first_delta_s"])
         self.assertIsNone(empty["cached_tokens"])
+
+    def test_native_catalog_counts_only_one_main_call_after_the_planner(self):
+        from learning_context import PLANNER, captured_request
+
+        plan = dict(messages=[dict(content=PLANNER)])
+        main = dict(
+            messages=[dict(content="your question")], tools=[dict(type="function")]
+        )
+        self.assertEqual(captured_request({}, [plan, main], True), main)
+        self.assertEqual(captured_request({}, [main], True), main)
+        for sequence in ([plan], [plan, main, main], [main, main], [plan, plan, main]):
+            with self.assertRaises(ValueError):
+                captured_request({}, sequence, True)
+        with self.assertRaises(ValueError):
+            captured_request({}, [plan, main])
 
     def test_reopened_chat_rejects_approval_requests_and_retries(self):
         from learning_context import captured_request

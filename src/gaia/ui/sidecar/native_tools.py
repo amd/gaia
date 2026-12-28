@@ -77,6 +77,15 @@ _TWINS: Dict[str, Tuple[str, Dict[str, str]]] = {
 
 #: gaiacpp tools the Python agent has no twin for, in the profile's label style.
 NATIVE_TOOL_LABELS: Dict[str, str] = {
+    "build_transform": "Testing a reusable data transformation",
+    "edit_learned_tool": "Updating a saved calculation",
+    "edit_learning_prompt": "Updating instructions for future chats",
+    "find_and_read": "Finding and reading a file",
+    "inspect_learned_skills": "Reviewing learned skills",
+    "inspect_learning_prompt": "Reviewing saved instructions",
+    "learned_tool": "Checking a saved calculation",
+    "run_learned_workflow": "Running saved Git checks",
+    "run_script": "Running a script",
     "review_skill_suggestion": "Reviewing a skill correction",
     "dismiss_skill_suggestion": "Dismissing a skill correction",
     "undo_skill_changes": "Undoing skill changes",
@@ -111,6 +120,10 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
 NATIVE_MUTATING_TOOLS = frozenset(
     {
+        "build_transform",
+        "edit_learned_tool",
+        "edit_learning_prompt",
+        "run_script",
         "review_skill_suggestion",
         "dismiss_skill_suggestion",
         "undo_skill_changes",

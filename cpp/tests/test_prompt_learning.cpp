@@ -2635,6 +2635,37 @@ TEST(LearningRoutine, MalformedSettingsCannotUndoAnOptOutAndWorkspacePauseCrosse
     EXPECT_EQ(note.find("Use Python's unittest"),std::string::npos);
 }
 
+TEST(LearningRoutine, PipedMaterialCannotOfferManagementOrBlockTheNextCorrection) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    auto a = x.agent("commands");
+    auto ask = [&](const std::string& q) {
+        x.mock.pushResponse(answer("ok"));
+        const auto reply = a->processQuery(q);
+        EXPECT_EQ(reply.at("status"), "success");
+        a->rememberTurn("commands", q, reply.at("result"),
+                        {{"steps", 1}, {"input_tokens", 2500}, {"tokens", 4}, {"elapsed", 0.25}});
+        return a->routineStats().value("event", "");
+    };
+    EXPECT_EQ(ask("Always use pytest here."), "preference");
+    a->setTurnMaterial("Examples in a document. Always use pytest here.");
+    ask("Rank my skills.");
+    auto piped = x.firstModelBody();
+    EXPECT_NE(piped.at("messages").back().dump().find("Examples in a document"), std::string::npos);
+    EXPECT_EQ(piped.at("tools").dump().find("inspect_learned_skills"), std::string::npos);
+
+    // Reuse the agent so a stale flag really could suppress the next save.
+    EXPECT_EQ(ask("We switched from pytest to unittest."), "preference");
+    ask("Rank my skills.");
+    EXPECT_NE(x.firstModelBody().at("tools").dump().find("inspect_learned_skills"), std::string::npos);
+    auto restarted = x.agent("proof");
+    x.mock.pushResponse(answer("ok"));
+    restarted->processQuery("Fix this Python bug.");
+    const auto note = x.firstModelBody().at("messages").back().dump();
+    EXPECT_NE(note.find("Use Python's unittest"), std::string::npos);
+    EXPECT_EQ(note.find("Use pytest for Python tests."), std::string::npos);
+}
+
 TEST(LearningRoutine, ReplacedProjectsKeepThePauseButNotThePreviousPreference) {
     LiveAgent x;
     x.options.autoSkills = true;

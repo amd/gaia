@@ -87,6 +87,15 @@ def sidecar_args(binary, window, learn, learning_mode):
     return args
 
 
+def tool_settings(tools, *, native_catalog=False):
+    """Use the ordinary starter catalog only in an explicit catalog test."""
+    if native_catalog:
+        if tools is not None:
+            raise ValueError("Choose either the default catalog or a tool list")
+        return {}
+    return {"allowedTools": tools or ["git_status", "git_diff", "run_learned_workflow"]}
+
+
 @contextmanager
 def sidecar(
     binary,
@@ -99,20 +108,14 @@ def sidecar(
     fixture_web=False,
     learning_mode=None,
     worker=None,
+    native_catalog=False,
 ):
-    """Isolate both arms from real memory and permit only the fixture's read tools."""
+    """Use an isolated home and the tools selected by this benchmark."""
     window = check_model(server, model)
     home.mkdir(exist_ok=True)
     token = secrets.token_hex(32)
     settings = home / "settings.json"
-    settings.write_text(
-        json.dumps(
-            {
-                "allowedTools": tools
-                or ["git_status", "git_diff", "run_learned_workflow"]
-            }
-        )
-    )
+    settings.write_text(json.dumps(tool_settings(tools, native_catalog=native_catalog)))
     env = {
         k: v
         for k, v in os.environ.items()

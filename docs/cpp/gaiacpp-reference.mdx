@@ -142,7 +142,9 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--allowed-tools TOOLS` | All but daemon | The only tools the agent may see or call, written as for `--disallowed-tools` (`file_read,mcp_github_get_*`). Fails closed: a tool an MCP server or skill adds later stays out, and a tool both lists name is withheld. Tools you name are offered to the model directly, even ones it otherwise looks up with `search_tools`. Repeating the flag adds to one list; with the settings file's `allowedTools` it narrows that list. Listing a tool doesn't approve it. A name that matches no tool stops the run, and lists that leave no tool are a warning on stderr. Refused in the daemon: use `allowedTools` or each request's `allowed_tools` |
 | `--skill-manifest FILE` | All, daemon | Experimental. A `gaia-agent.yaml` whose skills load at start; see [Giving the agent a role](#giving-the-agent-a-role) |
 | `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
-| `--learning` | Daemon only | When the chat is idle, suggests [skill corrections](/cpp/gaia-agent#learning-off-by-default) for your review. Off by default. Env `GAIA_LEARNING=1` |
+| `--learning` | Daemon only | Enables learning and idle review of installed skills. Idle review requires opt-in. Adaptive learning already runs in eligible saved chats on supported models. See [how learning works](/plans/gaiacpp-learning). |
+| `--no-learning` | Daemon only | Disables learning and reuse of saved guidance. Also available as `GAIA_LEARNING=0`. |
+| `--learning-mode` | Daemon only | Select `observe`, `prompt`, `actions` or `full` (default). Implies `--learning`. |
 | `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` and `transcribe_media` with this model, such as `Whisper-Base` |
@@ -458,6 +460,11 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Memory | `update_memory` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare`, or on the compact tier (`forget` then `remember` replaces a fact there) |
 | Automations | `list_automations` | Free | Always |
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
+| Shell | `run_script` | Uses shell permissions | Existing Python, JavaScript, Ruby, Bash or PowerShell file in the active folder. Requires file and shell access. |
+| Learning | `inspect_learned_skills`, `inspect_learning_prompt`, `learned_tool` | Free | Inspect eligible saved skills, instructions or calculations in a learning session. |
+| Learning | `edit_learning_prompt`, `edit_learned_tool` | Ask | Review a proposed workflow instruction or saved calculation change. |
+| Learning | `find_and_read`, `run_learned_workflow` | Underlying permissions | Repeat a learned read sequence while its original checks still apply. |
+| Learning | `build_transform` | Free | Test a data transformation against earlier examples in a restricted interpreter. |
 | Learning | `list_skill_suggestions` | Free | With `--learning` or `GAIA_LEARNING=1` on the full tier, with skills, learned corrections and non-private memory enabled |
 | Learning | `review_skill_suggestion`, `dismiss_skill_suggestion`, `undo_skill_changes` | Ask each time | Same as `list_skill_suggestions` |
 | Skills | `search_skill_hub` | Free | Interactive chat with the skill service and web access |

@@ -3664,6 +3664,9 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserComman
 
 void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     refreshLearningPolicy();
+    // Piped input is evidence for this turn only. Do not offer a shortcut,
+    // withdraw a saved skill or learn a preference from a mixed request.
+    if (hasTurnMaterial()) learningPaused_ = true;
     routineText_.clear();
     if (options_.autoSkills && userMessages.size() == 1 && !userMessages.front().parts &&
         userMessages.front().content.size() <= 65536) routineText_ = userMessages.front().content;
@@ -12068,7 +12071,8 @@ bool GaiaAgent::changesOutsideUndo(const std::string& tool, const json& args) {
         "clear_code_index", "delegate_task", "notify_desktop", "open_engineering_app", "open_url", "request_user_input",
         "reset_shell_session", "set_loop_state", "sleep", "unload_skill", "update_plan"};
     // File tools record their own failures. Wrappers report the tool they actually ran.
-    if (recordsOwnFileChanges(tool) || tool == "run_skill_tool" || tool == "call_tool" || changesNothing.count(tool))
+    if (recordsOwnFileChanges(tool) || tool == "run_skill_tool" || tool == "call_tool" || tool == "run_script" ||
+        changesNothing.count(tool))
         return false;
     return !readsOnly(tool, args) || tool == "browser_batch";  // a batch can click and type
 }

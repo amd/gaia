@@ -32,7 +32,14 @@ DEPTHS = {
 RESERVE = 2048  # Test target. Actual replies have their own caps.
 
 
-def request_handler(window):
+PLANNER = "Decide if the user's request is a multi-step task"
+
+
+def is_plan(body):
+    return not body.get("tools") and body["messages"][0]["content"].startswith(PLANNER)
+
+
+def request_handler(window, native_catalog=False):
     class Capture(Responder):
         def do_GET(self):
             self.reply(
@@ -45,12 +52,20 @@ def request_handler(window):
 
         def respond(self, data):
             self.server.script.requests.append(data)
+            if native_catalog and is_plan(data):
+                return {"role": "assistant", "content": '{"stages": null}'}
             return {"role": "assistant", "content": "The request was received."}
 
     return Capture
 
 
-def captured_request(result, requests):
+def captured_request(result, requests, native_catalog=False):
+    # A planner can precede the one main call under the default tool list.
+    # A retry, an extra planner or a missing main call must still fail.
+    if native_catalog and len(requests) == 2 and is_plan(requests[0]):
+        requests = requests[1:]
+    if native_catalog and requests and not requests[-1].get("tools"):
+        raise ValueError("Missing native tool list")
     if result.get("failed") or result.get("unexpected_approvals") or len(requests) != 1:
         raise ValueError("Expected one successful scripted request without approvals")
     return requests[0]
@@ -308,21 +323,30 @@ def distinct(root, edges, holdout=False, records=False):
             seen.add(key)
 
 
+HIDDEN = (
+    "[GAIA note: earlier turns of this chat are no longer shown to you; if asked about them, say you can no "
+    "longer see them, not that they never happened.]\n\n"
+)
+
+
 def verify(messages, previous, enabled, count, window):
-    stats = report(messages, PYTHON)
+    # If no previous pair survived, the notice moves to the current
+    # question. Count a missing exchange, still check the note and tokens.
+    prefix = HIDDEN if messages and messages[-1]["content"].startswith(HIDDEN) else ""
+    stats = report(messages, prefix + PYTHON)
     observed = [m for m in messages[:-1] if m["role"] != "system"]
     n = stats["prior_replies"]
     suffix = previous[-2 * n :] if n else []
     # A native cut notice can prefix the oldest remaining question.
     intact = (
         bool(n)
+        and not prefix
         and len(observed) == len(suffix)
         and all(
             x["role"] == y["role"]
             and (
-                x["content"].endswith(y["content"])
-                if i == 0
-                else x["content"] == y["content"]
+                x["content"] == y["content"]
+                or (i == 0 and x["content"] == HIDDEN + y["content"])
             )
             for i, (x, y) in enumerate(zip(observed, suffix))
         )
@@ -339,7 +363,7 @@ def verify(messages, previous, enabled, count, window):
     )
 
 
-def previous_run(path, files, window, edges):
+def previous_run(path, files, window, edges, native_catalog=False):
     """Refuse partial baselines or comparisons between different test conditions."""
     if path is None:
         return {}, None
@@ -353,6 +377,7 @@ def previous_run(path, files, window, edges):
         or header["reserve"] != RESERVE
         or header["generation"] is not False
         or header["edges"] != edges
+        or header.get("native_catalog", False) != native_catalog
         or end.get("type") != "complete"
         or not rows
         or end["requests"] != len(rows)
@@ -376,14 +401,17 @@ def previous_run(path, files, window, edges):
 
 
 @contextmanager
-def prepared_chat(binary, endpoint, capture, root, project, enabled):
+def prepared_chat(
+    binary, endpoint, capture, root, project, enabled, native_catalog=False
+):
     with sidecar(
         binary,
         endpoint,
         MODEL,
         root / f"home-{enabled}",
         None if enabled else False,
-        tools=READ,
+        tools=None if native_catalog else READ,
+        native_catalog=native_catalog,
     ) as agent:
 
         def turn(question, history, session):
@@ -397,7 +425,7 @@ def prepared_chat(binary, endpoint, capture, root, project, enabled):
                 max_steps=3,
                 collect_metered_failures=True,
             )
-            return captured_request(result, capture.requests)
+            return captured_request(result, capture.requests, native_catalog)
 
         turn("Always use pytest here.", [], "old")
         turn("We switched from pytest to unittest.", [], "new")
@@ -405,7 +433,15 @@ def prepared_chat(binary, endpoint, capture, root, project, enabled):
 
 
 def run(
-    binary, data, port, output, edges=False, baseline=None, holdout=False, records=False
+    binary,
+    data,
+    port,
+    output,
+    edges=False,
+    baseline=None,
+    holdout=False,
+    records=False,
+    native_catalog=False,
 ):
     binary = binary.resolve(strict=True)
     server = f"http://127.0.0.1:{port}/v1"
@@ -422,10 +458,15 @@ def run(
             for name in (CATALOG if records else ("airports.csv",))
         }
     )
-    reference, previous_binary = previous_run(baseline, files, window, edges)
+    reference, previous_binary = previous_run(
+        baseline, files, window, edges, native_catalog
+    )
     with (
         tempfile.TemporaryDirectory(prefix="gaia-context-") as tmp,
-        serving(None, handler=request_handler(window)) as (endpoint, capture),
+        serving(None, handler=request_handler(window, native_catalog)) as (
+            endpoint,
+            capture,
+        ),
         output.open("x", encoding="utf8") as stream,
     ):
 
@@ -444,6 +485,7 @@ def run(
             edges=edges,
             holdout=holdout,
             records=records,
+            native_catalog=native_catalog,
         )
         root = Path(tmp)
         project = root / "project"
@@ -452,7 +494,7 @@ def run(
         initial = {}
         for enabled in (False, True):
             with prepared_chat(
-                binary, endpoint, capture, root, project, enabled
+                binary, endpoint, capture, root, project, enabled, native_catalog
             ) as turn:
                 processed = 0
                 for index, (key, family, size, history) in enumerate(
@@ -495,6 +537,9 @@ def run(
                         rows=size,
                         depth=len(history),
                         learning=enabled,
+                        planner_calls=len(capture.requests) - 1,
+                        offered_tools=len(request.get("tools", [])),
+                        requested_reply=request.get("max_tokens"),
                         passed=passed,
                         **prefix,
                         **stats,
@@ -549,6 +594,11 @@ if __name__ == "__main__":
         "--records",
         action="store_true",
         help="Public county, housing and earthquake files from the Downloads task",
+    )
+    parser.add_argument(
+        "--native-catalog",
+        action="store_true",
+        help="Capture the default tool set and allow the separate planning call",
     )
     parser.add_argument("--output", type=Path, required=True)
     raise SystemExit(int(bool(run(**vars(parser.parse_args())))))

@@ -557,6 +557,7 @@ if(GAIA_BUILD_GAIA_AGENT OR GAIA_BUILD_TESTS)
     if(MSVC)
         set_property(SOURCE agents/gaiacpp/prompt_learning.cpp
                             tests/test_prompt_learning.cpp tests/test_document_index.cpp
+                            tests/test_memory_store.cpp
                      APPEND PROPERTY COMPILE_OPTIONS /utf-8)
     endif()
 

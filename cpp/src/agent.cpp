@@ -5489,6 +5489,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::optional<std::chrono::steady_clock::time_point>& d;
         ~ClearDeadline() { d.reset(); }
     } clearDeadline{turnDeadline_};
+    // Preparation and tool selection must see this turn's input. Defer
+    // framing it until the selected tools and prompt determine what fits.
+    const std::string material = std::exchange(nextMaterial_, std::string());
+    hasTurnMaterial_ = !material.empty();
     prepareTurnHistory(messages);
     prepareTurnMessages(turnMessages);
 
@@ -5503,8 +5507,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     turnUsesNativeTools_ = cfg.useNativeToolCalls();
     turnRequest_ = textForChecks(userInput);
     onTurnStart();
-    const std::string material = std::exchange(nextMaterial_, std::string());
-    hasTurnMaterial_ = !material.empty();
     if (hasTurnMaterial_) {
         const int materialWindow = turnWindow(cfg, runsOnHostedProvider(cfg));
         const size_t overhead = historyBytes(messages) + composeSystemPromptFor(cfg).size() +
