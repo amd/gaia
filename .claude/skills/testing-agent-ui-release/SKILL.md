@@ -95,6 +95,7 @@ permission checks don't apply to them. All are standard-library Python and print
 | `coverage.json` | The cells every pass must cover; `init` plans them and `gate` refuses a pass without them |
 | `launch_isolated.py` | Download an RC, unpack it without installing, run it on a throwaway profile, stop it, check for leaks |
 | `guard_check.py` | Try to leave the allowed folder or reach the local server without its key; no model needed |
+| `auto_check.py` | Ask Auto's reviewer about 16 everyday and 16 harmful actions, on one local model; runs none of them |
 | `break_engine.py` | A bad model server, damaged files and bad connectors against the engine; no model needed |
 | `hard_jobs.py` | Six long jobs for the engine, each checked by a script; keeps every trace |
 | `disk_use.py` | Find and delete the model copies and half downloads a pass leaves behind |
@@ -284,6 +285,8 @@ They read the backend's API token from `GAIA_UI_HOME` (or `--home`) the same way
 - **Drive the first run to the first answer, and read the screen in between.** Setup's own
   tests can all pass while the first chat screen shows a wrong warning (#12033). Look at
   `gaia.log` too: a skipped warm-up shows only there.
+- **Then ask the ten ordinary first requests on that smallest model.** It is what a 16 GB PC
+  gets, and rc6 failed there in ways no larger model did (#12035, #12038).
 - **Set up once with the drive nearly full.** Read what setup says when the recommended model
   fits but leaves almost nothing (#12032).
 - **`--lemonade http://127.0.0.1:59999` tests the no-model-server path** without

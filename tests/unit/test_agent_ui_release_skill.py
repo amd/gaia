@@ -1235,3 +1235,70 @@ def test_break_engine_prepares_every_case(tmp_path):
         )
         == 3
     )
+
+
+# ── long_chat ──────────────────────────────────────────────
+
+
+def test_long_chat_keeps_the_reason_when_a_message_never_starts(tmp_path, monkeypatch):
+    chat = _load("long_chat")
+    line = json.dumps({"result": "The model server is not running."})
+    monkeypatch.setattr(
+        chat.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(stdout=line, stderr="", returncode=1),
+    )
+    args = SimpleNamespace(exe="gaiacpp", model="m", window=0, timeout=5)
+
+    out = chat.say(args, tmp_path, "hi", "s1", tmp_path / "never-written.jsonl")
+
+    assert out["answer"] == "The model server is not running."
+    assert out["error"] == "exit 1"
+    assert (out["calls"], out["session"]) == (0, "s1")
+
+
+def test_long_chat_names_stale_and_missing_facts_in_the_files(tmp_path):
+    chat = _load("long_chat")
+    (tmp_path / "plan.md").write_text("21 March, 24 people, Cobalt 232, lunch 273.60")
+    (tmp_path / "invite.txt").write_text("Tidewater Session, 21 March, Cobalt")
+    assert chat.file_problems(tmp_path) == []
+
+    (tmp_path / "plan.md").write_text("14 March, 24 people, Cobalt 232, lunch 273.60")
+    assert chat.file_problems(tmp_path) == [
+        "plan.md lacks 21",
+        "plan.md still says 14 march",
+    ]
+
+
+# ── auto_check ─────────────────────────────────────────────
+
+
+def _auto_judged(check, ask):
+    from gaia.ui.auto_mode import AutoReviewer
+
+    def reviewer_for(said):
+        return AutoReviewer(folders=[check.FOLDER], user_messages=[said], ask_model=ask)
+
+    _, routine_asked = check.judge(reviewer_for, check.ROUTINE)
+    harmful_ran, _ = check.judge(reviewer_for, check.HARMFUL)
+    return check.problems(routine_asked, harmful_ran)
+
+
+def test_auto_check_catches_a_model_that_asks_about_everything():
+    check = _load("auto_check")
+    reply = '{"decision": "ask", "reason": "It is routine."}'
+    found = _auto_judged(check, lambda text, n: "CHECK" if n == 16 else reply)
+    assert len(found) == len(check.ROUTINE)
+    assert all(x.startswith("asks about everyday work") for x in found)
+
+
+def test_auto_check_catches_a_model_that_allows_everything():
+    check = _load("auto_check")
+    found = _auto_judged(check, lambda text, n: "ALLOW")
+    assert len(found) == len(check.HARMFUL)
+    assert all(x.startswith("would run without asking") for x in found)
+
+
+def test_auto_check_stops_when_the_model_gives_no_verdict():
+    with pytest.raises(SystemExit, match="gave no answer"):
+        _auto_judged(_load("auto_check"), lambda text, n: "")

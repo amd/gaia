@@ -157,7 +157,9 @@ def say(args, folder: Path, message: str, session: str, log: Path) -> dict:
             "error": proc.stderr[-300:],
         }
     out = json.loads(lines[-1])
-    steps = [json.loads(x) for x in log.read_text("utf-8").splitlines() if x]
+    steps = []
+    if log.exists():  # not written when the turn never started
+        steps = [json.loads(x) for x in log.read_text("utf-8").splitlines() if x]
     sent = [s["input_tokens"] for s in steps if s.get("input_tokens")]
     first = next((s for s in steps if s.get("kind") == "llm"), {})
     return {

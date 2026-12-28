@@ -172,3 +172,11 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   Python without the agent package, and check that the "before" run really shows nothing.
 - **Time both builds with the PC quiet, twice.** rc6 finished 8 of 10 requests in two rounds,
   but not the same eight. One round names the wrong bugs.
+- **Clear memory, files and reminders before every repeat.** On the second try the model reads what
+  the first one saved, and answers from that. Restart on a clean home for each one.
+- **Prove which engine ran.** An empty `GAIA_GAIACPP_PATH` falls back to the shipped engine without a
+  word, and the test then measures the wrong build. Read the running process's path.
+- **Compare what the answer claims with what was saved.** Three of four rc6 answers said a reminder was
+  set when none was. Read `automations.json`, the file or the database.
+- **Four tries can invent a difference.** One comparison went from 3 right against 0 to 7 against 5
+  at ten tries each. Run more before you blame a fix.
