@@ -9288,6 +9288,8 @@ TEST(GaiaAgentTest, ReadingAWorkbookAsTextNamesTheToolThatReadsIt) {
     Workdir w;
     std::ofstream(w.path / "receipts.XLSX", std::ios::binary) << std::string("PK\x03\x04\0\0\x08\0", 8);
     const json args = {{"path", (w.path / "receipts.XLSX").string()}};
+    const auto renamed = w.path / "invoice.xlsx";
+    std::ofstream(renamed, std::ios::binary) << test::pdfWithBlankPages();
     bench::MockLlmServer mock;
     testsupport::EnvGuard helper("GAIA_DATA_PYTHON");
     for (const bool full : {false, true}) {
@@ -9300,7 +9302,54 @@ TEST(GaiaAgentTest, ReadingAWorkbookAsTextNamesTheToolThatReadsIt) {
             const auto error = agent.toolRegistry().executeTool("file_read", args).value("error", "");
             EXPECT_NE(error.find("not a text file"), std::string::npos) << error;
             EXPECT_EQ(error.find("Use analyze_data_file") != std::string::npos, canAnalyze) << error;
+            EXPECT_EQ(error.find("index_document") != std::string::npos, !canAnalyze) << error;
+            EXPECT_EQ(error.find("query_documents") != std::string::npos, !canAnalyze) << error;
+            // The document header wins when the extension would normally choose the spreadsheet tool.
+            const auto pdf =
+                agent.toolRegistry().executeTool("file_read", {{"path", renamed.string()}}).value("error", "");
+            EXPECT_NE(pdf.find("copy with a .pdf extension"), std::string::npos) << pdf;
+            EXPECT_EQ(pdf.find("analyze_data_file"), std::string::npos) << pdf;
         }
+    }
+}
+
+TEST(GaiaAgentTest, ReadingABinaryDocumentSuggestsOnlyUsableReaders) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard helper("GAIA_DATA_PYTHON");
+    testsupport::unsetEnv("GAIA_DATA_PYTHON");
+    const std::string header("PK\x03\x04\0\0\x08\0", 8);
+    for (const char* name : {"letter.docx", "deck.PPTX", "book.epub", "sheet.xlsx", "archive.zip", "old.doc"}) {
+        std::ofstream(w.path / name, std::ios::binary) << header;
+    }
+    for (const bool full : {false, true}) {
+        auto options = optionsFor(w);
+        options.fullAccess = full;
+        GaiaAgent agent(cfgFor(mock), options);
+        auto& tools = agent.toolRegistry();
+        const auto check = [&](ToolRegistry& registry, const char* name, bool index, bool query) {
+            const auto args = json{{"path", (w.path / name).string()}};
+            const auto error = registry.executeTool("file_read", args).value("error", "");
+            EXPECT_NE(error.find("not a text file"), std::string::npos) << error;
+            EXPECT_EQ(error.find("index_document") != std::string::npos, index) << error;
+            EXPECT_EQ(error.find("query_documents") != std::string::npos, query) << error;
+            EXPECT_EQ(error.find(".pdf extension"), std::string::npos) << error;
+            EXPECT_EQ(error.find("analyze_data_file"), std::string::npos) << error;
+        };
+        for (const char* name : {"letter.docx", "deck.PPTX", "book.epub", "sheet.xlsx"}) {
+            check(tools, name, true, true);
+        }
+        check(tools, "archive.zip", false, false);
+        check(tools, "old.doc", false, false);
+        ASSERT_TRUE(tools.setEnabled("index_document", false));
+        check(tools, "letter.docx", false, true);
+        ASSERT_TRUE(tools.setEnabled("index_document", true));
+        tools.withholdTools({"query_documents"});
+        check(tools, "deck.PPTX", false, false);
+        options.documentsOff = true;
+        GaiaAgent off(cfgFor(mock), options);
+        check(off.toolRegistry(), "book.epub", false, false);
+        check(off.toolRegistry(), "sheet.xlsx", false, false);
     }
 }
 
