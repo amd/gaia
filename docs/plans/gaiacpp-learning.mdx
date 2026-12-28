@@ -1288,6 +1288,33 @@ and time from 223 to 89 seconds. Visible text arrived 5.23 seconds later
 at the median. Cache usage differed. The report excludes these repeats
 from the main totals.
 
+### Can fewer steps still make a developer wait longer?
+
+**Yes. On nine public developer tasks Gaia made 13 fewer model calls
+but took 125 seconds longer and missed one review.** We reviewed all
+18 answers and changes before revealing which copy had learning enabled.
+
+| Developer requests | Fresh | Experienced |
+| --- | ---: | ---: |
+| Correct | 8/9 | 7/9 |
+| Model calls | 89 | 76 |
+| Input tokens | 864,191 | 765,819 |
+| Generated tokens | 38,248 | 45,051 |
+| Total time | 1,441 s | 1,566 s |
+| Median first model token | 550 ms | 747 ms |
+| Median first visible text | 25.55 s | 15.85 s |
+
+The experienced review reached the reply limit before explaining a
+repeated-suffix bug in a parser. The two copies had identical initial
+input counts and system message lengths for that task. Both also failed
+to deliver a working set of tests for a build-system change. The
+experienced copy recorded two observations and reused no saved routine.
+Keep these comparisons separate from tasks with proven reuse. Track
+generated tokens and reply limits alongside total tokens.
+
+These nine tasks are part of the AI PC Evals public set. The coding
+projects below are a separate supplement. All grades here are local.
+
 ### Did Qwen4 improve on public coding tasks?
 
 **The first full run found a regression.** Both copies passed the code checks
