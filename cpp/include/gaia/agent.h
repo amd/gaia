@@ -730,9 +730,13 @@ protected:
     virtual bool wantsToolFreeReply(const json& /*offered*/) const { return false; }
 
     /// Facts that change every turn (such as the clock), called once after
-    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// onTurnStart(). They go after the user's message, fenced off from it,
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
     virtual std::string turnContext() const { return ""; }
+
+    /// Restore any context omitted because it was in an earlier turn that
+    /// no longer fits. Only the current turn's note should change.
+    virtual void onHistoryTrimmed(std::vector<Message>& /*messages*/, size_t /*turnStart*/) const {}
 
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into

@@ -338,9 +338,9 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
 }
 
 void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
-    const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
     // Without both, nothing could ever find or call a held-back tool.
-    const bool findable = usable("search_tools") && usable("call_tool");
+    const bool findable = hasToolDiscovery();
+    if (findable && named.empty()) return;
     const std::vector<std::string> heldBack = heldBackTools_;
     for (const std::string& name : heldBack) {
         if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
@@ -1289,10 +1289,7 @@ bool GaiaAgent::mcpSettingsChanged() const {
 }
 
 void GaiaAgent::registerTools() {
-    // A new registration starts a new run: whatever the last run held back is
-    // listed again, and its starting set is picked afresh on its first turn.
     heldBackTools_.clear();
-    startingSetPicked_ = false;
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
@@ -2656,11 +2653,11 @@ void GaiaAgent::registerTools() {
                    : std::function<std::string(const std::string&)>()));
         }
     }
-    // Hold back every tool outside the critical set: it costs no prompt room
-    // until the run's first turn picks it in or the model reaches it through
-    // call_tool. The sent list is then fixed for the run, so the prompt cache
-    // behind it survives every step. A small model rarely goes looking, so a tool
-    // that answers an ordinary question belongs in the critical set.
+    // Hold back every tool outside the critical set: it costs no prompt room, and
+    // the model reaches it through call_tool. The sent list is then the same for
+    // every request, so the prompt cache behind it survives into the next chat. A
+    // small model rarely goes looking, so a tool that answers an ordinary question
+    // belongs in the critical set.
     if (!fastMode() && dynamicToolsEnabled()) {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
@@ -3123,7 +3120,7 @@ Answer any question about your provider, model, or whether you are local or clou
                        ? " For a request to save a direct file link, use download_file instead of web_fetch."
                        : "")
                 : std::string()) +
-           (!heldBackTools_.empty() && featureAvailable("search_tools") && featureAvailable("call_tool")
+           (!heldBackTools_.empty() && hasToolDiscovery()
                 ? " If a tool you need is absent, find it with search_tools. Use call_tool(name, arguments) for "
                   "a found tool outside the list. The same permissions apply."
                 : "") +
@@ -3331,21 +3328,28 @@ constexpr const char* kLeftByChats =
 constexpr const char* kToRead = "How much there is to read: ";
 constexpr const char* kAllowed = "The user allowed these in this chat: ";
 
+constexpr const char* kToolHints =
+    "\nTools outside your list that may fit. If one does, run it with call_tool(name, arguments), no search needed:";
+
+// The turn context saved with a user message, "" when it has none.
+std::string turnNote(const Message& m) {
+    std::string text = m.content;
+    if (m.parts) {
+        text.clear();
+        for (const auto& part : *m.parts) {
+            if (part.kind == ContentPart::Kind::TEXT) text += part.text;
+        }
+    }
+    const size_t fence = text.rfind("[GAIA Memory Context");
+    return fence == std::string::npos ? "" : text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence);
+}
+
 // The folder lines `history` last stated in a turn context, "" when it never did.
 std::string lastFolderNote(const std::vector<Message>& history) {
     for (auto m = history.rbegin(); m != history.rend(); ++m) {
         if (m->role != MessageRole::USER) continue;
-        std::string text = m->content;
-        if (m->parts) {
-            text.clear();
-            for (const auto& part : *m->parts) {
-                if (part.kind == ContentPart::Kind::TEXT) text += part.text;
-            }
-        }
-        const size_t fence = text.rfind("[GAIA Memory Context");
-        if (fence == std::string::npos) continue;
         std::string note;
-        std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
+        std::istringstream lines(turnNote(*m));
         for (std::string line; std::getline(lines, line);) {
             if (line.rfind(kFolderHeld, 0) == 0) line.replace(0, std::string(kFolderHeld).size(), kFolderHolds);
             if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0 || line.rfind(kAllowed, 0) == 0) {
@@ -3461,10 +3465,11 @@ bool commandNamesFolder(std::string command, const std::string& folderKey) {
            names("${HOME}" + tail);
 }
 
+// The shell may list a different folder while its working directory is GAIA's.
 constexpr const char* kNotTheLibrary =
-    "This is GAIA's own folder for files it saves, not the user's Document library. The library is not a "
-    "folder any tool can list or search: a library document reaches this chat only when the user attaches it. "
-    "An empty result here says nothing about what the library holds.";
+    "The documents folder under GAIA's home is not the user's Documents folder or Document library. "
+    "No tool can list or search the library. A library document reaches this chat only when the user attaches it. "
+    "An empty folder says nothing about what the library holds.";
 
 constexpr const char* kIndexedHereOnly =
     "These are only the documents attached to this chat, not the user's Document library: the library may hold "
@@ -4288,6 +4293,54 @@ bool mentionsDocument(const std::string& request) {
 
 }  // namespace
 
+std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
+    if (fastMode() || heldBackTools_.empty() || !hasToolDiscovery()) return {};
+    std::vector<std::string> reachable;
+    for (const auto& name : heldBackTools_) {
+        if (!tools().isListed(name) && featureAvailable(name)) reachable.push_back(name);
+    }
+    const std::string request = history_summary::userWords(turnRequest());
+    auto names = toolsForRequest(reachable, request);
+    // Attached or named, a document can be summarized without a search for the tool first.
+    const std::string summarize = "summarize_document";
+    if (docs_ && !options_.documentsOff && (!docs_->files().empty() || mentionsDocument(request)) &&
+        std::count(reachable.begin(), reachable.end(), summarize) && !std::count(names.begin(), names.end(), summarize)) {
+        names.push_back(summarize);
+    }
+    std::string lines;
+    for (const auto& name : names) {
+        const std::string line = "\n" + toolHintLine(*tools().findTool(name));
+        const bool stated = std::any_of(priorTurns.begin(), priorTurns.end(), [&](const Message& m) {
+            return m.role == MessageRole::USER && turnNote(m).find(line + "\n") != std::string::npos;
+        });
+        if (!stated) lines += line;
+    }
+    return lines.empty() ? "" : kToolHints + lines;
+}
+
+void GaiaAgent::onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const {
+    // Check the actual request, including hints already in this turn. A retry
+    // can discard another prefix after the local budget has shortened it once.
+    const auto missing = toolHints(messages);
+    if (missing.empty()) return;
+    const std::string end = "\n[End GAIA Memory Context]";
+    for (size_t i = messages.size(); i > turnStart; --i) {
+        Message& m = messages[i - 1];
+        if (m.role != MessageRole::USER) continue;
+        auto& text = m.parts && !m.parts->empty() ? m.parts->back().text : m.content;
+        if (!detail::endsWith(text, end)) continue;
+        // Keep a partially restored list together, under one heading.
+        const auto heading = text.rfind(kToolHints);
+        if (heading != std::string::npos && heading > text.rfind("[GAIA Memory Context")) {
+            const auto width = std::char_traits<char>::length(kToolHints);
+            text.insert(heading + width, missing, width);
+        } else {
+            text.insert(text.size() - end.size(), missing);
+        }
+        return;
+    }
+}
+
 void GaiaAgent::onTurnStart() {
     // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
     std::string folders = describeUserFolders();
@@ -4312,27 +4365,8 @@ void GaiaAgent::onTurnStart() {
         lastShellChange_ = 0;
     }
     if (foldersChanged) rebuildSystemPrompt();
-    // Pick the run's starting set once, from its first request, before anything
-    // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
-    // run finds mid-task is reached through call_tool, so the sent list (and
-    // the prompt cache behind it) cannot change under a long task.
-    if (!startingSetPicked_) {
-        startingSetPicked_ = true;
-        const auto picked = startingToolSet(toolRegistry(), turnRequest());
-        for (const auto& name : picked) {
-            heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
-                                 heldBackTools_.end());
-        }
-        // A document can be attached before the first question. In that case
-        // "summarize it" should work without spending a turn discovering the
-        // tool. Keep the same list for subsequent turns.
-        if (docs_ && !options_.documentsOff && !heldBackTools_.empty() &&
-            (!docs_->files().empty() || mentionsDocument(turnRequest()))) {
-            offerListedTools({"summarize_document"});
-        } else if (!picked.empty()) {
-            rebuildSystemPrompt();
-        }
-    }
+    // A host may have taken search_tools or call_tool away without offering the rest.
+    if (!heldBackTools_.empty()) offerListedTools({});
     {
         std::lock_guard<std::mutex> lock(egressMu_);
         egress_.reset();
@@ -4386,7 +4420,7 @@ void GaiaAgent::onTurnStart() {
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         // Listed follows the same decision, except for a held-back tool: the tier
         // switching it on must not list it mid-run, or the sent list changes under
-        // the prompt cache. A held-back tool the run picked is no longer held back.
+        // the prompt cache.
         const bool heldBack =
             std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
         const bool wantListed = on && !heldBack;
@@ -4448,6 +4482,7 @@ void GaiaAgent::onTurnStart() {
         code_->select(ProjectIndex::Trigger::Turn, trustedIndexRoot(), config(), workspace_);
     }
     const auto priorTurns = fastMode() ? std::vector<Message>{} : history();
+    turnToolHints_ = toolHints(priorTurns);
     const auto previous = skillSuggester_->takePrevious(priorTurns);
     skillMatchNote_.clear();
     if (skills_) {
@@ -4707,6 +4742,7 @@ std::string GaiaAgent::turnContext() const {
     if (!documents.empty()) context += "\n" + documents;
     if (fastMode()) return context;
     context += skillMatchNote_;
+    context += turnToolHints_;
     context += routineContext();
     context += capabilityNote();
     if (promptTurn_.corrected)
@@ -4767,7 +4803,7 @@ std::string GaiaAgent::systemContext() const {
     // UTF-8, not the code page: the prompt goes into a JSON request body.
     out << "- Working folder: " << workingFolder();
     if (appSurface_ == "agent_ui" && atOrUnder(pathKey(fs::u8path(workingFolder())), gaiaDocumentsKey())) {
-        out << " (GAIA's own folder for files it saves; it is not the user's Document library)";
+        out << " (GAIA's own folder, not the user's Documents folder or Document library)";
     }
     out << "\n";
     {
@@ -4843,6 +4879,11 @@ std::string GaiaAgent::systemContext() const {
             out << ". Don't index, search or read them again. If the user asks about one, say it was removed from "
                    "the chat and that they can attach it again.\n";
         }
+    }
+    if (appSurface_ == "agent_ui") {
+        out << "- Only for a file you made in this chat, if asked to open it in its own program, point to Open "
+               "under Outputs in the session panel when available. Scripts and web pages only have Show in folder. "
+               "Don't run a command or browser to open these files.\n";
     }
     if (options_.documentsOff) {
         out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
@@ -11489,6 +11530,24 @@ const std::regex& memoryClaimDenied() {
                                std::regex::icase);
     return re;
 }
+// Only a denial of the whole action can retract an explicit claim about another item.
+std::regex memoryActionDenial(const std::string& verb, const std::string& past, bool anyItem = false) {
+    const std::string subject = anyItem ? "" : R"((?:it|that|this|these|those|they|memor(?:y|ies))\s+)";
+    const std::string end = anyItem ? "" :
+        R"((?=\s*(?:[.!?,:;]|$)|\s+(?:(?:to|in|from)\s+(?:(?:your|my)\s+)?memory|for\s+this\s+(?:chat|run)|because)\b))";
+    return std::regex(
+        R"(\b(?:(?:(?:nothing|no\s+memor(?:y|ies))\s+(?:was|were|is|are|(?:has|have)\s+been)|)" + subject +
+        R"((?:(?:was|were|is|are)(?:n't|\s+not)|(?:has|have)(?:n't|\s+not)\s+been)|have(?:n't|\s+not))\s+(?:)" + past +
+        R"()|(?:can't|cannot|couldn't|didn't|(?:could|did)\s+not|unable\s+to|wasn't\s+able\s+to)\s+(?:)" + verb +
+        R"())(?:\s+(?:it|that|this|anything|everything|(?:any(?:\s+of)?\s+)?)"
+        R"((?:(?:your|my|the)\s+)?memor(?:y|ies)))?\b)" + end,
+        std::regex::icase);
+}
+std::string memoryClaimText(const std::string& answer) {
+    std::string text = plainPunctuation(answer, "-");
+    text.erase(std::remove(text.begin(), text.end(), '*'), text.end());
+    return text;
+}
 std::vector<std::string> claimSentences(const std::string& text) {
     std::vector<std::string> out;
     for (std::size_t from = 0; (from = text.find_first_not_of(".!?\n", from)) != std::string::npos;) {
@@ -11626,8 +11685,39 @@ std::optional<std::string> GaiaAgent::unbackedMergeClaim(const std::string& requ
 }
 
 bool GaiaAgent::claimsMemorySave(const std::string& answer) {
-    const bool turnsMemoryOn = std::regex_search(answer, memoryBackOn());
-    for (const std::string& sentence : claimSentences(answer)) {
+    // A setting explains an acknowledgment like "Noted". It cannot retract an explicit save claim.
+    static const std::regex memoryOff(
+        R"((?:^|[.!?,:;\n-]|\b(?:but|though|although)\b)\s*(?:(?:since|because|as)\s+)?)"
+        R"((?:(?:my|your|the|gaia's)\s+)?memory(?:'s|\s+is)\s+(?:currently\s+)?)"
+        R"((?:(?:turned|switched)\s+)?(?:off|disabled)\b)",
+        std::regex::icase);
+    static const std::string verb = "save|store|remember|record", past = "saved|stored|remembered|recorded";
+    static const std::regex denied = memoryActionDenial(verb, past);
+    static const std::regex itemDenied = memoryActionDenial(verb, past, true);
+    static const std::regex noted(R"(^\W*noted\b)", std::regex::icase);
+    // "I'll remember it in this chat" promises no storage. Keep "after this chat" and "for next time".
+    static const std::regex chatOnly(
+        R"(\bi(?:'ll|\s+will)\s+(?:(?:also|now)\s+)?(?:remember|note)\b)"
+        R"((?=\s+(?:(?:it|that|this|them|these|those|(?:your|the)(?:\s+[\w'-]+){1,3})\s+)?)"
+        R"((?:(?:only|just)\s+)?(?:in|during|for|within)\s+(?:the\s+rest\s+of\s+)?(?:this|our)\s+)"
+        R"((?:current\s+)?(?:chat|conversation|run|session)(?:\s+only)?\s*$))",
+        std::regex::icase);
+    const std::string text = memoryClaimText(answer);
+    if (std::regex_search(text, denied)) return false;
+    const bool turnsMemoryOn = std::regex_search(text, memoryBackOn());
+    const bool memoryIsOff = std::regex_search(text, memoryOff);
+    const bool ignoreNoted = memoryIsOff || std::regex_search(text, itemDenied);
+    for (std::string& sentence : claimSentences(text)) {
+        // Remove only the limited promise. The same sentence can still say "I've saved it".
+        if (memoryIsOff) sentence = std::regex_replace(sentence, chatOnly, "Acknowledged");
+        // Only a bare "Noted" can just acknowledge the request. "I've noted it in memory" is explicit.
+        if (ignoreNoted && std::regex_search(sentence, noted)) {
+            // "Noted in memory" claims a save. Advice after "memory is off" can mention memory again.
+            std::smatch setting;
+            const bool off = std::regex_search(sentence, setting, memoryOff);
+            if (!std::regex_search(sentence.cbegin(), off ? setting[0].first : sentence.cend(), memoryWords()))
+                sentence = std::regex_replace(sentence, noted, "Acknowledged");
+        }
         if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
             !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn))
             return true;
@@ -11635,7 +11725,12 @@ bool GaiaAgent::claimsMemorySave(const std::string& answer) {
     return false;
 }
 
-bool GaiaAgent::claimsMemoryErase(const std::string& answer) { return claimsInSentence(answer, memoryEraseClaim()); }
+bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
+    static const std::regex denied = memoryActionDenial("erase|forget|delete|wipe|clear|remove|purge",
+                                                       "erased|forgotten|deleted|wiped|cleared|removed|purged");
+    const std::string text = memoryClaimText(answer);
+    return claimsInSentence(text, memoryEraseClaim()) && !std::regex_search(text, denied);
+}
 
 bool GaiaAgent::claimsReminderSet(const std::string& answer) {
     static const std::regex re(
@@ -12364,13 +12459,17 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     return announcedStepNote(reviewedPart(answer), seen);
 }
 
+bool GaiaAgent::hasToolDiscovery() const {
+    return featureAvailable("call_tool") && tools().isListed("call_tool") &&
+           featureAvailable("search_tools") && tools().isListed("search_tools");
+}
+
 bool GaiaAgent::canReachTool(const std::string& name) const {
     if (!featureAvailable(name)) return false;
     if (tools().isListed(name)) return true;
     // Dynamic discovery can still reach a held-back tool. An explicitly
     // hidden tool or an unavailable dispatcher must not prompt advice.
-    return featureAvailable("call_tool") && tools().isListed("call_tool") &&
-           featureAvailable("search_tools") && tools().isListed("search_tools") &&
+    return hasToolDiscovery() &&
            std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
 }
 
