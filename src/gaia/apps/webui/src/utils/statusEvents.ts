@@ -3,10 +3,13 @@
 
 /** A `status` event's effect on the live line and the turn's timeline. */
 
+import { toolRowText } from '../components/AgentActivity';
+import { getT } from '../i18n/useT';
 import { useChatStore } from '../stores/chatStore';
 import type { AutoApprovalMode, StreamEvent } from '../types';
 import { RECONNECTING_PHASE } from './constants';
 import { agentEventToStep, isProgressTick, statusText } from './streamSteps';
+import { AUTO_CHECKED_PHASE, isAutoCheck } from './streamSteps.core';
 
 /** Same as SPEECH_MODEL_DOWNLOADED_PHASE in audio_tools.py. */
 const SPEECH_MODEL_DOWNLOADED = 'speech_model_downloaded';
@@ -71,9 +74,16 @@ export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: numbe
         return;
     }
     if (event.auto_approved && markRunningCallUnasked(event.auto_approved.mode ?? 'full_access')) return;
+    if (event.phase === AUTO_CHECKED_PHASE) {
+        const call = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
+        if (call?.active) store.setLiveStatus(toolRowText(call, getT()), 'tool');
+        else store.setLiveStatus(null);
+        return;
+    }
     if (event.phase && msg) store.setLiveStatus(msg, event.phase);
     // The client's own wait notice is not a step of the turn.
     // Device login codes are live only. Never copy them to the saved timeline.
+    if (isAutoCheck(event)) return;
     if (event.phase === 'waiting' || event.phase === 'device_login') return;
     if (isProgressTick(event)) return;
     // "Executing <tool>" repeats tool_start.

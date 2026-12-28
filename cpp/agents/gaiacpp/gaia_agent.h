@@ -47,6 +47,7 @@ class TurnMarker;
 class SkillSuggester;
 class ProjectContext;
 class ProjectIndex;
+enum class ServerPane;
 
 class GaiaAgent : public Agent {
 public:
@@ -774,6 +775,7 @@ private:
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
     bool canReachTool(const std::string& name) const;
+    ServerPane devServerPane() const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
