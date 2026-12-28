@@ -160,8 +160,7 @@ def clear_saved_level() -> None:
     """Remove the shared level on a full purge of the default GAIA home."""
     from gaia.connectors import keyring_access
 
-    if keyring_access.read_for_delete(KEYRING_SERVICE, KEYRING_LEVEL_KEY) is not None:
-        keyring_access.delete(KEYRING_SERVICE, KEYRING_LEVEL_KEY)
+    keyring_access.delete_if_present(KEYRING_SERVICE, KEYRING_LEVEL_KEY)
 
 
 class KeyringCapabilityStore(CapabilityStore):
