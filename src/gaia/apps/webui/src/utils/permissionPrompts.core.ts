@@ -156,6 +156,22 @@ export function alwaysNoteKey(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>)
   return programs.some((program) => RUNS_ANY_CODE.test(program)) ? 'prompt.always.codeReach' : null;
 }
 
+// These two descriptions are part of gaiacpp's saved scope. Translate the label
+// without changing the scope or interpreting text in an exact command.
+function chatCommands(command: string, format: (name: string) => string): string | MessageRef {
+  const names = command.split(', ');
+  const labels = names.map((name) => {
+    if (name === 'python -m http.server on 127.0.0.1') {
+      return ref('prompt.always.serverOn', { command: format('python -m http.server'), address: format('127.0.0.1') });
+    }
+    const request = /^(curl localhost:\d+) \(any request\)$/.exec(name);
+    return request ? ref('prompt.always.anyRequest', { command: format(request[1]) }) : name;
+  });
+  if (labels.every((label) => typeof label === 'string')) return format(command);
+  const parts = labels.map((label) => typeof label === 'string' ? format(label) : label);
+  return parts.reduce((first, rest) => ref('prompt.always.commandList', { first, rest }));
+}
+
 /**
  * Localized message ref for a gaiacpp shell grant (`bash_execute:exact:` / `bash_execute:cmd:`),
  * so both the UI language and any bracketed English gloss translate without raw backticks.
@@ -176,7 +192,7 @@ export function alwaysCommandScopeRef(
     const command = alwaysScope.replace(CHAT_COMMAND_SCOPE, '');
     const language = CODE_LANGUAGES[command];
     if (language) return ref('prompt.always.code', { language });
-    if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
+    if (command) return ref('prompt.always.commands', { command: chatCommands(command, formatCommand) });
   }
   return null;
 }
