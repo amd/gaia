@@ -46,7 +46,7 @@ class RAGConfig:
     chunk_overlap: int = 100
     max_chunks: int = 5
     embedding_model: str = "user.embeddinggemma-300m-GGUF"
-    cache_dir: str = field(default_factory=default_rag_cache_dir)  # ~/.gaia/cache/rag
+    cache_dir: str = field(default_factory=default_rag_cache_dir)  # GAIA config folder / cache / rag
     show_stats: bool = False
     use_local_llm: bool = True
     base_url: Optional[str] = None  # LEMONADE_BASE_URL, else GAIA's own Lemonade
@@ -229,8 +229,10 @@ class RAGSDK:
         ...
 
     def clear_cache(self):
-        """Delete only files the cache wrote (hash-named *.json / *.json.sig
-        and *_extracted.md). Raises ValueError if cache_dir is $HOME or ~/.gaia."""
+        """Remove cached chunks, signatures, image retry markers, extracted
+        Markdown and embedding vectors (vectors_*.npy) from cache_dir.
+        Relative paths follow the current working directory. Refuse the user
+        home, GAIA home and config directories with ValueError."""
         ...
 
     def get_status(self) -> Dict[str, Any]:

@@ -287,6 +287,7 @@ func TestTheNativeAgentGetsExactlyTheModelServerTheTUIChose(t *testing.T) {
 		"GAIA_LEMONADE_EMBEDDED=1",
 		"lemonade_base_url=http://stale.example:1/api/v1",
 		"GAIA_BASE_URL=http://other.example:2/v1",
+		"GAIA_CPP_BASE_URL=http://older.example:3/v1",
 		"GAIA_API_KEY=other-key",
 		"GAIA_MODEL_ID=kept",
 	}

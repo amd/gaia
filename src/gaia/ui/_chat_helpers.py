@@ -43,6 +43,7 @@ from gaia.agents.base.history_compaction import (
     with_summary,
 )
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.disk_full import (
@@ -4347,6 +4348,14 @@ def _dispatch_sidecar_query(
                     )
                     return
                 sse_handler.relay_ignores_internet = True
+        if (
+            session_id
+            and relayed_documents is not None
+            and profile.agent_id == FLAGSHIP_AGENT_ID
+        ):
+            sse_handler.report_unlisted_documents = (
+                lambda files: proxy.report_unlisted_documents(session_id, run_id, files)
+            )
         relay_query(
             sse_handler,
             proxy,
@@ -4689,7 +4698,7 @@ _EMPTY_MODEL_ANSWER_MSG = (
 #: Card kinds that record what a tool did, or point somewhere, rather than
 #: answer the user, so a turn that shows only these and no text still ends as
 #: "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help", CONNECT_CARD_KIND})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "
@@ -5279,6 +5288,20 @@ async def _add_indexed_documents_to_library(
         added = await asyncio.to_thread(add_indexed_documents, db, session_id, indexed)
         rows += added.documents
         notices = added.notices
+        report = getattr(sse_handler, "report_unlisted_documents", None)
+        if added.unlisted and report is not None:
+            from gaia.daemon.sidecars.errors import SidecarError
+
+            try:
+                await asyncio.to_thread(report, added.unlisted)
+            except SidecarError as exc:
+                logger.warning(
+                    "Could not report unlisted documents to the agent: %s", exc
+                )
+                notices.append(
+                    "GAIA couldn't keep the unlisted files in this chat. "
+                    "You may need to ask it to index them again."
+                )
     unique = {doc["id"]: doc for doc in rows if doc}
     return (
         [doc_to_response(doc).model_dump(mode="json") for doc in unique.values()],

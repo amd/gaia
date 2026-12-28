@@ -104,7 +104,7 @@ public:
 
     /// Work no copy was kept for: the turn is shown as "undo may be incomplete".
     /// Virtual so an agent that never records doesn't link the recorder.
-    virtual void noteUntracked(const std::string& kind, const std::string& detail);
+    virtual void noteUntracked(const std::string& kind, const std::string& detail, bool uncertain = false);
 
     /// Compare names, write times and sizes before and after an untracked command. Never copy
     /// the working folder for Undo: a script may have moved the person's only copy there.
@@ -175,7 +175,7 @@ GAIA_API std::string recordedWrite(const std::string& path, const std::string& t
                                    const std::function<std::string()>& apply);
 
 /// Record work in the current turn that no copy was kept for.
-GAIA_API void noteUntrackedWork(const std::string& kind, const std::string& detail);
+GAIA_API void noteUntrackedWork(const std::string& kind, const std::string& detail, bool uncertain = false);
 
 /// The files a folder held before a command ran.
 struct FolderWatch {

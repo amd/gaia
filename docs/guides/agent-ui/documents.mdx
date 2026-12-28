@@ -44,10 +44,9 @@ the library.
 <Accordion title="The library, and which chat a document goes to">
 
 A chat searches only the documents attached to it, never the whole Document
-library, so one chat's files don't leak into another's answers. The library
-says where the documents you add go: the open chat, or your next new chat. A
-new chat lists the library's documents and offers to attach them; picking
-**Ask about your documents** attaches them all. Ask about a library document
+library, so one chat's files don't leak into another's answers. A new chat
+lists the library's documents and offers to attach them. Picking **Ask about
+your documents** attaches them all. Ask about a library document
 that isn't attached and GAIA says so and how to attach it, instead of looking
 for it on your disk.
 
@@ -70,9 +69,13 @@ message but aren't listed.
 
 <Accordion title="Adding documents in the Document library">
 
-Open **Documents** in the sidebar. Drop files on the dashed box, click it to
-pick files, or use **Browse files** inside it; hover over the box for the
-formats it takes. Pick where they go in **Add documents to** first.
+Open **Documents** in the sidebar. With a chat open, use **Add documents to**
+to choose this chat or the next new one. With no chat open, the library shows
+**For your next new chat**.
+
+Drop files on the dashed box, click it to pick files, or use **Browse files**.
+Hover over the box for supported formats. Screen readers can read the same
+list when you focus the box.
 
 To add by path, type or paste a file or folder into **Add a file or folder by
 path** and press **Add**. A folder adds only the files directly inside it unless
@@ -364,8 +367,9 @@ but you can't take a folder away from it.
 Choose **+ → Internet off for this chat** before your first message or turn
 off **Internet** under **Environment** at any time. This filter blocks
 GAIA's web searches, remote pages in its browser, file downloads, mailbox
-and connector tools, and commands GAIA recognises as going online. Local
-work still follows your [permission mode](/guides/agent-ui/control#permissions).
+and connector tools, and commands GAIA recognises as going online. GAIA
+also blocks searches for published skills and attempts to download them.
+Local work still follows your [permission mode](/guides/agent-ui/control#permissions).
 
 The filter leaves your PC's network connection and firewall unchanged.
 Scripts and commands, including those a skill uses, can still reach the
@@ -520,7 +524,7 @@ PC running GAIA, not over mobile access.
 
 ## Undo a turn
 
-Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.
+Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, in the same words as its steps, such as **Undo doesn't cover this: Ran 1 command** or **Saved a draft in your mailbox**; click it to see everything that stays. It also lists what changed in GAIA's memory and automations: a memory it erased, one you asked it to save, or a reminder it set, changed, paused or removed. Where you can still change it, the note says where.
 
 <AccordionGroup>
 <Accordion title="What Undo does, and when it refuses">
@@ -578,7 +582,8 @@ requires Git Bash.
 
 If a command, script or connected tool may have changed files outside these
 backups, the answer lists what Undo cannot cover. Click the notice to see
-the actions and why they may need a separate check.
+the actions and why they may need a separate check. "Possibly" in front of an
+action means GAIA lost touch before it ended, so check whether it happened.
 
 When a script names a folder by its full path, GAIA can save that folder’s
 files within the same limits. For example, if a script sorts your inbox into
