@@ -4396,6 +4396,35 @@ TEST(GaiaAgentTest, AShortPromptKeepsBrowserLimitsWithoutASlashCommand) {
     EXPECT_NE(system.find("passwords in chat"), std::string::npos);
     EXPECT_NE(system.find("shell or external tools"), std::string::npos);
     EXPECT_EQ(system.find("browser_click"), std::string::npos);
+    EXPECT_EQ(system.find("browser_browse"), std::string::npos);
+    EXPECT_EQ(system.find("browser_wait_for_login"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AShortPromptNamesHiddenBrowserToolsWithoutAKeyword) {
+    Workdir w;
+    testsupport::EnvGuard discovery("GAIA_BROWSER_PANE_DISCOVERY"), dynamic("GAIA_DYNAMIC_TOOLS");
+    const fs::path file = w.path / "pane.json";
+    std::ofstream(file) << "{}";
+    discovery.set(file.u8string());
+    dynamic.set("1");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    auto options = optionsFor(w);
+    options.sessionId = "small-browser";
+    GaiaAgent agent(cfgFor(mock), options);
+    agent.applyLaunchConfig();
+    agent.processQuery("Go to example.org and let me sign in.");
+    const json body = json::parse(mock.receivedBodies().at(0));
+    const std::string system = body["messages"][0]["content"];
+    const size_t held = system.find("Run by call_tool: ");
+    ASSERT_NE(held, std::string::npos);
+    const std::string hints = system.substr(held, system.find('\n', held) - held);
+    for (const auto* name : {"browser_open", "browser_browse", "browser_wait_for_login"}) {
+        EXPECT_FALSE(agent.toolRegistry().isListed(name)) << name;
+        EXPECT_NE(hints.find(name), std::string::npos) << name;
+    }
+    EXPECT_NE(hints.find("user sign in"), std::string::npos);
+    EXPECT_NE(system.find("passwords in chat"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, WebLookupInstructionsFollowTheChatSwitchOnEveryTurn) {

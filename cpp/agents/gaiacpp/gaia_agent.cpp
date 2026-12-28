@@ -2922,6 +2922,9 @@ std::string GaiaAgent::shortSystemPrompt() const {
                                         std::pair{"create_automation", " {\"name\", \"at\", \"say\"} sets a one-time reminder"},
                                         std::pair{"index_document", " {\"path\"} opens a file for query_documents"},
                                         std::pair{"analyze_image", " {\"path\", \"question\"} sees a picture"},
+                                        std::pair{"browser_open", " {\"url\"} opens a page"},
+                                        std::pair{"browser_browse", " {\"goal\", \"start_url\"} explores a site"},
+                                        std::pair{"browser_wait_for_login", " {\"url\", \"reason\"} lets the user sign in"},
                                         std::pair{"app_help", " {\"topic\"} answers how GAIA itself works and where its settings are; call it "
                                                               "first for those"}}) {
             if (featureAvailable(name) && !tools().isListed(name)) held += (held.empty() ? "" : "; ") + std::string(name) + use;

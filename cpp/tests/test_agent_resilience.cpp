@@ -2896,10 +2896,10 @@ TEST(AgentResilience, ASetUpLargerThanTheWindowSaysSoWithTheNumbers) {
     EXPECT_EQ(r["failure_log"],
               "Unable to complete task due to LLM error: the conversation did not fit the context window");
     const std::string said = r["result"];
-    for (const char* part : {"too small for this set-up", "12,175", "8,192", "--ctx-size", "--allowed-tools"}) {
+    for (const char* part : {"too small for this set-up", "12,175", "8,192", "fewer tools", "Settings > Models > Agent"}) {
         EXPECT_NE(said.find(part), std::string::npos) << part << " missing from: " << said;
     }
-    for (const char* wrong : {"new chat", "LLM error", "did not answer", "fewer or"}) {
+    for (const char* wrong : {"new chat", "LLM error", "did not answer", "fewer or", "--ctx-size", "--allowed-tools"}) {
         EXPECT_EQ(said.find(wrong), std::string::npos) << said;
     }
 }
@@ -2909,6 +2909,8 @@ TEST(AgentResilience, AFirstMessageLargerThanTheWindowIsNotToldToStartANewChat) 
     const std::string said = r["result"];
     EXPECT_NE(said.find("This message doesn't fit"), std::string::npos) << said;
     EXPECT_NE(said.find("10,400"), std::string::npos) << said;
+    EXPECT_NE(said.find("Settings > Models > Agent"), std::string::npos) << said;
+    EXPECT_EQ(said.find("--ctx-size"), std::string::npos) << said;
     EXPECT_EQ(said.find("new chat"), std::string::npos) << said;
 }
 

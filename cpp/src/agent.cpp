@@ -2137,15 +2137,15 @@ std::string contextFullMessage(const std::exception& e, long window, size_t fixe
         sizes = "This request needs " + withThousands(needed) + " tokens and the window holds " +
                 withThousands(window) + ". ";
         constexpr long kRoomToWork = 1024;
+        const std::string limitHint = " If you set a limit in the desktop app, check Settings > Models > Agent.";
         if (fixed + kRoomToWork > window) {
             return "The model's context window is too small for this set-up. " + sizes + "The instructions and tools alone take about " +
-                   withThousands(fixed) + ". Load the model with a larger context window (--ctx-size, or the model "
-                   "server's own setting), or allow fewer tools (--allowed-tools).";
+                   withThousands(fixed) + ". Allow fewer tools or load the model with a larger context window." + limitHint;
         }
         if (newestBytes > 0 && fixed + std::lround(static_cast<double>(newestBytes) * perByte) + kRoomToWork > window) {
             return "This message doesn't fit the model's context window. " + sizes +
                    "Send less text at once, save it to a file and ask about the file, or load the model with a "
-                   "larger context window (--ctx-size).";
+                   "larger context window." + limitHint;
         }
     }
     return "The conversation no longer fits the model's context window. " + sizes +
