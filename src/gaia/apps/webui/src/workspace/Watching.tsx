@@ -10,7 +10,7 @@ import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
-import { changedLink, completedKey, distinguish, observed, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
+import { changedLink, changedLinks, completedKey, distinguish, observed, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
 
 function localDay(time: number): string {
     const d = new Date(time);
@@ -27,17 +27,17 @@ export function Watching() {
     const t = useT();
     const { desk, index, query, navigate, now, schedule } = useDesk();
     const [choosing, setChoosing] = useState(false);
-    const detail = (s: Source) => s.kind === 'document' ? visibleName(index.docs.get(s.id)?.filepath ?? '')
+    const detail = (s: Source, row = false) => s.kind === 'document' ? visibleName(index.docs.get(s.id)?.filepath ?? '')
         : s.kind === 'chat' && index.repeatedTitles.has(s.id)
-            ? [distinguish(s, index), when(index.chats.get(s.id)?.updated_at ?? null, t)].filter(Boolean).join(' · ')
+            ? [distinguish(s, index), row && when(index.chats.get(s.id)?.updated_at ?? null, t)].filter(Boolean).join(' · ')
             : undefined;
-    const watches = desk.watches.filter((w) => matches(query, titleOf(w, index), w.note, detail(w)));
+    const watches = desk.watches.filter((w) => !query || matches(query, titleOf(w, index), w.note, detail(w)));
     const schedules = [...index.schedules.values()].filter((s) => matches(query, s.name));
     const list: Source[] = choosing ? [
         ...desk.projects.filter((p) => !p.archived).map(({ id }) => ({ kind: 'project' as const, id })),
         ...[...index.chats.keys()].map((id) => ({ kind: 'chat' as const, id })),
         ...[...index.docs.keys()].map((id) => ({ kind: 'document' as const, id })),
-    ].filter((s) => matches(query, titleOf(s, index), detail(s))) : [];
+    ].filter((s) => !query || matches(query, titleOf(s, index), detail(s))) : [];
     const due = (w: WorkWatch) => ['changed', 'due'].includes(watchState(w, index, now));
     return <>
         <div className="work-editor-head">
@@ -49,7 +49,7 @@ export function Watching() {
         <p className="work-hint">{t('work.watchHelp')}</p>
         {choosing ? <WorkList items={list} key={query}>
             {(s) => <Forward title={titleOf(s, index) ?? t('work.unavailable')} key={sourceKey(s)}
-                detail={detail(s) || t(`work.kind.${s.kind}`)}
+                detail={detail(s, true) || t(`work.kind.${s.kind}`)}
                 go={() => navigate({ view: 'watch', source: s })} />}
         </WorkList> : <>
             <WorkList items={watches.sort((a, b) => Number(due(b)) - Number(due(a)) || (a.due ?? Infinity) - (b.due ?? Infinity))}
@@ -105,7 +105,7 @@ function FollowUp({ item, receipt, act, edit }: {
     const { index, desk, navigate, saving, openChat, schedule } = useDesk();
     const title = titleOf(item, index);
     const file = item.kind === 'document' && index.docs.get(item.id);
-    const updated = changedLink(item, index);
+    const updated = changedLinks(item, index);
     const old = receipt && desk.revision !== receipt.revision;
     const due = receipt?.due ?? item.due;
     const date = due ? new Date(due) : null;
@@ -113,7 +113,7 @@ function FollowUp({ item, receipt, act, edit }: {
     useLayoutEffect(() => { focus.current?.focus({ preventScroll: true }); }, [receipt]);
     const reason = item.due ? t('work.watchDue') : item.kind === 'chat' ? t('work.watchChatChange')
         : item.kind === 'document' ? t('work.watchFileChange')
-        : item.kind === 'project' ? t('work.watchProjectChange') : t('work.watchScheduleChange');
+        : item.kind === 'project' ? t(updated.length > 1 ? 'work.watchMany' : 'work.watchProjectChange') : t('work.watchScheduleChange');
     const detail = file ? visibleName(file.filepath) : distinguish(item, index);
     const actOn = () => {
         if (item.kind === 'project') navigate({ view: 'project', id: item.id });
@@ -145,7 +145,11 @@ function FollowUp({ item, receipt, act, edit }: {
                 {!receipt && item.note && !date && <p className="work-hint">{reason}</p>}
             </div>
         </div>
-        {!receipt && updated && <LinkedRow link={updated} watch={false} />}
+        {!receipt && updated.length > 0 && <fieldset className="work-fields" disabled={saving}>
+            <WorkList items={updated} page={10}>
+                {link => <LinkedRow key={sourceKey(link)} link={link} watch={false} />}
+            </WorkList>
+        </fieldset>}
         {old && <p role="status">{t('work.watchChanged')}</p>}
         <div className="work-actions">
             {receipt ? <>
@@ -160,7 +164,8 @@ function FollowUp({ item, receipt, act, edit }: {
                     <ArrowUpRight size={15} />{openLabel}
                 </button>}
                 <button className="work-secondary" disabled={saving} onClick={() => act(item.due ? 'complete' : 'review')}>
-                    <Check size={15} />{t(item.due ? 'work.complete' : 'work.acknowledge')}
+                    <Check size={15} />{item.due ? t('work.complete') : updated.length > 1
+                        ? t('work.watchReviewAll', { count: updated.length }) : t('work.acknowledge')}
                 </button>
                 {date && <button className="work-secondary" disabled={saving} onClick={() => act('later')}>
                     <CalendarClock size={15} />{t('work.remindTomorrow')}
@@ -245,7 +250,6 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         {source.kind === 'document' && <small><bdi>{visibleName(index.docs.get(source.id)?.filepath ?? '')}</bdi></small>}
         {existing && <div className="work-status">
             <span>{t(`work.state.${state!}`)} {when(existing.due, t)}</span>
-
         </div>}
         {change && !edited && !saving && <LinkedRow link={change} watch={false} />}
         {!edited && !saving && title && <div className="work-actions">

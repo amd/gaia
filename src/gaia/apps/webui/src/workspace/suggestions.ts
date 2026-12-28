@@ -6,7 +6,7 @@ import type { WorkDesk } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { proposedGroups } from './groups';
 import {
-    changedLink, completedKey, DAY, distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
+    changedLinks, completedKey, DAY, distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
     type Activity, type Print, type Sources, type Suggestion,
 } from './workModel';
 
@@ -32,6 +32,7 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
     const completed = (kind: 'project' | 'document' | 'chat', id: string) =>
         hidden.size > 0 && hidden.has(completedKey({ kind, id }, index) ?? '');
     const away = new Set<string>();
+    const inherited = new Set<string>();
     const attached = new Set<string>();
     const active = new Set<string>();
     const watching = new Set<string>();
@@ -69,10 +70,11 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
         if (state === 'due' || state === 'changed') {
             const title = titleOf(watch, index);
             if (!title) continue;
-            const link = changedLink(watch, index);
+            const changes = changedLinks(watch, index);
+            const link = changes[0];
             const project = watch.kind === 'project' ? index.projects.get(watch.id) : undefined;
             if (watch.kind === 'chat' && activity.awaiting[watch.id]) continue;
-            if (link) watching.add(sourceKey(link));
+            for (const source of changes) watching.add(sourceKey(source));
             const detail = [distinguish(watch, index), (link && titleOf(link, index)) || watch.note || project?.next_step]
                 .filter(Boolean).join(' · ');
             const key = sourceKey(watch);
@@ -88,7 +90,7 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
         const key = 'project:' + p.id;
         const shelved = p.archived || away.has(key);
         for (const link of p.links) {
-            if (shelved) away.add(sourceKey(link));
+            if (shelved) inherited.add(sourceKey(link));
             else active.add(sourceKey(link));
             if (link.kind === 'document') attached.add(link.id);
         }
@@ -98,7 +100,9 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
             reason: p.next_step ? 'next' : 'continueProject', detail: p.next_step,
             count: p.links.length, at: p.updated, rank: p.next_step ? 79 : 52 });
     }
-    for (const key of active) away.delete(key);
+    // A second active project can lift a project-wide snooze. It cannot
+    // override a reminder the user set directly on a chat or document.
+    for (const key of inherited) if (!active.has(key)) away.add(key);
 
     for (const s of index.chats.values()) {
         const key = 'chat:' + s.id;

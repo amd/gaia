@@ -278,6 +278,8 @@ const messages: Messages = {
     'work.watchProjectChange': 'Eine verknüpfte Quelle hat sich geändert.',
     'work.watchList': 'Alle Nachverfolgungen',
     'work.watchDue': 'Du wolltest das noch einmal sehen.',
+    'work.watchReviewAll': 'Alle {count} als geprüft markieren',
+    'work.watchMany': 'Mehrere verknüpfte Quellen haben sich geändert.',
     'sidebar.memory': 'Gedächtnis',
     'sidebar.usage': 'Nutzung',
     'sidebar.schedules': 'Geplant',

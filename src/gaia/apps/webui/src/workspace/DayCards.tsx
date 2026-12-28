@@ -161,8 +161,9 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
         }
         else if (s?.kind === 'watch') {
             const watch = desk.watches.find((w) => sourceKey(w) === s.id);
-            if (watch) takeCard(event.currentTarget, true);
-            if (watch) open(watch.kind === 'project' ? { project: watch.id } : { tab: 'watching', watch });
+            if (!watch) return setNotice('work.unavailable');
+            takeCard(event.currentTarget, true);
+            open({ tab: 'watching', watch });
         } else if (s?.kind === 'document') {
             if (!store.documents.some((d) => d.id === s.id && readyFile(d))) return setNotice('work.unavailable');
             takeCard(event.currentTarget, true);

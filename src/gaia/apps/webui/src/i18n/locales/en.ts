@@ -282,6 +282,8 @@ export const enMessages = {
     'work.watchProjectChange': 'A linked source changed.',
     'work.watchList': 'All follow-ups',
     'work.watchDue': 'You asked to see this again.',
+    'work.watchReviewAll': 'Mark all {count} reviewed',
+    'work.watchMany': 'Several linked sources changed.',
     'sidebar.memory': 'Memory',
     'sidebar.usage': 'Usage',
     'sidebar.schedules': 'Scheduled',

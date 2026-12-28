@@ -278,6 +278,8 @@ const messages: Messages = {
     'work.watchProjectChange': 'Cambió una fuente vinculada.',
     'work.watchList': 'Todos los seguimientos',
     'work.watchDue': 'Pediste ver esto de nuevo.',
+    'work.watchReviewAll': 'Marcar los {count} como revisados',
+    'work.watchMany': 'Cambiaron varias fuentes vinculadas.',
     'sidebar.memory': 'Memoria',
     'sidebar.schedules': 'Programadas',
     'sidebar.documents': 'Documentos',

@@ -10,7 +10,7 @@ import { groupCreations } from '../Creations';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
 import {
-    DAY, changedLink, completedKey, folderOf, observed, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
+    DAY, changedLink, changedLinks, completedKey, folderOf, observed, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
     type Activity, type Source, type Sources,
 } from '../workModel';
 
@@ -225,6 +225,24 @@ describe('follow-up state and project lifecycle', () => {
         expect(suggestions(initial, desk, quiet, now + DAY)).toMatchObject([{ reason: 'due', detail: project.next_step }]);
         expect(watchState({ ...timed, paused: true }, initial, now)).toBe('paused');
         expect(withWatch(desk, timed).watches).toHaveLength(0);
+    });
+
+    it('keeps an explicit snooze even when another project is active, unless an answer is needed', () => {
+        const chats = [chat('alpha', { pinned: true })];
+        const second = { ...project, id: 'second', archived: true };
+        const index = workSources(chats, [file('beta')], [], [project, second]);
+        const later = follow(index, { kind: 'chat', id: 'alpha' }, { due: now + DAY, shelved: true });
+        const desk = { ...home, projects: [project, second], watches: [later] };
+        expect(suggestions(index, desk, quiet, now).map(s => s.id)).toEqual([project.id]);
+        expect(suggestions(index, desk, { ...quiet, awaiting: { alpha: {} } }, now)[0].reason).toBe('input');
+        expect(suggestions(index, { ...desk, watches: [] }, quiet, now).map(s => s.id)).toContain('alpha');
+    });
+
+    it('shows every changed source once, opening the chat rather than an earlier saved answer', () => {
+        const p = { ...project, links: [...project.links, { ...project.links[0], message_id: 43 }] };
+        const before = workSources([chat('alpha')], [file('beta')], [], [p]);
+        const after = workSources([chat('alpha', { message_count: 5 })], [file('beta', { file_size: 115 })], [], [p]);
+        expect(changedLinks(follow(before, target), after)).toEqual(project.links);
     });
 
     it('archives without removing original sources and avoids treating added links as activity', () => {

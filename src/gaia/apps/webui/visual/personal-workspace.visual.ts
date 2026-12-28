@@ -624,3 +624,42 @@ test('a fast Done after opening a reminder still lets you undo when the choice s
     expect(app.desk.dismissed).toEqual([]);
     expect(app.issues).toEqual([]);
 });
+
+test('reviewing a project shows every changed source, holds them through save and restores both on undo', async ({ page }) => {
+    const hold = gate();
+    const chats = [{ ...chat(0, 'April revenue'), message_count: 4 }, { ...chat(1, 'New hires'), message_count: 8 }];
+    const project = { id: 'planning', name: 'Quarterly plan', notes: '', next_step: '', updated: NOW.valueOf(), archived: false,
+        links: chats.map(c => ({ kind: 'chat' as const, id: c.id, message_id: null })) };
+    const watch = { id: project.id, kind: 'project' as const, note: 'Update the slides', due: null,
+        seen: JSON.stringify(['2/', '5/']), paused: false, shelved: true };
+    const app = await desktop(page, { chats, desk: { ...empty(), projects: [project], watches: [watch] }, saveGate: hold.wait });
+    await face(page, project.name).click();
+    const panel = pane(page);
+    const buttons = panel.locator('.work-follow .work-main');
+    await expect(buttons).toHaveText([/April revenue/, /New hires/]);
+    await panel.getByRole('button', { name: 'Mark all 2 reviewed' }).click();
+    await expect(buttons.first()).toBeDisabled();
+    await expect(buttons.last()).toBeDisabled();
+    hold.release();
+    await panel.getByRole('button', { name: 'Undo' }).click();
+    await expect(buttons).toHaveText([/April revenue/, /New hires/]);
+    expect(app.desk.watches).toEqual([watch]);
+    expect(app.issues).toEqual([]);
+});
+
+test('tomorrow hides a pinned chat even when an active project also uses it', async ({ page }) => {
+    const chats = [{ ...chat(0, 'Band rehearsals'), pinned: true }];
+    const project = { id: 'p', name: 'Summer concert', notes: '', next_step: '', updated: NOW.valueOf(), archived: false,
+        links: [{ kind: 'chat' as const, id: chats[0].id, message_id: null }] };
+    const watch = { id: chats[0].id, kind: 'chat' as const, note: 'Pick a start time', due: NOW.valueOf() - day,
+        seen: '2/', paused: false, shelved: true };
+    const app = await desktop(page, { chats, desk: { ...empty(), projects: [project], watches: [watch] } });
+    await face(page, chats[0].title).click();
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Tomorrow', exact: true }).click();
+    await expect(panel.getByRole('heading', { name: 'Back tomorrow' })).toBeVisible();
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(face(page, project.name)).toBeVisible();
+    await expect(face(page, chats[0].title)).toHaveCount(0);
+    expect(app.issues).toEqual([]);
+});

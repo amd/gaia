@@ -188,14 +188,24 @@ function previousLinks(watch: WorkWatch): string[] | undefined {
     }
 }
 
-export function changedLink(watch: WorkWatch, index: Sources): WorkLink | undefined {
+/** A project can link several answers from the same chat. Changes are
+ * recorded per source. Link to today's conversation, not an old excerpt. */
+export function changedLinks(watch: WorkWatch, index: Sources): WorkLink[] {
     const old = previousLinks(watch);
     const links = index.projects.get(watch.id)?.links;
-    if (!old || !links || old.length !== links.length) return;
-    return links.find((link, i) => {
+    if (!old || !links || old.length !== links.length) return [];
+    const changes = new Map<string, WorkLink>();
+    for (const [i, link] of links.entries()) {
         const current = observed(link, index);
-        return current !== null && current !== old[i];
-    });
+        if (current !== null && current !== old[i]) {
+            changes.set(sourceKey(link), { ...link, message_id: null });
+        }
+    }
+    return [...changes.values()];
+}
+
+export function changedLink(watch: WorkWatch, index: Sources): WorkLink | undefined {
+    return changedLinks(watch, index)[0];
 }
 
 const art: Record<string, Print> = {

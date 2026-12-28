@@ -11,7 +11,7 @@ import { useDesk, type Page } from './deskContext';
 import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups';
 import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
 import { WorkPrint } from './WorkPrint';
-import { changedLink, linkKey, titleOf, topic, watchState, withProject, withWatch } from './workModel';
+import { linkKey, titleOf, topic, watchState, withProject, withWatch } from './workModel';
 import { Creations } from './Creations';
 import { ChooseAnswer, useCollectedAnswers } from './Exchanges';
 
@@ -81,7 +81,6 @@ export function ProjectBook({ id }: { id: string }) {
     const watch = desk.watches.find((w) => w.kind === 'project' && w.id === id);
     const state = watch && watchState(watch, index, now);
     if (!p) return <p>{t('work.unavailable')}</p>;
-    const changed = state === 'changed' && watch ? changedLink(watch, index) : undefined;
     const wholeChats = p.links.filter((l) => l.kind === 'chat' && !l.message_id).map((l) => l.id);
     const exchanges = p.links.filter((l) => l.kind === 'chat' && l.message_id !== null);
     const archive = async () => {
@@ -136,10 +135,8 @@ export function ProjectBook({ id }: { id: string }) {
                     <strong>{t(`work.state.${state}`)}</strong>
                     {watch.note && <p dir="auto">{watch.note}</p>}
                 </div>
-                {changed ? <LinkedRow link={changed} watch={false} /> :
-                    <button type="button" className="work-secondary" onClick={() => navigate({ view: 'watch', source })}>
-                        {t('work.manageWatch')}
-                    </button>}
+                <button type="button" className="work-secondary" disabled={saving}
+                    onClick={() => navigate({ view: 'watch', source })}>{t('work.manageWatch')}</button>
             </div>
         )}
         <div className="work-spread work-pages-open">

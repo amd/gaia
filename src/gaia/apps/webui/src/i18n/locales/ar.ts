@@ -281,6 +281,8 @@ const messages: Messages = {
     'work.watchProjectChange': 'تغير أحد المصادر المرتبطة.',
     'work.watchList': 'كل المتابعات',
     'work.watchDue': 'طلبت أن ترى هذا مجددًا.',
+    'work.watchReviewAll': 'تحديد الكل كمراجَع ({count})',
+    'work.watchMany': 'تغيّرت عدة مصادر مرتبطة.',
     'sidebar.memory': 'الذاكرة',
     'sidebar.usage': 'الاستخدام',
     'sidebar.schedules': 'المجدولة',
