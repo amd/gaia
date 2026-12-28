@@ -110,6 +110,17 @@ describe('DocumentGroup', () => {
         await waitFor(() => expect(said()).not.toContain('deleted'));
     });
 
+    it('reads the documents when leaving and entering the screen are reported together', async () => {
+        vi.stubGlobal('IntersectionObserver', class {
+            constructor(private report: (entries: { isIntersecting: boolean }[]) => void) {}
+            observe() { this.report([{ isIntersecting: false }, { isIntersecting: true }]); }
+            disconnect() {}
+        });
+        onDisk[EIGHT[6]] = null;
+        render(<DocumentCards files={EIGHT} message={2} />);
+        await waitFor(() => expect(said()).toContain('1 deleted'));
+    });
+
     it('draws the first lines as text, never as markup', async () => {
         onDisk[EIGHT[0]] = '# Plan **B**\n\n<img src=x onerror="window.pwned=1"><script>window.pwned=1</script>\n\n- one';
         render(<DocumentCards files={EIGHT} message={2} />);

@@ -235,6 +235,13 @@
     color: var(--text-primary);
 }
 
+.queue-window-only {
+    margin: 0 0 6px;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+.queue-tray .queue-window-only { margin: 0; padding: 0 12px 8px; }
+
 @container queued-messages (max-width: 620px) {
     .queued-message {
         flex-wrap: wrap;
