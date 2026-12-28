@@ -96,6 +96,7 @@ export interface ApiSchemas {
   CustomModelVariant: CustomModelVariant;
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
   DeliveryMarked: DeliveryMarked;
+  DeveloperCorrection: DeveloperCorrection;
   DeveloperFeedback: DeveloperFeedback;
   DeveloperFinding: DeveloperFinding;
   DeveloperProposals: DeveloperProposals;
@@ -1555,6 +1556,11 @@ export interface DefaultPermissionModeResponse {
 export interface DeliveryMarked {
   first: boolean;
   [k: string]: unknown | undefined;
+}
+export interface DeveloperCorrection {
+  allow_code: true;
+  confirmation: "CORRECT";
+  revision: string;
 }
 export interface DeveloperFeedback {
   previous?: string | null;

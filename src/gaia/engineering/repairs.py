@@ -10,12 +10,12 @@ from collections import Counter
 from pathlib import Path
 
 from gaia import developer_mode
-from gaia.engineering import coder
-from gaia.engineering.candidate import capture
+from gaia.engineering import coder, preflight
+from gaia.engineering.candidate import capture, current
 from gaia.engineering.findings import Finding
 from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
-from gaia.engineering.repository import repository_lock
+from gaia.engineering.repository import OFFICIAL_REMOTE, repository_lock
 from gaia.engineering.service import EngineeringService
 from gaia.engineering.store import atomic_json, private_directory, read_job
 
@@ -35,6 +35,49 @@ def failure_reason(record: dict) -> str | None:
     if record.get("status") == "failed" and isinstance(kind, str) and kind in FAILURES:
         return kind
     return None
+
+
+def _correction_reason(record: dict) -> str | None:
+    """Classify test outcomes locally. Never append test output to the prompt."""
+    if record.get("status") != "failed_checks" or record.get("attempts") != 1:
+        return None
+    failures = set()
+    for check in record.get("checks", []):
+        status = check["status"]
+        if status == "passed":
+            continue
+        if check["suite"] in ("host", "revision"):
+            return None
+        failures.add(status)
+    if not failures or not failures <= {
+        "failed",
+        "assertion",
+        "no_tests",
+        "not_reproduced",
+    }:
+        return None
+    if "not_reproduced" in failures:
+        return "The new test did not demonstrate the bug on the unchanged parent. Test the original behavior directly."
+    if "no_tests" in failures:
+        return "The host found no runnable focused regression test. Add one."
+    if "failed" in failures:
+        return (
+            "A check could not complete. Inspect test imports, fixtures and calls against "
+            "the actual API. Check literal error assertions against the implementation."
+        )
+    return "An independent test failed. Check your assertions against the implementation and correct the defect."
+
+
+def can_correct(record: dict) -> bool:
+    """Later corrections can reconstruct only a categorized, reviewed task."""
+    return bool(
+        record.get("coder") == coder.GAIA
+        and record.get("revision")
+        and record.get("committed") is False
+        and record.get("finding") != "source"
+        and not record.get("case")
+        and _correction_reason(record)
+    )
 
 
 class Repairs:
@@ -119,7 +162,7 @@ class Repairs:
             expected_base=record.get("expected_base"),
             require_grant=(
                 Proposals(self).require
-                if record.get("automatic")
+                if record.get("automatic") and not previous_tree
                 else self.workers.require
             ),
         )
@@ -204,73 +247,111 @@ class Repairs:
         # The UI, CLI and self-test exception handlers hold this same object.
         # Keep it current when verification loads a separate copy from disk.
         record.update(outcome)
-        if outcome["status"] != "verified":
-            failures = {
-                item["status"]
-                for item in outcome["checks"]
-                if item["status"] != "passed"
-            }
-            if failures and failures.issubset(
-                {"failed", "assertion", "no_tests", "not_reproduced"}
-            ):
-                reason = (
-                    "The host found no runnable focused regression test. Add one."
-                    if "no_tests" in failures
-                    else "An independent test failed. Check your assertions against the implementation and correct the defect."
-                )
-                if "not_reproduced" in failures:
-                    reason = "The new test did not demonstrate the bug on the unchanged parent. Test the original behavior directly."
-                if outcome.get("paired"):
-                    # Resolve paths afresh from the pinned Git parent. Never
-                    # copy a local status field or subprocess text to the model.
-                    from gaia.engineering.candidate import current
-                    from gaia.engineering.checks import paired_tests
+        if _correction_reason(record):
+            return self._correct(record, task, model, time_limit_s)
+        return self._verdict(result, outcome)
 
-                    candidate = current(self, record["fix_id"], record["revision"])
-                    paired = paired_tests(self.service.repository, candidate)
-                    reason += (
-                        " Inspect the existing assertions in "
-                        + ", ".join(paired[:6])
-                        + "."
-                    )
-                guidance = (
-                    "This is the final correction attempt. "
-                    + reason
-                    + " Review the existing worktree edits. "
-                    "Preserve every existing test. For Python or skill changes include a tests/unit/test_*.py regression. "
-                    "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
-                )
-                previous_tree = outcome["revision"]
-                self.save(
-                    record,
-                    status="running",
-                    attempts=2,
-                    first_checks=outcome["checks"],
-                    checks=[],
-                    scenes=[],
-                    paired=[],
-                    changed_expectations=0,
-                    changed=0,
-                    verified=None,
-                    verification_version=None,
-                    revision=None,
-                    check_seconds=0,
-                )
-                result = self.edit(
-                    record,
-                    task + "\n\n" + guidance,
-                    model=model,
-                    time_limit_s=time_limit_s,
-                    previous_tree=previous_tree,
-                )
-                if result.exit_code:
-                    return result
-                outcome = verify(self, record["fix_id"], record["revision"])
-                record.update(outcome)
+    @staticmethod
+    def _verdict(result, outcome):
         result.verification = {"status": outcome["status"], "checks": outcome["checks"]}
         if outcome["status"] != "verified":
             result.exit_code = 1
         return result
+
+    def correct(self, key: str, revision: str, *, started=None) -> dict:
+        """One separately approved attempt after checking a proposal. Never a chat action."""
+        with (
+            while_enabled(self.require),
+            repository_lock(self.path(key).with_suffix(".active"), timeout=0),
+        ):
+            record = self.get(key)
+            if (
+                not revision
+                or not can_correct(record)
+                or developer_mode.saved_coder() != coder.GAIA
+                or self.service.repository.remote != OFFICIAL_REMOTE
+            ):
+                raise ValueError(
+                    "Select an eligible first attempt and GAIA as the coder"
+                )
+            task = Finding.from_code(record["finding"]).task()
+            snapshot = current(self, key, revision)
+            # A missing prerequisite must not consume the only correction.
+            preflight.repair_binary()
+            preflight.fireworks_key()
+            # Only the filenames from the reviewed tree help the model find
+            # its earlier edits. No previous prompt or local diagnostic is used.
+            task += "\nReview the proposed edits in " + ", ".join(snapshot.files) + "."
+            try:
+                self._correct(
+                    record, task, developer_mode.RECOMMENDED_MODEL, 180, started
+                )
+            except Exception:
+                if record.get("attempts") == 2:
+                    self.save(
+                        record,
+                        status="failed",
+                        error="Correction failed. Check Developer prerequisites.",
+                    )
+                raise
+            return record
+
+    def _correct(
+        self, record, task, model, time_limit_s, started=None
+    ) -> coder.FixResult:
+        from gaia.engineering.checks import paired_tests, verify
+
+        key = record["fix_id"]
+        with repository_lock(self.path(key).with_suffix(".lock"), timeout=0):
+            reason = _correction_reason(record)
+            if not reason or self.get(key) != record:
+                raise ValueError("The previous test result changed. Review it again.")
+            previous_tree = record["revision"]
+            if record.get("paired"):
+                # Resolve paths from the pinned Git parent, never a stored string.
+                snapshot = current(self, key, previous_tree)
+                paired = paired_tests(self.service.repository, snapshot)
+                reason += (
+                    " Inspect the existing assertions in " + ", ".join(paired[:6]) + "."
+                )
+            self.save(
+                record,
+                status="running",
+                attempts=2,
+                first_checks=record["checks"],
+                checks=[],
+                scenes=[],
+                paired=[],
+                changed_expectations=0,
+                changed=0,
+                verified=None,
+                verification_version=None,
+                revision=None,
+                check_seconds=0,
+            )
+        # Releasing the verification lock lets the host check the new tree.
+        # The job's active lock stays held for both the edit and the tests.
+        if started is not None:
+            started(record)
+        guidance = (
+            "This is the final correction attempt. "
+            + reason
+            + " Review the existing worktree edits. "
+            "Preserve every existing test. For Python or skill changes include a tests/unit/test_*.py regression. "
+            "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
+        )
+        result = self.edit(
+            record,
+            task + "\n\n" + guidance,
+            model=model,
+            time_limit_s=time_limit_s,
+            previous_tree=previous_tree,
+        )
+        if result.exit_code:
+            return result
+        outcome = verify(self, key, record["revision"])
+        record.update(outcome)
+        return self._verdict(result, outcome)
 
     def start(
         self,

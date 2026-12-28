@@ -6,8 +6,14 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 import gaia
+from gaia.engineering import candidate
+from gaia.engineering.cli import _review
+from gaia.engineering.repairs import Repairs
 from gaia.engineering.store import JobStore
 
 # The child must import this checkout, not whichever worktree was pip-installed.
@@ -38,6 +44,7 @@ def test_locked_off_blocks_repairs_and_checks_before_a_store_exists(tmp_path):
         ["doctor"],
         ["setup"],
         ["fix", "broken"],
+        ["correct", "a" * 32],
         ["benchmark", "--inbox", "a" * 32, "--allow-code"],
     ):
         result = subprocess.run(
@@ -59,6 +66,47 @@ def test_locked_off_blocks_repairs_and_checks_before_a_store_exists(tmp_path):
         assert result.returncode == 1
         assert "locked off" in result.stderr
     assert not root.exists()
+
+
+def test_a_pipe_cannot_approve_a_paid_correction(tmp_path):
+    result = cli("--root", str(tmp_path), "correct", "b" * 32, text="CORRECT\n")
+    assert result.returncode == 1
+    assert "interactive terminal" in result.stderr
+
+
+def test_correction_requires_typed_consent_for_the_displayed_tree(
+    tmp_path, monkeypatch, capsys
+):
+    args = SimpleNamespace(
+        root=tmp_path,
+        fix_id="a" * 32,
+        engineering_action="correct",
+        developer_mode=True,
+    )
+    patch = SimpleNamespace(diff="review these changes", tree="e" * 40)
+    monkeypatch.setattr(candidate, "current", lambda repairs, key: patch)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    calls = []
+
+    def approved(repairs, key, revision):
+        calls.append((key, revision))
+        return {"status": "verified"}
+
+    answers = iter(("yes", "CORRECT"))
+
+    def consent(message):
+        assert patch.diff in capsys.readouterr().out
+        assert "Fireworks" in message and "permissions" in message
+        return next(answers)
+
+    monkeypatch.setattr(Repairs, "correct", approved)
+    monkeypatch.setattr("builtins.input", consent)
+    with pytest.raises(PermissionError, match="Nothing sent"):
+        _review(args)
+    assert not calls
+    _review(args)
+    assert calls == [(args.fix_id, patch.tree)]
 
 
 def test_cli_denial_then_snapshot_share_and_revoke(tmp_path):

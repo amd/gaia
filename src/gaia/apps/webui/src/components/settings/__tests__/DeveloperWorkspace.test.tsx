@@ -10,7 +10,7 @@ vi.mock('../../../services/developer', () => ({
     developer: {
         status: vi.fn(), doctor: vi.fn(), proposals: vi.fn(), feedback: vi.fn(),
         dismiss: vi.fn(), selfTest: vi.fn(), repair: vi.fn(), review: vi.fn(),
-        verify: vi.fn(), preview: vi.fn(), stop: vi.fn(), open: vi.fn(),
+        verify: vi.fn(), correct: vi.fn(), preview: vi.fn(), stop: vi.fn(), open: vi.fn(),
         submission: vi.fn(), publish: vi.fn(), screenshot: vi.fn(),
     },
 }));
@@ -193,6 +193,26 @@ describe('Local repair controls', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Run tests' }));
         expect(api.verify).toHaveBeenCalledWith(id, { revision, allow_code: true });
         await waitFor(() => expect(button('Run tests')).toBeEnabled());
+    });
+
+    it('asks separately before correcting the exact reviewed proposal and retesting', async () => {
+        data.repairs = [{ ...fix, status: 'failed_checks', automatic: true, can_correct: true }];
+        api.correct.mockImplementation(async () => {
+            data.repairs = [{ ...fix, revision: '1'.repeat(40), attempts: 2 }];
+            return data.repairs[0];
+        });
+        render(<DeveloperWorkspace native />);
+        await panel(/^Fixes/);
+        expect(screen.queryByText('Correct and retest')).not.toBeInTheDocument();
+        fireEvent.click(button('View changes'));
+        const correct = await screen.findByRole('button', { name: 'Correct and retest' });
+        expect(correct).toHaveAccessibleDescription(/Fireworks/);
+        expect(api.correct).not.toHaveBeenCalled();
+        fireEvent.click(correct);
+        expect(api.correct).toHaveBeenCalledWith(id, { revision, allow_code: true, confirmation: 'CORRECT' });
+        await waitFor(() => expect(screen.queryByText('Correct and retest')).not.toBeInTheDocument());
+        expect(api.verify).not.toHaveBeenCalled();
+        expect(api.publish).not.toHaveBeenCalled();
     });
 
     it.each(['regression', 'ui_regression', 'native_regression'])('reports %s on the original separately from passing tests', async suite => {

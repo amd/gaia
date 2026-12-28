@@ -56,6 +56,10 @@ def add_parser(subparsers) -> None:
     for action, help_text in (
         ("review", "Show the complete local patch"),
         ("verify", "Run the repair's focused tests in an isolated profile"),
+        (
+            "correct",
+            "Review a failed proposal, request one correction on Fireworks and retest",
+        ),
         ("publish", "Review the exact patch, create a commit and open one draft PR"),
     ):
         sub = commands.add_parser(action, help=help_text)
@@ -244,6 +248,26 @@ def _review(args):
         EngineeringService(args.root, developer_mode=True), explicit=args.developer_mode
     )
     key = args.fix_id
+    if args.engineering_action == "correct":
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise PermissionError(
+                "Review the correction in an interactive terminal or Developer settings."
+            )
+        snapshot = candidate.current(repairs, key)
+        print(snapshot.diff)
+        if (
+            input(
+                "Type CORRECT to send the reviewed changes and synthetic task to DeepSeek "
+                "on Fireworks for one correction and run the updated code with your permissions. "
+            ).strip()
+            != "CORRECT"
+        ):
+            raise PermissionError("Correction declined. Nothing sent.")
+        result = repairs.correct(key, snapshot.tree)
+        print(json.dumps(result, indent=2))
+        if result["status"] != "verified":
+            raise SystemExit(1)
+        return
     if args.engineering_action == "publish":
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise PermissionError(
@@ -337,7 +361,7 @@ def run(args) -> None:
             raise SystemExit(1)
         return
 
-    if args.engineering_action in ("review", "verify", "publish"):
+    if args.engineering_action in ("review", "verify", "correct", "publish"):
         _review(args)
         return
 

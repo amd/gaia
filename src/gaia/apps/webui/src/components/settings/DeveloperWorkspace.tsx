@@ -111,7 +111,8 @@ function CheckResult({ item }: { item: Check }) {
             ? item.status === 'passed' && <span>{t('settings.repair.reproduced', { count: item.passed })}</span>
             : <span>{t('settings.repair.totals', { passed: item.passed, failed: item.failed })}</span>}
         {item.status !== 'passed' && <bdi className="settings-error">
-            {item.status === 'not_reproduced' ? t('settings.repair.notReproduced') : item.status}
+            {item.status === 'not_reproduced' ? t('settings.repair.notReproduced')
+                : item.status === 'assertion' ? t('settings.repair.assertion') : item.status}
         </bdi>}
     </li>;
 }
@@ -188,8 +189,8 @@ const FAILURE_REASON = {
     source_or_privacy: 'settings.repair.blockedPatch',
 } as const;
 
-function FixReview({ fix, preview, act, busy }: {
-    fix: Fix; preview: Workspace['preview']; act: Act; busy: boolean;
+function FixReview({ fix, preview, act, busy, canRepair }: {
+    fix: Fix; preview: Workspace['preview']; act: Act; busy: boolean; canRepair: boolean;
 }) {
     const t = useT();
     const [patch, setPatch] = useState<Patch | Submission>();
@@ -249,11 +250,18 @@ function FixReview({ fix, preview, act, busy }: {
             : <>
                 <Diff patch={patch} />
                 {fix.status !== 'publishing' && <>
-                    <p className="settings-hint">{t('settings.repair.runNotice')}</p>
+                    <p id={`verify-notice-${id}`} className="settings-hint">{t('settings.repair.verifyNotice')}</p>
                     <div className="repair-buttons">
-                        <button type="button" className="btn-secondary" disabled={busy} onClick={() => act(() =>
+                        <button type="button" className="btn-secondary" aria-describedby={`verify-notice-${id}`} disabled={busy} onClick={() => act(() =>
                             developer.verify(id, { revision, allow_code: true }))}>{t('settings.repair.verify')}</button>
                     </div>
+                    {fix.status === 'failed_checks' && fix.can_correct && canRepair && <>
+                        <p id={`correction-notice-${id}`} className="settings-hint">{t('settings.repair.correctNotice')}</p>
+                        <button type="button" className="btn-secondary" aria-describedby={`correction-notice-${id}`} disabled={busy}
+                            onClick={() => act(() => developer.correct(id, { revision, allow_code: true, confirmation: 'CORRECT' }))}>
+                            {t('settings.repair.correct')}
+                        </button>
+                    </>}
                 </>}
             </>)}
         {verified && revision && !preview && <>
@@ -489,7 +497,7 @@ export function DeveloperWorkspace({ native }: { native: boolean }) {
                     {item.finding} · {item.fix_id.slice(0, 8)} · {t(STATES[item.status] ?? 'settings.repair.failed')}
                 </option>)}
             </select>}
-            <FixReview key={fix.fix_id + (fix.revision ?? '')} fix={fix} preview={workspace.preview} busy={busy} act={act} />
+            <FixReview key={fix.fix_id + (fix.revision ?? '')} fix={fix} preview={workspace.preview} busy={busy} act={act} canRepair={canRepair} />
             {workspace.preview && workspace.preview.fix_id !== fix.fix_id &&
                 <button className="link-btn" type="button" onClick={() => setChosen(workspace.preview!.fix_id)}>{t('settings.repair.activePreview')}</button>}
         </> : <p className="settings-hint">{t('settings.repair.empty')}</p>)}

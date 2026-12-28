@@ -4461,6 +4461,33 @@
     "title": "DeliveryMarked",
     "type": "object"
   },
+  "DeveloperCorrection": {
+    "additionalProperties": false,
+    "properties": {
+      "allow_code": {
+        "const": true,
+        "title": "Allow Code",
+        "type": "boolean"
+      },
+      "confirmation": {
+        "const": "CORRECT",
+        "title": "Confirmation",
+        "type": "string"
+      },
+      "revision": {
+        "pattern": "^[a-f0-9]{40}$",
+        "title": "Revision",
+        "type": "string"
+      }
+    },
+    "required": [
+      "allow_code",
+      "revision",
+      "confirmation"
+    ],
+    "title": "DeveloperCorrection",
+    "type": "object"
+  },
   "DeveloperFeedback": {
     "additionalProperties": false,
     "properties": {

@@ -81,6 +81,13 @@ The first run may need time to download dependencies.
    `tests_mock`. GAIA builds the agent and the selected test files on both
    revisions. Empty or skipped checks cannot verify a repair. A failed check can
    trigger one correction attempt. Closing the chat can interrupt its worker.
+   If you first approved only a proposal, **Run tests** executes the reviewed
+   version. If those checks fail, **Correct and retest** can ask GAIA for
+   its one remaining attempt. This sends the reviewed edits, synthetic task
+   and a failure category to DeepSeek on Fireworks. The test logs stay local.
+   The updated code runs with your permissions. You can leave Settings while
+   the app runs the checks. Return to **Fixes** for the result and review
+   the new diff before opening a preview or sharing a change.
 4. **Try the fix.** On a verified revision choose **Start preview** and then
    **Open preview**. The separate local app has fresh storage and Developer
    mode off. Use synthetic examples. Mail tools read a temporary sample inbox
@@ -160,7 +167,10 @@ gaia engineering publish FIX_ID
 
 For sensitive input, use `gaia engineering report -` and supply the description
 on standard input so it stays out of shell history. Use a fix ID from
-`repairs`. Publishing requires an interactive terminal and a separate
+`repairs`. After a failed first check of a categorized proposal, use
+`gaia engineering correct FIX_ID` in an interactive terminal. Inspect the
+diff and type `CORRECT` to authorize one cloud correction and a fresh test run.
+Publishing requires an interactive terminal and a separate
 confirmation. A manual checkout supplied via `--repo` cannot use managed
 verification or publication. The advanced `--public-task` switch sends a
 developer-authored source brief verbatim. Never pass feedback or private

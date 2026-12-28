@@ -65,6 +65,12 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
         await withSettingsPanes(page);
         const feedback = 'fixture-9057 Inbox triage listed a thread twice';
         let reported = false;
+        let corrected = false;
+        const previous = 'a'.repeat(40);
+        const failed = {
+            ...repair, revision: previous, status: 'failed_checks', automatic: true, can_correct: true,
+            checks: [{ suite: 'pytest', status: 'assertion', passed: 17, failed: 1 }],
+        };
         const posted: string[] = [];
         const consoleMessages: string[] = [];
         page.on('console', message => consoleMessages.push(message.text()));
@@ -78,12 +84,20 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
             if (req.method() === 'POST') posted.push(path);
             if (path === 'status') return route.fulfill({ json: {
                 readiness, proposals: { enabled: false, remaining: 2 }, findings: reported ? [finding] : [],
-                repairs: [repair], self_tests: [], preview: null,
+                repairs: [corrected ? repair : failed], self_tests: [], preview: null,
             } });
             if (path === 'feedback') {
                 expect(req.postDataJSON()).toEqual({ text: feedback });
                 reported = true;
                 return route.fulfill({ json: finding });
+            }
+            if (path === 'repairs/' + key + '/review') return route.fulfill({ json: {
+                fix_id: key, base: review.base, revision: previous, files: review.files, diff: review.diff,
+            } });
+            if (path === 'repairs/' + key + '/correct') {
+                expect(req.postDataJSON()).toEqual({ revision: previous, allow_code: true, confirmation: 'CORRECT' });
+                corrected = true;
+                return route.fulfill({ json: repair });
             }
             if (path === 'repairs/' + key + '/submission') return route.fulfill({ json: review });
             missing.push(path);
@@ -107,6 +121,16 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
         await showPanel(page);
         await page.screenshot({ path: info.outputPath('self-test.png'), animations: 'disabled' });
         await panel.locator('.repair-panels button').nth(2).click();
+        const correct = panel.locator('button[aria-describedby^="correction-notice-"]');
+        await expect(correct).toHaveCount(0);
+        await panel.locator('.repair-buttons button').first().click();
+        await expect(correct).toBeVisible();
+        await expect(panel.locator('[id^="correction-notice-"]')).toContainText('Fireworks');
+        await correct.scrollIntoViewIfNeeded();
+        await inspectPanel(page);
+        await page.screenshot({ path: info.outputPath('correction.png'), animations: 'disabled' });
+        await correct.click();
+        await expect(correct).toHaveCount(0);
         await panel.locator('.repair-buttons button').nth(1).click();
         await expect(panel.getByText(review.remote)).toBeVisible();
         await inspectPanel(page);
@@ -118,7 +142,7 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
         await expect(submit).toBeEnabled();
         await panel.locator('.repair-form .btn-secondary').click();
         await expect(submit).toHaveCount(0);
-        expect(posted).toEqual(['feedback', 'repairs/' + key + '/submission']);
+        expect(posted).toEqual(['feedback', 'repairs/' + key + '/correct', 'repairs/' + key + '/submission']);
         expect(consoleMessages.join('\n')).not.toContain('fixture-9057');
         expect(missing).toEqual([]);
     });

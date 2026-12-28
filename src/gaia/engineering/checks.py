@@ -453,7 +453,7 @@ def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
         return Check(suite, "not_reproduced", failed=1)
 
 
-def verify(repairs, key: str, revision: str) -> dict:
+def verify(repairs, key: str, revision: str, *, started=None) -> dict:
     """After explicit permission to execute code, grade the exact snapshot and recheck it."""
     repairs.require()
     with (
@@ -464,7 +464,7 @@ def verify(repairs, key: str, revision: str) -> dict:
         record = repairs.get(key)
         if record["status"] in ("checking", "publishing"):
             raise ValueError("The repair is busy")
-        started = time.monotonic()
+        start_time = time.monotonic()
         repairs.save(
             record,
             status="checking",
@@ -478,6 +478,8 @@ def verify(repairs, key: str, revision: str) -> dict:
         repo = repairs.service.repository
         results = []
         try:
+            if started is not None:
+                started(record)
             try:
                 selected = plan(candidate)
                 regressions = selected["pytest"].copy()
@@ -572,5 +574,5 @@ def verify(repairs, key: str, revision: str) -> dict:
             verified=revision if passed else None,
             verification_version=VERIFICATION_VERSION if passed else None,
             checks=[asdict(c) for c in results],
-            check_seconds=round(time.monotonic() - started, 2),
+            check_seconds=round(time.monotonic() - start_time, 2),
         )

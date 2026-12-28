@@ -4,7 +4,7 @@
 /** Developer mode is local to this PC. Keep feedback, diffs and links out of request logs. */
 
 import type {
-    DeveloperFeedback, DeveloperFinding, DeveloperProposals, DeveloperPublish, DeveloperRepair,
+    DeveloperCorrection, DeveloperFeedback, DeveloperFinding, DeveloperProposals, DeveloperPublish, DeveloperRepair,
     DeveloperRevision, DeveloperSuite,
 } from '../types/api.gen';
 import { getApiBase } from '../utils/apiBase';
@@ -18,7 +18,7 @@ export type Run = { test_id: string; suite: Suite; status: string; checks: Check
 export type Fix = {
     reason?: 'no_changes' | 'limit' | 'timeout' | 'source_or_privacy';
     fix_id: string; status: string; finding: string; coder: string; automatic?: boolean; revision?: string;
-    changed?: number; attempts?: number; duration_s?: number; checks?: Check[]; scenes?: Scene[]; pr?: string;
+    changed?: number; attempts?: number; duration_s?: number; checks?: Check[]; scenes?: Scene[]; pr?: string; can_correct?: boolean;
 };
 export type Patch = { fix_id: string; revision: string; base: string; files: string[]; diff: string };
 export type Submission = Patch & {
@@ -70,6 +70,7 @@ export const developer = {
     repair: (body: DeveloperRepair) => call<{fix_id: string}>('repair', body),
     review: (id: string) => call<Patch>(fixPath(id, 'review')),
     verify: (id: string, body: DeveloperRevision) => call<Fix>(fixPath(id, 'verify'), body),
+    correct: (id: string, body: DeveloperCorrection) => call<Fix>(fixPath(id, 'correct'), body),
     preview: (id: string, body: DeveloperRevision) => call(fixPath(id, 'preview'), body),
     stop: () => call('preview/stop', {}),
     open: async (id: string) => {

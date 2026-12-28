@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from gaia.engineering import candidate, checks, preflight, publication
+from gaia.engineering import candidate, checks, coder, preflight, publication
 from gaia.engineering.findings import AREAS, SYMPTOMS, Finding
-from gaia.engineering.repairs import Repairs
+from gaia.engineering.repairs import Repairs, can_correct
 from gaia.engineering.repository import OFFICIAL_REMOTE
 from gaia.engineering.service import EngineeringService
 
@@ -98,6 +98,75 @@ def managed(tmp_path, monkeypatch, request):
         base=base,
         frozen=frozen,
     )
+
+
+def test_one_reviewed_correction_can_repair_a_failed_proposal(managed, monkeypatch):
+    m = managed
+    monkeypatch.setattr(coder.developer_mode, "saved_coder", lambda: "gaia")
+    # A prior generated test expected the wrong result. Test approval alone
+    # does not grant the model access to the worktree.
+    m.test.write_text(m.test.read_text().replace("VALUE = 2", "VALUE = 3"))
+    original = candidate.capture(m.repo, m.key, m.base)
+    m.repairs.save(
+        m.repairs.get(m.key), revision=original.tree, automatic=True, attempts=1
+    )
+    (m.folder / "scratch/notes.log").unlink()
+    monkeypatch.setattr(preflight, "fireworks_key", lambda: "fake-key")
+    monkeypatch.setattr(preflight, "repair_binary", lambda: Path("gaiacpp"))
+    calls = []
+
+    def edit(argv, **kwargs):
+        calls.append(kwargs["input"])
+        assert "--repair-worktree" in argv and coder.NATIVE_MODEL in argv
+        kwargs["require"]()
+        m.test.write_text(m.test.read_text().replace("VALUE = 3", "VALUE = 2"))
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout=json.dumps(
+                dict(
+                    result="ok",
+                    model=coder.NATIVE_MODEL,
+                    status="success",
+                    is_error=False,
+                )
+            ),
+        )
+
+    monkeypatch.setattr(coder, "_run_coder", edit)
+    claims = []
+
+    def started(record):
+        assert record == m.repairs.get(m.key)
+        claims.append((record["status"], record["attempts"], record["revision"]))
+
+    failed = checks.verify(m.repairs, m.key, original.tree, started=started)
+    assert claims == [("checking", 1, original.tree)]
+    assert failed["status"] == "failed_checks" and can_correct(failed)
+    m.repairs.save(failed, paired=["private-diagnostic"])
+    with pytest.raises(ValueError, match="changed"):
+        m.repairs.correct(m.key, "0" * 40, started=started)
+    with pytest.raises(ValueError):
+        publication.preview(m.repairs, m.key)
+    with monkeypatch.context() as offline:
+
+        def missing():
+            raise RuntimeError("Missing Fireworks key")
+
+        offline.setattr(preflight, "fireworks_key", missing)
+        with pytest.raises(RuntimeError, match="Missing Fireworks"):
+            m.repairs.correct(m.key, original.tree, started=started)
+    assert not calls and m.repairs.get(m.key)["attempts"] == 1
+    result = m.repairs.correct(m.key, original.tree, started=started)
+    assert claims == [("checking", 1, original.tree), ("running", 2, None)]
+    assert result["status"] == "verified" and result["verified"] == m.frozen.tree
+    assert result["attempts"] == 2 and result["first_checks"] == failed["checks"]
+    assert not can_correct(result)
+    with pytest.raises(ValueError):
+        m.repairs.correct(m.key, original.tree)
+    assert len(calls) == 1 and "final correction" in calls[0]
+    assert "private-" not in calls[0] and str(m.folder) not in calls[0]
+    assert not result["committed"] and not result.get("pr")
 
 
 def test_export_and_verify_ignore_private_files_and_the_real_index(managed):

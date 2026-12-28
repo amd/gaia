@@ -11,7 +11,7 @@ import pytest
 
 from gaia.engineering import checks, coder, visual
 from gaia.engineering.findings import Finding
-from gaia.engineering.repairs import Repairs
+from gaia.engineering.repairs import Repairs, can_correct
 from gaia.engineering.service import EngineeringService
 
 
@@ -90,6 +90,35 @@ def test_a_behavior_change_cannot_remove_or_weaken_the_existing_test(replacement
         != checks._contract("def test_contract():\n    " + replacement)[0]
     )
     assert checks._contract(original)[0] == checks._contract(original[:-1] + "0")[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(status="verified"),
+        dict(attempts=2),
+        dict(finding="source"),
+        dict(coder="claude-code"),
+        dict(committed=True),
+        dict(case="inbox"),
+        dict(revision=None),
+        dict(checks=[dict(suite="host", status="failed")]),
+        dict(checks=[dict(suite="pytest", status="timeout")]),
+        dict(checks=[dict(suite="pytest", status="unavailable")]),
+    ],
+)
+def test_only_an_eligible_first_attempt_can_request_a_correction(change):
+    record = dict(
+        status="failed_checks",
+        finding="inbox/duplicate",
+        coder="gaia",
+        committed=False,
+        attempts=1,
+        revision="b" * 40,
+        checks=[dict(suite="pytest", status="failed")],
+    )
+    assert can_correct(record)
+    assert not can_correct({**record, **change})
 
 
 @pytest.mark.parametrize("second", ["failed", "failed_checks", "interrupted"])

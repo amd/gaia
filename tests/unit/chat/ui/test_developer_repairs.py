@@ -4,6 +4,7 @@
 
 import json
 import sys
+import threading
 import time
 
 import psutil
@@ -152,7 +153,7 @@ def test_no_execution_without_an_explicit_true(client, grant):
         ).status_code
         == 422
     )
-    for op in ("preview", "verify"):
+    for op in ("preview", "verify", "correct"):
         assert (
             client.post(
                 f"{BASE}/repairs/{KEY}/{op}",
@@ -160,6 +161,57 @@ def test_no_execution_without_an_explicit_true(client, grant):
             ).status_code
             == 422
         )
+
+
+def test_correct_requires_separate_model_and_test_consent(client, monkeypatch):
+    calls = []
+
+    def correct(self, key, revision, *, started):
+        calls.append((key, revision))
+        started(dict(status="running", attempts=2, error="private-marker"))
+
+    monkeypatch.setattr(api.Repairs, "correct", correct)
+    path = f"{BASE}/repairs/{KEY}/correct"
+    grant = dict(revision=REVISION, allow_code=True, confirmation="CORRECT")
+    for change in (
+        {"confirmation": "TEST"},
+        {"allow_code": 1},
+        {"task": "private-marker"},
+    ):
+        denied = client.post(path, json={**grant, **change})
+        assert denied.status_code == 422 and "private-marker" not in denied.text
+    assert not calls
+    accepted = client.post(path, json=grant)
+    assert accepted.status_code == 202
+    assert accepted.json() == dict(status="running", attempts=2)
+    assert calls == [(KEY, REVISION)]
+
+
+def test_verification_responds_after_the_claim_and_before_test_completion(
+    client, monkeypatch
+):
+    release = threading.Event()
+    done = threading.Event()
+
+    def run(repairs, key, revision, *, started):
+        if revision != REVISION:
+            raise ValueError("private-diagnostic")
+        started(dict(status="checking", revision=revision))
+        release.wait(8)
+        done.set()
+
+    monkeypatch.setattr(api.checks, "verify", run)
+    path = f"{BASE}/repairs/{KEY}/verify"
+    try:
+        rejected = client.post(path, json=dict(revision="c" * 40, allow_code=True))
+        assert rejected.status_code == 422 and "private-diagnostic" not in rejected.text
+        accepted = client.post(path, json=dict(revision=REVISION, allow_code=True))
+        assert accepted.status_code == 202
+        assert accepted.json() == dict(status="checking", revision=REVISION)
+        assert not done.is_set()
+    finally:
+        release.set()
+    assert done.wait(5)
 
 
 @pytest.mark.parametrize("phase", ["tests", "fetch", "repair"])

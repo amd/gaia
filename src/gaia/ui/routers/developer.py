@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import logging
+from concurrent.futures import Future
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -16,7 +18,7 @@ from gaia import developer_mode
 from gaia.engineering import candidate, checks, preflight, publication, visual
 from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.observations import Proposals
-from gaia.engineering.repairs import Repairs, failure_reason
+from gaia.engineering.repairs import Repairs, can_correct, failure_reason
 from gaia.engineering.self_test import SelfTests
 from gaia.engineering.service import EngineeringService
 from gaia.ui import security
@@ -108,6 +110,10 @@ class DeveloperRevision(_Execute):
     revision: str = Field(pattern=r"^[a-f0-9]{40}$")
 
 
+class DeveloperCorrection(DeveloperRevision):
+    confirmation: Literal["CORRECT"]
+
+
 class DeveloperPublish(_Form):
     approval: str = Field(pattern=r"^[a-f0-9]{64}$")
     confirmation: Literal["PUBLISH"]
@@ -133,6 +139,8 @@ def _public_status(record):
     result = {key: record[key] for key in fields if key in record}
     if reason := failure_reason(record):
         result["reason"] = reason
+    if can_correct(record):
+        result["can_correct"] = True
     return result
 
 
@@ -201,9 +209,41 @@ def review(key: str, repairs=Depends(_repairs)):
     return candidate.current(repairs, key).review()
 
 
-@router.post("/repairs/{key}/verify")
+def _start_reviewed(repairs, action, *args):
+    """Wait only for revision validation and the durable job claim, not a full build."""
+    accepted = Future()
+
+    def started(record):
+        accepted.set_result(_public_status(record))
+
+    def work():
+        try:
+            action(*args, started=started)
+            if not accepted.done():
+                raise RuntimeError("Developer action did not start")
+        except Exception as exc:
+            if not accepted.done():
+                # Stale diffs and missing grants still fail this HTTP request.
+                accepted.set_exception(exc)
+            else:
+                # The action has recorded its failure. Do not log a provider
+                # response, local path or any part of the test output.
+                logging.getLogger(__name__).warning(
+                    "Developer action stopped. Check the repair status."
+                )
+
+    repairs.workers.start("gaia-reviewed-repair", work)
+    return accepted.result()
+
+
+@router.post("/repairs/{key}/verify", status_code=202)
 def verify(key: str, form: DeveloperRevision, repairs=Depends(_repairs)):
-    return _public_status(checks.verify(repairs, key, form.revision))
+    return _start_reviewed(repairs, checks.verify, repairs, key, form.revision)
+
+
+@router.post("/repairs/{key}/correct", status_code=202)
+def correct(key: str, form: DeveloperCorrection, repairs=Depends(_repairs)):
+    return _start_reviewed(repairs, repairs.correct, key, form.revision)
 
 
 @router.post("/repairs/{key}/preview")
