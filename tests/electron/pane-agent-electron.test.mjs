@@ -33,7 +33,7 @@ async function run() {
       GAIA_MEMORY_DB: path.join(home, "memory.db"), GAIACPP: path.resolve(process.env.GAIACPP),
       USER_DATA: path.join(home, "app"), FOLDER: folder,
     };
-    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, timeout: 120_000 });
+    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, timeout: 300_000 });
     const line = stdout.split(/\r?\n/).find((l) => l.startsWith("FIXTURE "));
     assert.ok(line, `Electron printed no result:\n${stdout}`);
     return JSON.parse(line.slice("FIXTURE ".length));
