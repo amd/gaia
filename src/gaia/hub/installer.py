@@ -1128,7 +1128,9 @@ def _install_binary_artifact(
                 tmp_path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             except OSError as exc:
                 raise InstallError(
-                    f"Could not mark {tmp_path} executable in {install_dir}: {exc}."
+                    f"Could not make {target.name} executable in {install_dir}: "
+                    f"{exc}. Check that you own that folder and that its drive "
+                    "supports file permissions, then install again."
                 ) from exc
         _replace_binary(tmp_path, target)
     except InstallError:

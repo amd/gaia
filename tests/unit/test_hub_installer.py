@@ -1305,10 +1305,11 @@ def test_install_binary_artifact_chmod_failure_gives_honest_error(
 
     monkeypatch.setattr(Path, "chmod", boom)
 
-    with pytest.raises(installer.InstallError, match="Could not mark") as exc_info:
+    with pytest.raises(installer.InstallError, match="Could not make") as exc_info:
         installer._install_binary_artifact(b"payload", "gaia-agent", tmp_path)
 
     assert "appears to be running" not in str(exc_info.value)
+    assert "install again" in str(exc_info.value)
     assert list(tmp_path.glob(".gaia-hub-tmp-*")) == []
 
 
