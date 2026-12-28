@@ -501,6 +501,31 @@ these project lessons. A continued chat can still contain the previous
 conversation. Project lessons from earlier builds of this draft that
 only recorded the path have to be learned again.
 
+### Can Gaia use a file habit when the wording changes?
+
+After two sessions such as “Read April.md and May.md. Compare them.”,
+a new chat can start with “Summarize June.md.” or “Compare June.md with
+July.md in plain English.” Gaia asks the normal file tool for the current
+contents before the first model call. The earlier answers and filenames
+do not supply the facts. The wording rules are built into the program.
+Experience decides whether to prepare a read. The same model, permission,
+project, memory and learning checks apply.
+
+A comparison requires two different explicit filenames. A summary can
+name one or two. Conditions, requests for part of a file, path components
+and questions about the filenames alone leave the decision with the model.
+For example, “Summarize June.md after I confirm” will wait for the normal
+conversation instead of using this shortcut.
+
+We restarted the agent from identical copies of two practice sessions and
+changed the flight records behind the same names for each probe. Using
+a scripted model that requests one missing file at a time, complete current
+contents appeared on the first call in 12 of 12 variations, up from zero.
+Model calls for those cases fell from 30 to 12. All 18 nearby requests
+avoided preparation in both builds. The matching cases used the existing
+110-byte workflow instruction. The other cases added zero bytes. Live
+summary quality and elapsed time need a separate test.
+
 ### Repeating the stress tests
 
 The drivers in `cpp/benchmarks` write separate JSON lines for practice,
@@ -521,6 +546,7 @@ paired trials and records the executable digest.
 | Can the right advice be too much? | Run `learning_preferences.py BINARY --output choices.jsonl`. This inspects which reminders reached the responder. Add `--port PORT` with a new file to grade Qwen4 answers on two projects with opposite preferences. The fresh control has to guess the hidden default, so keep this score separate from general capability. |
 | Does a replacement folder inherit an old answer? | Run `learning_library.py BINARY --projects 24 --replacements --output swaps.jsonl`. Repeat with `--recycle` and a new output file for deletion and recreation. Read `stale_answers` and `reused_ids` in the last row. |
 | What if all 512 places are full? | Run `learning_library.py BINARY --projects 1 --practiced 540 --noise 1024 --output filled.jsonl`. Repeat with `--frequent` and a fresh output file to revisit each of the ten oldest tools two extra times before adding 540 more. |
+| Do summary requests transfer without opening unrelated files? | Run `learning_projection.py BINARY --data PUBLIC_DATA --whole-files --output reads.jsonl` and inspect the first call for exact content, including the 18 requests that should prepare nothing. |
 | Can a shorter summary still support the answer? | Run `learning_projection.py BINARY --data PUBLIC_DATA --output flights.jsonl`. Use the directory from `learning_public_data.py`. A scripted responder captures twelve complete tables and a missing-value control. Count only the returned tool text when comparing projections. |
 | Can frequent corrections overwhelm old choices? | Add `--mixed --rounds 200 --workspaces 64 --restart 37 --cycles 48` to `learning_lifetime.py BINARY --output heavy.jsonl` for the 12,199-chat replay. |
 | Will a busy project pull in unrelated habits? | `learning_lifetime.py BINARY --rounds 8 --workspaces 4 --restart 17 --output lifetime.jsonl` saves all 251 chats through the sidecar with a scripted responder. Use 128 rounds, 32 workspaces, a restart every 31 chats and `--cycles 48` for a longer test. |

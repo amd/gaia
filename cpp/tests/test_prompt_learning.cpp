@@ -2716,6 +2716,50 @@ TEST(PromptAgent, ANewChatPreparesFreshFilesAndTheFirstWireRequestContainsTheLea
     EXPECT_EQ(calls[1]["id"], messages.back()["tool_call_id"]);
 }
 
+TEST(PromptPolicy, OnlyWholeFileRequestsCanTransferTheReadStrategy) {
+    for (const auto* q : {"Summarize Orders.csv.", "Please summarise the file Orders.csv briefly.",
+                          "Summarize Orders.csv in 2 sentences."}) {
+        EXPECT_EQ(PromptCoach::profile(q), "reads");
+        EXPECT_EQ(PromptCoach::requestedReads(q), (std::vector<std::string>{"Orders.csv"}));
+    }
+    for (const auto* q : {"Contrast a.txt with b.md.", "Compare a.txt and b.md in a table.",
+                          "Please compare the files a.txt against b.md.", "Summarize a.txt and b.md."})
+        EXPECT_EQ(PromptCoach::requestedReads(q), (std::vector<std::string>{"a.txt", "b.md"}));
+    for (const auto* q : {"Summarize orders.csv after checking with me.", "Summarize orders.csv. Do not open it.",
+                          "Summarize ../orders.csv.", "Summarize orders.csv.gz.", "Summarize orders.csv:notes",
+                          "Compare a.txt.", "Compare a.txt or b.txt.", "Compare a.txt and A.txt.",
+                          "Summarize a.txt against b.txt.", "Compare a.txt to b.txt by size.",
+                          "Compare a.txt and b.txt and c.txt.", "Compare names a.txt and b.txt.",
+                          "Summarize the first 3 rows of a.txt.", "Compare a.txt and b.txt. Wait.",
+                          "Summarize private.txt.", "Example: summarize a.txt.", "Summarize *.txt."}) {
+        EXPECT_TRUE(PromptCoach::requestedReads(q).empty()) << q;
+        EXPECT_NE(PromptCoach::profile(q), "reads") << q;
+    }
+}
+
+TEST(PromptAgent, AComparisonUsesTheNewFilesAfterTwoEarlierReadingSessions) {
+    LiveAgent x;
+    x.train();
+    std::ofstream("April.md") << "CURRENT488";
+    std::ofstream("May.md") << "CURRENT566";
+    auto agent = x.agent("new-comparison");
+    x.mock.pushResponse(answer("CURRENT488 CURRENT566"));
+    const auto result = agent->processQuery("Compare April.md with May.md in plain English.");
+    ASSERT_EQ(agent->learningStats().at("prepared"), 2);
+    EXPECT_EQ(result.at("steps_taken"), 1);
+    const auto body = x.firstModelBody().dump();
+    EXPECT_NE(body.find("CURRENT488"), std::string::npos);
+    EXPECT_NE(body.find("CURRENT566"), std::string::npos);
+    EXPECT_EQ(body.find("NORTH742"), std::string::npos);
+    EXPECT_EQ(body.find("SOUTH829"), std::string::npos);
+    auto limited = x.agent("metadata");
+    x.mock.pushResponse(answer("Use the file properties instead."));
+    limited->processQuery("Compare April.md with May.md by file size.");
+    const auto other = x.firstModelBody().dump();
+    EXPECT_EQ(other.find("CURRENT488"), std::string::npos);
+    EXPECT_EQ(other.find("CURRENT566"), std::string::npos);
+}
+
 TEST(PromptAgent, FeedbackOnResumedChatRevokesItsInstructionInFutureChats) {
     LiveAgent x;
     x.train();

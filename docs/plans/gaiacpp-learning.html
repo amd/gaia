@@ -688,6 +688,18 @@ draw();
 <p>We trained four different rules with identical wording. Each project got four practice chats, two new inputs in separate processes, one changed request and one replacement. The matched runs used 24 Windows and 128 Linux projects per build. We then deleted and recreated 32 Windows and 128 Linux directories. All 160 kept the shortcut before removal and used the responder after replacement. These are real native decisions with a scripted responder. The responder supplies the new rule on demand. This measures avoiding the wrong shortcut. It cannot tell us whether a live model would know the replacement rule.</p>
 <p>Neither filesystem reissued an ID during the deletion test. Reuse of an ID on a filesystem without a dependable creation time can still cause a mix-up. Replacing just the contents of a folder keeps its identity. If the agreement changes, correct Gaia or remove the old skill. Earlier lessons saved by path alone need to be learned again. Messages in an open conversation remain visible to that conversation.</p>
 </details></article>
+<article class="box pad space" id="whole-file">
+<p class="kicker">Learning when to read · 30 controlled requests</p>
+<h3>Does Gaia recognize the same job in different words?</h3>
+<p class="takeaway"><b>Yes, for simple file requests.</b> After two chats starting with “Read”, Gaia now recognizes a whole-file summary or comparison. The 12 qualifying requests needed 12 model calls instead of 30. None of the other 18 requests triggered an early read.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Example after practice</th><th>Expected first step</th><th>Correct before</th><th>Correct now</th><th>Model calls</th></tr></thead><tbody>
+<tr><td>Summarize Batch-A.csv briefly.</td><td>Open the named file</td><td>0 / 6</td><td class="gain">6 / 6</td><td class="gain">12 → 6 (−50%)</td></tr>
+<tr><td>Compare Batch-A.csv to batch-b.csv.</td><td>Open both current files</td><td>0 / 6</td><td class="gain">6 / 6</td><td class="gain">18 → 6 (−67%)</td></tr>
+<tr><td>Compare the names, wait for approval or use only my message</td><td>Leave files closed</td><td>18 / 18</td><td>18 / 18</td><td>18 → 18</td></tr>
+</tbody></table></div>
+<details><summary>How could we tell if Gaia used yesterday’s numbers?</summary><p>We changed the flight records behind the same two filenames before each restart. We compared the header and every row in the first model request with the new data. Each check started from its own copy of the same two practice chats. A scripted responder requested any missing files one at a time. A live model might ask for both at once.</p>
+<p>The wording rules are built into Gaia. Experience supplies the decision to prepare the files. A matching request used the existing 110-byte instruction at the end of the system message. The other 18 received no learned instruction. This test measures preparation and calls. It cannot tell us whether a summary was accurate or how much user wait time changed.</p></details>
+</article>
 <article class="box pad space" id="flight-data">
 <p class="kicker">Public data · 12 slices of New York flights</p>
 <h3>Does an experienced agent need to reread every row?</h3>

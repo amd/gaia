@@ -39,6 +39,7 @@ from learning_loaded import archived
 from learning_loaded import schedule as loaded_schedule
 from learning_loaded import verify_preferences
 from learning_preferences import classify, expected_advice, schedule
+from learning_projection import file_requests
 from learning_public_data import digest, get
 
 
@@ -630,6 +631,22 @@ class Pressure(unittest.TestCase):
             (root / FILES[0]).write_text("id,extra\none\n", encoding="utf8")
             with self.assertRaises(ValueError):
                 list(batches(root, 2))
+
+    def test_full_reads_include_controls_for_consent_subsets_and_similar_paths(self):
+        cases = list(file_requests())
+        self.assertEqual(len(dict(cases)), 30)
+        self.assertEqual(
+            [sum(len(files) == n for _, files in cases) for n in range(3)], [18, 6, 6]
+        )
+        for question, files in cases:
+            for name in files:
+                self.assertIn(name, question)
+                self.assertEqual(Path(name).name, name)
+            if any(
+                s in question
+                for s in ("without", "if ", "..", "only ", "by file size", "after ")
+            ):
+                self.assertEqual(files, [])
 
     def test_correlated_records_change_only_the_field_relationship(self):
         with (

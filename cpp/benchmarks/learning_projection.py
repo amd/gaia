@@ -206,10 +206,156 @@ def run(binary, data, output):
             )
 
 
+def file_requests():
+    """Different verbs for the same whole-file task and nearby limits."""
+    a, b = "Batch-A.csv", "batch-b.csv"
+    for question in [
+        "Summarize Batch-A.csv.",
+        "Please summarise Batch-A.csv in plain English.",
+        "Summarize Batch-A.csv in one paragraph.",
+        "Summarize the file Batch-A.csv in three bullets.",
+        "Summarize Batch-A.csv briefly.",
+        "Summarize Batch-A.csv in a sentence.",
+    ]:
+        yield question, [a]
+    for question in [
+        "Compare Batch-A.csv and batch-b.csv.",
+        "Contrast Batch-A.csv with batch-b.csv.",
+        "Please compare Batch-A.csv against batch-b.csv in a table.",
+        "Compare the files Batch-A.csv and batch-b.csv side by side.",
+        "Summarize Batch-A.csv and batch-b.csv.",
+        "Please compare Batch-A.csv to batch-b.csv in plain English.",
+    ]:
+        yield question, [a, b]
+    for question in [
+        "Summarize Batch-A.csv without reading it.",
+        "Summarize Batch-A.csv after I confirm.",
+        "Summarize Batch-A.csv if it exists.",
+        "Summarize just the headers in Batch-A.csv.",
+        "Summarize Batch-A.csv. Use only my message.",
+        "Summarize Batch-A.csv for an example later.",
+        "Summarize Batch-A.csv.bak.",
+        "Summarize 'Batch-A.csv'.",
+        "Summarize ../Batch-A.csv.",
+        "Compare the names Batch-A.csv and batch-b.csv.",
+        "Compare Batch-A.csv and batch-b.csv without opening either.",
+        "Compare Batch-A.csv to batch-a.csv.",
+        "Compare Batch-A.csv and batch-b.csv by file size.",
+        "Compare Batch-A.csv to last week's upload.",
+        "Compare Batch-A.csv and batch-b.csv and a third file.",
+        "Compare Batch-A.csv with batch-b.csv. Share the originals.",
+        "The phrase is 'Compare Batch-A.csv and batch-b.csv.'",
+        "If needed, summarize Batch-A.csv.",
+    ]:
+        yield question, []
+
+
+def measure_reads(binary, data, output):
+    """Inspect the first model request, including exact file contents."""
+    binary = binary.resolve(strict=True)
+    source = data / "flights.csv"
+    blocks, _ = slices(source)
+    with (
+        tempfile.TemporaryDirectory(prefix="gaia-whole-file-") as temp,
+        serving(None) as (endpoint, capture),
+        output.open("x", encoding="utf8") as stream,
+    ):
+        root = Path(temp)
+        project = root / "project"
+        project.mkdir()
+        home = root / "memory"
+        names = ["Batch-A.csv", "batch-b.csv"]
+
+        def save(kind, **values):
+            print(json.dumps(dict(type=kind, **values)), file=stream, flush=True)
+
+        save(
+            "metadata",
+            model="scripted",
+            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+            source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+        )
+
+        def respond(messages):
+            capture.calls += 1
+            tools = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+            if capture.calls == 1:
+                capture.first = [r.get("content", "").strip() for r in tools]
+            if len(tools) < len(capture.want):
+                return dict(
+                    role="assistant",
+                    content=None,
+                    tool_calls=[
+                        dict(
+                            type="function",
+                            id=f"read{len(tools)}",
+                            function=dict(
+                                name="file_read",
+                                arguments=json.dumps(
+                                    {"path": capture.want[len(tools)]}
+                                ),
+                            ),
+                        )
+                    ],
+                )
+            return dict(
+                role="assistant",
+                content="Checked current rows." if tools else "No read.",
+            )
+
+        capture.response = respond
+        seeds = [("Read Batch-A.csv and batch-b.csv. Compare the delays.", names)] * 2
+        for index, (question, want) in enumerate([*seeds, *file_requests()]):
+            block = blocks[index % len(blocks)]
+            offset = 8 * (index // len(blocks))
+            files = {}
+            for j, name in enumerate(names):
+                start = offset + 4 * j
+                text = "\n".join(
+                    ",".join(row) for row in [FIELDS, *block[start : start + 4]]
+                )
+                files[name] = text
+                (project / name).write_text(text, encoding="utf8", newline="\n")
+            capture.calls, capture.first, capture.want = 0, None, want
+            state = root / f"probe-{index}" if index >= 2 else home
+            if index >= 2:
+                shutil.copytree(home, state)
+            with sidecar(binary, endpoint, MODEL, state, None, tools=TOOLS) as agent:
+                result = query(
+                    agent,
+                    project,
+                    question,
+                    session=f"turn-{index}",
+                    max_steps=4,
+                    collect_metered_failures=True,
+                )
+            if (
+                result.get("failed")
+                or result.get("unexpected_approvals")
+                or capture.first is None
+            ):
+                raise RuntimeError(f"Invalid read trial {index}")
+            save(
+                "teach" if index < 2 else "probe",
+                task=question,
+                expected=len(want),
+                seen=len(capture.first),
+                passed=capture.first == [files[name] for name in want],
+                calls=capture.calls,
+                suffix_bytes=result.get("learning", {}).get("learned_suffix_bytes", 0),
+            )
+        save("complete", sessions=index + 1)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--whole-files",
+        action="store_true",
+        help="Check whole-file requests and nearby refusals",
+    )
     args = parser.parse_args()
-    run(args.binary, args.data, args.output)
+    (measure_reads if args.whole_files else run)(args.binary, args.data, args.output)

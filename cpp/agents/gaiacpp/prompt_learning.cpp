@@ -64,6 +64,10 @@ std::string PromptCoach::profile(const std::string& request) {
         if (!tableSource(request).empty()) return "tables";
         return "reads";
     }
+    // Require the full command for a summary or comparison. An
+    // incidental filename should not even recall this read strategy.
+    static const std::regex wholeFile(R"(^(?:please )?(?:summari[sz]e|compare|contrast) )");
+    if (std::regex_search(text, wholeFile) && !requestedReads(request).empty()) return "reads";
     if (gitChangeRequest(request)) return "git";
     if (!requestedSkill(request).empty()) return "skills";
     if (Experience::requestsFileLookup(request)) return "lookup";
@@ -479,14 +483,33 @@ std::vector<std::string> PromptCoach::requestedReads(const std::string& request)
     if (!allowsPreparation(request) || request.find('*') != std::string::npos) return {};
     // No paths, globs, quoted data, relative components or names inferred from
     // history. Consume the entire opening command, never a prefix of a filename.
+    static const std::string leaf = R"(([a-z0-9_-]{1,64}\.(?:txt|md|csv|tsv|log|json|yaml|ini|toml|eml)))";
     static const std::regex command(
-        R"(^(?:please )?read (?:the |these )?(?:files? )?([a-z0-9_-]{1,64}\.(?:txt|md|csv|tsv|log|json|yaml|ini|toml|eml))(?:(?:,? and |, )([a-z0-9_-]{1,64}\.(?:txt|md|csv|tsv|log|json|yaml|ini|toml|eml)))?(?:[.](?: |$)| and (?:give|return|compare|summarize|report) |$))",
+        R"(^(?:please )?read (?:the |these )?(?:files? )?)" + leaf +
+        "(?:(?:,? and |, )" + leaf + ")?(?:[.](?: |$)| and (?:give|return|compare|summarize|report) |$)",
         std::regex::icase);
     std::smatch m;
-    if (!std::regex_search(request, m, command)) return {};
-    if (!m[2].matched) return {m[1].str()};
-    if (detail::lowerAscii(m[1].str()) == detail::lowerAscii(m[2].str())) return {};
-    return {m[1].str(), m[2].str()};
+    if (std::regex_search(request, m, command)) {
+        if (!m[2].matched) return {m[1].str()};
+        if (detail::lowerAscii(m[1].str()) == detail::lowerAscii(m[2].str())) return {};
+        return {m[1].str(), m[2].str()};
+    }
+    // These requests cover whole files. Never infer a path from history
+    // or accept a trailing condition, a subset or a metadata-only task.
+    static const std::regex direct(
+        R"(^(?:please )?(summari[sz]e|compare|contrast) (?:the |these )?(?:files? )?)" + leaf +
+        "(?: (and|to|against|with) " + leaf + ")?"
+        R"((?: briefly| side by side| in (?:plain english|a table|(?:one|a) (?:paragraph|sentence)|)"
+        R"((?:two|three|four|five|[2-9]) (?:bullets|sentences|bullet points)))?[.]?$)",
+        std::regex::icase);
+    if (!std::regex_match(request, m, direct)) return {};
+    const auto verb = detail::lowerAscii(m[1].str());
+    const bool compare = verb == "compare" || verb == "contrast";
+    if (compare && !m[4].matched) return {};
+    if (!m[4].matched) return {m[2].str()};
+    if (!compare && detail::lowerAscii(m[3].str()) != "and") return {};
+    if (detail::lowerAscii(m[2].str()) == detail::lowerAscii(m[4].str())) return {};
+    return {m[2].str(), m[4].str()};
 }
 
 std::vector<std::string> PromptCoach::requestedAssignments(const std::string& request) {
