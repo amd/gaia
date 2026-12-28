@@ -3600,7 +3600,9 @@ void GaiaAgent::onTurnEnd() {
                     const auto error = detail::lowerAscii(call.error);
                     const bool timeout = error.find("timed out") != std::string::npos ||
                                          error.find("timeout") != std::string::npos;
-                    turn.record(call.name, call.ok(), call.wallSeconds - call.approvalWaitSeconds, timeout);
+                    const bool missingFile = !call.ok() && (call.name == "file_read" || call.name == "file_search") &&
+                                             error.find("does not exist") != std::string::npos;
+                    turn.record(call.name, call.ok(), call.wallSeconds - call.approvalWaitSeconds, timeout, missingFile);
                 }
             }
             observeEngineering_(turn);

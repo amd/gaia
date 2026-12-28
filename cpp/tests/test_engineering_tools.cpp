@@ -220,6 +220,19 @@ TEST(EngineeringTools, CategorizesOnlyKnownToolsAndKeepsHealthyTurnsLocal) {
     clear();
 }
 
+TEST(EngineeringTools, MissingFilesAreNotFailedRetries) {
+    EngineeringTurn turn;
+    turn.record("file_read", false, 0.3, false, true);
+    turn.record("file_search", false, 0.3, false, true);
+    EXPECT_EQ(turn.latest, "files/missing");
+    EXPECT_EQ(turn.failures.at("files"), "missing");
+    turn.record("file_read", false, 10, true);
+    EXPECT_EQ(turn.latest, "files/timeout");
+    turn.record("list_inbox", false, 1, false);
+    turn.record("file_read", false, 0.3, false, true);
+    EXPECT_EQ(turn.latest, "inbox/failed");
+}
+
 TEST(EngineeringTools, RepairPagesHaveExactContinuationAndFullFileHash) {
     std::string body;
     for (int i = 0; i < 200; ++i) body += std::string(49, 'x') + "\n";

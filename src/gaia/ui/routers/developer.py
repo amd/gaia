@@ -16,7 +16,7 @@ from gaia import developer_mode
 from gaia.engineering import candidate, checks, preflight, publication, visual
 from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.observations import Proposals
-from gaia.engineering.repairs import Repairs
+from gaia.engineering.repairs import Repairs, failure_reason
 from gaia.engineering.self_test import SelfTests
 from gaia.engineering.service import EngineeringService
 from gaia.ui import security
@@ -127,7 +127,10 @@ def _public_status(record):
         "scenes",
         "pr",
     )
-    return {key: record[key] for key in fields if key in record}
+    result = {key: record[key] for key in fields if key in record}
+    if reason := failure_reason(record):
+        result["reason"] = reason
+    return result
 
 
 @router.get("/status")

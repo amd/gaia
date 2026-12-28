@@ -134,6 +134,19 @@ describe('Local repair controls', () => {
         release.mockRestore();
     });
 
+    it.each([
+        ['no_changes', /finished without a patch/],
+        ['limit', /reached its limit/],
+        ['timeout', /reached its limit/],
+        ['source_or_privacy', /privacy check blocked/],
+    ] as const)('explains %s without exposing process output', async (reason, expected) => {
+        data.repairs = [{ ...fix, reason, status: 'failed' }];
+        render(<DeveloperWorkspace native />);
+        await panel(/^Fixes/);
+        expect(await screen.findByText(expected)).toBeInTheDocument();
+        expect(screen.queryByText('Review draft PR')).not.toBeInTheDocument();
+    });
+
     it('requires a review before testing an unverified proposal', async () => {
         data.repairs = [{ ...fix, status: 'edited' }];
         api.verify.mockResolvedValue(fix);

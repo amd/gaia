@@ -161,6 +161,13 @@ function Contribution({ submission, busy, act, close }: {
     </div>;
 }
 
+const FAILURE_REASON = {
+    no_changes: 'settings.repair.noChange',
+    limit: 'settings.repair.limit',
+    timeout: 'settings.repair.limit',
+    source_or_privacy: 'settings.repair.blockedPatch',
+} as const;
+
 function FixReview({ fix, preview, act, busy }: {
     fix: Fix; preview: Workspace['preview']; act: Act; busy: boolean;
 }) {
@@ -201,7 +208,9 @@ function FixReview({ fix, preview, act, busy }: {
             {t('settings.repair.stats', { attempts: fix.attempts ?? 1, changed: fix.changed ?? 0, seconds: fix.duration_s })}
         </span>}
         <Evidence id={id} checks={fix.checks} scenes={fix.scenes} kind="repairs" />
-        {fix.status === 'failed' && <p className="settings-hint">{t('settings.repair.fixError')}</p>}
+        {fix.status === 'failed' && <p className="settings-hint">
+            {t(fix.reason ? FAILURE_REASON[fix.reason] : 'settings.repair.fixError')}
+        </p>}
         {fix.status === 'failed_checks' && <p className="settings-hint">{t('settings.repair.testError')}</p>}
         {fix.pr && /^https:\/\/github\.com\/amd\/gaia\/pull\/[1-9]\d*$/.test(fix.pr) &&
             <a href={fix.pr} target="_blank" rel="noopener noreferrer">{fix.pr}</a>}

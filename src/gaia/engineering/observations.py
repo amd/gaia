@@ -91,6 +91,8 @@ class Proposals:
                 return None
             counts = {item["code"]: item["count"] for item in findings.list()}
             for finding in events:
+                if finding.code == "files/missing":
+                    continue
                 if finding.code in recent or counts.get(finding.code, 0) < THRESHOLD:
                     continue
                 # Reserve before scheduling. A failed start cannot produce an

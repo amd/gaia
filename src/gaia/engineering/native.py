@@ -8,7 +8,7 @@ from gaia import developer_mode
 from gaia.engineering import coder
 from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.observations import Proposals
-from gaia.engineering.repairs import Repairs
+from gaia.engineering.repairs import FAILURES, Repairs, failure_reason
 from gaia.engineering.self_test import SUITES, SelfTests
 from gaia.engineering.service import EngineeringService
 from gaia.native_service import run_service, serve_requests
@@ -121,8 +121,9 @@ class EngineeringHost:
         )
         result = {k: record[k] for k in fields if k in record}
         if result["status"] == "failed":
-            result["error"] = (
-                "Repair failed. Check Developer prerequisites and review locally."
+            result["error"] = FAILURES.get(
+                failure_reason(record),
+                "Repair failed. Check Developer prerequisites and review locally.",
             )
         return result
 

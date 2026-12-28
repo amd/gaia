@@ -3489,10 +3489,10 @@ def test_native_engineering_uses_only_the_previous_failure_category(
         assert first.ok, first.error
         result = agent.ask("repair the previous example", timeout=90)
         assert result.ok, result.error
-    assert json.loads((root / "findings.json").read_text()) == {"files/failed": 1}
+    assert json.loads((root / "findings.json").read_text()) == {"files/missing": 1}
     assert len(asked) == 1, result.answer
     assert asked[0]["action"] == "start_gaia_fix"
-    assert "files/failed" in asked[0]["summary"]
+    assert "files/missing" in asked[0]["summary"]
     assert "private-customer-4477" not in str(asked)
     assert "private-customer-4477" not in "".join(
         p.read_text() for p in root.rglob("*.json")

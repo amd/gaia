@@ -16,6 +16,7 @@ export type Check = { suite: string; status: string; passed: number; failed: num
 export type Finding = { code: string; task: string; count: number };
 export type Run = { test_id: string; suite: Suite; status: string; checks: Check[]; scenes: Scene[]; fix_id?: string };
 export type Fix = {
+    reason?: 'no_changes' | 'limit' | 'timeout' | 'source_or_privacy';
     fix_id: string; status: string; finding: string; coder: string; automatic?: boolean; revision?: string;
     changed?: number; attempts?: number; duration_s?: number; checks?: Check[]; scenes?: Scene[]; pr?: string;
 };

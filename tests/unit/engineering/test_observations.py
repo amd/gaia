@@ -58,6 +58,16 @@ def test_background_trigger_uses_only_categories_and_never_executes_the_patch(
     assert native.EngineeringHost().execute("engineering_status", {})["findings"] == []
 
 
+def test_an_absent_file_keeps_context_but_never_starts_an_automatic_proposal(host):
+    auto = Proposals(host.repairs)
+    auto.configure(True)
+    for _ in range(3):
+        assert not auto.observe([native.Finding("files", "missing")])
+    assert auto.status()["remaining"] == 2
+    assert host.findings.list()[0]["count"] == 3
+    assert not host.repairs.list()
+
+
 def test_shared_rate_limit_survives_concurrent_chats(host, monkeypatch):
     auto = Proposals(host.repairs)
     auto.configure(True)

@@ -18,7 +18,7 @@ void compactRepairResult(const std::string& tool, const json& args, json& result
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled);
 // Reduces a turn to fixed categories in process. No tool inputs or outputs cross this boundary.
 struct EngineeringTurn {
-    void record(const std::string& tool, bool ok, double elapsed, bool timeout);
+    void record(const std::string& tool, bool ok, double elapsed, bool timeout, bool missingFile = false);
     std::map<std::string, std::string> failures;
     std::string latest;
 };

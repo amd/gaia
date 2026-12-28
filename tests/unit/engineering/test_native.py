@@ -89,6 +89,22 @@ def test_revision_and_coding_app_are_from_the_store(host):
     assert not host.service.status(job["id"])["code_approved"]
 
 
+@pytest.mark.parametrize(
+    "kind", ["limit", "timeout", "source_or_privacy", "no_changes", "private-details"]
+)
+def test_status_has_safe_recovery_guidance(host, kind):
+    item = host.repairs.create(None, "gaia")
+    host.repairs.save(
+        item, status="failed", failure_kind=kind, error="private-diagnostic"
+    )
+    chat = host._fix_status(item["fix_id"])
+    assert "private-" not in str(chat)
+    if kind == "private-details":
+        assert "prerequisites" in chat["error"]
+    else:
+        assert "prerequisites" not in chat["error"]
+
+
 def test_status_never_returns_publication_or_local_diagnostics_to_chat(host):
     item = host.repairs.create(None, "gaia")
     key = item["fix_id"]

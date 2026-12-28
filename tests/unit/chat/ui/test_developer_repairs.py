@@ -64,6 +64,22 @@ def test_every_route_requires_mode_header_and_local_computer(
     assert not private.exists()
 
 
+def test_safe_repair_diagnostics_are_selected_by_the_host():
+    from gaia.ui.routers.developer import _public_status
+
+    fields = dict(status="failed", error="private-diagnostic")
+    for kind in (
+        "limit",
+        "timeout",
+        "source_or_privacy",
+        "no_changes",
+        "private-message",
+    ):
+        status = _public_status(dict(fields, failure_kind=kind))
+        assert "private-" not in str(status)
+        assert status.get("reason") == (None if kind == "private-message" else kind)
+
+
 def test_settings_status_no_network_and_feedback_is_never_returned_or_stored(
     client, private
 ):

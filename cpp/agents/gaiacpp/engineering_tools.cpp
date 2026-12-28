@@ -166,7 +166,7 @@ bool updateEngineeringTools(ToolRegistry& registry, bool enabled) {
     return changed;
 }
 
-void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, bool timeout) {
+void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, bool timeout, bool missingFile) {
     static const std::map<std::string, std::string> areas = {
         {"list_inbox", "inbox"}, {"list_waiting_on_you", "inbox"}, {"check_mailbox_access", "inbox"},
         {"search_email", "mail-search"}, {"read_email", "mail-read"}, {"get_thread", "mail-read"},
@@ -183,6 +183,14 @@ void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, b
         latest = area + "/feedback";
     if (ok && elapsed < 30.0) return;
     auto& symptom = failures[area];
+    // A missing file is often correct behavior. Keep the category available
+    // for an explicit follow-up without spending the background repair budget.
+    if (missingFile && area == "files") {
+        if (symptom.empty()) symptom = "missing";
+        if (failures.size() == 1) latest = area + "/" + symptom;
+        return;
+    }
+    if (symptom == "missing") symptom.clear();
     if (!ok) {
         if (!symptom.empty() && symptom != "slow") symptom = "repeated";
         else symptom = timeout ? "timeout" : "failed";

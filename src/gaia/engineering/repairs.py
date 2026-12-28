@@ -21,6 +21,21 @@ from gaia.engineering.store import atomic_json, private_directory, read_job
 
 ID = re.compile("[a-f0-9]{32}")
 
+FAILURES = {
+    "no_changes": "GAIA finished without a patch. Describe which feature failed and what you expected.",
+    "limit": "GAIA reached its step limit. No patch was verified. Narrow the report to one symptom.",
+    "timeout": "GAIA reached its time limit. No patch was verified. Narrow the report to one symptom.",
+    "source_or_privacy": "The source or privacy check blocked this patch. Nothing was published.",
+}
+
+
+def failure_reason(record: dict) -> str | None:
+    """Only a fixed host category may explain a failed repair to another surface."""
+    kind = record.get("failure_kind")
+    if record.get("status") == "failed" and isinstance(kind, str) and kind in FAILURES:
+        return kind
+    return None
+
 
 class Repairs:
     """Only opaque IDs cross chat boundaries. Never persist prompts or model responses."""
