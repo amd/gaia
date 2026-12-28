@@ -5,6 +5,7 @@
 #include <gaia/tool_registry.h>
 #include <gaia/security.h>
 
+#include <atomic>
 #include <filesystem>
 #include <future>
 #include <string>
@@ -218,29 +219,33 @@ TEST_F(ToolRegistryTest, AllTools) {
 }
 
 TEST_F(ToolRegistryTest, CatalogReadersCanFollowRegistrationAndRemoval) {
-    registerEchoTool();
-    std::promise<void> started;
-    auto ready = started.get_future();
+    registry.registerTool("steady", "stays", [](const json&) { return json{}; });
+    const std::string listed(200, 'd');
+    std::atomic<bool> stop{false};
+    std::atomic<int> reads{0};
     auto reader = std::async(std::launch::async, [&] {
         bool intact = true;
-        started.set_value();
-        for (int i = 0; i < 500; ++i) {
-            int seen = 0;
+        while (!stop) {
+            std::string last;
             registry.visitCatalog([&](const ToolInfo& tool) {
-                ++seen;
-                if (tool.name != "echo" || tool.description != "Echo back the input") intact = false;
-                if (!tool.listedDescription.empty() && tool.listedDescription != "Echo") intact = false;
+                if (tool.name <= last) intact = false;
+                if (!tool.listedDescription.empty() && tool.listedDescription != listed) intact = false;
+                last = tool.name;
             });
-            if (seen > 1) intact = false;
+            if (last != "steady") intact = false;
+            ++reads;
         }
         return intact;
     });
-    ready.wait();
-    for (int i = 0; i < 500; ++i) {
-        registry.setListedDescription("echo", "Echo");
-        registry.removeTool("echo");
-        registerEchoTool();
+    for (int round = 0; round < 300 || reads < 100; ++round) {
+        for (int i = 0; i < 20; ++i) {
+            const std::string name = "mcp_" + std::to_string(i);
+            registry.registerTool(name, "joins and leaves", [](const json&) { return json{}; });
+            registry.setListedDescription(name, listed);
+        }
+        for (int i = 0; i < 20; ++i) registry.removeTool("mcp_" + std::to_string(i));
     }
+    stop = true;
     EXPECT_TRUE(reader.get());
 }
 

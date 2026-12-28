@@ -317,6 +317,15 @@ TEST_F(McpStartupTest, ASearchForSomethingElseDoesNotWait) {
     EXPECT_NE(found.value("mcp_servers", "").find("Still starting: silent"), std::string::npos) << found.dump();
 }
 
+TEST_F(McpStartupTest, ASearchSharingOneWordOfAServersNameDoesNotWait) {
+    server("brave-search", true);
+    auto a = agent();
+    connect(*a);
+    const auto start = Clock::now();
+    a->toolRegistry().executeTool("search_tools", {{"query", "search my files"}});
+    EXPECT_LT(secondsSince(start), 3.0);
+}
+
 TEST_F(McpStartupTest, AServerThatFailsLateIsNamedAtTheNextMessage) {
     server("silent", true, {{"timeout", 5}});
     auto a = agent();

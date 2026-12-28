@@ -358,6 +358,7 @@ void StdioServer::hostLeft(const std::string& why) {
     }
     // A model call or a tool in flight can't be interrupted, and nobody is left to read its result.
     if (options_.exitWhenHostGone) {
+        agent_.stopStartingMcpServers();
         releaseAllScratchDirs();
         std::_Exit(0);
     }

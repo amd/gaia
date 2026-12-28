@@ -896,7 +896,8 @@ std::vector<std::string> lowerWords(const std::string& text) {
     return out;
 }
 
-// Whether `query` names `server`: "list my github issues" names mcp-github.
+// Whether `query` has every word of `server`'s name: "list my github issues" names mcp-github,
+// and "search the web" does not name brave-search.
 bool namesServer(const std::string& query, const std::string& server) {
     const auto asked = lowerWords(query);
     const auto has = [&](const std::string& w) { return std::find(asked.begin(), asked.end(), w) != asked.end(); };
@@ -905,7 +906,7 @@ bool namesServer(const std::string& query, const std::string& server) {
         if (w != "mcp" && w != "server") telling.push_back(std::move(w));
     }
     if (telling.empty()) return query.find(server) != std::string::npos;
-    return std::any_of(telling.begin(), telling.end(), has);
+    return std::all_of(telling.begin(), telling.end(), has);
 }
 
 }  // namespace

@@ -51,7 +51,7 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   eighth of the context window. Long descriptions are shortened first, and tools past the
   share are found with `search_tools` and run with `call_tool`, with the same approvals. A
   tool a server describes wrongly is skipped by name instead of dropping the whole server,
-  and a request that still doesn't fit names the server to turn off.
+  and a request too large because of one server's tools names it.
 - **A long paste no longer delays the first reply twice.** That question about stages
   read the whole message. It now gets the first and last 1,500 characters, in every mode.
 - **`gaia serve` reports an agent that stopped on its own.** It ended silently with
