@@ -901,7 +901,13 @@ textarea:focus-visible {
     flex-wrap: nowrap;
     padding-block: 4px;
     gap: 8px;
-    animation: slideUp var(--duration) var(--ease);
+}
+/* Presence's inner box is a plain block, so it centers the card and, with room for the card's shadow, does not clip it. */
+.presence-inner:has(> .page-return) {
+    display: flex;
+    flex-direction: column;
+    padding: 2px 12px 14px;
+    margin: -2px -12px -14px;
 }
 .page-return > svg { flex: none; color: var(--accent); }
 .page-return > span { flex: 1 1 auto; overflow-wrap: anywhere; }
