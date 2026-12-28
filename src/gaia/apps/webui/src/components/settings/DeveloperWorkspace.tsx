@@ -254,7 +254,9 @@ function FixReview({ fix, preview, act, busy }: {
                 <strong>{t('settings.repair.previewBanner')}</strong>
                 <State value={preview.status} />
             </div>
-            {preview.status === 'failed' && <p className="settings-error">{t('settings.repair.previewError')}</p>}
+            {preview.status === 'failed' && <p className="settings-error">
+                {t(preview.stage === 'cleanup' ? 'settings.repair.previewCleanupError' : 'settings.repair.previewError')}
+            </p>}
             <div className="repair-buttons">
                 {ready && (link
                     ? <a href={link} className="btn-primary" target="_blank" rel="noopener noreferrer" onClick={() => window.setTimeout(() => setLink(''), 0)}>

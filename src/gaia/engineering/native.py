@@ -215,7 +215,9 @@ def serve(reader, writer):
         serve_requests(reader, writer, dispatch)
     finally:
         if host is not None:
-            host.repairs.workers.close()
+            # The native helper has six seconds after EOF. Leave time for
+            # warnings and interpreter shutdown after cancelling active jobs.
+            host.repairs.workers.close(timeout=5)
 
 
 if __name__ == "__main__":

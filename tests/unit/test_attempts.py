@@ -828,14 +828,14 @@ def linger(stub, monkeypatch):
 
     # A finished attempt cleans up descendants seen while it ran. Let the
     # child exit once the real sampler has found its grandchild.
-    sample = process_tree._sample
+    sample = process_tree.sample_descendants
 
     def mark_sampled(proc, seen):
         sample(proc, seen)
         for pid in seen:
             (stub.dir / f"{pid}.seen").touch()
 
-    monkeypatch.setattr(process_tree, "_sample", mark_sampled)
+    monkeypatch.setattr(process_tree, "sample_descendants", mark_sampled)
     stub.script.write_text(_LINGER, encoding="utf-8")
     monkeypatch.setattr(
         attempts,
@@ -878,8 +878,10 @@ def test_descendants_are_listed_every_few_seconds_not_every_wake(tmp_path, monke
     from gaia.utils import process_tree
 
     calls = []
-    real = process_tree._sample
-    monkeypatch.setattr(process_tree, "_sample", lambda *a: (calls.append(1), real(*a)))
+    real = process_tree.sample_descendants
+    monkeypatch.setattr(
+        process_tree, "sample_descendants", lambda *a: (calls.append(1), real(*a))
+    )
     code, timed_out = process_tree.launch(
         [sys.executable, "-c", "import time; time.sleep(3)"],
         env=os.environ,

@@ -195,6 +195,14 @@ describe('Local repair controls', () => {
         await waitFor(() => expect(button('Run tests')).toBeEnabled());
     });
 
+    it('distinguishes leftover temporary files from a build failure', async () => {
+        data.preview = { fix_id: id, revision, status: 'failed', stage: 'cleanup' };
+        render(<DeveloperWorkspace native />);
+        await panel(/^Fixes/);
+        expect(screen.getByText(/could not remove all temporary files/i)).toBeInTheDocument();
+        expect(screen.queryByText(/check local build tools/i)).not.toBeInTheDocument();
+    });
+
     it('binds publication to the entire reviewed patch, destination and confirmation', async () => {
         api.publish.mockResolvedValue({ ...fix, status: 'published' });
         render(<DeveloperWorkspace native />);

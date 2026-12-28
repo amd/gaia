@@ -16,7 +16,7 @@ def test_later_sample_keeps_current_descendant_when_pid_reused(monkeypatch):
     parent.children.return_value = [current]
     monkeypatch.setattr(psutil, "Process", lambda _: parent)
     seen = {55: past}
-    process_tree._sample(SimpleNamespace(pid=1), seen)
+    process_tree.sample_descendants(SimpleNamespace(pid=1), seen)
     assert seen == {55: current}
 
 

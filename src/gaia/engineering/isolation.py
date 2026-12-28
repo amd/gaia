@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import tempfile
 import threading
@@ -96,6 +97,30 @@ def while_enabled(require):
         current_stop.reset(token)
 
 
+class CleanupError(RuntimeError):
+    """A developer export or profile could not be removed."""
+
+
+@contextmanager
+def temporary_directory(prefix: str):
+    """Allow Windows a short time to release files after child processes exit."""
+    folder = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield folder.name
+    finally:
+        for pause in (0, 0.1, 0.4, 1.0):
+            if pause:
+                time.sleep(pause)
+            try:
+                folder.cleanup()
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EBUSY, errno.ENOTEMPTY):
+                    raise CleanupError("Could not remove temporary files") from None
+        else:
+            raise CleanupError("Temporary files are still in use") from None
+
+
 @contextmanager
 def isolated_profile(*, cloud_model=False):
     """Keep runtime state outside both the source tree and the user's profile.
@@ -103,7 +128,7 @@ def isolated_profile(*, cloud_model=False):
     This limits inherited configuration. Executing candidate code still
     requires the person's permission and is not an OS sandbox.
     """
-    with tempfile.TemporaryDirectory(prefix="gaia-dev-") as tmp:
+    with temporary_directory("gaia-dev-") as tmp:
         home = Path(tmp)
         if not cloud_model:
             (home / "policy.json").write_text(

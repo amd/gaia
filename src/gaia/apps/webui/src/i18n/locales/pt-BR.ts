@@ -2805,6 +2805,7 @@ const messages: Messages = {
     'settings.repair.startPreview': 'Iniciar prévia',
     'settings.repair.previewBanner': 'Prévia da correção',
     'settings.repair.previewError': 'Falha na prévia. Encerre-a e verifique as ferramentas locais de compilação.',
+    'settings.repair.previewCleanupError': 'A prévia foi interrompida, mas o GAIA não conseguiu remover todos os arquivos temporários.',
     'settings.repair.openPreview': 'Abrir prévia',
     'settings.repair.link': 'Obter link de uso único',
     'settings.repair.stop': 'Encerrar prévia',

@@ -2805,6 +2805,7 @@ const messages: Messages = {
     'settings.repair.startPreview': 'Iniciar vista previa',
     'settings.repair.previewBanner': 'Vista previa de la corrección',
     'settings.repair.previewError': 'Falló la vista previa. Detenla y revisa las herramientas de compilación locales.',
+    'settings.repair.previewCleanupError': 'La vista previa se detuvo, pero GAIA no pudo borrar todos los archivos temporales.',
     'settings.repair.openPreview': 'Abrir vista previa',
     'settings.repair.link': 'Obtener enlace de un solo uso',
     'settings.repair.stop': 'Detener vista previa',

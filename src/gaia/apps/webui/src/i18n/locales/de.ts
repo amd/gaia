@@ -2551,6 +2551,7 @@ const messages: Messages = {
     'settings.repair.startPreview': 'Vorschau starten',
     'settings.repair.previewBanner': 'Korrekturvorschau',
     'settings.repair.previewError': 'Vorschau fehlgeschlagen. Beende sie und prüfe die lokalen Build-Werkzeuge.',
+    'settings.repair.previewCleanupError': 'Die Vorschau wurde beendet, aber GAIA konnte nicht alle temporären Dateien löschen.',
     'settings.repair.openPreview': 'Vorschau öffnen',
     'settings.repair.link': 'Einmallink erstellen',
     'settings.repair.stop': 'Vorschau beenden',

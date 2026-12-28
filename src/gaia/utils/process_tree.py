@@ -85,7 +85,7 @@ def popen_kwargs() -> Dict[str, Any]:
     return {"start_new_session": True}
 
 
-def _sample(proc: subprocess.Popen, seen: Dict[int, psutil.Process]) -> None:
+def sample_descendants(proc: subprocess.Popen, seen: Dict[int, psutil.Process]) -> None:
     """Add *proc*'s descendants now running to *seen*."""
     try:
         for child in psutil.Process(proc.pid).children(recursive=True):
@@ -193,7 +193,7 @@ def kill_tree(
     seen = dict(seen or {})
     running = proc.poll() is None
     if running:
-        _sample(proc, seen)
+        sample_descendants(proc, seen)
     seen, spared = _unspared(seen, spare)
     # taskkill /T would reach a spared process too; then only psutil kills.
     if running and os.name == "nt" and not spared:
@@ -307,7 +307,7 @@ def launch(
                     code = proc.wait(timeout=min(_POLL_S, left))
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= next_sample:
-                        _sample(proc, seen)
+                        sample_descendants(proc, seen)
                         next_sample = time.monotonic() + _SAMPLE_S
                     continue
                 if kill_leftovers:

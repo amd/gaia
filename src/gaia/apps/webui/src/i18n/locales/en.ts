@@ -2851,6 +2851,7 @@ export const enMessages = {
     'settings.repair.startPreview': 'Start preview',
     'settings.repair.previewBanner': 'Repair preview',
     'settings.repair.previewError': 'Preview failed. Stop it and check local build tools.',
+    'settings.repair.previewCleanupError': 'The preview stopped, but GAIA could not remove all temporary files.',
     'settings.repair.openPreview': 'Open preview',
     'settings.repair.link': 'Get one-time link',
     'settings.repair.stop': 'Stop preview',

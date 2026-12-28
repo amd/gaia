@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Exercise verified-only preview ownership and the disposable launch contract."""
 
+import errno
 import subprocess
 import sys
 import threading
@@ -9,9 +10,10 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
-from gaia.engineering import preview
+from gaia.engineering import isolation, preview
 
 KEY = "f" * 32
 REVISION = "a" * 40
@@ -205,7 +207,10 @@ def test_private_preview_grants_cleanup_and_revoke(source, monkeypatch, reason):
         return SimpleNamespace(poll=lambda: 1 if crashed.is_set() else None)
 
     monkeypatch.setattr(preview.subprocess, "Popen", launch)
-    monkeypatch.setattr(preview.process_tree, "kill_tree", lambda _: stopped.set())
+    monkeypatch.setattr(preview.process_tree, "sample_descendants", lambda *_: None)
+    monkeypatch.setattr(
+        preview.process_tree, "kill_tree", lambda _, seen: stopped.set()
+    )
     calls = []
 
     def link(port, token):
@@ -283,6 +288,115 @@ def test_shutdown_waits_for_cleanup_and_warns_on_overrun(source, monkeypatch, ca
         monkeypatch.setattr(preview, "SHUTDOWN_TIMEOUT", 5)
         view.stop(wait=True)
     assert view.status() is None
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_preview_retries_cleanup_and_reports_files_left_after_stop(
+    source, monkeypatch, caplog, locked
+):
+    repairs, _ = source
+    view = preview.Preview(lambda path: "unused")
+    original = isolation.tempfile.TemporaryDirectory
+    attempts = []
+    folders = []
+
+    def directory(prefix):
+        folder = original(prefix=prefix)
+        folders.append(folder)
+        if prefix != "gaia-preview-":
+            return folder
+
+        def cleanup():
+            attempts.append(True)
+            if locked or len(attempts) == 1:
+                raise PermissionError(errno.EACCES, "private-0147")
+            folder.cleanup()
+
+        return SimpleNamespace(name=folder.name, cleanup=cleanup)
+
+    def hold(*args):
+        view._set("ready")
+        assert view._cancel.wait(5)
+
+    monkeypatch.setattr(
+        isolation, "tempfile", SimpleNamespace(TemporaryDirectory=directory)
+    )
+    monkeypatch.setattr(view, "_serve", hold)
+    try:
+        view.start(repairs, KEY, REVISION)
+        until(view, "ready")
+        view.stop(wait=True)
+        assert len(attempts) == (4 if locked else 2)
+        if locked:
+            assert view.status() == dict(
+                fix_id=KEY, revision=REVISION, status="failed", stage="cleanup"
+            )
+            assert "Could not remove" in caplog.text
+            assert "private-0147" not in caplog.text
+        else:
+            assert view.status() is None
+            assert not any(Path(folder.name).exists() for folder in folders)
+    finally:
+        view.stop(wait=True)
+        for folder in folders:
+            folder.cleanup()
+
+
+def test_preview_crash_reaps_a_detached_helper(source, monkeypatch, tmp_path):
+    repairs, _ = source
+    view = preview.Preview(lambda path: "unused")
+    server = []
+    exit_now = tmp_path / "exit"
+    code = """
+import subprocess, sys, time
+from pathlib import Path
+subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    start_new_session=sys.platform != "win32",
+    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+while not Path(sys.argv[1]).exists():
+    time.sleep(.05)
+"""
+
+    def launch(folder, env, *_):
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-c", code, str(exit_now)],
+            cwd=env["HOME"],
+            env=env,
+            **preview.process_tree.popen_kwargs(),
+        )
+        server.append(proc)
+        return proc
+
+    monkeypatch.setattr(preview, "_start_server", launch)
+    monkeypatch.setattr(preview, "_launch_path", lambda *_: "/")
+    view.start(repairs, KEY, REVISION)
+    children = {}
+    try:
+        until(view, "ready")
+        parent = psutil.Process(server[0].pid)
+        deadline = time.monotonic() + 8
+        # Keep our own observed identities to release the fixture on failure.
+        while time.monotonic() < deadline:
+            children = {p.pid: p for p in parent.children(recursive=True)}
+            if any("time.sleep(60)" in p.cmdline()[-1] for p in children.values()):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("The detached helper did not start")
+        time.sleep(1.1)
+        exit_now.touch()
+        assert until(view, "failed")["stage"] == "ready"
+        assert server[0].returncode == 0
+        assert not [
+            p
+            for p in children.values()
+            if p.is_running() and p.status() != psutil.STATUS_ZOMBIE
+        ]
+    finally:
+        view.stop(wait=True)
+        if server:
+            preview.process_tree.kill_tree(server[0], seen=children)
 
 
 def test_preview_build_failure_never_starts_another_agent(source, monkeypatch):

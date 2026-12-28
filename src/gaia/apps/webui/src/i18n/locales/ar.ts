@@ -2849,6 +2849,7 @@ const messages: Messages = {
     'settings.repair.startPreview': 'بدء المعاينة',
     'settings.repair.previewBanner': 'معاينة الإصلاح',
     'settings.repair.previewError': 'فشلت المعاينة. أوقفها وتحقّق من أدوات البناء المحلية.',
+    'settings.repair.previewCleanupError': 'توقفت المعاينة، لكن GAIA لم يتمكن من حذف كل الملفات المؤقتة.',
     'settings.repair.openPreview': 'فتح المعاينة',
     'settings.repair.link': 'الحصول على رابط لمرة واحدة',
     'settings.repair.stop': 'إيقاف المعاينة',

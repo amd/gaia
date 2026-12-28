@@ -10,7 +10,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 from contextlib import closing
@@ -24,7 +23,12 @@ import httpx
 from gaia import developer_mode
 from gaia.engineering import checks, visual
 from gaia.engineering.candidate import current
-from gaia.engineering.isolation import isolated_profile, while_enabled
+from gaia.engineering.isolation import (
+    CleanupError,
+    isolated_profile,
+    temporary_directory,
+    while_enabled,
+)
 from gaia.gaiacpp_client import find_gaiacpp
 from gaia.utils import process_tree
 
@@ -285,7 +289,7 @@ class Preview:
         try:
             with (
                 while_enabled(require),
-                tempfile.TemporaryDirectory(prefix="gaia-preview-") as tmp,
+                temporary_directory("gaia-preview-") as tmp,
                 isolated_profile() as env,
             ):
                 folder = Path(tmp) / "source"
@@ -305,6 +309,13 @@ class Preview:
                 require()
                 self._set("starting")
                 self._serve(folder, env, native, require)
+        except CleanupError:
+            # Cancellation should never make a failed deletion look successful.
+            logging.getLogger(__name__).error(
+                "Could not remove temporary preview files"
+            )
+            self._set("failed", stage="cleanup")
+            return
         except Exception:
             if not self._cancel.is_set():
                 with self._lock:
@@ -321,10 +332,14 @@ class Preview:
             raise ValueError("Preview must start with a fresh profile")
         token = self._create_token(token_file)
         proc = _start_server(folder, env, port, native)
+        # A native chat may detach its own daemon. If the UI crashes we can
+        # no longer discover that helper from the parent at shutdown.
+        seen = {}
         try:
             deadline = time.monotonic() + START_TIMEOUT
             while proc.poll() is None and time.monotonic() < deadline:
                 require()
+                process_tree.sample_descendants(proc, seen)
                 try:
                     _launch_path(port, token)
                 except httpx.ConnectError:
@@ -341,7 +356,8 @@ class Preview:
                 require()
                 if proc.poll() is not None:
                     raise RuntimeError("Preview stopped unexpectedly")
+                process_tree.sample_descendants(proc, seen)
         finally:
             with self._lock:
                 self._link = None
-            process_tree.kill_tree(proc)
+            process_tree.kill_tree(proc, seen=seen)
