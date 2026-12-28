@@ -4604,6 +4604,37 @@ std::optional<std::string> toolFailure(const json& r) {
     return std::nullopt;
 }
 
+// What a failed call reported, without the parts a small edit to the command moves. Empty: it said nothing.
+std::string failureFingerprint(const std::string& tool, const json& result) {
+    std::string text;
+    if (const auto failure = toolFailure(result)) {
+        text = *failure;
+    } else {
+        // A program names its error on the last line it prints.
+        for (const char* stream : {"stderr", "stdout"}) {
+            if (!result.is_object() || !result.contains(stream) || !result[stream].is_string()) continue;
+            std::istringstream lines(result[stream].get<std::string>());
+            for (std::string line; std::getline(lines, line);) {
+                if (line.find_first_not_of(" \t\r") != std::string::npos) text = line;
+            }
+            if (!text.empty()) break;
+        }
+    }
+    if (text.empty()) return "";
+    text.resize(utf8Boundary(text, (std::min)(text.size(), size_t{400})));
+    static const std::regex moves(R"(\bline \d+|:\d+(?=:)|gaia_shell_\w+|\b\d+(?:\.\d+)?m?s\b)");
+    return tool + '\n' + std::regex_replace(text, moves, "");
+}
+
+constexpr int kSameFailureNote = 3;  // told at this many, and again at each multiple
+
+std::string sameFailureNote(int times) {
+    return "\n[" + std::to_string(times) +
+           " calls in this request have failed with this same error, so small changes to the same attempt are not "
+           "fixing it. Look at what causes it first: print the value or open the file the error names. Then try a "
+           "different approach. If you can't get past it, say what failed and what is unfinished.]";
+}
+
 // Steps-left levels at which the model hears about its budget. The fraction
 // keeps a level from firing early on a budget too small to hold it.
 struct BudgetLevel {
@@ -5271,6 +5302,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     detail::VisibleFileReads fileReads;
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
+    std::map<std::string, int> sameFailures;  // times each failure was seen this turn
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
     auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
@@ -5292,6 +5324,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             } else if (call.name != "bash_execute" || !call.succeeded || !isStandaloneTestRun(call.args, result)) {
                 coding.stop();
             }
+        }
+        if (call.executed && !call.ok()) {
+            const std::string failure = failureFingerprint(call.name, result);
+            const int times = failure.empty() ? 0 : ++sameFailures[failure];
+            if (times > 0 && times % kSameFailureNote == 0) msg.content += sameFailureNote(times);
         }
         messages.push_back(std::move(msg));
     };
