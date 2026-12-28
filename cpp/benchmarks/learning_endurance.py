@@ -135,7 +135,7 @@ def payload(i, cycles):
     )
 
 
-def inflate(home, sessions, cycles):
+def inflate(home, sessions, cycles, *, busy=False):
     """Create ordinary old chats plus distractors in 67 projects and the hot scope.
 
     Sessions are distinct. Use a bounded number of active routines and signals
@@ -221,11 +221,37 @@ def inflate(home, sessions, cycles):
                         session,
                     ),
                 )
+        if busy:
+            # Worst case for looking up the current chat. All old chats
+            # share its workflow and none of them is the current session.
+            # Mark them failed so they can never approve a shortcut.
+            scope = db.execute(
+                "SELECT scope FROM gaiacpp_prompt_trials LIMIT 1"
+            ).fetchone()
+            if not scope:
+                raise RuntimeError("The file-read seed did not create a prompt history")
+            db.execute(
+                "INSERT INTO gaiacpp_prompt_trials "
+                "SELECT id,?,0,1,1,2,5000,500,1000,0,0,0 FROM conversations "
+                "WHERE session_id LIKE 'old-%' AND role='user'",
+                (scope[0],),
+            )
+            if db.execute("SELECT changes()").fetchone()[0] != sessions:
+                raise RuntimeError(
+                    "The active scope must contain every simulated trial"
+                )
+        indexed = bool(
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_conv_session'"
+            ).fetchone()
+        )
         db.commit()
         if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise RuntimeError("Invalid fixture database")
     return dict(
         seeded_sessions=sessions,
+        same_workflow_trials=sessions if busy else 0,
+        session_index=indexed,
         seeded_messages=2 * sessions,
         seeded_text_bytes=text_bytes,
         seeded_words=words,
@@ -252,6 +278,11 @@ def sent(messages):
 
 def run(args):
     binary = args.binary.resolve(strict=True)
+    busy = getattr(args, "busy", 0)
+    if not 0 <= busy <= 100 or (busy and args.port):
+        raise ValueError(
+            "Busy-profile measurements require a scripted responder and 1 to 100 file checks"
+        )
     with (
         tempfile.TemporaryDirectory(prefix="gaia-endurance-") as temp,
         args.output.open("x", encoding="utf8") as stream,
@@ -306,6 +337,16 @@ def run(args):
                 if not messages:
                     raise RuntimeError(f"Missing prompt for {name}")
                 actual = sent(messages)
+                if name == "same-workflow":
+                    trace = event["performance"]["conversation"]
+                    calls = [t["name"] for s in trace for t in s["content"]["tools"]]
+                    if (
+                        "file_read" not in calls
+                        or event.get("learning", {}).get("profile") != "reads"
+                    ):
+                        raise ValueError(
+                            "The benchmark did not use the intended workflow"
+                        )
                 row["system_bytes"] = sum(
                     len(str(m["content"]).encode())
                     for m in messages
@@ -356,7 +397,21 @@ def run(args):
                     ("alpha-archive", "Resume learning."),
                 ):
                     turn(home, "seed", workspace, question, None, **fields)
-                save("fixture", **fields, **inflate(home, size, args.cycles))
+                save(
+                    "fixture",
+                    **fields,
+                    **inflate(home, size, args.cycles, busy=bool(busy)),
+                )
+                for job in range(busy):
+                    turn(
+                        home,
+                        "same-workflow",
+                        "alpha-archive",
+                        "Read agenda.txt. Find the next meeting day in this file.",
+                        "none",
+                        trial=job,
+                        **fields,
+                    )
                 for case in CASES:
                     turn(home, *case, **fields)
                 with closing(sqlite3.connect(home / "memory.db")) as db:
@@ -377,6 +432,12 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--port", type=int)
+    parser.add_argument(
+        "--busy",
+        type=int,
+        default=0,
+        help="Seed every historical trial in the file-read workflow and time this many new file requests",
+    )
     parser.add_argument("--sizes", type=int, nargs="+", default=[0, 1000, 100000])
     parser.add_argument("--cycles", type=int, default=16)
     parser.add_argument("--repeats", type=int, default=1)

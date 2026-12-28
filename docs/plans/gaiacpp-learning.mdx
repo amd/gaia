@@ -127,6 +127,23 @@ A compact reference lets feedback in an older chat reach the same revision
 after snapshots expire. Chat history itself still uses space. Emptying
 a library and deleting all conversations have different consequences.
 
+An explicit preference wins over incidental requests. Weaker inferences
+require two different saved chats and expire after 30 days. Repeating
+a choice in one chat supplies one vote. A reset also blocks an older
+in-flight turn from restoring the old preference after the reset.
+
+For example, “stop using Yarn” cancels a previous choice of package
+manager. “Use npm just today” leaves the standing choice alone. A report
+can use both an executive summary and source citations, since these
+preferences can coexist. A current request to avoid diagrams takes
+precedence over a preference for explanations with diagrams.
+
+The native store maintains the same index on conversation session IDs as
+the Python store. Older native profiles create it once. It lets Gaia find
+the current conversation directly when retrieving a prompt revision,
+expiring a usage record or reviewing a correction. The index adds disk
+space and one-time setup work. It contains no new conversation text.
+
 The controller checks a few examples locally. It keeps the transcript out
 of the system prompt. A preference reminder has up to 280
 bytes of advice plus its label, including a possible test-first suggestion.
@@ -143,6 +160,25 @@ checked on saved examples from different sessions. The next independent
 answer is obtained without showing the candidate prediction. Matching
 examples must have different inputs and more than one distinct answer.
 A successful, repeatable candidate can run without calling the model.
+
+Here is why matching fields alone is insufficient. The last reading in
+a sorted list always looks like the maximum. If the next list is
+`[27, 102, 91]`, that shortcut gives 91. Gaia checks for a new order,
+repeated values, unseen signs or zeros, blank text, new boolean values and
+large changes in the number of rows. For such a change it asks for an
+independent answer before reusing a prediction. If the answer is 102, Gaia
+withdraws the shortcut and can try a new program on later work. Two extra
+confirmed examples can extend the four examples that approved the program.
+Beyond six examples, new patterns still need independent checks. This
+comparison happens locally and sends no old data to the model.
+
+The same check considers up to sixteen numbers and quoted labels in the
+request. For “sum charges strictly below 50”, an example with 50 in an
+unrelated column does not establish how to handle a charge of 50. When
+that value first occurs in the charge column, Gaia asks for a fresh answer.
+This also checks the first time values cross the cutoff. Errors involving
+combinations of previously seen values can still look ordinary.
+
 After eight local uses the next opportunity is a fresh comparison.
 A disagreement or runtime error withdraws the program. Repeated failures
 retire it and a new set of observations can restart learning.
@@ -192,6 +228,36 @@ guarantees a correct result. Agreement on a repeated task can also be
 wrong. The experiments use matched inputs and separate graders to measure
 actual success.
 
+Ask “Rank my skills by reliability” or “Rank my skills by frequency.”
+Each page contains up to twelve entries. The inspection tool also accepts
+`durability`, `usefulness` or `overall` and returns a position for the
+next page. A short digest of the task and its first retained example
+distinguishes a relearned skill from one you removed. The version number
+by itself can repeat. If the same task returns, a stale deletion command
+cannot erase the replacement. To retire a particular
+lesson immediately, copy its name and version from the list and send
+`Forget learned skill NAME version 2.` with the actual name and number.
+Only an exact, unambiguous and current match removes that learned record.
+The chat, your files and other lessons remain.
+
+### Does memory get confused or keep growing?
+
+In a replay of 12,199 saved chats across 64 folders, the native agent
+used 330 separate processes and passed all 6,999 checks of which advice
+should appear. A change of mind in one folder stayed in that folder.
+The largest system message stayed at 16,015 bytes. SQLite grew to 71.9 MB,
+of which 49.2 MB was chat text. There were 128 preference records at the
+end. The script played the model so we could inspect the exact instructions
+it received. A real model can still misunderstand good advice.
+
+Timing from request to first contact with the responder changed from
+136 to 138 ms at the median between the first and last quarters. The
+95th percentile fell from 246 to 229 ms. Both reflect the load on the
+shared machine. The report also shows a separate 4,063-chat workload
+whose slower requests got worse. The practical limit includes available
+disk space, the cost of storing conversations and what happens when
+substantially different projects reuse the same path.
+
 ### Repeating the stress tests
 
 The drivers in `cpp/benchmarks` write separate JSON lines for practice,
@@ -204,8 +270,15 @@ paired trials and records the executable digest.
 | Question | Driver and main options |
 | --- | --- |
 | How large can a profile get? | `learning_endurance.py BINARY --sizes 0 1000 100000 250000 1000000 --output scale.jsonl` uses an instrumented responder. Add `--port PORT` for real inference on the same kinds of prepared histories. Leave several GB free. |
+| What happens when all old tasks resemble this one? | `learning_endurance.py BINARY --sizes 100000 --cycles 2 --busy 16 --output busy.jsonl` puts every earlier attempt under the same workflow. The new requests start fresh chats in separate processes with a scripted responder. |
+| Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |
+| Can frequent corrections overwhelm old choices? | Add `--mixed --rounds 200 --workspaces 64 --restart 37 --cycles 48` to `learning_lifetime.py BINARY --output heavy.jsonl` for the 12,199-chat replay. |
+| Will a busy project pull in unrelated habits? | `learning_lifetime.py BINARY --rounds 8 --workspaces 4 --restart 17 --output lifetime.jsonl` saves all 251 chats through the sidecar with a scripted responder. Use 128 rounds, 32 workspaces, a restart every 31 chats and `--cycles 48` for a longer test. |
+| Will an overfitted tool be withdrawn? | `learning_interference.py BINARY --output shift.jsonl` interleaves ten deliberately misleading sets of examples, nine processes and 80 graded checks. A scripted teacher supplies the bad programs and possible repairs. Add `--port PORT` to give Qwen4 all four stages after the controlled setup, including code repair. Use `--boundaries` to run four additional threshold and label challenges separately. |
 | Can a tool transfer to new data? | `learning_transforms.py BINARY --port PORT --seed 31257 --repeats 6 --output tools.jsonl` gives each of 12 operations four examples and six new inputs. |
+| How quickly does practice help? | `learning_suite.py BINARY --port PORT --balanced --paired-summary --checkpoints 0 2 5 --repeats 4 --seed 88121 --output suite.jsonl` scores the same 40 requests at three points across ten families. Only first and last scores contribute to the main comparison. |
 | Can a workflow handle changes? | `learning_advanced.py BINARY --port PORT --seed 92261 --repeats 3 --output advanced.jsonl` covers the original 85. For all 108, pass the distinct union of `TASKS`, `FOLLOWUPS` and `HANDOFF_TRANSFER` using `--tasks`. |
+| Can it work on everyday documents or maintain a repository? | Run `learning_everyday.py` through the bridge with `--source ROOT --packet PRIVATE_FILE --output RESULTS`. For the nine supported maintenance tasks add `--suite developer --fixtures FIXTURES --tools TOOLS`. |
 | Can a developer build on earlier work? | Run `learning_coding.py` through `learning_bridge.py` with the public [AI PC Evals repository](https://github.com/amd/ai-pc-evals) and its pinned project fixtures. Checkers run separately from the agent. This is a local paired experiment. |
 | Can a script adapt when the question changes? | Run `learning_projects.py` through the same bridge. Supply public CSVs using `--data`. The fresh copy sees the data, the second sees the same data plus the previous scripts, and the third sees both plus its saved memory. |
 
@@ -216,11 +289,24 @@ host. Candidate work runs in a new network-isolated project with no user
 home mounted. Only that disposable experiment grants routine editing and
 shell approvals automatically.
 
+For the local review of public AI PC inputs, keep the measurements out
+of sight while reviewing the shuffled packet. Compare each answer with
+the request and original files. Check required artifacts, any unintended
+edits and any missing information. Record one JSON line per response
+with its `tag`, `task`, boolean `passed` and a brief `reason`. Call
+`learning_everyday.reviewed(receipts, verdicts, output)` with three
+different `Path` objects. Incomplete or duplicate reviews fail. A correct
+answer cannot rescue an agent failure. This is a local assessment, separate
+from the official AI PC Evals scoring process. The driver gives each task
+a clean copy at the same workspace path to test both reuse and interference.
+
 The service project uses [NYC 311](https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9)
 for February 1, 2025. The first 4,000 rows in key order include missing
 closing times. The flight projects use the original flights, weather and
 planes tables from [nycflights13](https://github.com/tidyverse/nycflights13/tree/df98ef215aa8216fe0838a0b8ac5bada646d814c/data).
-Export UTF-8 CSV with column names and blanks for missing fields.
+With `pyreadr` and `pandas` available, run
+`python cpp/benchmarks/learning_public_data.py DIRECTORY` to fetch and
+export UTF-8 CSV with blanks for missing fields.
 Each run records input digests because the public records can change.
 
 ## What can run today

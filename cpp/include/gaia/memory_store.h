@@ -209,11 +209,17 @@ public:
 
     /// A key is the digest of the operation, input shape and output contract.
     RoutineSnapshot routine(const std::string& scope, const std::string& key, std::int64_t epoch);
+    /// Recheck deletion, folder pause and revision together without reading prior chat text.
+    bool routineCurrent(const std::string& scope, const std::string& key, std::int64_t expected,
+                        const std::string& session, const std::string& folder, std::int64_t epoch);
     bool saveRoutine(const std::string& scope, const std::string& key, std::int64_t expected,
                      const std::string& session, std::int64_t request, std::int64_t answer,
                      std::int64_t epoch, const json& state, bool example);
     bool rejectLastRoutine(const std::string& scope, const std::string& session, std::int64_t epoch);
     json listRoutines(const std::string& scope, std::int64_t epoch);
+    /// Forget only the inspected routine while its owner and head are still current.
+    bool forgetRoutine(const std::string& scope, const std::string& key, std::int64_t expected,
+                       const std::string& session, const std::string& folder, std::int64_t epoch);
 
     /// Locally reviewed pure programs. A missing name lists the current heads.
     json learnedPrograms(const std::string& scope, const std::string& name, std::int64_t epoch);

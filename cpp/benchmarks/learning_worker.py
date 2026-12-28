@@ -39,6 +39,21 @@ ALLOWED = [
 ]
 
 
+def permissions(surface):
+    if surface == "project":
+        return list(ALLOWED)
+    reads = ["file_read", "list_files", "file_search"]
+    if surface == "read":
+        return reads
+    if surface == "documents":
+        return reads + ["list_indexed_documents", "query_documents"]
+    if surface == "write":
+        return reads + ["file_edit", "file_write"]
+    if surface == "compute":
+        return reads + ["file_edit", "file_write", "bash_execute", "run_script"]
+    raise ValueError("Unknown benchmark tool set")
+
+
 def main():
     if not Path("/bench/request").is_file() or not Path("/project").is_dir():
         raise RuntimeError("Only run inside the benchmark sandbox")
@@ -47,12 +62,19 @@ def main():
     resource.setrlimit(resource.RLIMIT_FSIZE, (256 << 20, 256 << 20))
     job = json.loads(Path("/bench/request").read_text(encoding="utf8"))
     approvals = []
+    surface = job.get("surface", "project")
+    enabled = permissions(surface)
+    docs = (
+        [str(f) for f in Path("/project").glob("*.pdf")]
+        if surface == "documents"
+        else []
+    )
 
     def allow(card):
         # Only within the disposable no-network namespace. The user's home,
         # projects and connectors are never mounted. Personal requests fail.
         name = card.get("action")
-        ok = name in ALLOWED and not card.get("needs_person")
+        ok = name in enabled and not card.get("needs_person")
         approvals.append([name, bool(ok)])
         return bool(ok)
 
@@ -68,7 +90,7 @@ def main():
                 MODEL,
                 Path("/state"),
                 None if job["learn"] else False,
-                tools=ALLOWED,
+                tools=enabled,
             ) as agent:
                 start = time.perf_counter()
                 event = query(
@@ -76,6 +98,7 @@ def main():
                     Path("/project"),
                     job["prompt"],
                     session=job.get("session"),
+                    documents=docs,
                     max_steps=job["steps"],
                     on_confirmation=allow,
                     collect_metered_failures=True,

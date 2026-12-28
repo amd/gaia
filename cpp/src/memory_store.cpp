@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     timestamp   TEXT NOT NULL,
     consolidated_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_conv_session ON conversations(session_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts USING fts5(
     content,
     content=conversations,
@@ -421,7 +422,14 @@ void ensureSchema(Database& db) {
         complete = complete && db.tableExists(t);
     }
     for (const auto& c : kAddedColumns) complete = complete && db.columnExists(c.table, c.name);
-    if (complete) return;  // opening never takes the write lock once the tables and columns are there
+    // The Python store already has this index. Older native profiles can
+    // have all the tables but still scan every prior chat when retrieving
+    // a prompt pin, applying a correction or expiring a usage receipt.
+    if (complete) {
+        auto index = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='conversations' "
+                                "AND name='idx_conv_session'");
+        if (index.step()) return;  // A current store opens without taking the write lock.
+    }
     Transaction txn(db, Transaction::Behavior::Immediate);
     db.execute(kSharedSchema);
     // An older stamp stays: the same migrations also rewrite rows, which the Python store still has to do.
@@ -1484,8 +1492,14 @@ std::vector<UserSignal> MemoryStore::userSignals(const std::string& scope, std::
     if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_user_signals")) return result;
     // At most six corrections and two incidental signals for each of
     // fifteen slots. Busy style history must not obscure a runner choice.
-    auto q = db_->prepare("SELECT slot,choice,direct,session FROM gaiacpp_user_signals "
-                          "WHERE scope=? ORDER BY request DESC LIMIT 128");
+    // Repeated incidental requests are a weak indication of present
+    // intent. Expire them after 30 days. Direct choices survive until a
+    // correction, deletion or reset. Never treat a stale hint as policy.
+    auto q = db_->prepare("SELECT CASE WHEN s.slot='report' AND s.choice='evidence' THEN 'sources' ELSE s.slot END,"
+                          "s.choice,s.direct,s.session FROM gaiacpp_user_signals s "
+                          "JOIN conversations u ON u.id=s.request WHERE s.scope=? AND "
+                          "(s.direct=1 OR datetime(u.timestamp)>=datetime('now','-30 days')) "
+                          "ORDER BY s.request DESC,s.slot LIMIT 128");
     q.bindAll(scope);
     while (q.step())
         result.push_back({q.columnText(0), q.columnText(1), q.columnInt(2) != 0, q.columnText(3)});
@@ -1531,6 +1545,20 @@ bool MemoryStore::saveUserSignals(const std::string& scope, std::int64_t epoch, 
                          "SELECT MAX(request) FROM gaiacpp_user_signals WHERE scope=? AND request<?)")
                 .bindAll(scope, scope, request).execute();
             continue;
+        }
+        // A delayed save of a pre-reset observation must not become
+        // visible again when the reset's chat is later deleted.
+        auto reset = db_->prepare("SELECT 1 FROM gaiacpp_user_signals WHERE scope=? "
+                                  "AND (slot=? OR slot='all') AND choice='reset' AND request>? LIMIT 1");
+        if (reset.bindAll(scope, s.slot, request).step()) continue;
+        if (!s.direct) {
+            // A single long conversation gets one vote per preference.
+            // Repeating a choice there must not evict another chat's vote.
+            auto duplicate = db_->prepare("SELECT 1 FROM gaiacpp_user_signals WHERE scope=? AND slot=? "
+                                          "AND session=? AND direct=0 AND request>=? LIMIT 1");
+            if (duplicate.bindAll(scope, s.slot, session, request).step()) continue;
+            db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND slot=? AND session=? AND direct=0")
+                .bindAll(scope, s.slot, session).execute();
         }
         if (s.choice == "reset") {
             db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND (slot=? OR ?='all') AND request<?")
@@ -1606,6 +1634,24 @@ std::int64_t routineHead(Database& db, const std::string& scope, const std::stri
 }
 }  // namespace
 
+bool MemoryStore::routineCurrent(const std::string& scope, const std::string& key, std::int64_t expected,
+                                 const std::string& session, const std::string& folder, std::int64_t epoch) {
+    if (scope.empty() || folder.empty() || session.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_);
+    if (eraseCountOf(*db_) != epoch ||
+        db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id=?").bindAll(session).step()) return false;
+    if (!db_->tableExists("gaiacpp_routines")) return !expected;
+    if (key != "preference" || scope != folder) {
+        auto policy = db_->prepare("SELECT state FROM gaiacpp_routines WHERE scope=? AND task='preference' "
+                                   "ORDER BY id DESC LIMIT 1");
+        if (policy.bindAll(folder).step() && json::parse(policy.columnText(0)).value("paused", false)) return false;
+    }
+    const bool matches = key.empty() ? !expected : routineHead(*db_, scope, key) == expected;
+    tx.commit();
+    return matches;
+}
+
 RoutineSnapshot MemoryStore::routine(const std::string& scope, const std::string& key, std::int64_t epoch) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_);
@@ -1615,9 +1661,14 @@ RoutineSnapshot MemoryStore::routine(const std::string& scope, const std::string
     if (!q.bindAll(scope, key).step()) return {};
     out.id = q.columnInt64(0);
     out.state = json::parse(q.columnText(1));
-    auto samples = db_->prepare(
-        "SELECT r.session,u.content,a.content FROM gaiacpp_routines r "
-        "JOIN conversations u ON r.request=u.id JOIN conversations a ON r.answer=a.id "
+    // Only the restricted interpreter needs actual demonstrations. File,
+    // script and code advice need the session IDs, never old file contents.
+    const bool replay = out.state.value("kind", "") == "transform";
+    const std::string select = replay
+        ? "SELECT r.session,u.content,a.content FROM gaiacpp_routines r "
+          "JOIN conversations u ON r.request=u.id JOIN conversations a ON r.answer=a.id "
+        : "SELECT r.session,'','' FROM gaiacpp_routines r ";
+    auto samples = db_->prepare(select +
         "WHERE r.scope=? AND r.task=? AND r.example=1 AND r.request>=? ORDER BY r.id DESC LIMIT ?");
     samples.bindAll(scope, key, out.state.value("start", 0LL), std::clamp(out.state.value("window", 6), 2, 6));
     while (samples.step()) out.examples.push_back({samples.columnText(0), samples.columnText(1), samples.columnText(2)});
@@ -1709,18 +1760,39 @@ bool MemoryStore::rejectLastRoutine(const std::string& scope, const std::string&
     return rejected;
 }
 
+bool MemoryStore::forgetRoutine(const std::string& scope, const std::string& key, std::int64_t expected,
+                                const std::string& session, const std::string& folder, std::int64_t epoch) {
+    if (key.empty() || key == "preference" || !expected || scope.empty() || folder.empty() || session.empty())
+        return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_routines") ||
+        db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id=?").bindAll(session).step() ||
+        routineHead(*db_,scope,key) != expected) return false;
+    auto policy = db_->prepare("SELECT state FROM gaiacpp_routines WHERE scope=? AND task='preference' "
+                               "ORDER BY id DESC LIMIT 1");
+    if (policy.bindAll(folder).step() && json::parse(policy.columnText(0)).value("paused",false)) return false;
+    db_->prepare("DELETE FROM gaiacpp_routines WHERE scope=? AND task=?").bindAll(scope,key).execute();
+    tx.commit();
+    return true;
+}
+
 json MemoryStore::listRoutines(const std::string& scope, std::int64_t epoch) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_);
     json result = json::array();
     if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_routines")) return result;
-    auto q = db_->prepare("SELECT r.state,h.n FROM gaiacpp_routines r JOIN (SELECT MAX(id) AS head, "
+    auto q = db_->prepare("SELECT r.state,h.n,r.task,r.id,h.origin FROM gaiacpp_routines r JOIN (SELECT MAX(id) AS head, "
+                          "COALESCE(MIN(CASE WHEN example=1 THEN id END),MIN(id)) AS origin, "
                           "COUNT(DISTINCT session) AS n FROM gaiacpp_routines WHERE scope=? GROUP BY task) h "
                           "ON r.id=h.head WHERE revision>0 ORDER BY r.id DESC LIMIT 512");
     q.bindAll(scope);
     while (q.step()) {
         auto state = json::parse(q.columnText(0));
         state["sessions"] = q.columnInt(1);
+        state["task_key"] = q.columnText(2);
+        state["head_id"] = q.columnInt64(3);
+        state["origin_id"] = q.columnInt64(4);
         result.push_back(std::move(state));
     }
     tx.commit();

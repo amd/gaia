@@ -119,7 +119,8 @@ def main():
     parser.add_argument("--port", required=True, type=int)
     parser.add_argument("--distro", default="Ubuntu")
     parser.add_argument(
-        "script", choices=["learning_coding.py", "learning_projects.py"]
+        "script",
+        choices=["learning_coding.py", "learning_projects.py", "learning_everyday.py"],
     )
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()

@@ -371,7 +371,7 @@ std::optional<std::pair<std::string, json>> GaiaAgent::initialRead(size_t index)
     return std::nullopt;
 }
 
-std::optional<json> GaiaAgent::requestedDocumentQuery() const {
+std::optional<json> GaiaAgent::requestedDocumentQuery(bool repairingPath) const {
     if (!docs_ || turnRequest().size() > 768) return std::nullopt;
     // Ordering the fields within a citation is not ordering tool calls.
     // Keep every other clause, including a restriction elsewhere in the request.
@@ -391,7 +391,11 @@ std::optional<json> GaiaAgent::requestedDocumentQuery() const {
     const bool leading = std::regex_search(turnRequest(), match, command);
     if (!leading && !std::regex_search(turnRequest(), match, direct)) return std::nullopt;
     const auto indexed = docs_->files();
-    if (indexed.size() != 1 || indexed.begin()->second > 5 || namedFiles(turnRequest()).size() != 1 ||
+    // Preparing evidence before inference requires a small document.
+    // Repairing an already requested search keeps its query and retrieval
+    // limit. It does not make a large document complete.
+    if (indexed.size() != 1 || (!repairingPath && indexed.begin()->second > 5) ||
+        namedFiles(turnRequest()).size() != 1 ||
         fs::u8path(indexed.begin()->first).filename().u8string() != match[1].str()) return std::nullopt;
     // The question comes from the current request, never a prior turn.
     return json{{"file", match[1].str()}, {"query", leading ? match.suffix().str() : turnRequest()}};
@@ -406,7 +410,7 @@ void GaiaAgent::coachDocumentFilter(const std::string& name, const json& args, j
         result.contains("cancelled") || result.contains("not_executed") || result.contains("executed") ||
         result.contains("truncated") || result.contains("pages_without_text")) return;
     const auto indexed = docs_->files();
-    if (indexed.size() != 1 || indexed.begin()->second > 5) return;
+    if (indexed.size() != 1) return;
     const auto& path = indexed.begin()->first;
     const auto file = fs::u8path(path).filename().u8string();
     const auto names = namedFiles(turnRequest());
@@ -423,7 +427,7 @@ void GaiaAgent::coachDocumentFilter(const std::string& name, const json& args, j
         // Offer the user's output constraint only after a learned query
         // or an in-turn path repair delivered the complete named source.
         // Partial or cumulative coverage cannot support "all ... here".
-        if (!t.documentHint && (t.active.id || t.retriedDocumentFilter) &&
+        if (indexed.begin()->second <= 5 && !t.documentHint && (t.active.id || t.retriedDocumentFilter) &&
             coveredDocument_ == file && result.at("results").size() == indexed.begin()->second &&
             options_.answerSchema.empty() && reviewedSourceOnly("") && !pendingFollowupCount() &&
             !result.contains("workflow_note") && !result.contains("filter_correction")) {
@@ -464,7 +468,7 @@ void GaiaAgent::coachDocumentFilter(const std::string& name, const json& args, j
 #endif
     if (!same || t.retriedDocumentFilter || (args.contains("literal") && args.at("literal") != false) ||
         (args.contains("evaluate") && args.at("evaluate") != false) ||
-        !requestedDocumentQuery() || !tools().isEnabled(name) || !tools().isListed(name) ||
+        !requestedDocumentQuery(/*repairingPath=*/true) || !tools().isEnabled(name) || !tools().isListed(name) ||
         tools().isWithheld(name) || pendingFollowupCount() || isCancelled()) return;
     auto corrected = args;
     corrected["exact_file"] = path;
@@ -479,6 +483,10 @@ void GaiaAgent::coachDocumentFilter(const std::string& name, const json& args, j
     }
     retried["filter_correction"] = "The first exact_file matched no path. Retried once with the exact indexed "
                                    "path of the same requested document.";
+    if (indexed.begin()->second > 5 && retried.contains("results") && retried.at("results").is_array() &&
+        retried.at("results").size() < indexed.begin()->second)
+        retried["filter_correction"] = retried.at("filter_correction").get<std::string>() +
+            " These passages cover only part of the document. Check any unresolved items separately.";
     result = std::move(retried);
 }
 

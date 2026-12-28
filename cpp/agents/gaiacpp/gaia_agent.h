@@ -983,7 +983,7 @@ private:
     bool promptLive() const;
     bool usesLearnedActions() const;
     void coachLoop(const std::string& name, const json& args, json& result);
-    std::optional<json> requestedDocumentQuery() const;
+    std::optional<json> requestedDocumentQuery(bool repairingPath = false) const;
     void coachDocumentFilter(const std::string& name, const json& args, json& result);
     std::string promptScope(const std::string& profile) const;
     struct PromptSession {

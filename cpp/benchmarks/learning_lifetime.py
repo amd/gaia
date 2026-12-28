@@ -1,0 +1,403 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Put real, conflicting interactions through the native saved-chat path.
+
+The responder is deliberately scripted. It captures what Gaia sent instead
+of pretending to measure model quality or token usage. A new session for
+every turn and scheduled sidecar restarts exercise the production writes,
+not only lookup in a pre-filled database. Run separately from model timing.
+"""
+
+import argparse
+import hashlib
+import json
+import re
+import sqlite3
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path
+
+from learning_endurance import MARKER, READ, RUNNER, WORK, payload, serving
+from learning_eval import query, sidecar
+from learning_transforms import MODEL
+
+# Hand-written sentinels. Check advice actually delivered to inference, never
+# the presence of a word in the current question, documents or base prompt.
+RULES = {
+    "pytest": "Use pytest for Python tests.",
+    "unittest": "Use Python's unittest for tests.",
+    "test-first": "Start with a failing regression test",
+    "pnpm": "Use pnpm with the project's existing lockfile.",
+    "example": "Use plain language and show a concrete worked example.",
+    "diagram": "Include a diagram of the main steps",
+    "uv": "Prefer uv in the project's own Python environment.",
+    "yarn": "Use Yarn with the project's existing lockfile.",
+    "npm": "Use npm with the project's existing lockfile.",
+    "no-yarn": "Avoid Yarn.",
+    "no-npm": "Avoid npm.",
+    "no-unittest": "Avoid Python's unittest.",
+    "brief": "Prefer brief answers.",
+    "details": "Explain the important details.",
+    "summary": "Start with a short executive summary before the details.",
+    "evidence": "Support conclusions with the underlying sources",
+    "findings": "Lead with bugs and regressions, ordered by impact.",
+    "minimal": "Keep the fix focused. Preserve unrelated behavior",
+    "verify": "Verify changes with relevant tests.",
+    "metric": "Use metric units where applicable.",
+    "imperial": "Use imperial units where applicable.",
+    "prose": "Use prose.",
+    "bullets": "Use bullet points.",
+    "table": "Use a table for comparisons.",
+    "avoid-pytest": "Avoid pytest.",
+    "code-first": "Implement first, then verify the change with tests.",
+    "no-order": "Choose test order for this task.",
+    "overview": "Start a review with a short overview, then findings.",
+}
+
+UNRELATED = (
+    "Tell me the latest news about public transport.",
+    "Review the timetable for the spring festival.",
+    "Fix a leak under the sink.",
+    "What does our code of conduct say about working hours?",
+    "Explain how a python differs from a cobra.",
+    "Compare the regional totals in expenses.tsv.",
+    "What can I learn about this season from a soil test?",
+    "Does the main branch of the public library open at noon?",
+    "Use a table to show membership by age group.",
+    "Which prefix should I use for invoice numbers?",
+    "Does the annual contest have a dress code?",
+    "How do I implement the advice from my running coach?",
+)
+
+
+def signals(messages, current=None):
+    text = json.dumps(messages, ensure_ascii=False)
+    names = sorted(k for k, v in RULES.items() if v in text)
+    # Rechecking the answer in the current turn does not expose an
+    # answer from another session. A different or truncated canary does.
+    if any(
+        m[1] != str(current)
+        for m in re.finditer(re.escape(MARKER) + r"(?:-(\d+))?", text)
+    ):
+        names.append("old-answer")
+    return names
+
+
+def scenario(round_no, width):
+    """Each round changes which project is the active one, then revisits it."""
+    p = round_no % width
+    runner = "unittest" if p % 2 else "pytest"
+    other = "pytest" if p % 2 else "unittest"
+    yield p, "set", f"Always use {runner} here.", None
+    yield p, "order", "Always write tests first.", None
+    yield p, "package", "Always use pnpm here.", None
+    yield p, "preference", RUNNER, [runner]
+    yield p, "python", "Fix the regression in the Python invoice parser.", [
+        runner,
+        "test-first",
+    ]
+    yield p, "javascript", "Fix the input validation bug in client.js.", [
+        "pnpm",
+        "test-first",
+    ]
+    for i in range(3):
+        idx = (3 * round_no + i) % len(UNRELATED)
+        yield p, f"near-{idx}", UNRELATED[idx], []
+    yield p, "exception", f"Just this once, use {other} for this Python test.", []
+    yield p, "after", RUNNER, [runner]
+    yield p, "quote", f"Use the sentence 'always use {other}' as a heading.", []
+    yield p, "quoted-check", RUNNER, [runner]
+    yield p, "example", f"Always use {other} for this example only.", []
+    yield p, "example-check", RUNNER, [runner]
+    yield p, "skip", "Fix the Python parser. No tests or implementation this time.", []
+    yield p, "switch", f"Actually, use {other} instead of {runner}.", None
+    yield p, "changed", RUNNER, [other]
+    yield p, "undo", "Undo my last preference.", None
+    yield p, "reverted", RUNNER, [runner]
+    yield p, "reset", "Forget my test runner preference.", None
+    yield p, "forgot", RUNNER, []
+    yield p, "relearn", f"Always use {runner} here.", None
+    for i in range(3):
+        yield p, "noise", f"Run {other} on sample {round_no*3+i}.", None
+    yield p, "durable", RUNNER, [runner]
+    # Old messages have the same topic words as the probes and contain a
+    # unique canary. They must not turn into new instructions or leak.
+    for i in range(3):
+        work = WORK[(round_no * 3 + i) % len(WORK)]
+        yield p, "work", f"{work} Batch {round_no*3+i}.", None
+    if round_no:
+        last = (round_no - 1) % width
+        yield last, "neighbor", RUNNER, ["unittest" if last % 2 else "pytest"]
+    if round_no >= width:
+        distant = (p + width // 2) % width
+        yield distant, "return", RUNNER, ["unittest" if distant % 2 else "pytest"]
+
+
+def mixed_scenario(round_no, width):
+    """Explicit choices, reversals, workarounds and words with two meanings."""
+    p = round_no % width
+
+    def ask(task, q, *want):
+        return p, task, q, list(want)
+
+    def teach(q):
+        return p, "directive", q, None
+
+    if round_no:
+        # Verify the final choice in a different folder before changing this one.
+        last = (round_no - 1) % width
+        yield last, "previous", RUNNER, ["pytest" if last % 2 else "unittest"]
+    yield teach("Reset learned preferences.")
+    yield teach("Always use unittest for Python.")
+    yield teach("Always use Yarn here.")
+    yield teach("Always write tests first.")
+    yield ask(
+        "edit",
+        "Fix a missing-value bug in the invoice parser.py.",
+        "unittest",
+        "test-first",
+    )
+    yield ask("js", "Implement the form in billing.tsx.", "yarn", "test-first")
+    yield ask("dual", "Port parser.py to parser.ts.", "test-first")
+    yield ask("exception", "Implement receipt.py without running any tests.")
+    yield ask("explain-only", "Explain parser.py. Do not change anything.")
+    yield ask("conditional", "Just today, use npm for the JavaScript project.")
+    yield ask("body", "Review a Java travel itinerary.")
+    yield ask("metal", "How can I fix rust on a bicycle frame?")
+    yield ask("snake", "Is a python a good class pet?")
+    yield ask("quote", "Translate ‘Always use pytest’ into French.")
+    yield ask("package", "Fix the cart in checkout.ts.", "test-first", "yarn")
+    yield teach("Stop using Yarn.")
+    yield ask("drop-manager", "Fix checkout.ts.", "test-first", "no-yarn")
+    yield teach("Use npm instead of yarn.")
+    yield ask(
+        "new-manager", "Fix the billing form in billing.tsx.", "npm", "test-first"
+    )
+    yield teach("Stop using unittest.")
+    yield ask(
+        "drop-runner", "Fix the parser.py regression.", "no-unittest", "test-first"
+    )
+    yield teach("Always use uv run pytest.")
+    yield ask(
+        "launcher", "Implement new handling in refund.py.", "test-first", "uv", "pytest"
+    )
+    yield teach("Never assume test first.")
+    yield ask("stop-order", "Fix issue in refund.py.", "no-order", "uv", "pytest")
+    yield teach("Forget my learned preferences.")
+    yield teach("When reviewing code, lead with bugs and regressions.")
+    yield teach("Always keep fixes small.")
+    yield teach("Always verify the fix.")
+    yield ask("fix", "Repair a flaky test in checkout.py.", "minimal", "verify")
+    yield ask("review", "Review server.py for errors. Read only.", "findings")
+    yield ask("review-other", "Review a theatre performance.")
+    yield teach("Forget my learned preferences.")
+    yield teach("Always include an executive summary.")
+    yield teach("Always cite sources.")
+    yield teach("Always explain in plain English with examples.")
+    yield teach("Always include diagrams.")
+    yield ask(
+        "report",
+        "Compare the two cost estimates in a report.",
+        "summary",
+        "evidence",
+        "example",
+        "diagram",
+    )
+    yield ask("walkthrough", "Explain how a toaster works.", "example", "diagram")
+    yield ask("show", "Show the meeting schedule.")
+    yield ask("quoted-data", "Print the words: show summary, without commentary.")
+    yield ask("no-visual", "Explain how a dam works without a diagram.", "example")
+    yield teach("Stop including diagrams.")
+    yield ask("no-more-visual", "Explain the structure of a dam.", "example")
+    yield ask(
+        "still-report",
+        "Write the quarterly usage report.",
+        "summary",
+        "evidence",
+        "example",
+    )
+    yield ask("strict", "Give only the final report count. Return only JSON.")
+    yield teach("Reset learned preferences.")
+    yield teach("I prefer short answers.")
+    yield teach("Always use bullet points.")
+    yield teach("Always use metric units.")
+    yield ask("write", "How large is an elephant?", "brief", "bullets", "metric")
+    yield ask("request-detail", "Write a detailed description in prose.", "metric")
+    yield ask(
+        "different-units", "Give the length in feet and inches.", "brief", "bullets"
+    )
+    yield ask("one-off", "Just this once, use imperial units for the comparison.")
+    yield ask(
+        "after-units", "What is the distance to the moon?", "brief", "bullets", "metric"
+    )
+    yield teach("Reset answer style.")
+    yield ask("after-reset", "Estimate the height of this desk.", "metric")
+    yield teach("Reset learned preferences.")
+    yield teach("Always use pytest here." if p % 2 else "Always use unittest here.")
+    yield ask("last", RUNNER, "pytest" if p % 2 else "unittest")
+
+
+def run(args):
+    if (
+        args.rounds < 1
+        or not 2 <= args.workspaces <= 256
+        or not 1 <= args.restart <= 500
+        or not 1 <= args.cycles <= 64
+    ):
+        raise ValueError("Invalid run size")
+    binary = args.binary.resolve(strict=True)
+    with (
+        tempfile.TemporaryDirectory(prefix="gaia-lifetime-") as temp,
+        args.output.open("x", encoding="utf8") as stream,
+        serving(None) as (endpoint, capture),
+    ):
+        root = Path(temp)
+        home = root / "history"
+        folders = [root / f"project-{i:03d}" for i in range(args.workspaces)]
+        for f in folders:
+            f.mkdir()
+
+        def save(kind, **row):
+            print(json.dumps(dict(type=kind, **row)), file=stream, flush=True)
+
+        save(
+            "metadata",
+            model="scripted",
+            rounds=args.rounds,
+            mixed=args.mixed,
+            projects=args.workspaces,
+            restart=args.restart,
+            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+            cycles=args.cycles,
+            started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        )
+
+        def respond(messages):
+            if capture.messages is None:
+                capture.messages = messages
+            capture.calls += 1
+            capture.old |= "old-answer" in signals(messages, index)
+            return {
+                "role": "assistant",
+                "content": f"{MARKER}-{index}. " + payload(index, args.cycles)[1],
+            }
+
+        capture.response = respond
+        generate = mixed_scenario if args.mixed else scenario
+        interactions = (
+            (r, *step)
+            for r in range(args.rounds)
+            for step in generate(r, args.workspaces)
+        )
+        index = 0
+        generation = 0
+        while True:
+            first = next(interactions, None)
+            if not first:
+                break
+            generation += 1
+            then = time.perf_counter()
+            with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+                startup = time.perf_counter() - then
+                for offset in range(args.restart):
+                    step = first if not offset else next(interactions, None)
+                    if step is None:
+                        break
+                    r, project, task, question, want = step
+                    capture.messages = None
+                    capture.calls = 0
+                    capture.old = False
+                    begin = time.perf_counter()
+                    event = query(
+                        agent,
+                        folders[project],
+                        question,
+                        session=f"chat-{index}",
+                        max_steps=2,
+                        collect_metered_failures=True,
+                    )
+                    wall = time.perf_counter() - begin
+                    if (
+                        not capture.messages
+                        or event.get("unexpected_approvals")
+                        or event.get("failed")
+                    ):
+                        raise RuntimeError(
+                            f"Failed to process saved turn {index}, {task}"
+                        )
+                    actual = signals(capture.messages, index)
+                    if capture.old and "old-answer" not in actual:
+                        actual.append("old-answer")
+                    save(
+                        "probe" if want is not None else "teach",
+                        task=task,
+                        project=project,
+                        round=r,
+                        index=index,
+                        process=generation,
+                        actual=actual,
+                        expected=want,
+                        passed=actual == sorted(want) if want is not None else None,
+                        leaked="old-answer" in actual,
+                        calls=capture.calls,
+                        wall=wall,
+                        system_bytes=sum(
+                            len(str(m["content"]).encode())
+                            for m in capture.messages
+                            if m["role"] == "system"
+                        ),
+                        prompt_bytes=len(
+                            json.dumps(capture.messages, ensure_ascii=False).encode()
+                        ),
+                        event=event.get("learning", {}).get("routine", {}).get("event"),
+                    )
+                    index += 1
+            dbpath = home / "memory.db"
+            with closing(sqlite3.connect(dbpath)) as db:
+                n, rows, nbytes = db.execute(
+                    "SELECT count(distinct session_id),count(*),sum(length(CAST(content AS BLOB))) FROM conversations"
+                ).fetchone()
+                size = db.execute(
+                    "SELECT count(*) FROM gaiacpp_user_signals"
+                ).fetchone()[0]
+                if n != index or rows != 2 * index:
+                    raise ValueError(
+                        f"Missing saved turn at {index}, {n} chats and {rows} messages"
+                    )
+                save(
+                    "checkpoint",
+                    process=generation,
+                    sessions=n,
+                    messages=rows,
+                    stored_bytes=nbytes,
+                    database_bytes=dbpath.stat().st_size,
+                    signals=size,
+                    startup=startup,
+                )
+        with closing(sqlite3.connect(home / "memory.db")) as db:
+            if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("Invalid database")
+        save(
+            "complete",
+            sessions=index,
+            processes=generation,
+            ended_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument(
+        "--mixed",
+        action="store_true",
+        help="Include competing coding, communication and data habits",
+    )
+    parser.add_argument("--workspaces", type=int, default=8)
+    parser.add_argument("--restart", type=int, default=17)
+    parser.add_argument("--cycles", type=int, default=12)
+    run(parser.parse_args())

@@ -116,6 +116,7 @@ def agent_turn(
     steps=30,
     session=None,
     timeout=1800,
+    surface="project",
 ):
     """Execute one turn in its own process, with only the chosen scratch tree writable.
 
@@ -136,7 +137,15 @@ def agent_turn(
         spec = Path(temp) / "request"
         receipt = Path(temp) / "receipt"
         spec.write_text(
-            json.dumps(dict(prompt=prompt, learn=learn, steps=steps, session=session)),
+            json.dumps(
+                dict(
+                    prompt=prompt,
+                    learn=learn,
+                    steps=steps,
+                    session=session,
+                    surface=surface,
+                )
+            ),
             encoding="utf8",
         )
         receipt.touch()

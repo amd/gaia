@@ -486,16 +486,21 @@ def run_turn(
         )
         row["total_tokens"] = row["input_tokens"] + row["tokens"]
         row["fresh_tokens"] = row["total_tokens"] - row.get("cached_tokens", 0)
+        row["first_text_s"] = event.get("first_text_s")
+        row["final_only"] = event.get("final_only", False)
+        row["failed"] = bool(event.get("failed"))
         first = next(
             (
-                s["content"]["performance_stats"]
+                s["content"]
                 for s in event["performance"]["conversation"]
                 if "performance_stats" in s["content"]
             ),
             {},
         )
-        row["first_input"] = first.get("prompt_tokens")
-        row["first_cached"] = first.get("cached_tokens")
+        row["model_ttft_s"] = first.get("ttft_seconds")
+        stats = first.get("performance_stats", {})
+        row["first_input"] = stats.get("prompt_tokens")
+        row["first_cached"] = stats.get("cached_tokens")
     except (RuntimeError, OSError, KeyError) as exc:
         row.update(errors=[str(exc)[:500]], infrastructure_failure=True)
     row.update(wall=time.monotonic() - started, passed=not row["errors"])
@@ -562,6 +567,11 @@ def run(args):
     print(
         json.dumps(
             {
+                **(
+                    {"type": "metadata", "layout": "checkpoints"}
+                    if getattr(args, "paired_summary", False)
+                    else {}
+                ),
                 "model": Path(model).name,
                 "tasks": args.families,
                 "checkpoints": args.checkpoints,
@@ -696,6 +706,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--families", nargs="+", choices=[*FAMILIES, *VARIANTS], default=list(FAMILIES)
     )
+    parser.add_argument(
+        "--paired-summary",
+        action="store_true",
+        help="Mark the balanced checkpoint log for loading in learning_evidence.py",
+    )
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument(
@@ -721,6 +736,15 @@ if __name__ == "__main__":
         "--output", type=Path, help="Write one JSON record per line to a new file"
     )
     args = parser.parse_args()
+    if args.paired_summary and (
+        not args.balanced
+        or not args.output
+        or len(args.checkpoints) < 2
+        or args.checkpoints[0] != 0
+    ):
+        parser.error(
+            "Paired evidence needs --balanced, --output and a zero plus at least one later checkpoint"
+        )
     if args.balanced and args.repeats % 2:
         parser.error("Balanced runs require an even number of seeds")
     if args.replay and not set(args.families).issubset(
@@ -740,5 +764,16 @@ if __name__ == "__main__":
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("x", encoding="utf8") as out, redirect_stdout(out):
             run(args)
+            if args.paired_summary:
+                print(
+                    json.dumps(
+                        dict(
+                            type="complete",
+                            ended_utc=time.strftime(
+                                "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+                            ),
+                        )
+                    )
+                )
     else:
         run(args)

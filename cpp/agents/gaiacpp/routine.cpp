@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <map>
+#include <set>
 #include <regex>
 
 #include <gaia/json_utils.h>
@@ -65,13 +67,18 @@ OutputForm outputForm(const std::string& question) {
     static const std::regex array(R"(\b(?:return|output|give|respond with) (?:only |just )?(?:a |the )?json array\b)");
     static const std::regex list(R"((?:^|[.!?]\s+)(?:please )?(?:list |(?:give|return|output) (?:only )?(?:a |the )?list of ))");
     static const std::regex projected(
-        R"(^(?:only |just )?(?:the )?(?:top (?:[0-9]+|one|two|three|four|five|ten) )?)"
-        R"((?:names|ids|identifiers|keys|labels|numbers|values|strings|emails|dates|codes|titles)\b(?!\s*(?:,|and\b|or\b|with their\b)))");
+        R"(^(?:only |just )?(?:(?:the|these) )?(?:top (?:[0-9]+|one|two|three|four|five|ten) )?)"
+        R"((?:names|ids|identifiers|keys|labels|numbers|values|strings|emails|dates|codes|titles|averages|medians|totals|sums|counts)\b(?!\s*(?:,|and\b|or\b|with their\b)))");
     if (std::regex_search(instruction, object)) return OutputForm::Object;
     std::smatch match;
     if (std::regex_search(instruction, match, list)) {
         const auto suffix = match.suffix().str();
-        return std::regex_search(suffix, projected) ? OutputForm::FlatList : OutputForm::List;
+        // "List totals by department as records" is a list of objects,
+        // even though the first noun can also denote scalar values.
+        static const std::regex structured(
+            R"(\b(?:as|use|using|give|return|output|include|array of|list of) (?:json |one |an? )?(?:records?|objects?|rows?|dictionaries|pairs?|tuples?|subarrays?)\b|\bwith (?:columns?|fields?)\b)");
+        return std::regex_search(suffix, projected) && !std::regex_search(suffix, structured)
+                   ? OutputForm::FlatList : OutputForm::List;
     }
     if (std::regex_search(instruction, array)) return OutputForm::List;
     return OutputForm::Unknown;
@@ -145,16 +152,38 @@ std::vector<std::string> positiveReads(const std::string& question) {
 // shortcut. Match the named data sources, not arbitrary prior script text.
 std::string scriptSources(const std::string& request) {
     if (request.size() > 2048) return {};
+    const auto intent = lower(request);
     static const std::regex excluded(
         R"(\b(?:do not|don't|never|avoid|without|no) (?:use |using |writing |running |any |a )*(?:scripts?|code|tools?|commands?|changes?|edits?|files?)\b|\b(?:read.only|just explain|only read|return only the contents)\b)");
     static const std::regex operation(
         R"(\b(?:analys[ei]s?|analyze|calculate|compute|aggregate|report|audit|join|group|count|filter|reconcile|summari[sz]e|compare|rank|process|convert|script)\b)");
+    // Include qualified source names. If we cannot account for every
+    // apparent file, decline the hint instead of matching only result.json.
+    static const std::regex extension(R"(\.(?:csv|tsv|jsonl?|ndjson|xlsx|parquet|log|xml)\b)");
     static const std::regex source(
-        R"((?:^|[ \t,\x60(])([a-z0-9_][a-z0-9_.-]{0,64}\.(?:csv|tsv|json|jsonl|ndjson|xlsx|parquet|log|xml))(?=[ \t,\x60.!?)]|$))");
-    if (!std::regex_search(request, operation) || std::regex_search(request, excluded)) return {};
+        R"((?:^|[ \t,\x60(\x22\x27])((?:[a-z0-9_-]{1,64}/){0,5}[a-z0-9_][a-z0-9_.-]{0,64}\.(?:csv|tsv|jsonl?|ndjson|xlsx|parquet|log|xml))(?=[ \t,\x60.!?)\x22\x27]|$))",
+        std::regex::icase);
+    if (!std::regex_search(intent, operation) || std::regex_search(intent, excluded)) return {};
+    // The supported filename grammar has no spaces. Never treat just
+    // the last word of a quoted path as the entire source name.
+    static const std::regex quoted(R"((?:^|[ \t,(])([\x22\x27\x60])([^\x22\x27\x60]+)\1)");
+    for (std::sregex_iterator it(intent.begin(), intent.end(), quoted), end; it != end; ++it) {
+        const auto path = (*it)[2].str();
+        if (path.find_first_of(" \t") != path.npos && std::regex_search(path, extension)) return {};
+    }
     std::set<std::string> names;
-    for (std::sregex_iterator it(request.begin(), request.end(), source), end; it != end; ++it)
-        names.insert((*it)[1].str());
+    int matched = 0;
+    for (std::sregex_iterator it(request.begin(), request.end(), source), end; it != end; ++it) {
+        auto filename = (*it)[1].str();
+#ifdef _WIN32
+        filename = lower(filename);
+#endif
+        names.insert(filename);
+        ++matched;
+    }
+    const auto count = std::distance(std::sregex_iterator(intent.begin(), intent.end(), extension),
+                                     std::sregex_iterator());
+    if (matched != count) return {};
     if (names.empty() || names.size() > 8) return {};
     return sectionDigest(json::array({"data-script", names}).dump());
 }
@@ -227,8 +256,20 @@ std::string specificHint(int tactics, const std::string& source) {
     return {};
 }
 
-json rankedSkills(json skills, const std::string& sortBy) {
+// Tie the displayed name to this generation of the skill. The first
+// supporting row survives ordinary use and has a non-reusable ID.
+// Deleting then relearning the very same task starts a different name.
+std::string skillName(const json& item) {
+    const auto id = sectionDigest(json::array({item.at("task_key"), item.at("origin_id")}).dump());
+    return "learned-" + item.at("kind").get<std::string>() + "-" + id.substr(7, 16);
+}
+
+json rankedSkills(json skills, const std::string& sortBy, size_t offset) {
     for (auto& item : skills) {
+        item["name"] = skillName(item);
+        item.erase("origin_id");
+        item.erase("task_key");
+        item.erase("head_id");
         item["has_tool"] = item.contains("source");
         item.erase("source");
         const int checks = item.value("checks", 0);
@@ -265,11 +306,20 @@ json rankedSkills(json skills, const std::string& sortBy) {
         };
         return score(a) > score(b);
     });
-    if (skills.size() > 12) skills.erase(skills.begin() + 12, skills.end());
-    return skills;
-}
-std::string skillName(const std::string& kind, const std::string& key) {
-    return "learned-" + kind + "-" + key.substr(0, 10);
+    // Inspection is the only time a list is sent to the model. Bound
+    // both count and bytes. Return a cursor for the remaining skills.
+    json page = json::array();
+    size_t bytes = 0;
+    for (; offset < skills.size() && page.size() < 12; ++offset) {
+        auto& item = skills.at(offset);
+        auto size = item.dump().size();
+        if (bytes + size > 6144) break;
+        bytes += size;
+        page.push_back(std::move(item));
+    }
+    if (page.empty() && offset < skills.size()) return {{"error", "The skill metadata is too large to display."}};
+    return {{"skills", std::move(page)}, {"total", skills.size()},
+            {"next_offset", offset < skills.size() ? json(offset) : json(nullptr)}};
 }
 }  // namespace
 
@@ -279,11 +329,8 @@ bool GaiaAgent::routineLive() const {
         isCancelled() || turnHadFollowup() || pendingFollowupCount() || !turnResearchBrief_.empty() ||
         routine_.folder != sectionDigest(workingFolder())) return false;
     try {
-        if (memory_->eraseCount() != *turnEraseCount_ || memory_->sessionDeleted(memorySessionId_)) return false;
-        if (!control && memory_->routine(routine_.folder, "preference", *turnEraseCount_).state.value("paused", false))
-            return false;
-        return routine_.key.empty() ||
-               memory_->routine(routine_.scope, routine_.key, *turnEraseCount_).id == routine_.prior.id;
+        return memory_->routineCurrent(routine_.scope, routine_.key, routine_.prior.id,
+                                       memorySessionId_, routine_.folder, *turnEraseCount_);
     } catch (const std::exception& e) {
         std::cerr << "learning: automatic skill is unavailable: " << e.what() << std::endl;
         return false;
@@ -353,6 +400,30 @@ void GaiaAgent::beginRoutine() {
             t.event = "rejected";
             return;
         }
+        // A tool response, a name on its own or a model suggestion cannot
+        // request a deletion. Match only an explicit, whole user message.
+        static const std::regex forget(
+            R"(^(?:please )?forget learned skill (learned-[a-z0-9-]{1,40}-[0-9a-f]{16}) version ([1-9][0-9]{0,8})[.]?$)");
+        std::smatch selection;
+        if (question.size() <= 150 && question == turnRequest() && !hasTurnMaterial() &&
+            std::regex_match(prefix, selection, forget) && routineLive()) {
+            const auto wanted = selection[1].str();
+            const int version = std::stoi(selection[2].str());
+            t.event = "not_forgotten";
+            std::string key;
+            std::int64_t head = 0;
+            const auto entries = memory_->listRoutines(t.scope, epoch);
+            for (const auto& item : entries) {
+                const auto& candidate = item.at("task_key").get_ref<const std::string&>();
+                if (skillName(item) != wanted) continue;
+                if (head || item.value("revision", 0) != version) return;
+                key = candidate;
+                head = item.at("head_id").get<std::int64_t>();
+            }
+            if (head && routineLive() && memory_->forgetRoutine(
+                    t.scope, key, head, memorySessionId_, t.folder, epoch)) t.event = "forgotten";
+            return;
+        }
         if (prefix.find("learned skill") != std::string::npos || prefix.find("learned tool") != std::string::npos ||
             prefix.find("rank my skills") != std::string::npos || prefix.find("most useful skills") != std::string::npos) {
             if (!toolRegistry().isWithheld("inspect_learned_skills")) {
@@ -373,7 +444,7 @@ void GaiaAgent::beginRoutine() {
             if (question.size() > 4096 || question != turnRequest()) return;
             if (featureAvailable("run_script") && featureAvailable("bash_execute") && featureAvailable("file_read") &&
                 (tools().isListed("run_script") || (featureAvailable("call_tool") && featureAvailable("search_tools"))))
-                t.key = scriptSources(prefix);
+                t.key = scriptSources(question);
             t.kind = t.key.empty() ? codingTask(prefix) : "project-script";
             if (!t.key.empty()) t.event = "candidate";
             if (t.key.empty()) t.reads = positiveReads(question);
@@ -419,6 +490,10 @@ std::string GaiaAgent::routineContext() const {
     const auto& t = routine_;
     if (t.kind == "pause") return "\nAutomatic skill learning will pause here when this chat turn is saved.";
     if (t.kind == "resume") return "\nAutomatic skill learning will resume here when this chat turn is saved.";
+    if (t.event == "forgotten")
+        return "\nGaia removed the named automatic skill from this workspace. Original chats and project files remain.";
+    if (t.event == "not_forgotten")
+        return "\nNo skill removed. Check the exact skill name and version in the latest ranking.";
     if (t.event == "rejected") return "\nWithdrawn the prior learned shortcut. Recheck the work independently.";
     if (hasTurnMaterial() || (t.event.empty() && t.preferences.empty() && t.signals.empty()) || !routineLive())
         return {};
@@ -467,8 +542,116 @@ void GaiaAgent::adviseRoutine(const std::string& name, json& result) {
 }
 
 namespace {
+// Matching field names and types cannot distinguish sorted examples
+// from unsorted data, or a column of positive amounts from the first
+// refund. Track coarse properties per column only while replaying the
+// real examples. No prior values, column names or flags enter a prompt.
+struct InputRange {
+    enum : unsigned {
+        Negative = 1, Zero = 2, Positive = 4, Blank = 8, Repeated = 16,
+        Rising = 32, Falling = 64, Mixed = 128, True = 256, False = 512
+    };
+
+    // A filter can agree on every example just because no record has
+    // reached its cutoff yet. Check the first value at or beyond a
+    // number in the instruction, and the first occurrence of a quoted
+    // label. Compare each column independently. These are hints for
+    // when to recheck, never a parser that decides the correct answer.
+    std::vector<json> boundaries;
+    InputRange() = default;
+    explicit InputRange(const std::string& request) {
+        const auto text = request.substr(0, request.find_first_of("[{"));
+        static const std::regex literal(
+            R"goal("([^"\\]{1,128})"|'([^'\\]{1,128})'|(?:^|[^a-zA-Z0-9_])(-?[0-9]{1,18}(?:\.[0-9]{1,16})?))goal");
+        for (std::sregex_iterator it(text.begin(), text.end(), literal), end;
+             it != end && boundaries.size() < 16; ++it) {
+            const auto& m = *it;
+            if (!m[3].matched) boundaries.emplace_back(m[1].matched ? m[1].str() : m[2].str());
+            else {
+                auto n = parseBoundedJsonOrDiscarded(m[3].str(), 1);
+                if (n.is_number()) boundaries.push_back(std::move(n));
+            }
+        }
+    }
+
+    struct Column {
+        unsigned flags = 0;
+        std::uint64_t regions = 0;
+        size_t shortest = static_cast<size_t>(-1);
+        size_t longest = 0;
+    };
+    std::map<std::string, Column> columns;
+
+    void observe(const json& input) {
+        struct Series {
+            std::set<json> seen;
+            const json* previous = nullptr;
+            unsigned direction = 0;
+        };
+        std::map<std::string, Series> series;
+        const auto visit = [&](const auto& self, const json& value, const std::string& path) -> void {
+            if (value.is_object()) {
+                for (auto it = value.begin(); it != value.end(); ++it)
+                    self(self, *it, path + "/" + std::to_string(it.key().size()) + ":" + it.key());
+                return;
+            }
+            auto& c = columns[path];
+            if (value.is_array()) {
+                c.shortest = (std::min)(c.shortest, value.size());
+                c.longest = (std::max)(c.longest, value.size());
+                for (const auto& item : value) self(self, item, path + "[]");
+                return;
+            }
+            if (value.is_boolean()) {
+                c.flags |= value.get<bool>() ? True : False;
+                return;
+            }
+            if (value.is_number()) {
+                const auto n = value.get<double>();
+                c.flags |= n < 0 ? Negative : n == 0 ? Zero : Positive;
+            } else if (value.is_string()) {
+                if (trimmed(value.get_ref<const std::string&>()).empty()) c.flags |= Blank;
+            } else return;
+            for (size_t i = 0; i < boundaries.size(); ++i) {
+                const auto& b = boundaries[i];
+                if (b.is_number() && value.is_number()) {
+                    const unsigned side = value < b ? 0 : value == b ? 1 : 2;
+                    c.regions |= std::uint64_t(1) << (3 * i + side);
+                } else if (b.is_string() && value.is_string()) {
+                    c.regions |= std::uint64_t(1) << (3 * i + (value == b ? 1 : 0));
+                }
+            }
+            auto& s = series[path];
+            if (!s.seen.insert(value).second) c.flags |= Repeated;
+            if (s.previous && s.previous->type() == value.type()) {
+                if (*s.previous < value) s.direction |= Rising;
+                if (value < *s.previous) s.direction |= Falling;
+                c.flags |= s.direction;
+                if (s.direction == (Rising | Falling)) c.flags |= Mixed;
+            }
+            s.previous = &value;
+        };
+        visit(visit, input, "");
+    }
+
+    bool covers(const json& value) const {
+        InputRange candidate;
+        candidate.boundaries = boundaries;
+        candidate.observe(value);
+        for (const auto& [path, current] : candidate.columns) {
+            const auto found = columns.find(path);
+            if (found == columns.end()) return false;
+            const auto& prior = found->second;
+            if ((current.flags & ~prior.flags) || (current.regions & ~prior.regions)) return false;
+            if (current.longest && (current.longest > 2 * prior.longest ||
+                                    2 * current.shortest < prior.shortest)) return false;
+        }
+        return true;
+    }
+};
+
 bool matchesExamples(const RoutineSnapshot& snapshot, const std::string& key, const std::string& source,
-                     const std::function<bool()>& cancelled) {
+                     const std::function<bool()>& cancelled, InputRange* range = nullptr) {
     if (snapshot.examples.size() < 2 || source.size() > 4096 || MemoryStore::holdsCredential(source)) return false;
     std::set<std::string> sessions, inputs, answers;
     for (const auto& sample : snapshot.examples) {
@@ -479,6 +662,7 @@ bool matchesExamples(const RoutineSnapshot& snapshot, const std::string& key, co
             !inputs.insert(task.input.dump()).second) return false;
         const auto replay = runTransform(source, task.input, cancelled);
         if (!replay || replay.value != expected) return false;
+        if (range) range->observe(task.input);
         answers.insert(expected.dump());
     }
     return answers.size() > 1;
@@ -528,17 +712,26 @@ void GaiaAgent::registerRoutineTools() {
     list.name = "inspect_learned_skills";
     list.description = "List automatically learned skills, versions and tested transforms in this workspace.";
     list.parameters = {{"sort_by", ToolParamType::STRING, false,
-                        "overall, frequency, reliability, durability or usefulness"}};
+                        "overall, frequency, reliability, durability or usefulness"},
+                       {"offset", ToolParamType::INTEGER, false, "Use next_offset to continue the same ranking."}};
     list.policy = ToolPolicy::ALLOW;
     list.usesWorkingFolder = false;
     list.callback = [this](const json& args) -> json {
         if (!routineLive() || !tools().isEnabled("inspect_learned_skills"))
             return {{"error", "No access to learned skills."}};
+        const auto sort = args.value("sort_by", "overall");
+        if (sort != "overall" && sort != "frequency" && sort != "reliability" &&
+            sort != "durability" && sort != "usefulness") return {{"error", "Unrecognized skill ranking."}};
+        if (args.contains("offset") && (!args["offset"].is_number_integer() ||
+            args["offset"] < 0 || args["offset"] > 512)) return {{"error", "Invalid ranking offset."}};
         auto skills = memory_->listRoutines(routine_.scope, *turnEraseCount_);
-        return {{"skills", rankedSkills(std::move(skills), args.value("sort_by", "overall"))},
-                {"guide", "Sessions count distinct retained chats. Checks compare independently produced results. "
-                          "Net tokens and seconds are estimates against initial examples, including authoring cost. "
-                          "Null means no checks. Execution checks count passing tests or script exits, not answer quality."}};
+        auto page = rankedSkills(std::move(skills), sort, args.value("offset", 0u));
+        if (!routineLive()) return {{"error", "Learning changed while reading the ranking."}};
+        page["guide"] = "Sessions count distinct retained chats. Net tokens and seconds are estimates against "
+                        "initial examples, including authoring cost. Null means no checks. Checks include model "
+                        "agreement, passing tests or a script exit. None alone proves the answer is correct. "
+                        "To remove a routine, the user can say Forget learned skill NAME version N.";
+        return page;
     };
     toolRegistry().registerTool(std::move(list));
     toolRegistry().setEnabled("inspect_learned_skills", false);
@@ -550,7 +743,8 @@ std::optional<std::string> GaiaAgent::localDataAnswer() {
         !routineLive() || hasTurnMaterial() || tools().isWithheld("build_transform")) return {};
     try {
         const auto& source = t.prior.state.at("source").get_ref<const std::string&>();
-        if (!matchesExamples(t.prior, t.key, source, [this] { return isCancelled(); })) {
+        InputRange range(routineText_);
+        if (!matchesExamples(t.prior, t.key, source, [this] { return isCancelled(); }, &range)) {
             t.event = "invalidated";
             return {};
         }
@@ -560,6 +754,11 @@ std::optional<std::string> GaiaAgent::localDataAnswer() {
             return {};
         }
         t.prediction = result.value;
+        if (!t.prior.state.value("shadow", true) && !range.covers(t.input)) {
+            // Require a fresh answer without disclosing our prediction.
+            t.audited = true;
+            t.event = "checking_change";
+        }
         if (t.audited || t.prior.examples.size() < 4) return {};
         // Recheck the exact head and the live policy after computation.
         const auto repeat = runTransform(source, t.input, [this] { return isCancelled(); });
@@ -608,7 +807,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         save();
         return;
     }
-    state["name"] = skillName(t.kind, t.key);
+    state.erase("name");  // Older snapshots cached a task-only display name.
     state["kind"] = t.kind;
     const auto& calls = turnToolCalls();
     bool verifiedRun = false;
@@ -685,7 +884,19 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                 failures = 0;
                 ++revision;
                 t.event = "promoted";
-            } else t.event = "audit_passed";
+            } else {
+                // The normal replay limit is six. Add at most two new
+                // boundary examples after promotion. Beyond the limit,
+                // keep checking unfamiliar cases, never evict a witness.
+                if (t.event == "checking_change" && teach && t.prior.examples.size() < 6) {
+                    example = true;
+                    // Grow by exactly this one checked example. After a
+                    // repair, earlier rejected examples may sit outside
+                    // the active window and must stay outside it.
+                    state["window"] = t.prior.examples.size() + 1;
+                }
+                t.event = "audit_passed";
+            }
             state["uses"] = 0;
         } else if (t.offer) {
             // A demonstration can itself be wrong. Discard the oldest
@@ -757,7 +968,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         int reads = 0, flags = 0, writes = 0;
         bool ok = complete, prepared = false;
         const bool coding = t.kind.rfind("code-", 0) == 0;
-        std::set<std::string> seen, failedTests;
+        std::set<std::string> seen, failedTests, passingTests;
         for (const auto& call : calls) {
             if (coding && call.name == "bash_execute" && call.executed) {
                 const auto result = json::parse(call.output, nullptr, false);
@@ -767,8 +978,9 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                     const auto command = call.args.at("command").get<std::string>();
                     if (result.at("exit_code") != 0) {
                         failedTests.insert(command);
+                        passingTests.erase(command);
                     } else if (writes && call.ok()) {
-                        failedTests.erase(command);
+                        passingTests.insert(command);
                         verifiedRun = true;
                     } else if (!call.ok()) ok = false;
                     continue;
@@ -784,17 +996,19 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                     flags |= Contracts;
             } else if (call.name == "file_edit" && call.executed && call.ok()) {
                 ++writes;
+                passingTests.clear();
                 verifiedRun = false;
                 flags |= codePattern(call.args);
             } else if (call.name == "file_write" && call.executed && call.ok()) {
                 ++writes;
+                passingTests.clear();
                 verifiedRun = false;
             } else if (call.name == "forget_everything") return;
         }
         const bool named = !t.reads.empty() && std::all_of(t.reads.begin(), t.reads.end(),
             [&](const auto& path) { return seen.count(path); });
         if (reads >= 2 && seen.size() >= 2) flags |= Parallel;
-        ok = ok && failedTests.empty();
+        ok = ok && std::includes(passingTests.begin(), passingTests.end(), failedTests.begin(), failedTests.end());
         verifiedRun = verifiedRun && ok;
         if (verifiedRun) flags |= Recheck;
         const bool success = ok && reads && (coding ? (writes || t.kind == "code-review") : named);

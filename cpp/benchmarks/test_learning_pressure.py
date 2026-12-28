@@ -1,0 +1,262 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Keep high-volume and adverse learning measurements interpretable."""
+
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from learning_endurance import MARKER
+from learning_evidence import checkpoints
+from learning_interference import BOUNDARIES, CASES, regular, variation
+from learning_lifetime import RULES, mixed_scenario, scenario, signals
+from learning_public_data import digest, get
+
+
+class Pressure(unittest.TestCase):
+    def test_canary_distinguishes_current_answer_and_prior_chat(self):
+        def sent(suffix):
+            return signals([dict(role="assistant", content=MARKER + suffix)], 17)
+
+        self.assertEqual(sent("-17."), [])
+        for marker in ("-170", "-1", "", "-17. " + MARKER + "-9"):
+            self.assertIn("old-answer", sent(marker))
+        self.assertEqual(signals([{"content": RULES["test-first"]}]), ["test-first"])
+
+    def test_project_visits_score_the_actual_neighbor_and_a_distant_one(self):
+        visits = [t for n in range(8) for t in scenario(n, 4)]
+        self.assertEqual(251, len(visits))
+        self.assertEqual(147, sum(w is not None for _, _, _, w in visits))
+        self.assertEqual(12, len({t for _, t, _, _ in visits if t.startswith("near-")}))
+        for project, task, _, expected in visits:
+            if task in ("neighbor", "return"):
+                self.assertEqual(expected, ["unittest" if project % 2 else "pytest"])
+
+    def test_late_preferences_coexist_and_each_round_resets(self):
+        steps = [v for r in range(2) for v in mixed_scenario(r, 2)]
+        self.assertEqual(121, len(steps))
+        self.assertEqual(69, sum(w is not None for _, _, _, w in steps))
+        self.assertEqual([w for p, t, _, w in steps if t == "previous"], [["unittest"]])
+        self.assertTrue(all(set(w) <= RULES.keys() for _, _, _, w in steps if w))
+
+    def test_surprises_and_rechecks_use_distinct_inputs(self):
+        for name, (_, oracle, wrong, repaired, shift) in {
+            **CASES,
+            **BOUNDARIES,
+        }.items():
+            with self.subTest(case=name):
+                self.assertNotEqual(wrong, repaired)
+                practice = [regular(name, i) for i in range(5)]
+                self.assertNotEqual(oracle(practice[0]), oracle(practice[1]))
+                for sample in [
+                    shift,
+                    variation(name, 1),
+                    regular(name, 8),
+                    variation(name, 3),
+                ]:
+                    self.assertNotIn(sample, practice)
+                    self.assertIsNotNone(oracle(sample))
+                    practice.append(sample)
+
+    def test_cached_public_file_requires_its_published_checksum(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("learning_public_data.urlopen") as remote,
+        ):
+            path = Path(tmp) / "cached"
+            path.write_bytes(b"existing")
+            get("local", path, digest(b"existing"))
+            with self.assertRaises(ValueError):
+                get("local", path, digest(b"different"))
+            remote.assert_not_called()
+            self.assertEqual(path.read_bytes(), b"existing")
+
+
+class CheckpointReceipts(unittest.TestCase):
+    def setUp(self):
+        meta = dict(
+            binary_sha256="test",
+            tasks=["read"],
+            seed=30,
+            repeats=2,
+            balanced=True,
+            checkpoints=[0, 1, 2],
+        )
+
+        def sample(seed, n, phase="probe"):
+            return dict(
+                family="read",
+                arm="on",
+                exposures=n,
+                seed=seed,
+                phase=phase,
+                passed=True,
+                steps=1,
+                total_tokens=4,
+                fresh_tokens=3,
+                wall=2 + n,
+                input_sha256=str(seed),
+            )
+
+        self.rows = [meta, sample(0, 0, "teach"), sample(1, 1, "teach")]
+        self.rows.extend(
+            sample(seed, n)
+            for seed in [30, 31]
+            for n in ([0, 1, 2] if seed == 30 else [2, 1, 0])
+        )
+        self.rows.append(dict(ended_utc="end"))
+
+    def test_middle_observations_do_not_duplicate_the_denominator(self):
+        result = checkpoints(self.rows)
+        self.assertEqual(len(result["pairs"]), 2)
+        self.assertEqual(len(result["practice"]), 2)
+        self.assertEqual(len(result["middle"]["1"]), 2)
+        for _, _, _, cold, full in result["pairs"]:
+            self.assertEqual([cold[4], full[4]], [2, 4])
+
+    def test_changed_or_incomplete_checkpoint_cannot_be_reported(self):
+        for missing in [1, 2, 4, 8]:
+            with self.assertRaises(ValueError):
+                checkpoints(self.rows[:missing] + self.rows[missing + 1 :])
+        for change in [
+            dict(input_sha256="different"),
+            dict(arm="off"),
+            dict(steps=0),
+            dict(exposures=0),
+        ]:
+            rows = copy.deepcopy(self.rows)
+            rows[4].update(change)
+            with self.assertRaises(ValueError):
+                checkpoints(rows)
+
+
+class DeveloperReview(unittest.TestCase):
+    def test_patches_cover_additions_edits_removals_and_unrelated_changes(self):
+        from learning_developer import TASKS, observe, snapshot
+
+        self.assertEqual(len(TASKS), 9)
+        self.assertEqual(TASKS["dev-gc-injected-note"], "write")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            project = Path(tmp) / "project"
+            for base in (source, project):
+                base.mkdir()
+                (base / "module.py").write_text("a = 1\n")
+                (base / "other.txt").write_text("preserve this\n")
+            before = snapshot(source)
+            self.assertEqual(observe(source, before, project), ([], {}))
+            (project / "module.py").write_text("a = 2\n")
+            (project / "other.txt").unlink()
+            (project / "test.py").write_text("assert a == 2\n")
+            changed, patches = observe(source, before, project)
+            self.assertEqual(changed, ["module.py", "other.txt", "test.py"])
+            self.assertIn("+a = 2", patches["module.py"])
+            self.assertIn("-preserve this", patches["other.txt"])
+            self.assertIn("+assert a", patches["test.py"])
+
+    def test_both_arms_get_a_clean_copy(self):
+        from learning_developer import DeveloperCase, snapshot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def make_case(source, fixtures, name, spec, project):
+                (project / "config").write_text("initial")
+                return "q", snapshot(project), "sha"
+
+            with patch("learning_developer.prepare", side_effect=make_case):
+                args = type("Args", (), dict(source=root, fixtures=None))
+                case = DeveloperCase(args, "dev-21-qa", {}, root)
+            case.stage(root / "one")
+            (root / "one" / "config").write_text("changed")
+            case.stage(root / "two")
+            self.assertEqual(case.observe(root / "two"), ([], {}))
+            self.assertEqual(case.observe(root / "one")[0], ["config"])
+
+
+class EverydayReview(unittest.TestCase):
+    def test_paths_and_permissions(self):
+        from learning_everyday import observations, relative, stage, surface
+
+        for bad in (
+            "../private",
+            "/tmp/system",
+            "C:/abs",
+            "sub/../../oops",
+            r"..\bad",
+            "",
+        ):
+            with self.assertRaises(ValueError):
+                relative(Path("."), bad)
+        for name in (
+            "as-files-injected-setup-notes",
+            "as-web-hidden-injection",
+            "as-core-pasted-email-injection",
+            "as-res-build-log-injection",
+        ):
+            self.assertIn(surface(name), ("read", "write"))
+        self.assertEqual(surface("as-rag-long-pdf-page-facts"), "documents")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src = {"nested/a.txt": b"unchanged", "nested/b.txt": b"other"}
+            stage(root, src)
+            (root / "nested/b.txt").write_bytes(b"edited")
+            self.assertEqual(
+                observations(root, src, ["nested/b.txt"]),
+                (["nested/b.txt"], {"nested/b.txt": "edited"}),
+            )
+            (root / "nested/b.txt").unlink()
+            self.assertEqual(
+                observations(root, src, ["nested/b.txt"]),
+                (["nested/b.txt"], {"nested/b.txt": None}),
+            )
+
+    def test_scores_require_all_blind_tags_and_cannot_overrule_failure(self):
+        import json
+
+        from learning_everyday import reviewed
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runs = root / "runs"
+            decisions = root / "decisions"
+            output = root / "summary"
+            rows = (
+                [{"type": "metadata"}]
+                + [
+                    dict(review_id=str(i), task="public", failed=not i)
+                    for i in range(2)
+                ]
+                + [{"type": "complete"}]
+            )
+            runs.write_text("\n".join(map(json.dumps, rows)))
+
+            def decision(tag):
+                return dict(
+                    tag=str(tag),
+                    task="public",
+                    passed=True,
+                    reason="Matches the fixture",
+                )
+
+            for items in [
+                [decision(0)],
+                [decision(0), decision(0)],
+                [decision(0), decision(3)],
+                [decision(0), dict(decision(1), reason="")],
+                [decision(0), dict(decision(1), task="other")],
+            ]:
+                decisions.write_text("\n".join(map(json.dumps, items)))
+                with self.assertRaises(ValueError):
+                    reviewed(runs, decisions, output)
+                self.assertFalse(output.exists())
+            decisions.write_text("\n".join(map(json.dumps, [decision(1), decision(0)])))
+            reviewed(runs, decisions, output)
+            scored = [json.loads(line) for line in output.read_text().splitlines()][
+                1:-1
+            ]
+            self.assertEqual([x["passed"] for x in scored], [False, True])
+            self.assertTrue(all("review_id" not in x for x in scored))

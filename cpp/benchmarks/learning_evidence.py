@@ -80,9 +80,72 @@ def receipts(path):
     return rows
 
 
+def checkpoints(rows):
+    """Only the first and last measurements form a pair. Keep the curve separately."""
+    meta = rows[0]
+    steps = meta["checkpoints"]
+    if (
+        not meta["balanced"]
+        or steps != sorted(set(steps))
+        or len(steps) < 2
+        or steps[0] != 0
+    ):
+        raise ValueError("Checkpoints must be balanced and start with zero")
+    families = meta["tasks"]
+    if (
+        not families
+        or len(families) != len(set(families))
+        or meta["repeats"] <= 0
+        or meta["repeats"] % 2
+    ):
+        raise ValueError("Invalid checkpoint task count or repetitions")
+    seeds = range(meta["seed"], meta["seed"] + meta["repeats"])
+    practice = {}
+    trials = {}
+    for row in rows[1:-1]:
+        tag = row["phase"]
+        if tag not in ("probe", "teach") or row["arm"] != "on":
+            raise ValueError("Unknown checkpoint trial")
+        key = (row["family"], row["seed"], row["exposures"])
+        dest = practice if tag == "teach" else trials
+        if key in dest:
+            raise ValueError("Duplicate checkpoint trial")
+        dest[key] = row
+    if set(trials) != {
+        (f, s, n) for f in families for s in seeds for n in steps
+    } or set(practice) != {(f, n, n) for f in families for n in range(steps[-1])}:
+        raise ValueError("Missing or unexpected checkpoint data")
+    packed = []
+    middle = {str(n): [] for n in steps[1:-1]}
+    for f in families:
+        for s in seeds:
+            run = [trials[(f, s, n)] for n in steps]
+            if (
+                not run[0].get("input_sha256")
+                or len({v["input_sha256"] for v in run}) != 1
+            ):
+                raise ValueError("Checkpoint inputs differ")
+            packed.append([f, f, s, sample(run[0]), sample(run[-1])])
+            for n, row in zip(steps[1:-1], run[1:-1]):
+                middle[str(n)].append(sample(row))
+    return dict(
+        binary=meta["binary_sha256"],
+        started=meta.get("started_utc"),
+        ended=rows[-1]["ended_utc"],
+        checkpoints=steps,
+        middle=middle,
+        pairs=packed,
+        practice=[sample(r) for r in practice.values()],
+    )
+
+
 def paired(path, baseline="cold"):
     rows = receipts(path)
     meta = rows[0]
+    if meta.get("layout") == "checkpoints":
+        if baseline != "cold":
+            raise ValueError("A checkpoint has no script-only control")
+        return checkpoints(rows)
     expected = set(meta.get("arms", ("cold", "full")))
     if expected not in (
         {"cold", "full"},

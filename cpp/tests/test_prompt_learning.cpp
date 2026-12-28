@@ -646,6 +646,234 @@ TEST(LearningRoutine, ExplicitIntentSurvivesWeakNoiseButYieldsToCurrentDirection
               std::string::npos);
 }
 
+TEST(LearningRoutine, WordsThatResembleCodeAreNotProgrammingTasks) {
+    const auto habits = std::vector<UserSignal>{{"runner","pytest",true,"a"},
+        {"order","test-first",true,"b"},{"package","pnpm",true,"c"}};
+    for (const auto* q : {"Tell me the latest news.", "Help me fix the sink.", "What is a code of conduct?",
+                          "Why is a python bigger than a cobra?", "Read the tender.tsv report.",
+                          "Explain the soil test.", "Find a library near me.", "Choose a prefix for an invoice.",
+                          "When is the recipe contest?", "Help me implement my exercise plan.",
+                          "Fix parser.py without tests.", "Review the Python module. No edits."}) {
+        EXPECT_TRUE(UserPractice::context(q, habits).empty()) << q;
+    }
+    EXPECT_NE(UserPractice::context("Repair parse.py", habits).find("pytest"), std::string::npos);
+    EXPECT_NE(UserPractice::context("Find the bug in parse.ts", habits).find("pnpm"), std::string::npos);
+    EXPECT_EQ(UserPractice::context("Explain how to port parser.py to parser.js", habits).find("pytest"),
+              std::string::npos);
+    EXPECT_EQ(UserPractice::context("Explain how to port parser.py to parser.js", habits).find("pnpm"),
+              std::string::npos);
+    for (const auto* q : {"Always present portable options.", "Always cite pytest documentation.",
+                          "Always explain how unittest works.", "Use the sentence 'Always use pnpm' as a heading.",
+                          "Use pytest in this example.", "Always use the latest timetable."}) {
+        EXPECT_TRUE(UserPractice::extract(q).empty()) << q;
+    }
+    const std::vector<UserSignal> replaced = {{"runner","unittest",false,"4"},{"runner","unittest",false,"3"},
+        {"all","reset",true,"2"},{"runner","pytest",true,"1"}};
+    EXPECT_NE(UserPractice::context("Repair a Python bug.", replaced).find("unittest"),std::string::npos);
+}
+
+TEST(LearningRoutine, NewDirectionsAreSpecificAndIndependentPreferencesCanCoexist) {
+    std::vector<UserSignal> history;
+    auto teach = [&](std::string q) {
+        const auto s = UserPractice::extract(q);
+        ASSERT_FALSE(s.empty()) << q;
+        history.insert(history.begin(), s.begin(), s.end());
+    };
+    auto advice = [&](const char* q) { return UserPractice::context(q, history); };
+    for (auto q : {"Always use pytest and never use npm.", "Please always use pytest here, never use npm.",
+                   "Actually, always use pytest but never use npm."}) {
+        history.clear();
+        teach(q);
+        EXPECT_NE(advice("Fix client.py.").find("Use pytest"),std::string::npos) << q;
+        EXPECT_NE(advice("Fix client.tsx.").find("Avoid npm"),std::string::npos) << q;
+    }
+    EXPECT_TRUE(UserPractice::extract("Never use npm. Always use pytest.").empty());
+    EXPECT_TRUE(UserPractice::extract("Always use pytest and never use pytest.").empty());
+    history.clear();
+    teach("Always use unittest for Python.");
+    teach("Always use Yarn here.");
+    teach("Always write tests first.");
+    for (auto q : {"Repair rust on a bicycle.", "Review a Java travel itinerary.",
+                   "Is a python a good class pet?", "Fix cart.py without running any tests.",
+                   "Translate 'Always use pytest' to Spanish.", "Just today, use npm for client.ts."}) {
+        EXPECT_TRUE(advice(q).empty()) << q;
+    }
+    teach("Stop using Yarn.");
+    teach("Stop using unittest.");
+    EXPECT_NE(advice("Fix cart.py").find("Avoid Python's unittest."), std::string::npos);
+    EXPECT_EQ(advice("Fix cart.py").find("Use Python's unittest"), std::string::npos);
+    EXPECT_NE(advice("Change cart.ts").find("Avoid Yarn."), std::string::npos);
+    teach("Use npm instead of yarn.");
+    EXPECT_EQ(advice("Change cart.ts").find("Yarn"), std::string::npos);
+    EXPECT_NE(advice("Change cart.ts").find("Use npm"), std::string::npos);
+    EXPECT_NE(advice("Fix cart.py without changing the public API.").find("regression test"),std::string::npos);
+
+    history.clear();
+    teach("Always include an executive summary and cite sources.");
+    teach("Always include diagrams.");
+    EXPECT_TRUE(advice("Show the meeting schedule.").empty());
+    EXPECT_EQ(advice("Explain rain without a diagram.").find("diagram"),std::string::npos);
+    teach("Stop including diagrams.");
+    auto report=advice("Compare the two estimates in a report.");
+    EXPECT_EQ(report.find("diagram"), std::string::npos);
+    EXPECT_NE(report.find("underlying sources"), std::string::npos);
+    EXPECT_NE(report.find("executive summary"), std::string::npos);
+    teach("Always use metric units.");
+    EXPECT_EQ(advice("Measure the height in inches.").find("metric"),std::string::npos);
+    EXPECT_NE(advice("Estimate the distance to the moon.").find("metric"),std::string::npos);
+}
+
+TEST(LearningRoutine, EachChatGetsOneWeakVoteWhichExpiresButExplicitPreferencesSurvive) {
+    Study s;
+    auto& db = s.store;
+    auto save = [&](const std::string& session, std::string choice, bool direct) {
+        auto id = db.storeExperiencedTurn(session, "user", "Use this runner", std::nullopt);
+        EXPECT_TRUE(db.saveUserSignals("project", 0, session, id, {{"runner",choice,direct,{}}}));
+    };
+    save("a","pytest",false);
+    save("b","pytest",false);
+    save("b","pytest",false);
+    auto active = db.userSignals("project",0);
+    ASSERT_EQ(active.size(),2u);
+    EXPECT_NE(active[0].session,active[1].session);
+    EXPECT_NE(UserPractice::context("Fix a Python regression",active).find("pytest"),std::string::npos);
+    save("c","unittest",true);
+    Database other(s.home.memory());
+    other.execute("UPDATE conversations SET timestamp=datetime('now','-31 days')");
+    active = db.userSignals("project",0);
+    ASSERT_EQ(active.size(),1u);
+    EXPECT_EQ(active.front().choice,"unittest");
+    EXPECT_TRUE(active.front().direct);
+    EXPECT_TRUE(db.userSignals("project",1).empty());
+}
+
+TEST(LearningRoutine, DelayedPreferenceCannotUndoAnErasureAfterDeletingTheResetChat) {
+    Study s;
+    auto& db = s.store;
+    const auto old=db.storeExperiencedTurn("older","user","Always use pytest",std::nullopt);
+    const auto later=db.storeExperiencedTurn("later","user","Reset test runner",std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p",0,"later",later,{{"runner","reset",true,{}}}));
+    ASSERT_TRUE(db.saveUserSignals("p",0,"older",old,{{"runner","pytest",true,{}}}));
+    Database other(s.home.memory());
+    other.execute("INSERT INTO deleted_sessions VALUES('later','now')");
+    EXPECT_TRUE(db.userSignals("p",0).empty());
+}
+
+TEST(LearningRoutine, RevalidationChecksTheExactRevisionWorkspacePauseAndChatDeletion) {
+    Study s;
+    auto& db = s.store;
+    auto save = [&](const std::string& scope,const std::string& key,const json& state) {
+        const auto question=db.storeExperiencedTurn(key,"user","private work",std::nullopt);
+        const auto answer=db.storeExperiencedTurn(key,"assistant","earlier details",std::nullopt);
+        EXPECT_TRUE(db.saveRoutine(scope,key,0,key,question,answer,0,state,true));
+        return db.routine(scope,key,0);
+    };
+    EXPECT_TRUE(db.routineCurrent("p","code",0,"chat","folder",0));
+    auto snap=save("p","code",{{"kind","code-fix"},{"revision",1}});
+    ASSERT_EQ(snap.examples.size(),1u);
+    EXPECT_EQ(snap.examples[0].session,"code");
+    EXPECT_TRUE(snap.examples[0].request.empty());
+    EXPECT_TRUE(snap.examples[0].answer.empty());
+    auto replay=save("p","data",{{"kind","transform"},{"revision",1}});
+    ASSERT_EQ(replay.examples.size(),1u);
+    EXPECT_EQ(replay.examples[0].answer,"earlier details");
+    EXPECT_FALSE(db.routineCurrent("p","code",0,"chat","folder",0));
+    EXPECT_TRUE(db.routineCurrent("p","code",snap.id,"chat","folder",0));
+    EXPECT_FALSE(db.routineCurrent("p","code",snap.id,"chat","folder",1));
+    auto pause=save("folder","preference",{{"paused",true},{"revision",0}});
+    EXPECT_FALSE(db.routineCurrent("p","code",snap.id,"chat","folder",0));
+    EXPECT_TRUE(db.routineCurrent("folder","preference",pause.id,"chat","folder",0));
+    EXPECT_TRUE(db.routineCurrent("p","code",snap.id,"chat","elsewhere",0));
+    Database other(s.home.memory());
+    other.execute("INSERT INTO deleted_sessions VALUES('chat','now')");
+    EXPECT_FALSE(db.routineCurrent("p","code",snap.id,"chat","elsewhere",0));
+}
+
+TEST(LearningRoutine, RankingUsesDistinctNamesAndOnlyAnExactUserRequestRemovesOneVersion) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    const auto preference = "Always use pytest here.";
+    auto seed = x.agent("seed");
+    x.mock.pushResponse(answer("OK"));
+    auto result = seed->processQuery(preference);
+    seed->rememberTurn("seed", preference, result.at("result"), {{"steps",1},{"tokens",20},{"elapsed",0.1}});
+    Database writer(x.home.memory());
+    std::string scope;
+    {
+        auto q = writer.prepare("SELECT scope FROM gaiacpp_user_signals WHERE session='seed'");
+        ASSERT_TRUE(q.step());
+        scope = q.columnText(0);
+    }
+    MemoryStore db(x.home.memory());
+    for (int i=0; i<15; ++i) {
+        const auto id = "training" + std::to_string(i);
+        // These entries would all have had the same old 3-digit display name.
+        const auto key = "sha256:abc" + std::to_string(100+i) + std::string(58, 'e');
+        const auto u=db.storeExperiencedTurn(id,"user","input",std::nullopt);
+        const auto v=db.storeExperiencedTurn(id,"assistant","result",std::nullopt);
+        const json state={{"revision",1},{"kind","transform"},{"source","PRIVATE_SOURCE"},
+                          {"name","learned-transform-sha256:abc"},{"checks",i+1},{"checks_passed",i+1},
+                          {"reuses",14-i},{"recent",100},{"net_tokens",i==5?50000:0}};
+        ASSERT_TRUE(db.saveRoutine(scope,key,0,id,u,v,0,state,true));
+    }
+    auto rank=[&](const std::string& by,int offset) -> json {
+        auto a=x.agent("list"+by+std::to_string(offset));
+        x.mock.pushResponse(requestTool("inspect_learned_skills",{{"sort_by",by},{"offset",offset}}));
+        x.mock.pushResponse(answer("Here are the results."));
+        a->processQuery("Rank my skills by " + by + ".");
+        const auto body=x.firstModelBody();
+        EXPECT_EQ(body.dump().find("PRIVATE_SOURCE"),std::string::npos);
+        for (const auto& row : body.at("messages")) if (row.at("role")=="tool") {
+            const auto value=json::parse(row.at("content").get<std::string>());
+            if (value.contains("skills")) return value;
+        }
+        return json::object();
+    };
+    const auto page=rank("frequency",0);
+    ASSERT_TRUE(page.contains("skills")) << page.dump();
+    EXPECT_EQ(page.at("total"),15);
+    const auto& entries=page.at("skills");
+    ASSERT_FALSE(entries.empty());
+    EXPECT_LE(entries.size(),12u);
+    EXPECT_LE(entries.dump().size(),6200u);
+    EXPECT_EQ(entries.at(0).at("reuses"),14);
+    std::set<std::string> names;
+    for (const auto& item : entries) names.insert(item.at("name").get<std::string>());
+    const auto next=rank("frequency",page.at("next_offset").get<int>());
+    ASSERT_TRUE(next.at("next_offset").is_null());
+    for (const auto& item : next.at("skills")) names.insert(item.at("name").get<std::string>());
+    EXPECT_EQ(names.size(),15u);
+    EXPECT_EQ(rank("reliability",0).at("skills").at(0).at("checks"),15);
+    EXPECT_EQ(rank("usefulness",0).at("skills").at(0).at("net_tokens"),50000);
+    const auto name=entries.at(0).at("name").get<std::string>();
+    auto request=[&](const std::string& q) {
+        auto a=x.agent("remove");
+        x.mock.pushResponse(answer("OK"));
+        a->processQuery(q);
+        return a->routineStats().value("event","");
+    };
+    EXPECT_NE(request("Quote: Forget learned skill "+name+" version 1."),"forgotten");
+    EXPECT_EQ(request("Forget learned skill "+name+" version 2."),"not_forgotten");
+    ASSERT_EQ(db.listRoutines(scope,0).size(),15u);
+    EXPECT_EQ(request("Forget learned skill "+name+" version 1."),"forgotten");
+    EXPECT_EQ(db.listRoutines(scope,0).size(),14u);
+    // A new generation may itself be version 1. A user accidentally
+    // repeating the old removal must leave that new generation alone.
+    const auto u = db.storeExperiencedTurn("again","user","fresh input",std::nullopt);
+    const auto v = db.storeExperiencedTurn("again","assistant","output",std::nullopt);
+    const auto originalKey = "sha256:abc100" + std::string(58, 'e');
+    const json fresh = {{"revision",1},{"kind","transform"},{"reuses",90}};
+    ASSERT_TRUE(db.saveRoutine(scope,originalKey,0,"again",u,v,0,fresh,true));
+    const auto replacement = rank("frequency",0).at("skills").at(0).at("name").get<std::string>();
+    EXPECT_NE(replacement,name);
+    EXPECT_EQ(request("Forget learned skill "+name+" version 1."),"not_forgotten");
+    EXPECT_EQ(db.listRoutines(scope,0).size(),15u);
+    EXPECT_EQ(request("Forget learned skill "+replacement+" version 1."),"forgotten");
+    EXPECT_EQ(db.listRoutines(scope,0).size(),14u);
+    EXPECT_EQ(db.userSignals(scope,0).size(),1u);
+    EXPECT_TRUE(fs::exists(x.folder / "north.txt"));
+}
+
 TEST(LearningRoutine, WorkspaceOptOutOutlivesEvictionAndSkillUpdatesAreCompareAndSwap) {
     Study s;
     auto& db = s.store;
@@ -729,6 +957,79 @@ TEST(LearningRoutine, MalformedSettingsCannotUndoAnOptOutAndWorkspacePauseCrosse
     EXPECT_EQ(note.find("Use Python's unittest"),std::string::npos);
 }
 
+TEST(LearningRoutine, AFilterBoundaryNeedsEvidenceInTheRelevantColumn) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    for (int n = 1; n <= 6; ++n) {
+        // Every example has a constant reference value of 50. The
+        // charge itself first reaches the cutoff on the last turn.
+        const int amount = n == 6 ? 50 : n;
+        const auto q = "Sum charges strictly below 50. Return only JSON. Data: " +
+                       json::array({{{"reference", 50}, {"charge", amount}}}).dump();
+        const auto id = "limits-" + std::to_string(n);
+        auto agent = x.agent(id);
+        if (n == 3) x.mock.pushResponse(requestTool("build_transform", {
+            {"code", "local x=input[1].charge if x<=50 then return x end return 0"}}));
+        const auto wanted = n == 6 ? "0" : std::to_string(n);
+        if (n != 5) x.mock.pushResponse(answer(wanted));
+        const auto r = agent->processQuery(q);
+        ASSERT_EQ(r.at("result"), wanted);
+        agent->rememberTurn(id, q, r.at("result"), {{"steps",1},{"input_tokens",1200},{"tokens",110},{"elapsed",2.6}});
+        const auto s = agent->routineStats();
+        if (n == 5) EXPECT_EQ(s.at("event"), "reused");
+        if (n == 6) {
+            EXPECT_EQ(s.at("event"), "withdrawn");
+            EXPECT_EQ(s.at("audit"), true);
+            EXPECT_EQ(s.at("local"), false);
+        }
+    }
+}
+
+TEST(LearningRoutine, AnUnseenOrderingNeedsAnIndependentAnswerBeforeItCanBeReused) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    int turn = 0;
+    auto ask = [&](const std::string& numbers, const std::string& correct, const std::string& event,
+                   const std::string& program = "") {
+        SCOPED_TRACE(numbers);
+        auto id = "run" + std::to_string(++turn);
+        auto agent = x.agent(id);
+        const auto q = "Find the largest reading. Return only JSON. Data: " + numbers;
+        const auto start = x.mock.receivedBodies().size();
+        if (!program.empty())
+            x.mock.pushResponse(requestTool("build_transform", {{"code",program}}));
+        const bool local = event == "reused";
+        if (!local) x.mock.pushResponse(answer(correct));
+        const auto response = agent->processQuery(q);
+        ASSERT_EQ(response.at("status"), "success");
+        EXPECT_EQ(response.at("result"), correct);
+        EXPECT_EQ(x.mock.receivedBodies().size() - start, local ? 0u : program.empty() ? 1u : 2u);
+        agent->rememberTurn(id, q, response.at("result"),
+                            {{"steps",local ? 0 : 1},{"input_tokens",1200},{"tokens",110},{"elapsed",2.6}});
+        const auto stats = agent->routineStats();
+        EXPECT_EQ(stats.at("event"), event);
+        EXPECT_EQ(stats.at("local"), local);
+    };
+    ask("[1,2,3]", "3", "observed");
+    ask("[4,5,6]", "6", "created");
+    ask("[7,8,9]", "9", "authored", "return input[#input]");
+    ask("[10,11,12]", "12", "promoted");
+    ask("[13,14,15]", "15", "reused");
+    ask("[30,99,20]", "99", "withdrawn");
+    ask("[32,98,21]", "98", "edited",
+        "local v=input[1] for _,x in ipairs(input) do v=math.max(x,v) end return v");
+    ask("[38,39,40]", "40", "promoted");
+    ask("[41,97,53]", "97", "reused");
+    // A passing audit can extend the replay set, up to six examples.
+    ask("[-13,8,19]", "19", "audit_passed");
+    ask("[-61,2,16]", "16", "reused");
+    ask("[0,5,5]", "5", "audit_passed");
+    ask("[0,9,9]", "9", "reused");
+    // Once full, first-time changes still require an independent check.
+    ask("[1,2,3,4,5,6,7]", "7", "audit_passed");
+    ask("[2,3,4,5,6,7,8]", "8", "audit_passed");
+}
+
 TEST(LearningRoutine, RepetitionCannotValidateTheWrongJsonProjection) {
     LiveAgent x;
     x.options.autoSkills = true;
@@ -753,6 +1054,10 @@ TEST(LearningRoutine, RepetitionCannotValidateTheWrongJsonProjection) {
     ask("f", task, R"(["f"])", true, true);
     ask("g", "List the IDs and their details.", R"([{"id":"g"}])", false);
     ask("h", "List only the IDs in descending order.", R"(["h"])", false);
+    const auto grouped = "List totals by department as records with department and total.";
+    ask("i", grouped, R"([{"department":"north","total":1}])", false);
+    ask("j", grouped, R"([{"department":"west","total":2}])", false);
+    ask("k", grouped, R"([{"department":"east","total":3}])", false, true);
 }
 
 TEST(LearningRoutine, RemembersOnlyTestedScriptsForTheSameSourcesAndWithdrawsFailedOnes) {
@@ -793,8 +1098,18 @@ TEST(LearningRoutine, RemembersOnlyTestedScriptsForTheSameSourcesAndWithdrawsFai
     EXPECT_EQ(solve("write",true,false),"created");
     EXPECT_TRUE(sees(q));
     EXPECT_TRUE(sees("Calculate totals for July from weather.csv."));
+    EXPECT_TRUE(sees("Calculate totals from \"weather.csv\"."));
+    EXPECT_FALSE(sees("Calculate totals from \"June weather.csv\"."));
+    EXPECT_FALSE(sees("Calculate totals from 'June weather.csv'."));
+    EXPECT_FALSE(sees("Calculate totals from `monthly files/weather.csv`."));
     EXPECT_FALSE(sees("Calculate totals from a different file named sales.csv."));
     EXPECT_FALSE(sees("Compute totals from weather.csv without scripts."));
+    EXPECT_FALSE(sees("Compute totals from archive/weather.csv."));
+    EXPECT_FALSE(sees("Compute totals from other/extra.csv and weather.csv."));
+    EXPECT_FALSE(sees("Compute totals from weather.csv and another hidden file named ../../extra.csv."));
+#ifndef _WIN32
+    EXPECT_FALSE(sees("Compute totals from WEATHER.csv."));
+#endif
     EXPECT_EQ(solve("run",false,false),"reused");
     EXPECT_EQ(solve("failure",false,true),"miss");
     EXPECT_FALSE(sees(q));
@@ -2292,6 +2607,43 @@ TEST(PromptAgent, ARepairedPathWithOnlyOneOfSeveralPassagesIsStillPartial) {
     EXPECT_EQ(a->learningStats().at("document_filter_retry"), true);
     EXPECT_EQ(a->learningStats().at("document_hint"), false);
     EXPECT_EQ(x.firstModelBody().at("messages").back().dump().find("All passages are here"), std::string::npos);
+}
+
+TEST(PromptAgent, ALongDocumentCanRecoverTheSamePathOnceWithoutClaimingCompleteCoverage) {
+    for (bool permit : {true, false}) {
+        SCOPED_TRACE(permit);
+        LiveAgent x;
+        std::ofstream doc("north.txt");
+        for (int i = 0; i < 550; ++i)
+            doc << "Entry " << i << " includes the employee code NORTH742 and additional text.\n";
+        doc.close();
+        auto a = x.agent("long-filter");
+        ASSERT_GT(a->documents()->indexFile((x.folder / "north.txt").u8string()), 5u);
+        const auto call = requestTool("query_documents",
+            {{"query", "NORTH742"}, {"exact_file", "north.txt"}, {"top_k", 1}});
+        x.mock.pushResponse(call);
+        // A different query bypasses the generic duplicate-call guard.
+        // The document repair itself must remain limited to one retry.
+        x.mock.pushResponse(requestTool("query_documents",
+            {{"query", "employee"}, {"exact_file", "north.txt"}, {"top_k", 1}}));
+        x.mock.pushResponse(answer("I only checked part of the file."));
+        std::string q = "Query the indexed document north.txt. Give the code.";
+        if (!permit) q += " Do not retry.";
+        const auto r = a->processQuery(q);
+        const auto stats = a->learningStats();
+        EXPECT_EQ(stats.at("document_filter_retry"), permit);
+        EXPECT_EQ(stats.at("document_hint"), false);
+        EXPECT_EQ(stats.at("prepared"), 0);
+        EXPECT_EQ(r.at("telemetry").at("tool_calls").size(), permit ? 3u : 2u);
+        const auto sent = x.mock.receivedBodies();
+        ASSERT_EQ(sent.size(), 3u);
+        const auto body = json::parse(sent.at(1)).at("messages").back().dump();
+        const auto last = json::parse(sent.at(2)).at("messages").back().dump();
+        EXPECT_EQ(last.find("filter_correction"), std::string::npos);
+        EXPECT_EQ(body.find("filter_correction") != std::string::npos, permit);
+        EXPECT_EQ(body.find("only part of the document") != std::string::npos, permit);
+        EXPECT_EQ(body.find("All passages are here"), std::string::npos);
+    }
 }
 
 TEST(PromptAgent, AFailedPathFilterCanRecoverAndTeachFromVerifiedPassagesAfterRestart) {
