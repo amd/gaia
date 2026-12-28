@@ -1,0 +1,72 @@
+# A personal workspace in GAIA
+
+**Desktop Agent UI · Design and acceptance plan**
+
+This redesign builds on [the everyday interaction changes in #11594](https://github.com/amd/gaia/pull/11594). It has a separate review so the earlier composer, navigation and browser work can ship independently.
+
+A person returning after three months should be able to recognize a piece of work, understand what happened, and take the next step without remembering the chat title. Keep the existing eyes, greeting, dot field, warm neutral surfaces and editable composer. Let the work change.
+
+## The daily experience
+
+1. **Arrive.** A new user can type immediately, take the short tour or choose a useful illustrated example. A returning user sees up to three suggestions. A real request for input takes priority over an idea. Show why each suggestion is there. Keep quiet when nothing needs attention.
+2. **Pick up a thread.** Open the source conversation, including its unsent draft, or choose a document and start an editable question about it. Selecting an example never sends it. A new deal changes the ideas without touching what is in the box. Dismiss, undo, or choose examples only.
+3. **Follow something.** “Keep an eye on this” records what to watch and when it matters. Show the last observed change, the reason for an update and a way to stop. Use GAIA’s own schedule and connector controls for tasks that need a recurring check. A saved link alone cannot monitor a remote service.
+4. **Find work.** My work brings projects, creations, chats and time together. Search from what you remember. Preview the result, return to the exact source and inspect earlier revisions when there is evidence for them. Keep originals in place.
+5. **Organize.** Preview a suggested group or make your own. Associate a whole conversation or a selected exchange with a project. Keep decisions, a next step and outstanding work beside the sources. Link a conversation to more than one project. Correct mistakes without copying or deleting the underlying work.
+6. **Put it away.** Hide a project until a date or an observed change. A finished project gets a summary, its deliverables and a reversible archive action. Waking a project brings back its place and the reason it returned.
+7. **Return.** Recent choices, explicit corrections, changes in activity and repeated patterns affect what appears next. Keep the session list, keyboard shortcuts, Documents, Memory, schedules, full settings and advanced tools available.
+
+## Interaction decisions
+
+- The chat box owns the initial focus. No forced briefing, new permission prompt or setup questionnaire. One useful observation and three illustrated actions are the maximum on the starting surface.
+- Each illustration depicts the actual kind of work. Use the existing ink and paper palette. A real file has its own name and source. An illustration must never be passed off as a screenshot or a real chart.
+- Cards settle with a short decelerating drop. A drag has bounded resistance and an exact destination. A new deal visibly lifts and redeals the cards. A selected paper travels toward its destination. A grouped project gathers its contents. Respect reduced motion, avoid continuous redraws and keep every action available by keyboard and touch.
+- Use recognizable verbs. A click that opens, prepares, schedules or sends must say which. Preserve the editing position when an operation is declined or fails. Long details live on request.
+- Organizing work confers no authority to read other folders, send messages, spend money, push code or perform other outside actions. Preparation and execution use existing permissions and explicit review.
+
+## Walkthrough for review
+
+- On Monday a parent returns to a school plan. The illustration marks a conversation with an unfinished draft. The words remain private until the parent opens it.
+- A product manager opens My work, groups two launch threads, saves the next decision and puts the project away. An update brings the project back with a reason. That evening, a different trip can occupy the same screen without rearranging the navigation.
+- An executive opens a finished report from its preview. A date leads back to the exchange that produced it. An engineer reviews the source for a change before sharing it. Following work and approving an outside action are separate decisions.
+- A shop owner selects an invoice from the right folder and reviews an editable question. A climber switches off suggestions for a trip they finished. An unwanted recommendation must be as easy to correct as a useful one is to accept.
+
+## How it works
+
+| Information | What the interface can do with it |
+| --- | --- |
+| Session id, title, icon, typed draft presence, status, attached document ids, unread flag, timestamp | Rank eligible continuations. Return by id. Never read an inactive draft to rank it. |
+| Indexed document id, filename, state and context | Offer a specific document, disambiguate duplicates, attach only on a direct choice. |
+| Project id, label, references to chat and optional message ids, saved decisions, next step, status | Maintain a reversible set of links and a short handoff. Historical conversations keep their identity and original content. |
+| Watch id, source, observed revision or date, acknowledgment, pause state | Compare observed changes. Collapse repeated updates. Surface the original source, reason, readiness and controls. |
+| Output path, turn id, session id and recorded time | Group revisions by evidence. Resolve open, reveal and preview through existing file permissions. Distinguish records from restorable content. |
+| User feedback, accepted and dismissed suggestions, memory state | Adapt what is offered. Explain the reason and provide a reset. Avoid transcripts, hidden monitoring or a second copy of private data. |
+
+Prefer the existing session, document, schedule, output and search services. Only ask for extra history when a person opens the workspace. A quick return to the composer must not make one network call per chat. Bound mounted rows, previews and activity history. Keep absent or stale sources visibly unavailable. Never silently report that a watch ran or a request succeeded.
+
+### What GAIA may infer
+
+Use explicit user choices before guesses. Match a recurring topic, a shared source or repeated outcomes. Generic words alone are a weak signal. Recommend associations and let the person correct them. Derive project summaries from recorded evidence, clearly separate a suggestion from an observed fact, and never assume a pending item is finished. Suppress automatic history suggestions when Memory is off, unreadable or a new chat is Private. Exclude private, evaluation and unattended conversations from automatic project discovery. Respect source removal and changes of privacy.
+
+### What survives failure
+
+A suggestion is disposable. A user-created project, watch or note is not. Surface a failed save, stale source, denied file, paused schedule or unavailable service. Keep the person's draft intact. A watch of local app activity is checked when GAIA has that information. Independent background checks need a configured schedule or automation and an available runtime. Label the two accurately.
+
+## Journeys to exercise
+
+| Person and working style | Starting situation | Successful outcome |
+| --- | --- | --- |
+| Executive with five minutes before a meeting | Similar board decks and an unread revision | Recognize the current deck, find what changed and open the source without a technical log. |
+| Product manager switching between launches | Feedback spread over chats with unrelated side discussions | Collect only relevant exchanges, keep a decision and next step, put a launch away and recover its context. |
+| Software engineer who lives on the keyboard | Multiple repositories, an unfinished code review, test failures | Continue the right chat, watch a result, find the change and keep Git actions behind review. |
+| Small business owner new to AI | Repeated invoices and inconsistent filenames | Choose the right file by folder, prepare a question, set up a recurring check and recover cleanly after an interruption. |
+| Parent sharing a busy household | School plans mixed with private and work conversations | Make a family project, put a reminder aside, keep sensitive chats out of suggestions and recover the plan. |
+| Skier and climber who wants few interruptions | Trips, gear research and a recurring weekend routine | Recognize the right trip, put it away until needed, dismiss irrelevant suggestions and see what actually changed. |
+| Skeptical newcomer | No history, empty library, reduced motion | Start immediately, try an example, understand the controls and decline personalization. |
+| Heavy user on a modest laptop | Thousands of conversations and documents, multiple quick switches | Search the entire collection with bounded rendering, responsive typing and stable memory. |
+
+Exercise each journey with a distinct dataset. Test inconvenient variants too, including wrong grouping, duplicate names, empty and missing data, reversed request order, storage failure, keyboard-only use, long translations, a short screen, both themes and right-to-left text. Verify observable effects, including what was *not* sent, changed or retained.
+
+## Evidence and delivery
+
+The accompanying HTML walkthrough compares the production renderer against its starting point. It includes focused visual examples, a short path through the full day, and longer cases for review. The evidence distinguishes simulated user data from live services and renderer captures from native desktop verification. The report lists known limits and decisions still needing a human judgment.
