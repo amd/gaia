@@ -4,7 +4,7 @@
  * `render-` — this stylesheet is global, so unprefixed names would collide
  * silently with other components. */
 
-.render-card {
+.render-card:not(:empty) {
     margin: 8px 0;
 }
 

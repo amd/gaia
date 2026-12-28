@@ -85,6 +85,38 @@ def _bounded_rows(reader):
         yield row
 
 
+def _number_repeats(names: List[str]) -> tuple[List[str], Optional[str]]:
+    """*names* with each repeat numbered ("Amount (2)"), and a note saying so.
+
+    Rows are dicts, so a second column under the same name would replace the first.
+    """
+    taken = set(names)
+    next_number: Dict[str, int] = {}
+    repeated: Dict[str, None] = {}
+    unique = []
+    for name in names:
+        shown = name
+        stem = f"{name} " if name.strip() else ""
+        number = next_number.get(stem, 1)
+        if number > 1:
+            if stem:
+                repeated[name] = None
+            while (shown := f"{stem}({number})") in taken:
+                number += 1
+            taken.add(shown)
+        next_number[stem] = number + 1
+        unique.append(shown)
+    if not repeated:
+        return unique, None
+    listed = ", ".join(repr(name[:60]) for name in list(repeated)[:5])
+    if len(repeated) > 5:
+        listed += f" and {len(repeated) - 5} more"
+    return unique, (
+        f"More than one column is named {listed}. The repeats are numbered in file "
+        "order, starting at (2)."
+    )
+
+
 def _read_delimited_rows(
     content: str, delimiter: str, *, bounded: bool = False
 ) -> tuple:
@@ -143,8 +175,21 @@ def _read_delimited_rows(
                 )
 
     reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
+    names = list(reader.fieldnames or [])
+    columns, repeats_note = _number_repeats(names)
+    reader.fieldnames = columns
+    header_note = " ".join(filter(None, (header_note, repeats_note))) or None
     rows = list(_bounded_rows(reader) if bounded else reader)
-    return rows, reader.fieldnames or [], header_note
+    # Lines ending in ",,," would otherwise spend the row budget on empty columns.
+    unused = {
+        column
+        for name, column in zip(names, columns)
+        if not name.strip() and not any((row[column] or "").strip() for row in rows)
+    }
+    for row in rows:
+        for column in unused:
+            del row[column]
+    return rows, [c for c in columns if c not in unused], header_note
 
 
 #: Root-level operating-system trees a deep search walks last, so they cannot
@@ -2458,8 +2503,8 @@ def _read_tabular_file(
 
     Returns:
         Tuple of (rows: List[Dict], columns: List[str], error: str or None,
-        sheets: workbook sheet names and the one read, or for CSV/TSV
-        an optional header_note when the first row may be data).
+        sheets: workbook sheet names and the one read; and a header_note, for
+        any format, when the first row may be data or column names repeat).
     """
     ext = Path(file_path).suffix.lower()
     rows: List[Dict[str, Any]] = []
@@ -2505,10 +2550,14 @@ def _read_tabular_file(
             if not ws_rows:
                 return [], [], None, sheets
             header = _header_row_index(ws_rows)
-            columns = [
-                str(c) if c is not None else f"Column_{i}"
-                for i, c in enumerate(ws_rows[header])
-            ]
+            columns, repeats_note = _number_repeats(
+                [
+                    str(c) if c is not None else f"Column_{i}"
+                    for i, c in enumerate(ws_rows[header])
+                ]
+            )
+            if repeats_note:
+                sheets["header_note"] = repeats_note
             for row_vals in ws_rows[header + 1 :]:
                 if all(v is None or not str(v).strip() for v in row_vals):
                     continue
@@ -2714,7 +2763,7 @@ def analyze_tabular_file(
         sheet_fields["header_note"] = sheet_info["header_note"]
     if sheet_info and "sheet" in sheet_info:
         read, names = sheet_info["sheet"], sheet_info["sheets"]
-        sheet_fields = {"sheet": read, "sheets": names}
+        sheet_fields.update({"sheet": read, "sheets": names})
         others = [n for n in names if n != read]
         if others:
             sheet_fields["other_sheets_note"] = (
@@ -2823,6 +2872,7 @@ def analyze_tabular_file(
                 "status": "success",
                 "file": fp.name,
                 "row_count": 0,
+                **sheet_fields,
                 "date_filter_applied": date_range,
                 "date_filter_parsed": {"start": start_ym, "end": end_ym},
                 "date_column": date_col_filter,

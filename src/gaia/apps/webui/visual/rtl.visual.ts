@@ -1955,8 +1955,13 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']]
     });
 }
 
-/** A turn that ran two winget commands Undo cannot reverse. */
-async function withUntrackedCommands(page: Page): Promise<void> {
+const WINGET_RUNS = [
+    { kind: 'shell', detail: 'winget install --id Git.Git --exact', paths: [] },
+    { kind: 'shell', detail: 'winget install --id Git.Git --exact --source winget', paths: [] },
+];
+
+/** A turn that ran two winget commands Undo cannot reverse, or the given work. */
+async function withUntrackedCommands(page: Page, untracked: { kind: string; detail: string; paths: string[] }[] = WINGET_RUNS): Promise<void> {
     await withFailedAnswer(page);
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes`, (route) =>
         route.fulfill({
@@ -1964,10 +1969,7 @@ async function withUntrackedCommands(page: Page): Promise<void> {
                 turns: [{
                     turn_id: 't1', session_id: ANSWER_SESSION, message_id: 2, started_at: NOW.toISOString(),
                     finished_at: NOW.toISOString(), restored_at: null, files: [], incomplete: true,
-                    untracked: [
-                        { kind: 'shell', detail: 'winget install --id Git.Git --exact', paths: [] },
-                        { kind: 'shell', detail: 'winget install --id Git.Git --exact --source winget', paths: [] },
-                    ],
+                    untracked,
                 }],
             },
         }),
@@ -1979,18 +1981,92 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withUntrackedCommands);
         // A quiet chip by default; the full sentence opens on click.
         const chip = page.locator('.turn-changes-warning .quiet-note-chip');
-        await expect(chip).toContainText(locale === 'en' ? "Undo doesn't cover 2 commands" : 'التراجع لا يشمل');
+        await expect(chip).toContainText(locale === 'en' ? "Undo doesn't cover this: Ran 2 commands" : 'التراجع لا يشمل');
         await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCount(0);
         await page.locator('.msg-assistant .turn-changes').screenshot({ path: info.outputPath(`undo-footer-chip-${locale}.png`) });
         await chip.click();
         const warning = page.locator('.turn-changes');
-        await expect(warning).toContainText(locale === 'en' ? 'GAIA ran 2 commands. Undo only restores' : 'التراجع يعيد فقط');
+        await expect(warning).toContainText(locale === 'en' ? 'Undo only restores files GAIA edited itself, so this stays: Ran 2 commands' : 'التراجع يعيد فقط');
         await expect(warning).not.toContainText("can't track");
         expect(await audit(page)).toEqual([]);
         await warning.screenshot({ path: info.outputPath(`undo-footer-${locale}.png`) });
         const dir = process.env.GAIA_VISUAL_SHOTS;
         if (dir) await page.locator('.msg-assistant').screenshot({ path: `${dir}/undo-footer-answer-${locale}.png` });
         if (dir) await warning.screenshot({ path: `${dir}/undo-footer-${locale}.png` });
+    });
+}
+
+const DRAFT_SAVED = { kind: 'send-email/create_draft', detail: '', paths: [] };
+const UNDO_MISSES = {
+    draft: { untracked: [DRAFT_SAVED], said: 'Saved a draft in your mailbox' },
+    command: { untracked: [WINGET_RUNS[0]], said: 'Ran 1 command' },
+    connector: { untracked: [{ kind: 'mcp', detail: 'Slack: send_message', paths: [] }], said: 'Used Slack' },
+    both: { untracked: [DRAFT_SAVED, WINGET_RUNS[0]], said: 'Saved a draft in your mailbox, ran 1 command' },
+    unsure: {
+        untracked: [{ kind: 'browser_click', detail: '', paths: [] }, { kind: 'send-email/send_now', detail: '', paths: [], uncertain: true }],
+        said: 'Clicked on page, possibly sent an email',
+    },
+    unnamed: {
+        untracked: ['acme/push_widget', 'frobnicate_widget'].map((kind) => ({ kind, detail: '', paths: [] })),
+        said: 'Used a skill, used another tool',
+    },
+    'memory-and-reminders': {
+        untracked: ['browser_click', 'create_automation', 'forget_everything', 'pause_automation', 'remember'].map((kind) => ({ kind, detail: '', paths: [] })),
+        said: 'Erased all memory, clicked on page, created automation and 2 more',
+    },
+};
+
+for (const [name, { untracked, said }] of Object.entries(UNDO_MISSES)) {
+    for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['de', 'light'], ['es-419', 'light'], ['pt-BR', 'light'], ['ar', 'light']] as const) {
+        test(`the undo line names what the person knows (${name}, ${locale}, ${theme})`, async ({ page }, info) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withUntrackedCommands(p, untracked), theme);
+            const chip = page.locator('.turn-changes-warning .quiet-note-chip');
+            if (locale === 'en') await expect(chip).toHaveText(`Undo doesn't cover this: ${said}`);
+            await expect(chip).not.toContainText(/_|python|run skill/);
+            await chip.click();
+            await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCSS('opacity', '1');
+            expect(await audit(page)).toEqual([]);
+            await page.locator('.turn-changes').screenshot({ path: info.outputPath(`undo-line-${name}-${locale}-${theme}.png`) });
+        });
+    }
+}
+
+/** A turn that saved a mail draft: its step rows above, what Undo misses below. */
+async function withSavedDraft(page: Page): Promise<void> {
+    await withUntrackedCommands(page, [DRAFT_SAVED, { kind: 'remove_bookmark', detail: '', paths: [] }]);
+    const step = (id: number, tool: string, narration: string) =>
+        ({ id, type: 'tool', label: 'Using tool', tool, narration, active: false, success: true, timestamp: id });
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Save a draft to Sam about lunch, and drop the old bookmark.', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: 'The draft is in your mailbox. I sent nothing.', created_at: NOW.toISOString(), rag_sources: null,
+                        agent_steps: [
+                            step(1, 'send-email/list_drafts', 'Running send email/list drafts'),
+                            step(2, 'send-email/create_draft', 'Running send email/create draft'),
+                        ],
+                    },
+                ],
+                total: 2,
+            },
+        }),
+    );
+}
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a saved draft reads the same in the steps and in the undo line (${locale}, ${theme})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withSavedDraft, theme);
+        const answer = page.locator('.msg-assistant');
+        await answer.locator('.flow-steps-text').click();
+        if (locale === 'en') {
+            await expect(answer.getByText('Saved a draft in your mailbox', { exact: true })).toBeVisible();
+            await expect(answer.locator('.quiet-note-chip')).toHaveText("Undo doesn't cover this: Saved a draft in your mailbox, removed a bookmark");
+        }
+        await expect(answer).not.toContainText(/create_draft|create draft|send-email/);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.messages-column').screenshot({ path: info.outputPath(`saved-draft-${locale}-${theme}.png`) });
     });
 }
 
@@ -2580,6 +2656,35 @@ async function withArabicTable(page: Page): Promise<void> {
     );
 }
 
+test('Arabic files follow the caption direction and keep their own list direction', async ({ page }, info) => {
+    const answer = 'Ready.\n\nالتقرير.pdf is ready.\n\nالتقرير.pdf جاهز.\n\n**الملف.zip** is ready.\n\nوجدت هذه الملفات:\n\n- التقرير.pdf\n- الميزانية.xlsx (2 MB)';
+    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => R.withAnswer(p, answer));
+    const lines = page.locator('.msg-assistant .md-content > .md-p');
+    await expect(lines).toHaveCount(5);
+    await info.attach('filename captions and list', {
+        body: await page.locator('.msg-assistant .md-content').last().screenshot(),
+        contentType: 'image/png',
+    });
+    const list = page.locator('.msg-assistant .md-content > .md-ul');
+    await expect(list).toHaveCSS('direction', 'rtl');
+    await expect(list.locator('li')).toHaveCount(2);
+    for (const item of await list.locator('li').all()) await expect(item).toHaveCSS('direction', 'rtl');
+    const file = list.locator('li').last().locator('.md-filename-line');
+    await expect(file).toHaveCSS('direction', 'ltr');
+    await expect(file).toHaveCSS('unicode-bidi', 'isolate');
+    await expect(lines.nth(3)).toHaveCSS('direction', 'ltr');
+    await expect(lines.nth(1)).toHaveCSS('direction', 'ltr');
+    await expect(lines.nth(2)).toHaveCSS('direction', 'rtl');
+    const edges = await lines.evaluateAll((paragraphs) => paragraphs.map((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return Math.round(range.getBoundingClientRect().left);
+    }));
+    expect(edges[1]).toBe(edges[0]);
+    expect(edges[3]).toBe(edges[0]);
+    expect(edges[2]).toBeGreaterThan(edges[0]);
+});
+
 for (const [name, answer] of [['mixed', R.MIXED], ['tables', R.TABLES], ['code', R.CODE], ['every element', R.RANGE], ['Arabic', R.ARABIC]] as const) {
     for (const locale of ['en', 'ar']) {
         test(`a formatted answer reads easily: ${name} (${locale})`, async ({ page }, info) => {
@@ -2664,7 +2769,7 @@ async function withConnectCard(page: Page): Promise<void> {
                     {
                         id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
                         // No marker and no command: the button comes from the tool result alone.
-                        content: "I can't check yet because no mail account is connected. Use the Connect button above, then ask me again.",
+                        content: "I can't check yet because no mail account is connected. Use the Connect button below, then ask me again.",
                         agent_steps: [
                             { id: 1, type: 'tool', tool: 'list_inbox', active: false, success: false, render: 'connect_account', data: CONNECT_CARD },
                         ],
@@ -4217,6 +4322,22 @@ for (const locale of ['en', 'ar']) {
         await expect(page.locator('.doc-row:visible')).toHaveCount(2);
         await shot(page, `documents-${locale}-filtered`);
         expect(await audit(page)).toEqual([]);
+
+        // Filtering out the only queued document must not insert a line above the filter.
+        const filter = page.locator('.doc-filter-input');
+        await filter.clear();
+        await page.locator('.doc-row').filter({ hasText: 'q3-board.pdf' }).locator('.doc-attach').click();
+        const groups = page.locator('.library-group:visible');
+        await expect(groups).toHaveCount(2);
+        await filter.focus();
+        const top = (await filter.boundingBox())!.y;
+        await filter.fill('notes');
+        await expect(groups).toHaveCount(1);
+        expect(Math.abs((await filter.boundingBox())!.y - top)).toBeLessThan(1);
+        await shot(page, 'documents-' + locale + '-queued-filtered');
+        await filter.clear();
+        await expect(groups).toHaveCount(2);
+        expect(Math.abs((await filter.boundingBox())!.y - top)).toBeLessThan(1);
     });
 }
 
@@ -4241,6 +4362,7 @@ for (const locale of ['en', 'ar']) {
         // Browse sits inside the drop zone; the formats are its tooltip, not a line of text.
         await expect(modal.locator('.drop-zone .drop-zone-browse')).toBeVisible();
         await expect(modal.locator('.drop-zone')).toHaveAttribute('title', /PDF/);
+        await expect(modal.locator('.drop-zone-target')).toHaveAccessibleDescription(/PDF/);
         await expect(modal.locator('.drop-hint, .doc-target-hint, .doc-path-hint, .path-hint')).toHaveCount(0);
         await expect(modal.locator('.path-subfolders input[type="checkbox"]')).not.toBeChecked();
         // The open chat's documents come first, under a heading; no per-row usage tag.
@@ -6450,6 +6572,11 @@ for (const locale of ['ar', 'en']) {
             await openSection(page.getByRole('dialog'), section);
             await expect(page.locator(PAGE_TITLE)).toBeVisible();
             await expect(page.locator('.loading-text, .spin')).toHaveCount(0);
+            if (section === 'features') await expect(page.locator('[data-link="settings.section.browser"]')).toHaveCount(0);
+            if (section === 'notifications') {
+                await expect(page.locator('#alert-finished')).toBeVisible();
+                await expect(page.locator('#keep-awake-title, #battery-floor')).toHaveCount(0);
+            }
             await shot(page, `pane-${section}-${locale}`);
             expect(await audit(page)).toEqual([]);
 
@@ -8185,16 +8312,20 @@ for (const locale of ['ar', 'en']) {
             await page.locator('.schedule-card').first().getByRole('button', { name: locale === 'ar' ? /تعديل/ : /^Edit$/ }).click();
             await expect(page.locator('.schedule-form-title')).toBeVisible();
             await expect(page.locator('.schedule-nl-input')).toHaveValue('Weekdays at 8:00 AM');
-            // The name cannot change (it keys the task, its chat and its runs), and the form says so (#7713).
-            const nameField = page.locator('.schedule-create-form input[readonly]');
-            await expect(nameField).toHaveCount(1);
-            await nameField.scrollIntoViewIfNeeded();
-            const hintId = await nameField.getAttribute('aria-describedby');
-            expect(hintId, 'the name field points at its hint').toBeTruthy();
-            const hint = page.locator(`#${hintId}`);
-            await expect(hint).toBeVisible();
-            await expect(hint).toHaveText(locale === 'ar' ? /يبقى الاسم كما هو/ : /name stays as it is/);
+            await expect(page.locator('.schedule-form-title')).toContainText(SCHEDULE_ROW.name);
+            await expect(page.locator('.schedule-create-form input[readonly]')).toHaveCount(0);
+            await expect(page.locator('.schedule-prompt-input')).toHaveValue(SCHEDULE_ROW.prompt);
             await check(page, 'form-edit');
+        });
+
+        test('a long name wraps inside the schedule edit heading', async ({ page }) => {
+            const name = (locale === 'ar' ? 'ملخصالأسبوع' : 'WeeklyBrief').repeat(10);
+            await openSchedules(page, [{ ...SCHEDULE_ROW, name }]);
+            await page.locator('.schedule-card').getByRole('button', { name: locale === 'ar' ? /تعديل/ : /^Edit$/ }).click();
+            const title = page.locator('.schedule-form-title');
+            await expect(title).toContainText(name);
+            expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+            await check(page, 'form-edit-long-name');
         });
 
         test('new schedule with a "when" GAIA cannot read', async ({ page }) => {
@@ -12408,7 +12539,7 @@ const SKILL_LINK_PREVIEW = {
         linkSkill('release-notes', 'Draft release notes from merged pull requests.', { installed: true }),
         linkSkill('gh-triage', 'Label and triage GitHub issues.', {
             permissions: [{ grant: 'shell:execute:gh', text: 'Run the \'gh\' command: GitHub CLI — reads issues, pull requests, releases, and runs; comments, pull requests, and labels only with your per-command approval.' }],
-            error: 'Skill \'gh-triage\' declares permission(s) above the \'experimental\' ceiling: shell:execute. Install a copy signed at \'community\' or higher from the hub instead.',
+            error: 'Skill \'gh-triage\' declares permission(s) above the \'experimental\' ceiling: shell:execute:gh. This tier allows only network:read, scratch:write. Install a published copy signed at \'community\' or higher instead. See https://amd-gaia.ai/docs/plans/skill-format#security-tiers',
         }),
     ],
 };

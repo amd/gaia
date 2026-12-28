@@ -78,7 +78,10 @@ func detectLemonadeURL() string {
 // child gets the terminal UI's decision for each and never an inherited value:
 // a key this process chose not to use would otherwise ride along to a server
 // it was not meant for.
-var nativeEnvOwned = []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_LEMONADE_EMBEDDED", "GAIA_BASE_URL", "GAIA_API_KEY"}
+var nativeEnvOwned = []string{
+	"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_LEMONADE_EMBEDDED",
+	"GAIA_BASE_URL", "GAIA_CPP_BASE_URL", "GAIA_API_KEY",
+}
 
 func withoutModelServerEnv(inherited []string) []string {
 	env := make([]string, 0, len(inherited)+2)

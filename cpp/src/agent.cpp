@@ -25,6 +25,7 @@
 #include "coding_progress.h"
 #include "document_sources.h"
 #include "gaia/utf8.h"
+#include "lemonade_error.h"
 #include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
@@ -1057,11 +1058,35 @@ struct ProviderRefusal : HttpError {
     using HttpError::HttpError;
 };
 
+/// The provider won't serve the account until it is paid.
+struct UnpaidAccount : ProviderRefusal {
+    using ProviderRefusal::ProviderRefusal;
+};
+
 std::string errorFieldsText(const std::string& raw);
 
+/// Whether a provider's 400 or 429 says the account is out of credit: OpenAI's 429 codes, Anthropic's
+/// 400 message. Never match "exceeded your current quota": Gemini says it for a per-minute limit too.
+bool saysOutOfCredit(const HttpError& e) {
+    if (e.status() != 400 && e.status() != 429) return false;
+    const std::string said = detail::lowerAscii(errorFieldsText(e.body()));
+    for (const char* phrase : {"insufficient_quota", "credit_balance_exhausted", "spend_limit_exceeded",
+                               "usage_limit_exceeded", "credit balance is too low"}) {
+        if (said.find(phrase) != std::string::npos) return true;
+    }
+    return false;
+}
+
+/// Whether Lemonade relayed the refusal inside the stream, which keeps its status and drops its reason.
+bool relayedWithoutReason(const HttpError& e) {
+    const json body = json::parse(e.body(), nullptr, false);
+    return body.is_object() && body.contains("error") && body["error"].is_object() &&
+           body["error"].contains("status_code");
+}
+
 /// Throws what to do about a cloud key the provider rejected (HTTP 401), an account it won't serve until
-/// it is paid (402, or Fireworks' 412), or a provider the model server holds no key for; returns otherwise.
-/// The provider's own words are left out: they can quote the key.
+/// it is paid (402, Fireworks' 412, or a 400 or 429 that says so), or a provider the model server holds no
+/// key for; returns otherwise. The provider's own words are left out: they can quote the key.
 void throwCloudAccountRefusal(const std::exception& e, const std::string& provider, const AgentConfig& cfg) {
     const std::string server = cloudServerName(cfg.baseUrl);  // the provider's own address, with no Lemonade between
     if (provider.empty() && server.empty()) return;
@@ -1094,17 +1119,17 @@ void throwCloudAccountRefusal(const std::exception& e, const std::string& provid
                                              "), then try again."),
                               http->url(), status);
     }
-    if (status == 402 || status == 412) {
+    if (status == 402 || status == 412 || saysOutOfCredit(*http)) {
         // The Python agent's words (_cloud_request_error), which the Agent UI also recognises.
         const bool fireworks = provider == "fireworks" || server == "Fireworks";
-        throw ProviderRefusal(who + " refused the request" + code +
-                                  "the account may be suspended, out of credit, or over its spending limit. Retrying "
-                                  "will not help. Add funds or raise the limit " +
-                                  (fireworks ? "at https://fireworks.ai/account/billing"
-                                             : "in your provider's billing console") +
-                                  ", then send your message again, or switch to a local model in the TUI provider "
-                                  "settings to keep working now.",
-                              http->url(), status);
+        throw UnpaidAccount(who + " refused the request" + code +
+                                "the account may be suspended, out of credit, or over its spending limit. Retrying "
+                                "will not help. Add funds or raise the limit " +
+                                (fireworks ? "at https://fireworks.ai/account/billing"
+                                           : "in your provider's billing console") +
+                                ", then send your message again, or switch to a local model in the TUI provider "
+                                "settings to keep working now.",
+                            http->url(), status);
     }
 }
 
@@ -1119,11 +1144,7 @@ void throwProviderRefusal(const std::exception& e, const std::string& provider, 
     const int status = http->status();
     if (status != 404 && status != 403 && status != 429) return;
     // Only Lemonade's relayed stream event, which names no reason; a direct HTTP error keeps the provider's words.
-    const json relayed = json::parse(http->body(), nullptr, false);
-    if (!relayed.is_object() || !relayed.contains("error") || !relayed["error"].is_object() ||
-        !relayed["error"].contains("status_code")) {
-        return;
-    }
+    if (!relayedWithoutReason(*http)) return;
     std::string who = provider == "cloud" ? "The cloud provider" : cloudProviderPhrase(provider);
     if (who.rfind("the ", 0) == 0) who[0] = 'T';
     const auto dot = modelId.find('.');
@@ -1434,6 +1455,7 @@ std::string errorKindOf(const std::exception& e) {
     if (dynamic_cast<const ModelNotListed*>(&e)) return "model_missing";
     if (dynamic_cast<const CloudDisabledError*>(&e)) return "refused";
     if (dynamic_cast<const ReplyLimitReached*>(&e) || dynamic_cast<const TimeLimitReached*>(&e)) return "limit";
+    if (dynamic_cast<const UnpaidAccount*>(&e)) return "limit";
     if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
         if (http->status() == 404 && dynamic_cast<const StreamedProviderRefusal*>(&e)) return "model_missing";
         if (http->status() == 0) return "model_unreachable";
@@ -2607,6 +2629,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     };
     bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
     bool reloaded = false;
+    bool creditChecked = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
@@ -2784,6 +2807,11 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
             const auto* http = dynamic_cast<const HttpError*>(&e);
             if (http && http->status() == 429) ++turnRateLimited_;
+            if (http && !creditChecked && (http->status() == 400 || http->status() == 429)) {
+                creditChecked = true;
+                if (saysOutOfCredit(*http)) throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
+                else if (relayedWithoutReason(*http)) checkCloudCredit(cfg);
+            }
             if (const std::string remedy = http ? unsupportedEffortRemedy(*http, cfg.reasoningEffort) : "";
                 !remedy.empty()) {
                 throw EffortNotSupported("The model " + cfg.modelId + " does not take reasoning effort \"" +
@@ -3303,8 +3331,8 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     };
     // Keep the shell's timeout and next step verbatim even after a noisy test run.
     const bool timeout = toolResult.contains("timed_out") && toolResult["timed_out"] == true &&
-                         (name == "bash_execute" || (name == "call_tool" && toolArgs.contains("name") &&
-                                                     toolArgs["name"] == "bash_execute"));
+                         (name == "bash_execute" || (name == "call_tool" && toolArgs.contains("name") && toolArgs["name"].is_string() &&
+                                                     tools_.resolveName(toolArgs["name"].get<std::string>()) == "bash_execute"));
     if (!cfg.toolResultSummaries || trs::keepsExactText(name) || toolFailure(toolResult) ||
         trs::isRefusal(toolResult) || timeout) return clip();
     // Sized from the window the model is loaded with, so the summary call fits it.
@@ -3643,7 +3671,8 @@ bool Agent::changedFilesSince(size_t firstCall) const {
 }
 
 bool Agent::localEngineDied(const std::exception& e, const AgentConfig& cfg) {
-    return engineDied(e) && isLoopbackUrl(cfg.baseUrl) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
+    return (engineDied(e) || detail::retryableBackendLoss(e)) && isLoopbackUrl(cfg.baseUrl) &&
+           !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
 }
 
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
@@ -3954,6 +3983,36 @@ std::vector<std::pair<std::string, json>> Agent::stepCallsLeft() const {
     return left;
 }
 
+namespace {
+bool flagged(const json& result, const char* key, bool otherwise) {
+    const auto it = result.find(key);
+    return it != result.end() && it->is_boolean() ? it->get<bool>() : otherwise;
+}
+
+/// False when the call was stopped before reaching the tool.
+bool wasExecuted(const json& result) {
+    if (!result.is_object()) return true;
+    if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
+    if (flagged(result, "not_executed", false)) return false;
+    return !(result.contains("status") && result["status"].is_string() &&
+             detail::lowerAscii(result["status"].get<std::string>()) == "denied");
+}
+}  // namespace
+
+Agent::CallOutcome Agent::callOutcome(const json& result, bool brokeOff) {
+    if (!wasExecuted(result)) return CallOutcome::DidNothing;
+    const auto failure = toolFailure(result);
+    if (result.is_object()) {
+        if (flagged(result, "uncertain", false)) return CallOutcome::MayHaveActed;
+        if (result.contains("status") && result["status"] == "skipped") return CallOutcome::DidNothing;
+        // "acted" outranks the status: a click can go through and the page be unreadable afterwards.
+        if (result.contains("acted") && result["acted"].is_boolean())
+            return result["acted"].get<bool>() ? CallOutcome::Acted : CallOutcome::DidNothing;
+    }
+    if (!failure) return CallOutcome::Acted;
+    return brokeOff ? CallOutcome::MayHaveActed : CallOutcome::DidNothing;
+}
+
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);
@@ -4010,6 +4069,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     double wall = 0.0;
     toolApprovalWait_ = 0.0;
     json result;
+    bool brokeOff = false;
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
@@ -4036,6 +4096,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             LiveCommandOutput live(console(), shownAs.empty() ? toolName : shownAs);
             CommandOutputScope showOutput([&live](const std::string& piece) { live.take(piece); });
             auto output = tools_.executeTool(toolName, toolArgs);
+            brokeOff = ToolRegistry::lastCallBrokeOff();
             // The host can switch to another chat's folder as soon as run() returns.
             if (recordedName == "file_read" || !callId.empty()) {
                 auto path = stampFileSource(recordedArgs, callId);
@@ -4078,25 +4139,13 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
         output = output.substr(0, head) + "\n[...]\n" + output.substr(tail);
     }
     const auto failure = toolFailure(result);
-    const bool executed = [&result]() {
-        if (!result.is_object()) return true;
-        if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
-        if (result.contains("not_executed") && result["not_executed"].is_boolean() &&
-            result["not_executed"].get<bool>())
-            return false;
-        if (result.contains("status") && result["status"].is_string()) {
-            std::string s = result["status"].get<std::string>();
-            s = detail::lowerAscii(std::move(s));
-            if (s == "denied") return false;
-        }
-        return true;
-    }();
+    const bool executed = wasExecuted(result);
     turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : recordedArgs,
                               !failure.has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall),
                               executed, failure.value_or(""),
                               failure ? "" : shellCommandFailure(recordedName, result).value_or(""),
-                              std::move(readPath)});
+                              std::move(readPath), callOutcome(result, brokeOff)});
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
@@ -5093,6 +5142,28 @@ bool Agent::isListedAsLocal(const AgentConfig& cfg) {
     if (runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty()) return false;
     const auto info = lookupServerModel(cfg);
     return info && info->local;
+}
+
+void Agent::checkCloudCredit(const AgentConfig& cfg) {
+    const std::string provider = resolveCloudProvider(cfg);
+    if (provider.empty()) return;
+    int timeoutSec = requestTimeout_ ? std::clamp(requestTimeout_(), 1, 15) : 15;
+    if (turnDeadline_) {
+        const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+        if (left < 1.0) return;
+        timeoutSec = std::min(timeoutSec, static_cast<int>(left));
+    }
+    try {
+        // An empty account is refused whatever it asks, so none of the chat is sent.
+        lemonade_.chatCompletions({{"model", cfg.modelId},
+                                   {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})},
+                                   {"max_completion_tokens", 1}},
+                                  timeoutSec);
+    } catch (const HttpError& e) {
+        if (saysOutOfCredit(e)) throwCloudAccountRefusal(e, provider, cfg);
+    } catch (const std::exception& e) {
+        if (cfg.debug) std::cerr << "[LLM] could not ask the provider why it refused: " << e.what() << std::endl;
+    }
 }
 
 std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {
@@ -6705,7 +6776,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                                                            : llmFailure());
             }
             if (closing) {
-                connectionLost = relayedFault(e) != nullptr || engineDied(e);
+                connectionLost = serverStopped || relayedFault(e) != nullptr || engineDied(e);
                 emptyStream = dynamic_cast<const EmptyLlmReply*>(&e) != nullptr;
                 stopReason = "error";
                 break;

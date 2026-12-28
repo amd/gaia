@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
 #include <stdexcept>
@@ -510,14 +511,14 @@ TEST(ChildEnvScopeTest, EveryProcessTheThreadStartsGetsTheVariables) {
 #endif
     EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find(unset), std::string::npos);
     {
-        const ChildEnvScope outer({{"GAIA_TEST_CHILD_MARK", "1"}});
+        const ChildEnvScope outer(std::map<std::string, std::string>{{"GAIA_TEST_CHILD_MARK", "1"}});
         EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[1]"), std::string::npos);
         EXPECT_NE(ProcessRunner::run(show, 0).stdout_output.find("[1]"), std::string::npos) << "no timeout";
         // The call's own value does not replace the scope's.
         const ProcessResult own = ProcessRunner::run(show, 10000, "", {{"GAIA_TEST_CHILD_MARK", "0"}});
         EXPECT_NE(own.stdout_output.find("[1]"), std::string::npos) << own.stdout_output;
         {
-            const ChildEnvScope inner({{"GAIA_TEST_CHILD_MARK", "2"}});
+            const ChildEnvScope inner(std::map<std::string, std::string>{{"GAIA_TEST_CHILD_MARK", "2"}});
             EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[2]"), std::string::npos);
         }
         EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[1]"), std::string::npos);
@@ -543,7 +544,7 @@ TEST_F(ShellSessionTest, AScopesVariableIsNeverTheSessionsToKeep) {
     const std::string unset = "[]";
     ShellSession session;
     {
-        const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
+        const ChildEnvScope marked(std::map<std::string, std::string>{{"GAIA_TEST_CHILD_MARK", "1"}});
         EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos);
         session.run(clear, 10000);
         EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)
@@ -554,7 +555,7 @@ TEST_F(ShellSessionTest, AScopesVariableIsNeverTheSessionsToKeep) {
     EXPECT_NE(after.find(unset), std::string::npos) << "the session kept a scope's variable: " << after;
     EXPECT_EQ(after.find("[1]"), std::string::npos) << after;
     {
-        const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
+        const ChildEnvScope marked(std::map<std::string, std::string>{{"GAIA_TEST_CHILD_MARK", "1"}});
         EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)
             << "the session unset it after running without the scope";
     }

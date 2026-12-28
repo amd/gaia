@@ -4711,9 +4711,15 @@ def _handle_eval_tasks(args):
                 "(e.g. fireworks.glm-5p3-flash)."
             )
             sys.exit(2)
-        from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+        from gaia.config import GaiaConfigError
+        from gaia.llm.hybrid import HybridConfigError
+        from gaia.llm.lemonade_client import resolve_default_chat_model
 
-        model = args.model or DEFAULT_MODEL_NAME
+        try:
+            model = args.model or resolve_default_chat_model()
+        except (GaiaConfigError, HybridConfigError) as exc:
+            print(f"❌ {_cli_wording(exc)}")
+            sys.exit(2)
         only = [t.strip() for t in (args.tasks or "").split(",") if t.strip()]
         instances = [i.strip() for i in (args.instances or "").split(",") if i.strip()]
         if args.sample is not None or args.seed is not None:

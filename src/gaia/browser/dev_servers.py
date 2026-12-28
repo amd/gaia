@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+from gaia import frozen
 from gaia.agents.base.call_risk import DESTRUCTIVE, shell_command_risk
 from gaia.agents.base.tool_grants import launch_digest
 
@@ -264,13 +265,18 @@ def resolve_spec(
 def static_spec(folder: Path, port: int) -> DevServerSpec:
     """Serve ``folder``'s files on 127.0.0.1 only; nothing else on the network sees it."""
     folder = folder.expanduser().resolve()
-    # Runs from ``folder``: -I and a script path keep Python from importing anything there.
+    # Runs from ``folder``, and neither form imports anything from there. The
+    # frozen gaia is no Python: it runs only its own bundled modules, by name.
+    script = str(Path(__file__).resolve().with_name("static_server.py"))
+    start = (
+        (sys.executable, "-m", "gaia.browser.static_server")
+        if frozen.core_executable
+        else (sys.executable, "-I", script)
+    )
     return DevServerSpec(
         name=STATIC_NAME,
         argv=(
-            sys.executable,
-            "-I",
-            str(Path(__file__).resolve().with_name("static_server.py")),
+            *start,
             "--port",
             str(port),
             "--directory",
