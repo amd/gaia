@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
+from gaia import developer_mode
 from gaia.env import child_env, without_git_overrides
 from gaia.gaiacpp_client import find_gaiacpp
 from gaia.gaiacpp_client.errors import GaiacppNotFoundError
@@ -104,6 +105,14 @@ def readiness(*, check_github: bool = False) -> dict:
     actions = []
     if not git:
         actions.append("Install Git and put git on PATH.")
+    if not developer_mode.interpreter():
+        actions.append(
+            "Select a GAIA Python environment with pytest using GAIA_ENGINEERING_PYTHON for tests and preview."
+        )
+    if not shutil.which("node") or not shutil.which("npm"):
+        actions.append("Install Node.js and npm for Agent UI tests and preview.")
+    if not shutil.which("cmake"):
+        actions.append("Install CMake and a C++ toolchain for native repairs.")
     try:
         find_gaiacpp()
         native = True

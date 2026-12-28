@@ -16,6 +16,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from gaia import developer_mode
 from gaia.engineering.candidate import SAFE_PATH, Candidate, current, export_tree
 from gaia.engineering.isolation import current_stop, isolated_profile, while_enabled
 from gaia.engineering.repository import repository_lock
@@ -64,10 +65,29 @@ def run(cmd, folder, env, timeout=150):
 
 
 def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
-    if is_frozen() or importlib.util.find_spec("pytest") is None:
+    python = developer_mode.interpreter()
+    if not python:
         return Check("pytest", "unavailable")
+    if not is_frozen() and python == sys.executable:
+        if importlib.util.find_spec("pytest") is None:
+            return Check("pytest", "unavailable")
+        async_plugin = importlib.util.find_spec("pytest_asyncio") is not None
+    else:
+        # The desktop executable is not a Python interpreter. Probe only
+        # the explicitly selected install, outside the candidate checkout.
+        probe = (
+            "from importlib.util import find_spec; "
+            "print('missing' if not find_spec('pytest') else "
+            "'async' if find_spec('pytest_asyncio') else 'plain')"
+        )
+        status, tail = run(
+            [python, "-I", "-B", "-c", probe], Path(env["TMP"]), env, timeout=20
+        )
+        if status != "passed" or tail.strip() not in ("async", "plain"):
+            return Check("pytest", "unavailable")
+        async_plugin = tail.strip() == "async"
     args = [
-        sys.executable,
+        python,
         "-B",
         "-m",
         "pytest",
@@ -80,7 +100,7 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
         "-o",
         "addopts=",
     ]
-    if importlib.util.find_spec("pytest_asyncio") is not None:
+    if async_plugin:
         args.extend(["-p", "pytest_asyncio.plugin"])
     child = dict(env, PYTHONPATH=str(folder / "src"))
     # HOME and USERPROFILE already point at the disposable profile. Let tests
@@ -133,6 +153,21 @@ def build_native(folder: Path, env: dict, target: str) -> tuple[str, Path | None
         "-DCMAKE_BUILD_TYPE=Release",
     ]
     if sys.platform == "win32":
+        # vcpkg locates vswhere and MSBuild through the system installation
+        # directories. Keep the actual user profile and tool credentials out.
+        for name in (
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "ProgramData",
+            "CommonProgramFiles",
+            "CommonProgramFiles(x86)",
+            "CommonProgramW6432",
+            "PROCESSOR_ARCHITECTURE",
+            "NUMBER_OF_PROCESSORS",
+        ):
+            if value := os.environ.get(name):
+                child[name] = value
         configure.extend(
             [
                 "-DVCPKG_TARGET_TRIPLET=x64-windows-static",

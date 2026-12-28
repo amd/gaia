@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 """A model response, a skipped suite or a screenshot alone cannot certify a repair."""
 
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -87,6 +89,48 @@ def test_the_single_correction_uses_categories_not_test_output(tmp_path, monkeyp
     assert calls[1][1] == "b" * 40
     assert "private-output" not in str(calls) + str(repairs.list())
     assert repairs.get(record["fix_id"])["status"] == "failed_checks"
+
+
+def test_packaged_host_uses_only_an_explicit_test_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(checks.sys, "frozen", True, raising=False)
+    monkeypatch.delenv("GAIA_ENGINEERING_PYTHON", raising=False)
+    test = tmp_path / "test_public.py"
+    test.write_text("def test_synthetic(): assert True\n", encoding="utf-8")
+    with checks.isolated_profile() as env:
+        assert checks.python_tests(tmp_path, [test.name], env).status == "unavailable"
+        monkeypatch.setenv("GAIA_ENGINEERING_PYTHON", sys.executable)
+        assert checks.python_tests(tmp_path, [test.name], env) == checks.Check(
+            "pytest", "passed", 1
+        )
+
+
+def test_native_dependency_discovery_preserves_only_system_paths(tmp_path, monkeypatch):
+    from gaia.engineering.isolation import isolated_profile
+
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "system"))
+    monkeypatch.setenv("VCPKG_ROOT", str(tmp_path / "vcpkg"))
+    monkeypatch.setenv("VCPKG_BINARY_SOURCES", "private-source")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "private-cloud")
+    monkeypatch.setenv("GH_TOKEN", "private-git")
+    monkeypatch.setattr(checks.shutil, "which", lambda _: "cmake")
+    calls = []
+
+    def build(cmd, folder, env, timeout):
+        calls.append(cmd)
+        assert env["ProgramFiles(x86)"] == str(tmp_path / "system")
+        assert env["VCPKG_ROOT"] == str(tmp_path / "vcpkg")
+        assert "private-" not in str(env)
+        assert Path(env["USERPROFILE"]) == Path(env["TMP"])
+        return "failed", "private-local-path"
+
+    with isolated_profile() as env:
+        monkeypatch.setattr(checks.sys, "platform", "win32")
+        monkeypatch.setattr(checks, "run", build)
+        assert checks.build_native(tmp_path, env, "tests_mock") == (
+            "build_failed",
+            None,
+        )
+    assert len(calls) == 1
 
 
 def test_visual_results_are_bounded_and_never_return_dom_text(tmp_path):
