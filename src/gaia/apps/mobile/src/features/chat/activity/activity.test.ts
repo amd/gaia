@@ -80,6 +80,38 @@ describe('a model retry', () => {
     });
 });
 
+describe('a call Auto checks before it runs', () => {
+    const call = event({ type: 'tool_start', tool: 'run_shell_command', narration: 'Checking folder sizes' });
+    const check = event({ type: 'status', status: 'working', phase: 'auto_check', message: 'Checking whether this needs your OK…' });
+    const decided = event({ type: 'status', status: 'working', phase: 'auto_checked', message: 'Checking folder sizes' });
+    const line = (events: StreamEvent[]) => liveStatusLine(events, { waitingOnPerson: false, answering: false }, t);
+
+    it('says so only until Auto has decided, and adds no step', () => {
+        expect(line([call, check])).toBe('Checking whether this needs your OK…');
+        expect(line([call, check, decided])).toBe('Checking folder sizes');
+        expect(stepsFromEvents([call, check, decided], t)).toHaveLength(1);
+    });
+
+    it('keeps the Auto notice in the timeline while the live line names each running call', () => {
+        const notice = event({ type: 'status', status: 'warning', message: "Auto mode is on, so GAIA didn't ask first. Checking folder sizes" });
+        const events: StreamEvent[] = [];
+        for (let n = 1; n <= 2; n++) {
+            events.push(call, check);
+            expect(line(events)).toBe(check.message);
+            events.push(decided, notice);
+            expect(line(events)).toBe(call.narration);
+            const steps = stepsFromEvents(events, t);
+            expect(steps).toHaveLength(2 * n);
+            expect(steps.at(-2)).toMatchObject({ type: 'tool', active: true });
+            expect(steps.at(-1)).toMatchObject({ type: 'status', label: notice.message, success: false });
+            events.push(event({ type: 'tool_result', success: true, summary: 'Done' }));
+            expect(line(events)).toBeNull();
+        }
+        const warning = event({ type: 'status', status: 'warning', message: 'No folders found' });
+        expect(line([warning])).toBe(warning.message);
+    });
+});
+
 describe('the steps filter', () => {
     const rows = consolidateSteps(
         stepsFromEvents(
