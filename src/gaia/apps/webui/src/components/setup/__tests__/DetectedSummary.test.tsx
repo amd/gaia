@@ -20,7 +20,7 @@ const PLAN = (): SetupPlan => ({
     lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
     capacity_gb: 103.1,
     memory_source: 'AMD iGPU',
-    disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 653.2, source: 'lemonade' },
+    disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 653.2, reserve_gb: 10, source: 'lemonade' },
     backends: [
         { recipe: 'llamacpp', backend: 'vulkan', state: 'installed', version: 'b11393', default: true },
         { recipe: 'llamacpp', backend: 'rocm', state: 'installable', version: 'b11580', default: false },
