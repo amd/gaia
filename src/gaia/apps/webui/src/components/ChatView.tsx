@@ -10,7 +10,7 @@ import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
 import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, keptAfterFailedResend, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, resendStart, stripStreamingEnvelope } from '../utils/chatStream';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
@@ -413,9 +413,16 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Load indexed documents on mount (so context bar is always up to date)
     useEffect(() => {
-        api.listDocuments()
-            .then((data) => setDocuments(data.documents || []))
-            .catch((err) => log.doc.error('Could not load the document list', err));
+        const controller = new AbortController();
+        const read = startDocumentRead();
+        api.listDocuments(controller.signal)
+            .then((data) => {
+                if (!controller.signal.aborted) setDocuments(data.documents || [], read);
+            })
+            .catch((err) => {
+                if (!controller.signal.aborted) log.doc.error('Could not load the document list', err);
+            });
+        return () => controller.abort();
     }, [setDocuments]);
 
     const mountedRef = useRef(true);

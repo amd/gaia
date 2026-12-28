@@ -28,7 +28,7 @@ import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
 import { mayBeStarting } from '../services/statusPoll';
-import { type DraftBrowser, draftChoices, researchOn, restoreDraftChoices, useChatStore } from '../stores/chatStore';
+import { type DraftBrowser, draftChoices, researchOn, restoreDraftChoices, startDocumentRead, useChatStore } from '../stores/chatStore';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
 import * as messageQueue from '../utils/messageQueue';
@@ -300,6 +300,7 @@ function useDraftLibrary(check?: Interrupted) {
         if (!check && loaded.current) return;
         let active = true;
         const before = useChatStore.getState().documents;
+        const read = startDocumentRead();
         api.listDocuments()
             .then(({ documents, total }) => {
                 if (!active) return;
@@ -310,7 +311,10 @@ function useDraftLibrary(check?: Interrupted) {
                 if (!Array.isArray(documents) || (check && documents.length !== total)) {
                     throw new Error('Incomplete document list');
                 }
-                useChatStore.getState().setDocuments(documents);
+                if (!useChatStore.getState().setDocuments(documents, read)) {
+                    if (check) setAttempt(n => n + 1);
+                    return;
+                }
                 loaded.current = true;
                 if (check) {
                     const available = new Set(documents.map(d => d.id));

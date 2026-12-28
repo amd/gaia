@@ -434,7 +434,7 @@ interface ChatState {
 
     // Documents
     documents: Document[];
-    setDocuments: (docs: Document[]) => void;
+    setDocuments: (docs: Document[], read?: number) => boolean;
 
     // Connection / system status
     systemStatus: SystemStatus | null;
@@ -599,6 +599,15 @@ function beforeRunningCall(steps: AgentStep[], step: AgentStep): AgentStep[] {
     }
     next.splice(at, 0, step);
     return next;
+}
+
+// Reads from the chat, library and composer can complete in either order.
+// A reply cannot replace a newer result or a local upload/removal. Starting
+// a read alone does not invalidate an older one if the new request fails.
+let documentRead = 0;
+let appliedRead = 0;
+export function startDocumentRead(): number {
+    return ++documentRead;
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -921,7 +930,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     // Documents
     documents: [],
-    setDocuments: (docs) => set({ documents: docs }),
+    setDocuments: (docs, read = startDocumentRead()) => {
+        if (read <= appliedRead) return false;
+        appliedRead = read;
+        set({ documents: docs });
+        return true;
+    },
 
     // Connection / system status
     systemStatus: null,

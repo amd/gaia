@@ -118,6 +118,17 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+/** A selected id must also be present in the library before a first send. */
+function indexedFiles(...ids: string[]) {
+    const documents = ids.map(id => ({
+        id, filename: id + '.txt', filepath: '/home/docs/' + id + '.txt', file_size: 21,
+        indexing_status: 'complete' as const, indexed_at: '', chunk_count: 1, last_accessed_at: null, sessions_using: 0,
+    }));
+    mocked.listDocuments.mockResolvedValue({
+        documents, total: ids.length, total_size_bytes: ids.length * 21, total_chunks: ids.length,
+    });
+}
+
 async function sendFirstMessage(text: string) {
     const box = await screen.findByLabelText('Message');
     await waitFor(() => expect(box).toBeEnabled());
@@ -226,6 +237,7 @@ describe('a new chat', () => {
     });
 
     it('starts with the documents indexed while no chat was open, then forgets them', async () => {
+        indexedFiles('doc-lark-1');
         useChatStore.setState({ draftDocumentIds: ['doc-lark-1'] });
         render(<App />);
         await sendFirstMessage('what is the dock code?');
@@ -496,6 +508,7 @@ describe('a new chat sent several times before it opens', () => {
     it.each(['existing chat', 'New chat'])('releases the first request’s choices before going to %s', async (destination) => {
         let created!: () => void;
         const older = session({ id: 'older', agent_type: 'gaia' });
+        indexedFiles('doc-one', 'doc-two');
         const first = session({ id: 'flight', title: 'First', message_count: 0, private: true });
         mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => { created = () => resolve(first); }));
         mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });

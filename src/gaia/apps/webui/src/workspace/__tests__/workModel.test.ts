@@ -266,6 +266,31 @@ describe('follow-up state and project lifecycle', () => {
         expect(changedLinks(follow(before, target), after)).toEqual(project.links);
     });
 
+    it('keeps changes unread until a complete review, even if the project is reorganized', () => {
+        const later = workSources([chat('alpha', { message_count: 9 })], [file('beta')], [], [project]);
+        const ordered = { ...project, links: [...project.links].reverse() };
+        const result = withProject(workspace, ordered, later);
+        const after = workSources([...later.chats.values()], [file('beta')], [], [ordered]);
+        expect(watchState(result.watches[0], after, now)).toBe('changed');
+        expect(changedLinks(result.watches[0], after)).toEqual([project.links[0]]);
+    });
+
+    it('cannot infer a file or project update until the file check finishes', () => {
+        const item = follow(initial, { kind: 'document', id: 'beta' });
+        const later = workSources([chat('alpha', { message_count: 9 })], [file('beta', { file_size: 650 })], [], [project]);
+        for (const library of ['checking', 'failed'] as const) {
+            const pending = { ...later, library, publicFiles: new Set<string>() };
+            for (const watch of [wake, item]) {
+                expect(watchState(watch, pending, now)).toBe(library === 'checking' ? 'checking' : 'unchecked');
+                expect(changedLinks(watch, pending)).toEqual([]);
+                expect(observed(watch, pending)).toBeNull();
+            }
+            expect(shelvedProjects(workspace, pending, now)).toEqual(new Set([project.id]));
+            expect(suggestions(pending, workspace, quiet, now)).toEqual([]);
+        }
+        expect(changedLinks(wake, later)).toEqual(project.links);
+    });
+
     it('archives without removing original sources and avoids treating added links as activity', () => {
         const archived = withProject(workspace, { ...project, archived: true }, initial);
         expect(archived.watches).toEqual([]);

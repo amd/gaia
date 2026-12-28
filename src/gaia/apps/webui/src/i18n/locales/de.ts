@@ -287,6 +287,8 @@ const messages: Messages = {
     'work.continueWithout': 'Ohne diese Datei fortfahren',
     'work.noFile': 'Diese Frage enthält keine Datei mehr.',
     'work.libraryFailed': 'GAIA konnte die Bibliothek nicht auf Änderungen prüfen.',
+    'work.state.checking': 'Dateien werden geprüft…',
+    'work.state.unchecked': 'Dateien ungeprüft',
     'sidebar.memory': 'Gedächtnis',
     'sidebar.usage': 'Nutzung',
     'sidebar.schedules': 'Geplant',

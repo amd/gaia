@@ -291,6 +291,8 @@ export const enMessages = {
     'work.continueWithout': 'Continue without this file',
     'work.noFile': 'This question no longer includes a file.',
     'work.libraryFailed': 'GAIA couldn’t check your library for changes.',
+    'work.state.checking': 'Checking files…',
+    'work.state.unchecked': 'Files not checked',
     'sidebar.memory': 'Memory',
     'sidebar.usage': 'Usage',
     'sidebar.schedules': 'Scheduled',

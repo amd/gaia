@@ -8,7 +8,7 @@ import {
     File, FolderOpen, ArrowUp, Brain, Upload, HardDrive,
     Table, Code, Eye
 } from 'lucide-react';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
@@ -257,8 +257,9 @@ async function indexAndAttachFiles(
     // The chat's document bar and the library list only documents the store knows about.
     if (docIds.length > 0 || failed > 0) {
         try {
+            const read = startDocumentRead();
             const data = await api.listDocuments();
-            useChatStore.getState().setDocuments(data.documents || []);
+            useChatStore.getState().setDocuments(data.documents || [], read);
             // The status endpoint reports progress. The library row has the reason.
             if (failedIndex?.count === failed) {
                 const row = data.documents?.find(d => d.id === failedIndex.id);

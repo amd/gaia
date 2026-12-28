@@ -817,3 +817,128 @@ test('retry a failed library check without sending or losing the selected file o
     await expect(page.locator('.new-chat-doc')).toContainText(report.filename);
     expect(app.issues).toEqual([]);
 });
+
+for (const route of ['select the project file', 'open the file directly']) {
+    test('a file deleted in another window stays out of a project brief when I ' + route, async ({ page }) => {
+        const fileOnly = route === 'open the file directly';
+        const budget = file('catalog', 'Wholesale.csv', 'Shop');
+        const project = { id: 'pricing', name: 'Autumn offers', notes: '', next_step: '', archived: false,
+            updated: NOW.valueOf(), links: [{ kind: 'document' as const, id: budget.id, message_id: null }] };
+        const app = await desktop(page, { docs: [budget], desk: { ...empty(), projects: [project] } });
+        await openWork(page);
+        const panel = pane(page);
+        await panel.locator('.work-folder').first().click();
+        if (fileOnly) await panel.locator('.work-main').filter({ hasText: budget.filename }).click();
+        else {
+            await panel.locator('.work-book .work-primary').first().click();
+            await panel.locator('label').filter({ hasText: budget.filename }).click();
+        }
+        const draft = 'Compare our wholesale and retail prices.';
+        await panel.locator('textarea').fill(draft);
+        const prepare = panel.getByRole('button', { name: 'Put in composer' });
+        await expect(prepare).toBeEnabled();
+        app.docs.splice(0);
+        await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+        await expect(prepare).toBeDisabled();
+        await expect(panel.locator('textarea')).toHaveValue(draft);
+        if (fileOnly) await panel.getByRole('button', { name: 'Continue without this file' }).click();
+        else await panel.locator('label').filter({ hasText: /no longer available/i }).click();
+        await prepare.click();
+        await expect(composer(page)).toHaveValue(draft);
+        await expect(page.locator('.new-chat-doc')).toHaveCount(0);
+        expect(app.issues).toEqual([]);
+    });
+}
+
+test('Watching cannot mark an old library version reviewed while verifying a new checkpoint', async ({ page }) => {
+    const report = file('may', 'May.pdf', 'Books');
+    const app = await desktop(page, { docs: [report] });
+    await expect(face(page, report.filename)).toBeVisible();
+    const hold = gate();
+    const watch = { kind: 'document' as const, id: report.id, due: null, seen: [report.indexed_at, 'complete', 888].join('/'),
+        note: 'Check the total', paused: false, shelved: false };
+    app.desk = { ...empty(), revision: 1, watches: [watch] };
+    let online = false;
+    await page.route(u => u.pathname === '/api/documents', async r => {
+        await hold.wait;
+        if (!online) return r.fulfill({ status: 503, json: { detail: 'unavailable' } });
+        await r.fulfill({ json: { documents: [{ ...report, file_size: 888 }], total: 1, total_size_bytes: 888, total_chunks: 2 } });
+    });
+    const pending = page.waitForRequest(u => new URL(u.url()).pathname === '/api/documents');
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await pending;
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: /Watching/ }).click();
+    const row = panel.locator('.work-row').filter({ hasText: report.filename });
+    await expect(row).toContainText('Checking files');
+    await row.locator('button').click();
+    await expect(panel).not.toContainText('Mark reviewed');
+    hold.release();
+    await expect(panel).toContainText('Files not checked');
+    await expect(panel).not.toContainText('Mark reviewed');
+    await panel.getByRole('textbox', { name: 'Note to myself' }).fill('Updated note');
+    await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    online = true;
+    await panel.getByRole('button', { name: 'Try again' }).click();
+    await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    await expect(panel.getByRole('textbox', { name: 'Note to myself' })).toHaveValue('Updated note');
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(row).toContainText('Updated note');
+    expect(app.desk.watches[0].seen).toBe(watch.seen);
+    expect(app.issues).toEqual([]);
+});
+
+for (const oldFirst of [true, false]) {
+    test('leaving a chat cannot restore a removed attachment when its library reply arrives ' +
+        (oldFirst ? 'first' : 'last'), async ({ page }) => {
+        const bill = file('late', 'Sale.pdf', 'Orders');
+        const app = await desktop(page, { docs: [bill], chats: [chat(0, 'Previous conversation')] });
+        await expect(face(page, bill.filename)).toBeVisible();
+        const hold = gate();
+        const started = gate();
+        const replied = gate();
+        await page.route(u => u.pathname === '/api/documents', async r => {
+            started.release();
+            await hold.wait;
+            try {
+                await r.fulfill({ json: { documents: [bill], total: 1, total_size_bytes: 1234, total_chunks: 2 } });
+            } finally {
+                replied.release();
+            }
+        }, { times: 1 });
+        await page.locator('.sb-row-main').filter({ hasText: 'Previous conversation' }).click();
+        await started.wait;
+        await page.locator('.sb-nav-label').filter({ hasText: /^New chat$/ }).click();
+        await face(page, bill.filename).click();
+        const question = 'Was the sale profitable?';
+        await pane(page).locator('textarea').fill(question);
+        await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+        const verify = gate();
+        const checking = gate();
+        app.docs.splice(0);
+        await page.route(u => u.pathname === '/api/documents', async r => {
+            checking.release();
+            await verify.wait;
+            await r.fallback();
+        });
+        const send = page.getByRole('button', { name: 'Send', exact: true });
+        await expect(send).toBeEnabled();
+        await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+        await checking.wait;
+        await expect(send).toBeDisabled();
+        const releaseEarlier = async () => {
+            hold.release();
+            await replied.wait;
+            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        };
+        if (oldFirst) await releaseEarlier();
+        verify.release();
+        await expect(page.locator('.new-chat-doc')).toContainText('File unavailable');
+        if (!oldFirst) await releaseEarlier();
+        await expect(send).toBeDisabled();
+        await expect(composer(page)).toHaveValue(question);
+        await expect(page.locator('.new-chat-doc')).toContainText('File unavailable');
+        expect(app.issues).toEqual([]);
+    });
+}

@@ -10,7 +10,7 @@ export function proposedGroups(desk: WorkDesk, index: Sources, now: number, prev
     const used = new Set<string>(desk.dismissed);
     for (const p of desk.projects) for (const link of p.links) used.add(sourceKey(link));
     for (const w of desk.watches) {
-        if (w.shelved && ['later', 'watching'].includes(watchState(w, index, now))) used.add(sourceKey(w));
+        if (w.shelved && ['later', 'watching', 'checking', 'unchecked'].includes(watchState(w, index, now))) used.add(sourceKey(w));
     }
     const groups = new Map<string, { id: string; links: WorkLink[]; count: number; at: number }>();
     for (const s of index.chats.values()) {
@@ -36,7 +36,7 @@ export function shelvedProjects(desk: WorkDesk, index: Sources, now: number) {
     const ids = new Set<string>();
     for (const w of desk.watches) {
         if (w.kind !== 'project' || !w.shelved) continue;
-        if (['later', 'watching'].includes(watchState(w, index, now))) ids.add(w.id);
+        if (['later', 'watching', 'checking', 'unchecked'].includes(watchState(w, index, now))) ids.add(w.id);
     }
     return ids;
 }

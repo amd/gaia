@@ -65,7 +65,10 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
     }
     for (const watch of desk.watches) {
         if ((watch.kind === 'document' && hiddenFile(watch.id)) ||
-            (watch.kind === 'project' && hiddenProjects.has(watch.id))) continue;
+            (watch.kind === 'project' && hiddenProjects.has(watch.id))) {
+            if (watch.shelved && !watch.paused) away.add(sourceKey(watch));
+            continue;
+        }
         const state = watchState(watch, index, now);
         if (state === 'due' || state === 'changed') {
             const title = titleOf(watch, index);

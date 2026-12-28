@@ -2,8 +2,32 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { useChatStore } from '../chatStore';
-import type { AgentStep } from '../../types';
+import { startDocumentRead, useChatStore } from '../chatStore';
+import type { AgentStep, Document } from '../../types';
+
+describe('document replies shared by the composer, chat and library', () => {
+    const older = [{ id: 'gone' } as Document];
+
+    it('accepts newer results in either response order', () => {
+        const { setDocuments } = useChatStore.getState();
+        for (const latestFirst of [true, false]) {
+            const first = startDocumentRead();
+            const last = startDocumentRead();
+            if (latestFirst) expect(setDocuments([], last)).toBe(true);
+            expect(setDocuments(older, first)).toBe(!latestFirst);
+            if (!latestFirst) expect(setDocuments([], last)).toBe(true);
+            expect(useChatStore.getState().documents).toEqual([]);
+        }
+    });
+
+    it('preserves a local deletion when the previous chat finishes loading', () => {
+        const { setDocuments } = useChatStore.getState();
+        const beforeDelete = startDocumentRead();
+        setDocuments([]);
+        expect(setDocuments(older, beforeDelete)).toBe(false);
+        expect(useChatStore.getState().documents).toEqual([]);
+    });
+});
 
 const step = (id: number, label: string): AgentStep => ({
     id,

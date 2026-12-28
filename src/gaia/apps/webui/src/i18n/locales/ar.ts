@@ -290,6 +290,8 @@ const messages: Messages = {
     'work.continueWithout': 'المتابعة بدون هذا الملف',
     'work.noFile': 'لم يعد هذا السؤال يتضمن ملفًا.',
     'work.libraryFailed': 'تعذّر على GAIA التحقق من تغييرات المكتبة.',
+    'work.state.checking': 'جارٍ التحقّق من الملفات…',
+    'work.state.unchecked': 'لم يتم التحقّق من الملفات',
     'sidebar.memory': 'الذاكرة',
     'sidebar.usage': 'الاستخدام',
     'sidebar.schedules': 'المجدولة',

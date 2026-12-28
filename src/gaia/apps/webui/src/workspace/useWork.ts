@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type RefObject } from 'react';
 import { listDocuments } from '../services/api';
 import { log } from '../utils/logger';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore } from '../stores/workStore';
 import { draftKeys, watchDraftKeys } from '../utils/savedDraft';
@@ -51,21 +51,29 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
                 if (pending !== request) return;
                 const work = useWorkStore.getState();
                 const chat = useChatStore.getState();
-                if (work.unavailable || (!chat.draftDocumentIds.length && !work.request?.file &&
+                // request is the entry point. A project can open a nested
+                // file brief or a watch without changing the original request.
+                if (work.unavailable || (!chat.draftDocumentIds.length && !work.request &&
                     !watchesLibrary(work.desk))) return;
                 timeout = window.setTimeout(() => request.abort(), 8000);
-                const { documents, total } = await listDocuments(request.signal);
-                if (pending !== request || useWorkStore.getState().unavailable) return;
-                if (request.signal.aborted || !Array.isArray(documents) || documents.length !== total) {
-                    throw new Error('Incomplete document list');
+                // A concurrent upload or delete can supersede this read.
+                // Recheck once within the same deadline. Never signal ready
+                // just because a different view wrote to the shared list.
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const read = startDocumentRead();
+                    const { documents, total } = await listDocuments(request.signal);
+                    if (pending !== request || useWorkStore.getState().unavailable) return;
+                    if (request.signal.aborted || !Array.isArray(documents) || documents.length !== total) {
+                        throw new Error('Incomplete document list');
+                    }
+                    if (!chat.setDocuments(documents, read)) continue;
+                    if (documents.some(d => d.sessions_using > 0)) {
+                        useWorkStore.setState({ sessionsReady: false });
+                        reloadSessions.current(true);
+                    }
+                    return;
                 }
-                // Never replace a newer local edit or upload with an older reply.
-                if (useChatStore.getState().documents !== chat.documents) return;
-                if (documents.some(d => d.sessions_using > 0)) {
-                    useWorkStore.setState({ sessionsReady: false });
-                    reloadSessions.current(true);
-                }
-                chat.setDocuments(documents);
+                throw new Error('Document list changed during verification');
             } catch (err) {
                 if (pending === request) {
                     failed = true;
@@ -96,13 +104,14 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
 
 export function useSources() {
     const projects = useWorkStore((s) => s.desk?.projects ?? NONE);
-    const verified = useWorkStore(s => s.library === 'ready' && s.sessionsReady);
+    const library = useWorkStore(s => s.library);
+    const verified = useWorkStore(s => s.sessionsReady) && library === 'ready';
     const sessions = useChatStore((s) => s.sessions);
     const documents = useChatStore((s) => s.documents);
     const schedules = useScheduleStore((s) => s.schedules);
     const sources = useMemo(() => workSources(sessions, documents, schedules, projects),
         [sessions, documents, schedules, projects]);
-    return useMemo(() => verified ? sources : { ...sources, publicFiles: new Set<string>() }, [verified, sources]);
+    return useMemo(() => verified ? sources : { ...sources, library, publicFiles: new Set<string>() }, [verified, sources, library]);
 }
 
 export function useActivity(): Activity {

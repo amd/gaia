@@ -31,6 +31,7 @@ export interface Sources {
     schedules: Map<string, Schedule>;
     projects: Map<string, WorkProject>;
     publicFiles: Set<string>;
+    library: 'ready' | 'checking' | 'failed';
     folders: Map<string, string>;
     repeatedTitles: Set<string>;
 }
@@ -76,7 +77,7 @@ export function workSources(sessions: Session[], documents: Document[], schedule
         if (!match) first.set(name, chat.id);
         else { repeatedTitles.add(match); repeatedTitles.add(chat.id); }
     }
-    return { chats, docs, publicFiles, repeatedTitles, folders: duplicateFolders(docs.values()), schedules: new Map(schedules.map((s) => [s.id, s])),
+    return { chats, docs, library: 'ready', publicFiles, repeatedTitles, folders: duplicateFolders(docs.values()), schedules: new Map(schedules.map((s) => [s.id, s])),
         projects: new Map(projects.map((p) => [p.id, p])) };
 }
 
@@ -149,6 +150,7 @@ export function observed(source: Source, index: Sources): string | null {
             return s ? [s.message_count, s.last_run_status ?? ''].join('/') : null;
         }
         case 'document': {
+            if (index.library !== 'ready') return null;
             const d = index.docs.get(id);
             return d ? [d.indexed_at, d.indexing_status, d.file_size].join('/') : null;
         }
@@ -165,8 +167,15 @@ export function observed(source: Source, index: Sources): string | null {
     }
 }
 
+export function pendingFiles(source: Source, index: Sources) {
+    if (index.library === 'ready') return false;
+    return source.kind === 'document' || (source.kind === 'project' &&
+        index.projects.get(source.id)?.links.some(link => link.kind === 'document'));
+}
+
 export function watchState(watch: WorkWatch, index: Sources, now: number) {
     if (watch.paused) return 'paused';
+    if (pendingFiles(watch, index)) return index.library === 'checking' ? 'checking' : 'unchecked';
     if (!titleOf(watch, index) || (watch.kind === 'project' && index.projects.get(watch.id)?.archived)) return 'missing';
     if (watch.due !== null) return now >= watch.due ? 'due' : 'later';
     const latest = observed(watch, index);
@@ -208,6 +217,7 @@ function previousLinks(watch: WorkWatch): string[] | undefined {
 /** A project can link several answers from the same chat. Changes are
  * recorded per source. Link to today's conversation, not an old excerpt. */
 export function changedLinks(watch: WorkWatch, index: Sources): WorkLink[] {
+    if (pendingFiles(watch, index)) return [];
     const old = previousLinks(watch);
     const links = index.projects.get(watch.id)?.links;
     if (!old || !links || old.length !== links.length) return [];
@@ -282,6 +292,11 @@ export function withProject(desk: WorkDesk, project: WorkProject, index: Sources
     if (project.archived) return withWatch(next, target);
     const changed = JSON.stringify(old?.links) !== JSON.stringify(project.links);
     if (!changed) return next;
-    const seen = observed(target, { ...index, projects: new Map([[project.id, project]]) });
-    return withWatch(next, target, { ...watch, seen: seen ?? watch.seen });
+    // Editing the list of sources never acknowledges an unread change.
+    // Carry the last reviewed version by source, even across a reorder.
+    const last = previousLinks(watch);
+    const seenBySource = new Map(old?.links.map((link, i) => [sourceKey(link), last?.[i]]));
+    const seen = project.links.map(link => seenBySource.get(sourceKey(link)) ?? observed(link, index));
+    if (seen.some(value => value === null)) return next;
+    return withWatch(next, target, { ...watch, seen: JSON.stringify(seen) });
 }

@@ -10,7 +10,7 @@ import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
-import { changedLink, changedLinks, completedKey, distinguish, observed, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
+import { changedLink, changedLinks, completedKey, distinguish, observed, pendingFiles, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
 
 function localDay(time: number): string {
     const d = new Date(time);
@@ -202,7 +202,7 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const seen = observed(source, index);
     const change = existing && changedLink(existing, index);
     const due = dated ? new Date(day + 'T00:00:00').valueOf() : null;
-    const invalid = dated ? !due || due <= Date.now() : seen === null || empty;
+    const invalid = pendingFiles(source, index) || (dated ? !due || due <= Date.now() : seen === null || empty);
     const stale = edited && version !== current;
     const mark = () => { dirty(true); setEdited(true); };
     const finish = async (next?: WorkWatch) => {
