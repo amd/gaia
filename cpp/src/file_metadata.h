@@ -165,6 +165,13 @@ inline void logCounts(json& result, std::string_view text) {
     if (labels > 32) result["log_summary"]["notice"] = "Too many labels. Component counts omitted.";
 }
 
+inline bool hasPdfHeader(std::string_view bytes) {
+    // A note can quote a PDF header. Allow only a UTF-8 BOM and whitespace before it.
+    const auto start = bytes.substr(0, 3) == "\xef\xbb\xbf" ? 3 : 0;
+    const auto at = bytes.substr(0, 1024).find_first_not_of(" \t\r\n\f", start);
+    return at != std::string_view::npos && bytes.substr(at, 5) == "%PDF-";
+}
+
 // Metadata is a preview, never an edit anchor. Called after file_read's access checks.
 inline json inspect(const std::string& path, std::ifstream& input) {
     const auto file = std::filesystem::u8path(path);
@@ -200,7 +207,7 @@ inline json inspect(const std::string& path, std::ifstream& input) {
     if (!input.read(raw.data(), static_cast<std::streamsize>(raw.size()))) return {{"error", "Read failed: " + path}};
     if (size > limit) result["notice"] = "Above 8 MiB. Only the first 8192 bytes were inspected.";
     if (dimensions(result, raw)) return result;
-    if (raw.compare(0, 5, "%PDF-") == 0) {
+    if (hasPdfHeader(raw)) {
         result["mime_type"] = "application/pdf";
         if (size <= limit) {
             try {
@@ -223,7 +230,7 @@ inline json inspect(const std::string& path, std::ifstream& input) {
     }
     result["encoding"] = kind == TextKind::Utf16 ? "UTF-16" : kind == TextKind::Utf8 ? "UTF-8" : "Windows-1252";
     if (text.compare(0, 3, "\xef\xbb\xbf") == 0) text.erase(0, 3);
-    if (type == types.end()) result["mime_type"] = "text/plain";
+    if (type == types.end() || (ext == ".pdf" && size > 0)) result["mime_type"] = "text/plain";
     size_t end = 0;
     while (end < text.size() && end < 1024) {
         const auto unit = decodeUtf8At(text, end);
