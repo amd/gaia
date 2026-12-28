@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from gaia import browser_service as service
+from gaia.browser.errors import InteractionFailed, StepDone, StepUnanswered
 from gaia.daemon.sidecars.native_launch import helper_env
 
 
@@ -108,6 +109,38 @@ def test_action_cannot_follow_a_redirect_to_another_port(browser):
     with pytest.raises(ValueError, match="site changed"):
         host.dispatch("browser_click", {"site": opened["site"], "ref": "e1"})
     window.click.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "method,action,extra",
+    [("browser_click", "click", {}), ("browser_type", "type_text", {"text": "Ada"})],
+)
+def test_standalone_step_reports_only_a_lost_reply_as_uncertain(
+    browser, method, action, extra
+):
+    host, window, _ = browser
+    site = host.dispatch("browser_open", {"url": "https://example.org/home"})["site"]
+    args = {"site": site, "ref": "e1", **extra}
+    lost = StepUnanswered("Reply lost.")
+    done = StepDone("The page closed afterwards.")
+    step = getattr(window, action)
+    step.side_effect = [
+        InteractionFailed("e1", action, "disabled"),
+        lost,
+        done,
+        window.goto.return_value,
+    ]
+
+    with pytest.raises(InteractionFailed, match="disabled"):
+        host.dispatch(method, args)
+    assert host.dispatch(method, args) == {
+        "site": site,
+        "page": str(lost),
+        "uncertain": True,
+    }
+    assert host.dispatch(method, args) == {"site": site, "page": str(done)}
+    assert not host.dispatch(method, args).get("uncertain")
+    assert step.call_count == 4
 
 
 def test_browser_service_is_advertised_only_with_playwright(monkeypatch):
