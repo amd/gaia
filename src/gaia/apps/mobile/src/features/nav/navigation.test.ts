@@ -14,6 +14,7 @@ describe('drawer navigation', () => {
 
     it('reads the open chat from the path', () => {
         expect(activeChatId('/chat/a%20b')).toBe('a b');
+        expect(activeChatId('/chat/100%zz')).toBeNull();
         expect(activeChatId('/new')).toBeNull();
         expect(activeChatId('/')).toBeNull();
     });

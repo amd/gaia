@@ -114,6 +114,21 @@ describe('PermissionsSettings', () => {
         await waitFor(() => expect(mockedApi.setPermissionMode).toHaveBeenCalledWith('chat-3', 'ask'));
     });
 
+    it.each(['auto', 'full_access'] as const)('leaves out plain Auto chats when new chats start in %s', async (default_mode) => {
+        mockedApi.listAllPermissions.mockResolvedValue({
+            default_mode,
+            sessions: [
+                { session_id: 'plain-auto', mode: 'auto', grants: [] },
+                { session_id: 'auto-with-grant', mode: 'auto', grants: ROWS[0].grants },
+                { session_id: 'full', mode: 'full_access', grants: [] },
+            ],
+        });
+        render(<PermissionsSettings />);
+        expect(await screen.findByRole('region', { name: 'auto-with-grant' })).toBeInTheDocument();
+        expect(screen.getByRole('region', { name: 'full' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: 'plain-auto' })).not.toBeInTheDocument();
+    });
+
     it('turns off Workspace for a chat, by its own name', async () => {
         mockedApi.listAllPermissions.mockResolvedValue({
             default_mode: 'ask', sessions: [{ session_id: 'chat-4', mode: 'workspace', grants: [] }],
