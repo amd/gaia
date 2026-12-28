@@ -2286,19 +2286,28 @@ constexpr SectionEntry kSections[] = {
      "Open a chat\342\200\231s menu and choose **Keep an eye on this**. For a project or library file, open **My work \342\206\222 Watching \342\206\222 Follow something**.\n"
          "\n"
          "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder.\n"
-         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. When more than one source changes, check the list before marking all reviewed. GAIA will keep watching.\n"
+         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. GAIA will keep watching.\n"
          "- **While you\342\200\231re writing**, the small number beside **My work** opens the follow-ups ready for review. You can always find yours in **Watching**, including when home suggestions are off. To pause or stop a follow-up, open it and choose **Edit follow-up** if the reminder is showing.\n"
          "\n"
          "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Saving a follow-up alone never starts a recurring task.",
      "",
      ""},
     {"agent_ui",
-     "Documents, files and history \342\200\272 My work \342\200\272 Find a file when you cannot remember the chat",
-     "Open **My work \342\206\222 Creations** and search for the filename, a folder or the chat title. Compare folders if two reports have the same name. Open a result to see the recorded answers. **See changes** appears when GAIA has recorded an edit. **Go to source** takes you to the conversation.\n"
+     "Documents, files and history \342\200\272 My work \342\200\272 Find a decision when all you remember is one word",
+     "Open **My work** and search for a word, such as `Baker`. It might be in a project note, a follow-up, a conversation, a library filename or the name or folder of a spreadsheet you made. Private chats stay out of My work.\n"
          "\n"
-         "**Open current file** uses the file on disk now. An earlier answer can still be useful if the file has moved or no longer exists. Save separate copies if you need older versions.\n"
+         "1. Check the matching line under each result. Open the ski weekend project to review the plan. Press **Esc** to return to the same search.\n"
+         "2. Choose the line about the cabin to open that part of the conversation. GAIA briefly highlights the matching words. If formatting splits them up, look for an outline around the message. Your draft in that chat stays in the message box.\n"
+         "3. To narrow the list, choose a section such as **Chats**. You can also filter chats for an unfinished draft, an unread result or a question waiting on you.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Check which version of a file you are looking at",
+     "Open **My work \342\206\222 Creations** and search for a filename, folder or chat title. Compare folders if two reports have the same name. Open a result to see the answers that created or changed it.\n"
          "\n"
-         "If you remember the work but not the filename, open **My work \342\206\222 Chats**. Search for words in the conversation or filter for an unfinished draft, an unread result or something waiting on you. Private chats stay out of My work.",
+         "- **Preview current file** and **Open current file** use what's on disk now.\n"
+         "- **See changes** shows an edit recorded with an earlier answer. A minus marks a removed line. A plus marks an added line. A notice tells you when part of the change is missing. Choose **Hide changes** to close it.\n"
+         "- **Go to source** returns to the conversation, even if the file moved. Save separate copies if you need older versions.",
      "",
      ""},
     {"agent_ui",
