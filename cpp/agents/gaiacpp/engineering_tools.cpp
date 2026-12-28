@@ -133,8 +133,11 @@ bool requestsGaiaRepair(const std::string& text) {
     if (text.size() > 8192) return false;
     static const std::regex discussion(
         R"(\b(?:how (?:do|can|could|should|would)|(?:don't|do not|never)\s+(?:fix|repair|edit|modify)|no changes|without editing)\b)");
+    // A short feature description may only sit inside the optional defect
+    // clause, so it can never precede a bare GAIA or yourself, and it may not
+    // swallow a negation such as "without".
     static const std::regex request(
-        R"(\b(?:fix|repair|improve|debug|patch)\s+(?:(?:this|the|that|a|an)\s+)?(?:(?:bug|issue|problem|error|crash|defect)\s+(?:in|with|on)\s+)?(?:gaia(?:'s)?|yourself)\b)");
+        R"(\b(?:fix|repair|improve|debug|patch)\s+(?:(?:this|the|that|a|an)\s+)?(?:(?:(?!(?:without|not|no|never|don't|doesn't|cannot|can't)\b)[a-z0-9][a-z0-9'-]{0,23}\s+){0,3}(?:bug|issue|problem|error|crash|defect)\s+(?:in|with|on)\s+)?(?:gaia(?:'s)?|yourself)\b)");
     const auto lowered = detail::lowerAscii(text);
     return std::regex_search(lowered, request) && !std::regex_search(lowered, discussion);
 }

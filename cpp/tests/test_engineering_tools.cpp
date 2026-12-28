@@ -303,6 +303,17 @@ TEST(EngineeringTools, ExplicitRepairRequestsUseTheManagedHost) {
     EXPECT_FALSE(requestsGaiaRepair("Show my inbox and list issues"));
 }
 
+TEST(EngineeringTools, RepairRequestsAcceptShortFeatureDescriptors) {
+    EXPECT_TRUE(requestsGaiaRepair("Fix that search problem in GAIA."));
+    EXPECT_TRUE(requestsGaiaRepair("Please fix the inbox sorting bug in GAIA"));
+    EXPECT_TRUE(requestsGaiaRepair("Fix GAIA"));
+    EXPECT_TRUE(requestsGaiaRepair("Fix yourself after that timeout"));
+    EXPECT_FALSE(requestsGaiaRepair("How can I fix that search problem in GAIA?"));
+    EXPECT_FALSE(requestsGaiaRepair("Fix that search problem in my script"));
+    EXPECT_FALSE(requestsGaiaRepair("Fix my project using GAIA."));
+    EXPECT_FALSE(requestsGaiaRepair("Fix the issue without GAIA."));
+}
+
 TEST(EngineeringTools, RepairSearchOpensOneExactRelativeFile) {
     namespace fs = std::filesystem;
     const auto dir = fs::path("repair-search-" + std::to_string(std::random_device{}()));
