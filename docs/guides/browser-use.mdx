@@ -98,7 +98,9 @@ every other step reports the box instead of timing out. GAIA answers it with
 box asks first in the same cases as a click: on another site, and whenever the
 box names something that can't be undone, such as "Delete account?". Cancel
 never asks. A box GAIA's own step opened and left unanswered is cancelled when
-its turn ends.
+its turn ends. Fast and light can't press OK on a box. On a page with unsaved
+changes it stays, and opens the next address in a new tab, so nothing you typed
+is lost.
 
 GAIA reads and acts inside frames too, including frames from another site, such
 as a payment or sign-in widget embedded in your app. A frame doesn't inherit
@@ -109,6 +111,10 @@ it, the frame is left out of what GAIA reads, and GAIA takes no picture of a
 page that shows it. `browser_snapshot` is the read that asks; other tools leave
 such a frame out and say so. A frame with no site of its own (a sandboxed or
 `data:` frame) is never read or acted in.
+
+In Fast and light, GAIA reads up to 4,000 characters of a page's text at a time.
+On a longer page, scrolling reads on from there, also in an app where only a
+part of the page scrolls.
 
 A step that needs approval for more than one site (a click in a frame, on a
 page you allowed only once) names every site it hasn't been approved for, and

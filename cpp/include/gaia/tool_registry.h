@@ -122,10 +122,9 @@ public:
     /// @return Pointer to ToolInfo if found, nullptr otherwise.
     const ToolInfo* findTool(const std::string& name) const;
 
-    /// The registered tool a call by this name runs: the exact name first, else its one near match.
-    /// Handles common LLM mistakes (unprefixed MCP names, case-insensitive match).
-    /// Mirrors Python Agent._resolve_tool_name().
-    /// @return Resolved name, or empty string if no unique match.
+    /// The registered tool a call by this name runs: the exact name first, then the
+    /// same name in another case, then a unique ending (an MCP name without its prefix).
+    /// @return Resolved name, or empty string if none, several, or the name isKeptOut().
     std::string resolveName(const std::string& name) const;
 
     /// *args* without the tool's display-only arguments: what makes two calls the same call.
@@ -173,6 +172,10 @@ public:
     /// Whether withholdTools() or allowOnlyTools() keeps a tool of this name out.
     bool isWithheld(const std::string& name) const;
 
+    /// Whether a call by this name is for a tool that is switched off or withheld, in any case.
+    /// It is refused, never run as a tool with a similar name.
+    bool isKeptOut(const std::string& name) const;
+
     /// Run this CONFIRM tool without asking, as a standing "always allow" grant
     /// would. A DENY policy and a disabled tool still refuse. Forgotten when the
     /// tool is removed, so a tool registered later under the same name doesn't
@@ -185,7 +188,7 @@ public:
     /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
     void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
 
-    /// Why `name` is switched off, "" when it isn't.
+    /// Why `name` is switched off, in any case; "" when it isn't.
     std::string offNotice(const std::string& name) const;
 
     /// Get all registered tools (ordered by name).
@@ -312,6 +315,10 @@ public:
     void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
 
 private:
+    /// Why a call that reached `guessed` only by a unique ending must not run: it carries
+    /// arguments that tool does not take. Empty for connector tools, whose prefix models drop.
+    std::string guessRefusal(const std::string& name, const ToolInfo& guessed, const json& args) const;
+
     /// The refusal for a call that repeats or reroutes a declined one, else nullopt.
     std::optional<json> declinedRefusal(const std::string& tool, const json& args) const;
     void noteDeclined(const std::string& tool, const json& args);

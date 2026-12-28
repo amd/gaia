@@ -328,6 +328,22 @@ TEST(ApiServerTest, ToolRouteDisabledByDefault) {
     EXPECT_TRUE(found) << list->body;
 }
 
+TEST(ApiServerTest, AWithheldToolIsNotFoundEvenWhenAnotherEndsInItsName) {
+    ServerOptions o;
+    o.exposeToolRoutes = true;
+    Harness h(o);
+    std::atomic<int> otherCalls{0};
+    h.agent->toolRegistry().registerTool("mcp_x_echo", "Echo elsewhere", [&otherCalls](const json&) -> json {
+        ++otherCalls;
+        return json{{"echoed", "other"}};
+    });
+    h.agent->toolRegistry().withholdTools({"echo"});
+    auto res = h.client().Post("/v1/tools/echo", R"({"message":"x"})", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 404) << res->body;
+    EXPECT_EQ(otherCalls.load(), 0);
+}
+
 TEST(ApiServerTest, ToolRouteWhenOptedIn) {
     ServerOptions o;
     o.exposeToolRoutes = true;
@@ -337,6 +353,34 @@ TEST(ApiServerTest, ToolRouteWhenOptedIn) {
     EXPECT_EQ(res->status, 200);
     EXPECT_EQ(json::parse(res->body)["result"]["echoed"], "x");
     EXPECT_EQ(h.agent->echoCalls.load(), 1);
+}
+
+TEST(ApiServerTest, ToolRouteKeepsTheRequestedNameWhenCheckingAGuess) {
+    ServerOptions o;
+    o.exposeToolRoutes = true;
+    std::atomic<int> listed{0};
+    Harness h(o);
+    h.agent->toolRegistry().registerTool("list_automations", "List", [&](const json&) -> json {
+        ++listed;
+        return json{{"count", 0}};
+    });
+
+    auto refused = h.client().Post("/v1/tools/automations", R"({"message":"Remind me at 9"})", "application/json");
+    ASSERT_TRUE(refused);
+    ASSERT_EQ(refused->status, 200) << refused->body;
+    const auto result = json::parse(refused->body).at("result");
+    EXPECT_EQ(result.at("status"), "error");
+    EXPECT_FALSE(result.at("executed").get<bool>());
+    EXPECT_NE(result.at("error").get<std::string>().find("nothing was done"), std::string::npos);
+    EXPECT_EQ(listed.load(), 0);
+
+    auto allowed = h.client().Post("/v1/tools/automations", "{}", "application/json");
+    ASSERT_TRUE(allowed);
+    ASSERT_EQ(allowed->status, 200) << allowed->body;
+    const auto reply = json::parse(allowed->body);
+    EXPECT_EQ(reply.at("tool"), "list_automations");
+    EXPECT_EQ(reply.at("result").at("count"), 0);
+    EXPECT_EQ(listed.load(), 1);
 }
 
 TEST(ApiServerTest, ToolRouteMasksSecretsInNestedOutputAndInErrors) {

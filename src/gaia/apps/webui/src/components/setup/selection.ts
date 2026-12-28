@@ -8,6 +8,7 @@
  */
 
 import type { SetupCatalogEntry, SetupOverall, SetupPlan, SetupRunStatus } from '../../types';
+import { diskShort, type DiskShort } from './diskSpace';
 
 export interface Selection {
     /** Models the user wants on this PC. */
@@ -273,23 +274,19 @@ export function totals(plan: SetupPlan, sel: Selection, agentGb = 0): Totals {
     };
 }
 
-export interface Shortfall {
-    needGb: number;
-    freeGb: number;
-    /** How much to free for the whole selection to fit. */
-    freeUpGb: number;
-    /** The largest pending model whose skip alone makes it fit, else null. */
+export interface Shortfall extends DiskShort {
+    /** The largest pending model whose skip alone clears it, else null. */
     drop: SetupCatalogEntry | null;
 }
 
-/** The disk shortfall of the selection, as the backend's `disk_shortfall` words it; null when it fits or is unknown. */
+/** The backend's `disk_shortfall` for the selection; null when it leaves the reserve or is unknown. */
 export function shortfall(plan: SetupPlan, sel: Selection): Shortfall | null {
     // The model drive only: an agent goes to GAIA's own folder.
     const { downloadGb, freeGb } = totals(plan, sel);
-    if (downloadGb == null || freeGb == null || downloadGb <= freeGb) return null;
-    const freeUpGb = round1(downloadGb - freeGb);
-    const drop = pendingDownloads(catalogOf(plan), sel).find((e) => e.size_gb != null && downloadGb - e.size_gb <= freeGb) ?? null;
-    return { needGb: downloadGb, freeGb, freeUpGb, drop };
+    const short = diskShort(downloadGb, freeGb, plan.disk?.reserve_gb ?? 0);
+    if (!short) return null;
+    const drop = pendingDownloads(catalogOf(plan), sel).find((e) => (e.size_gb ?? 0) >= short.freeUpGb) ?? null;
+    return { ...short, drop };
 }
 
 /** Ticked models (and the default chat model) that may not fit this PC's memory,

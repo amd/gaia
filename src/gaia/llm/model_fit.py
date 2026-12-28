@@ -80,6 +80,9 @@ EAGER_LOAD_MIN_RAM_GB = 24.0
 #: running Windows, a browser and GAIA's own app already uses ~8-9 GB.
 APP_RESERVE_MIN_GB = 10.0
 APP_RESERVE_FRACTION = 0.25
+#: Free space a model download should leave on its drive: OS updates, the paging
+#: file and GAIA's own chats, logs and indexes all grow after setup.
+DISK_RESERVE_GB = 10.0
 #: ``memory_source`` values whose pool is the PC's own RAM.
 SHARED_RAM_SOURCES = ("AMD iGPU", "Apple GPU", SYSTEM_RAM)
 
@@ -566,29 +569,65 @@ def model_store_free_gb(info: Dict[str, Any]) -> Tuple[Optional[float], Optional
     return disk, where if isinstance(where, str) and where else None
 
 
+def disk_shortage_gb(download_gb: float, disk_free_gb: Optional[float]) -> float:
+    """Decimal GB to free so ``download_gb`` still leaves ``DISK_RESERVE_GB``.
+
+    0 when there is room, when nothing is left to download, and when the free
+    space is unknown.
+    """
+    if disk_free_gb is None or download_gb <= 0:
+        return 0.0
+    return max(0.0, round(download_gb + DISK_RESERVE_GB - disk_free_gb, 1))
+
+
+def low_disk_text(
+    download_gb: float,
+    disk_free_gb: Optional[float],
+    where: Optional[str] = None,
+    or_else: str = "",
+) -> Optional[str]:
+    """The warning for a download :func:`disk_shortage_gb` finds no room for, or
+    None. ``or_else`` continues its last sentence with what else would help."""
+    short = disk_shortage_gb(download_gb, disk_free_gb)
+    if not short:
+        return None
+    where = where or "the model drive"
+    if download_gb > disk_free_gb:
+        lead = (
+            f"Needs {download_gb:.1f} GB; only {disk_free_gb:.1f} GB free on {where}."
+        )
+    else:
+        left = disk_free_gb - download_gb
+        lead = f"This download leaves only {left:.1f} GB free on {where}."
+    return (
+        f"{lead} Free {short:.1f} GB to keep {DISK_RESERVE_GB:.0f} GB spare{or_else}."
+    )
+
+
 def check_download_fits_disk(
     download_gb: float, disk_free_gb: Optional[float], store_path: Optional[str] = None
 ) -> FitVerdict:
-    """Whether ``download_gb`` of models fits the free space in the model store.
+    """Whether ``download_gb`` of models leaves ``DISK_RESERVE_GB`` in the model store.
 
     Unlike :func:`check_fit`, which judges one model, this is the whole set a
     setup is about to pull: each may fit alone while together they do not.
     """
-    if disk_free_gb is None or download_gb <= disk_free_gb:
-        return FitVerdict(True)
-    where = f" at {store_path}" if store_path else ""
-    return FitVerdict(
-        False,
-        f"the models need about {download_gb:.1f} GB of disk and the model "
-        f"store{where} has {disk_free_gb:.1f} GB free. Free up "
-        f"{download_gb - disk_free_gb:.1f} GB there, then re-run `gaia init`",
+    short = low_disk_text(
+        download_gb, disk_free_gb, store_path, ", then re-run `gaia init`"
     )
+    return FitVerdict(False, short.rstrip(".")) if short else FitVerdict(True)
 
 
 def check_fit(
     size_gb: float, capacity: MachineCapacity, kv_cache_gb: float = 0.0
 ) -> FitVerdict:
-    """Whether a local model of ``size_gb`` fits ``capacity``, and if not why."""
+    """Whether a local model of ``size_gb`` fits ``capacity``, and if not why.
+
+    Disk rules a model out only when the download cannot fit at all. This
+    verdict picks the saved default, so a drive that would merely be left short
+    of ``DISK_RESERVE_GB`` must not downgrade it: the download asks instead
+    (:func:`disk_shortage_gb`).
+    """
     need = required_memory_gb(size_gb, kv_cache_gb)
     if need > capacity.memory_gb:
         kept = (

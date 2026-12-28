@@ -132,6 +132,24 @@ describe('RunModeChip model states', () => {
         expect(within(row(/^Qwen3.6 35B A3B/)).getByRole('button', { name: 'Download Qwen3.6 35B A3B' })).toBeInTheDocument();
     });
 
+    it('cancels a download that would leave the drive nearly full', async () => {
+        mockedApi.setupConfirmFrom.mockReturnValueOnce({
+            code: 'low_disk', message: 'server text', acknowledge: 'acknowledge_low_disk',
+            need_gb: 37.4, free_gb: 37.5, free_up_gb: 9.9, reserve_gb: 10, path: 'C:/hub',
+        });
+        mockedApi.downloadModel.mockRejectedValueOnce(new Error('conflict'));
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Download Qwen3.6 35B A3B' }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
+        const warning = await screen.findByRole('alertdialog', { name: 'This leaves little free disk space' });
+        expect(warning).toHaveTextContent('100 MB');
+        expect(warning).toHaveTextContent('9.9 GB');
+        fireEvent.click(within(warning).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        expect(mockedApi.downloadModel).toHaveBeenCalledExactlyOnceWith(QWEN);
+    });
+
     it('downloads with progress, then shows the new state', async () => {
         render(<RunModeChip />);
         const dialog = await openPicker();

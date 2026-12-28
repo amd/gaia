@@ -95,12 +95,17 @@ from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.parsing import one_line, password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
+from gaia.utils.xlsx_formulas import (
+    UncalculatedFormula,
+    is_uncalculated,
+    uncalculated_formula,
+)
 
 #: Raise when settings files hide more: indexes built with less are rebuilt.
 _SETTINGS_MASK = 2
 
 #: Raise a format's number when its reader's text changes: older indexes are rebuilt.
-_READER_VERSIONS = {".docx": 2, ".pptx": 1, ".xlsx": 1}
+_READER_VERSIONS = {".docx": 2, ".pptx": 1, ".xlsx": 2}
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -293,8 +298,10 @@ def _workbook_too_large(name: str, what: str) -> SpreadsheetReadError:
     )
 
 
-def _check_xlsx_size(xlsx_path: str, name: str) -> None:
+def _check_xlsx_size(xlsx_path: str, name: str) -> bool:
     """Refuse a workbook whose unpacked size, rows or cells pass the caps.
+
+    Returns whether any formula in it has no saved result.
 
     Reads the zip's own size headers and streams the sheet XML, so nothing is
     held in memory. zipfile never unpacks a member past its declared size, so
@@ -319,6 +326,7 @@ def _check_xlsx_size(xlsx_path: str, name: str) -> None:
                 f"{XLSX_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB limit",
             )
         rows = cells = 0
+        uncalculated = False
         for member in members:
             if not _XLSX_SHEET_PART.fullmatch(member.filename):
                 continue
@@ -327,6 +335,7 @@ def _check_xlsx_size(xlsx_path: str, name: str) -> None:
                     tag = element.tag.rsplit("}", 1)[-1]
                     if tag == "c":
                         cells += 1
+                        uncalculated = uncalculated or is_uncalculated(element)
                         if cells > XLSX_MAX_CELLS:
                             raise _workbook_too_large(
                                 name, f"over {XLSX_MAX_CELLS:,} cells"
@@ -338,6 +347,7 @@ def _check_xlsx_size(xlsx_path: str, name: str) -> None:
                                 name, f"over {XLSX_MAX_ROWS:,} rows"
                             )
                         element.clear()
+    return uncalculated
 
 
 def _missing_package_hint(*packages: str) -> str:
@@ -896,26 +906,53 @@ _CSV_HEADER_PREFIX = "Columns: "
 _SENTENCE_SCAN_MAX_CHARS = 200_000
 
 
-def _cut_at_whitespace(text: str, max_chars: int) -> List[str]:
-    """``text`` cut into stripped parts of at most ``max_chars``, at a space where one is near.
+# Accents, variation selectors, skin tones and the zero-width joiner: they
+# belong to the character before them. chunking.cpp keeps the same list.
+_JOINS_PREVIOUS = re.compile(
+    "[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u200d\u20d0-\u20ff"
+    "\ufe00-\ufe0f\ufe20-\ufe2f\U0001f3fb-\U0001f3ff]"
+)
 
+
+class _Glued(str):
+    """A piece cut off the one before it with no space between them."""
+
+
+def _cut_long_line(text: str, max_chars: int) -> List[str]:
+    """``text`` cut into stripped parts of at most ``max_chars``.
+
+    Each cut is in the back half of its window: at whitespace, else after
+    punctuation (a minified file has no spaces), else between two characters.
     Walks offsets instead of re-slicing the remainder, so a multi-megabyte
-    line costs one pass.
+    line costs one pass. A part with no space before it is :class:`_Glued`.
+    ``cutLongLine`` in chunking.cpp makes the same cuts.
     """
     parts = []
+
+    def add(start: int, end: int) -> None:
+        part = text[start:end].strip()
+        if part:
+            spaced = not parts or text[start].isspace() or text[start - 1].isspace()
+            parts.append(part if spaced else _Glued(part))
+
     start, end_of_text = 0, len(text)
     while end_of_text - start > max_chars:
         end = start + max_chars
-        cut = text.rfind(" ", start + max_chars // 2, end + 1)
+        floor = start + max(1, max_chars // 2)
+        cut = max(text.rfind(c, floor, end + 1) for c in " \t\n\v\f\r")
         if cut == -1:
+            cut = max(text.rfind(c, floor, end) for c in ",;}]>") + 1
+        if cut == 0:
             cut = end
-        part = text[start:cut].strip()
-        if part:
-            parts.append(part)
+            while cut > floor and (
+                _JOINS_PREVIOUS.match(text, cut) or text[cut - 1] == "\u200d"
+            ):
+                cut -= 1
+            if cut == floor:
+                cut = end
+        add(start, cut)
         start = cut
-    part = text[start:].strip()
-    if part:
-        parts.append(part)
+    add(start, end_of_text)
     return parts
 
 
@@ -3297,7 +3334,7 @@ These positions indicate where to split the text."""
                 max_chars = row_chars
                 if line_tokens > row_tokens:
                     max_chars = min(max_chars, row_tokens * len(line) // line_tokens)
-                for piece in _cut_at_whitespace(line, max(1, max_chars)):
+                for piece in _cut_long_line(line, max(1, max_chars)):
                     emit([piece])
                 continue
             rows.append(line)
@@ -3350,8 +3387,9 @@ These positions indicate where to split the text."""
             if magic == _OLE2_MAGIC or Path(xlsx_path).suffix.lower() == ".xls":
                 raise legacy
             try:
-                _check_xlsx_size(xlsx_path, name)
+                uncalculated = _check_xlsx_size(xlsx_path, name)
                 wb = openpyxl.load_workbook(xlsx_path, data_only=True)
+                formulas = openpyxl.load_workbook(xlsx_path) if uncalculated else None
             except InvalidFileException as e:
                 raise legacy from e
             # KeyError: the zip lacks a part every workbook has (xl/workbook.xml).
@@ -3367,6 +3405,8 @@ These positions indicate where to split the text."""
             has_values = False
 
             def _numeric(cell: str) -> bool:
+                if isinstance(cell, UncalculatedFormula):
+                    return True
                 return cell.strip().replace(".", "").replace("-", "").isdigit()
 
             for sheet in wb.worksheets:
@@ -3382,8 +3422,19 @@ These positions indicate where to split the text."""
                 # Collect rows, skipping entirely blank rows
                 rows = []
                 row_numbers = []
-                for number, row in enumerate(sheet.iter_rows(values_only=True), 1):
-                    cells = [one_line(str(c)) if c is not None else "" for c in row]
+                source = formulas[sheet.title] if formulas else None
+                for number, row in enumerate(sheet.iter_rows(), 1):
+                    cells = [
+                        one_line(str(c.value)) if c.value is not None else ""
+                        for c in row
+                    ]
+                    if source:
+                        for i, c in enumerate(row):
+                            if c.value is not None:
+                                continue
+                            text = uncalculated_formula(c, source.cell(c.row, c.column))
+                            if text is not None:
+                                cells[i] = text
                     if any(c.strip() for c in cells):
                         rows.append(cells)
                         row_numbers.append(number)
@@ -3957,7 +4008,9 @@ These positions indicate where to split the text."""
                 sentences = self._split_long_paragraph(para)
 
                 for sentence in sentences:
-                    sentence_tokens = estimate_tokens(sentence)
+                    # Even a one-character cut must use some of the budget.
+                    # Otherwise gluing the pieces can rebuild the entire line.
+                    sentence_tokens = max(1, estimate_tokens(sentence))
 
                     # If adding this sentence exceeds chunk size, save current chunk
                     if (
@@ -3979,7 +4032,10 @@ These positions indicate where to split the text."""
                             current_chunk = []
                             current_size = 0
 
-                    current_chunk.append(sentence)
+                    if isinstance(sentence, _Glued) and current_chunk:
+                        current_chunk[-1] += sentence
+                    else:
+                        current_chunk.append(str(sentence))
                     current_size += sentence_tokens
             else:
                 # Small paragraph - try to keep intact
@@ -4067,14 +4123,28 @@ These positions indicate where to split the text."""
     def _split_long_paragraph(self, para: str) -> List[str]:
         """Pieces of a paragraph longer than a chunk: sentences, or line groups.
 
+        A sentence holding a line longer than a chunk is cut up like the rest.
+
         A paragraph with no sentence break, or too long to scan whole, is cut
         into groups of lines first, so the sentence splitter only ever sees a
         bounded slice.
         """
-        if len(para) <= _SENTENCE_SCAN_MAX_CHARS and SENTENCE_BREAK.search(para):
-            return self._split_into_sentences(para)
-
         budget = max(1, self.config.chunk_size - self.config.chunk_overlap)
+        if len(para) <= _SENTENCE_SCAN_MAX_CHARS and SENTENCE_BREAK.search(para):
+            pieces = []
+            for sentence in self._split_into_sentences(para):
+                if any(
+                    estimate_tokens(line) > self.config.chunk_size
+                    for line in sentence.split("\n")
+                ):
+                    pieces.extend(self._group_lines(sentence, budget))
+                else:
+                    pieces.append(sentence)
+            return pieces
+        return self._group_lines(para, budget)
+
+    def _group_lines(self, para: str, budget: int) -> List[str]:
+        """The lines of ``para`` in groups of ``budget`` tokens, longer lines cut."""
         pieces: List[str] = []
         group: List[str] = []
         group_tokens = 0
@@ -4096,9 +4166,10 @@ These positions indicate where to split the text."""
         return pieces
 
     def _split_long_line(self, line: str, budget: int) -> List[str]:
-        """A line longer than ``budget`` tokens cut into sentences or word-boundary parts."""
+        """A line longer than ``budget`` tokens cut into sentences or shorter parts."""
         pieces: List[str] = []
-        for part in _cut_at_whitespace(line, _SENTENCE_SCAN_MAX_CHARS):
+        for part in _cut_long_line(line, _SENTENCE_SCAN_MAX_CHARS):
+            first = len(pieces)
             units = (
                 self._split_into_sentences(part)
                 if SENTENCE_BREAK.search(part)
@@ -4108,10 +4179,13 @@ These positions indicate where to split the text."""
                 unit_tokens = estimate_tokens(unit)
                 if unit_tokens > budget:
                     # Scale by the unit's own chars per token: CJK runs ~1, Latin ~4.
-                    max_chars = max(1, budget * len(unit) // unit_tokens)
-                    pieces.extend(_cut_at_whitespace(unit, max_chars))
+                    # Less the space that joins it to the overlap, so a chunk keeps to its size.
+                    max_chars = max(1, budget * len(unit) // unit_tokens - 3)
+                    pieces.extend(_cut_long_line(unit, max_chars))
                 else:
                     pieces.append(unit)
+            if isinstance(part, _Glued):
+                pieces[first] = _Glued(pieces[first])
         return pieces
 
     def _split_into_sentences(self, text: str) -> List[str]:

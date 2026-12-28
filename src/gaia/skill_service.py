@@ -32,7 +32,10 @@ from gaia.agents.base.tool_outcome import (
 )
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.agents.tools.email_tools import EmailToolsMixin
-from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
+from gaia.agents.tools.skill_library_tools import (
+    SkillLibraryToolsMixin,
+    hub_install,
+)
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
 from gaia.native_service import json_value, run_service, serve_requests
@@ -42,6 +45,7 @@ from gaia.skills.saves import saves_unasked
 
 _OPERATIONS = {
     "search_skill_hub": {"query"},
+    "check_skill_install": {"name", "version"},
     "install_skill": {"name", "version"},
     "capture_skill": {"source", "name"},
     "remove_skill": {"name"},
@@ -490,13 +494,20 @@ class SkillService(SkillLibraryToolsMixin):
         if "name" in args and args["name"] != args["name"].strip():
             raise ValueError("Skill names must not contain surrounding whitespace")
         if not params["online"] and (
-            method in {"search_skill_hub", "install_skill"}
+            method in {"search_skill_hub", "check_skill_install", "install_skill"}
             or args.get("source", "").strip().startswith(("http://", "https://"))
         ):
             raise PermissionError("Internet access is off")
         # The native client supplies the surface per request. An older caller
         # that omits it must not inherit the previous chat's app wording.
         self.config.surface = params.get("surface", "cli")
+        if method == "check_skill_install":
+            # Asked before the approval card. Nothing is written, and the
+            # install after a yes runs every check again.
+            result, refusal = hub_install(self, **args, check_only=True)
+            if refusal is not None:
+                return {"refused": refusal}
+            return {"version": result.version}
         if method == "remove_skill":
             from gaia.skills.errors import SkillError
             from gaia.skills.install import remove_skill

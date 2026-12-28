@@ -6085,6 +6085,55 @@ async function runCommandPrinting(page: Page, locale: string, lines: string[]): 
     await box.press('Enter');
 }
 
+// Two commands Auto checks and lets run; `window.__send` plays the turn one event at a time.
+async function runAutoCheckedCommand(page: Page, theme: 'light' | 'dark'): Promise<(events: object[]) => Promise<void>> {
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+        await p.addInitScript(() => {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+                if (!url.includes('/api/chat/send')) return realFetch(input, init);
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        (window as unknown as { __send: (e: object) => void }).__send = (e) =>
+                            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+                    },
+                });
+                return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+            };
+        });
+    }, theme);
+    const box = page.getByRole('textbox').first();
+    await box.fill("What's using the most space on this PC?");
+    await box.press('Enter');
+    await page.waitForFunction(() => '__send' in window);
+    return (events) => page.evaluate((list) => {
+        for (const e of list) (window as unknown as { __send: (e: object) => void }).__send(e);
+    }, events);
+}
+
+for (const theme of ['light', 'dark'] as const) {
+    test(`the live line leaves "Checking whether this needs your OK" once Auto decides (${theme})`, async ({ page }) => {
+        const send = await runAutoCheckedCommand(page, theme);
+        const checking = page.getByText('Checking whether this needs your OK');
+        for (const [n, narration] of ['Checking folder sizes', 'Listing files in Downloads'].entries()) {
+            await send([
+                { type: 'tool_start', tool: 'run_shell_command', detail: '', narration },
+                { type: 'status', status: 'working', phase: 'auto_check', message: 'Checking whether this needs your OK…' },
+            ]);
+            await expect(checking.first()).toBeVisible();
+            await send([
+                { type: 'status', status: 'working', phase: 'auto_checked', message: narration },
+                { type: 'status', status: 'warning', message: `Auto mode is on, so GAIA didn't ask first. ${narration}` },
+            ]);
+            await expect(checking).toHaveCount(0);
+            await expect(page.getByText(narration).first()).toBeVisible();
+            await shot(page, `auto-checked-${n + 1}-${theme}`);
+            await send([{ type: 'tool_result', success: true, summary: 'ok' }]);
+        }
+    });
+}
+
 async function shot(page: Page, name: string): Promise<void> {
     await expectNoFixtureGap(page);
     const dir = process.env.GAIA_VISUAL_SHOTS;
@@ -9208,7 +9257,7 @@ const SETUP_PLAN = {
     profile: 'gaia', lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
     chat_model: { id: 'Gemma-4-E4B-it-GGUF', user_set: false, size_gb: 5.97, downloaded: false },
     recommended_model: 'Gemma-4-E4B-it-GGUF', decided_after_server: false, memory_gb: 16, memory_source: 'AMD iGPU',
-    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, source: 'lemonade' },
+    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, reserve_gb: 10, source: 'lemonade' },
     download_gb: 6.3, disk_warning: null, skipped_models: [], options: [], models: [], catalog: SETUP_CATALOG,
 };
 const SETUP_GPU = {
@@ -11190,6 +11239,7 @@ async function withMissingModel(page: Page): Promise<void> {
                 needed: true,
                 model: { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', size_gb: 5.97, source: 'huggingface.co/unsloth/gemma-4-E4B-it-GGUF' },
                 disk_free_gb: 2.4,
+                disk_reserve_gb: 10,
             },
         }),
     );
@@ -11204,7 +11254,7 @@ for (const locale of ['ar', 'en']) {
         await expect(dialog).toBeVisible();
         await expect(dialog.getByRole('alert')).toBeVisible();
         expect(await audit(page)).toEqual([]);
-        await expect(dialog.getByRole('alert')).toContainText(locale === 'ar' ? 'حرّر' : 'Free 3.6 GB first');
+        await expect(dialog.getByRole('alert')).toContainText(locale === 'ar' ? 'حرّر' : 'Free 13.6 GB to keep 10.0 GB spare');
     });
 }
 

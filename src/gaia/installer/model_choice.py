@@ -533,33 +533,37 @@ def model_store(system_info: Optional[Dict[str, Any]], local: bool) -> Dict[str,
 def disk_shortfall(
     selected: Iterable[Tuple[str, Optional[float]]], disk: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
-    """The low-disk warning for downloading *selected*, or None when it fits.
+    """The low-disk warning for downloading *selected*, or None when it leaves
+    ``model_fit.DISK_RESERVE_GB`` free.
 
     *selected* is ``(model_id, gb still to download)``. The warning names how
-    much to free and, when skipping the largest pending model alone makes it
-    fit, that model.
+    much to free and, when skipping the largest pending model alone clears it,
+    that model.
     """
+    from gaia.llm.model_fit import DISK_RESERVE_GB, disk_shortage_gb, low_disk_text
+
     pending = [(m, s) for m, s in selected if s]
     need = round(sum(s for _, s in pending), 1)
     free = disk.get("free_gb")
-    if free is None or need <= free:
+    short = disk_shortage_gb(need, free)
+    if not short:
         return None
-    short = round(need - free, 1)
-    where = disk.get("path") or "the model drive"
     largest = max(pending, key=lambda p: p[1])
     drop = [largest[0]] if largest[1] >= short else []
-    advice = (
-        f"Free {short:.1f} GB or skip {drop[0]} (saves "
-        f"{dict(pending)[drop[0]]:.1f} GB)."
-        if drop
-        else f"Free {short:.1f} GB, or skip more models."
-    )
+    if drop:
+        or_else = f", or skip {drop[0]} (saves {largest[1]:.1f} GB)"
+    elif need > free or free >= DISK_RESERVE_GB:
+        or_else = ", or skip more models"
+    else:
+        # Already short of the reserve: skipping every model would not clear it.
+        or_else = ""
     return {
         "code": "low_disk",
-        "message": f"Needs {need:.1f} GB; only {free:.1f} GB free on {where}. {advice}",
+        "message": low_disk_text(need, free, disk.get("path"), or_else),
         "need_gb": need,
         "free_gb": free,
         "free_up_gb": short,
+        "reserve_gb": DISK_RESERVE_GB,
         "path": disk.get("path"),
         "drop": drop,
         "acknowledge": "acknowledge_low_disk",

@@ -430,6 +430,41 @@ TEST(DocumentIndexTest, EvaluationUsesOnlyReturnedPassagesAndCountsCharacters) {
     EXPECT_EQ(result["evaluation"]["confidence"], "low");
 }
 
+TEST(DocumentIndexTest, KeywordSearchInOneLineFindsTheRecordInTheMiddle) {
+    TempDir d;
+    std::string records = "[";
+    for (int i = 0; i < 8000; ++i) {
+        if (i) records += ",";
+        records += "{\"name\":\"customer" + std::to_string(i) + "\"}";
+    }
+    DocumentIndex idx;
+    idx.indexFile(d.write("customers.json", records + "]"));
+    const auto hits = idx.query("customer3777", 1);
+    ASSERT_EQ(hits.size(), 1u);
+    const auto& passage = hits.front().chunk.text;
+    EXPECT_NE(passage.find("\"customer3777\""), std::string::npos);
+    EXPECT_LE(passage.size(), 2100u);
+}
+
+TEST(DocumentIndexTest, LiteralSearchInAOneLineFileReturnsOnlyThePassageWithTheMatch) {
+    TempDir d;
+    std::string text = "[";
+    for (int i = 0; i < 20000; ++i) text += "{\"id\":" + std::to_string(i) + ",\"name\":\"bird\"},";
+    text += "{\"id\":-1}]";
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    idx.indexFile(d.write("export.json", text));
+    const auto found = reg.executeTool("query_documents", {{"query", "\"id\":7777,"}, {"literal", true}});
+    ASSERT_GE(found["results"].size(), 1u) << found;
+    ASSERT_LE(found["results"].size(), 2u) << "only the overlap may repeat a record";
+    for (const auto& hit : found["results"]) {
+        const std::string passage = hit["text"].get<std::string>();
+        EXPECT_NE(passage.find("\"id\":7777,"), std::string::npos);
+        EXPECT_LE(passage.size(), 2100u);
+    }
+}
+
 TEST(DocumentIndexTest, LiteralSearchPreservesOriginalTextAndNeverEmbedsQuery) {
     TempDir d;
     std::vector<std::string> embedded;
@@ -1367,6 +1402,33 @@ TEST(DocumentIndexTest, XlsxCellLineBreaksStayInsideTheirRow) {
     EXPECT_EQ(pages[1].second, "Sheet: Sheet2\nNo header | 42");
 }
 
+TEST(DocumentIndexTest, XlsxFormulasWithNoSavedResultShowTheFormula) {
+    TempDir d;
+    const std::string budget =
+        "<worksheet><sheetData>"
+        R"(<row><c t="str"><v>Budget</v></c></row>)"
+        R"(<row><c t="str"><v>Month</v></c><c t="str"><v>Rent</v></c><c t="str"><v>Total</v></c><c t="str"><v>Note</v></c></row>)"
+        // openpyxl writes an empty <v/>, other exporters write none.
+        R"(<row><c t="str"><v>Jan</v></c><c><v>900</v></c><c><f>B3*2</f><v /></c><c t="str"><f>IF(B3&gt;1,"","x")</f><v></v></c></row>)"
+        R"(<row><c t="str"><v>Feb</v></c><c><v>900</v></c><c><f t="shared" si="0"/></c></row>)"
+        R"(<row><c t="str"><v>Mar</v></c><c><v>900</v></c><c><f>B5*2</f><v>1800</v></c></row>)"
+        R"(<row><c t="str"><v>Sum</v></c><c><f>SUM(B3:B5)&amp;""</f></c></row>)"
+        "</sheetData></worksheet>";
+    const std::string noHeader =
+        R"(<worksheet><sheetData><row><c><v>1</v></c><c><f>A1*2</f><v/></c></row><row><c><v>3</v></c><c><v>4</v></c></row></sheetData></worksheet>)";
+    const auto path = writeBinary(d.path / "budget.xlsx",
+                                  buildStoredZip({{"xl/worksheets/sheet1.xml", budget},
+                                                  {"xl/worksheets/sheet2.xml", noHeader}}));
+    const auto pages = DocumentIndex::extractPages(path);
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_EQ(pages[0].second, "Sheet: Sheet1\nBudget\nColumns: Month, Rent, Total, Note\n"
+                               "Month: Jan | Rent: 900 | Total: =B3*2 (not calculated)\n"
+                               "Month: Feb | Rent: 900 | Total: formula (not calculated)\n"
+                               "Month: Mar | Rent: 900 | Total: 1800\n"
+                               "Month: Sum | Rent: =SUM(B3:B5)&\"\" (not calculated)");
+    EXPECT_EQ(pages[1].second, "Sheet: Sheet2\n1 | =A1*2 (not calculated)\n3 | 4");
+}
+
 TEST(DocumentIndexTest, XlsxFallsBackToNumericWorksheetOrderWithoutWorkbookXml) {
     TempDir d;
     const std::string s10 =
@@ -1687,6 +1749,57 @@ TEST(DocumentIndexTest, EpubUsesTheSpineOnceInReadingOrder) {
     ASSERT_EQ(result["status"], "success") << result.dump();
     EXPECT_EQ(result["indexed"].size(), 1u);
     EXPECT_TRUE(idx.pageCoverage(book, idx.exportRevision(book), 0).missing.empty());
+}
+
+TEST(DocumentIndexTest, ASavedWebPageIsIndexedAsItsReadableText) {
+    TempDir d;
+    const std::string page =
+        "<!DOCTYPE html><html><head><!-- <title>Draft</title> -->"
+        "<title lang='en'>Invoice 4471 &amp; fees</title><style>.x{color:red}</style>"
+        "<script>var secret = \"JSVAR\";</script></head><body>\n"
+        "<!-- old price > 12 -->\n"
+        "<h1 data-mw='{\"wt\":\"<b>ATTRVALUE</b>\"}'>Plans &amp; fees</h1>\n"
+        "<table class=\"wide\">\n<tr>\n<th>Plan</th>\n<th>Fee</th>\n</tr>\n"
+        "<tr>\n<td><p>Gold</p></td>\n<td>\n<span title=\"a > b\">&euro;49.90</span></td>\n</tr>\n"
+        "<tr>\n<td>Silver</td>\n<td>&#8364;19.90</td>\n</tr>\n</table>\n"
+        "<ul><li>Ask for <a href=\"https://example.com/LINKTARGET\">Maren&nbsp;B&uuml;low</a></li></ul>\n"
+        "<svg><text>SHAPE</text></svg></body></html>";
+    const std::string euro = "\xE2\x82\xAC";
+    for (const char* name : {"page.html", "page.htm", "page.xhtml", "PAGE2.HTML"}) {
+        const auto pages = DocumentIndex::extractPages(d.write(name, page));
+        ASSERT_EQ(pages.size(), 1u);
+        const std::string& text = pages[0].second;
+        EXPECT_EQ(text.find("# Invoice 4471 & fees\n\n"), 0u) << name << ": " << text;
+        EXPECT_NE(text.find("Plans & fees"), std::string::npos) << name << ": " << text;
+        EXPECT_NE(text.find("Gold\t" + euro + "49.90\n"), std::string::npos) << name << ": " << text;
+        EXPECT_NE(text.find("Silver\t" + euro + "19.90"), std::string::npos) << name << ": " << text;
+        EXPECT_NE(text.find("Ask for Maren B\xC3\xBClow"), std::string::npos) << name << ": " << text;
+        for (const char* hidden : {"JSVAR", "color:red", "ATTRVALUE", "LINKTARGET", "12 --", "SHAPE", "title=", "<"}) {
+            EXPECT_EQ(text.find(hidden), std::string::npos) << name << " kept " << hidden << ": " << text;
+        }
+    }
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    ASSERT_EQ(reg.executeTool("index_document", {{"path", d.path.string()}})["indexed"].size(), 4u);
+    const auto found = reg.executeTool("query_documents", {{"query", "gold plan fee"}});
+    ASSERT_GE(found["results"].size(), 1u) << found;
+    EXPECT_NE(found["results"][0]["text"].get<std::string>().find(euro + "49.90"), std::string::npos) << found;
+    const auto invoice = reg.executeTool("query_documents", {{"query", "4471"}});
+    ASSERT_GE(invoice["results"].size(), 1u) << invoice;
+    EXPECT_NE(invoice["results"][0]["text"].get<std::string>().find("Invoice 4471 & fees"), std::string::npos) << invoice;
+}
+
+TEST(DocumentIndexTest, AWebPageWithNoReadableTextSaysSo) {
+    TempDir d;
+    const auto file = d.write("app.html", "<html><head><title>Dashboard</title></head>"
+                                         "<body><div id=root></div><script>render()</script></body></html>");
+    try {
+        DocumentIndex::extractPages(file);
+        FAIL() << "an empty page must not be indexed as if it had been read";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("no readable text"), std::string::npos) << e.what();
+    }
 }
 
 TEST(DocumentIndexTest, EpubRejectsMissingEncryptedAndUnreadableChapters) {
