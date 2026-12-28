@@ -4795,6 +4795,7 @@ const messages: Messages = {
     'settings.key.connectedDone': 'Conectado.',
     'settings.key.cleared': 'Se borró la clave, aquí y para las sesiones futuras. Una clave del entorno, si está definida, sigue activa.',
     'download.chip': 'Descargando {done} de {count} · {pct}%',
+    'download.chipConfirm': 'Revisar descarga',
     'download.chipFailed': 'Falló una descarga',
     'download.dismissFailed': 'Descartar la descarga fallida',
     'download.chipAria': 'Descargas de modelos. Abre Configuración para verlas.',

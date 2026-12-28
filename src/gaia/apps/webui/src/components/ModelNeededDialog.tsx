@@ -9,7 +9,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useT } from '../i18n/useT';
 import * as api from '../services/api';
 import { useModelNeededStore } from '../stores/modelNeededStore';
-import { diskShort, diskShortText } from './setup/diskSpace';
+import { diskShort, diskShortText, diskWarningText } from './setup/diskSpace';
 import { formatSize } from './setup/format';
 import './ModelNeededDialog.css';
 
@@ -82,7 +82,8 @@ export function ModelNeededDialog() {
         } catch (err) {
             if (shown.current !== asked) return;
             setDownloading(false);
-            setError(err instanceof Error ? err.message : String(err));
+            const detail = api.setupConfirmFrom(err);
+            setError(detail?.code === 'low_disk' ? diskWarningText(detail, t) : err instanceof Error ? err.message : String(err));
             if (err instanceof api.ApiError && err.body?.code === 'low_disk') setServerShort(true);
             return;
         }
@@ -168,7 +169,7 @@ export function ModelNeededDialog() {
                         ? <progress className="setup-progress" max={100} value={percent} aria-label={t('modelNeeded.dialog')} />
                         : <p role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('modelNeeded.starting')}</p>
                 )}
-                {lowDisk && !downloading && (
+                {lowDisk && !serverShort && !downloading && (
                     <p className="setup-error" role="alert">
                         {diskShortText(lowDisk, t)}
                     </p>

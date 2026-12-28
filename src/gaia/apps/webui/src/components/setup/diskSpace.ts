@@ -3,8 +3,16 @@
 
 /** When a download leaves the model drive too full, and how every screen says so. */
 
+import type { SetupConfirm } from '../../types';
 import type { Translate } from '../../i18n/useT';
 import { formatSize, ltrIn } from './format';
+
+/** "C:" from "C:\Users\me\.cache\huggingface\hub"; the folder itself elsewhere. */
+export function driveName(path: string | null): string | null {
+    if (!path) return null;
+    const win = /^([A-Za-z]:)[\\/]/.exec(path);
+    return win ? win[1] : path;
+}
 
 export interface DiskShort {
     needGb: number;
@@ -47,6 +55,15 @@ export function diskShortText(short: DiskShort, t: Translate, { drive, drop, oth
             : otherwise === 'customize' && choiceHelps ? t('setup.summary.freeUpCustomize', room)
                 : t('setup.summary.freeUp', room);
     return `${lead} ${advice}`;
+}
+
+/** Use the measured drive and reserve from the server, even when the plan is stale. */
+export function diskWarningText(detail: SetupConfirm, t: Translate): string {
+    const { need_gb: needGb, free_gb: freeGb, reserve_gb: reserveGb, free_up_gb: freeUpGb } = detail;
+    if (detail.code !== 'low_disk' || needGb == null || freeGb == null || reserveGb == null || freeUpGb == null) {
+        return detail.message;
+    }
+    return diskShortText({ needGb, freeGb, reserveGb, freeUpGb }, t, { drive: driveName(detail.path ?? null) });
 }
 
 /** The question's title: the download doesn't fit, or fits and leaves little. */

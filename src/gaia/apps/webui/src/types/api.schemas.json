@@ -21237,6 +21237,11 @@
   },
   "gaia__ui__routers__system__DownloadModelRequest": {
     "properties": {
+      "acknowledge_low_disk": {
+        "default": false,
+        "title": "Acknowledge Low Disk",
+        "type": "boolean"
+      },
       "force": {
         "default": false,
         "title": "Force",

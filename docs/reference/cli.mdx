@@ -574,7 +574,8 @@ A model marked `tight` fits in the pool but exceeds that budget. An NPU model us
 a separate pool. `setup_offer` says whether the setup screen lists it as a chat
 choice: not when it doesn't fit, never for Qwen3.8 Flash Next, always for your current
 chat model.
-`disk` is the model drive's `path` and `free_gb` (decimal GB, like every size);
+`disk` gives the model drive's `path`, its current free space (`free_gb`) and the
+space a download should leave free (`reserve_gb`). Both sizes use decimal GB.
 `download_gb` and `disk_warning` cover the selected models. A choice that needs
 confirming exits `4` and prints `{"needs_acknowledgement": {...}}` with the `code`
 (`no_fit`), the numbers, and the flag that confirms it.

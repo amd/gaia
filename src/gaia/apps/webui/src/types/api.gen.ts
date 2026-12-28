@@ -5078,6 +5078,7 @@ export interface Gaia_Ui_Routers_Setup__DownloadModelRequest {
   model_id: string;
 }
 export interface Gaia_Ui_Routers_System__DownloadModelRequest {
+  acknowledge_low_disk?: boolean;
   force?: boolean;
   load_after?: boolean;
   model_name: string;

@@ -4795,6 +4795,7 @@ const messages: Messages = {
     'settings.key.connectedDone': 'Conectado.',
     'settings.key.cleared': 'Chave apagada, aqui e para as próximas sessões. Uma chave de ambiente, se definida, continua ativa.',
     'download.chip': 'Baixando {done} de {count} · {pct}%',
+    'download.chipConfirm': 'Revisar download',
     'download.chipFailed': 'Um download falhou',
     'download.dismissFailed': 'Dispensar o download que falhou',
     'download.chipAria': 'Downloads de modelos. Abra as Configurações para vê-los.',

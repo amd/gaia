@@ -4868,6 +4868,7 @@ const messages: Messages = {
     'settings.key.cleared': 'مُسح المفتاح هنا وللجلسات القادمة. يبقى مفتاح البيئة فعّالًا إن كان مضبوطًا.',
 
     'download.chip': 'جارٍ التنزيل {done} من {count} · {pct}%',
+    'download.chipConfirm': 'مراجعة التنزيل',
     'download.chipFailed': 'فشل أحد التنزيلات',
     'download.dismissFailed': 'إغلاق التنزيل الفاشل',
     'download.chipAria': 'تنزيلات النماذج. افتح الإعدادات لعرضها.',

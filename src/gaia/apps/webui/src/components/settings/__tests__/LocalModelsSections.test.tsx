@@ -66,7 +66,7 @@ describe('Settings > Models on this PC', () => {
         const apply = screen.getByRole('button', { name: 'Apply: download 6.0 GB' });
         fireEvent.click(apply);
         await waitFor(() => expect(mocked.skipSetupModel).toHaveBeenCalledExactlyOnceWith(GEMMA.id, false));
-        await waitFor(() => expect(mocked.downloadSetupModel).toHaveBeenCalledWith(GEMMA.id, expect.objectContaining({ acknowledgeLowDisk: true })));
+        await waitFor(() => expect(mocked.downloadSetupModel).toHaveBeenCalledWith(GEMMA.id, expect.objectContaining({ acknowledgeLowDisk: false })));
         expect(await screen.findByText('Saved.')).toBeInTheDocument();
     });
 
@@ -277,6 +277,35 @@ describe('Retry on a drive the download would nearly fill', () => {
         need_gb: 6, free_gb: 7, free_up_gb: 9, path: 'C:\\hub', drop: [],
     });
 
+    it('asks about each model separately when resuming all', async () => {
+        mocked.getSetupStatus.mockResolvedValue(runStatus([
+            progress({ id: GEMMA.id, state: 'cancelled' }),
+            progress({ id: QWEN.id, state: 'cancelled' }),
+        ], { state: 'idle' }));
+        const second = new api.ApiError('x', 409, 'x', null, [], {
+            code: 'low_disk', message: 'server text', acknowledge: 'acknowledge_low_disk',
+            need_gb: 23.3, free_gb: 9, free_up_gb: 24.3, reserve_gb: 10, path: 'D:/hub',
+        });
+        mocked.downloadSetupModel.mockRejectedValueOnce(LOW_DISK())
+            .mockResolvedValueOnce({ state: 'idle' }).mockRejectedValueOnce(second);
+        render(<LocalModelsSections />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Resume all' }));
+        const first = await screen.findByRole('alertdialog');
+        fireEvent.click(within(first).getByRole('button', { name: 'Download anyway' }));
+        await waitFor(() => expect(mocked.downloadSetupModel).toHaveBeenCalledTimes(2));
+        await act(() => useSetupDownloads.getState().refresh());
+        expect(mocked.downloadSetupModel).toHaveBeenNthCalledWith(2, GEMMA.id, expect.objectContaining({ acknowledgeLowDisk: true }));
+        expect(mocked.downloadSetupModel).toHaveBeenNthCalledWith(3, QWEN.id, expect.objectContaining({ acknowledgeLowDisk: false }));
+        const next = await screen.findByRole('alertdialog');
+        expect(next).toHaveTextContent('23.3 GB');
+        expect(next).toHaveTextContent('24.3 GB');
+        expect(next).toHaveTextContent('D:');
+        expect(next).not.toHaveTextContent('server text');
+        fireEvent.click(within(next).getByRole('button', { name: 'Cancel' }));
+        await act(() => useSetupDownloads.getState().refresh());
+        expect(mocked.downloadSetupModel).toHaveBeenCalledTimes(3);
+    });
+
     async function retry() {
         mocked.getSetupStatus.mockResolvedValue(runStatus([progress({ id: GEMMA.id, roles: ['vision'], state: 'failed', error_kind: 'network' })], { state: 'failed' }));
         mocked.downloadSetupModel.mockRejectedValueOnce(LOW_DISK()).mockResolvedValue({ state: 'idle' });
@@ -316,6 +345,21 @@ describe('the download chip in the app chrome', () => {
         fireEvent.click(chip);
         expect(openSettings).toHaveBeenCalledWith('model');
         act(() => resetSetupDownloads());
+    });
+
+    it('points back to Settings when a paused queue needs a decision', async () => {
+        const openSettings = vi.fn();
+        useChatStore.setState({ openSettings });
+        const item = { id: QWEN.id, acknowledgeLowDisk: false, keepTrying: false };
+        useSetupDownloads.setState({
+            asking: { item, detail: { code: 'low_disk', acknowledge: 'acknowledge_low_disk', message: 'Low disk' } },
+            queue: [{ ...item, id: GEMMA.id }],
+        });
+        render(<DownloadChip />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Review download' }));
+        expect(openSettings).toHaveBeenCalledWith('model', 'local');
+        expect(screen.queryByText(/Downloading/)).not.toBeInTheDocument();
+        expect(mocked.downloadSetupModel).not.toHaveBeenCalled();
     });
 
     it('stays hidden when nothing downloads', async () => {

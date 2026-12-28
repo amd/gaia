@@ -150,6 +150,7 @@ export interface SetupConfirm {
     capacity_gb?: number | null;
     free_gb?: number | null;
     free_up_gb?: number | null;
+    reserve_gb?: number | null;
     path?: string | null;
     drop?: string[];
 }

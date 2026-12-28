@@ -1521,6 +1521,57 @@ def test_download_endpoint_confirms_low_disk_then_pulls_and_unskips(
     assert json.loads(config_file.read_text())["skipped_models"] == []
 
 
+@pytest.mark.parametrize(
+    "downloaded, force, partial_gb, warn",
+    [
+        (False, False, 0, True),
+        (False, False, 10, False),
+        (True, False, 0, False),
+        (True, True, 0, True),
+    ],
+)
+def test_system_download_checks_the_model_drive_before_starting(
+    flm_box, monkeypatch, downloaded, force, partial_gb, warn
+):
+    """Both the chat menu and Settings pull here, including interrupted files."""
+    from gaia.installer import init_command
+    from gaia.ui.routers import system
+
+    model = "Local-Chat-GGUF"
+    fake = flm_box(BIG_GPU, free_gb=37.5)
+    entry = {"id": model, "downloaded": downloaded, "size": 37.4}
+    monkeypatch.setattr(fake, "list_models", lambda **kw: {"data": [entry]})
+    monkeypatch.setattr(
+        init_command, "bytes_already_on_disk", lambda *a: {model: partial_gb * 1e9}
+    )
+    started = []
+
+    async def pull(*args):
+        started.append(args)
+
+    monkeypatch.setattr(system, "_stream_lemonade_pull", pull)
+    app = FastAPI()
+    app.include_router(system.router)
+    body = {"model_name": model, "force": force, "load_after": True}
+    url = "/api/system/download-model"
+    with TestClient(app) as web:
+        response = web.post(url, json=body, headers=UI)
+        if warn:
+            assert response.status_code == 409
+            warning = response.json()["detail"]
+            assert warning["code"] == "low_disk"
+            assert warning["need_gb"] == 37.4
+            assert warning["free_gb"] == 37.5
+            assert warning["free_up_gb"] == 9.9
+            assert warning["reserve_gb"] == DISK_RESERVE_GB
+            assert warning["path"] == "D:/hub"
+            assert started == []
+            body["acknowledge_low_disk"] = True
+            response = web.post(url, json=body, headers=UI)
+        assert response.status_code == 202
+    assert started == [(model, force, True)]
+
+
 def test_download_endpoint_refuses_a_model_nobody_has(client, flm_box):
     flm_box()
     r = client.post(

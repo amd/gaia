@@ -4873,6 +4873,7 @@ export const enMessages = {
     'settings.key.cleared': 'Key cleared, here and for future sessions. An environment key, if set, stays active.',
 
     'download.chip': 'Downloading {done} of {count} · {pct}%',
+    'download.chipConfirm': 'Review download',
     'download.chipFailed': 'A download failed',
     'download.dismissFailed': 'Dismiss the failed download',
     'download.chipAria': 'Model downloads. Open Settings to see them.',

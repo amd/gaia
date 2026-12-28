@@ -4486,6 +4486,7 @@ const messages: Messages = {
     'settings.key.connectedDone': 'Verbunden.',
     'settings.key.cleared': 'Schlüssel gelöscht, hier und für künftige Sitzungen. Ein Umgebungsschlüssel bleibt, falls gesetzt, aktiv.',
     'download.chip': 'Lädt {done} von {count} herunter · {pct} %',
+    'download.chipConfirm': 'Download prüfen',
     'download.chipFailed': 'Ein Download ist fehlgeschlagen',
     'download.dismissFailed': 'Fehlgeschlagenen Download ausblenden',
     'download.chipAria': 'Modell-Downloads. Öffne die Einstellungen, um sie zu sehen.',

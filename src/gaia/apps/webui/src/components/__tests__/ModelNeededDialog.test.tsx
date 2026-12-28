@@ -60,7 +60,10 @@ describe('the missing-model prompt', () => {
     });
 
     it('offers Download anyway when the server finds the disk fuller than the prompt knew', async () => {
-        const detail = { code: 'low_disk', message: 'Needs 6.0 GB; only 1.0 GB free on C:.' };
+        const detail = {
+            code: 'low_disk', message: 'server text', acknowledge: 'acknowledge_low_disk',
+            need_gb: 6, free_gb: 1, free_up_gb: 15, reserve_gb: 10, path: 'C:/models',
+        };
         mocked.downloadSetupModel.mockRejectedValueOnce(new api.ApiError(detail.message, 409, detail.message, null, [], detail));
         useModelNeededStore.setState({ need: ask(400) });
         render(<ModelNeededDialog />);

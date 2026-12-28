@@ -10,12 +10,13 @@ import { useT } from '../../i18n/useT';
 import { scopedStatus, useSetupDownloads } from '../../stores/setupDownloadsStore';
 import { useModelStore } from '../../stores/modelStore';
 import type { GpuMemoryStatus, SetupCatalogEntry, SetupModelProgress, SetupPlan } from '../../types';
+import { DownloadConfirmation } from '../setup/DownloadConfirmation';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { DownloadProgress, downloadsActive } from '../setup/DownloadProgress';
-import { diskShortText, diskShortTitle } from '../setup/diskSpace';
+import { diskShortText, diskShortTitle, driveName } from '../setup/diskSpace';
 import { formatSize } from '../setup/format';
 import { GpuMemoryPanel } from '../setup/GpuMemoryPanel';
-import { driveName, ModelChecklist, SelectionSummary, tooBigText } from '../setup/ModelChecklist';
+import { ModelChecklist, SelectionSummary, tooBigText } from '../setup/ModelChecklist';
 import {
     cantRunHere, catalogOf, chooseChat, fitWarnings, initialSelection, isVision, onlyTight, pendingDownloads,
     searchChange, shortfall, skipChanges, toggle, type Selection,
@@ -62,6 +63,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
     const refreshDownloads = useSetupDownloads((s) => s.refresh);
     const enqueue = useSetupDownloads((s) => s.enqueue);
     const asking = useSetupDownloads((s) => s.asking);
+    const confirmDownload = useSetupDownloads((s) => s.confirm);
     const dismissAsking = useSetupDownloads((s) => s.dismiss);
     const cancelDownload = useSetupDownloads((s) => s.cancel);
 
@@ -189,7 +191,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
             } else {
                 void useModelStore.getState().refresh();
             }
-            if (ids.length) await enqueue(ids, { acknowledgeLowDisk: true });
+            if (ids.length) await enqueue(ids, { acknowledgeLowDisk });
             setNotice(notSwitched === null
                 ? { ok: true, text: t('settings.models.applied') }
                 : { ok: false, text: t('settings.models.appliedNotSwitched', { reason: notSwitched }) });
@@ -345,15 +347,12 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
                 </ConfirmSheet>
             )}
             {!sheet && asking && (
-                <ConfirmSheet
-                    title={diskShortTitle(asking.detail.need_gb, asking.detail.free_gb, t)}
-                    confirmLabel={t('setup.confirm.downloadAnyway')}
-                    cancelLabel={t('setup.cancel')}
-                    onConfirm={() => void enqueue(asking.ids, { acknowledgeLowDisk: true })}
+                <DownloadConfirmation
+                    model={asking.item.id}
+                    detail={asking.detail}
+                    onConfirm={() => void confirmDownload()}
                     onCancel={dismissAsking}
-                >
-                    <p>{asking.detail.message}</p>
-                </ConfirmSheet>
+                />
             )}
             {sheet?.kind === 'server' && (
                 <ConfirmSheet

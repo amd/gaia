@@ -563,6 +563,7 @@ def disk_shortfall(
         "need_gb": need,
         "free_gb": free,
         "free_up_gb": short,
+        "reserve_gb": DISK_RESERVE_GB,
         "path": disk.get("path"),
         "drop": drop,
         "acknowledge": "acknowledge_low_disk",

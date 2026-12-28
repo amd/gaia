@@ -20,7 +20,7 @@ import { DownloadContents, SetupFailureText } from './setup/DownloadContents';
 import { GatewayKeyRetry, gatewayKeyStatus, ProviderConnect, serverHasProvider, type Connected } from './setup/ProviderConnect';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
-import { diskShortText, diskShortTitle } from './setup/diskSpace';
+import { diskShortText, diskShortTitle, diskWarningText } from './setup/diskSpace';
 import { formatFitGb, formatMemorySize, formatSize, ltrIn, totalMemory } from './setup/format';
 import { GpuMemoryPanel } from './setup/GpuMemoryPanel';
 import { tooBigText } from './setup/ModelChecklist';
@@ -1726,7 +1726,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                     }}
                     onCancel={() => { const c = confirm; setConfirm(null); if (c.then !== 'retry' && !installed) customize(); }}
                 >
-                    <p>{confirm.detail.message}</p>
+                    <p>{diskWarningText(confirm.detail, t)}</p>
                 </ConfirmSheet>
             )}
         </main>
