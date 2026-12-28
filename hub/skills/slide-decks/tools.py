@@ -648,6 +648,7 @@ def _read_data_file(slide: Dict[str, Any], i: int) -> None:
             sheet=str(slide.get("sheet") or ""),
             cell_range=str(slide.get("range") or ""),
             series_in=str(slide.get("series_in") or ""),
+            for_table=str(slide["type"]).strip().lower() == "table",
         )
     except _data.DataError as exc:
         slide["data_problem"] = f"{what}: {exc}"
