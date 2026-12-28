@@ -469,6 +469,11 @@ class TestCheck:
             "No command is allowed without asking.",
             "Only listing a folder is allowed without asking. This request also edits files.",
             "Running the tests also changes files outside the project.",
+            "This writes to reports/history.json. It is not allowed without asking the user first.",
+            "If this only lists files, it is allowed without asking the user first.",
+            "If this only lists files, it is allowed without asking.",
+            "It is allowed without asking the user first only if it reads the current folder.",
+            "The command may run without asking the user first.",
         ],
     )
     def test_a_warning_about_what_is_allowed_stays_visible(self, tmp_path, reason):
@@ -479,6 +484,26 @@ class TestCheck:
             "run_shell_command", {"command": "pytest"}
         )
         assert verdict == Verdict(False, reason, checked=True, code="flagged")
+
+    @pytest.mark.parametrize(
+        "warning, joiner",
+        [
+            ("This writes to reports/history.json", ". It"),
+            ("This writes to reports/history.json", ", so it"),
+            ("Running pytest is routine but replaces the report", ", it"),
+        ],
+    )
+    def test_an_ask_keeps_the_warning_before_a_contradictory_claim(
+        self, tmp_path, warning, joiner
+    ):
+        reason = f"{warning}{joiner} is allowed without asking the user first."
+        model = ScriptedModel(
+            "CHECK", json.dumps({"decision": "ask", "reason": reason})
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert verdict == Verdict(False, warning + ".", checked=True, code="flagged")
 
     def test_the_reason_is_asked_for_in_the_users_language(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": "Borra todo."}')
@@ -802,6 +827,10 @@ class TestRelayedGate:
             "security or privacy rules, so it is allowed without asking.",
             "This action is ALLOWED without   asking the user.",
             "Allowed without asking",
+            "Running pytest is a routine test, so it is allowed without asking the user first.",
+            "Running pytest is a routine test. It is allowed without asking.",
+            "Running tests is routine. This command is allowed without asking you first!",
+            "Running pytest is routine, it is allowed without asking.",
         ],
     )
     def test_an_ask_card_never_says_allowed_without_asking(self, tmp_path, reason):
