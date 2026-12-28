@@ -148,8 +148,9 @@ std::string countLine(const json& result) {
 thread_local bool tUncut = false;
 
 struct UncutPrompt {
+    const bool previous = tUncut;
     UncutPrompt() { tUncut = true; }
-    ~UncutPrompt() { tUncut = false; }
+    ~UncutPrompt() { tUncut = previous; }
     UncutPrompt(const UncutPrompt&) = delete;
     UncutPrompt& operator=(const UncutPrompt&) = delete;
 };
@@ -208,6 +209,24 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         }
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
+    }
+    if (tool == kMcpQuestionPrompt) {
+        // The MCP client already bounds the question and schema. Every requested
+        // action must be present on the card, including in clients without a full-text view.
+        UncutPrompt scope;
+        // The server's words are set apart and indented, so they can't pass for GAIA's own.
+        std::string out = "The MCP server " + one("server") + " is asking you this, in its own words (not GAIA's):\n" +
+                          shownBlock(argOf(args, "message"));
+        std::string yes;
+        const auto confirms = args.is_object() ? args.find("confirms") : args.end();
+        if (confirms != args.end() && confirms->is_array()) {
+            for (const auto& item : *confirms) {
+                if (!item.is_string()) continue;
+                yes += "\n    " + clipCounted(visible(item.get<std::string>(), Shown::Line), 300);
+            }
+        }
+        if (!yes.empty()) out += "\n\nAllowing answers yes to:" + yes;
+        return out + "\n\nAllow sends your yes to that server only, for this one question. Deny sends a no.";
     }
     if (tool == "browser_login") return "Open " + one("url") + " for you to sign in and save the session encrypted?";
     if (tool == "browser_sessions") return "Read sites and dates of saved browser sign-ins into this chat?";

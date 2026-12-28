@@ -15,6 +15,8 @@ export const PATH_ACCESS_TOOL = 'allow_path_access';
 /** The prompt asking whether to read a folder's CLAUDE.md, AGENTS.md and skills. Answered per folder, never "always". */
 export const PROJECT_TRUST_TOOL = 'trust_project_folder';
 
+export const CONNECTOR_QUESTION = 'connector_question';
+
 function pathAccessArgs(args: unknown): { target: string | null; kind: unknown; removed: boolean } {
   const { path, kind, removed } = (args ?? {}) as { path?: unknown; kind?: unknown; removed?: unknown };
   return { target: typeof path === 'string' && path.trim() ? path : null, kind, removed: removed === true };
@@ -79,6 +81,10 @@ export function permissionPromptText(
   }
   const files = askedFiles(n);
   if (files) return { heading: askedFilesText(files, t, mark).heading, question: '' };
+  if (n.tool === CONNECTOR_QUESTION) {
+    const heading = t('prompt.title.connectorQuestion');
+    return { heading, question: n.summary ? mark(n.summary) : heading };
+  }
   if (n.tool === PROJECT_TRUST_TOOL) {
     return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
   }
@@ -295,6 +301,7 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
     || tool === 'open_engineering_app'
     || tool === 'revoke_engineering_context'
     || tool === PATH_ACCESS_TOOL
+    || tool === CONNECTOR_QUESTION
     || tool === PROJECT_TRUST_TOOL;
 }
 

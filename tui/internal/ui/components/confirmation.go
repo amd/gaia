@@ -198,6 +198,8 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"remove_automation":      RiskDestructive,
 	// Not a tool: PathValidator asking to widen this session's scope by one path (reads and changes).
 	"allow_path_access": RiskAccess,
+	// Not a tool: a question an MCP server put to the user mid-call. What a yes allows is the server's to say.
+	"connector_question": RiskWrite,
 	// Not a tool: the agent asking whether to read this folder's CLAUDE.md, AGENTS.md and skills.
 	"trust_project_folder": RiskWrite,
 }
@@ -246,6 +248,7 @@ var actionTitles = map[string]string{
 	"open_url":                   "Open this page in your browser?",
 	"search_documentation":       "Search documentation online?",
 	"allow_path_access":          "Allow access to this location?",
+	"connector_question":         "Answer yes to this connector's question?",
 	"trust_project_folder":       "Trust this folder's instructions and skills?",
 	"continue_long_turn":         "Keep going?",
 	"send_now":                   "Send this email?",
@@ -500,6 +503,7 @@ type ConfirmationDecidedMsg struct {
 // EXACT_SUMMARY_TOOLS in PermissionPrompt.tsx. The flagship runs them from its
 // send-email skill, so they arrive namespaced.
 var wholeTextActions = map[string]bool{
+	"connector_question":          true,
 	"review_skill_suggestion":     true,
 	"send_now":                    true,
 	"send_draft":                  true,
@@ -715,11 +719,21 @@ func (m *ConfirmationModel) SetMaxRows(rows int) {
 	m.scrollBy(0)
 }
 
+// Render and count the same terminal lines. A connector may quote a
+// whitespace-sensitive value longer than the terminal is wide.
+func (m ConfirmationModel) wrapBody(text string) string {
+	if m.action == "connector_question" {
+		return ansi.Hardwrap(text, m.innerWidth(), true)
+	}
+	return WrapText(text, m.innerWidth())
+}
+
 func (m ConfirmationModel) textLines() []string {
 	var parts []string
-	for _, part := range append(m.leadIn(), m.body()) {
+	for _, part := range m.leadIn() {
 		parts = append(parts, WrapText(part, m.innerWidth()))
 	}
+	parts = append(parts, m.wrapBody(m.body()))
 	return strings.Split(strings.Join(parts, "\n\n"), "\n")
 }
 
@@ -1099,7 +1113,7 @@ func (m ConfirmationModel) fullView() string {
 		summary = longTurnSummary(summary)
 	}
 	if summary != "" {
-		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(summary, inner)))
+		lines = append(lines, "", confirmationBodyStyle.Render(m.wrapBody(summary)))
 	}
 
 	if m.tier == RiskDestructive {

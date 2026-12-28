@@ -1496,6 +1496,7 @@ private:
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
+        const bool question = tool == kMcpQuestionPrompt;
         std::string browserSummary;
         if (tool == "browser_open") {
             const std::string url = visible(args.value("url", ""), Shown::Line);
@@ -1560,7 +1561,7 @@ private:
         const auto fileText = fileChange ? fileApprovalText(tool, args) : std::pair<std::string, std::string>{};
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : fileChange              ? fileText.first
-                                    : pathAccess || standalone || isDesktopTool(tool) || tool == "download_file" ||
+                                    : pathAccess || question || standalone || isDesktopTool(tool) || tool == "download_file" ||
                                           tool == "add_watch_directory"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
@@ -1582,7 +1583,8 @@ private:
         if (personal) ev["needs_person"] = true;
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
-            ev["tool_label"] = shownTool;
+            // The desktop app words its heading from this: "Allow answering ...?".
+            ev["tool_label"] = question ? "answering a question from an MCP server" : shownTool;
         }
         // Which connector an MCP tool belongs to, so the card names it.
         if (info && info->mcpServer) {

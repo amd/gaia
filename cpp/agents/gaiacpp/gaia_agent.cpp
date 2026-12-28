@@ -169,6 +169,11 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         options_.maxHelpers = 0;
     }
     if (!options_.skills) skillSuggester_->warnInactive(fastMode() ? "fast mode enabled." : "skills disabled.");
+    // An MCP server's question goes to the approval card, and only where a person reads cards.
+    setMcpQuestionPrompt([this](const std::string& prompt, const json& args) {
+        if (options_.unattended || (unattendedCheck_ && unattendedCheck_())) return ToolConfirmResult::UNATTENDED;
+        return toolRegistry().askPerson(prompt, args);
+    });
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
         skills_->setBundleVerifier(isEmbeddedSkill);

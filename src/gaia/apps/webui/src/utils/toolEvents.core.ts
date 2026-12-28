@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { PATH_ACCESS_TOOL, PROJECT_TRUST_TOOL, pathAccessQuestion, pathAccessTitle, isPathAccessFollowUp } from './permissionPrompts.core';
+import { CONNECTOR_QUESTION, PATH_ACCESS_TOOL, PROJECT_TRUST_TOOL, pathAccessQuestion, pathAccessTitle, isPathAccessFollowUp } from './permissionPrompts.core';
 import type { GaiaNotification } from '../types/agent';
 import type { StreamEvent, AgentStep } from '../types';
 import type { Translate } from '../i18n/translator';
@@ -21,6 +21,7 @@ export function permissionRequestNotification(
 ): GaiaNotification {
     const toolName = event.tool || '';
     const toolLabel = event.tool_label || toolName;
+    const connectorTitle = toolName === CONNECTOR_QUESTION ? t('prompt.title.connectorQuestion') : undefined;
     const isPathAccess = toolName === PATH_ACCESS_TOOL;
     const followUp = isPathAccess && isPathAccessFollowUp(notifications, sessionId, event.args);
     // A re-run of a declined call: the backend writes what the card asks; blank is no question.
@@ -35,10 +36,10 @@ export function permissionRequestNotification(
         agentId: sessionId,
         sessionId,
         agentName: APP_NAME,
-        title: isPathAccess
+        title: connectorTitle ?? (isPathAccess
             ? pathAccessTitle(event.args, followUp, t)
-            : toolName === PROJECT_TRUST_TOOL ? t('prompt.trust.title') : t('prompt.title.tool', { tool: toolLabel }),
-        message: isPathAccess
+            : toolName === PROJECT_TRUST_TOOL ? t('prompt.trust.title') : t('prompt.title.tool', { tool: toolLabel })),
+        message: connectorTitle ? event.summary || connectorTitle : isPathAccess
             ? pathAccessQuestion(event.args, followUp, t)
             : rerunQuestion
                 ?? (toolName === PROJECT_TRUST_TOOL
