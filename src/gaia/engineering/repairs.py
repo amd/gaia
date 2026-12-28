@@ -15,8 +15,9 @@ from gaia.engineering import coder
 from gaia.engineering.candidate import capture
 from gaia.engineering.findings import Finding
 from gaia.engineering.observations import Proposals
+from gaia.engineering.repository import repository_lock
 from gaia.engineering.service import EngineeringService
-from gaia.engineering.store import atomic_json, private_directory, read_json
+from gaia.engineering.store import atomic_json, private_directory, read_job
 
 ID = re.compile("[a-f0-9]{32}")
 
@@ -43,7 +44,7 @@ class Repairs:
         path = self.path(key)
         if not path.exists():
             raise ValueError("No such repair")
-        record = read_json(path)
+        record = read_job(path)
         if record.get("fix_id") != key:
             raise ValueError("Invalid repair record")
         return record
@@ -145,6 +146,21 @@ class Repairs:
         model=None,
         time_limit_s=coder.DEFAULT_TIME_LIMIT_S,
         run_tests: bool = False,
+    ) -> coder.FixResult:
+        key = record["fix_id"]
+        with repository_lock(self.path(key).with_suffix(".active"), timeout=0):
+            if self.get(key)["status"] != "running":
+                raise ValueError("Start a new repair for this issue")
+            return self._repair(
+                record,
+                task,
+                model=model,
+                time_limit_s=time_limit_s,
+                run_tests=run_tests,
+            )
+
+    def _repair(
+        self, record, task, *, model, time_limit_s, run_tests
     ) -> coder.FixResult:
         """At most one correction, using a finite failure category, never process output."""
         from gaia.engineering.checks import verify

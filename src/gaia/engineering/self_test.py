@@ -18,7 +18,7 @@ from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.isolation import isolated_profile, while_enabled
 from gaia.engineering.repairs import ID, Repairs
 from gaia.engineering.repository import repository_lock
-from gaia.engineering.store import atomic_json, private_directory, read_json
+from gaia.engineering.store import atomic_json, private_directory, read_job
 
 # These names and pointers are maintained by GAIA. An exception message, DOM
 # string, command line, traceback or filename from a test cannot enter the brief.
@@ -73,7 +73,7 @@ class SelfTests:
 
     def get(self, key):
         self.repairs.require()
-        result = read_json(self.path(key))
+        result = read_job(self.path(key), self_test=True)
         if result.get("test_id") != key:
             raise ValueError("Invalid self-test record")
         return result
@@ -112,6 +112,12 @@ class SelfTests:
         return self._work(self._create(suite, repair))
 
     def _work(self, record):
+        with repository_lock(
+            self.path(record["test_id"]).with_suffix(".active"), timeout=0
+        ):
+            return self._run(record)
+
+    def _run(self, record):
         start = time.monotonic()
         try:
             with (

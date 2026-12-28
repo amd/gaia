@@ -55,6 +55,42 @@ def _lock_down_windows_acl(path: Path) -> None:
         ) from exc
 
 
+def read_job(path: Path, *, self_test: bool = False) -> dict:
+    """Detect interrupted chat workers without persisting process or user identifiers.
+
+    A job can live for minutes. Elapsed time alone never expires an active
+    worker. The OS releases its lock if the host or native session exits.
+    """
+    record = read_json(path)
+    status = record.get("status")
+    if status not in ("running", "checking"):
+        return record
+    marker = path.with_suffix(".lock" if status == "checking" else ".active")
+    # The launcher writes the record just before scheduling its worker.
+    if not marker.exists() and time.time() - path.stat().st_mtime < 30:
+        return record
+    try:
+        with repository_lock(marker, timeout=0):
+            latest = read_json(path)
+            if latest.get("status") != status:
+                return latest
+            latest.update(
+                status=(
+                    "error"
+                    if self_test
+                    else "failed_checks" if status == "checking" else "failed"
+                ),
+                failure_kind="interrupted",
+                error="This job stopped before it completed. Start a fresh run.",
+            )
+            if status == "checking":
+                latest.update(verified=None, verification_version=None)
+            atomic_json(path, latest)
+            return latest
+    except TimeoutError:
+        return record
+
+
 def atomic_json(path: Path, value: dict) -> None:
     """Replace an owner-only record; never expose a partly written grant."""
     payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8")
