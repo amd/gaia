@@ -23,6 +23,7 @@ import pytest
 from pypdf import PdfReader
 from pypdf.errors import LimitReachedError, PdfStreamError
 
+from gaia.llm.vlm_client import VLMExtractionError
 from gaia.rag.pdf_utils import (
     PdfPageInspectionError,
     count_images_in_page,
@@ -405,7 +406,7 @@ def _write_objects(path, objects):
     return path
 
 
-def _index(tmp_path, pdf, sdk=None):
+def _index(tmp_path, pdf, sdk=None, *, read_images=None, vision_up=True):
     """Index *pdf* in *sdk*, or in a new session that shares the cache folder."""
     if sdk is None:
         with patch("gaia.rag.sdk.AgentSDK"):
@@ -420,7 +421,8 @@ def _index(tmp_path, pdf, sdk=None):
         sdk._encode_texts = lambda texts, **kw: np.ones((len(texts), 8), "float32")
         sdk._get_hmac_key = lambda: b"test-index-key" * 3
     vlm = MagicMock()
-    vlm.check_availability.return_value = True
+    vlm.check_availability.return_value = vision_up
+    vlm.extract_from_page_images.side_effect = read_images
     with (
         patch("gaia.llm.VLMClient", return_value=vlm),
         patch("gaia.rag.sdk.resident_vision_model", return_value="vision-model"),
@@ -622,11 +624,11 @@ def test_a_healthy_saved_pdf_is_checked_once_without_a_second_read(
         vision.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["text", "blank", "picture", "unread"])
+@pytest.mark.parametrize("failure", ["text", "blank", "missing_captions"])
 def test_a_failed_pdf_refresh_keeps_saved_text_without_repeating(tmp_path, failure):
     pdf = _write_pdf(tmp_path / "r.pdf", ["first", MISSING, "last"])
     old = "[Page 1]\nfirst\n\n[Page 2]\nSaved chart"
-    images = int(failure in ("picture", "unread"))
+    images = int(failure == "missing_captions")
     older = (old, {"num_pages": 2, "vlm_pages": images, "total_images": images})
     with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
         _index(tmp_path, pdf)
@@ -637,8 +639,10 @@ def test_a_failed_pdf_refresh_keeps_saved_text_without_repeating(tmp_path, failu
         elif failure == "blank":
             extract.return_value = ("", {"num_pages": 3})
         else:
-            key = "vision_errors" if failure == "picture" else "unread_image_pages"
-            extract.return_value = ("only part", {key: 1, "num_pages": 3})
+            extract.return_value = (
+                "only part",
+                {"failed_image_pages": 1, "num_pages": 3},
+            )
         for _ in range(2):
             result, sdk = _index(tmp_path, pdf)
             assert result.get("from_cache"), result
@@ -687,39 +691,105 @@ def test_a_missing_content_stream_needs_a_new_read_even_when_page_count_matches(
     assert _index(tmp_path, pdf)[0]["from_cache"]
 
 
-@pytest.mark.parametrize("damaged", [False, True])
-def test_an_old_pdf_waits_for_vision_without_repeating_the_page_check(
-    tmp_path, damaged
+@pytest.mark.parametrize("saved", ["healthy", "damaged", "captions"])
+@pytest.mark.parametrize("failure", ["partial", "single", "offline", "model"])
+def test_an_old_pdf_retries_vision_without_repeating_the_page_check(
+    tmp_path, saved, failure
 ):
+    damaged = saved != "healthy"
     entries = ["first", MISSING, "last"] if damaged else ["first", "last"]
     pdf = _write_pdf(tmp_path / "r.pdf", entries)
     old = "[Page 1]\nfirst\n\n[Page 2]\nlast"
-    metadata = (
-        {"num_pages": 2, "vlm_pages": 1}
-        if damaged
-        else {"num_pages": 2, "vlm_available": False, "unread_image_pages": 1}
-    )
+    metadata = {
+        "num_pages": 2,
+        "vlm_available": False,
+        "unread_image_pages": 1 if failure == "single" else 2,
+    }
+    if saved == "captions":
+        old += "\n\n[Page 2]\n**Content Extracted from Images:**\n[Page 2] ### 🖼️ IMAGE 1\nSaved chart"
+        metadata = {"num_pages": 2, "vlm_pages": 1, "total_images": 1}
     with patch.object(RAGSDK, "_extract_text_from_file", return_value=(old, metadata)):
         _index(tmp_path, pdf)
+
+    def pictures(page, page_num):
+        return (False, 0) if failure == "single" and page_num == 1 else (True, 1)
+
+    def read(images, page_num):
+        return [{"image_num": 1, "text": f"Chart {page_num}"}]
+
+    def interrupted(images, page_num):
+        if failure == "model" or page_num != 1:
+            raise VLMExtractionError("temporarily unavailable", page_num, 1)
+        return read(images, page_num)
+
     with (
         patch.object(RAGSDK, "_vision_model_answers", return_value=False) as available,
-        patch("gaia.rag.sdk.PdfReader", wraps=PdfReader) as opened,
         patch.object(
-            RAGSDK,
-            "_extract_text_from_file",
-            side_effect=PDFExtractionError("unavailable"),
-        ) as extract,
+            RAGSDK, "_pdf_needs_page_repair", wraps=RAGSDK._pdf_needs_page_repair
+        ) as check,
+        patch("gaia.rag.pdf_utils.count_images_in_page", side_effect=pictures),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
     ):
-        assert _index(tmp_path, pdf)[0]["from_cache"]
-        assert _index(tmp_path, pdf)[0]["from_cache"]
-        extract.assert_not_called()
+        if failure != "model":
+            assert _index(tmp_path, pdf)[0]["from_cache"]
+            assert _index(tmp_path, pdf)[0]["from_cache"]
         available.return_value = True
-        for _ in range(2):
-            result, sdk = _index(tmp_path, pdf)
+        # The model may go offline between the availability check and extraction.
+        result, sdk = _index(
+            tmp_path, pdf, read_images=interrupted, vision_up=failure != "offline"
+        )
+        assert result["success"], result
+        if not damaged and failure == "partial":
+            assert "Chart 1" in " ".join(sdk.chunks)
+        else:
             assert result.get("from_cache"), result
             assert sdk.file_metadata[str(pdf.absolute())]["full_text"] == old
-        assert extract.call_count == 1
-        assert opened.call_count == 1
+        assert "fresh export" not in result.get("unread_images_note", "")
+        assert sdk.unread_images_readable(str(pdf))
+        if not damaged:
+            assert sdk.file_metadata[str(pdf.absolute())]["reader_version"] == 1
+        # A model restart may come in another process using only the saved cache.
+        same_session = failure != "model"
+        result, sdk = _index(
+            tmp_path, pdf, sdk if same_session else None, read_images=read
+        )
+        assert result["success"] and not result.get("from_cache"), result
+        if same_session:
+            assert result.get("reindexed"), result
+        assert not sdk.unread_images_readable(str(pdf))
+        assert result.get("damaged_pages", []) == ([2] if damaged else [])
+        assert f"Chart {len(entries)}" in " ".join(sdk.chunks)
+        assert _index(tmp_path, pdf)[0]["from_cache"]
+        check.assert_called_once()
+
+
+def test_partial_pdf_retries_keep_captions_recovered_on_different_reads(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", "second"])
+    old = ("first\nsecond", {"vlm_available": False, "unread_image_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
+        _index(tmp_path, pdf)
+
+    def read(images, page_num):
+        if page_num == missed:
+            raise VLMExtractionError("temporary outage", page_num, 1)
+        return [{"image_num": 1, "text": f"Chart {page_num}"}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        # Each attempt sees a different picture. Reopening must retain both.
+        for missed in (2, 1):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"]
+            assert "Chart 1" in " ".join(sdk.chunks)
+        assert "Chart 2" in " ".join(sdk.chunks)
+        assert sdk.unread_images_readable(str(pdf))
+        missed = None
+        result, sdk = _index(tmp_path, pdf, read_images=read)
+        assert result["success"] and not result.get("from_cache")
+        assert not sdk.unread_images_readable(str(pdf))
 
 
 @pytest.mark.parametrize("fails", [True, False])
