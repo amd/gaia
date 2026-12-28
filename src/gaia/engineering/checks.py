@@ -45,9 +45,9 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Before v11, the input area could cover the last reply without failing the UI check.
+# Version 12 fixes singular counts in the approved pull request text.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 11
+VERIFICATION_VERSION = 12
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
@@ -136,7 +136,12 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
     # supply GAIA_CONFIG_DIR without a higher-priority GAIA_HOME overriding it.
     child.pop("GAIA_HOME", None)
     child.pop("GAIA_DEVELOPER_MODE", None)
-    status, _ = run([*args, "--", *tests], folder, child)
+    # Companion suites can run their own Git and pytest subprocesses. Allow
+    # the original 150 seconds per module, capped across the entire run.
+    modules = {test.partition("::")[0] for test in tests}
+    status, _ = run(
+        [*args, "--", *tests], folder, child, timeout=min(600, 150 * len(modules))
+    )
     if status == "timeout":
         return Check("pytest", status)
     if not report.is_file() or report.stat().st_size > 128:

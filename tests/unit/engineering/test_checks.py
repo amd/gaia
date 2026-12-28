@@ -476,6 +476,29 @@ def test_only_collected_assertions_can_reproduce_a_defect(tmp_path, body, expect
     assert result.status == expected
 
 
+@pytest.mark.parametrize(
+    "files,seconds",
+    [
+        (["test_fix.py"], 150),
+        (["test_fix.py::test_one", "test_fix.py::test_two"], 150),
+        (["test_fix.py", "test_checks.py", "test_publication.py"], 450),
+        ([f"test_{n}.py" for n in range(16)], 600),
+    ],
+)
+def test_python_companions_share_a_bounded_timeout(
+    tmp_path, monkeypatch, files, seconds
+):
+    def expire(cmd, folder, env, timeout=150):
+        assert cmd[cmd.index("--") + 1 :] == files
+        assert timeout == seconds
+        return "timeout", ""
+
+    monkeypatch.setattr(checks.developer_mode, "interpreter", lambda: sys.executable)
+    monkeypatch.setattr(checks, "run", expire)
+    result = checks.python_tests(tmp_path, files, {"TMP": str(tmp_path)})
+    assert result == checks.Check("pytest", "timeout")
+
+
 def test_companion_cannot_hide_an_empty_test_or_fixture_error(tmp_path):
     tests = [tmp_path / "test_good.py", tmp_path / "test_broken.py"]
     tests[0].write_text("def test_passing(): assert True\n")

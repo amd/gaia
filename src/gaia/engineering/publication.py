@@ -87,21 +87,24 @@ def _description(record: dict) -> tuple[str, str]:
         ):
             raise ValueError("Invalid verification record")
         if suite in ("regression", "ui_regression", "native_regression"):
-            lines.append(f"- Reproduced {passed} failing tests on the original source")
+            noun = "test" if passed == 1 else "tests"
+            lines.append(f"- Reproduced {passed} failing {noun} on the original source")
         elif suite == "mail_privacy":
             lines.append(
                 "- Checked that failed reads keep message and thread IDs out of errors and logs and permit the next read"
             )
         else:
-            lines.append(f"- {suite} passed {passed} checks")
+            noun = "check" if passed == 1 else "checks"
+            lines.append(f"- {suite} passed {passed} {noun}")
     if not lines:
         raise ValueError("Verification is missing")
     changed = record.get("changed_expectations", 0)
     if type(changed) is not int or not 0 <= changed < 1_000_000:
         raise ValueError("Invalid verification record")
     if changed:
+        noun = "assertion" if changed == 1 else "assertions"
         lines.append(
-            f"- Existing expected values changed in {changed} assertions. Review the intended behavior."
+            f"- Existing expected values changed in {changed} {noun}. Review the intended behavior."
         )
     body = scope + "\n\n## Verification\n\n" + "\n".join(lines)
     check_public(title + "\n" + body)

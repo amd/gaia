@@ -467,6 +467,29 @@ def destination(managed, monkeypatch, tmp_path):
     return state
 
 
+@pytest.mark.parametrize(
+    "count,unit,regression,expectation",
+    [(1, "check", "test", "assertion"), (3, "checks", "tests", "assertions")],
+)
+def test_draft_summary_uses_the_count_for_each_noun(
+    count, unit, regression, expectation
+):
+    record = dict(
+        finding="source",
+        checks=[
+            dict(suite=suite, status="passed", passed=count, failed=0)
+            for suite in ("build", "ui_regression")
+        ],
+        changed_expectations=count,
+    )
+    _, body = publication._description(record)
+    assert body.splitlines()[-3:] == [
+        f"- build passed {count} {unit}",
+        f"- Reproduced {count} failing {regression} on the original source",
+        f"- Existing expected values changed in {count} {expectation}. Review the intended behavior.",
+    ]
+
+
 def test_public_metadata_describes_the_fixed_scenario_without_personal_context():
     record = dict(
         checks=[dict(suite="pytest", status="passed", passed=3, failed=0)],
