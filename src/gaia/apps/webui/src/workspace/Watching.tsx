@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { visibleName } from '../utils/calendarApproval.core';
-import { useState } from 'react';
-import { ArrowUpRight, CalendarClock, Check, Eye, Pause, Play, X } from 'lucide-react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUpRight, CalendarClock, Check, Eye, Pause, Pencil, Play, Undo2, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
+import { dateLocale } from '../i18n/translator';
 import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
-import { changedLink, distinguish, observed, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
+import { changedLink, completedKey, distinguish, observed, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
 
 function localDay(time: number): string {
     const d = new Date(time);
@@ -84,6 +85,94 @@ export function Watching() {
     </>;
 }
 
+type FollowAction = 'complete' | 'review' | 'later';
+type Receipt = {
+    previous: WorkWatch;
+    dismissed: string[];
+    action: FollowAction;
+    revision: number;
+    due?: number | null;
+};
+
+/** A returning item is for acting on. Only show the setup form when editing. */
+function FollowUp({ item, receipt, act, edit }: {
+    item: WorkWatch;
+    receipt?: Receipt;
+    act: (action: FollowAction | 'undo') => void;
+    edit: () => void;
+}) {
+    const t = useT();
+    const { index, desk, navigate, saving, openChat, schedule } = useDesk();
+    const title = titleOf(item, index);
+    const file = item.kind === 'document' && index.docs.get(item.id);
+    const updated = changedLink(item, index);
+    const old = receipt && desk.revision !== receipt.revision;
+    const due = receipt?.due ?? item.due;
+    const date = due ? new Date(due) : null;
+    const focus = useRef<HTMLHeadingElement>(null);
+    useLayoutEffect(() => { focus.current?.focus({ preventScroll: true }); }, [receipt]);
+    const reason = item.due ? t('work.watchDue') : item.kind === 'chat' ? t('work.watchChatChange')
+        : item.kind === 'document' ? t('work.watchFileChange')
+        : item.kind === 'project' ? t('work.watchProjectChange') : t('work.watchScheduleChange');
+    const detail = file ? visibleName(file.filepath) : distinguish(item, index);
+    const actOn = () => {
+        if (item.kind === 'project') navigate({ view: 'project', id: item.id });
+        else if (item.kind === 'chat') openChat({ kind: 'chat', id: item.id, message_id: null });
+        else if (item.kind === 'document') navigate({ view: 'brief', file: item.id });
+        else schedule();
+    };
+    const openLabel = item.kind === 'project' ? t('work.reason.continueProject') : item.kind === 'chat' ? t('work.openChat')
+        : file ? t('work.reason.file') : t('work.manageSchedules');
+    const doneLabel = receipt?.action === 'later' ? t('work.watchTomorrow') :
+        receipt?.action === 'review' ? t('work.watchReviewDone') : t('work.watchDone');
+    return <section className="work-follow" data-receipt={receipt?.action}>
+        <div className="work-return-note">
+            <div className="work-calendar" key={receipt?.action ?? 'ready'} aria-hidden="true">
+                {receipt ? receipt.action === 'later' ? <CalendarClock size={36} /> : <Check size={42} /> :
+                    date ? <><span>{date.toLocaleString(dateLocale(t), { month: 'short' })}</span>
+                        <strong>{date.toLocaleString(dateLocale(t), { day: 'numeric' })}</strong></> : <Eye size={34} />}
+            </div>
+            <div>
+                <span className="work-caption">
+                    {date && <time dateTime={localDay(date.valueOf())}>{date.toLocaleDateString(dateLocale(t),
+                        { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}</time>}
+                    {!date && t('work.state.changed')}
+                </span>
+                <h2 tabIndex={-1} ref={focus}><bdi>{receipt ? doneLabel : title || t('work.unavailable')}</bdi></h2>
+                {receipt && <p><bdi>{title}</bdi></p>}
+                {detail && <small><bdi>{detail}</bdi></small>}
+                {!receipt && <p dir="auto" className="work-follow-note">{item.note || reason}</p>}
+                {!receipt && item.note && !date && <p className="work-hint">{reason}</p>}
+            </div>
+        </div>
+        {!receipt && updated && <LinkedRow link={updated} watch={false} />}
+        {old && <p role="status">{t('work.watchChanged')}</p>}
+        <div className="work-actions">
+            {receipt ? <>
+                <button className="work-primary" disabled={saving} onClick={() => navigate({ view: 'list', tab: 'watching' })}>
+                    {t('work.watchList')}
+                </button>
+                {!old && <button className="work-secondary" disabled={saving} onClick={() => act('undo')}>
+                    <Undo2 size={15} />{t('work.undo')}
+                </button>}
+            </> : <>
+                {title && <button className="work-primary" onClick={actOn} disabled={saving}>
+                    <ArrowUpRight size={15} />{openLabel}
+                </button>}
+                <button className="work-secondary" disabled={saving} onClick={() => act(item.due ? 'complete' : 'review')}>
+                    <Check size={15} />{t(item.due ? 'work.complete' : 'work.acknowledge')}
+                </button>
+                {date && <button className="work-secondary" disabled={saving} onClick={() => act('later')}>
+                    <CalendarClock size={15} />{t('work.remindTomorrow')}
+                </button>}
+                <button className="work-secondary" disabled={saving} onClick={edit}>
+                    <Pencil size={14} />{t('work.watchEdit')}
+                </button>
+            </>}
+        </div>
+    </section>;
+}
+
 export function WatchEditor({ source, shelve }: { source: Source; shelve?: boolean }) {
     const t = useT();
     const { desk, index, navigate, now, save, saving, dirty, cancel, openChat, schedule } = useDesk();
@@ -96,6 +185,8 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const empty = source.kind === 'project' && !index.projects.get(source.id)?.links.length;
     const [dated, setDated] = useState(!!existing?.due || empty || !!shelve);
     const [edited, setEdited] = useState(false);
+    const [formOpen, setFormOpen] = useState(false);
+    const [receipt, setReceipt] = useState<Receipt>();
     // A suggestion click also saves a new desk revision. Conflict only
     // with another edit to this particular follow-up.
     const current = JSON.stringify(existing ?? null);
@@ -118,6 +209,34 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         if (invalid || saving || stale || !title || (due && due <= Date.now())) return;
         void finish({ kind: source.kind, id: source.id, seen: seen ?? '', due, note: note.trim(), paused: false, shelved: away });
     };
+    const act = async (action: FollowAction | 'undo') => {
+        if (saving) return;
+        if (action === 'undo') {
+            if (!receipt || receipt.revision !== desk.revision) return;
+            if (await save(d => withWatch({ ...d, dismissed: receipt.dismissed }, source, receipt.previous))) {
+                setReceipt(undefined);
+            }
+            return;
+        }
+        if (!existing || !ready || (action === 'review' && seen === null)) return;
+        const next = action === 'later'
+            ? { ...existing, due: new Date(tomorrow() + 'T00:00:00').valueOf(), shelved: true }
+            : action === 'review' ? { ...existing, seen: seen!, shelved: false } : undefined;
+        const key = action !== 'later' && completedKey(source, index);
+        // Opening a card can still have its choice queued. Undo must refer
+        // to the revision and dismissals at the time our edit actually runs.
+        let undo: Receipt | undefined;
+        const saved = await save(d => {
+            undo = { previous: existing, action, revision: d.revision + 1, dismissed: d.dismissed, due: next?.due };
+            const dismissed = key && d.mode === 'personal'
+                ? [key, ...d.dismissed.filter(k => k !== key)].slice(0, 200) : d.dismissed;
+            return withWatch({ ...d, dismissed }, source, next);
+        });
+        if (saved) setReceipt(undo);
+    };
+    const returning = receipt?.previous ?? (ready && !edited && !formOpen && !shelve ? existing : undefined);
+    if (returning) return <FollowUp item={returning} receipt={receipt}
+        edit={() => setFormOpen(true)} act={(action) => void act(action)} />;
     return <section className="work-sheet">
         <span className="work-caption">{t(away ? 'work.shelve' : 'work.watch')}</span>
         <h2><bdi>{title || t('work.unavailable')}</bdi></h2>
@@ -126,10 +245,7 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         {source.kind === 'document' && <small><bdi>{visibleName(index.docs.get(source.id)?.filepath ?? '')}</bdi></small>}
         {existing && <div className="work-status">
             <span>{t(`work.state.${state!}`)} {when(existing.due, t)}</span>
-            {ready && !edited && <button type="button" className="work-secondary" disabled={saving}
-                onClick={() => void finish(existing.due ? undefined : { ...existing, seen: seen!, shelved: false })}>
-                <Check size={15} />{t(existing.due ? 'work.complete' : 'work.acknowledge')}
-            </button>}
+
         </div>}
         {change && !edited && !saving && <LinkedRow link={change} watch={false} />}
         {!edited && !saving && title && <div className="work-actions">
@@ -137,6 +253,8 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
                 onClick={() => navigate({ view: 'project', id: source.id })}>{t('work.reason.continueProject')}</button>}
             {source.kind === 'chat' && <button className="work-secondary"
                 onClick={() => openChat({ id: source.id, kind: 'chat', message_id: null })}>{t('work.openChat')}</button>}
+            {source.kind === 'document' && <button className="work-secondary"
+                onClick={() => navigate({ view: 'brief', file: source.id })}>{t('work.reason.file')}</button>}
             {scheduled && <button className="work-secondary" onClick={() => schedule()}>{t('work.manageSchedules')}</button>}
         </div>}
         {title && <form onSubmit={(e) => { e.preventDefault(); submit(); }}>

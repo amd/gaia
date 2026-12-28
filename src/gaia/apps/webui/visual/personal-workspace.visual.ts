@@ -448,9 +448,11 @@ test('a parent puts a reminder away, sees why it returns and finishes it without
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
     await expect(page.locator('.day-paper[data-reason=due]')).toContainText(title);
     await face(page, title).click();
-    await expect(panel.getByRole('textbox', { name: 'Note to myself' })).toHaveValue('Return the signed form.');
+    await expect(panel.locator('.work-follow-note')).toHaveText('Return the signed form.');
+    await expect(panel.getByRole('textbox')).toHaveCount(0);
     await panel.getByRole('button', { name: 'Done', exact: true }).click();
-    await expect(panel).toContainText('Choose a chat, file or project to follow');
+    await expect(panel).toContainText('Reminder completed');
+    await expect(panel.getByRole('button', { name: 'Undo' })).toBeVisible();
     expect(app.desk.watches).toEqual([]);
     expect(app.chats[0].title).toBe(title);
     expect(app.issues).toEqual([]);
@@ -558,5 +560,67 @@ test('one follow-up gets its own space, and a new deal keeps the draft untouched
     await page.locator('.day-follow').click();
     await expect(pane(page).locator('.work-sheet')).toContainText('School pickup');
     expect(app.desk.watches).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('move a due reminder to tomorrow, undo and edit it with a keyboard', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const chats = [chat(0, 'Music lesson')];
+    const watch = { id: chats[0].id, kind: 'chat' as const, note: 'Book next week.', due: NOW.getTime() - day,
+        seen: '2/', paused: false, shelved: true };
+    const app = await desktop(page, { chats, desk: { ...empty(), watches: [watch] } });
+    await face(page, chats[0].title).press('Enter');
+    const panel = pane(page);
+    await expect(panel.locator('.work-follow-note')).toContainText(watch.note);
+    expect(await panel.locator('.work-calendar').evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+    expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await panel.getByRole('button', { name: 'Tomorrow', exact: true }).press('Enter');
+    await expect(panel.getByRole('heading', { name: 'Back tomorrow' })).toBeFocused();
+    const due = app.desk.watches[0].due!;
+    expect(due).toBeGreaterThan(NOW.valueOf());
+    expect(due).toBeLessThanOrEqual(NOW.valueOf() + 26 * 3600_000);
+    await panel.getByRole('button', { name: 'Undo' }).press('Enter');
+    await expect(panel.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+    expect(app.desk.watches[0]).toEqual(watch);
+    await panel.getByRole('button', { name: 'Edit follow-up' }).click();
+    await expect(panel.getByRole('textbox', { name: 'Note to myself' })).toHaveValue(watch.note);
+    expect(app.issues).toEqual([]);
+});
+
+test('review a changed chat without ending the watch, then undo', async ({ page }) => {
+    const chats = [{ ...chat(0, 'Quotes'), message_count: 12 }];
+    const watch = { id: chats[0].id, kind: 'chat' as const, note: 'Has anyone replied?', due: null,
+        seen: '10/', paused: false, shelved: true };
+    const app = await desktop(page, { chats, desk: { ...empty(), watches: [watch] } });
+    await face(page, 'Quotes').click();
+    const panel = pane(page);
+    await expect(panel).toContainText('new activity in this chat');
+    await expect(panel.getByRole('button', { name: 'Tomorrow' })).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Mark reviewed' }).click();
+    await expect(panel).toContainText('keep watching');
+    expect(app.desk.watches).toMatchObject([{ seen: '12/', paused: false, shelved: false }]);
+    await panel.getByRole('button', { name: 'Undo' }).click();
+    await expect(panel.getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
+    expect(app.desk.watches[0]).toEqual(watch);
+    expect(app.issues).toEqual([]);
+});
+
+test('a fast Done after opening a reminder still lets you undo when the choice saves slowly', async ({ page }) => {
+    const hold = gate();
+    const chats = [chat(0, 'Summer camp')];
+    const watch = { kind: 'chat' as const, id: chats[0].id, note: 'Sign the form', due: NOW.valueOf() - day,
+        seen: '2/', paused: false, shelved: true };
+    const app = await desktop(page, { chats, desk: { ...empty(), watches: [watch] }, saveGate: hold.wait });
+    const panel = pane(page);
+    await face(page, chats[0].title).click();
+    await panel.getByRole('button', { name: 'Done', exact: true }).click();
+    hold.release();
+    await expect(panel.getByRole('heading', { name: 'Reminder completed' })).toBeFocused();
+    await expect(face(page, chats[0].title)).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Undo' }).click();
+    await expect(panel.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+    expect(app.desk.watches).toEqual([watch]);
+    expect(app.desk.dismissed).toEqual([]);
     expect(app.issues).toEqual([]);
 });

@@ -106,7 +106,9 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
             s.print === 'invoice' && i % 2 && ideas[i - 1].print === 'invoice' ? 'ledger' : s.print,
         title: s.kind === 'repeat' ? t.bare(('work.again.' + s.print) as MessageKey) : s.title,
         prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.print) as MessageKey) : undefined,
-        label: s.weekly ? t.bare('work.weekly') : t.bare(`work.reason.${s.reason}`),
+        label: s.weekly ? t.bare('work.weekly') :
+            s.reason === 'due' && new Date(s.at).toDateString() !== new Date(now).toDateString()
+                ? t.bare('work.state.due') : t.bare(`work.reason.${s.reason}`),
         why: s.weekly ? t.bare('work.why.weekly') : t.bare(`work.why.${s.reason}`),
         suggestion: s,
     }));

@@ -226,6 +226,17 @@ export function topic(name: string, icon?: string): Print {
     return icon && Object.prototype.hasOwnProperty.call(art, icon) ? art[icon] : 'conversation';
 }
 
+/** Finishing a reminder retires only this version of the ordinary card.
+ * A new turn, a freshly indexed copy or another project edit can bring it back. */
+export function completedKey(source: Source, index: Sources) {
+    const { id, kind } = source;
+    if (kind === 'schedule') return;
+    const version = kind === 'project' ? index.projects.get(id)?.updated
+        : kind === 'document' ? stamp(index.docs.get(id)?.indexed_at ?? null)
+        : index.chats.get(id)?.message_count;
+    if (version != null) return 'done:' + sourceKey(source) + ':' + version;
+}
+
 export function withWatch(desk: WorkDesk, source: Source, value?: WorkWatch): WorkDesk {
     const rest = desk.watches.filter((w) => sourceKey(source) !== sourceKey(w));
     return { ...desk, watches: value ? [value, ...rest] : rest };

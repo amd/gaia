@@ -10,7 +10,7 @@ import { groupCreations } from '../Creations';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
 import {
-    DAY, changedLink, folderOf, observed, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
+    DAY, changedLink, completedKey, folderOf, observed, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
     type Activity, type Source, type Sources,
 } from '../workModel';
 
@@ -44,6 +44,22 @@ describe('the hand GAIA deals on return', () => {
         }, now);
         expect(ideas.map((s) => s.reason)).toEqual(['input', 'draft', 'finished', 'running']);
         expect(ideas[0].id).toBe('alpha');
+    });
+
+    it('retires a completed version without suppressing a draft, real decision or new activity', () => {
+        const first = workSources([chat('school')], [file('list', { indexed_at: time(1) })], [], [{ ...project, links: [] }]);
+        const desk = { ...home, projects: [project], dismissed: [
+            completedKey({ kind: 'chat', id: 'school' }, first)!,
+            completedKey({ kind: 'document', id: 'list' }, first)!,
+            completedKey({ kind: 'project', id: project.id }, first)!,
+        ] };
+        expect(suggestions(first, desk, quiet, now)).toEqual([]);
+        expect(suggestions(first, desk, { ...quiet, drafts: new Set([chatDraftKey('school')]) }, now))
+            .toMatchObject([{ reason: 'draft' }]);
+        expect(suggestions(first, desk, { ...quiet, awaiting: { school: {} } }, now)).toMatchObject([{ reason: 'input' }]);
+        const next = workSources([chat('school', { message_count: 5 })], [file('list', { indexed_at: time(0) })],
+            [], [{ ...project, links: [], updated: project.updated + 1 }]);
+        expect(suggestions(next, desk, quiet, now).map(s => s.kind).sort()).toEqual(['chat', 'document', 'project']);
     });
 
     it('uses an unsent marker without reading any draft text', () => {

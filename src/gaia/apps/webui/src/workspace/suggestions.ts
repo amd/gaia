@@ -6,7 +6,7 @@ import type { WorkDesk } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { proposedGroups } from './groups';
 import {
-    changedLink, DAY, distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
+    changedLink, completedKey, DAY, distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
     type Activity, type Print, type Sources, type Suggestion,
 } from './workModel';
 
@@ -29,6 +29,8 @@ export const canRepeat = (print: Print) =>
 export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, now: number): Suggestion[] {
     if (desk.mode !== 'personal') return [];
     const hidden = new Set(desk.dismissed);
+    const completed = (kind: 'project' | 'document' | 'chat', id: string) =>
+        hidden.size > 0 && hidden.has(completedKey({ kind, id }, index) ?? '');
     const away = new Set<string>();
     const attached = new Set<string>();
     const active = new Set<string>();
@@ -90,7 +92,7 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
             else active.add(sourceKey(link));
             if (link.kind === 'document') attached.add(link.id);
         }
-        if (shelved || watching.has(key) || hiddenProjects.has(p.id)) continue;
+        if (shelved || watching.has(key) || hiddenProjects.has(p.id) || completed('project', p.id)) continue;
         if (now - p.updated > 45 * DAY && !p.next_step) continue;
         offer({ key, kind: 'project', id: p.id, title: p.name, print: topic(p.name),
             reason: p.next_step ? 'next' : 'continueProject', detail: p.next_step,
@@ -110,6 +112,7 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
         const reason = input ? 'input' : busy ? 'running' : draft ? 'draft' :
             s.unread && s.last_run_status === 'failed' ? 'failed' :
             s.unread && s.last_run_status === 'done' ? 'finished' : s.pinned ? 'pinned' : 'resume';
+        if ((reason === 'resume' || reason === 'pinned') && completed('chat', s.id)) continue;
         const print = topic(s.title, s.icon);
         if (!hidden.has(key) && age >= 0 && age < 56 * DAY && s.message_count > 0 && canRepeat(print)) {
             // A hundred threads on one afternoon do not make a weekly routine.
@@ -132,6 +135,7 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
     for (const [id, doc] of index.docs) {
         const key = 'document:' + id;
         if (!index.publicFiles.has(id) || !readyFile(doc) || away.has(key) || watching.has(key)) continue;
+        if (completed('document', id)) continue;
         const at = stamp(doc.last_accessed_at || doc.indexed_at);
         const group = groups.get(id);
         if (group && now - group.at <= 60 * DAY) {
