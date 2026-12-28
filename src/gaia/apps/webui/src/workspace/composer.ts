@@ -17,7 +17,7 @@ export function useHoldComposer(hold: boolean) {
 }
 
 export function useWorkJump(
-    sessionId: string, loaded: boolean, jump: (id: number) => boolean, warn: (text: string) => void,
+    sessionId: string, loaded: boolean, jump: (id: number, match?: string) => boolean, warn: (text: string) => void,
 ) {
     const t = useT();
     const target = useWorkStore((s) => s.jump?.id === sessionId ? s.jump : null);
@@ -30,7 +30,7 @@ export function useWorkJump(
         const id = target.message_id;
         const frame = requestAnimationFrame(() => {
             if (useWorkStore.getState().jump !== target) return;
-            if (!latest.current(id)) warn(t('work.missingTurn'));
+            if (!latest.current(id, target.match)) warn(t('work.missingTurn'));
             useWorkStore.getState().reveal(null);
         });
         return () => cancelAnimationFrame(frame);

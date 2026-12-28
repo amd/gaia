@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Document, Schedule, Session } from '../../types';
 import type { WorkCreation, WorkDesk, WorkProject, WorkWatch } from '../../types/api.gen';
+import { findInMessage } from '../../hooks/useJumpToMessage';
 import { translator } from '../../i18n/translator';
 import { activityDetail } from '../Watching';
 import { chatDraftKey } from '../../utils/savedDraft';
@@ -16,6 +17,22 @@ import {
     DAY, changedLink, changedLinks, completedKey, folderOf, observed, readyFollowUps, searchableProject, searchableWatch, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
     type Activity, type Source, type Sources,
 } from '../workModel';
+
+describe('search destinations', () => {
+    it('marks the exact spelling in the message, excluding controls and other turns', () => {
+        const row = document.createElement('div');
+        row.innerHTML = '<button>Baker</button><div class="msg-body"><p>山</p><div class="md-content"><em>🏔 山の旅</em></div></div>';
+        const before = row.innerHTML;
+        const range = findInMessage(row, '山');
+        expect(range?.toString()).toBe('山');
+        expect(range?.startContainer.parentElement?.tagName).toBe('EM');
+        expect(row.innerHTML).toBe(before);
+        expect(findInMessage(row, 'Baker')).toBeUndefined();
+        expect(findInMessage(row, '*山*')).toBeUndefined();
+        expect(findInMessage(row, '')).toBeUndefined();
+        expect(findInMessage(document.createElement('div'), '山')).toBeUndefined();
+    });
+});
 
 const now = new Date(2026, 9, 16, 10).getTime();
 const time = (days: number) => new Date(now - DAY * days).toISOString();

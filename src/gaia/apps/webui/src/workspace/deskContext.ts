@@ -3,7 +3,7 @@
 
 import { createContext, useContext } from 'react';
 import type { WorkDesk, WorkLink } from '../types/api.gen';
-import type { WorkTab } from '../stores/workStore';
+import type { WorkJump, WorkTab } from '../stores/workStore';
 import type { Activity, Source, Sources } from './workModel';
 
 export type Page =
@@ -26,7 +26,7 @@ export interface DeskActions {
     navigate: (next: Page, replace?: boolean) => void;
     dirty: (changed: boolean) => void;
     cancel: () => void;
-    openChat: (link: WorkLink) => void;
+    openChat: (link: WorkJump) => void;
     prepare: (text: string, docs: string[], project?: string) => void;
     schedule: (prompt?: string, name?: string) => void;
     notice: (message: string) => void;

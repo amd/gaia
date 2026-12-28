@@ -1274,13 +1274,15 @@ test('only a change to a matched chat invalidates its search excerpt and jump ta
     expect(app.issues).toEqual([]);
 });
 
-for (const scope of ['all', 'chats', 'reconnect']) {
+for (const scope of ['all', 'chats', 'reconnect', 'long question', 'long answer']) {
     test('My work search (' + scope + ') opens the exact exchange in a long chat without losing the draft', async ({ page }) => {
-        const messageId = scope === 'all' ? 5 : 6;
+        const messageId = scope === 'all' || scope === 'long question' ? 5 : 6;
         const phrase = 'Reserve a van for the Baker trip';
+        const filler = 'Room availability, budget and transport details for the rest of the group.\n\n'.repeat(80);
+        const content = scope.startsWith('long') ? filler + phrase + '\n\n' + filler : phrase;
         const messages = Array.from({ length: 210 }, (_, i) => ({
             ...MESSAGES.messages[i % 2], id: i + 1,
-            content: i + 1 === messageId ? phrase : 'Travel plans ' + (i + 1),
+            content: i + 1 === messageId ? content : 'Travel plans ' + (i + 1),
         }));
         const draft = 'Ask whether they can pick us up at 7.';
         const source = { ...chat(0, 'Winter logistics'), message_count: messages.length };
@@ -1303,10 +1305,24 @@ for (const scope of ['all', 'chats', 'reconnect']) {
         if (scope === 'chats') await panel.getByRole('button', { name: 'Chats', exact: true }).click();
         await panel.getByRole('searchbox').fill('Baker');
         await panel.locator('button.work-main').filter({ hasText: phrase }).press('Enter');
-        const target = page.getByText(phrase, { exact: true }).first();
+        const target = page.locator('[data-message-id="' + messageId + '"]');
         await expect(target).toBeInViewport({ timeout: 12_000 });
+        await expect.poll(() => page.evaluate(() => {
+            const mark = CSS.highlights.get('gaia-found');
+            const range = mark?.values().next().value as Range | undefined;
+            if (!range) return null;
+            const box = range.getBoundingClientRect();
+            return box.top > 0 && box.bottom < window.innerHeight - 130 ? range.toString() : null;
+        })).toBe('Baker');
         await expect(page.locator('.composer-input').first()).toHaveValue(draft);
         await expect(target).toBeInViewport();
+        if (scope === 'long answer') {
+            // An offscreen message can change height by several screens as
+            // the transcript lays out. The line must stay after the cue fades.
+            await expect.poll(() => page.evaluate(() => CSS.highlights.has('gaia-found')), { timeout: 8000 }).toBe(false);
+            await expect(page.getByText(phrase, { exact: true }).first()).toBeInViewport();
+            await expect(page.locator('.msg-search-hit')).toHaveCount(0);
+        }
         if (scope === 'reconnect') expect(reads).toBeGreaterThan(1);
         expect(app.issues).toEqual([]);
     });

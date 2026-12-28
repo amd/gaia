@@ -58,7 +58,8 @@ export function useChatResults(filter = 'all') {
             if ((filter === 'drafts' && !draft) || (filter === 'unread' && !chat.unread) ||
                 (filter === 'input' && !input) || (!hit && !matches(chat.title, index.repeatedTitles.has(chat.id) ? '#' + chat.id.slice(-6) : undefined))) return [];
             const snippet = hit?.field === 'message' ? hit.snippet : null;
-            return [{ chat, draft, input, jumpTo: hit?.message_id ?? null, at: stamp(chat.updated_at),
+            const jumpTo = hit?.message_id && snippet ? { message_id: hit.message_id, match: snippet.match } : undefined;
+            return [{ chat, draft, input, jumpTo, at: stamp(chat.updated_at),
                 detail: snippet && [snippet.before, snippet.match, snippet.after].join('') }];
         }).sort((a, b) => Number(b.input) - Number(a.input) || b.at - a.at);
     }, [index.chats, index.repeatedTitles, active.awaiting, hits, query, drafts, filter]);
@@ -89,7 +90,7 @@ export function WorkChats() {
             {({ chat, input, draft, detail, jumpTo }) => {
                 const link = { id: chat.id, kind: 'chat', message_id: null } as const;
                 return <div key={chat.id} className="work-row">
-                    <button className="work-main" title={chat.title} onClick={() => openChat({ ...link, message_id: jumpTo })}>
+                    <button className="work-main" title={chat.title} onClick={() => openChat({ ...link, ...jumpTo })}>
                         <SourceInfo link={link} detail={detail || when(chat.updated_at, t)} query={query} />
                         {input ? <span className="work-changed">{t('work.reason.input')}</span>
                             : draft ? <FilePenLine size={16} aria-label={t('work.reason.draft')} />

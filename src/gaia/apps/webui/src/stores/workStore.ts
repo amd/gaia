@@ -7,6 +7,8 @@ import { ApiError } from '../services/apiErrors';
 import type { WorkChatHits, WorkCreations, WorkDesk, WorkExchangeRequest, WorkExchanges, WorkLink, WorkWatch } from '../types/api.gen';
 import { log } from '../utils/logger';
 
+/** An in-memory destination. Search text is never stored with a project link. */
+export type WorkJump = WorkLink & { match?: string };
 export type WorkTab = 'projects' | 'chats' | 'creations' | 'watching' | 'archive';
 export interface WorkRequest {
     tab?: WorkTab;
@@ -38,8 +40,8 @@ interface WorkState {
     held: boolean;
     draftProject: string | null;
     drafting: boolean;
-    jump: WorkLink | null;
-    reveal: (target: WorkLink | null) => void;
+    jump: WorkJump | null;
+    reveal: (target: WorkJump | null) => void;
 }
 
 function checked(desk: WorkDesk | undefined): WorkDesk {
