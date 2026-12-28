@@ -417,6 +417,25 @@ TEST(GaiaAgentTest, ThePromptAsksWhichFileAVagueReferenceMeans) {
               std::string::npos);
 }
 
+TEST(GaiaAgentTest, TheAgentUiIsToldWhereAFileOpensInItsOwnProgram) {
+    Workdir w;
+    for (const std::string surface : {"agent_ui", "tui"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("ok"));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.setAppSurface(surface);
+        agent.processQuery("Open my existing budget.xlsx in Excel.");
+        ASSERT_FALSE(mock.receivedBodies().empty());
+        const auto request = mock.receivedBodies()[0];
+        EXPECT_EQ(request.find("under Outputs in the session panel") != std::string::npos, surface == "agent_ui");
+        if (surface == "agent_ui") {
+            EXPECT_NE(request.find("Only for a file you made in this chat"), std::string::npos);
+            EXPECT_NE(request.find("Scripts and web pages only have Show in folder"), std::string::npos);
+            EXPECT_EQ(request.find("When the user wants a file opened in its own program"), std::string::npos);
+        }
+    }
+}
+
 // Small models searched the web for capitals and authors when the prompt named only what to look up.
 TEST(GaiaAgentTest, ThePromptAnswersSettledFactsAndLooksUpWhatChanges) {
     Workdir w;

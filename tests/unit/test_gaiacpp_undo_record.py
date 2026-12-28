@@ -131,3 +131,74 @@ def test_a_later_change_refuses_the_whole_undo(recorded, work):
     with pytest.raises(file_snapshots.RestoreConflict, match="edited.txt"):
         file_snapshots.restore_turn(SESSION, TURN, root=recorded)
     assert _on_disk(work) == before
+
+
+@pytest.fixture
+def with_leftover(recorded, work):
+    """The same turn, where ``sub/made.txt`` is a leftover in GAIA's own folder."""
+    path = recorded / SESSION / TURN / "manifest.json"
+    manifest = json.loads(path.read_text("utf-8"))
+    for entry in manifest["files"]:
+        if entry["path"].endswith("made.txt"):
+            entry["temporary"] = True
+    path.write_text(json.dumps(manifest), "utf-8")
+    return recorded
+
+
+def _named(files):
+    return {Path(f["path"]).name for f in files}
+
+
+def test_a_leftover_is_undone_but_never_listed_or_counted(with_leftover, work):
+    _write(work, AFTER)
+    (turn,) = file_snapshots.list_turns(SESSION, with_leftover)
+    assert _named(turn["files"]) == {"edited.txt", "gone.txt"}
+    diffs = file_snapshots.diff_turn(SESSION, TURN, with_leftover)
+    assert _named(diffs) == {"edited.txt", "gone.txt"}
+    chat = file_snapshots.session_changes(SESSION, with_leftover)
+    assert _named(chat["files"]) == {"edited.txt", "gone.txt"}
+    assert chat["totals"]["files"] == 2
+
+    result = file_snapshots.restore_turn(SESSION, TURN, root=with_leftover)
+    assert _on_disk(work) == BEFORE and not (work / "sub").exists()
+    assert result["removed"] == []
+
+
+@pytest.mark.parametrize("state", ["gone", "changed"])
+@pytest.mark.parametrize("whole_chat", [False, True])
+def test_a_leftover_never_blocks_undo(with_leftover, work, state, whole_chat):
+    _write(work, AFTER)
+    leftover = work / "sub" / "made.txt"
+    if state == "gone":  # GAIA empties its folder when it closes
+        leftover.unlink()
+    else:
+        leftover.write_text("a later turn's", encoding="utf-8")
+    if whole_chat:
+        result = file_snapshots.restore_session(SESSION, root=with_leftover)
+    else:
+        result = file_snapshots.restore_turn(SESSION, TURN, root=with_leftover)
+    assert _on_disk(work).items() >= BEFORE.items()
+    assert leftover.exists() is (state == "changed")
+    assert result["removed"] == [] and result["kept_folders"] == []
+
+
+def test_a_named_file_a_later_turn_changed_is_still_the_chats(recorded, work):
+    """Named once, it stays listed, and Undo all goes back past the later turn."""
+    _write(work, AFTER)
+    made = work / "sub" / "made.txt"
+    later = "20260102040405-0123abcd"
+    recorder = file_snapshots.TurnRecorder(SESSION, later, recorded)
+    recorder.capture(made, "file_write")
+    made.write_text("second version", encoding="utf-8")
+    recorder.finish()
+    path = recorder.dir / "manifest.json"
+    manifest = json.loads(path.read_text("utf-8"))
+    manifest["files"][0]["temporary"] = True
+    path.write_text(json.dumps(manifest), "utf-8")
+
+    assert file_snapshots.list_turns(SESSION, recorded)[1]["files"] == []
+    chat = file_snapshots.session_changes(SESSION, recorded)
+    assert "made.txt" in _named(chat["files"])
+    result = file_snapshots.restore_session(SESSION, root=recorded)
+    assert _on_disk(work) == BEFORE
+    assert _named({"path": p} for p in result["removed"]) == {"made.txt"}

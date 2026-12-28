@@ -199,7 +199,8 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
     const outputPaths = useMemo(() => {
         if (outputs.error) return new Set<string>();
         if (!outputs.items) return null;
-        return new Set(outputs.items.flatMap((item) => item.path ? [fileKey(item.path)] : []));
+        // Observations show no tracked change details. Keep any separate edit in Changes.
+        return new Set(outputs.items.flatMap((item) => item.path && !item.observed_only ? [fileKey(item.path)] : []));
     }, [outputs.error, outputs.items]);
     const changeSection = (
         <ChangesSection
