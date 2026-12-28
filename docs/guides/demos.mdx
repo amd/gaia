@@ -1,0 +1,121 @@
+---
+title: "Demos you can run"
+sidebarTitle: "Demos"
+description: "Two filmed jobs with the pages GAIA built, the exact messages, and the files to run them yourself"
+icon: "clapperboard"
+---
+
+Watch GAIA do two real jobs, open what it built, then run the same job on your own PC. A model running on one PC did all the work, and we haven't edited either page.
+
+## A solar system you can fly through
+
+One message, 11 minutes. GAIA wrote the page, watched its own tour in the built-in browser, saw it running slow and fixed the timing.
+
+<Frame caption="Waiting is sped up, and the video says by how much.">
+  <video controls playsInline preload="none" poster="https://assets.amd-gaia.ai/demos/solar-system/poster.jpg" src="https://assets.amd-gaia.ai/videos/solar-system.mp4"></video>
+</Frame>
+
+<CardGroup cols={2}>
+  <Card title="Open the solar system" icon="play" href="https://assets.amd-gaia.ai/demos/solar-system/index.html">
+    Press **Begin the journey**, sound on. After the tour, drag, scroll or click a planet.
+  </Card>
+
+  <Card title="Download the page" icon="download" href="https://assets.amd-gaia.ai/demos/solar-system/solar-system.zip">
+    One 41 KB file. Unzip it and open `index.html`. It loads the three.js library from the internet.
+  </Card>
+</CardGroup>
+
+**The model wrote the music too, as code.** The message only asked for "some chill space music". The page has no audio files, and no music model was used: Qwen4 picked the chords and wrote a small synthesizer that your browser plays live. Slow pads change chord every 9 seconds, with soft bell notes and an echo on top.
+
+### Run it yourself
+
+<Steps>
+
+<Step title="Start a chat in an empty folder">
+
+In the [desktop app](/guides/agent-ui/getting-started), make a folder called `Solar System` and choose it for a new chat. Keep it empty, or GAIA may build on what it finds there.
+
+</Step>
+
+<Step title="Send this message">
+
+```text
+Build me a 3D solar system that looks like the opening of a space movie. Fly me past the planets with some chill space music, then let me explore on my own. Make it gorgeous, and show me when it's ready!
+```
+
+</Step>
+
+<Step title="Answer the permission questions">
+
+In the filmed run GAIA asked three times: to check that the three.js download address works, to use a folder, and to serve the page on your PC so its browser could open it.
+
+</Step>
+
+</Steps>
+
+## A coffee shop's website, tested like a customer
+
+Two messages, a little over three minutes. GAIA read a folder of notes, prices and sales, and built the site. Asked to try it like a customer, it found the page had no menu bar, added one and clicked every link.
+
+<Frame caption="Waiting is sped up, and the video says by how much.">
+  <video controls playsInline preload="none" poster="https://assets.amd-gaia.ai/demos/coffee-shop/poster.jpg" src="https://assets.amd-gaia.ai/videos/coffee-shop-website.mp4"></video>
+</Frame>
+
+<CardGroup cols={2}>
+  <Card title="Open the website" icon="play" href="https://assets.amd-gaia.ai/demos/coffee-shop/index.html">
+    The finished one-page site for Harbor Coffee, a made-up shop.
+  </Card>
+
+  <Card title="Download the starting files" icon="download" href="https://assets.amd-gaia.ai/demos/coffee-shop/harbor-coffee-files.zip">
+    The shop's story, its menu and prices, and a month of made-up daily sales.
+  </Card>
+</CardGroup>
+
+### Run it yourself
+
+<Steps>
+
+<Step title="Start a chat in the shop's folder">
+
+Unzip the starting files and choose the `Harbor Coffee` folder for a new chat in the [desktop app](/guides/agent-ui/getting-started).
+
+</Step>
+
+<Step title="Ask for the website">
+
+```text
+Build a one-page website for Harbor Coffee from the files in this folder: our story, the full menu, and this month's best sellers. Make it warm and inviting, save it in a folder called site, then open it in the browser beside this chat.
+```
+
+</Step>
+
+<Step title="Ask GAIA to test it">
+
+```text
+Now try the site like a customer would. Click each link in the top menu one at a time and look at where it lands you. Fix anything that gets in the way, then show me the result.
+```
+
+</Step>
+
+<Step title="Check the numbers">
+
+The best sellers should be Flat White (1,818), Harbor Blend (1,502), Oat Cortado (1,059), Almond Croissant (1,055) and Sea Salt Mocha (856).
+
+</Step>
+
+</Steps>
+
+## The setup we filmed
+
+| | Solar system | Coffee shop |
+|---|---|---|
+| Model | Qwen4 35B A3B on Loom (experimental) | Qwen4 35B A3B |
+| Time | 10 min 50 s | 1 min 51 s, then 1 min 24 s |
+| Writing speed | 89 tokens a second | 64, then 55 tokens a second |
+| Text the model wrote | about 29,000 tokens | about 6,800 tokens |
+
+Both ran on GAIA v0.28.2 on a Strix Halo PC with 128 GB of memory, with the message box set to **Auto**, **Local** and **Fast and light**. GAIA used Python, already installed on that PC, to serve the pages to its browser.
+
+- **Your result will differ.** The model writes a new page every time, so expect another design, another length and sometimes a second try.
+- **Which PC you need.** Setup offers Qwen4 35B A3B on a 64 GB or larger Strix Halo PC or a 48 GB GPU. The Loom version needs more room, such as a 128 GB Strix Halo PC, and it can crash mid-chat. Without it, use the regular Qwen4 35B A3B and expect the solar system to take longer. See [Getting started](/guides/agent-ui/getting-started).
+- **Smaller models** may not finish these jobs. We filmed them only with Qwen4.
