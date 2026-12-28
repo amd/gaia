@@ -23,6 +23,7 @@ import * as api from '../services/api';
 import * as memoryApi from '../services/memoryApi';
 import * as scheduleApi from '../services/scheduleApi';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readDraft, readSavedDraft } from '../utils/savedDraft';
+import { interruptedDrafts, keepInterrupted } from '../utils/interruptedDrafts';
 import { requestPersonalize } from '../utils/connectorPersonalize';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
@@ -656,6 +657,267 @@ describe('a new chat sent several times before it opens', () => {
         expect(mocked.uploadFile).toHaveBeenCalledOnce();
     });
 
+    it.each(['after returning', 'before returning'])('brings the original choices back on %s draft recovery', async (recovery) => {
+        const older = session({ id: 'other', title: 'Other work', agent_type: 'gaia' });
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        let fail!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(new Error('not connected'));
+        }));
+        const options = {
+            draftPermissionMode: recovery === 'after returning' ? 'ask' as const : 'full_access' as const,
+            draftPermissionModeChosen: true, draftInternet: false, draftFolder: '/home/me/local',
+            draftDocumentIds: ['doc-only'], research: { [NEW_CHAT_RESEARCH]: true },
+        };
+        useChatStore.setState(options);
+        render(<App />);
+        await sendFirstMessage('Review offline');
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        await userEvent.click(await screen.findByRole('button', { name: older.title }));
+        const fresh = () => userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        if (recovery === 'before returning') await fresh();
+        expect(useChatStore.getState()).toMatchObject({ draftInternet: true, draftDocumentIds: [], draftFolder: null });
+        await act(async () => fail());
+        if (recovery === 'after returning') await fresh();
+        expect(screen.getByLabelText('Message')).toHaveValue('');
+        await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('Review offline');
+        expect(useChatStore.getState()).toMatchObject(options);
+        const kept = interruptedDrafts().find((item) => item.text === 'Review offline');
+        expect(kept?.choices).toMatchObject({ draftInternet: false, draftFolder: '/home/me/local' });
+        expect(localStorage.getItem('gaia:draft:new-chat')).toBeNull();
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(mocked.setInternet).toHaveBeenCalledWith('sess-new-0001', false));
+        expect(mocked.createSession.mock.calls[1][0]).toMatchObject({ document_ids: ['doc-only'], folders: ['/home/me/local'] });
+        expect(mocked.setPermissionMode).toHaveBeenCalledWith('sess-new-0001', options.draftPermissionMode);
+        expect(interruptedDrafts().find((item) => item.text === 'Review offline')).toBeUndefined();
+    });
+
+    it.each(['still in the box', 'in another chat'])('keeps earlier private edits in memory after failure %s', async (where) => {
+        let fail!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(new Error('offline'));
+        }));
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            render(<App />);
+            await pickFromAddMenu('Private chat');
+            const box = await typeFirstMessage('earlier private edits');
+            act(() => useChatStore.getState().setDraftPrivate(false));
+            fireEvent.keyDown(box, { key: 'Enter' });
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+            if (where === 'in another chat') {
+                await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+            }
+            await act(async () => fail());
+            if (where === 'in another chat') {
+                expect(useChatStore.getState().unsentDrafts[0]).toMatchObject({ privateChat: true });
+                await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+                await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+            }
+            expect(screen.getByLabelText('Message')).toHaveValue('earlier private edits');
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('earlier private edits'));
+        } finally {
+            writes.mockRestore();
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+        }
+    });
+
+    it('waits for an unrelated page selection to be removed before recovery', async () => {
+        let fail!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(new Error('offline'));
+        }));
+        const other = session({ id: 'other', title: 'Other work', agent_type: 'gaia' });
+        mocked.listSessions.mockResolvedValue({ sessions: [other], total: 1 });
+        render(<App />);
+        await sendFirstMessage('Question without a selection');
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        const picks = usePickedElementsStore.getState();
+        act(() => picks.applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        await userEvent.click(await screen.findByRole('button', { name: other.title }));
+        await act(async () => fail());
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('');
+        await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        expect(screen.getByRole('button', { name: 'Restore draft' })).toBeDisabled();
+        expect(usePickedElementsStore.getState().chips).toHaveLength(1);
+        act(() => { picks.take(); });
+        await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('Question without a selection');
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+    });
+
+    function prepareBrowserFile() {
+        const path = '/home/docs/notes.txt';
+        const doc = {
+            id: 'doc-notes', filename: 'notes.txt', filepath: path, file_size: 21, indexing_status: 'complete' as const,
+            indexed_at: '', chunk_count: 1, last_accessed_at: null, sessions_using: 0,
+        };
+        mocked.browseFiles.mockResolvedValue({
+            current_path: '/home/docs', parent_path: '/home', quick_links: [],
+            entries: [{ name: 'notes.txt', path, type: 'file', size: 21, extension: '.txt', modified: '' }],
+        });
+        mocked.uploadDocumentByPath.mockResolvedValue(doc);
+        mocked.listDocuments.mockResolvedValue({ documents: [doc], total: 1, total_size_bytes: 21, total_chunks: 1 });
+        return doc;
+    }
+
+    async function askAboutBrowserFile() {
+        act(() => useChatStore.getState().setShowFileBrowser(true));
+        const name = await screen.findByText('notes.txt', { selector: '.fb-entry *' });
+        fireEvent.click(within(name.closest('.fb-entry') as HTMLElement).getByRole('checkbox'));
+        fireEvent.click(screen.getByRole('button', { name: /Ask GAIA about these/i }));
+    }
+
+    async function returnToOfflineDraft() {
+        const choices = {
+            draftPermissionMode: 'workspace' as const, draftPermissionModeChosen: true, draftInternet: false,
+            draftFolder: '/home/me/local', draftDocumentIds: ['doc-original'], researchOn: true,
+        };
+        const kept = keepInterrupted({ text: 'Review offline', privateChat: false, files: [], choices });
+        useChatStore.setState({ unsentDrafts: [kept] });
+        render(<App />);
+        await userEvent.click(await screen.findByRole('button', { name: /An earlier message was not sent/ }));
+        await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+        expect(screen.getByLabelText('Message')).toHaveValue(kept.text);
+        return kept;
+    }
+
+    it.each(['another file', 'Personalize'])('honors Private on an empty composer when asking about %s', async (source) => {
+        prepareBrowserFile();
+        let fail!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(Object.assign(new Error('missing'), { httpStatus: 422, detail: "Unknown agent_type 'gaia'." }));
+        }));
+        render(<App />);
+        try {
+            await pickFromAddMenu('Private chat');
+            expect(screen.getByLabelText('Message')).toHaveValue('');
+            if (source === 'another file') await askAboutBrowserFile();
+            else act(() => requestPersonalize({ connectorId: 'google', displayName: 'Google' }));
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+            const before = interruptedDrafts();
+            fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'later question' } });
+            await act(async () => fail());
+            expect(mocked.createSession.mock.calls[0][0]).toMatchObject({ private: true });
+            expect(useChatStore.getState().unsentDrafts[0]).toMatchObject({ privateChat: true });
+            expect(interruptedDrafts()).toEqual(before);
+        } finally {
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+            useChatStore.setState({ showFileBrowser: false });
+        }
+    });
+
+    it.each(['another file', 'Personalize'])('isolates a restored draft when asking about %s', async (source) => {
+        const file = prepareBrowserFile();
+        const kept = await returnToOfflineDraft();
+        try {
+            if (source === 'another file') await askAboutBrowserFile();
+            else act(() => requestPersonalize({ connectorId: 'google', displayName: 'Google' }));
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+            expect(mocked.createSession.mock.calls[0][0]).toMatchObject({
+                document_ids: source === 'another file' ? [file.id] : [], folders: [],
+            });
+            await waitFor(() => expect(mocked.setInternet).toHaveBeenCalledWith('sess-new-0001', false));
+            expect(mocked.setPermissionMode).toHaveBeenCalledWith('sess-new-0001', 'ask');
+            expect(interruptedDrafts()).toContainEqual(kept);
+            expect(readDraft(NEW_CHAT_DRAFT_KEY)).toBe(kept.text);
+            expect(useChatStore.getState()).toMatchObject({
+                draftFolder: kept.choices.draftFolder, draftDocumentIds: kept.choices.draftDocumentIds,
+                draftInternet: false, draftPermissionMode: 'workspace', research: { [NEW_CHAT_RESEARCH]: true },
+            });
+        } finally {
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+            useChatStore.setState({ showFileBrowser: false });
+        }
+    });
+
+    it('keeps only one editable copy of a returned follow-up after retry fails', async () => {
+        let fail!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(new Error('disconnected'));
+        }));
+        const kept = await returnToOfflineDraft();
+        try {
+            const box = screen.getByLabelText('Message');
+            fireEvent.keyDown(box, { key: 'Enter' });
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+            fireEvent.change(box, { target: { value: 'Include the first page' } });
+            expect(readSavedDraft(NEW_CHAT_DRAFT_KEY)).toBe('Include the first page');
+            await act(async () => fail());
+            const both = kept.text + '\n\nInclude the first page';
+            expect(box).toHaveValue(both);
+            expect(interruptedDrafts()).toContainEqual({ ...kept, text: both });
+            expect(readSavedDraft(NEW_CHAT_DRAFT_KEY)).toBe('');
+        } finally {
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+        }
+    });
+
+    it('keeps a private follow-up out of storage when asking about a file during creation', async () => {
+        const doc = prepareBrowserFile();
+        let finish!: () => void;
+        let finishFile!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve(session({ id: 'first', message_count: 0, private: true }));
+        })).mockImplementationOnce(() => new Promise((resolve) => {
+            finishFile = () => resolve(session({ id: 'file', message_count: 0 }));
+        }));
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            render(<App />);
+            await pickFromAddMenu('Private chat');
+            await sendFirstMessage('first');
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+            fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'private follow-up' } });
+            await askAboutBrowserFile();
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledTimes(2));
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('private follow-up'));
+            expect(mocked.createSession.mock.calls[1][0]).toMatchObject({ document_ids: [doc.id] });
+            await act(async () => finishFile());
+            await act(async () => finish());
+            expect(readDraft(chatDraftKey('first'))).toBe('private follow-up');
+            expect(readDraft(NEW_CHAT_DRAFT_KEY)).toBe('');
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('private follow-up'));
+        } finally {
+            writes.mockRestore();
+            useChatStore.setState({ showFileBrowser: false });
+        }
+    });
+
+    it('brings back the connector’s choices after a late missing-agent response', async () => {
+        let fail!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(Object.assign(new Error('missing'), { httpStatus: 422, detail: "Unknown agent_type 'gaia'." }));
+        }));
+        render(<App />);
+        const box = await screen.findByLabelText('Message');
+        act(() => {
+            useChatStore.getState().setDraftInternet(false);
+            useChatStore.getState().setDraftFolder('/local');
+            useChatStore.getState().setDraftPermissionMode('workspace');
+            requestPersonalize({ connectorId: 'google', displayName: 'Google' });
+        });
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        fireEvent.change(box, { target: { value: 'Later draft' } });
+        await act(async () => fail());
+        expect(box).toHaveValue('Later draft');
+        expect(useChatStore.getState().draftInternet).toBe(true);
+        const [kept] = useChatStore.getState().unsentDrafts;
+        expect(kept.choices).toMatchObject({ draftInternet: false, draftFolder: '/local', draftPermissionMode: 'workspace' });
+        await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        fireEvent.change(box, { target: { value: '' } });
+        await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+        expect(useChatStore.getState()).toMatchObject({ draftInternet: false, draftFolder: '/local', draftPermissionMode: 'workspace' });
+        expect(box).toHaveValue(kept.text);
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+    });
+
     it('keeps the connector request active when it replaces a pending composer', async () => {
         let finish!: () => void;
         mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => {
@@ -756,6 +1018,26 @@ describe('a new chat sent several times before it opens', () => {
         expect(message).toBe('Review this control');
         expect((options as api.SendExtras).pageElements?.map((el) => el.ref)).toEqual(['p1']);
         expect(box).toHaveValue('Check the contrast too');
+    });
+
+    it('leaves the browser selection with the original text when a file starts a question', async () => {
+        const older = session({ id: 'notes', title: 'Other work', agent_type: 'gaia' });
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        render(<App />);
+        await userEvent.click(await screen.findByRole('button', { name: older.title }));
+        const box = await screen.findByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'Check this control' } });
+        const picks = usePickedElementsStore.getState();
+        act(() => picks.applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        act(() => useChatStore.getState().setPendingPrompt({ sessionId: older.id, text: 'Read the file only' }));
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+        const [, message, options] = mocked.sendMessageStream.mock.calls[0];
+        expect(message).toBe('Read the file only');
+        expect((options as api.SendExtras).pageElements).toBeUndefined();
+        expect(box).toHaveValue('Check this control');
+        expect(usePickedElementsStore.getState().chips).toHaveLength(1);
+        act(() => { picks.take(); });
+        clearSavedDraft(chatDraftKey(older.id));
     });
 
     it('leaves the original tabs and selected elements together when Personalize opens a chat', async () => {

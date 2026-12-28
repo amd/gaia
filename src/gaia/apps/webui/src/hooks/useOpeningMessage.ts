@@ -106,6 +106,7 @@ export function useOpeningMessage({
                 }
                 const text = [handed.text, ...(handed.followUps ?? [])].join('\n\n');
                 if (mountedRef.current) {
+                    if (handed.memoryOnly) writeSavedDraft(chatDraftKey(handed.sessionId), text, true);
                     keepRef.current(text);
                     return;
                 }
@@ -115,7 +116,7 @@ export function useOpeningMessage({
                 const key = chatDraftKey(handed.sessionId);
                 const current = readDraft(key);
                 const restored = current.trim() ? `${text}\n\n${current}` : text;
-                if (!writeSavedDraft(key, restored, privateRef.current || session.private)) {
+                if (!writeSavedDraft(key, restored, privateRef.current || session.private || handed.memoryOnly)) {
                     log.chat.error(`The first message of chat ${handed.sessionId} was not sent and could not be saved as its draft`);
                 }
             };

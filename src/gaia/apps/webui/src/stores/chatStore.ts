@@ -4,12 +4,13 @@
 /** Zustand store for GAIA Agent UI state. */
 
 import type { HeldPane } from './browserPaneStore';
+import { interruptedDrafts, type Interrupted } from '../utils/interruptedDrafts';
 import type { ElementChipState } from './pickedElementsStore';
 import { isResearchMessage } from '../utils/research';
 import { nextActivity } from '../utils/runActivity';
 import { create } from 'zustand';
 import * as api from '../services/api';
-import type { ActiveRuns, UploadedAttachment, AwaitingUser, RunActivity, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
+import type { ActiveRuns, AwaitingUser, RunActivity, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
@@ -180,6 +181,41 @@ function readQueues(): Record<string, QueuedMessage[]> {
     }
 }
 
+export interface DraftChoices {
+    draftPermissionMode: PermissionMode;
+    draftPermissionModeChosen: boolean;
+    draftFolder: string | null;
+    draftDocumentIds: string[];
+    draftInternet: boolean;
+    researchOn: boolean;
+}
+
+export function draftChoices(): DraftChoices {
+    const s = useChatStore.getState();
+    return {
+        draftPermissionMode: s.draftPermissionMode,
+        draftPermissionModeChosen: s.draftPermissionModeChosen,
+        draftFolder: s.draftFolder,
+        draftDocumentIds: s.draftDocumentIds,
+        draftInternet: s.draftInternet,
+        researchOn: researchOn(s, null),
+    };
+}
+
+/** Restore the original request and its restrictions in one store update. */
+export function restoreDraftChoices(choices: DraftChoices, privateChat: boolean) {
+    const { researchOn: enabled, ...options } = choices;
+    useChatStore.setState((s) => {
+        const research = { ...s.research };
+        if (enabled) research[NEW_CHAT_RESEARCH] = true;
+        else delete research[NEW_CHAT_RESEARCH];
+        return {
+            ...options, research, draftPrivate: privateChat || s.draftPrivate,
+            draftPermissionMode: options.draftPermissionModeChosen ? options.draftPermissionMode : s.defaultPermissionMode,
+        };
+    });
+}
+
 export interface DraftBrowser {
     pane?: HeldPane;
     elements?: ElementChipState[];
@@ -187,6 +223,7 @@ export interface DraftBrowser {
 
 export interface PendingPrompt {
     sessionId: string;
+    memoryOnly?: boolean;
     text: string;
     /** Desktop pages can only be used while the chat is visible. */
     browser?: boolean;
@@ -417,8 +454,8 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
-    /** First sends refused after their composer closed. Only kept in this window. */
-    unsentDrafts: (DraftBrowser & { text: string; privateChat: boolean; files: UploadedAttachment[] })[];
+    /** First sends refused after their composer closed. */
+    unsentDrafts: Interrupted[];
     /** The next new chat starts with the internet on; off keeps even its first turn offline. */
     draftInternet: boolean;
     /**
@@ -887,7 +924,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
-    unsentDrafts: [],
+    unsentDrafts: interruptedDrafts(),
     draftInternet: true,
     research: {},
     draftFolder: null,

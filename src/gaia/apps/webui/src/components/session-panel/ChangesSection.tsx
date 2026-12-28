@@ -338,6 +338,19 @@ function ChatChangesReview({ changes, onClose }: { changes: SessionChanges; onCl
     );
 }
 
+/** Existing servers give prose. Translate the known reasons and preserve unfamiliar detail. */
+function blockedReason(repo: GitRepo, t: Translate) {
+    const branch = { branch: repo.branch };
+    if (repo.pr_blocked === tEn('chatGit.branchNeeded', branch)) return t('chatGit.branchNeeded', branch);
+    if (repo.pr_blocked === tEn('chatGit.noGh')) return t('chatGit.noGh');
+    if (repo.pr_blocked === tEn('chatGit.noRemote')) return t('chatGit.noRemote');
+    return repo.pr_blocked;
+}
+
+function uncheckedReason(repo: GitRepo, t: Translate) {
+    return repo.status_unchecked === tEn('chatGit.statusUnknown') ? t('chatGit.statusUnknown') : repo.status_unchecked;
+}
+
 function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy: boolean; onCommitted: () => void }) {
     const t = useT();
     const [git, setGit] = useState<SessionGit | null>(null);
@@ -386,14 +399,14 @@ function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy:
                             type="button"
                             className="sp-action"
                             disabled={busy || repo.pr_blocked != null}
-                            title={repo.pr_blocked ?? undefined}
+                            title={blockedReason(repo, t) ?? undefined}
                             onClick={() => { setDone(null); setDialog({ kind: 'pr', repo }); }}
                         >
                             <GitPullRequest size={12} aria-hidden="true" /> {t('chatGit.createPr')}
                         </button>
                     </span>
-                    {repo.pr_blocked && <span className="sp-meta">{repo.pr_blocked}</span>}
-                    {repo.status_unchecked && <span className="sp-meta">{repo.status_unchecked}</span>}
+                    {repo.pr_blocked && <span className="sp-meta">{blockedReason(repo, t)}</span>}
+                    {repo.status_unchecked && <span className="sp-meta">{uncheckedReason(repo, t)}</span>}
                 </div>
             ))}
             {done && <p ref={result} className="sp-ok" role="status">{done}</p>}
@@ -474,7 +487,7 @@ function GitDialog({ sessionId, kind, repo, onClose, onDone }: {
                     <p className="sp-meta">{kind === 'commit'
                         ? t('chatGit.commitHelp', { root: visibleName(repo.root), branch: visibleName(repo.branch) })
                         : t('chatGit.prHelp')}</p>
-                    {repo.status_unchecked ? <p className="sp-warn-text">{repo.status_unchecked}</p>
+                    {repo.status_unchecked ? <p className="sp-warn-text">{uncheckedReason(repo, t)}</p>
                         : kind === 'pr' && pending.size > 0 && (
                             <p className="sp-warn-text"><AlertTriangle size={14} aria-hidden="true" /> {t('chatGit.localEdits')}</p>
                         )}

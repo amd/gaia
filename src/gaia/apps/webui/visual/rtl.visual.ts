@@ -185,6 +185,52 @@ for (const locale of ['en', 'ar']) {
         expect(await audit(page)).toEqual([]);
     });
 
+    test(`a restored question stays offline through a restart (${locale})`, async ({ page }) => {
+        let finish!: () => void;
+        const held = new Promise<void>((resolve) => { finish = resolve; });
+        let requests = 0;
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/sessions', async (route) => {
+                if (route.request().method() !== 'POST') return route.fallback();
+                requests++;
+                await held;
+                await route.fulfill({ status: 503, json: { detail: 'Unavailable' } });
+            });
+        });
+        const earlier = 'Use the local figures';
+        const box = page.locator('.new-chat .composer-input');
+        const chip = page.locator('.composer-chip-internet');
+        const recovery = page.locator('.new-chat-unsent');
+        await box.fill(earlier);
+        await page.locator('.composer-add').click();
+        await page.locator('[data-add="internet"]').click();
+        await expect(chip).toBeVisible();
+        await page.locator('.composer-send').click();
+        await expect.poll(() => requests).toBe(1);
+        await page.locator('.sb-actions .sb-nav-item').first().click();
+        await expect(chip).toHaveCount(0);
+        finish();
+        for (const draft of [earlier, earlier + ' only']) {
+            await expect(recovery).toBeVisible();
+            await expect(box).toHaveValue('');
+            await recovery.locator('button').first().click();
+            await expect(recovery.locator('blockquote')).toHaveText(draft);
+            await recovery.locator('.link-btn').first().click();
+            await expect(box).toHaveValue(draft);
+            await expect(chip).toBeVisible();
+            await expect(recovery).toHaveCount(0);
+            expect(requests).toBe(1);
+            if (draft === earlier) {
+                await box.fill(earlier + ' only');
+                await page.reload();
+            }
+        }
+        await box.fill('');
+        await page.reload();
+        await expect(box).toHaveValue('');
+        await expect(recovery).toHaveCount(0);
+    });
+
     test(`a delayed private send failure leaves the next draft alone (${locale})`, async ({ page }) => {
         let release!: () => void;
         const waiting = new Promise<void>((resolve) => { release = resolve; });

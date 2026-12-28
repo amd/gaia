@@ -752,7 +752,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // Build message text with attachment references
         let messageText = text;
         let optimisticUser: Message | null = null;
-        const page_elements = reattach || fromQueue ? undefined : attach.takeElements();
+        const page_elements = !reattach && !fromQueue && (fromComposer || options?.browser) ? attach.takeElements() : undefined;
         if (!reattach) {
             if (fromComposer) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
             messageText = takeDraft();

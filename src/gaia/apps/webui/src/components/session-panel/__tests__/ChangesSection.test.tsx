@@ -5,6 +5,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useChatStore } from '../../../stores/chatStore';
 import { ChangesSection, totalText, useChanges } from '../ChangesSection';
 import type { ChatFileChange, GitRepo, SessionChanges } from '../../../types/sessionPanel';
 import { NO_CHANGES, resetPanelState, SID, stubPanelApi } from './testUtils';
@@ -323,6 +324,28 @@ describe('ChangesSection git', () => {
         expect(Boolean(within(dialog).queryByText(why))).toBe(unknown);
         expect(dialog).not.toHaveTextContent('Uncommitted');
         expect(within(dialog).getAllByRole('listitem')).toHaveLength(3);
+    });
+
+    it.each([
+        ["You're on main. Switch to a new branch to open a pull request.", /Du bist auf main/],
+        ['Install the GitHub CLI (gh) to open a pull request from here.', /Installiere GitHub/],
+        ['This repository has no remote to push to.', /kein Remote/],
+        ['Server refused this repository.', /Server refused/],
+    ] as const)('explains %s in the selected language when known', async (reason, translated) => {
+        const locale = useChatStore.getState().locale;
+        useChatStore.setState({ locale: 'de' });
+        try {
+            mocked.getSessionGit.mockResolvedValue({
+                available: true,
+                repos: [{ ...REPO, branch: 'main', pr_blocked: reason,
+                    status_unchecked: "This repository's git settings name programs that `git status` would run, so GAIA didn't check which of these files are committed." }],
+            });
+            renderSection();
+            expect(await screen.findByText(translated)).toBeVisible();
+            expect(screen.getByText(/Programme starten/)).toBeVisible();
+        } finally {
+            act(() => useChatStore.setState({ locale }));
+        }
     });
 
     it('explains why a PR cannot be opened from here', async () => {

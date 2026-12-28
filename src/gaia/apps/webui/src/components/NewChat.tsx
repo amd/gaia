@@ -3,6 +3,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronRight, FileText, X } from 'lucide-react';
+import { editInterrupted, editingDraft, forgetInterrupted, keepInterrupted } from '../utils/interruptedDrafts';
 import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
@@ -21,7 +22,7 @@ import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
 import { mayBeStarting } from '../services/statusPoll';
-import { type DraftBrowser, useChatStore } from '../stores/chatStore';
+import { type DraftBrowser, draftChoices, researchOn, restoreDraftChoices, useChatStore } from '../stores/chatStore';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
 import * as messageQueue from '../utils/messageQueue';
@@ -35,7 +36,7 @@ import type { AgentProblem, StartScreen } from '../types';
 import { StartEyes } from './StartEyes';
 import './NewChat.css';
 import { useSavedDraft } from '../hooks/useSavedDraft';
-import { NEW_CHAT_DRAFT_KEY, readDraft, type takeNewChatDraft, writeSavedDraft } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, isTemporaryDraft, type takeNewChatDraft, updateDraftChoices, writeSavedDraft } from '../utils/savedDraft';
 import { ref, type MessageKey } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { visibleName } from './CalendarApproval';
@@ -47,6 +48,7 @@ export interface ChatOrigin extends DraftBrowser {
     readonly followUps: string[];
     departed?: ReturnType<typeof takeNewChatDraft>;
     sessionId?: string;
+    memoryOnly?: boolean;
 }
 
 interface NewChatProps {
@@ -232,15 +234,18 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     const draftPrivate = useChatStore((s) => s.draftPrivate);
     const interrupted = useChatStore((s) => s.unsentDrafts[0]);
     const hasLibraryFiles = useChatStore((s) => s.draftDocumentIds.length > 0);
-    // An ordinary message can resume in a fresh, empty composer. A private
-    // one is only shown after the user explicitly asks to see it.
-    const [resume] = useState(() => interrupted && !interrupted.privateChat && !interrupted.pane && !interrupted.elements &&
-        !interrupted.files.length && !draftPrivate &&
-        !hasLibraryFiles && !initialText && !readDraft(NEW_CHAT_DRAFT_KEY) ? interrupted : null);
-    const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, resume?.text ?? initialText, draftPrivate);
-    useEffect(() => {
-        if (resume) useChatStore.setState((s) => ({ unsentDrafts: s.unsentDrafts.filter((d) => d !== resume) }));
-    }, [resume]);
+    // Always ask before restoring an earlier message and its file or browser context.
+    const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, initialText, draftPrivate);
+    useEffect(() => useChatStore.subscribe((now, prev) => {
+        const active = editingDraft();
+        if (!active || now.draftPrivate) return;
+        if (now.draftPermissionMode !== prev.draftPermissionMode ||
+            now.draftPermissionModeChosen !== prev.draftPermissionModeChosen ||
+            now.draftInternet !== prev.draftInternet || now.draftFolder !== prev.draftFolder ||
+            now.draftDocumentIds !== prev.draftDocumentIds || researchOn(now, null) !== researchOn(prev, null)) {
+            updateDraftChoices(draftChoices());
+        }
+    }), []);
     const textNowRef = useRef(text);
     textNowRef.current = text;
     const [error, setError] = useState<string | null>(null);
@@ -337,9 +342,13 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
         setSending(true);
         setError(null);
         setAgentRefused(false);
+        const memoryOnly = isTemporaryDraft(NEW_CHAT_DRAFT_KEY);
+        const recovery = editingDraft();
         // Cleared now, so anything typed while the chat is created is a new message.
         setText('');
+        const choices = draftChoices();
         const origin: ChatOrigin = {
+            memoryOnly,
             get active() { return live.current; },
             followUps: heldRef.current,
             elements: usePickedElementsStore.getState().detach(),
@@ -350,14 +359,17 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
             const unsent = [draft, ...heldRef.current.splice(0), origin.departed?.text].filter(Boolean).join('\n\n');
             if (origin.active && !origin.departed) {
                 if (origin.elements) usePickedElementsStore.getState().restore(null, origin.elements);
+                if (recovery && unsent && !memoryOnly) editInterrupted(recovery);
+                if (memoryOnly && unsent) writeSavedDraft(NEW_CHAT_DRAFT_KEY, unsent, true);
                 if (unsent) setText((current) => current ? `${unsent}\n\n${current}` : unsent);
             } else {
                 // Never mix text from a departed composer into a replacement draft.
                 const item = {
-                    text: unsent, privateChat: draftPrivate || !!origin.departed?.memoryOnly,
-                    files: attachments.uploadedFiles(), pane: origin.pane, elements: origin.elements,
+                    text: unsent, privateChat: draftPrivate || memoryOnly || !!origin.departed?.memoryOnly,
+                    files: attachments.uploadedFiles(), pane: origin.pane, elements: origin.elements, choices,
                 };
-                useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, item] }));
+                const kept = keepInterrupted(item);
+                useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, kept] }));
             }
         };
         try {
@@ -479,9 +491,11 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     const occupied = !!text || hasLocalFiles || hasLibraryFiles;
     const finishRecovery = (restore: boolean) => {
         if (!interrupted || sending || (restore && occupied)) return;
+        if ((!restore || draftPrivate) && !forgetInterrupted(interrupted)) return setError(t('newChat.unsavedStorage'));
         if (restore) {
+            restoreDraftChoices(interrupted.choices, interrupted.privateChat);
+            if (!draftPrivate) editInterrupted(interrupted);
             if (interrupted.privateChat) {
-                setDraftPrivate(true);
                 writeSavedDraft(NEW_CHAT_DRAFT_KEY, interrupted.text, true);
             }
             if (interrupted.elements) usePickedElementsStore.getState().restore(null, interrupted.elements);
@@ -563,6 +577,9 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                                 {interrupted.files.map((f) => <bdi key={f.id}><FileText size={14} aria-hidden="true" />{f.name}</bdi>)}
                             </blockquote>
                             {(interrupted.pane || interrupted.elements) && <p>{t('newChat.unsentBrowser')}</p>}
+                            {!interrupted.saved && <p>{t('newChat.unsentWindow')}</p>}
+                            {interrupted.choices.draftPermissionModeChosen && interrupted.choices.draftPermissionMode === 'full_access' &&
+                                <p>{t('newChat.unsentFull')}</p>}
                             <p>{t(occupied ? 'newChat.unsentOccupied' : 'newChat.unsentHint')}</p>
                             <div>
                                 <button type="button" className="link-btn" disabled={occupied} onClick={() => finishRecovery(true)}>{t('newChat.restoreDraft')}</button>

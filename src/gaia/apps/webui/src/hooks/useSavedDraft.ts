@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { chatDraftKey, readDraft, writeSavedDraft } from '../utils/savedDraft';
+import { chatDraftKey, keepDraft, readDraft } from '../utils/savedDraft';
 
 /**
  * A text box's contents, kept in localStorage per `key`, so a message being
@@ -22,7 +22,7 @@ export function useSavedDraft(key: string | null, initial = '', privateChat = fa
             setValue(key ? readDraft(key) : '');
             return;
         }
-        if (key) writeSavedDraft(key, value, privateChat);
+        if (key) keepDraft(key, value, privateChat);
     }, [key, value, privateChat]);
 
     return [value, setValue];

@@ -1134,6 +1134,9 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         await act(async () => fail());
         render(<NewChat onSend={vi.fn()} />);
 
+        expect(screen.getByLabelText('Message')).toHaveValue('');
+        fireEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
         expect(screen.getByLabelText('Message')).toHaveValue('summarize my notes');
         clearSavedDraft(NEW_CHAT_DRAFT_KEY);
     });
