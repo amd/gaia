@@ -4,7 +4,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { Document, Schedule, Session } from '../../types';
-import type { WorkCreation, WorkDesk, WorkProject, WorkWatch } from '../../types/api.gen';
+import type { WorkCreation, WorkDesk, WorkLink, WorkProject, WorkWatch } from '../../types/api.gen';
 import { findInMessage } from '../../hooks/useJumpToMessage';
 import { translator } from '../../i18n/translator';
 import { activityDetail } from '../Watching';
@@ -14,7 +14,7 @@ import { matches, matchTerms } from '../WorkParts';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
 import {
-    DAY, changedLink, changedLinks, completedKey, engineeringPrint, folderOf, fileGroup, observed, readyFollowUps, searchableProject, searchableWatch, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
+    DAY, changedLink, changedLinks, completedKey, distinguish, engineeringPrint, folderOf, fileGroup, observed, readyFollowUps, searchableProject, searchableWatch, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
     type Activity, type Source, type Sources,
 } from '../workModel';
 
@@ -282,6 +282,50 @@ describe('shared-file groups', () => {
         expect(fileGroup([bills[0], file('west', { filename: 'MAY.pdf' })], labels)).toBeNull();
         expect(fileGroup(bills, new Map([['east', 'Invoices']]))).toBeNull();
         expect(fileGroup(bills, new Map([['east', 'Invoices'], ['west', 'Invoices']]))).toBeNull();
+    });
+
+    it('lets someone recognize duplicate chats by a file or customer folder, without reading transcripts', () => {
+        const sessions = ['cedar', 'harbor', 'notes', 'school'].map(id =>
+            chat(id, { title: 'Invoice review', document_ids: [id], private: id === 'school' }));
+        const docs = [file('cedar', { filepath: 'C:/Cedar Books/Invoices/May.pdf' }),
+            file('harbor', { filepath: 'C:\\Harbor Cafe\\Invoices\\May.pdf' }),
+            file('notes', { filename: 'Returns.csv', filepath: 'C:/Harbor/Returns.csv' }),
+            file('school', { filename: 'Returns.csv', filepath: 'C:/Private School/Returns.csv' })];
+        const list = workSources(sessions, docs, [], []);
+        const source = (id: string) => ({ kind: 'chat' as const, id });
+        expect(distinguish(source('cedar'), list)).toBe('Cedar Books');
+        expect(distinguish(source('harbor'), list)).toBe('Harbor Cafe');
+        expect(distinguish(source('notes'), list)).toBe('Returns.csv');
+        expect(distinguish(source('school'), list)).toBeUndefined();
+        const cards = suggestions(list, home, quiet, now).filter(s => s.kind === 'chat');
+        expect(cards.map(s => s.detail)).toEqual(['Cedar Books', 'Harbor Cafe', 'Returns.csv']);
+        const blocked: Sources[] = [{ ...list, publicFiles: new Set() }, { ...list, library: 'failed' }];
+        for (const index of blocked) {
+            expect(distinguish(source('cedar'), index)).toBe('#cedar');
+            expect(suggestions(index, home, quiet, now).some(s => s.detail?.includes('Cedar'))).toBe(false);
+        }
+    });
+
+    it('keeps shelved files out of reminders, even when the chat reminder comes first', () => {
+        const sessions = ['a', 'b'].map(id => chat(id, { title: 'Review', document_ids: [id] }));
+        const list = workSources(sessions, [file('a'), file('b')], [], []);
+        const source = { kind: 'chat' as const, id: 'a' };
+        const due = follow(list, source, { due: now - DAY, note: 'Check first' });
+        const later = follow(list, { kind: 'document', id: 'a' }, { due: now + DAY, shelved: true });
+        expect(distinguish({ ...source, message_id: 7 } as WorkLink, list)).toBe('#a');
+        for (const watches of [[due, later], [later, due]]) {
+            expect(suggestions(list, { ...home, watches }, quiet, now)[0].detail).toBe('#a · Check first');
+        }
+    });
+
+    it('does not guess a customer from shared, mixed, stale or indistinguishable files', () => {
+        const sessions = [['a'], ['a'], ['b', 'c'], ['d'], ['e'], ['f']].map((document_ids, i) =>
+            chat('item-' + i, { title: 'Review', document_ids }));
+        const docs = [file('a'), file('b'), file('c'), file('d', { indexing_status: 'failed' }),
+            file('e', { filepath: 'C:/Users/Ada/Work/Invoices/May.pdf' }),
+            file('f', { filepath: 'C:/Users/Jon/Work/Invoices/May.pdf' })];
+        const index = workSources(sessions, docs, [], []);
+        for (const { id } of sessions) expect(distinguish({ kind: 'chat', id }, index)).toBe('#' + id);
     });
 
     it('disambiguates deeper equal folder suffixes and repeated titles without using private names', () => {

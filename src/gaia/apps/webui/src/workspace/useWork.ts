@@ -43,8 +43,10 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
             const request = new AbortController();
             pending = request;
             let timeout: number | undefined;
-            let failed = false;
             const before = useWorkStore.getState();
+            // A skipped refresh cannot clear a failure. If a second focus
+            // interrupts a retry, it inherits the outstanding check.
+            let failed = before.library !== 'ready';
             useWorkStore.setState({ library: 'checking' });
             try {
                 if (!before.request && before.problem !== 'conflict') await before.load();
@@ -56,7 +58,7 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
                 // The document library also serves clients without My work.
                 // A denied profile request must never release a waiting Send.
                 if (!chat.draftDocumentIds.length && (work.unavailable ||
-                    (!work.request && !watchesLibrary(work.desk)))) return;
+                    (!failed && !work.request && !watchesLibrary(work.desk)))) return;
                 timeout = window.setTimeout(() => request.abort(), 8000);
                 // A concurrent upload or delete can supersede this read.
                 // Recheck once within the same deadline. Never signal ready
@@ -75,7 +77,10 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
                         if (pending !== request) return;
                         if (!ready || request.signal.aborted) throw new Error('Incomplete document ownership');
                     }
-                    if (chat.setDocuments(documents, read)) return;
+                    if (chat.setDocuments(documents, read)) {
+                        failed = false;
+                        return;
+                    }
                 }
                 throw new Error('Document list changed during verification');
             } catch (err) {
@@ -92,7 +97,8 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
             }
         };
         const work = useWorkStore.getState();
-        if (!document.hidden && !work.request && work.problem !== 'conflict') void work.load();
+        if (!document.hidden && work.library === 'failed') void resume();
+        else if (!document.hidden && !work.request && work.problem !== 'conflict') void work.load();
         window.addEventListener('focus', resume);
         window.addEventListener('gaia:check-work-files', resume);
         return () => {
@@ -101,7 +107,7 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
             const active = pending;
             pending = undefined;
             active?.abort();
-            if (active) useWorkStore.setState({ library: useChatStore.getState().draftDocumentIds.length ? 'failed' : 'ready' });
+            if (active) useWorkStore.setState({ library: 'failed' });
         };
     }, [ready, connected, reloadSessions]);
 }

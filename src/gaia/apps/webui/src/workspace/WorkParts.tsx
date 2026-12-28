@@ -10,7 +10,7 @@ import type { WorkLink } from '../types/api.gen';
 import { useT } from '../i18n/useT';
 import { dateLocale, type Translate } from '../i18n/translator';
 import { useDesk } from './deskContext';
-import { distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, type Print, type Source, type Sources } from './workModel';
+import { chatFileLabel, chatTag, distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, type Print, type Source, type Sources } from './workModel';
 import { WorkPrint } from './WorkPrint';
 
 /** The original spelling stays visible even when the search ignores accents.
@@ -127,28 +127,32 @@ export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, 
     </div>;
 }
 
-export function SourceInfo({ link, detail, query }: { link: WorkLink; detail?: string; query?: string }) {
+export function SourceInfo({ link, detail, query, showFile = true }: {
+    link: WorkLink; detail?: string; query?: string; showFile?: boolean;
+}) {
     const t = useT();
     const { index } = useDesk();
     const doc = link.kind === 'document' ? index.docs.get(link.id) : undefined;
     const name = titleOf(link, index);
     const repeated = link.kind === 'chat' && index.repeatedTitles.has(link.id);
+    const clue = repeated && showFile && link.message_id == null ? chatFileLabel(link.id, index) : undefined;
+    const tag = repeated ? chatTag(link.id, index) : undefined;
     const time = repeated ? when(index.chats.get(link.id)?.updated_at ?? null, t) : '';
     const folder = doc && (index.folders.get(link.id) || folderOf(doc.filepath));
     const hint = doc && detail && !query ? [detail, folder].filter(Boolean).join(' · ') :
         detail || (doc ? folder :
         link.message_id ? t('work.exchange', { id: link.message_id }) : undefined);
-    const sub = repeated ? [hint, time !== hint && time, '#' + link.id.slice(-6)].filter(Boolean).join(' · ') : hint;
+    const sub = repeated ? [clue, hint, time !== hint && time, !clue && tag].filter(Boolean).join(' · ') : hint;
     return <>
         {link.kind === 'document' ? <FileText size={17} /> : <MessagesSquare size={17} />}
-        <span className="work-row-text" title={doc ? visibleName(doc.filepath) : undefined}>
+        <span className="work-row-text" title={doc ? visibleName(doc.filepath) : tag}>
             <bdi>{name ? workHit(name, query) : t('work.unavailable')}</bdi>
             {name && sub && <small className={link.message_id && detail ? 'work-quote' : undefined}><bdi>{workHit(sub, query)}</bdi></small>}
         </span>
     </>;
 }
 
-function sourceAction(action: string, source: Source, index: Sources) {
+export function sourceAction(action: string, source: Source, index: Sources) {
     return [action, titleOf(source, index), distinguish(source, index)].filter(Boolean).join(' · ');
 }
 

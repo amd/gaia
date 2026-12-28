@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Eye, FilePenLine, FolderPlus, Search } from 'lucide-react';
+import { ArrowUpRight, FilePenLine, FolderPlus, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { findWorkChats } from '../stores/workStore';
 import type { WorkChatHits } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { useDesk } from './deskContext';
-import { SourceInfo, WorkList, matchTerms, when } from './WorkParts';
-import { chatRevision, stamp, type Sources } from './workModel';
+import { SourceInfo, WatchButton, WorkList, matchTerms, sourceAction, when } from './WorkParts';
+import { chatFileLabel, chatRevision, chatTag, stamp, type Sources } from './workModel';
 
 function matchRevision(index: Sources, hit: WorkChatHits['results'][number]) {
     const revision = chatRevision(index, hit.session_id);
@@ -56,16 +56,17 @@ export function useChatResults(filter = 'all') {
             const input = !!active.awaiting[chat.id];
             const hit = found.get(chat.id);
             if ((filter === 'drafts' && !draft) || (filter === 'unread' && !chat.unread) ||
-                (filter === 'input' && !input) || (!hit && !matches(chat.title, index.repeatedTitles.has(chat.id) ? '#' + chat.id.slice(-6) : undefined))) return [];
+                (filter === 'input' && !input) || (!hit && !matches(chat.title, chatFileLabel(chat.id, index), chatTag(chat.id, index)))) return [];
             const snippet = hit?.field === 'message' ? hit.snippet : null;
             const jumpTo = hit?.message_id && snippet ? { message_id: hit.message_id, match: snippet.match } : undefined;
             return [{ chat, draft, input, jumpTo, at: stamp(chat.updated_at),
                 detail: snippet && [snippet.before, snippet.match, snippet.after].join('') }];
         }).sort((a, b) => Number(b.input) - Number(a.input) || b.at - a.at);
-    }, [index.chats, index.repeatedTitles, active.awaiting, hits, query, drafts, filter]);
+    }, [index, active.awaiting, hits, query, drafts, filter]);
 
-    const loading = !!query && !hits && !failed;
-    // A title match can change pages when matching messages arrive.
+    // A title hit may change pages when the transcript arrives. A folder
+    // hit may be absent altogether until the library confirms its owners.
+    const loading = !!query && ((!hits && !failed) || index.library === 'checking');
     useLayoutEffect(() => {
         if (returnTo?.id.startsWith('chat:') && !loading) finishReturn();
     }, [returnTo, loading, finishReturn]);
@@ -103,10 +104,9 @@ export function WorkChats() {
                                 : chat.unread && <span className="work-dot" role="img" aria-label={t('work.filter.unread')} />}
                         <ArrowUpRight size={15} />
                     </button>
-                    <button type="button" className="btn-icon" data-work-action="add" title={t('work.add')} aria-label={t('work.add') + ' · ' + chat.title}
+                    <button type="button" className="btn-icon" data-work-action="add" title={t('work.add')} aria-label={sourceAction(t('work.add'), link, index)}
                         onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={17} /></button>
-                    <button type="button" className="btn-icon" data-work-action="watch" title={t('work.watch')} aria-label={t('work.watch') + ' · ' + chat.title}
-                        onClick={() => navigate({ view: 'watch', source: link })}><Eye size={17} /></button>
+                    <WatchButton source={link} compact />
                 </div>;
             }}
         </WorkList>}

@@ -36,6 +36,7 @@ export interface Sources {
     library: 'ready' | 'checking' | 'failed';
     folders: Map<string, string>;
     repeatedTitles: Set<string>;
+    chatLabels: Map<string, { file: string; text: string }>;
 }
 export interface Activity {
     drafts: ReadonlySet<string>;
@@ -83,6 +84,7 @@ export function workSources(sessions: Session[], documents: Document[], schedule
         else { repeatedTitles.add(match); repeatedTitles.add(chat.id); }
     }
     return { chats, docs, library: 'ready', publicFiles, restricted, repeatedTitles, folders: duplicateFolders(docs.values()), schedules: new Map(schedules.map((s) => [s.id, s])),
+        chatLabels: chatFileLabels(chats, repeatedTitles, docs, publicFiles),
         projects: new Map(projects.map((p) => [p.id, p])) };
 }
 
@@ -113,9 +115,71 @@ export function chatRevision(index: Sources, id: string): string {
     return chat ? [id, chat.updated_at, chat.message_count].join('/') : '';
 }
 
-export function distinguish(source: Source, index: Sources) {
+function labelParts(doc: Document) {
+    const folders = doc.filepath.split(/[\\/]/).slice(0, -1);
+    const parts = [visibleName(doc.filename)];
+    for (let i = folders.length - 1; i >= 0 && i >= folders.length - 2; i--) {
+        const part = folders[i];
+        // Never climb into a profile name, drive or network host.
+        if (!part || /^[a-z]:$/i.test(part) || /^(users|home)$/i.test(folders[i - 1]) ||
+            (i === 2 && !folders[0] && !folders[1])) break;
+        parts.push(visibleName(part));
+    }
+    return parts;
+}
+
+/** A single verified attachment can tell two identically named chats
+ * apart. Use only its filename or a nearby folder. Count every attached
+ * file, even in multi-file chats where we won't choose one on the user's
+ * behalf. A shared label can't identify a conversation. */
+function chatFileLabels(chats: Map<string, Session>, repeated: Set<string>, docs: Map<string, Document>, allowed: Set<string>) {
+    const labels = new Map<string, { file: string; text: string }>();
+    const filenames = new Map<string, string[]>();
+    const groups = new Map<string, Map<string, string | null>>();
+    const choices: { owner: Map<string, string | null>; id: string; file: string; parts: string[] }[] = [];
+    for (const id of repeated) {
+        const chat = chats.get(id)!;
+        const files = chat.document_ids;
+        if (!files?.length) continue;
+        const title = chat.title.trim().toLowerCase();
+        let owner = groups.get(title);
+        if (!owner) groups.set(title, owner = new Map());
+        for (const file of files) {
+            const doc = docs.get(file);
+            if (!doc || !allowed.has(file) || !readyFile(doc)) continue;
+            let parts = filenames.get(file);
+            if (!parts) {
+                parts = labelParts(doc);
+                filenames.set(file, parts);
+            }
+            for (const part of parts) {
+                const key = part.trim().toLowerCase();
+                owner.set(key, !owner.has(key) || owner.get(key) === id ? id : null);
+            }
+            if (files.length === 1) choices.push({ owner, id, file, parts });
+        }
+    }
+    for (const { owner, id, file, parts } of choices) {
+        const text = parts.find(part => part.trim() && owner.get(part.trim().toLowerCase()) === id);
+        if (text) labels.set(id, { file, text });
+    }
+    return labels;
+}
+
+export function chatFileLabel(id: string, index: Sources) {
+    const hint = index.chatLabels.get(id);
+    if (hint && index.library === 'ready' && index.publicFiles.has(hint.file)) return hint.text;
+}
+
+export function chatTag(id: string, index: Sources) {
+    return index.repeatedTitles.has(id) ? '#' + id.slice(-6) : undefined;
+}
+
+export function distinguish(source: Source & { message_id?: number | null }, index: Sources) {
     if (source.kind === 'document') return index.folders.get(source.id);
-    if (source.kind === 'chat' && index.repeatedTitles.has(source.id)) return '#' + source.id.slice(-6);
+    // The attachment may have been added long after this one exchange.
+    if (source.kind === 'chat' && source.message_id != null) return chatTag(source.id, index);
+    if (source.kind === 'chat') return chatFileLabel(source.id, index) ?? chatTag(source.id, index);
     return undefined;
 }
 

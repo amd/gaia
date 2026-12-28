@@ -12,7 +12,7 @@ import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups
 import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
 import { WorkPrint } from './WorkPrint';
 import { Pocket, ProjectStart } from './ProjectStart';
-import { linkKey, searchableProject, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
+import { chatFileLabel, chatTag, linkKey, searchableProject, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
 import { Creations } from './Creations';
 import { ChooseAnswer, useCollectedAnswers } from './Exchanges';
 
@@ -239,7 +239,8 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
     const missing = newFiles.some(link => !index.docs.has(link.id));
     const blocked = missing || (newFiles.length > 0 && index.library !== 'ready');
     const choices = useMemo(() => sources.filter((l) =>
-        matches(query.trim(), titleOf(l, index), l.kind === 'document' ? index.docs.get(l.id)?.filepath : index.repeatedTitles.has(l.id) ? '#' + l.id.slice(-6) : undefined)),
+        l.kind === 'document' ? matches(query.trim(), titleOf(l, index), index.docs.get(l.id)?.filepath) :
+            matches(query.trim(), titleOf(l, index), chatFileLabel(l.id, index), chatTag(l.id, index))),
         [index, sources, query]);
     const patch = (next: Partial<WorkProject>) => {
         dirty(true);

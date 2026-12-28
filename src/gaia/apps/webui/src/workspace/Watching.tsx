@@ -11,7 +11,7 @@ import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
-import { changedLink, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
+import { changedLink, chatTag, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
 
 function localDay(time: number): string {
     const d = new Date(time);
@@ -72,7 +72,7 @@ export function Watching() {
     const [choosing, setChoosing] = useState(returnFilter === 'choose');
     const detail = (s: Source, row = false) => s.kind === 'document' ? visibleName(index.docs.get(s.id)?.filepath ?? '')
         : s.kind === 'chat' && index.repeatedTitles.has(s.id)
-            ? [distinguish(s, index), row && when(index.chats.get(s.id)?.updated_at ?? null, t)].filter(Boolean).join(' · ')
+            ? [distinguish(s, index), row ? when(index.chats.get(s.id)?.updated_at ?? null, t) : chatTag(s.id, index)].filter(Boolean).join(' · ')
             : undefined;
     const watches = desk.watches.filter((w) => !query ||
         (searchableWatch(w, index) && matches(query, titleOf(w, index), w.note, detail(w))));

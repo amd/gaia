@@ -7,7 +7,7 @@ import { useDesk } from './deskContext';
 import { CreationRows, useCreationResults } from './Creations';
 import { useChatResults } from './WorkChats';
 import { FileStack, Forward, LinkedRow, WorkList, matchTerms, when } from './WorkParts';
-import { distinguish, fileGroup, readyFile, searchableProject, searchableWatch, sourceKey, titleOf } from './workModel';
+import { chatTag, distinguish, fileGroup, readyFile, searchableProject, searchableWatch, sourceKey, titleOf } from './workModel';
 
 function Results({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
     return <section className="work-found" aria-label={title}>
@@ -36,7 +36,7 @@ export function WorkSearch() {
         const watches = desk.watches.filter(item => {
             if (!searchableWatch(item, index)) return false;
             const title = titleOf(item, index);
-            return !!title && matches(title, item.note, distinguish(item, index));
+            return !!title && matches(title, item.note, distinguish(item, index), item.kind === 'chat' ? chatTag(item.id, index) : undefined);
         });
         return { projects, documents, watches, group: fileGroup(documents, index.folders) };
     }, [desk.projects, desk.watches, index, query]);

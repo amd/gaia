@@ -6,7 +6,7 @@ import type { WorkDesk } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { proposedGroups } from './groups';
 import {
-    changedLinks, completedKey, DAY, distinguish, engineeringPrint, filePrint, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
+    changedLinks, chatFileLabel, chatTag, completedKey, DAY, distinguish, engineeringPrint, filePrint, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
     type Activity, type Print, type Sources, type Suggestion,
 } from './workModel';
 
@@ -59,7 +59,7 @@ export function suggestions(
 
     // A later privacy change also applies to saved follow-ups and projects.
     // Unknown files are ineligible until both the library and owner list arrive.
-    const hiddenFile = (id: string) => !index.publicFiles.has(id);
+    const hiddenFile = (id: string) => index.library !== 'ready' || !index.publicFiles.has(id);
     const hiddenProjects = new Set<string>();
     for (const p of index.projects.values()) {
         if (p.links.some(l => l.kind === 'document' ? hiddenFile(l.id) : !index.chats.has(l.id))) hiddenProjects.add(p.id);
@@ -79,7 +79,7 @@ export function suggestions(
             const project = watch.kind === 'project' ? index.projects.get(watch.id) : undefined;
             if (watch.kind === 'chat' && activity.awaiting[watch.id]) continue;
             for (const source of changes) watching.add(sourceKey(source));
-            const detail = [distinguish(watch, index), (link && titleOf(link, index)) || watch.note || project?.next_step]
+            const detail = [watch.kind !== 'chat' && distinguish(watch, index), (link && titleOf(link, index)) || watch.note || project?.next_step]
                 .filter(Boolean).join(' · ');
             const key = sourceKey(watch);
             watching.add(key);
@@ -107,6 +107,20 @@ export function suggestions(
     // A second active project can lift a project-wide snooze. It cannot
     // override a reminder the user set directly on a chat or document.
     for (const key of inherited) if (!active.has(key)) away.add(key);
+
+    // A chat can need attention even if its file is put away. Resolve
+    // labels only after *all* watches and projects have been considered.
+    function chatLabel(id: string) {
+        const label = index.chatLabels.get(id);
+        if (!label) return;
+        const key = 'document:' + label.file;
+        if (!away.has(key) && !hidden.has(key) && !completed('document', label.file)) return chatFileLabel(id, index);
+    }
+    for (const item of ideas) {
+        if (item.kind !== 'watch' || !item.id.startsWith('chat:')) continue;
+        const id = item.id.slice('chat:'.length);
+        item.detail = [chatLabel(id) ?? chatTag(id, index), item.detail].filter(Boolean).join(' · ');
+    }
 
     for (const s of index.chats.values()) {
         const key = 'chat:' + s.id;
@@ -143,12 +157,12 @@ export function suggestions(
         if (reason === 'resume' && age > 21 * DAY) continue;
         if (reason === 'resume' && active.has(key)) continue;
         const rank = { input: 145, running: 63, draft: 91, failed: 88, finished: 83, pinned: 48, resume: 35 }[reason];
-        offer({ key, kind: 'chat', id: s.id, title: s.title, print, reason, at, rank });
+        offer({ key, kind: 'chat', id: s.id, title: s.title, print, reason, at, rank, detail: chatLabel(s.id) });
     }
 
     for (const [id, doc] of index.docs) {
         const key = 'document:' + id;
-        if (!index.publicFiles.has(id) || !readyFile(doc) || away.has(key) || watching.has(key)) continue;
+        if (hiddenFile(id) || !readyFile(doc) || away.has(key) || watching.has(key)) continue;
         if (completed('document', id)) continue;
         const at = stamp(doc.last_accessed_at || doc.indexed_at);
         const group = groups.get(id);

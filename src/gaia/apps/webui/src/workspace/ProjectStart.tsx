@@ -35,27 +35,27 @@ export function ProjectStart() {
     // Use the home screen's privacy, dismissal and follow-up rules. These
     // are individual starting points, never a claim that they are related.
     const starters = useMemo(() => {
-        const links: WorkLink[] = [];
+        const links: { link: WorkLink; showFile: boolean }[] = [];
         if (!learn || desk.mode !== 'personal') return links;
         for (const idea of suggestions(index, desk, active, now, 'project')) {
             if (idea.kind !== 'chat' && idea.kind !== 'document') continue;
-            links.push({ kind: idea.kind, id: idea.id, message_id: null });
+            links.push({ link: { kind: idea.kind, id: idea.id, message_id: null }, showFile: !!idea.detail });
             if (links.length === 3) break;
         }
         return links;
     }, [learn, index, desk, active, now]);
-    const preview = starters.find((item) => linkKey(item) === peek) ?? starters[0];
+    const preview = starters.find((item) => linkKey(item.link) === peek)?.link ?? starters[0]?.link;
     return <section className="work-start">
         <Pocket link={preview} />
         <div>
             <h2>{t('work.firstProject')}</h2>
             <p className="work-hint">{t(starters.length ? 'work.startWith' : 'work.startEmpty')}</p>
             {starters.length > 0 && <div className="work-start-links">
-                {starters.map(link => <button type="button" key={linkKey(link)} className="work-main work-forward"
+                {starters.map(({ link, showFile }) => <button type="button" key={linkKey(link)} className="work-main work-forward"
                     data-preview={link === preview || undefined}
                     onMouseEnter={() => setPeek(linkKey(link))} onFocus={() => setPeek(linkKey(link))}
                     onClick={() => navigate({ view: 'edit', add: link })}>
-                    <SourceInfo link={link} />
+                    <SourceInfo link={link} showFile={showFile} />
                     <ArrowRight size={16} className="work-back" />
                 </button>)}
             </div>}

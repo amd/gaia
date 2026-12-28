@@ -183,6 +183,19 @@ function subject(name: string) {
                 <path d="M54 56h13l-1 18H55z"/>
                 <circle cx="55" cy="37" r="9" fill="var(--print-sun)"/>
             </>;
+        case 'statement': return <>
+                <path opacity=".13" d="M0 70h266v22H0z"/>
+                <ellipse cx="133" cy="81" rx="79" ry="4" opacity=".17"/>
+                <path d="M74 39 128 7q5-3 10 0l54 32v41H74z"/>
+                <g className="ink-lift">
+                    <path d="M90 16h86v54H90z" fill="var(--print-ivory)"/>
+                    <path d="M99 23h24v5H99zm0 11h42v2H99zm0 8h32v2H99zm48-8h19v2h-19zm0 8h19v2h-19z"/>
+                    <rect x="141" y="49" width="25" height="6" fill="var(--print-honey)"/>
+                </g>
+                <path d="M74 39l59 29 59-29v41H74z" fill="var(--print-honey)"/>
+                <path d="m74 80 52-26q7-3 14 0l52 26Z" fill="var(--print-sun)"/>
+                <path d="M65 33 53 27m12 18H48m153-10 12-7m-12 18h16" fill="none" stroke="currentColor" strokeWidth="2"/>
+            </>;
         case 'invoice': return <>
                 <path opacity=".17" d="M0 61h266v31H0z"/>
                 <path d="M30 81h205" stroke="currentColor" opacity=".26" strokeWidth="4"/>

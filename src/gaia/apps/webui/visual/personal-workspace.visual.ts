@@ -1159,6 +1159,123 @@ test('a proposal survives a failed Memory recheck and returns after retry', asyn
     expect(app.issues).toEqual([]);
 });
 
+test('same-time invoice chats lead with the customer and keep the original title and ID searchable', async ({ page }) => {
+    const customers = ['Cedar Books', 'Harbor Cafe', 'North Studio', 'Private School'];
+    const docs = customers.map((name, i) => ({ ...file('file-' + i, 'May.pdf', name + '/Invoices'), sessions_using: 1 }));
+    const chats = customers.map((_, i) => ({ ...chat(i, 'Invoice review', 0, [docs[i].id]),
+        unread: true, last_run_status: 'done' as const, private: i === 3 }));
+    const app = await desktop(page, { chats, docs });
+    const cards = page.locator('.day-desk');
+    await expect(cards).toContainText('Your results are ready');
+    await expect(cards.locator('.day-title')).toHaveText(customers.slice(0, 3));
+    await expect(face(page, 'Invoice review')).toHaveCount(3);
+    await expect(cards).not.toContainText('Private School');
+    const prints = await cards.locator('.day-face [data-print]').evaluateAll(images => images.map(image => image.getAttribute('data-print')));
+    expect(new Set(prints).size).toBe(3);
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Chats', exact: true }).click();
+    const query = panel.getByRole('searchbox');
+    await query.fill('North Studio');
+    await expect(panel.locator('.work-main')).toHaveCount(1);
+    await expect(panel.locator('.work-main')).toContainText('North Studio');
+    await query.fill('#' + chats[1].id.slice(-6));
+    await expect(panel.locator('.work-main')).toHaveCount(1);
+    await expect(panel.locator('.work-main')).toContainText('Harbor Cafe');
+    await panel.getByRole('button', { name: /Keep an eye.*Harbor Cafe/ }).click();
+    await expect(panel.locator('.work-sheet')).toContainText('Harbor Cafe');
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('a customer label disappears when the attachment cannot be verified', async ({ page }) => {
+    const docs = [file('a', 'May.pdf', 'Retail/Invoices'), file('b', 'May.pdf', 'Studio/Invoices')];
+    const chats = docs.map((doc, i) => ({ ...chat(i, 'Invoice review', 0, [doc.id]), unread: true, last_run_status: 'done' as const }));
+    const app = await desktop(page, { chats, docs });
+    await expect(face(page, 'Studio')).toBeVisible();
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Chats', exact: true }).click();
+    await expect(panel.locator('.work-main').filter({ hasText: 'Studio' })).toHaveCount(1);
+    let requests = 0;
+    await page.route(u => u.pathname === '/api/documents', r => {
+        if (++requests > 2) return r.fallback();
+        return r.fulfill({ status: 503, json: { detail: 'offline' } });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(panel.getByRole('alert')).toBeVisible();
+    await expect(panel.locator('.work-row')).toHaveCount(2);
+    await expect(panel).not.toContainText('Studio');
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(face(page, 'Invoice review')).toHaveCount(2);
+    await expect(page.locator('.day-desk')).not.toContainText(/Studio|Retail/);
+    // Refocusing with no open My work window or files in the composer
+    // must not convert a failed check into a successful one.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(() => requests).toBe(2);
+    await expect(page.locator('.day-desk')).not.toContainText(/Studio|Retail/);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(face(page, 'Studio')).toBeVisible();
+    expect(app.issues).toEqual([]);
+});
+
+for (const action of ['wait', 'type'] as const) {
+    test('Back to a customer waits for the file list and chat search (' + action + ')', async ({ page }) => {
+        const docs = [file('a', 'May.pdf', 'Retail/Invoices'), file('b', 'May.pdf', 'Studio/Invoices')];
+        const chats = docs.map((doc, i) => chat(i, 'Invoice review', 0, [doc.id]));
+        const app = await desktop(page, { chats, docs });
+        await openWork(page);
+        const panel = pane(page);
+        if (action === 'wait') await panel.getByRole('button', { name: 'Chats', exact: true }).click();
+        const search = panel.getByRole('searchbox');
+        await search.fill('Studio');
+        const watch = panel.getByRole('button', { name: /Keep an eye.*Invoice review.*Studio/ });
+        await expect(watch).toBeVisible();
+        await watch.click();
+        const library = gate();
+        const pending = gate();
+        await page.route(u => u.pathname === '/api/documents', async r => {
+            pending.release();
+            await library.wait;
+            await r.fallback();
+        });
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        try {
+            await pending.wait;
+            const transcript = page.waitForResponse(r => r.url().endsWith('/api/my-work/chats/search'));
+            await page.keyboard.press('Escape');
+            await transcript;
+            await expect(search).toBeFocused();
+            await expect(watch).toHaveCount(0);
+            if (action === 'type') await search.fill('Retail');
+        } finally {
+            library.release();
+        }
+        if (action === 'wait') await expect(watch).toBeFocused();
+        else {
+            await expect(panel.getByRole('button', { name: /Keep an eye.*Invoice review.*Retail/ })).toBeVisible();
+            await expect(search).toBeFocused();
+        }
+        expect(app.issues).toEqual([]);
+    });
+}
+
+test('putting a file away also hides its name on suggestions for a same-title chat', async ({ page }) => {
+    const docs = [file('a', 'May.pdf', 'Retail/Invoices'), file('b', 'May.pdf', 'Studio/Invoices')];
+    const chats = docs.map((doc, i) => chat(i, 'Invoice review', 0, [doc.id]));
+    const desk = empty();
+    desk.watches.push({ kind: 'document', id: 'b', seen: '', due: NOW.getTime() + day, note: '', paused: false, shelved: true });
+    const app = await desktop(page, { chats, docs, desk });
+    await expect(face(page, 'Retail')).toHaveCount(2);
+    await expect(page.locator('.day-desk')).not.toContainText('Studio');
+    await openWork(page);
+    await pane(page).getByRole('button', { name: 'Projects', exact: true }).click();
+    const preview = pane(page).locator('.work-start-links');
+    await expect(preview).toContainText('Invoice review');
+    await expect(preview).not.toContainText('Studio');
+    expect(app.issues).toEqual([]);
+});
+
 test('watching can tell apart two chats and two invoices with the same names', async ({ page }) => {
     const chats = [chat(0, 'Invoice review', 1), chat(1, 'Invoice review', 2)];
     const docs = [file('a', 'May.pdf', 'Retail/Invoices'), file('b', 'May.pdf', 'Studio/Invoices')];

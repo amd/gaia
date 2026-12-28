@@ -18,7 +18,7 @@ import type { StartCard } from '../types';
 import type { WorkDesk } from '../types/api.gen';
 import { durationMs, prefersReducedMotion } from '../utils/motion';
 import { WorkPrint } from './WorkPrint';
-import { isChat, readyFile, sourceKey, stamp, type Suggestion } from './workModel';
+import { chatTag, isChat, readyFile, sourceKey, stamp, type Suggestion } from './workModel';
 import { suggestions } from './suggestions';
 import { useActivity, useSources, useWorkTime } from './useWork';
 import './DayCards.css';
@@ -59,6 +59,18 @@ interface Card {
     why: string;
     suggestion?: Suggestion;
     prompt?: string;
+}
+
+function illustration(s: Suggestion, i: number, ideas: Suggestion[]) {
+    if (s.kind === 'group' || (s.print === 'conversation' &&
+        (s.kind === 'project' || (s.kind === 'watch' && s.id.startsWith('project:'))))) return 'collection';
+    if (s.print === 'invoice') {
+        // Give each invoice in a hand its own picture, even after reordering.
+        let previous = 0;
+        for (let j = i - i % 3; j < i; j++) if (ideas[j].print === 'invoice') previous++;
+        if (previous) return previous === 1 ? 'ledger' : 'statement';
+    }
+    return s.kind === 'repeat' ? s.id : s.print;
 }
 
 /** Hand the paper to the composer or open it into the conversation. The
@@ -125,7 +137,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
         confirmed.current = { ideas: ranked, titles };
     }, [checkingMemory, ranked, index]);
     const ideas = checkingMemory ? confirmed.current.ideas.filter(old => ranked.some(s =>
-        s.key === old.key && s.reason === old.reason && s.title === old.title &&
+        s.key === old.key && s.reason === old.reason && s.title === old.title && s.detail === old.detail &&
         s.previous?.length === old.previous?.length && !s.previous?.some((id, i) =>
             id !== old.previous?.[i] || index.chats.get(id)?.title !== confirmed.current.titles.get(id)))) : ranked;
     const defaults = starterChoices(cards, t);
@@ -146,9 +158,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
     }, []);
     const deck: Card[] = ideas.map((s, i) => ({
         id: s.key,
-        topic: s.kind === 'repeat' ? s.id : s.kind === 'group' || (s.print === 'conversation' &&
-            (s.kind === 'project' || (s.kind === 'watch' && s.id.startsWith('project:')))) ? 'collection' :
-            s.print === 'invoice' && i % 2 && ideas[i - 1].print === 'invoice' ? 'ledger' : s.print,
+        topic: illustration(s, i, ideas),
         title: s.kind === 'repeat' ? t.bare(('work.again.' + s.id) as MessageKey) : s.title,
         prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.id) as MessageKey) : undefined,
         label: s.reason === 'input' && activity.awaiting[s.id] === 'permission' ? t.bare('row.status.waiting') :
@@ -183,7 +193,8 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
         if (reasons.includes('changed')) return t('work.today.changed');
         if (hand > 0) return t('work.anotherDeal');
         if (reasons.includes('draft')) return t(reasons.includes('finished') ? 'work.today.resultDraft' : 'work.today.draft');
-        if (reasons.includes('finished')) return t('work.today.finished');
+        const results = reasons.filter(reason => reason === 'finished').length;
+        if (results) return t(results === 1 ? 'work.today.finished' : 'work.today.results');
         if (reasons.includes('next')) return t('work.today.next');
         if (shown.some((c) => c.suggestion?.weekly)) {
             const day = new Date(now).toLocaleDateString(dateLocale(t), { weekday: 'long' });
@@ -346,9 +357,10 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                         : history ? PencilLine : s?.reason === 'finished' ? MessageSquareText : s?.kind === 'watch' ? Bell : ArrowUpRight;
                     const follow = size === 1 && s && (s.kind === 'chat' || s.kind === 'project' || s.kind === 'document')
                         ? { kind: s.kind, id: s.id } : null;
-                    const repeated = s?.kind === 'chat' && index.repeatedTitles.has(s.id);
+                    const clue = s?.kind === 'chat' ? s.detail : undefined;
+                    const tag = s?.kind === 'chat' ? chatTag(s.id, index) : undefined;
                     const detail = s?.kind === 'watch' && s.count && s.count > 1 ? '' :
-                        s && repeated ? '#' + s.id.slice(-6) : s?.kind === 'group' ? s.detail || t.plural('work.chatCount', s.count ?? 0) : s?.detail || (s?.at && s.kind !== 'repeat'
+                        s?.kind === 'group' ? s.detail || t.plural('work.chatCount', s.count ?? 0) : s?.detail || tag || (s?.at && s.kind !== 'repeat'
                         ? new Date(s.at).toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric' }) : '');
                     const watch = s?.kind === 'watch' ? desk.watches.find(w => sourceKey(w) === s.id) : undefined;
                     const file = watch?.kind === 'document' ? watch.id
@@ -361,11 +373,11 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                             <button className="day-face" type="button" title={hint} onClick={(event) => pick(event, card)}
                                 aria-label={[card.label, card.title, path || detail].filter(Boolean).join(' · ')} inert={back || undefined}>
                                 <span className="day-art"><WorkPrint name={card.topic} title={card.title} /></span>
-                                <span className="day-title"><bdi>{card.title}</bdi></span>
+                                <span className="day-title"><bdi>{clue || card.title}</bdi></span>
                                 <span className="day-label">
                                     <Signal size={14} />
                                     <span>{card.label}</span>
-                                    {detail && <bdi>{detail}</bdi>}
+                                    {detail && <bdi>{clue ? card.title : detail}</bdi>}
                                 </span>
                             </button>
                             {follow && !back && <button type="button" data-no-drag className="day-follow"
