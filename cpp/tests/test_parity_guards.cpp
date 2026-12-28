@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>

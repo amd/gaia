@@ -10,9 +10,9 @@
 #include <random>
 #include <thread>
 
-#include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "../agents/gaiacpp/gaia_agent.h"
-#include "../agents/gaiacpp/wait_condition.h"
+#include <gaia/wait_condition.h>
 #include "support/env.h"
 #include "support/mock_llm_server.h"
 

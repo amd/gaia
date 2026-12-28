@@ -28,7 +28,7 @@ namespace gaia {
 ///
 /// Usage:
 ///   BashTools::registerAll(agent.toolRegistry());
-class BashTools {
+class GAIA_API BashTools {
 public:
     /// Keep diagnostics (including the last pytest item) when a wider check cannot be repeated.
     static void noteUnfinishedSuite(json& result);

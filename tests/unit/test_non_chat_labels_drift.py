@@ -20,9 +20,7 @@ def _between(path: str, start: str, end: str) -> str:
 
 
 def _cpp() -> str:
-    return _between(
-        "cpp/agents/gaiacpp/stdio_server.cpp", "switchableChatModels(", "\n}"
-    )
+    return _between("cpp/src/hosted_models.cpp", "switchableChatModels(", "\n}")
 
 
 def _go() -> str:

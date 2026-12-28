@@ -1,8 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/skill_packages.h"
+#include <gaia/bash_tools.h>
 #include "support/env.h"
 #include "support/unique_temp.h"
 

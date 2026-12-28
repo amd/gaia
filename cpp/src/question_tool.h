@@ -8,7 +8,7 @@
 #include <functional>
 #include <gaia/secrets.h>
 #include <gaia/types.h>
-#include "wire_util.h"
+#include <gaia/secure_random.h>
 
 namespace gaia {
 
@@ -56,7 +56,7 @@ inline ToolInfo questionTool(std::chrono::milliseconds limit,
         }
         const auto wait = std::min(limit, std::chrono::milliseconds(
             std::clamp(args.value("timeout_seconds", 300), 10, 600) * 1000));
-        return ask(args, {{"type", "needs_input"}, {"request_id", wire::randomHex(16)}, {"question", message},
+        return ask(args, {{"type", "needs_input"}, {"request_id", secureRandomHex(16)}, {"question", message},
                           {"options", options}, {"allow_free_text", true}, {"sensitive", false},
                           {"timeout_seconds", (wait.count() + 999) / 1000}}, wait);
     };

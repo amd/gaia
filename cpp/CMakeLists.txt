@@ -301,6 +301,10 @@ add_library(gaia_core
     src/hardware_facts.cpp
     src/lemonade_client.cpp
     src/local_only.cpp
+    src/hosted_models.cpp
+    src/bash_tools.cpp
+    src/tool_search.cpp
+    src/wait_condition.cpp
     src/planted_instructions.cpp
     src/agent.cpp
     src/visible_file_reads.cpp
@@ -582,10 +586,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/acp_server.cpp
-        agents/gaiacpp/bash_tools.cpp
-        agents/gaiacpp/tool_search.cpp
         agents/gaiacpp/app_help.cpp
-        agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/desktop_tools.cpp
         agents/gaiacpp/engineering_tools.cpp
@@ -706,6 +707,9 @@ if(GAIA_BUILD_EXAMPLES)
     add_executable(vlm_agent examples/vlm_agent.cpp)
     target_link_libraries(vlm_agent PRIVATE gaia::gaia_core)
 
+    add_executable(base_agent_demo examples/base_agent_demo.cpp)
+    target_link_libraries(base_agent_demo PRIVATE gaia::gaia_core)
+
     add_executable(plan_review_agents examples/plan_review_agents.cpp)
     target_link_libraries(plan_review_agents PRIVATE gaia::gaia_core)
 endif()
@@ -783,12 +787,9 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp
-        agents/gaiacpp/bash_tools.cpp
-        agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
         agents/gaiacpp/app_help.cpp
         tests/test_app_help.cpp
-        agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/desktop_tools.cpp
@@ -833,6 +834,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_sets.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
+        tests/test_agent_base_parity.cpp
+        tests/test_hosted_models.cpp
         tests/test_plan_review_example.cpp
         tests/test_testing_lib.cpp
         tests/test_redteam_library.cpp

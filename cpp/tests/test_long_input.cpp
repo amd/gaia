@@ -27,7 +27,7 @@
 #include "gaia/api_server.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
-#include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"

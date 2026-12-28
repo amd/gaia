@@ -49,7 +49,7 @@
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
 
-#include "bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "cli_setup.h"
 #include "daemon_watch.h"
 #include "delegation.h"
@@ -61,7 +61,7 @@
 #include "path_utils.h"
 #include "stdio_server.h"
 #include "workspace_command.h"
-#include "question.h"
+#include "question_tool.h"
 #include "wire_util.h"
 #include "text_util.h"
 #include "think_tags.h"

@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from .scratchpad_tools import ScratchpadToolsMixin
     from .screenshot_tools import ScreenshotToolsMixin
     from .shell_tools import ShellToolsMixin
+    from .system_tools import SystemToolsMixin
     from .user_input_tools import UserInputToolsMixin
     from .wait_tools import WaitToolsMixin
 
@@ -48,6 +49,7 @@ _MIXIN_MODULES = {
     "FileSystemToolsMixin": "filesystem_tools",
     "PlanToolsMixin": "plan_tools",
     "RAGToolsMixin": "rag_tools",
+    "SystemToolsMixin": "system_tools",
     "ReasoningEffortToolsMixin": "reasoning_tools",
     "ScratchpadToolsMixin": "scratchpad_tools",
     "ScreenshotToolsMixin": "screenshot_tools",
@@ -80,6 +82,7 @@ __all__ = [
     "FileSystemToolsMixin",
     "PlanToolsMixin",
     "RAGToolsMixin",
+    "SystemToolsMixin",
     "ReasoningEffortToolsMixin",
     "ScratchpadToolsMixin",
     "ScreenshotToolsMixin",

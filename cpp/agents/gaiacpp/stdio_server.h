@@ -28,6 +28,7 @@
 #include <thread>
 #include <vector>
 
+#include <gaia/hosted_models.h>
 #include <gaia/json_event_handler.h>
 #include <gaia/security.h>
 #include <gaia/types.h>
@@ -75,9 +76,6 @@ struct StdioOptions {
     // --session-kind: also keep a listing beside historyFile, so a host can show and reopen the session.
     std::string sessionKind;
 };
-
-/// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
-std::string cloudProviderOf(const std::string& modelId);
 
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
 /// tools natively, and the answer streams only on a turn whose tool calls are native.

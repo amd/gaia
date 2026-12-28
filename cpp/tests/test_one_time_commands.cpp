@@ -18,7 +18,7 @@
 #include <gaia/tool_registry.h>
 #include <gaia/types.h>
 
-#include "bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "support/unique_temp.h"
 
 using namespace gaia;

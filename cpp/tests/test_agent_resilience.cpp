@@ -24,7 +24,7 @@
 #include <string>
 #include <vector>
 
-#include "../agents/gaiacpp/tool_search.h"
+#include <gaia/tool_search.h>
 #include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/recording_console.h"

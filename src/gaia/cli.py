@@ -818,7 +818,9 @@ def _registry_with_agent(agent_id: str):
 
 def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     """Run ``gaia chat --agent <id>`` on an agent *registry* already holds."""
+    from gaia.agents.base.agent import Agent
     from gaia.agents.base.console import SilentConsole
+    from gaia.agents.base.history import SessionHistory
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
     from gaia.utils.terminal_text import sanitize_terminal_text
 
@@ -852,10 +854,6 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
         )
         return 1
 
-    if kwargs.get("list_tools", False):
-        agent.list_tools(verbose=True)
-        return 0
-
     trace = kwargs.get("trace", False)
     show_stats = kwargs.get("show_stats", False)
 
@@ -873,9 +871,25 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
 
     query = kwargs.get("query")
     try:
+        if kwargs.get("list_tools", False):
+            agent.list_tools(verbose=True)
+            return 0
         if query:
             return 0 if _ask(query) else 1
 
+        # Each line of an interactive chat builds on the ones before it.
+        start_history = getattr(agent, "start_session_history", None)
+        # Only replace the base agent's empty list. A configured SessionHistory
+        # may be empty too. Subclasses that bypass Agent.__init__ have no store.
+        history = getattr(agent, "conversation_history", None)
+        empty_list = isinstance(history, list) and not isinstance(
+            history, SessionHistory
+        )
+        if callable(start_history) and (
+            (empty_list and not history)
+            or (history is None and not isinstance(agent, Agent))
+        ):
+            start_history()
         print(f"{agent_id} — interactive. Enter a query, or '/quit' to exit.\n")
         while True:
             try:
@@ -890,6 +904,10 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     except KeyboardInterrupt:
         print("\n\nInterrupted by user", file=sys.stderr)
         return 130
+    finally:
+        close = getattr(agent, "close", None)
+        if callable(close):
+            close()
 
 
 def _ensure_webui_built(log=None):

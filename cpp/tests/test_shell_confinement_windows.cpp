@@ -28,7 +28,7 @@
 #include <thread>
 #include <vector>
 
-#include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "gaia/process.h"
 #include "gaia/shell_guard.h"
 #include "gaia/types.h"

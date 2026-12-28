@@ -39,7 +39,7 @@
 #include <unistd.h>
 #endif
 
-#include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/workspace_command.h"
 #include "../agents/gaiacpp/model_turns.h"

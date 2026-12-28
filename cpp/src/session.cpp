@@ -252,6 +252,12 @@ std::vector<Message> SessionStore::load(const std::string& id) const {
 }
 
 std::vector<Message> SessionStore::loadForResume(const std::string& id, std::string& saveId) const {
+    std::string folder;
+    return loadForResume(id, saveId, folder);
+}
+
+std::vector<Message> SessionStore::loadForResume(const std::string& id, std::string& saveId,
+                                                 std::string& workingDirectory) const {
     validateId(id);
 
     std::string path = pathForId(id);
@@ -289,6 +295,7 @@ std::vector<Message> SessionStore::loadForResume(const std::string& id, std::str
         do {
             next = generateId() + "-" + std::to_string(std::random_device{}());
         } while (exists(next));
+        workingDirectory.clear();
         saveId = std::move(next);
         return imported;
     }
@@ -301,6 +308,8 @@ std::vector<Message> SessionStore::loadForResume(const std::string& id, std::str
     for (const auto& msgJson : j["messages"]) {
         history.push_back(messageFromJson(msgJson));
     }
+    const auto folder = j.find("working_directory");
+    workingDirectory = folder != j.end() && folder->is_string() ? folder->get<std::string>() : std::string();
     saveId = id;
     return history;
 }

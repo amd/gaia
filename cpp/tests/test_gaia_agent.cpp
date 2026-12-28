@@ -30,7 +30,7 @@
 #include <gaia/approval_text.h>
 #include "../agents/gaiacpp/context7.h"
 #include "support/mock_mcp_tools_server.h"
-#include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/bash_tools.h>
 #include <gaia/file_tools.h>
 #include <gaia/media_tools.h>
 #include <gaia/process.h>

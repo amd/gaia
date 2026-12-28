@@ -42,14 +42,6 @@ json refusal(const std::string& why) {
 double rounded(double seconds) { return std::round(seconds * 10) / 10; }
 }  // namespace
 
-bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
-    if (baseUrl == kClaudeEndpoint) return true;
-    for (const char* prefix : {"fireworks.", "amd.", "accounts/fireworks/"}) {
-        if (modelId.rfind(prefix, 0) == 0) return true;
-    }
-    return detail::lowerAscii(baseUrl).find("api.fireworks.ai") != std::string::npos;
-}
-
 int unsetWindowFor(const std::string& modelId, const std::string& baseUrl, int base, bool cloud,
                    const std::function<int()>& hostedWindow) {
     if (cloud || isHostedModel(modelId, baseUrl)) return hostedWindow();

@@ -6,6 +6,8 @@
 #include <optional>
 #include <string>
 
+#include "pytest_progress.h"
+
 namespace gaia::task_checks {
 
 // A request for a repair is different from a question about a failure.
@@ -20,10 +22,6 @@ bool requestsSuiteRun(const std::string& request);
 // Remove verified partial-pass assertions, leaving any other claims for
 // normal review. An empty optional means the evidence was insufficient.
 std::optional<std::string> verifiedPytestProgress(const std::string& answer, const std::string& output);
-
-// For a complete capture of a timed-out pytest run, the last node with no
-// reported outcome. Its presence does not establish the cause of the stall.
-std::optional<std::string> pendingPytestItem(const std::string& command, const std::string& output);
 
 // An alternative source for a required CLI argument is not a new default.
 bool conditionalOption(const std::string& request);

@@ -696,7 +696,8 @@ def test_system_info_reports_the_cpu_name_not_the_family_id(
     from gaia.agents.base.tools import _TOOL_REGISTRY
 
     monkeypatch.setattr(
-        "gaia_reference.chat_agent.get_processor_name", lambda: "AMD Ryzen AI 9 HX 370"
+        "gaia.agents.tools.system_tools.get_processor_name",
+        lambda: "AMD Ryzen AI 9 HX 370",
     )
     monkeypatch.setattr(platform, "processor", lambda: "AMD64 Family 25 Model 116")
     lemonade.get_system_info.return_value = {"devices": {}}
@@ -714,7 +715,7 @@ def test_system_info_with_no_cpu_name_falls_back_only_on_linux(
 ):
     from gaia.agents.base.tools import _TOOL_REGISTRY
 
-    monkeypatch.setattr("gaia_reference.chat_agent.get_processor_name", lambda: "")
+    monkeypatch.setattr("gaia.agents.tools.system_tools.get_processor_name", lambda: "")
     monkeypatch.setattr(platform, "system", lambda: system)
     monkeypatch.setattr(platform, "processor", lambda: "aarch64")
     lemonade.get_system_info.return_value = {"devices": {}}

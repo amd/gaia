@@ -30,7 +30,7 @@
 #include <thread>
 #include <vector>
 
-#include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/database.h>
 

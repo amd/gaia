@@ -486,11 +486,11 @@ AgentConfig AgentConfig::fromJson(const json& j) {
         requireInt(j, key);
     }
     for (const char* key : {"cardSampling", "stepBudgetNotices", "debug", "showPrompts", "streaming", "silentMode",
-                            "structuredEvents"}) {
+                            "structuredEvents", "toolDocsOnInvalidCall"}) {
         if (j.contains(key) && !j.at(key).is_boolean()) throw std::invalid_argument(wrongType(j, key, "true or false"));
     }
     for (const char* key : {"baseUrl", "modelId", "reasoningEffort", "apiKeyEnv", "featureTier", "responseMode",
-                            "nativeToolCalls"}) {
+                            "nativeToolCalls", "provider"}) {
         if (j.contains(key) && !j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
     }
     if (j.contains("temperature") && !j.at("temperature").is_number()) {
@@ -550,6 +550,8 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     }
     c.apiKeyEnv             = j.value("apiKeyEnv",             c.apiKeyEnv);
     c.apiKeyHeader          = j.value("apiKeyHeader",          c.apiKeyHeader);
+    c.provider              = j.value("provider",              c.provider);
+    c.toolDocsOnInvalidCall = j.value("toolDocsOnInvalidCall", c.toolDocsOnInvalidCall);
     c.llmRetries            = j.value("llmRetries",            c.llmRetries);
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
@@ -635,6 +637,8 @@ json AgentConfig::toJson() const {
         {"allowedTools",          allowedTools},
         {"apiKeyEnv",             apiKeyEnv},
         {"apiKeyHeader",          apiKeyHeader},
+        {"provider",              provider},
+        {"toolDocsOnInvalidCall", toolDocsOnInvalidCall},
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},

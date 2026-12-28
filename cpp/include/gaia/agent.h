@@ -69,6 +69,8 @@ GAIA_API std::string stripToolCallMarkup(const std::string& text);
 /// out of stack on it, so the checks never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
 
+class SessionStore;
+
 /// Runs a tool call on behalf of an Agent (used by multi-chat hosts to guard process-wide state
 /// such as the working folder). `tool` is the resolved ToolInfo, or nullptr when the name is
 /// unknown or switched off.
@@ -249,17 +251,17 @@ public:
     /// Rebuild system prompt (call after adding tools dynamically).
     void rebuildSystemPrompt();
 
-    /// Clear conversation history (start a fresh topic).
+    /// Clear conversation history (start a fresh topic). Call between turns.
     void clearHistory() {
+        std::scoped_lock lock(configMutex_, toolOutputsMutex_);
+        if (inFlight_.load()) throw std::runtime_error("Cannot clear history while processQuery() is running");
         conversationHistory_.clear();
+        sessionTranscript_.clear();
         priorReasoning_.clear();
-        {
-            std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-            toolOutputs_.clear();
-            toolOutputSources_.clear();
-            documentSources_.clear();
-            callStamps_.clear();
-        }
+        toolOutputs_.clear();
+        toolOutputSources_.clear();
+        documentSources_.clear();
+        callStamps_.clear();
         tokensPerByte_ = 0;
         toldHistoryDropped_ = false;
         toldNoteNotPlaced_ = false;
@@ -309,9 +311,15 @@ public:
     /// with a partial result. Safe to call from any thread.
     /// The flag is automatically reset at the start of the next processQuery(),
     /// and counts only while a turn runs: requests made between turns are not cancelled.
-    void requestCancel() {
-        cancelled_.store(true);
+    void requestCancel() { requestCancel({}); }
+
+    /// requestCancel(), and end the turn with `finalMessage` as its answer
+    /// instead of the default "[Cancelled after N step(s)]".
+    void requestCancel(const std::string& finalMessage) {
         std::lock_guard<std::mutex> lock(followupMutex_);
+        // A later timeout or transport shutdown must not erase the caller's explanation.
+        if (!cancelled_.load() || !finalMessage.empty()) cancelMessage_ = finalMessage;
+        cancelled_.store(true);
         acceptingFollowups_ = false;
         pendingFollowups_.clear();
     }
@@ -418,6 +426,10 @@ public:
 
     /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
+
+    /// Who serves the model, named in front of a failed model call's message
+    /// ("Fireworks AI: ..."). Return "" to leave the message as it is.
+    virtual std::string modelServiceLabel() const;
 
     /// Why isCancelled() is true: "cancelled" (requestCancel() or the cancel check),
     /// "token_limit_reached" or "time_limit_reached" (the run budget); "" while it is false.
@@ -555,6 +567,59 @@ public:
 
     /// Change the model between turns. A switch during a turn throws std::runtime_error.
     void setModel(const std::string& modelId);
+
+    /// Move to another model the server can run now, keeping the conversation.
+    /// `target` must be a downloaded local model or a discovered cloud one;
+    /// the server's own spelling is used (it lists a registered `user.X` as
+    /// `X`). Returns the id switched to. Throws std::runtime_error, leaving
+    /// the agent on its old model, when the server can't list its models, the
+    /// model isn't one of them, or it is a cloud model while Local only is on.
+    /// Call it between turns, not during one.
+    std::string switchModel(const std::string& target);
+
+    // ---- A conversation the agent owns ----
+
+    /// Called with how many of the oldest turns left the model's view at the
+    /// end of a turn, each time some do.
+    using HistoryCutCallback = std::function<void(int droppedTurns)>;
+
+    /// Keep this agent's conversation in `store` under `sessionId`: an
+    /// existing session is loaded now, and every finished turn is saved.
+    /// The saved transcript keeps turns that no longer fit the prompt.
+    /// clearHistory() and setHistory() also replace the transcript to save.
+    /// A turn that cannot be saved throws from processQuery(). Call it between
+    /// turns. Throws std::invalid_argument for an invalid id.
+    /// Returns the id used for saves. When importing a Python session this
+    /// is a fresh id and the source chat is kept unchanged.
+    std::string startSessionHistory(std::shared_ptr<SessionStore> store, const std::string& sessionId,
+                                    HistoryCutCallback onCut = {});
+
+    /// Stop saving turns and release the cut callback. Call between turns. The conversation in memory is kept.
+    void stopSessionHistory();
+
+    /// Also report history cuts when no session history is in use.
+    void setHistoryCutCallback(HistoryCutCallback cb) { historyCutCallback_ = std::move(cb); }
+
+    // ---- Asking the user ----
+
+    /// Asks the user `question` (with optional `choices`) and waits. Returns
+    /// their answer, or std::nullopt when nobody answered. The callback is synchronous.
+    /// The host must stop waiting within the supplied timeout and check for cancellation.
+    /// The tool cannot interrupt a synchronous callback. Late replies are discarded.
+    using UserInputCallback =
+        std::function<std::optional<std::string>(const std::string& question,
+                                                 const std::vector<std::string>& choices,
+                                                 std::chrono::milliseconds timeout)>;
+
+    /// Give the model a `request_user_input` tool answered by `ask`. Silence
+    /// is reported to the model as no answer, never as a choice. Call once,
+    /// before the first turn; throws std::runtime_error if the tool exists.
+    void setUserInputCallback(UserInputCallback ask);
+
+    /// Restrict this agent to exact tool names, including future registrations.
+    /// Calls can only narrow the scope. An empty list withholds all tools.
+    /// Call after init(). Throws std::invalid_argument for an unknown name or glob syntax.
+    void setToolScope(const std::vector<std::string>& allowed);
 
     /// Convenience setters — take effect on the next processQuery() call.
     void setMaxSteps(int maxSteps);
@@ -1125,6 +1190,22 @@ private:
     // Whether the latest streamed request, which failed, had begun its answer or a tool call: thinking doesn't count.
     bool replyBegan_ = false;
     std::vector<Message> conversationHistory_;
+    // Set by startSessionHistory(): every finished turn is saved here.
+    std::shared_ptr<SessionStore> sessionStore_;
+    // Public, completed turns for an opt-in session. The prompt window can
+    // shed older turns without dropping them from this transcript.
+    std::vector<Message> sessionTranscript_;
+    // Caller holds configMutex_ and has validated the route.
+    void setModelLocked(const std::string& modelId);
+    std::string sessionId_;
+    std::string sessionDirectory_;  // Display metadata only. Never changes access or the process folder.
+    HistoryCutCallback historyCutCallback_;
+    int historyCutsThisTurn_ = 0;
+    // The answer a cancelled turn ends with, when the caller gave one (followupMutex_).
+    std::string cancelMessage_;
+    // Tools whose docs went back after an invalid call this turn (toolDocsOnInvalidCall).
+    std::set<std::string> toolDocsSent_;
+
     // Indexed only against the retained history. Keep the text out of history(), transcripts,
     // saved chats and exports. Cleared on any replacement of that history or model switch.
     std::vector<std::pair<size_t, std::string>> priorReasoning_;

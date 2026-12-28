@@ -32,14 +32,14 @@
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
-#include "bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "cli_setup.h"
 #include "delegation.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "path_utils.h"
 #include "text_util.h"
-#include "question.h"
+#include "question_tool.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -128,13 +128,6 @@ private:
 };
 
 }  // namespace
-
-std::string cloudProviderOf(const std::string& modelId) {
-    const size_t dot = modelId.find('.');
-    if (dot == std::string::npos || dot + 1 >= modelId.size()) return "";
-    const std::string provider = modelId.substr(0, dot);
-    return provider == "fireworks" || provider == "amd" ? provider : "";
-}
 
 void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud) {
     cfg.modelId = modelId;
@@ -811,35 +804,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
 json StdioServer::switchableModels() { return switchableChatModels(agent_); }
 
 json switchableChatModels(GaiaAgent& agent) {
-    // The same labels as NON_CHAT_LABELS in src/gaia/installer/model_choice.py, pinned by a test.
-    static const std::set<std::string> notChat = {"embeddings", "embedding", "image", "reranker", "reranking",
-                                                  "audio", "transcription", "realtime-transcription", "tts", "stt",
-                                                  "audio-generation", "voice-design", "classification", "upscaling",
-                                                  "3d", "video", "image-to-video"};
-    const json catalog = agent.lemonade().listModels(true);
-    if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
-        throw std::runtime_error("its model list had no 'data' array");
-    }
-    json ids = json::array();
-    for (const auto& m : catalog["data"]) {
-        if (!m.is_object() || !m.contains("id") || !m["id"].is_string()) continue;
-        const std::string id = m["id"].get<std::string>();
-        const bool cloud = !cloudProviderOf(id).empty() || m.value("recipe", "") == "cloud";
-        if (!cloud && m.contains("downloaded") && m["downloaded"].is_boolean() && !m["downloaded"].get<bool>()) continue;
-        bool chat = true;
-        if (m.contains("labels") && m["labels"].is_array()) {
-            bool saysChat = false, saysOther = false, oneMessageOnly = false;
-            for (const auto& l : m["labels"]) {
-                if (!l.is_string()) continue;
-                saysChat = saysChat || l.get<std::string>() == "chat";
-                saysOther = saysOther || notChat.count(l.get<std::string>()) > 0;
-                oneMessageOnly = oneMessageOnly || l.get<std::string>() == "single-turn";
-            }
-            chat = !oneMessageOnly && (saysChat || !saysOther);
-        }
-        if (chat) ids.push_back(id);
-    }
-    return ids;
+    return switchableChatModels(agent.lemonade().listModels(true));
 }
 
 json StdioServer::runModelCommand(const std::string& arg) {

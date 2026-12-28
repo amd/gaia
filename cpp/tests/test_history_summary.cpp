@@ -765,6 +765,33 @@ TEST(HistoryFolding, AResentChatReusesAnAcceptedCutUntilTheHistoryOrWindowChange
     }
 }
 
+TEST(HistoryFolding, ACompleteCutLeavesTheSavedQuestionAndPreviousTurnsIntact) {
+    for (const auto& typed : {std::string(hs::kHiddenTurnsNote) + "\n\nMy own question.",
+                              std::string("[Result from echo]: please explain this text")}) {
+        SCOPED_TRACE(typed);
+        const fs::path dir = fs::temp_directory_path() /
+                             ("gaia-fold-transcript-" +
+                              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Rig rig;
+        auto store = std::make_shared<SessionStore>(dir.string());
+        rig.agent->startSessionHistory(store, "chat");
+        const std::string old(18500, '7');
+        rig.agent->setHistory({{MessageRole::USER, old}, {MessageRole::ASSISTANT, "Noted."}});
+        rig.mock.pushResponse(R"({"object":"error","code":400,"message":"Maximum context length is 16384 tokens"})", 400);
+        rig.mock.setResponder([](const std::string&) { return answer("Done."); });
+        const auto result = rig.agent->processQuery(typed);
+        EXPECT_EQ(result.at("status"), "success");
+        EXPECT_EQ(rig.mock.requestCount(), 2);
+        const auto saved = store->load("chat");
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        ASSERT_EQ(saved.size(), 4u);
+        EXPECT_EQ(saved.front().content, old);
+        EXPECT_EQ(saved[2].content, typed);
+        EXPECT_EQ(saved.back().content, "Done.");
+    }
+}
+
 TEST(HistoryFolding, ATopLevelRefusalCanCutAResentChatWithAnImage) {
     Rig rig;
     rig.agent->context = "Time of the first turn";

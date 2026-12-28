@@ -52,7 +52,7 @@
 
 #include "acp_server.h"
 #include "auto_approve.h"
-#include "bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "delegation.h"
 #include "embedded_skills.h"
 #include "gaia/shell_audit.h"

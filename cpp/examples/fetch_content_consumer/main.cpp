@@ -54,7 +54,7 @@ private:
     static gaia::AgentConfig makeConfig() {
         gaia::AgentConfig cfg;
         cfg.baseUrl  = "http://localhost:13305/api/v1";
-        cfg.modelId  = "Qwen3-4B-GGUF";
+        cfg.modelId  = "Gemma-4-E4B-it-GGUF";
         cfg.maxSteps = 10;
         return cfg;
     }

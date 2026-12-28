@@ -361,7 +361,7 @@ set LEMONADE_BASE_URL=http://my-server:8080/api/v1
 my_agent.exe
 ```
 
-The `Agent` constructor also applies `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS` and `GAIA_REASONING_EFFORT` over the config you pass, and `GAIA_STREAMING=1` sets the default for `streaming`. Call `setConfig()` after construction when your own value must win. Other fields are set in code, or loaded with `AgentConfig::fromJson()` / `fromJsonFile()`.
+The `Agent` constructor also applies `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS` and `GAIA_REASONING_EFFORT` over the config you pass, and `GAIA_STREAMING=1` sets the default for `streaming`. Call `setConfig()` after construction when your own value must win. Other fields are set in code, or loaded with `AgentConfig::fromJson()` / `fromJsonFile()`. Apply an explicit provider after selecting the endpoint and model. A conflicting provider is rejected. Between turns, use `switchModel()` to select a listed chat model or use `setMaxSteps()`, `setMaxTokens()` and `setTemperature()` to change limits.
 
 Four fields cover keys, retries and large tool output:
 
@@ -515,6 +515,83 @@ protected:
     void init();  // call at end of subclass constructor
 };
 ```
+
+#### Hosted models
+
+`AgentConfig::provider` picks who serves the model. It is applied when the agent is constructed (`applyProvider()` in `gaia/hosted_models.h`):
+
+| `provider` | Runs on | Key |
+|---|---|---|
+| `""` (default) | Whatever `baseUrl` and `modelId` say | `apiKey` / `apiKeyEnv` |
+| `"lemonade"` | A local model; a cloud model id is refused | None |
+| `"fireworks"` | Fireworks AI directly | `FIREWORKS_API_KEY`, unless `apiKey` or `apiKeyEnv` is set |
+| `"amd"` | The AMD LLM gateway, through Lemonade (the `amd.` id prefix is added) | Held by Lemonade |
+
+```cpp
+gaia::AgentConfig cfg;
+cfg.provider = "fireworks";
+cfg.modelId = "accounts/fireworks/models/glm-4p6";
+MyAgent agent(cfg);  // throws gaia::HostedProviderError when FIREWORKS_API_KEY is unset
+```
+
+An unknown provider, a missing model or a conflicting hosted endpoint or model ID throws `std::invalid_argument`. A failed provider selection leaves the configuration unchanged. Fireworks needs a build with TLS (OpenSSL). When you explicitly select `lemonade`, the agent checks the server catalog before each turn. If the model is missing, marked as cloud or cannot be checked, the turn stops before sending chat text.
+
+A failed model call's answer names who serves the model: `Unable to complete task due to LLM error: Fireworks AI: ...`, `Lemonade on this machine: ...`, or `The model server at host:port: ...` for an address you chose. Override `modelServiceLabel()` and return `""` to leave the message unlabelled.
+
+#### Switching models, saved conversations, asking the user
+
+```cpp
+// Switch to another available model and keep the conversation.
+// Throws std::runtime_error and stays on the old model if it is not listed.
+std::string switchModel(const std::string& target);
+
+// Resume a saved conversation or start a new one. Returns the ID used for saves.
+// onCut receives the number of old turns removed from the model's view.
+std::string startSessionHistory(std::shared_ptr<SessionStore> store, const std::string& sessionId,
+                                HistoryCutCallback onCut = {});
+void stopSessionHistory();
+void setHistoryCutCallback(HistoryCutCallback cb);
+
+// End the running turn with your own last word instead of "[Cancelled after N step(s)]".
+void requestCancel(const std::string& finalMessage);
+
+// The synchronous callback receives the question, a list of choices and a
+// timeout in std::chrono::milliseconds. Return std::nullopt for no answer.
+// The host must bound its wait and respond to cancellation. Late replies are discarded.
+void setUserInputCallback(UserInputCallback ask);
+
+// Restrict current and future tools to these exact names. An empty list
+// withholds all tools. Further calls can only narrow the scope.
+void setToolScope(const std::vector<std::string>& allowed);
+```
+
+```cpp
+auto store = std::make_shared<gaia::SessionStore>();
+const auto saveId = agent.startSessionHistory(store, "support-chat-42");
+agent.processQuery("Find the Q3 report");
+agent.switchModel("Qwen3.5-4B-GGUF");
+agent.processQuery("Summarize its second section");  // still knows the report
+```
+
+Use the returned `saveId` to reopen the saved conversation. Importing a legacy Python chat creates a fresh native ID and copies only user and assistant text. The original file stays intact. A native chat retains its folder label without granting access to that folder. Change the active history between turns.
+
+A saved conversation keeps the public messages from earlier turns even after the model window drops them. When resuming a long chat, `maxHistoryMessages` limits the history sent to the model. An explicit `clearHistory()` or `setHistory()` also replaces the transcript for the next save. Call `stopSessionHistory()` to release the saved transcript while keeping the current prompt history.
+
+An unanswered question returns `status: "unanswered"`. A suggested answer stays separate in `unconfirmed_suggestion`. The callback cannot grant permission to use a tool.
+
+`cpp/examples/base_agent_demo.cpp` shows all of these in one runnable program.
+
+Set `AgentConfig::toolDocsOnInvalidCall = true` to answer a tool call that has invalid arguments with the tool's full docs as well as the error, once per tool per turn. It is off by default.
+
+#### Tools you can register
+
+These ship in the framework, so a custom agent can register them without copying code:
+
+| Header | What it gives the model |
+|---|---|
+| `gaia/bash_tools.h` | `BashTools`: a confined, approval-gated shell command tool |
+| `gaia/wait_condition.h` | `waitForConditionTool()`: poll a shell command until it succeeds |
+| `gaia/tool_search.h` | `searchToolsTool()`: find a registered tool or skill by what it does |
 
 ### ApiServer
 

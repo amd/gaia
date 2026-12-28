@@ -29,7 +29,7 @@
 #include <unistd.h>
 #endif
 
-#include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"

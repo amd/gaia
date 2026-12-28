@@ -1,8 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-#include "bash_tools.h"
-#include "task_checks.h"
+#include <gaia/bash_tools.h>
+#include "pytest_progress.h"
 #include "text_util.h"
 #include "tool_limits.h"
 

@@ -47,7 +47,7 @@
 #include "context7.h"
 #include "document_summary.h"
 #include "auto_approve.h"
-#include "bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "cli_setup.h"
 #include "standalone_browser.h"
 #include "desktop_tools.h"
@@ -64,8 +64,8 @@
 #include "project_index.h"
 #include "task_checks.h"
 #include "skill_suggester.h"
-#include "tool_search.h"
-#include "wait_condition.h"
+#include <gaia/tool_search.h>
+#include <gaia/wait_condition.h>
 #include "text_regex.h"
 #include "text_util.h"
 #include "user_folders.h"

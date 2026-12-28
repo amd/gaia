@@ -502,6 +502,10 @@ GAIA_API NativeToolCalls nativeToolCallsFromString(const std::string& s);
 /// 32K window's 8192, and never more than half a window under 16K.
 GAIA_API int localMaxOutputTokens(int contextSize);
 
+/// The chat model an agent runs when none is configured: the one `gaia init`
+/// downloads on most PCs, and the flagship's own fallback.
+inline constexpr const char* kDefaultChatModel = "Gemma-4-E4B-it-GGUF";
+
 /// True for an empty effort (none sent) or one word up to 32 characters that starts
 /// with a lowercase letter, then lowercase letters, digits, '-' or '_': low, high, xhigh, ...
 /// Which words an endpoint accepts is its own business.
@@ -509,7 +513,7 @@ GAIA_API bool validReasoningEffort(const std::string& effort);
 
 struct AgentConfig {
     std::string baseUrl = defaultBaseUrl();
-    std::string modelId = "Qwen3-4B-GGUF";
+    std::string modelId = kDefaultChatModel;
     int maxSteps = 50;
     int maxPlanIterations = 3;
     int maxConsecutiveRepeats = 4;
@@ -721,6 +725,14 @@ struct AgentConfig {
 
     /// Resolve the Auto policy against ``modelId``.
     GAIA_API bool useNativeToolCalls() const;
+
+    /// Who serves the model: "" (as configured), "lemonade", "fireworks" or
+    /// "amd". Applied at Agent construction; see applyProvider() in
+    /// gaia/hosted_models.h. An unusable provider throws, never falls back.
+    std::string provider;
+    /// Answer a tool call with invalid arguments with the tool's full docs as
+    /// well as the error, once per tool per turn, so the model can retry.
+    bool toolDocsOnInvalidCall = false;
 
     /// Validate config fields; throws std::invalid_argument on violation.
     GAIA_API void validate() const;

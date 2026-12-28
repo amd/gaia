@@ -97,6 +97,7 @@ TEST(AgentTest, Construction) {
 TEST(AgentTest, SystemPromptComposition) {
     AgentConfig config;
     config.silentMode = true;
+    config.nativeToolCalls = NativeToolCalls::Never;  // the text protocol is under test
     MockAgent agent(config);
 
     std::string prompt = agent.systemPrompt();
@@ -159,6 +160,7 @@ TEST(AgentTest, CustomOutputHandler) {
 TEST(AgentTest, SetEnabledPlusRebuildSystemPrompt) {
     AgentConfig config;
     config.silentMode = true;
+    config.nativeToolCalls = NativeToolCalls::Never;  // the text protocol is under test
     MockAgent agent(config);
 
     // "echo(" is the formatForPrompt signature — distinct from the word "echo" in
@@ -182,6 +184,7 @@ TEST(AgentTest, SetEnabledPlusRebuildSystemPrompt) {
 TEST(AgentTest, RebuildSystemPrompt) {
     AgentConfig config;
     config.silentMode = true;
+    config.nativeToolCalls = NativeToolCalls::Never;  // the text protocol is under test
     MockAgent agent(config);
 
     std::string prompt1 = agent.systemPrompt();

@@ -76,6 +76,11 @@ public:
     /// Legacy documents, watched paths and permissions are never restored.
     std::vector<Message> loadForResume(const std::string& id, std::string& saveId) const;
 
+    /// Also return the native session's display folder. It grants no file access.
+    /// Empty for legacy imports and sessions with no recorded folder.
+    std::vector<Message> loadForResume(const std::string& id, std::string& saveId,
+                                       std::string& workingDirectory) const;
+
     /// Check whether a session exists.
     /// @param id Session identifier.
     /// @return true if a session file exists for the given ID.

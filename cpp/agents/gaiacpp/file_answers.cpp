@@ -18,7 +18,7 @@
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 
-#include "bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "path_utils.h"
 #include "shell_words.h"
 #include "text_util.h"

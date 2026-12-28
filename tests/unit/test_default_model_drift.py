@@ -34,8 +34,8 @@ MODEL_COPIES = [
     ),
     ("tui/internal/lemonade/serverinfo.go", r'const DefaultChatModel = "([^"]+)"'),
     (
-        "cpp/agents/gaiacpp/gaia_setup.h",
-        r'constexpr const char\* kGaiaFallbackModel = "([^"]+)";',
+        "cpp/include/gaia/types.h",
+        r'constexpr const char\* kDefaultChatModel = "([^"]+)";',
     ),
 ]
 
@@ -61,6 +61,16 @@ def test_default_model_name_matches_python(rel, pattern):
     assert _only_match(rel, pattern) == DEFAULT_MODEL_NAME, (
         f"{rel} names a different default model than "
         "gaia.llm.lemonade_client.DEFAULT_MODEL_NAME; change both together."
+    )
+
+
+def test_cpp_flagship_uses_the_base_default():
+    assert (
+        _only_match(
+            "cpp/agents/gaiacpp/gaia_setup.h",
+            r"constexpr const char\* kGaiaFallbackModel = (\w+);",
+        )
+        == "kDefaultChatModel"
     )
 
 

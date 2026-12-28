@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <gaia/agent.h>
+#include <gaia/hosted_models.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/workspace.h>
 
@@ -29,9 +30,6 @@ inline constexpr int kLocalHelperWidth = 4;
 inline constexpr int kMaxHelperTasks = 16;
 /// The most helpers one call runs once the tool has shared a many-file task out.
 inline constexpr int kMaxSharedHelpers = 64;
-
-/// True when modelId at baseUrl is served by a hosted provider, read off the names alone.
-bool isHostedModel(const std::string& modelId, const std::string& baseUrl);
 
 /// The window `modelId` starts at when nobody set one, from `base`: `hostedWindow()` (its
 /// provider's, as Agent::hostedContextWindow reads it) for a hosted model or one `cloud` says
@@ -107,6 +105,8 @@ protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
+    /// A helper's failure goes back to the agent that started it, unlabelled.
+    std::string modelServiceLabel() const override { return ""; }
 
 private:
     std::shared_ptr<const Workspace> workspace_;

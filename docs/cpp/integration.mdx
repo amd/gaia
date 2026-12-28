@@ -228,6 +228,7 @@ rebuild against each release.
 | `gaia/api_server.h` | Experimental | OpenAI-compatible HTTP server that serves any gaia::Agent |
 | `gaia/approval_text.h` | Experimental | The words a person reads about a tool call: the approval card, the "always" label, and the one-line narration and preview of a call and its result |
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
+| `gaia/bash_tools.h` | Experimental | Shell tool callbacks for gaiacpp |
 | `gaia/bookmark_tool.h` | Experimental | Saved file and folder bookmarks shared with the Python file index |
 | `gaia/browser_pane.h` | Experimental | Native client for GAIA desktop's browser-pane bridge (bridge-server.cjs) |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
@@ -244,6 +245,7 @@ rebuild against each release.
 | `gaia/gh_policy.h` | Experimental | What a loaded skill's `shell:execute:gh` grant lets a shell command do: the gh entry of BINARY_POLICIES in src/gaia/skills/binaries.py, for gaiacpp |
 | `gaia/git_tools.h` | Experimental | Pre-built read-only git tool callbacks for GAIA agents |
 | `gaia/history_summary.h` | Experimental | Folding a long chat's older turns into one summary instead of dropping them |
+| `gaia/hosted_models.h` | Experimental | Which service answers a model: a local server, or a cloud provider reached directly or through Lemonade |
 | `gaia/http_client.h` | Experimental | General-purpose HTTP client for GAIA C++ tools and agents |
 | `gaia/ignore.h` | Experimental | Glob matching and .gitignore evaluation for the GAIA C++ agent framework |
 | `gaia/json_event_handler.h` | Experimental | JSON-line event output handler for TUI / WebUI integration |
@@ -278,6 +280,7 @@ rebuild against each release.
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
 | `gaia/tool_result_summary.h` | Experimental | Fit a large tool result into the context as a summary, or as a searchable file |
+| `gaia/tool_search.h` | Experimental | search_tools: the native counterpart of the Python flagship's tool of the same name |
 | `gaia/tui_app.h` | Experimental | Interactive fullscreen TUI for a GAIA agent, built on FTXUI |
 | `gaia/tui_markdown.h` | Experimental | Markdown to FTXUI element renderer |
 | `gaia/tui_transcript.h` | Experimental | Transcript model for the interactive TUI |
@@ -285,6 +288,7 @@ rebuild against each release.
 | `gaia/utf8.h` | Experimental | The UTF-8 byte arithmetic the library and gaiacpp share: where a character starts, how to cut text without splitting one, and whether a sequence is valid |
 | `gaia/vector_index.h` | Experimental | Flat (brute-force) vector index with persistence |
 | `gaia/visible_text.h` | Experimental | `visible()`: shows characters that hide or reorder text, as approval cards do |
+| `gaia/wait_condition.h` | Experimental | wait_for_condition: poll a shell command until it exits 0 |
 | `gaia/web_tools.h` | Experimental | Web tools: search the web, fetch a page as readable text, and open a link in the browser |
 | `gaia/workspace.h` | Experimental | Workspace: the folders an agent may touch |
 {/* END cpp-headers */}
@@ -395,7 +399,7 @@ private:
     static gaia::AgentConfig makeConfig() {
         gaia::AgentConfig cfg;
         cfg.baseUrl = "http://localhost:13305/api/v1";
-        cfg.modelId = "Qwen3-4B-GGUF";
+        cfg.modelId = "Gemma-4-E4B-it-GGUF";
         cfg.maxSteps = 10;
         return cfg;
     }
@@ -456,7 +460,7 @@ The agent uses a single HTTP endpoint: `POST {baseUrl}/chat/completions`. It sen
 }
 ```
 
-That is the entire API surface. No embeddings endpoint, no streaming (unless `cfg.streaming = true`), no fine-tuning API. Any server that handles this request/response format works — local or remote, open-source or commercial. For an authenticated endpoint, set `cfg.apiKeyEnv` to the name of an environment variable containing its key; GAIA sends the value as a bearer token and fails at startup if that variable is missing.
+That is the entire API surface. No embeddings endpoint, no streaming (unless `cfg.streaming = true`), no fine-tuning API. Any server that handles this request/response format works — local or remote, open-source or commercial. For an authenticated endpoint, set `cfg.apiKeyEnv` to the name of an environment variable containing its key. The default header is `Authorization` with a bearer token. If the named variable is missing, the first model call fails before GAIA sends the request.
 
 ### Local Inference Servers
 
@@ -522,7 +526,7 @@ That is the entire API surface. No embeddings endpoint, no streaming (unless `cf
     gaia::AgentConfig cfg;
     // defaults work out of the box
     cfg.baseUrl = "http://localhost:13305/api/v1";
-    cfg.modelId = "Qwen3-4B-GGUF";
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
     ```
   </Tab>
 </Tabs>
@@ -547,25 +551,31 @@ If OpenSSL isn't found, the build still succeeds but falls back to HTTP only. An
     cfg.modelId = "gpt-4o";
     ```
 
-    <Warning>
-    The C++ framework does not currently read `OPENAI_API_KEY`, expose an API-key field, or send an `Authorization` header. OpenAI's hosted API therefore cannot be used directly with this configuration. Use an OpenAI-compatible endpoint that accepts unauthenticated requests, or patch the `gaia_core` C++ transport in your integration to configure authentication.
-    </Warning>
+    Name the environment variable that holds the key and the framework sends it as `Authorization: Bearer <key>`:
+
+    ```cpp
+    cfg.apiKeyEnv = "OPENAI_API_KEY";
+    ```
+
+    <Note>
+    If the named variable is unset, the first model call fails before sending a request. GAIA tests its agent against Lemonade and Fireworks, not against OpenAI's hosted API.
+    </Note>
   </Tab>
 
   <Tab title="Azure OpenAI">
     ```cpp
     gaia::AgentConfig cfg;
-    cfg.baseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/deployments/YOUR_DEPLOYMENT";
-    cfg.modelId = "gpt-4o";
+    cfg.baseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/v1";
+    cfg.modelId = "YOUR_DEPLOYMENT";
+    cfg.apiKeyEnv = "AZURE_OPENAI_API_KEY";
+    cfg.apiKeyHeader = "api-key";
     ```
 
-    <Warning>
-    Azure OpenAI requires an `api-key` header, which the C++ framework does not currently send. This configuration will be rejected until authentication support is added to the transport.
-    </Warning>
+    Use the [Azure OpenAI v1 base URL](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle) for your deployment. Setting `apiKeyHeader` sends the key in the named header. This example has not been tested against a live Azure deployment.
   </Tab>
 
   <Tab title="Any OpenAI-compatible API">
-    Any hosted service that exposes a `/chat/completions` endpoint and accepts unauthenticated requests works:
+    Any hosted service that exposes a `/chat/completions` endpoint works. Set `apiKeyEnv` when it needs a bearer key:
 
     ```cpp
     gaia::AgentConfig cfg;

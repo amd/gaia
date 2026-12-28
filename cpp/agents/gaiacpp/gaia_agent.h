@@ -408,6 +408,9 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    /// The host names the server in a failed turn itself (ServerSource).
+    std::string modelServiceLabel() const override { return ""; }
+
     std::string toolCallRule() const override;
     std::string getSystemPromptTail() const override { return systemContext(); }
 

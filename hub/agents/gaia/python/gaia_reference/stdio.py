@@ -82,6 +82,8 @@ from gaiapy import __version__ as agent_version
 # /model, the HTTP surface and this module's tests reach these names here.
 from gaia import developer_mode
 from gaia.agents.base import model_switch, workspace_sandbox
+from gaia.agents.base.history import INTERRUPTED_NOTE  # noqa: F401
+from gaia.agents.base.history import with_interrupted_note as _with_note
 from gaia.agents.base.model_switch import (  # noqa: F401
     CLAUDE_MODELS,
     _apply_local_switch,
@@ -1259,25 +1261,6 @@ def _write(event: Dict[str, Any], out) -> None:
 #: Env override for the agent log file. Set it to give one session a private
 #: log; leave it unset for the shared default.
 LOG_PATH_ENV = "GAIA_AGENT_LOG"
-
-
-#: How a turn that never finished reads in the session transcript.
-INTERRUPTED_NOTE = "This answer was interrupted when GAIA closed."
-
-
-def _with_note(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """*messages* ending with :data:`INTERRUPTED_NOTE`, in the last reply when
-    there is one, so roles still alternate."""
-    last = messages[-1] if messages else None
-    if (
-        last
-        and last.get("role") == "assistant"
-        and isinstance(last.get("content"), str)
-    ):
-        text = last["content"].strip()
-        noted = f"{text}\n\n{INTERRUPTED_NOTE}" if text else INTERRUPTED_NOTE
-        return [*messages[:-1], {**last, "content": noted}]
-    return [*messages, {"role": "assistant", "content": INTERRUPTED_NOTE}]
 
 
 def _record_turn(

@@ -99,7 +99,10 @@ def headless_reasoning_budget(root: Path = REPO_ROOT) -> int:
 # One entry per variable the code names. Defaults are the ones the code states;
 # "-" means unset, and what happens then is in the description.
 ENV_VARS: dict[str, EnvVar] = {
-    "FIREWORKS_API_KEY": EnvVar("-", "Key for `--provider fireworks`"),
+    "FIREWORKS_API_KEY": EnvVar(
+        "-",
+        'Key for `--provider fireworks` or `AgentConfig::provider = "fireworks"` when no key is configured',
+    ),
     "GAIACPP_CONFIG": EnvVar(
         "`%APPDATA%\\gaiacpp\\config.json`, else `~/.config/gaiacpp/config.json`",
         "gaiacpp's settings file. The file tools refuse to write it",
@@ -369,7 +372,7 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_MODEL_BROKER_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_BROKER_TOKEN_FILE": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_ID": EnvVar(
-        "gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF`", "Model, as `-m`"
+        "gaiacpp the model GAIA set up, library `Gemma-4-E4B-it-GGUF`", "Model, as `-m`"
     ),
     "GAIA_NO_LEARNED_SKILLS": EnvVar(
         "-", "`1`, `true`, `yes` or `on` keeps learned skills out of the prompt"

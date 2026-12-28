@@ -4449,6 +4449,7 @@ Do NOT wrap conversational replies in JSON.
         tool_scope: Optional[Sequence[str]] = None,
         provider: Optional[str] = None,
         host: str = HOST_WORKSPACE,
+        thin_tool_schemas: bool = False,
     ):
         """
         Initialize the Agent with LLM client.
@@ -4464,6 +4465,11 @@ Do NOT wrap conversational replies in JSON.
                           cloud provider that Lemonade can't use (no key, not
                           registered, local-only mode on) raises
                           ``HostedProviderError`` here, never a fallback.
+            thin_tool_schemas: Send each tool's name, one-line summary and
+                          parameter names in ``tools=``, not its full docs, to
+                          keep a local model's prompt short. The first invalid
+                          call to a tool each turn gets its full docs back.
+                          Must not change while a model is loaded (default: False).
             use_claude: If True, uses Claude API (default: False)
             claude_model: Claude model to use when use_claude=True (default: "claude-sonnet-5")
             base_url: Base URL for local LLM server (default: ``resolve_lemonade_base_url()`` — LEMONADE_BASE_URL, else GAIA's own server)
@@ -4663,6 +4669,7 @@ Do NOT wrap conversational replies in JSON.
         self._history_closed = False
         # Tools whose full docs went to the model this turn (thin schemas).
         self._tool_docs_sent: Set[str] = set()
+        self._thin_tool_schemas_on = bool(thin_tool_schemas)
         # User messages and tool results, for skill tools that check facts (note_seen).
         self._seen_sources: List[Tuple[str, Dict[str, Any], str]] = []
         self.max_steps = max_steps if max_steps is not None else default_max_steps()
@@ -4708,6 +4715,7 @@ Do NOT wrap conversational replies in JSON.
         # running. Drained at the step boundary beside the cancel check, so a
         # second thought reaches the model without waiting out the turn.
         self._followup_queue: Optional["queue.Queue[str]"] = None
+        self._followup_lock = threading.Lock()
         # Effects the user declined this turn; reset per turn.
         self._denied_effects = DeniedEffects()
         # Exact calls the user declined; kept for the chat, not reset per turn.
@@ -6532,9 +6540,10 @@ Do NOT wrap conversational replies in JSON.
         """True when ``tools=`` carries thin schemas, with full docs on request.
 
         Must not change while a model is loaded: changing it changes ``tools=``,
-        which makes a local model re-read the whole conversation. Default off.
+        which makes a local model re-read the whole conversation. Default: the
+        ``thin_tool_schemas`` constructor argument, off.
         """
-        return False
+        return getattr(self, "_thin_tool_schemas_on", False)
 
     def _conversation_request_kwargs(self) -> Dict[str, Any]:
         """Extra request kwargs for this conversation's own model calls.
@@ -14913,9 +14922,11 @@ Do NOT wrap conversational replies in JSON.
         # Only a console with a Stop button can cancel a client backoff wait.
         console = getattr(self, "console", None)
         stoppable = getattr(console, "cancelled", None) is not None
+        unread: List[str] = []
         try:
             # Standby would stall a local model mid-turn until someone wakes the PC.
             with (
+                self._turn_cleanup(),
                 self._agent_identity_context(ns_id),
                 stay_awake(),
                 model_retry_notices(
@@ -14929,12 +14940,25 @@ Do NOT wrap conversational replies in JSON.
                     report_indexes()
                 history = self._recording_history(user_input)
                 if history is not None:
+                    from gaia.agents.base.history import with_interrupted_note
+
                     history.prepare(
                         self,
                         str(user_input),
                         on_cut=getattr(self, "_history_on_cut", None),
                     )
-                    history.begin([{"role": "user", "content": str(user_input)}])
+                    # What a resumed conversation shows if this process dies mid-turn.
+                    history.begin(
+                        with_interrupted_note(
+                            [{"role": "user", "content": str(user_input)}]
+                        )
+                    )
+                # A host that wired its own follow-up queue keeps it.
+                own_followups = None
+                guard = Agent._followup_guard(self)
+                with guard:
+                    if getattr(self, "_followup_queue", None) is None:
+                        own_followups = self._followup_queue = queue.Queue()
                 try:
                     expanded = self._expand_skill_command(user_input)
                     result = self._process_query_impl(
@@ -14944,6 +14968,14 @@ Do NOT wrap conversational replies in JSON.
                     if history is not None:
                         history.discard_pending()
                     raise
+                finally:
+                    if own_followups is not None:
+                        # Once detached, every accepted send has completed.
+                        with guard:
+                            if self._followup_queue is own_followups:
+                                self._followup_queue = None
+                        while not own_followups.empty():
+                            unread.append(own_followups.get_nowait())
                 if history is not None:
                     messages = (
                         result.get("model_messages")
@@ -14969,7 +15001,21 @@ Do NOT wrap conversational replies in JSON.
                         ) from e
                     # The list itself shows the turn just recorded.
                     history.prepare(self, "", defer=True)
-                return result
+            if unread and isinstance(result, dict):
+                result["unread_followups"] = unread
+            return result
+        except BaseException:
+            # No result reaches the caller if the turn, save or cleanup raises.
+            if unread:
+                with Agent._followup_guard(self):
+                    self.__dict__.setdefault("_failed_followups", []).extend(unread)
+            raise
+
+    @contextlib.contextmanager
+    def _turn_cleanup(self):
+        """Finish recording and release turn state before returning a result."""
+        try:
+            yield
         finally:
             # The impl re-raises on purpose (the wrong-ctx reload its caller
             # retries). A recorder left attached would fold the next turn's
@@ -15209,21 +15255,48 @@ Do NOT wrap conversational replies in JSON.
         "not discard the work already done:\n\n"
     )
 
+    def _followup_guard(self):
+        # Hosts can borrow queue_followup without inheriting Agent or running
+        # its initializer, and attach an inbox before the first turn.
+        # Concurrent first callers must use the same lock.
+        if not hasattr(self, "_followup_lock"):
+            return self.__dict__.setdefault("_followup_lock", threading.Lock())
+        return self._followup_lock
+
+    def take_unread_followups(self) -> List[str]:
+        """Take unread messages from turns where ``process_query`` raised.
+
+        Returns each message once, in order. Successful turns return their
+        own unread messages in the result. Host queues remain with the host.
+        Recovered messages are never sent to a later turn automatically.
+        """
+        with Agent._followup_guard(self):
+            return self.__dict__.pop("_failed_followups", [])
+
     def queue_followup(self, text: str) -> bool:
         """Hand the running turn something the user typed after it started.
 
-        Returns whether it was accepted. False means this agent has no run in
-        flight that could pick it up — the caller must say so rather than let
-        the message disappear, which is the whole failure this exists to avoid.
+        Returns whether it was accepted. If no turn is running or the host's
+        queue is full, returns False so the caller can keep the message.
+
+        Safe to call from another thread while ``process_query`` runs. The
+        turn reads it at its next step boundary. One that arrives after the
+        last step comes back in the result's ``unread_followups``, or through
+        ``take_unread_followups()`` if the turn raises. A host that supplies
+        its own queue keeps its unread messages.
         """
         text = (text or "").strip()
         if not text:
             return False
-        pending = self._followup_queue
-        if pending is None:
-            return False
-        pending.put(text)
-        return True
+        with Agent._followup_guard(self):
+            pending = getattr(self, "_followup_queue", None)
+            if pending is None:
+                return False
+            try:
+                pending.put_nowait(text)
+            except queue.Full:
+                return False
+            return True
 
     def _plan_cap_reached(self, steps_taken: int, steps_limit: int) -> bool:
         """Whether finishing this plan must force the final answer.

@@ -7,7 +7,7 @@
 #include <random>
 
 #include "../agents/gaiacpp/gaia_agent.h"
-#include "../agents/gaiacpp/tool_search.h"
+#include <gaia/tool_search.h>
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
