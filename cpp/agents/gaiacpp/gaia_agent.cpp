@@ -469,6 +469,12 @@ void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& re
 
 void GaiaAgent::saveTurnForSearch(const std::string& sessionId, const std::string& request,
                                   const std::string& answer, const json& usage, bool complete) {
+    // A chat may be deleted between its reply and either storage write.
+    // Do not leave its choice pending until the window is reused or closed.
+    struct FinishPreference {
+        GaiaAgent* owner;
+        ~FinishPreference() { if (owner) owner->abandonPreference(); }
+    } release{routine_.preferenceOrder && sessionId == memorySessionId_ && request == routineText_ ? this : nullptr};
     promptTurn_.savedTurn = 0;
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     if (experienceEpoch_ && *experienceEpoch_ != memory_->eraseCount()) return;
@@ -498,7 +504,6 @@ void GaiaAgent::saveTurnForSearch(const std::string& sessionId, const std::strin
         } catch (const std::exception& e) {
             std::cerr << "learning: could not save automatic skill: " << e.what() << std::endl;
         }
-        abandonPreference();
     }
     if (experienceEpoch_ && request == turnRequest() && sessionId == memorySessionId_) {
         promptTurn_.savedTurn = turn;

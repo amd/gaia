@@ -318,6 +318,12 @@ their search indexes still grow. On comparable short questions the
 median local turn changed from 66 ms in the first quarter to 51 ms
 in the last. The 95th percentile changed from 117 to 87 ms.
 
+A third build with ordering for simultaneous chats replayed the same
+57,220 messages. The transcript digest matched, all 26,050 checks passed,
+512 choices remained and there were no pending changes. The database
+grew by 28,672 bytes to 91,574,272 bytes (+0.03%). The system message
+remained at 16,011 bytes. Paths differ across these runs.
+
 The data contained 370,213 public records from
 [NYC 311](https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9)
 and [nycflights13](https://github.com/tidyverse/nycflights13).
@@ -537,6 +543,20 @@ The same selection rules determine which choice is active and whether a withdraw
 
 In a replay with four native processes, the first version made 551 errors in 1,728 checks. The ordering fix reduced that to 96, all involving inferred habits. The revised logic made no errors. Each of twelve scenarios ran in all 24 reply orders with checks before restart, after restart and after undo. A script supplied the replies.
 
+**If a reply never arrives**, a different chat can still withdraw the
+unfinished choice. Imagine you already use pytest. While Gaia is saving a
+switch to unittest in one window, you withdraw unittest in another. If the
+switch never finishes, you still have pytest. Undo should remove pytest.
+Previously it could undo the withdrawal of a choice that had never taken
+effect. Gaia now rechecks those withdrawals on expiry, cancellation or
+eviction before selecting what to undo. A withdrawal of an actual choice
+still counts. No extra instructions enter the prompt.
+
+We reopened 96 snapshots taken while a reply was in progress and set the
+age of the unfinished request to two days. Accuracy rose from 336/384 to
+384/384 across 16 cases repeated six times. This test covers abandoned
+requests in a valid database. It does not simulate damage to the database.
+
 ### Can a very slow test teach Gaia to cut corners?
 
 **A timeout can change the size of an optional check. Required verification still applies.** During the live coding trial an extra test the model wrote hit a ten-minute limit. On a timeout after an edit, Gaia can suggest a small representative sample before more expensive optional checks. The reminder applies to the matching project and type of coding work. It expires after two successful edits. Gaia adds it beside the task. It does not rewrite the system instructions or make a failed check pass. This is a tested response to a timeout. A live time saving from this change is still unproven.
@@ -603,6 +623,7 @@ paired trials and records the executable digest.
 | What happens when all old tasks resemble this one? | `learning_endurance.py BINARY --sizes 100000 --cycles 2 --busy 16 --output busy.jsonl` puts every earlier attempt under the same workflow. The new requests start fresh chats in separate processes with a scripted responder. |
 | How much history fits before retrieval suffers? | Run `learning_endurance.py BINARY --sizes 0 1000 100000 250000 1000000 --repeats 1 --output pressure.jsonl` on a machine with several GB of temporary disk space. This directly inserts synthetic histories and uses a scripted responder. |
 | Which choice wins across four simultaneous chats? | Run `learning_windows.py BINARY --output overlap.jsonl`. Four native processes share one isolated home. A scripted responder holds every reply until all four requests arrive. Check all 24 completion orders for each of twelve cases, including a pending reset, undo and conditional withdrawal. |
+| Does an abandoned change consume an undo? | Run `learning_interruptions.py BINARY --rounds 6 --output interruptions.jsonl`. Check both preferences before and after undo in each recovered copy, database integrity and expiry of unfinished entries. |
 | When is a tool name just part of a quotation? | From a full checkout, run `learning_subjects.py gaia titles.txt` or use `learning_subjects.py upstream other.txt` for six pinned public histories through the GitHub CLI. Then run `learning_references.py BINARY --subjects titles.txt --cohort first --output first.jsonl` and repeat with `second` and a separate output. Run both cohorts on each file. GAIA first is the development set. The three other groups use fresh titles. |
 | When does a coding reminder belong? | Run `learning_intent.py BINARY --source AI_PC_EVALS --noise-rounds 12 --output coding-intent.jsonl`. This inspects the first request on 197 inputs and checks four learned methods before and after 1,200 unrelated requests. |
 | Do corrections survive an old conversation, a new session and undo? | Run `learning_dialogue.py BINARY --data PUBLIC_DATA --depth 7 --rounds 4 --withdrawals --output dialogue.jsonl` with data from `learning_public_data.py`. Each of 192 projects starts three native processes. Only the note added to the current message counts. |

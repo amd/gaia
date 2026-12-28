@@ -173,7 +173,7 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 #stability .q4grid th:first-child{width:22%}
 #stability .q4grid th:nth-child(2){width:29%}
 #stability span.loss{font-weight:700;color:var(--bad)}
-#overlap .path,#commit-titles .path{margin-bottom:18px}
+#interruptions .path,#overlap .path,#commit-titles .path{margin-bottom:18px}
 @media(max-width:760px){
  #stability .q4grid,#stability .q4grid :is(tbody,tr,td){display:block;width:auto}
  #stability .q4grid thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -492,13 +492,14 @@ draw();
 <div class="scroll"><table class="q4grid"><thead><tr><th>What could go wrong?</th><th>What the test found</th><th>What it means for a user</th></tr></thead><tbody>
 <tr><td><a href="#replayed-history">One project borrows another’s rules</a></td><td class="gain">26,050 / 26,050 checks passed in 256 projects</td><td>Opposing tool choices stayed separate. The test read what Gaia sent to a scripted responder.</td></tr>
 <tr><td><a href="#overlap">A slow reply reverses a correction</a></td><td class="gain">551 mistakes → 0 in 1,728 checks</td><td>Four chats changed the same project. We checked the choice again after a full restart and after undo.</td></tr>
+<tr><td><a href="#interruptions">An unfinished change takes the next undo</a></td><td class="gain">48 mistakes → 0 in 384 checks</td><td>If a chat closes before a preference is saved, Gaia can clear the unfinished request without losing your last real change.</td></tr>
 <tr><td><a href="#commit-titles">Pasted text triggers the wrong skill</a></td><td class="gain">30.4% → 96.7% correct on 415 fresh titles</td><td>Rewriting a headline did not trigger coding advice. Some wording in older titles still suppressed useful reminders on code tasks.</td></tr>
 <tr><td><a href="#field-confusion">A familiar file changes meaning</a></td><td class="gain">72 wrong shortcuts → 0</td><td>Gaia rechecks a suspect shortcut when previously linked columns stop agreeing. A different kind of change can still escape that check.</td></tr>
 <tr><td><a href="#overflow">New work crowds out useful skills</a></td><td class="gain">480 of 550 available, up from 384</td><td>Recent reuse helps a skill survive. The library holds 512 entries. A missing method means doing the work again.</td></tr>
 <tr><td><a href="#extreme">History fills the prompt or the disk</a></td><td>1 million simulated sessions, <span class="loss">3.76 GB on disk</span></td><td>The longest system message stayed the same size in this run. Chat storage still grows. The profile contained about 523 million tokens of saved text.</td></tr>
 <tr><td><a href="#history-live">The model ignores the right reminder</a></td><td>Live Qwen4 scored <b>35 / 40</b> with long history and <b>30 / 40</b> with a short history</td><td>The longer history gained five successes overall, lost three earlier successes and used <span class="loss">9.2% more tokens</span>. Visible answers began 1.96 seconds later at the median.</td></tr>
 </tbody></table></div>
-<p class="small">These tests ask different questions. The first six rows check the native memory and tool logic with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
+<p class="small">These tests ask different questions. The first seven rows check the native memory and tool logic with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
 </article>
 <p class="kicker">Heavy use · memory and restarts</p>
 <h2>Does a year of work drown out a new instruction?</h2>
@@ -741,6 +742,25 @@ draw();
 <p>In each of twelve scenarios, four native processes shared one test profile. We held all four replies and released them in each possible order. We checked Python and JavaScript choices immediately, after restarting every process and after an undo. Each build handled 3,528 turns in 1,156 process starts. The longest system message was 15,981 bytes. Total request bytes rose 0.03%. We checked the message count (7,056) and the database integrity. A script controlled the replies to isolate memory behavior. These are 1,728 checks of those scenarios, not 1,728 different user tasks.</p>
 <p>Order follows receipt by the shared database. Until a request finishes, its choice is not offered as a saved preference. Unfinished changes are bounded to 512 requests and expire after a day. Resetting a category clears its older choices. An undo targets the change Gaia knew about when asked, so it cannot accidentally remove a later, unrelated choice.</p></details>
 </article>
+<article class="box pad space" id="interruptions">
+<p class="kicker">Across restarts · simulated interruptions</p>
+<h3>Can an abandoned request use up your next undo?</h3>
+<p class="takeaway"><b>We found and fixed 48 wrong results.</b> Gaia now checks whether an unfinished choice ever took effect before it decides which change to undo. The longest system message stayed at 15,993 bytes.</p>
+<div class="path" aria-label="An abandoned choice and undo">
+<div><h3>1 · A saved choice</h3><p>“Always use pytest here.” Gaia saves that choice. You also use pnpm in this project.</p></div><span aria-hidden="true">→</span>
+<div><h3>2 · A slow reply</h3><p>In a new chat you say “Always use unittest here.” While Gaia is answering, you change your mind in another chat.</p></div><span aria-hidden="true">→</span>
+<div><h3>3 · A withdrawal</h3><p>“Never assume I prefer unittest.” The first chat closes before it can save unittest. Your saved choice is still pytest.</p></div><span aria-hidden="true">→</span>
+<div><h3>4 · Two days later</h3><p>“Undo my last preference.” This should remove pytest and leave pnpm alone. Previously the undo could do nothing.</p></div>
+</div>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Choice checked after reopening</th><th>Before</th><th>After</th><th>Change in accuracy</th></tr></thead><tbody>
+<tr><td>Both choices before undo</td><td>192 / 192</td><td>192 / 192</td><td>Unchanged</td></tr>
+<tr><td>Undo when the withdrawn choice never took effect</td><td class="loss">0 / 48</td><td class="gain">48 / 48</td><td class="gain">+100 points</td></tr>
+<tr><td>Undo when the withdrawn choice really was saved</td><td>48 / 48</td><td>48 / 48</td><td>Unchanged</td></tr>
+<tr><td>Keep the other preference after undo</td><td>96 / 96</td><td>96 / 96</td><td>Unchanged</td></tr>
+<tr><td><b>All checks</b></td><td>336 / 384</td><td class="gain">384 / 384</td><td class="gain">+12.5 points</td></tr>
+</tbody></table></div>
+<p class="note">Each build ran 16 scenarios six times, with 864 turns and 98 native processes. We copied a test database while a reply was pending, advanced the age of that one request by two days and reopened the copy. A script supplied replies. This tests how Gaia handles unfinished choices after its one-day limit. It cannot establish resilience to a power failure or a damaged disk.</p>
+</article>
 <article class="box pad space" id="change-mind">
 <p class="kicker">Changing your mind · 576 chats in 192 projects</p>
 <h3>Can Gaia remember a correction without losing another preference?</h3>
@@ -865,6 +885,7 @@ draw();
 <div><b>What was real</b><p>Both runs used the native agent, on-disk memory and 666 separate processes. Every message was compared with the submitted text after each process exited. The saved text contains 34,389,067 tokens counted with Qwen4’s tokenizer.</p></div>
 <div><b>What was simulated</b><p>The user followed a script. A local test program counted missing cells and marked its own answers. No earlier answer marker appeared in a later request. Live model performance is measured separately.</p></div>
 </div>
+<p><b>Repeat after fixing overlapping chats.</b> We replayed exactly the same messages on a third build. Across 666 process starts, all 26,050 checks passed and no marker from an older answer appeared. All 512 final preferences were present, with no unfinished requests. The database grew by 28,672 bytes (+0.03%) to 91.57 MB compared with the revised build above. The system message stayed at 16,011 bytes throughout this run. Small differences in folder names can change its starting size.</p>
 <details><summary>What grew, and how long did retrieval take?</summary><div class="text">
 <p>Neither build’s system message grew over the 28,610 chats. It stayed at 16,015 bytes on the first run and 16,033 bytes on the second, which used a different directory. The number of saved preferences across 256 folders peaked at 768 before undo returned the total to 512. These figures do not cap disk use for an unlimited number of projects.</p>
 <p>For short requests testing the saved runner or package manager, the revised build’s median turn took 66 ms in the first quarter and 51 ms in the last. The slow end, at the 95th percentile, moved from 117 to 87 ms. This includes local test replies. Machine load varied, so the timing is descriptive.</p>

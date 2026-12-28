@@ -6,13 +6,16 @@
 import io
 import itertools
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import patch
 
 import learning_dialogue as dialogue
 import learning_intent as intent
+import learning_interruptions as interruptions
 import learning_references as references
 import learning_subjects as subjects
 import learning_windows as windows
@@ -210,6 +213,49 @@ class Dialogue(unittest.TestCase):
                     ("npm", "pnpm"),
                 },
             )
+
+
+class InterruptedWindows(unittest.TestCase):
+    def test_scenarios_cover_both_tools_and_both_matches(self):
+        cases = list(interruptions.cases(2))
+        self.assertEqual(len(cases), 32)
+        self.assertEqual(len(set(cases)), 32)
+        for epoch, other, other_q, current, q, pending, matched in cases:
+            self.assertNotEqual(q, other_q)
+            tools = (
+                dialogue.RUNNERS if current in dialogue.RUNNERS else dialogue.MANAGERS
+            )
+            self.assertEqual({current, pending}, set(tools))
+            self.assertNotIn(other, tools)
+            self.assertIsInstance(matched, bool)
+            self.assertIn(epoch, (0, 1))
+
+    def test_only_the_copied_database_is_aged(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+
+            def connect(where):
+                return stack.enter_context(
+                    closing(sqlite3.connect(where / "memory.db"))
+                )
+
+            live = connect(base)
+            live.execute(
+                "CREATE TABLE gaiacpp_pending_signals(started TEXT, target INTEGER)"
+            )
+            live.execute("INSERT INTO gaiacpp_pending_signals VALUES ('now', 12)")
+            live.commit()
+            interruptions.snapshot(base, base / "after")
+            copied = connect(base / "after")
+            query = "SELECT started,target FROM gaiacpp_pending_signals"
+            self.assertEqual(live.execute(query).fetchall(), [("now", 12)])
+            time, target = copied.execute(query).fetchone()
+            self.assertNotEqual(time, "now")
+            self.assertEqual(target, 12)
+            live.execute("DELETE FROM gaiacpp_pending_signals")
+            live.commit()
+            with self.assertRaisesRegex(RuntimeError, "one reply"):
+                interruptions.snapshot(base, base / "missing")
 
 
 class WindowOrder(unittest.TestCase):

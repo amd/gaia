@@ -454,7 +454,7 @@ void GaiaAgent::beginRoutine() {
                 if (inspect) t.event = "inspected";
             }
             if (!t.signals.empty() && !hasTurnMaterial()) {
-                t.preferenceOrder = memory_->reservePreferenceOrder(t.scope, epoch, t.signals);
+                t.preferenceOrder = memory_->reservePreferenceOrder(t.scope, epoch, t.signals, UserPractice::reviewStored);
                 if (!t.preferenceOrder) {
                     routine_ = {};
                     return;

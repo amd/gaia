@@ -214,7 +214,7 @@ public:
     // never the actual choices. Consume this reservation on success or drop
     // it on failure. A newer undo or reset can also cancel it.
     std::int64_t reservePreferenceOrder(const std::string& scope, std::int64_t epoch,
-                                        const std::vector<UserSignal>& signals);
+                                        const std::vector<UserSignal>& signals, SignalReview review = nullptr);
     void cancelPreferenceOrder(std::int64_t epoch, std::int64_t issued, SignalReview review = nullptr);
     bool saveUserSignals(const std::string& scope, std::int64_t epoch, const std::string& session,
                          std::int64_t request, const std::vector<UserSignal>& signals,

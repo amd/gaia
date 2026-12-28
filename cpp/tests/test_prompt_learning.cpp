@@ -1717,6 +1717,59 @@ TEST(LearningRoutine, DeletingTheResetChatBeforeAnOldReplyStillCancelsOnlyTheRes
     EXPECT_EQ(saved.front().choice, "npm");
 }
 
+TEST(LearningRoutine, AbandonedChangesCannotMakeAWithdrawalConsumeTheNextUndo) {
+    for (const std::string scenario : {"expired", "capacity", "late"}) {
+        SCOPED_TRACE(scenario);
+        Study s;
+        auto& db = s.store;
+        auto save = [&](const std::string& id, const std::string& q, const std::vector<UserSignal>& signals) {
+            const auto ticket = db.reservePreferenceOrder("p", 0, signals, UserPractice::reviewStored);
+            const auto row = db.storeExperiencedTurn(id, "user", q, std::nullopt);
+            EXPECT_GT(ticket, 0);
+            EXPECT_TRUE(db.saveUserSignals("p", 0, id, row, signals, ticket, UserPractice::reviewStored));
+        };
+        save("first", "Always use unittest.", {{"runner","unittest",true,{}}});
+        const std::vector<UserSignal> busy{{"runner","pytest",true,{}}};
+        const auto order = db.reservePreferenceOrder("p", 0, busy);
+        ASSERT_GT(order, 0);
+        save("withdraw", "Never assume I prefer pytest.", {{"runner","withdraw-pytest",true,{}}});
+        Database audit(s.home.memory());
+        if (scenario == "capacity") {
+            for (int i = 0; i < 511; ++i) ASSERT_GT(db.reservePreferenceOrder("other", 0, busy), 0);
+        } else {
+            audit.execute("UPDATE gaiacpp_pending_signals SET started=datetime('now','-2 days')");
+        }
+        if (scenario == "late") {
+            const auto row = db.storeExperiencedTurn("late", "user", "Always use pytest.", std::nullopt);
+            EXPECT_FALSE(db.saveUserSignals("p", 0, "late", row, busy, order, UserPractice::reviewStored));
+        }
+        save("undo", "Undo my last preference.", {{"undo","",true,{}}});
+        EXPECT_TRUE(db.userSignals("p", 0).empty());
+        auto count = audit.prepare("SELECT count(*) FROM gaiacpp_pending_signals");
+        ASSERT_TRUE(count.step());
+        EXPECT_EQ(count.columnInt(0), scenario == "capacity" ? 511 : 0);
+    }
+}
+
+TEST(LearningRoutine, ADeletedChatReleasesItsInFlightPreferenceBeforeTheNextTurn) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    auto a = x.agent("deleted");
+    const std::string text = "Always use pytest here.";
+    x.mock.pushResponse(answer("Understood."));
+    const auto result = a->processQuery(text);
+    ASSERT_EQ(result.at("status"), "success");
+    Database db(x.home.memory());
+    const auto count = [&] {
+        auto q = db.prepare("SELECT count(*) FROM gaiacpp_pending_signals");
+        return q.step() ? q.columnInt(0) : -1;
+    };
+    ASSERT_EQ(count(), 1);
+    db.execute("INSERT INTO deleted_sessions VALUES('deleted','now')");
+    a->rememberTurn("deleted", text, result.at("result"), {{"steps",1},{"tokens",20}});
+    EXPECT_EQ(count(), 0);
+}
+
 TEST(LearningRoutine, ReservationsLeaveNoChoicesWhenCancelledErasedOrAbandoned) {
     Study s;
     auto& db = s.store;

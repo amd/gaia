@@ -1616,7 +1616,7 @@ void settleWithdrawals(Database& db, const std::string& scope, std::int64_t issu
 }  // namespace
 
 std::int64_t MemoryStore::reservePreferenceOrder(const std::string& scope, std::int64_t epoch,
-                                                 const std::vector<UserSignal>& signals) {
+                                                 const std::vector<UserSignal>& signals, SignalReview review) {
     if (scope.empty() || signals.empty() || signals.size() > 4) return 0;
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_, Transaction::Behavior::Immediate);
@@ -1633,8 +1633,24 @@ std::int64_t MemoryStore::reservePreferenceOrder(const std::string& scope, std::
     ensurePendingPreferences(*db_);
     // Owners normally clean up immediately. Bound abandoned reservations
     // after a crash. A missing ticket can never publish a late choice.
-    db_->execute("DELETE FROM gaiacpp_pending_signals WHERE started<datetime('now','-1 day') OR issued IN ("
-                 "SELECT DISTINCT issued FROM gaiacpp_pending_signals ORDER BY issued DESC LIMIT -1 OFFSET 511)");
+    // Interrupted requests may have left a conditional withdrawal in
+    // another window. Resolve it before choosing the target of a new undo.
+    // Use a single selection so the clock cannot expire more rows between
+    // collecting the affected scopes and removing the reservations.
+    std::map<std::string, std::int64_t> interrupted;
+    {
+        auto removed = db_->prepare(
+            "DELETE FROM gaiacpp_pending_signals WHERE started<datetime('now','-1 day') OR issued IN ("
+            "SELECT DISTINCT issued FROM gaiacpp_pending_signals ORDER BY issued DESC LIMIT -1 OFFSET 511) "
+            "RETURNING scope,issued");
+        while (removed.step()) {
+            const auto first = removed.columnInt64(1);
+            auto entry = interrupted.emplace(removed.columnText(0), first).first;
+            entry->second = std::min(entry->second, first);
+        }
+    }
+    if (!interrupted.empty() && db_->tableExists("gaiacpp_signal_order"))
+        for (const auto& [project, first] : interrupted) settleWithdrawals(*db_, project, first, review);
     for (const auto& s : signals) {
         if (s.slot.empty() || s.slot.size() > 32) return 0;
         const auto target = s.slot == "undo" ? undoTarget(*db_, scope, order) : 0;
@@ -1791,10 +1807,12 @@ bool MemoryStore::saveUserSignals(const std::string& scope, std::int64_t epoch, 
                      "ORDER BY issued DESC,request DESC LIMIT -1 OFFSET ?)")
             .bindAll(scope, s.slot, scope, s.slot, int(s.direct), s.direct ? 6 : 2).execute();
     }
-    if (reserved)
+    if (reserved) {
         db_->prepare("DELETE FROM gaiacpp_pending_signals WHERE scope=? AND issued=?")
             .bindAll(scope, issued).execute();
-    if (reserved && current) settleWithdrawals(*db_, scope, issued, review);
+        // A late completion can be the first to discover that it expired.
+        if (current || db_->changes()) settleWithdrawals(*db_, scope, issued, review);
+    }
     tx.commit();
     return current;
 }
