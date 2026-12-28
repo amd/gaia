@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from gaia.agents.base import file_snapshots
 from gaia.agents.tools.protected_folders import (
@@ -31,6 +31,7 @@ from .. import artifacts, session_git
 from ..database import ChatDatabase
 from ..dependencies import get_db, get_document_locks, require_session
 from ..models import WireModel
+from ..sse_handler import mcp_server_label
 
 logger = get_logger(__name__)
 
@@ -40,7 +41,11 @@ router = APIRouter(tags=["changes"])
 class UndoRequest(BaseModel):
     force: bool = Field(
         False,
-        description="Undo even files changed after the turn, losing those changes.",
+        description="Undo even files changed after the turn. Those versions are saved.",
+    )
+    original_paths: List[str] = Field(
+        default_factory=list,
+        description="For these recorded files only, restore the version from before the turn, or the chat, instead of the re-read one.",
     )
 
 
@@ -70,6 +75,16 @@ class UntrackedWork(WireModel):
     paths: List[str]
     #: Absent from turns recorded before it was kept.
     may_write: Optional[bool] = None
+    #: The call ended without saying whether it happened.
+    uncertain: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _name_the_connector(self):
+        """``mcp-slack: tool`` is recorded; the step list says Slack."""
+        server, sep, tool = self.detail.partition(": ")
+        if self.kind == "mcp" and sep:
+            self.detail = f"{mcp_server_label(server)}: {tool}"
+        return self
 
 
 class TurnFileChange(WireModel):
@@ -77,6 +92,7 @@ class TurnFileChange(WireModel):
     #: ``pending`` while the turn still runs.
     change: Literal["edited", "created", "deleted", "pending"]
     tool: Optional[str]
+    turn_start: Optional[Literal["restore", "remove"]] = None
 
 
 class TurnChanges(WireModel):
@@ -124,6 +140,8 @@ class UndoResult(WireModel):
     restored: List[str]
     removed: List[str]
     kept_folders: List[str]
+    #: Saved versions the undo did not put back.
+    kept_copies: List[str]
     untracked: List[UntrackedWork]
     incomplete: bool
 
@@ -135,6 +153,7 @@ class UndoAllResult(WireModel):
     restored: List[str]
     removed: List[str]
     kept_folders: List[str]
+    kept_copies: List[str]
     untracked: List[UntrackedWork]
     incomplete: bool
 
@@ -154,6 +173,7 @@ class ChatFileChange(WireModel):
     after_size: int
     message_ids: List[int]
     changed_since: Optional[str]
+    turn_start: Optional[Literal["restore", "remove"]] = None
 
 
 class ChangeTotals(WireModel):
@@ -382,7 +402,11 @@ async def undo_changes(
                 await asyncio.to_thread(_refuse_if_user_edited, session_id, mine)
             try:
                 return await asyncio.to_thread(
-                    file_snapshots.restore_turn, session_id, turn_id, body.force
+                    file_snapshots.restore_turn,
+                    session_id,
+                    turn_id,
+                    body.force,
+                    original_paths=body.original_paths,
                 )
             except file_snapshots.SnapshotError as e:
                 logger.warning("Undo of turn %s refused: %s", turn_id, e)
@@ -432,7 +456,10 @@ async def undo_session_changes(
                 await asyncio.to_thread(_refuse_if_user_edited, session_id, live)
             try:
                 return await asyncio.to_thread(
-                    file_snapshots.restore_session, session_id, body.force
+                    file_snapshots.restore_session,
+                    session_id,
+                    body.force,
+                    original_paths=body.original_paths,
                 )
             except file_snapshots.SnapshotError as e:
                 logger.warning("Undo all in session %s refused: %s", session_id, e)

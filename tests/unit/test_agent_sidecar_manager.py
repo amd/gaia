@@ -79,30 +79,13 @@ def test_gaia_spec_dev_src_dir_resolves_under_repo_root():
     assert builtin_specs()["gaia"].dev_src_dir == expected
 
 
-def test_real_gaia_spec_dev_spawn_has_nonempty_module_and_existing_app_dir(
-    monkeypatch,
-):
-    """Regression guard for #2441's misdiagnosis: the dev-mode spawn was NEVER
-    the source of the "Empty module name" crash (that was an invalid
-    PYTHON_KEYRING_BACKEND). Prove it here against the REAL builtin gaia spec —
-    the dev spawn always yields a non-empty import module and an app-dir that
-    exists on disk in a source checkout."""
+def test_flagship_in_dev_mode_requires_a_verified_native_binary(monkeypatch):
+    """A missing binary must not start uvicorn, including from a checkout."""
     monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
-    spec = builtin_specs()["gaia"]
-    # Non-empty import module (the value uvicorn __import__s).
-    module = spec.dev_module.split(":", 1)[0]
-    assert module, "dev_module import path must not be empty"
-    assert spec.dev_module == "server:app"
-
-    m = mgr.AgentSidecarManager(spec)
-    argv, kwargs = m.build_spawn_command(port=9127)
-    app_dir = Path(argv[argv.index("--app-dir") + 1])
-    assert app_dir == spec.dev_src_dir / spec.dev_app_dir
-    # In this source checkout the app-dir (and server.py) really exist.
-    assert app_dir.is_dir(), f"dev app-dir does not exist: {app_dir}"
-    assert (app_dir / "server.py").is_file()
-    # The module uvicorn loads is the non-empty top-level `server`, not empty.
-    assert "server:app" in argv and "" not in argv
+    monkeypatch.setattr(mgr.fetch, "verified_native_flagship", lambda: None)
+    manager = mgr.AgentSidecarManager(builtin_specs()["gaia"])
+    with pytest.raises(SidecarSpawnError, match="gaiacpp.*gaia init"):
+        manager.build_spawn_command(port=9127)
 
 
 # ---------------------------------------------------------------------------
@@ -156,8 +139,16 @@ _TOY_SPEC = AgentSidecarSpec(
 )
 
 
-def _gaia_spec_with_src(src_dir: Path) -> AgentSidecarSpec:
-    return dataclasses.replace(builtin_specs()["gaia"], dev_src_dir=src_dir)
+def _python_spec():
+    """Non-flagship Hub agents retain the Python dev and release launch paths.
+
+    Reuse GAIA's token and API contract to exercise the same manager branches.
+    """
+    return dataclasses.replace(builtin_specs()["gaia"], agent_id="python-fixture")
+
+
+def _python_spec_with_src(src_dir: Path) -> AgentSidecarSpec:
+    return dataclasses.replace(_python_spec(), dev_src_dir=src_dir)
 
 
 def test_find_free_port_never_4001():
@@ -203,14 +194,14 @@ def test_user_mode_spawn_command_uses_fetched_binary(monkeypatch, tmp_path):
         version = "0.6.0"
 
     monkeypatch.setattr(mgr.fetch, "fetch_binary", lambda **kw: _Res())
-    m = mgr.AgentSidecarManager(builtin_specs()["gaia"])
+    m = mgr.AgentSidecarManager(_python_spec())
     argv, kwargs = m.build_spawn_command(port=9123)
     assert argv[0] == str(fake_binary)
     assert "4001" not in argv
 
     # The binary's own `serve` parser must accept every argument the daemon
     # passes; a mismatch exits the sidecar with code 2 at spawn.
-    server = pytest.importorskip("gaiapy.server")
+    server = pytest.importorskip("gaia_reference.server")
     sidecar_parser = argparse.ArgumentParser()
     server._add_serve_args(sidecar_parser)
     parsed = sidecar_parser.parse_args(argv[1:])
@@ -225,7 +216,7 @@ def test_user_mode_fetch_failure_raises_with_remedy(monkeypatch):
         raise RuntimeError("placeholder sha256")
 
     monkeypatch.setattr(mgr.fetch, "fetch_binary", _boom)
-    m = mgr.AgentSidecarManager(builtin_specs()["gaia"])
+    m = mgr.AgentSidecarManager(_python_spec())
     with pytest.raises(SidecarSpawnError, match="GAIA_GAIA_AGENT_MODE=dev"):
         m.build_spawn_command(port=9123)
 
@@ -240,14 +231,14 @@ def test_user_mode_failure_names_working_remedies(monkeypatch):
         raise RuntimeError("cannot read the sidecar binary lock at /x")
 
     monkeypatch.setattr(mgr.fetch, "fetch_binary", _boom)
-    m = mgr.AgentSidecarManager(builtin_specs()["gaia"])
+    m = mgr.AgentSidecarManager(_python_spec())
     with pytest.raises(SidecarSpawnError) as exc_info:
         m.build_spawn_command(port=9123)
     msg = str(exc_info.value)
     # Working remedies, spec-driven.
-    assert "Install 'gaia'" in msg
+    assert "no 'python-fixture' download" in msg
     assert "Agent Hub" not in msg
-    assert "`gaia init`" in msg  # headless CLI path for the flagship
+    assert "`gaia init`" not in msg
     assert "GAIA_GAIA_AGENT_MODE=dev" in msg
     assert "Sidecar logs:" in msg
     assert "https://amd-gaia.ai/docs/guides/gaia" in msg
@@ -324,9 +315,7 @@ def test_user_mode_spawns_hub_installed_binary_despite_placeholder_lock(
             }
         )
     )
-    m = mgr.AgentSidecarManager(
-        builtin_specs()["gaia"], cache_dir=cache, lock_path=lock
-    )
+    m = mgr.AgentSidecarManager(_python_spec(), cache_dir=cache, lock_path=lock)
     argv, kwargs = m.build_spawn_command(port=9126)
     assert argv[0] == str(binary)
     assert "--port" in argv and "9126" in argv
@@ -336,7 +325,7 @@ def test_dev_mode_spawn_command_is_uvicorn_app_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
     src = tmp_path / "gaia"
     (src / "packaging").mkdir(parents=True)
-    m = mgr.AgentSidecarManager(_gaia_spec_with_src(src))
+    m = mgr.AgentSidecarManager(_python_spec_with_src(src))
     argv, kwargs = m.build_spawn_command(port=9124)
     assert argv[0] == sys.executable
     assert "uvicorn" in argv
@@ -354,7 +343,7 @@ def test_dev_mode_spawn_command_is_uvicorn_app_dir(monkeypatch, tmp_path):
 
 def test_dev_mode_missing_src_dir_raises(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
-    m = mgr.AgentSidecarManager(_gaia_spec_with_src(tmp_path / "does-not-exist"))
+    m = mgr.AgentSidecarManager(_python_spec_with_src(tmp_path / "does-not-exist"))
     with pytest.raises(SidecarSpawnError, match="uv pip install -e"):
         m.build_spawn_command(port=9125)
 
@@ -363,7 +352,7 @@ def test_spawn_port_4001_rejected(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
     src = tmp_path / "gaia"
     (src / "packaging").mkdir(parents=True)
-    m = mgr.AgentSidecarManager(_gaia_spec_with_src(src))
+    m = mgr.AgentSidecarManager(_python_spec_with_src(src))
     with pytest.raises(ValueError, match="4001"):
         m.build_spawn_command(port=4001)
 
@@ -401,7 +390,7 @@ def _install_fake_spawn(monkeypatch, tmp_path, *, spec=None, version_payload=Non
     monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
     src = tmp_path / "gaia"
     (src / "packaging").mkdir(parents=True)
-    spec = spec or _gaia_spec_with_src(src)
+    spec = spec or _python_spec_with_src(src)
     captured = {"popen_kwargs": None, "atexit": []}
 
     def _fake_popen(argv, **kwargs):
@@ -462,7 +451,7 @@ def test_dev_mode_delivers_secret_via_0600_file_never_env(monkeypatch, tmp_path)
     # #2149: dev mode runs from source (which reads the secret file), so the
     # token reaches the sidecar as a 0600 owner-only file — its PATH is in the
     # env, the secret itself is not, and it never appears on the command line.
-    spec = builtin_specs()["gaia"]
+    spec = _python_spec()
     monkeypatch.delenv(spec.token_env_var, raising=False)
     m, captured = _install_fake_spawn(monkeypatch, tmp_path)
     m.start()
@@ -485,7 +474,7 @@ def test_dev_mode_delivers_secret_via_0600_file_never_env(monkeypatch, tmp_path)
 def test_secret_file_is_removed_on_shutdown(monkeypatch, tmp_path):
     # The 0600 file must not outlive the sidecar — removal hangs off the same
     # shutdown/reap path that tree-kills the process (atexit covers crashes).
-    spec = builtin_specs()["gaia"]
+    spec = _python_spec()
     m, captured = _install_fake_spawn(monkeypatch, tmp_path)
     m.start()
     secret_path = Path(captured["popen_kwargs"]["env"][spec.token_file_env_var])
@@ -519,7 +508,7 @@ def _install_fake_user_spawn(monkeypatch, tmp_path, *, version):
     monkeypatch.setattr(mgr.atexit, "register", lambda fn: None)
     monkeypatch.setattr(mgr.atexit, "unregister", lambda fn: None)
     m = mgr.AgentSidecarManager(
-        builtin_specs()["gaia"], cache_dir=tmp_path, log_dir=tmp_path / "logs"
+        _python_spec(), cache_dir=tmp_path, log_dir=tmp_path / "logs"
     )
     monkeypatch.setattr(
         m,
@@ -538,7 +527,7 @@ def test_user_mode_new_binary_negotiates_file_delivery(monkeypatch, tmp_path):
     # not the runtime /version probe (which answers only after spawn).
     m, captured = _install_fake_user_spawn(monkeypatch, tmp_path, version="0.6.0")
     m.start()
-    spec = builtin_specs()["gaia"]
+    spec = _python_spec()
     env = captured["popen_kwargs"]["env"]
     assert m.secret_delivery == "file"
     assert spec.token_file_env_var in env
@@ -557,7 +546,7 @@ def test_user_mode_binary_older_than_file_delivery_is_refused(monkeypatch, tmp_p
 
 def test_a_spec_without_a_secret_file_contract_is_refused(monkeypatch, tmp_path):
     spec = dataclasses.replace(
-        _gaia_spec_with_src(tmp_path / "gaia"), secret_file_min_version=None
+        _python_spec_with_src(tmp_path / "gaia"), secret_file_min_version=None
     )
     m, captured = _install_fake_spawn(monkeypatch, tmp_path, spec=spec)
     with pytest.raises(SidecarSpawnError, match="no secret-file"):
@@ -632,7 +621,7 @@ def test_version_major_mismatch_raises(monkeypatch, tmp_path):
     monkeypatch.setattr(mgr.atexit, "register", lambda fn: None)
 
     m = mgr.AgentSidecarManager(
-        _gaia_spec_with_src(src),
+        _python_spec_with_src(src),
         cache_dir=tmp_path,
         log_dir=tmp_path / "logs",
         expected_api_version="2.0",
@@ -696,7 +685,7 @@ def test_health_rejects_foreign_server_on_port(monkeypatch, tmp_path):
     monkeypatch.setattr(mgr.os, "killpg", lambda *a: None, raising=False)
     monkeypatch.setattr(mgr.os, "getpgid", lambda pid: pid, raising=False)
     m = mgr.AgentSidecarManager(
-        _gaia_spec_with_src(src),
+        _python_spec_with_src(src),
         cache_dir=tmp_path,
         log_dir=tmp_path / "logs",
         health_timeout=0.3,
@@ -721,7 +710,7 @@ def test_pinned_version_with_missing_apiversion_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(mgr.os, "killpg", lambda *a: None, raising=False)
     monkeypatch.setattr(mgr.os, "getpgid", lambda pid: pid, raising=False)
     m = mgr.AgentSidecarManager(
-        _gaia_spec_with_src(src),
+        _python_spec_with_src(src),
         cache_dir=tmp_path,
         log_dir=tmp_path / "logs",
         expected_api_version="1.0",
@@ -761,7 +750,7 @@ def test_concurrent_start_spawns_only_one_sidecar(monkeypatch, tmp_path):
     monkeypatch.setattr(mgr.atexit, "register", lambda fn: None)
     monkeypatch.setattr(mgr.atexit, "unregister", lambda fn: None)
     m = mgr.AgentSidecarManager(
-        _gaia_spec_with_src(src), cache_dir=tmp_path, log_dir=tmp_path / "logs"
+        _python_spec_with_src(src), cache_dir=tmp_path, log_dir=tmp_path / "logs"
     )
     monkeypatch.setattr(
         m,
@@ -826,7 +815,7 @@ def test_start_retries_on_early_exit_then_succeeds(monkeypatch, tmp_path):
     monkeypatch.setattr(mgr.os, "getpgid", lambda pid: pid, raising=False)
 
     m = mgr.AgentSidecarManager(
-        _gaia_spec_with_src(src), cache_dir=tmp_path, log_dir=tmp_path / "logs"
+        _python_spec_with_src(src), cache_dir=tmp_path, log_dir=tmp_path / "logs"
     )
     monkeypatch.setattr(
         m,
@@ -862,7 +851,7 @@ def test_start_does_not_retry_on_health_timeout(monkeypatch, tmp_path):
     monkeypatch.setattr(mgr.os, "getpgid", lambda pid: pid, raising=False)
 
     m = mgr.AgentSidecarManager(
-        _gaia_spec_with_src(src),
+        _python_spec_with_src(src),
         cache_dir=tmp_path,
         log_dir=tmp_path / "logs",
         health_timeout=0.3,
@@ -892,7 +881,7 @@ def test_a_failed_start_names_its_saved_problem_report(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
     m = mgr.AgentSidecarManager(
-        _gaia_spec_with_src(tmp_path / "missing"), cache_dir=tmp_path
+        _python_spec_with_src(tmp_path / "missing"), cache_dir=tmp_path
     )
 
     with pytest.raises(SidecarSpawnError) as caught:
@@ -1056,7 +1045,7 @@ def test_every_builtin_sidecar_launch_carries_the_token_file(
 def _registry_around(m):
     from gaia.daemon.sidecars.registry import SidecarRegistry
 
-    reg = SidecarRegistry({"gaia": m.spec})
+    reg = SidecarRegistry({m.spec.agent_id: m.spec})
     reg._manager_factory = lambda spec, **kwargs: m
     return reg
 
@@ -1069,7 +1058,9 @@ def test_a_dev_caller_reattaches_to_a_running_gaiacpp(monkeypatch, tmp_path):
     monkeypatch.setattr(fetch, "chosen_flagship", lambda: fetch.NATIVE_FLAGSHIP)
     monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
     monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
-    m, captured = _install_fake_spawn(monkeypatch, tmp_path)  # caller env is "dev"
+    m, captured = _install_fake_spawn(
+        monkeypatch, tmp_path, spec=builtin_specs()["gaia"]
+    )  # caller env is "dev"
     reg = _registry_around(m)
     checkout = str(m.spec.dev_src_dir)
 
@@ -1092,15 +1083,18 @@ def test_a_python_dev_sidecar_still_refuses_another_mode_or_checkout(
     reg = _registry_around(m)
     checkout = str(m.spec.dev_src_dir)
 
-    first = reg.ensure("gaia", mode="dev", dev_src_dir=checkout)
+    first = reg.ensure(m.spec.agent_id, mode="dev", dev_src_dir=checkout)
     assert "uvicorn" in captured["argv"]
-    assert reg.ensure("gaia", mode="dev", dev_src_dir=checkout)["pid"] == first["pid"]
+    assert (
+        reg.ensure(m.spec.agent_id, mode="dev", dev_src_dir=checkout)["pid"]
+        == first["pid"]
+    )
 
     with pytest.raises(ModeConflictError, match="'dev' mode but 'user'"):
-        reg.ensure("gaia", mode="user")
-    elsewhere = tmp_path / "other" / "hub" / "agents" / "gaia" / "python"
+        reg.ensure(m.spec.agent_id, mode="user")
+    elsewhere = tmp_path / "other" / "hub" / "agents" / m.spec.agent_id / "python"
     with pytest.raises(ModeConflictError, match="not the caller's checkout"):
-        reg.ensure("gaia", mode="dev", dev_src_dir=str(elsewhere))
+        reg.ensure(m.spec.agent_id, mode="dev", dev_src_dir=str(elsewhere))
 
 
 def test_native_flagship_forwards_saved_feature_tier_unless_env_wins(
@@ -1141,7 +1135,7 @@ def test_native_flagship_forwards_saved_feature_tier_unless_env_wins(
 
 @pytest.mark.parametrize(
     "requested, program",
-    [(None, "gaiacpp"), ("gaiapy", "gaiapy"), ("gaiacpp", "gaiacpp")],
+    [(None, "gaiacpp"), ("gaiapy", "gaiacpp"), ("gaiacpp", "gaiacpp")],
 )
 def test_the_flagship_starts_on_the_requested_program_and_records_it(
     monkeypatch, tmp_path, requested, program
@@ -1154,7 +1148,7 @@ def test_the_flagship_starts_on_the_requested_program_and_records_it(
     monkeypatch.setattr(fetch, "chosen_flagship", lambda: fetch.NATIVE_FLAGSHIP)
     monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
     monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
-    m, _ = _install_fake_spawn(monkeypatch, tmp_path)
+    m, _ = _install_fake_spawn(monkeypatch, tmp_path, spec=builtin_specs()["gaia"])
     m.resolved_mode = m.mode
     m.requested_program = requested
 
@@ -1198,6 +1192,22 @@ def _use_users_server(monkeypatch, url="http://10.0.0.5:13305", key="users-key")
     )
 
 
+def _helper_environment():
+    from gaia.browser.driver import installed
+
+    env = {
+        "GAIA_SKILL_PYTHON": sys.executable,
+        "GAIA_MAIL_PYTHON": sys.executable,
+        "GAIA_DATA_PYTHON": sys.executable,
+        "GAIA_MEDIA_PYTHON": sys.executable,
+    }
+    if installed():
+        env["GAIA_BROWSER_PYTHON"] = sys.executable
+    if sys.platform == "linux":
+        env["GAIA_WORKSPACE_PYTHON"] = sys.executable
+    return env
+
+
 def test_gaiacpp_gets_the_key_of_the_users_own_lemonade_with_its_address(
     monkeypatch, tmp_path
 ):
@@ -1205,6 +1215,7 @@ def test_gaiacpp_gets_the_key_of_the_users_own_lemonade_with_its_address(
     _use_users_server(monkeypatch)
     _argv, kwargs = m.build_spawn_command(port=45678)
     assert kwargs["env"] == {
+        **_helper_environment(),
         "LEMONADE_BASE_URL": "http://10.0.0.5:13305/api/v1",
         "LEMONADE_API_KEY": "users-key",
         "GAIA_LEMONADE_EMBEDDED": "",
@@ -1226,9 +1237,9 @@ def test_gaiacpp_is_restarted_once_gaia_uses_another_server(monkeypatch, tmp_pat
 
 def test_gaiacpp_gets_no_key_without_a_saved_one(monkeypatch, tmp_path):
     m = _native_manager(monkeypatch, tmp_path)
-    assert m.build_spawn_command(port=45678)[1] == {}
+    assert m.build_spawn_command(port=45678)[1].get("env", {}) == _helper_environment()
     _use_users_server(monkeypatch, key="")
-    assert m.build_spawn_command(port=45678)[1] == {}
+    assert m.build_spawn_command(port=45678)[1].get("env", {}) == _helper_environment()
     assert not m.uses_ignored_lemonade
 
 
@@ -1236,7 +1247,7 @@ def test_the_users_own_lemonade_key_in_the_environment_wins(monkeypatch, tmp_pat
     m = _native_manager(monkeypatch, tmp_path)
     _use_users_server(monkeypatch)
     monkeypatch.setenv("LEMONADE_API_KEY", "from-the-shell")
-    assert m.build_spawn_command(port=45678)[1] == {}
+    assert m.build_spawn_command(port=45678)[1].get("env", {}) == _helper_environment()
     # GAIA's own export is not the user's key: the saved one still goes.
     monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
     assert (

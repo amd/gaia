@@ -59,6 +59,10 @@ export function permissionRequestNotification(
             : event.always_label,
         changesScope: !rerunQuestion && typeof event.changes_scope === 'string' && event.changes_scope ? event.changes_scope : undefined,
         toolLabel: event.tool_label || undefined,
+        // Which connector an MCP call reaches, so the card names it instead of the raw id.
+        mcpServer: event.mcp_server,
+        mcpServerLabel: event.mcp_server_label,
+        mcpTool: event.mcp_tool,
         risk: typeof event.risk === 'string' ? event.risk : undefined,
         rerunQuestion,
         autoReason: typeof event.auto_reason === 'string' && event.auto_reason.trim() ? event.auto_reason.trim() : undefined,
@@ -131,6 +135,8 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     };
     // A forget result names the memory its call only identified by id.
     if (event.narration) updates.narration = event.narration;
+    // Sent only to take a private memory's text off the step.
+    if (event.detail) updates.detail = event.detail;
     const denied = denial(event);
     if (denied) updates[denied] = true;
     if ((event.status ?? (event.data as { status?: unknown } | undefined)?.status) === 'skipped') updates.skipped = true;

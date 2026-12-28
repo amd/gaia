@@ -10,27 +10,37 @@ icon: "diagram-project"
 ## 21.1 Multi-Mixin Agent
 
 ```python
-from gaia.agents.base.agent import Agent
+from pathlib import Path
+
 from gaia.agents.base.api_agent import ApiAgent
-from gaia.agents.tools.file_monitor_tools import FileToolsMixin
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
 from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.agents.tools.shell_tools import ShellToolsMixin
+from gaia.rag.sdk import RAGConfig, RAGSDK
+from gaia.security import PathValidator
 
 # ApiAgent already subclasses Agent, so there's no need to list Agent again.
 class MultiToolAgent(
     ApiAgent,
-    FileToolsMixin,         # add_watch_directory (file watching)
     FileSearchToolsMixin,   # read_file / write_file / search_*
     RAGToolsMixin,
     ShellToolsMixin,
 ):
     """Agent combining multiple tool sets."""
 
+    def __init__(self, **kwargs):
+        folders = [str(Path.cwd())]
+        self.path_validator = PathValidator(allowed_paths=folders)
+        self.rag = RAGSDK(RAGConfig(allowed_paths=folders))
+        self.indexed_files = set()
+        self.max_chunks = 5
+        self.current_session = None
+        self.session_manager = None
+        super().__init__(**kwargs)
+
     def _get_system_prompt(self) -> str:
         return """You are a versatile assistant with access to:
         - File operations (read, write, search) via FileSearchToolsMixin
-        - Directory watching via FileToolsMixin
         - Document search (RAG)
         - Shell commands
 
@@ -41,9 +51,9 @@ class MultiToolAgent(
         return AgentConsole()
 
     def _register_tools(self):
-        # Tools from all mixins are available
-        # Add custom tools here if needed
-        pass
+        self.register_file_search_tools()
+        self.register_rag_tools()
+        self.register_shell_tools()
 
     # API integration
     def get_model_id(self) -> str:

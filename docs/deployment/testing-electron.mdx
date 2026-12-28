@@ -57,6 +57,8 @@ All Electron tests live under `tests/electron/`. Shared setup is in `tests/elect
 3. **test-apps-integration** - the Agent UI process manager and notification service suites
 4. **test-sigterm-quit** - launches the real Electron on Linux and macOS and checks SIGTERM quits it
 
+`.github/workflows/test_pane_agent.yml` runs when `cpp/` or the browser pane changes. It builds `gaiacpp` and has it open pages in the real browser pane, with a scripted model in place of an LLM.
+
 ## Debugging Tests
 
 ```bash

@@ -16,6 +16,7 @@ import httpcore
 import httpx
 
 from gaia.llm.stream_watchdog import _POLL_INTERVAL, ByteActivity
+from gaia.this_pc import follows_proxy
 from gaia.tls import blocking_verify
 
 
@@ -147,7 +148,22 @@ class _ActivityTransport(httpx.BaseTransport):
 def activity_http_client(activity: ByteActivity, base_url: str) -> httpx.Client:
     """An ``httpx.Client`` for the OpenAI SDK at *base_url* that feeds
     *activity* and whose reads end once *activity* is aborted."""
-    transport = httpx.HTTPTransport(verify=blocking_verify(base_url))
+    client = httpx.Client(
+        verify=blocking_verify(base_url),
+        follow_redirects=True,
+        trust_env=follows_proxy(base_url),
+    )
+    client._transport = _watched(client._transport, activity)
+    # One transport per proxy the environment names; None means "no proxy".
+    client._mounts = {
+        pattern: transport and _watched(transport, activity)
+        for pattern, transport in client._mounts.items()
+    }
+    return client
+
+
+def _watched(transport: httpx.BaseTransport, activity: ByteActivity):
+    """*transport* reporting to *activity*, its reads ending once that is aborted."""
     pool = getattr(transport, "_pool", None)
     if not isinstance(getattr(pool, "_network_backend", None), httpcore.NetworkBackend):
         raise RuntimeError(
@@ -158,7 +174,4 @@ def activity_http_client(activity: ByteActivity, base_url: str) -> httpx.Client:
             "https://github.com/amd/gaia/issues."
         )
     pool._network_backend = _AbortableBackend(pool._network_backend, activity)
-    return httpx.Client(
-        transport=_ActivityTransport(transport, activity),
-        follow_redirects=True,
-    )
+    return _ActivityTransport(transport, activity)

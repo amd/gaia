@@ -249,16 +249,22 @@ constexpr const char* kSnapshotJs = R"JS(
     const rec = { ref, role, name };
     if (href) rec.href = href;
     if (isDisabled(el)) rec.disabled = true;
-    if (el.checked) rec.checked = true;
+    if (el.checked || el.getAttribute('aria-checked') === 'true') rec.checked = true;
+    if (el.getAttribute('aria-selected') === 'true') rec.selected = true;
     if (tag === 'input' || tag === 'textarea') {
       const v = clean(el.value);
       const noisy = rec.role === 'password' || rec.role === 'checkbox' || rec.role === 'radio';
       if (v && !noisy) rec.value = v;
     }
+    if (tag === 'select') {
+      rec.options = Array.from(el.options).slice(0, 8).map((o) => clean(o.label || o.value));
+      rec.more_options = el.options.length - rec.options.length;
+      rec.value = Array.from(el.selectedOptions).slice(0, 8).map((o) => clean(o.label || o.value)).join(', ');
+    }
     elements.push(rec);
   }
   const rawText = squash(((document.body && document.body.innerText) || '') + ' ' + shadowText(document));
-  return {
+  const page = {
     url: window.location.href,
     title: document.title || '',
     elements,
@@ -266,6 +272,76 @@ constexpr const char* kSnapshotJs = R"JS(
     text: rawText.slice(0, maxTextChars),
     text_truncated: rawText.length > maxTextChars,
   };
+  // What scrolled: the page, or the largest box in it, as SCROLL_JS in input.cjs picks it.
+  const scroller = () => {
+    if (window.scrollY > 0) return document.body;
+    // The page scrolls before any box in it, so a scrolled box is only a sidebar.
+    const root = document.documentElement;
+    const locked = [root, document.body].some((el) => /hidden|clip/.test(window.getComputedStyle(el).overflowY));
+    if (!locked && root.scrollHeight > window.innerHeight + 1) return null;
+    let box = null;
+    for (const el of document.querySelectorAll('*')) {
+      if (el.scrollHeight <= el.clientHeight || el.clientHeight <= window.innerHeight / 2) continue;
+      if (!/auto|scroll/.test(window.getComputedStyle(el).overflowY)) continue;
+      if (!box || el.clientWidth * el.clientHeight > box.clientWidth * box.clientHeight) box = el;
+    }
+    return box && box.scrollTop > 0 ? box : null;
+  };
+  const scrolled = page.text_truncated ? scroller() : null;
+  if (scrolled) {
+    const range = document.createRange();
+    const isAbove = (node, at) => {
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      const r = range.getBoundingClientRect();
+      return r.height > 0 && r.bottom <= 0;
+    };
+    const maxPinnedChars = 1000;
+    // Room for the spaces at both ends, which are trimmed.
+    const below = { text: '', max: maxTextChars + 2, last: null };
+    const pinned = { text: '', max: maxPinnedChars + 2, last: null };
+    const add = (into, node) => {
+      if (into.text.length > into.max || !node.data.trim()) return;
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      if ((r.width < 1 && r.height < 1) || r.bottom <= 0) return;
+      if (into === pinned && r.top >= window.innerHeight) return;
+      if (window.getComputedStyle(node.parentElement || node.getRootNode().host).visibility === 'hidden') return;
+      let from = 0;
+      if (r.top < 0) {
+        let end = node.length - 1;
+        while (from < end) {
+          const mid = (from + end) >> 1;
+          if (isAbove(node, mid)) from = mid + 1; else end = mid;
+        }
+      }
+      const last = into.last;
+      const joined = last && Math.abs(last.top - r.top) < last.height && Math.abs(r.left - last.right) < 1;
+      into.text = (into.text + (joined ? '' : ' ') + node.data.slice(from)).replace(/\s+/g, ' ');
+      into.last = r;
+    };
+    const walk = (node, into) => {
+      if (into.text.length > into.max || (node === scrolled && into === pinned)) return;
+      if (node.nodeType === Node.TEXT_NODE) { add(into, node); return; }
+      if (node.nodeType === Node.ELEMENT_NODE && node !== scrolled) {
+        const position = window.getComputedStyle(node).position;
+        if (position === 'fixed' || position === 'sticky') into = pinned;
+      }
+      const slotted = node.tagName === 'SLOT' ? node.assignedNodes() : [];
+      for (const child of slotted.length ? slotted : (node.shadowRoot || node).childNodes) walk(child, into);
+    };
+    walk(scrolled, below);
+    if (scrolled !== document.body) walk(document.body, pinned);
+    page.page_start = page.text;
+    page.scrolled = true;
+    const text = squash(below.text);
+    page.text = text.slice(0, maxTextChars);
+    page.text_truncated = text.length > maxTextChars;
+    const pinnedText = squash(pinned.text);
+    page.pinned_text = pinnedText.slice(0, maxPinnedChars);
+    page.pinned_truncated = pinnedText.length > maxPinnedChars;
+  }
+  return page;
 }
 )JS";
 
@@ -299,15 +375,23 @@ constexpr const char* kFindJs = R"JS(
 }
 )JS";
 
+json cancelledLogin(const std::string& lastUrl) {
+    return {{"status", "ok"}, {"resumed", false}, {"cancelled", true}, {"url", lastUrl}};
+}
+
 class BridgeHttpError : public std::runtime_error {
 public:
-    BridgeHttpError(std::string code, const std::string& message)
-        : std::runtime_error(message), code_(std::move(code)) {}
+    BridgeHttpError(std::string code, const std::string& message, bool unanswered = false)
+        : std::runtime_error(message), code_(std::move(code)), unanswered_(unanswered) {}
 
     const std::string& code() const noexcept { return code_; }
 
+    /// The desktop app got the request, or may have, and no reply came back.
+    bool unanswered() const noexcept { return unanswered_; }
+
 private:
     std::string code_;
+    bool unanswered_;
 };
 
 /// Page or model text for an approval card: one line, in quotes it can't close, cut to 80 characters.
@@ -861,7 +945,8 @@ void BrowserPaneSession::checkInternetPolicy(const std::string& url) const {
     }
 }
 
-json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec) const {
+json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec,
+                                    bool cancellable) const {
     const auto disc = discoverBrowserPane();
     if (!disc) {
         throw std::runtime_error(
@@ -871,19 +956,127 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(disc->port);
     cfg.timeoutSec = timeoutSec;
     cfg.connectTimeoutSec = connectTimeoutSec;
-    cfg.cancelCheck = cancelCheck_;
+    if (cancellable) cfg.cancelCheck = cancelCheck_;
 
     HttpClient client(cfg);
     HttpHeaders headers = {
         {"Authorization", "Bearer " + disc->token},
         {"Content-Type", "application/json"},
     };
+    // Going back is a step on the page too; a step already done stays done whatever follows.
+    const bool acts = op == "act" || op == "navigate";
+    const Sent before = sent_;
+    if (acts && before == Sent::Nothing) sent_ = Sent::Maybe;
     try {
         HttpResponse res = client.post("/v1/" + op, body.dump(), headers, timeoutSec, connectTimeoutSec);
-        return res.body.empty() ? json::object() : json::parse(res.body);
+        json reply = res.body.empty() ? json::object() : json::parse(res.body);
+        // A batch reports only one outcome to Undo. A reply from the desktop
+        // can still say that it did not hear back from the page.
+        if (acts && reply.is_object() && !reply.empty() && !reply.value("uncertain", false)) sent_ = Sent::All;
+        return reply;
+    } catch (const HttpCancelledError&) {
+        throw;
     } catch (const HttpError& e) {
-        throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e));
+        // The app turned it down, or was never asked; a server error or a lost reply says neither.
+        const bool refused = e.status() > 0 && e.status() < 500;
+        const bool reached = e.transport() != TransportFailure::ConnectFailed && e.transport() != TransportFailure::BadAddress;
+        if (acts && (refused || !reached)) sent_ = before;
+        throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e), e.status() == 0 && reached);
     }
+}
+
+json BrowserPaneSession::runStep(const std::function<json()>& step) {
+    sent_ = Sent::Nothing;
+    json out;
+    try {
+        out = step();
+    } catch (const std::exception& e) {
+        out = {{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
+    }
+    if (sent_ == Sent::Maybe) out["uncertain"] = true;
+    if (sent_ == Sent::All && out.value("status", "") == "error") out["acted"] = true;
+    // A batch reports the step it stopped at instead of failing.
+    if (sent_ == Sent::Nothing && out.contains("stopped_reason")) out["acted"] = false;
+    return out;
+}
+
+json BrowserPaneSession::postStep(const std::string& op, const json& body) const {
+    try {
+        const json reply = postBridge(op, body);
+        if (reply.is_object() && !reply.empty()) return reply;
+    } catch (const BridgeHttpError& e) {
+        if (!e.unanswered()) throw;
+    } catch (const HttpCancelledError&) {
+    } catch (const json::exception&) {
+    }
+    return {{"uncertain", true}};
+}
+
+json BrowserPaneSession::postAct(const json& action, const json& target, const std::vector<std::string>& origins) const {
+    return postStep("act", {
+        {"sessionId", requireSessionId()},
+        {"tabId", nullptr},
+        {"action", action},
+        {"target", target},
+        {"allowedOrigins", json(origins)},
+    });
+}
+
+json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did) {
+    const bool uncertain = reply.value("uncertain", false);
+    const std::string part = reply.value("did", "");
+    std::string next;
+    if (reply.contains("after") && reply["after"].is_array()) {
+        for (const auto& line : reply["after"]) next += " " + line.get<std::string>();
+    }
+
+    json out;
+    bool approvalNeeded = reply.contains("blockedUrl") || reply.value("openedUnapproved", false);
+    if (reply.contains("blockedUrl")) next += " To open it, call browser_open with the address in blocked_url, which asks the user first.";
+    if (reply.contains("dialog") && reply["dialog"].is_object()) {
+        const json& box = reply["dialog"];
+        const std::string words = box.value("message", "");
+        next += " The page now shows a box" + (words.empty() ? std::string() : " that says " + quotedForCard(words)) +
+                ". GAIA can't answer it, and it closes unanswered when this turn ends. If it asks a question, tell "
+                "the user to do this step themselves in the browser pane.";
+    } else {
+        try {
+            out = takeSnapshot("Observing page...");
+        } catch (const BridgeHttpError& e) {
+            approvalNeeded = approvalNeeded || e.code() == "off_scope" || e.code() == "blocked_navigation";
+            if (e.code() != "off_scope") {
+                next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+                if (e.code() == "blocked_navigation") {
+                    next += " To open that address, call browser_open with it, which asks the user first.";
+                }
+            } else if (next.find(" The page is now on ") == std::string::npos) {
+                next += " The page is now on a site the user hasn't approved, so nothing on it was read. To read it, call "
+                        "browser_snapshot, which asks the user first.";
+            }
+        } catch (const std::exception& e) {
+            next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+        }
+    }
+    if (!uncertain && part.empty() && next.empty() && !approvalNeeded) return out;
+
+    if (!out.is_object()) out = {{"status", "ok"}, {"page_read", false}};
+    if (const json sent = reply.value("pressed", json::array()); !sent.empty()) {
+        out["already_pressed"] = sent;
+        std::lock_guard<std::mutex> lock(mu_);
+        pressed_ = sent;
+    }
+    out["acted"] = true;
+    if (uncertain) out["uncertain"] = true;
+    if (!part.empty()) out["partial"] = true;
+    if (approvalNeeded) out["approval_needed"] = true;
+    if (reply.contains("blockedUrl")) out["blocked_url"] = reply["blockedUrl"];
+    out["message"] =
+        uncertain ? "This step was sent but not confirmed, so it may have been done. Don't do it "
+                    "again unless the page shows it wasn't." + next
+        : !part.empty() ? "Only part of this step was done. " + part + next +
+                              " Don't start it again: read the page and do only what is missing."
+                        : did + next + " This step is done; don't do it again.";
+    return out;
 }
 
 json BrowserPaneSession::showPane() {
@@ -900,6 +1093,27 @@ json BrowserPaneSession::showPane() {
         {"tab_count", tabCount},
         {"message", "GAIA Browser pane is open beside this chat."},
     };
+}
+
+std::string BrowserPaneSession::openRefusal(const std::string& rawUrl) const {
+    try {
+        const std::string url = normalizeBrowserUrl(rawUrl);
+        checkInternetPolicy(url);
+        return postBridge("checkUrl", {{"url", url}}).value("refusal", "");
+    } catch (const BridgeHttpError& e) {
+        if (e.code() == "unknown_op") return "";  // an older desktop app refuses only when it opens the page
+        return e.what();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
+std::string BrowserPaneSession::linkTarget(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto meta = lookupRefMetaLocked(ref);
+    if (!meta) return "";
+    const std::string scheme = detail::lowerAscii(meta->href.substr(0, meta->href.find(':')));
+    return scheme == "http" || scheme == "https" || scheme == "file" ? meta->href : "";
 }
 
 json BrowserPaneSession::openUrl(const std::string& rawUrl) {
@@ -1097,10 +1311,19 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         refMeta_ = std::move(nextMeta);
         if (!url.empty() && url != lastSnapshotUrl_) {
             lastSnapshotUrl_ = url;
+            pagesSeen_.clear();
             lastClickUrl_.clear();
             lastClickSlot_.clear();
             sameSlotClickStreak_ = 0;
         }
+        // Scrolling shows other text, but it isn't a new page.
+        std::string shows = merged.value("page_start", merged.value("text", ""));
+        for (const auto& el : merged["elements"]) {
+            shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
+        }
+        pageIsNew_ = pagesSeen_.insert(std::hash<std::string>{}(shows)).second;
+        if (pageIsNew_ && !lastClickDestructive_) sameSlotClickStreak_ = std::min(sameSlotClickStreak_, 1);
+        pressed_ = res.value("pressed", json::array());
     }
     const bool userInteracted =
         res.contains("userInteracted") && res["userInteracted"].is_boolean() && res["userInteracted"].get<bool>();
@@ -1110,6 +1333,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         {"title", title},
         {"snapshot", formatSnapshot(merged)},
     };
+    if (const json sent = pressed(); !sent.empty()) out["already_pressed"] = sent;
     if (userInteracted) {
         out["user_interacted"] = true;
         out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
@@ -1129,7 +1353,19 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
             if (!val.empty()) body << " value=\"" << val << "\"";
+            if (el.contains("options") && el["options"].is_array() && !el["options"].empty()) {
+                body << " (options:";
+                const char* sep = " ";
+                for (const auto& option : el["options"]) {
+                    if (!option.is_string()) continue;
+                    body << sep << option.get<std::string>();
+                    sep = ", ";
+                }
+                if (const int more = el.value("more_options", 0); more > 0) body << " and " << more << " more";
+                body << ")";
+            }
             if (el.value("checked", false)) body << " (checked)";
+            if (el.value("selected", false)) body << " (selected)";
             if (el.value("disabled", false)) body << " (disabled)";
             body << "\n";
         }
@@ -1137,11 +1373,22 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
         body << "\n";
     }
     const std::string text = merged.value("text", "");
-    if (!text.empty()) {
+    if (merged.value("scrolled", false)) {
+        body << "Page text from where the page is scrolled to (scroll up for what comes before):\n"
+             << (text.empty() ? "(no text from here down)" : text);
+        if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
+        if (const std::string pinned = merged.value("pinned_text", ""); !pinned.empty()) {
+            body << "\n\nText that stays on screen:\n" << pinned;
+            if (merged.value("pinned_truncated", false)) body << "\n(text truncated)";
+        }
+    } else if (!text.empty()) {
         body << "Page text:\n" << text;
-        if (merged.value("text_truncated", false)) body << "\n(text truncated)";
+        if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
     }
-    return fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
+    const std::string page = fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
+    if (!body.str().empty()) return page;
+    return page + "\nThe page shows nothing GAIA can read yet. It may still be filling in, so read it again before "
+                  "deciding that an earlier step failed.";
 }
 
 std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLocked(const std::string& ref) const {
@@ -1254,6 +1501,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
 
     auto commitClickStreak = [&]() {
         std::lock_guard<std::mutex> lock(mu_);
+        lastClickDestructive_ = wasDestructive;
         if (!slot.empty() && !curUrl.empty() && curUrl == lastClickUrl_ && slot == lastClickSlot_) {
             ++sameSlotClickStreak_;
         } else {
@@ -1267,19 +1515,13 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                             const std::vector<std::string>& allowed) {
         json act = {{"kind", "click"}};
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
-        postBridge("act", {
-            {"sessionId", sid},
-            {"tabId", nullptr},
-            {"action", std::move(act)},
-            {"target", {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}},
-            {"allowedOrigins", json(allowed)},
-        });
+        const json reply = postAct(act, {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}, allowed);
+        commitClickStreak();
+        return readAfterStep(reply, "The click was done.");
     };
 
     try {
-        performClick(ref, frameId, origins);
-        commitClickStreak();
-        return takeSnapshot("Observing page...");
+        return performClick(ref, frameId, origins);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1300,9 +1542,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
             }
             if (!matchedRef.empty()) {
                 try {
-                    performClick(matchedRef, matchedFrameId, retryOrigins);
-                    commitClickStreak();
-                    return takeSnapshot("Observing page...");
+                    return performClick(matchedRef, matchedFrameId, retryOrigins);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
@@ -1390,14 +1630,8 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
 
     json act = {{"kind", "upload"}, {"files", resolvedFiles}};
     if (!cursorLabel.empty()) act["label"] = cursorLabel;
-    postBridge("act", {
-        {"sessionId", sid},
-        {"tabId", nullptr},
-        {"action", std::move(act)},
-        {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
-        {"allowedOrigins", json(origins)},
-    });
-    return takeSnapshot("Observing page...");
+    const json reply = postAct(act, {{"frameId", frameId}, {"selector", refSelector(ref)}}, origins);
+    return readAfterStep(reply, "The files were attached.");
 }
 
 json BrowserPaneSession::type(const std::string& ref, const std::string& text, bool pressEnter,
@@ -1431,18 +1665,12 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
                            const std::vector<std::string>& allowed) {
         json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
-        postBridge("act", {
-            {"sessionId", sid},
-            {"tabId", nullptr},
-            {"action", std::move(act)},
-            {"target", {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}},
-            {"allowedOrigins", json(allowed)},
-        });
+        const json reply = postAct(act, {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}, allowed);
+        return readAfterStep(reply, pressEnter ? "The text was entered and Enter was pressed." : "The text was entered.");
     };
 
     try {
-        performFill(ref, frameId, origins);
-        return takeSnapshot("Observing page...");
+        return performFill(ref, frameId, origins);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1463,8 +1691,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
             }
             if (!matchedRef.empty()) {
                 try {
-                    performFill(matchedRef, matchedFrameId, retryOrigins);
-                    return takeSnapshot("Observing page...");
+                    return performFill(matchedRef, matchedFrameId, retryOrigins);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
@@ -1522,13 +1749,33 @@ json BrowserPaneSession::back() {
         touched_ = true;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
     }
-    postBridge("navigate", {
+    const json reply = postStep("navigate", {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"to", "back"},
         {"allowedOrigins", json(origins)},
     });
-    return takeSnapshot();
+    return readAfterStep(reply, "GAIA went back a page.");
+}
+
+std::string BrowserPaneSession::unapprovedTab(const json& tab, const json& listing) const {
+    const auto url = tab.find("url");
+    const std::string at = url != tab.end() && url->is_string() ? detail::trimAllSpace(url->get<std::string>()) : "";
+    if (at.empty() || detail::lowerAscii(at) == "about:blank") return "blank (new tab — no page loaded yet)";
+    const std::string origin = browserOriginOf(at);
+    if (origin.empty()) return "a page whose site GAIA cannot identify";
+    // The bridge lists this chat's running dev servers afresh. Never turn one into a site grant.
+    const auto servers = listing.find("devServerOrigins");
+    if (servers != listing.end() && servers->is_array() && isLoopbackBrowserUrl(origin) &&
+        std::find(servers->begin(), servers->end(), origin) != servers->end()) return "";
+    std::function<bool(const std::string&)> always;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (approvedOrigins_.count(origin)) return "";
+        always = isOriginAlwaysAllowed_;
+    }
+    if (always && always(origin)) return "";
+    return "a page on " + origin + " that the user hasn't approved. Call browser_snapshot to ask before reading it.";
 }
 
 json BrowserPaneSession::tabs(const std::string& switchTo) {
@@ -1536,10 +1783,26 @@ json BrowserPaneSession::tabs(const std::string& switchTo) {
     json req = {{"sessionId", sid}, {"op", switchTo.empty() ? "list" : "select"}};
     if (!switchTo.empty()) req["tabId"] = switchTo;
     json reply = postBridge("tabs", req);
+    json tabs = json::array();
+    if (reply.contains("tabs") && reply["tabs"].is_array()) {
+        for (const auto& t : reply["tabs"]) {
+            if (!t.is_object()) continue;
+            const std::string page = unapprovedTab(t, reply);
+            if (page.empty()) {
+                tabs.push_back(t);
+                continue;
+            }
+            json named = {{"page", page}};
+            for (const char* key : {"id", "active", "openedBy", "control"}) {
+                if (t.contains(key)) named[key] = t[key];
+            }
+            tabs.push_back(std::move(named));
+        }
+    }
     return {
         {"status", "ok"},
         {"active_tab_id", reply.contains("activeTabId") ? reply["activeTabId"] : json(nullptr)},
-        {"tabs", reply.contains("tabs") ? reply["tabs"] : json::array()},
+        {"tabs", std::move(tabs)},
     };
 }
 
@@ -1602,17 +1865,32 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, int timeoutSec,
 
 json BrowserPaneSession::waitForLogin(const std::string& reason, const std::string& url, bool wait,
                                       int timeoutSec, int pollIntervalMs) {
+    // Cancellation can arrive before or during any bridge call, including
+    // navigation, handoff and polling. Only return a URL observed on the bridge.
+    std::string lastUrl;
+    try {
+        return loginHandoff(reason, url, wait, timeoutSec, pollIntervalMs, lastUrl);
+    } catch (const HttpCancelledError&) {
+        return cancelledLogin(lastUrl);
+    }
+}
+
+json BrowserPaneSession::loginHandoff(const std::string& reason, const std::string& url, bool wait,
+                                      int timeoutSec, int pollIntervalMs, std::string& lastUrl) {
     const std::string sid = requireSessionId();
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
     }
 
+    if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
     const std::string trimmedReason = detail::trimAllSpace(reason);
     const std::string targetUrl = detail::trimAllSpace(url);
     if (!targetUrl.empty()) {
         try {
             openUrl(targetUrl);
+        } catch (const HttpCancelledError&) {
+            throw;
         } catch (const std::exception& e) {
             return {
                 {"status", "error"},
@@ -1677,6 +1955,7 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
         };
     }
 
+    lastUrl = activeUrl;
     json pauseBody = {
         {"sessionId", sid},
         {"op", "pause_for_login"},
@@ -1690,7 +1969,7 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
         pauseReply.contains("tabId") && pauseReply["tabId"].is_string()
             ? pauseReply["tabId"].get<std::string>()
             : std::string();
-    std::string lastUrl =
+    lastUrl =
         pauseReply.contains("url") && pauseReply["url"].is_string()
             ? pauseReply["url"].get<std::string>()
             : std::string();
@@ -1721,40 +2000,19 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(effectiveTimeoutSec);
 
     while (std::chrono::steady_clock::now() < deadline) {
-        if (cancelCheck_ && cancelCheck_()) {
-            return {
-                {"status", "ok"},
-                {"resumed", false},
-                {"cancelled", true},
-                {"url", lastUrl},
-            };
-        }
+        if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
 
         const auto sleepUntil = (std::min)(
             deadline,
             std::chrono::steady_clock::now() + std::chrono::milliseconds(effectiveIntervalMs));
         while (std::chrono::steady_clock::now() < sleepUntil) {
-            if (cancelCheck_ && cancelCheck_()) {
-                return {
-                    {"status", "ok"},
-                    {"resumed", false},
-                    {"cancelled", true},
-                    {"url", lastUrl},
-                };
-            }
+            if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
             const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 sleepUntil - std::chrono::steady_clock::now()).count();
             if (remainingMs <= 0) break;
             std::this_thread::sleep_for(std::chrono::milliseconds((std::min)(50LL, static_cast<long long>(remainingMs))));
         }
-        if (cancelCheck_ && cancelCheck_()) {
-            return {
-                {"status", "ok"},
-                {"resumed", false},
-                {"cancelled", true},
-                {"url", lastUrl},
-            };
-        }
+        if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
 
         json listing = postBridge("tabs", {{"sessionId", sid}, {"op", "list"}});
         const json* matchedTab = nullptr;
@@ -1831,6 +2089,8 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
                             result["title"] = snap["title"];
                         }
                     }
+                } catch (const HttpCancelledError&) {
+                    throw;
                 } catch (...) {
                 }
             }
@@ -1955,13 +2215,8 @@ std::string BrowserPaneSession::activeTabSummary() const noexcept {
             const bool isActive = (!activeId.empty() && t.value("id", "") == activeId) ||
                                   (activeId.empty() && t.value("active", false));
             if (!isActive) continue;
-            if (!t.contains("url") || !t["url"].is_string()) {
-                return "blank (new tab — no page loaded yet)";
-            }
+            if (const std::string page = unapprovedTab(t, reply); !page.empty()) return page;
             const std::string url = detail::trimAllSpace(t["url"].get<std::string>());
-            if (url.empty() || detail::lowerAscii(url) == "about:blank") {
-                return "blank (new tab — no page loaded yet)";
-            }
             const std::string title =
                 t.contains("title") && t["title"].is_string() ? detail::trimAllSpace(t["title"].get<std::string>()) : "";
             return title.empty() ? url : (title + " (" + url + ")");
@@ -1996,14 +2251,7 @@ json BrowserPaneSession::scroll(const std::string& direction, double pages, cons
 
     json act = {{"kind", "scroll"}, {"deltaY", deltaY}};
     if (!cursorLabel.empty()) act["label"] = cursorLabel;
-    postBridge("act", {
-        {"sessionId", sid},
-        {"tabId", nullptr},
-        {"action", std::move(act)},
-        {"target", nullptr},
-        {"allowedOrigins", json(origins)},
-    });
-    return takeSnapshot("Observing page...");
+    return readAfterStep(postAct(act, nullptr, origins), "The page was scrolled.");
 }
 
 json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::string& origin)> isOriginApproved) {
@@ -2046,8 +2294,8 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         try {
             if (toolName == "open") {
                 const std::string rawUrl = detail::trimAllSpace(args.value("url", ""));
+                if (const std::string why = openRefusal(rawUrl); !why.empty()) throw std::runtime_error(why);
                 const std::string url = normalizeBrowserUrl(rawUrl);
-                checkInternetPolicy(url);
                 const std::string origin = browserOriginOf(url);
                 if (!originApproved(origin)) {
                     stoppedReason = "Origin " + origin + " is not approved yet; call browser_open directly to request approval.";
@@ -2116,6 +2364,14 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 stoppedAt = static_cast<int>(i + 1);
                 break;
             }
+            const bool acts = toolName == "click" || toolName == "type" || toolName == "scroll" || toolName == "back";
+            if (acts && latestSnap.contains("message")) {
+                if (latestSnap.value("partial", false)) stepResults.back()["status"] = "partial";
+                if (latestSnap.value("uncertain", false)) stepResults.back()["status"] = "uncertain";
+                stoppedReason = latestSnap["message"].get<std::string>();
+                stoppedAt = static_cast<int>(i + 1);
+                break;
+            }
         } catch (const std::exception& e) {
             stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", toolName}, {"status", "error"}, {"error", e.what()}});
             stoppedReason = e.what();
@@ -2130,6 +2386,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         {"total_steps", static_cast<int>(total)},
         {"steps", std::move(stepResults)},
     };
+    // A successful batch of only reads leaves nothing for Undo to report.
+    const auto& completed = out.at("steps");
+    if (std::all_of(completed.begin(), completed.end(), [](const json& step) {
+            return step.at("tool") == "snapshot" || step.at("tool") == "find";
+        })) out["acted"] = false;
     if (!stoppedReason.empty()) {
         out["stopped_reason"] = stoppedReason;
         out["stopped_at_step"] = stoppedAt;
@@ -2138,6 +2399,8 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         out["url"] = latestSnap.value("url", "");
         out["title"] = latestSnap.value("title", "");
         out["snapshot"] = latestSnap.value("snapshot", "");
+        if (latestSnap.contains("blocked_url")) out["blocked_url"] = latestSnap["blocked_url"];
+        if (latestSnap.value("approval_needed", false)) out["approval_needed"] = true;
     }
     return out;
 }
@@ -2148,10 +2411,12 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
         std::lock_guard<std::mutex> lock(mu_);
         wasTouched = touched_;
         touched_ = false;
+        pressed_ = json::array();
     }
     if (!wasTouched || sessionId_.empty()) return;
     try {
-        postBridge("dialog", {{"sessionId", sessionId_}, {"op", "release"}});
+        // A stopped turn ends too, or the user's next message couldn't press again.
+        postBridge("dialog", {{"sessionId", sessionId_}, {"op", "release"}}, 5, 2, /*cancellable=*/false);
     } catch (...) {
         // Best-effort cleanup at turn end; bridge may already be closed.
     }
@@ -2275,7 +2540,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
         };
         info.callback = [session](const json& args) -> json {
-            return session->click(args.at("ref").get<std::string>());
+            return session->runStep([&] { return session->click(args.at("ref").get<std::string>()); });
         };
         registry.registerTool(std::move(info));
     }
@@ -2284,10 +2549,10 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_type";
-        info.description = "Type text into an input element in GAIA's side browser pane by its ref and return the updated snapshot.";
+        info.description = "Type text into an input element, or choose a dropdown (select) option by its text, in GAIA's side browser pane by its ref. Returns the updated snapshot.";
         info.parameters = {
             {"ref", ToolParamType::STRING, true, "Element ref from browser_snapshot (e.g. g1e5) or a picked element (e.g. p1)."},
-            {"text", ToolParamType::STRING, true, "Text to enter into the element."},
+            {"text", ToolParamType::STRING, true, "Text to enter into the element, or the option to choose."},
             {"press_enter", ToolParamType::BOOLEAN, false, "Whether to press Enter after typing (default false)."},
         };
         info.policy = ToolPolicy::CONFIRM;
@@ -2302,9 +2567,10 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
         };
         info.callback = [session](const json& args) -> json {
-            return session->type(args.at("ref").get<std::string>(),
-                                 args.at("text").get<std::string>(),
-                                 args.value("press_enter", false));
+            return session->runStep([&] {
+                return session->type(args.at("ref").get<std::string>(), args.at("text").get<std::string>(),
+                                     args.value("press_enter", false));
+            });
         };
         registry.registerTool(std::move(info));
     }
@@ -2341,7 +2607,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 if (!item.is_string()) throw std::invalid_argument("each entry in paths must be a string.");
                 paths.push_back(item.get<std::string>());
             }
-            return session->upload(ref, paths);
+            return session->runStep([&] { return session->upload(ref, paths); });
         };
         registry.registerTool(std::move(info));
     }
@@ -2350,7 +2616,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_scroll";
-        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot.";
+        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot, with the page's text from there on.";
         info.parameters = {
             {"direction", ToolParamType::STRING, false, "Scroll direction: \"down\" or \"up\" (default \"down\")."},
             {"pages", ToolParamType::NUMBER, false, "Viewport pages to scroll (default 0.8)."},
@@ -2388,7 +2654,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         };
         info.policy = ToolPolicy::ALLOW;
         info.callback = [session, isOriginApproved](const json& args) -> json {
-            return session->batch(args.at("steps"), isOriginApproved);
+            return session->runStep([&] { return session->batch(args.at("steps"), isOriginApproved); });
         };
         registry.registerTool(std::move(info));
     }

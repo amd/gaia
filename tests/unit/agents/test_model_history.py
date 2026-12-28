@@ -175,6 +175,40 @@ def test_oversized_text_turn_is_cut_with_a_marker_not_dropped():
     assert turns[1][0]["content"] == question
 
 
+def test_small_window_keeps_a_short_tool_notice_with_estimated_tokens(monkeypatch):
+    from gaia.agents.base import turn_metrics
+
+    # Force the UTF-8 estimate without consulting a local tokenizer cache.
+    counter = turn_metrics._Tokenizer.__new__(turn_metrics._Tokenizer)
+    counter._enc = None
+    monkeypatch.setattr(turn_metrics, "_TOKENIZER", counter)
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {
+            "name": "run_shell_command",
+            "arguments": '{"command": "gh pr list"}',
+        },
+    }
+    turn = [
+        {"role": "user", "content": "q3"},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "name": "read_file",
+            "content": "q3: " + "lorem ipsum " * 400,
+        },
+        {"role": "assistant", "content": "read it (q3)"},
+    ]
+    replayed = select_history([turn], 300)
+    assert history.turn_cost(replayed) <= 150
+    assert replayed[2]["content"].startswith("[Left out of the")
+    assert "read_file, 4804 chars" in replayed[2]["content"]
+    assert replayed[1] == turn[1] and replayed[-1] == turn[-1]
+    assert len(turn[2]["content"]) == 4804
+
+
 def test_text_tool_results_are_stubbed_too():
     turn = history.text_tool_history([_bulky_tool_turn("revenue grew 12%")])[0]
 

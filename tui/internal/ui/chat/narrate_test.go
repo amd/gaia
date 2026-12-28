@@ -22,6 +22,8 @@ func TestToolNarration(t *testing.T) {
 		{"sidecar narration wins", "load_skill", `{"name":"x"}`, "Reading issue #2924", "Reading issue #2924"},
 		{"server question", "connector_question", "{}", "", "Connector approval"},
 		{"curated phrase", "list_skills", `{}`, "", "Checking your installed skills"},
+		{"browse published skills", "search_skill_hub", `{}`, "", "Browsing skills"},
+		{"find a skill", "search_skill_hub", `{"query":"email"}`, "", "Searching skills for email"},
 		{"curated with argument", "load_skill", `{"name":"github-triage"}`, "", "Loading the github-triage skill"},
 		{"shell shows the command", "run_shell_command", `{"command":"gh issue view 2924"}`, "", "gh issue view 2924"},
 		{"derived verb + object", "unload_skill_set", `{}`, "", "Unloading skill set"},
@@ -46,6 +48,23 @@ func TestToolNarration(t *testing.T) {
 				t.Errorf("toolNarration(%q, %s) = %q, want %q", tc.tool, tc.args, got, tc.want)
 			}
 		})
+	}
+}
+
+// Python's forget also takes the person's own words, which say what is going.
+func TestAForgottenMemoryIsNotNamedByItsID(t *testing.T) {
+	for args, want := range map[string]string{
+		`{"id":"5375f7af-dff7-437d-9c24-03f40a3a8490"}`:           "Deleting from memory",
+		`{"knowledge_id":"mc46ac16e8fd97649"}`:                    "Deleting from memory",
+		`{"knowledge_id":"5375F7AF-dff7-437d-9c24-03f40a3a8490"}`: "Deleting from memory",
+		`{"knowledge_id":"my shellfish allergy"}`:                 "Deleting from memory: my shellfish allergy",
+	} {
+		if got := toolNarration("forget", json.RawMessage(args), ""); got != want {
+			t.Errorf("%s: got %q, want %q", args, got, want)
+		}
+		if row := describeCall("forget", json.RawMessage(args), "").Derived; strings.Contains(want, ":") != strings.Contains(row, ":") {
+			t.Errorf("%s: the row reads %q", args, row)
+		}
 	}
 }
 

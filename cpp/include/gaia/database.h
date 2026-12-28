@@ -415,6 +415,7 @@ public:
 private:
     friend class Transaction;
     friend class Statement;
+    friend struct ChatScratchpad;  // Installs the SQLite authorizer only on its private connection.
 
     sqlite3* handle() const noexcept { return db_; }
     void requireOpen(const char* what) const;

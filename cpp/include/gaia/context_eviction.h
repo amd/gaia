@@ -60,10 +60,6 @@ GAIA_API size_t resultBodyOffset(const Message& m);
 /// Whether `m` is a tool result: a tool message, or one replayed from history as text.
 GAIA_API bool isToolResultMessage(const Message& m);
 
-/// The lines of a result most worth keeping in its stub: the first, then those with numbers,
-/// headings and declarations, up to `maxChars`. Reads through a JSON object's text field.
-GAIA_API std::string resultDigest(const std::string& body, size_t maxChars = 400);
-
 /// Whether a result body is already a stub left by eviction or the overflow retry.
 GAIA_API bool isEvictedStub(const std::string& body);
 

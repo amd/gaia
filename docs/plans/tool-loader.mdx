@@ -437,9 +437,9 @@ stored procedure declares the exact `tools_required` for that recipe.
   precision), it does not replace it.
 - **Same retrieval mechanism, different corpus.** Skills are stored *semantically*
   in the same `MemoryStore` as #606 memory — each procedure carries an `embedding`,
-  and `recall_skill(goal)` is a vector search over `procedures.embedding`. So this
-  tier reuses the same embedder as the semantic tier; it just searches learned
-  procedures instead of tool docs.
+  and `recall_skill(goal)` ranks procedures by the best match across that trigger
+  and the original request vectors in `procedure_goals`. This tier reuses the
+  semantic tier's embedder.
 - **Additive, not a reshape.** It slots in as one more input to the same
   selector: `loaded = CORE ∪ SKILL ∪ SEMANTIC ∪ escape-hatch`. Precedence is
   CORE > SKILL > SEMANTIC. Nothing in Parts 0–2 changes.
@@ -554,7 +554,7 @@ A **REQUESTED** tier sits one step ahead of SKILL: `select()` also takes
 `requested_tools`, the tools the user's message asks for outright — a tool name
 written out, or a request only the shell can answer ("use your shell tool",
 "run pwd", "what's the working directory"). It is classified by
-`gaiapy.tool_requests.requested_tools`. Semantic ranking could not carry
+`gaia_reference.tool_requests.requested_tools`. Semantic ranking could not carry
 this on the flagship's ~90-tool registry: nearly every tool cleared τ, the cap
 decided, and "use your shell tool to run pwd" lost `run_shell_command` to the file
 browsers, so the agent guessed the directory. The classifier is deliberately

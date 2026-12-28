@@ -35,6 +35,7 @@ on:
       - 'src/gaia/installer/init_command.py'
       - 'src/gaia/utils/**'
       - 'src/gaia/config.py'
+      - 'src/gaia/credential_shapes.py'
       - 'src/gaia/env.py'
       - 'src/gaia/logger.py'
       - 'src/gaia/log_rotation.py'
@@ -98,6 +99,7 @@ on:
       - 'src/gaia/installer/init_command.py'
       - 'src/gaia/utils/**'
       - 'src/gaia/config.py'
+      - 'src/gaia/credential_shapes.py'
       - 'src/gaia/env.py'
       - 'src/gaia/logger.py'
       - 'src/gaia/log_rotation.py'
@@ -188,7 +190,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.test-rag-unit.result == 'success' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))
+      (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))))
 
     steps:
     - uses: actions/checkout@v7

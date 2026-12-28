@@ -20,9 +20,9 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import session_registry as sr  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import session_registry as sr  # noqa: E402
 
 from gaia.security import PathValidator  # noqa: E402
 
@@ -244,7 +244,7 @@ def test_agents_are_never_built_at_the_same_time(monkeypatch):
     import threading
     import time
 
-    from gaiapy import agent as agent_mod
+    from gaia_reference import agent as agent_mod
 
     active = []
     peak = []

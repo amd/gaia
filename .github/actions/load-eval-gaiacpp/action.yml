@@ -1,0 +1,19 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+name: Load evaluation engine
+description: Verify and pin the Windows gaiacpp built in this workflow run.
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: gaiacpp-eval-windows-${{ github.sha }}
+        path: ${{ runner.temp }}/gaiacpp-eval-${{ github.sha }}
+    - name: Check that the engine runs on this machine
+      shell: powershell
+      run: |
+        $exe = Join-Path $env:RUNNER_TEMP "gaiacpp-eval-$env:GITHUB_SHA\gaiacpp.exe"
+        & $exe --version
+        if ($LASTEXITCODE -ne 0) { throw "Could not run the downloaded evaluation engine." }
+        "GAIA_GAIACPP_PATH=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "GAIA_BENCH_GAIACPP=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

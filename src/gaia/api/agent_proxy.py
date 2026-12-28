@@ -43,6 +43,7 @@ from gaia.daemon.errors import DaemonError
 from gaia.daemon.relay_headers import REQUEST_DROP, RESPONSE_DROP
 from gaia.daemon.timeouts import agent_read_timeout
 from gaia.logger import get_logger
+from gaia.this_pc import direct_mounts
 from gaia.tls import client_ssl_context
 from gaia.utils.background_tasks import spawn_background
 
@@ -187,8 +188,12 @@ def build_agent_proxy_router() -> APIRouter:
     ``/v1/<agent>`` / ``/v1/nonexistent`` still yields FastAPI's 404. The
     ``/query`` routes are declared first so they win for that exact path.
     """
-    require_api_key = build_require_api_key()
-    router = APIRouter(dependencies=[Depends(require_api_key)])
+    return authenticated_agent_router(build_require_api_key())
+
+
+def authenticated_agent_router(authorize) -> APIRouter:
+    """Relay only requests admitted by the embedding app's authorization dependency."""
+    router = APIRouter(dependencies=[Depends(authorize)])
 
     @router.post("/v1/{agent_id}/query")
     async def proxy_query(agent_id: str, request: Request):
@@ -231,6 +236,7 @@ def build_agent_proxy_router() -> APIRouter:
         client = httpx.AsyncClient(
             timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT),
             verify=await client_ssl_context(),
+            mounts=direct_mounts(),
         )
         try:
             upstream = await client.send(

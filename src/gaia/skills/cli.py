@@ -31,8 +31,9 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.skills.errors import SkillError, SkillNotFoundError, SkillValidationError
 from gaia.skills.format import (
@@ -109,8 +110,8 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
         "skill",
         help="Author and manage agent skills (SKILL.md capabilities)",
         description=(
-            "Discover, inspect, scaffold, import, and export SKILL.md skills, and "
-            "search / install / publish them through the Agent Hub's skills lane. "
+            "Discover, inspect, scaffold, import, and export SKILL.md skills. "
+            "Search for published skills, install them, or publish your own. "
             "Skills are discovered from agent-bundled skills/, ~/.gaia/skills/, "
             "and (read-only) .claude/skills/."
         ),
@@ -221,9 +222,14 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
     p_add.add_argument(
         "--yes", action="store_true", help="Skip the confirmation prompt"
     )
+    p_add.add_argument(
+        "--pin", help="Require the exact version reviewed with --list --json"
+    )
     p_add.add_argument("--json", action="store_true", dest="as_json")
 
-    p_export = sub.add_parser("export", help="Export a skill to a .zip bundle")
+    p_export = sub.add_parser(
+        "export", help="Export a skill to a .zip bundle, preferring your own copy"
+    )
     p_export.add_argument("name", help="Skill name to export")
     p_export.add_argument(
         "--output", default=None, help="Destination .zip (default: ./<name>.zip)"
@@ -302,7 +308,7 @@ def _add_audit_parser(sub: argparse._SubParsersAction) -> None:
         description=(
             "Scan a skill's code and its instruction body, then print an "
             "ALLOW / REVIEW / BLOCK verdict with file:line findings. This is "
-            "the same engine the hub runs at publish time, so a clean local "
+            "the same engine used at publish time, so a clean local "
             "audit is what a successful publish requires. Exit codes: "
             f"{EXIT_OK} allow, {EXIT_REVIEW} review, {EXIT_BLOCK} block, "
             f"{EXIT_INVALID} the skill could not be parsed."
@@ -313,8 +319,8 @@ def _add_audit_parser(sub: argparse._SubParsersAction) -> None:
         "--json",
         action="store_true",
         dest="as_json",
-        help="Emit the machine-readable report on stdout (the payload the hub "
-        "publish path consumes as its 'audit' part)",
+        help="Emit the machine-readable report on stdout (the 'audit' part of "
+        "the publish request)",
     )
     p_audit.add_argument(
         "--output",
@@ -364,9 +370,7 @@ def _add_marketplace_subparsers(sub: argparse._SubParsersAction) -> None:
     Kept in its own function so the marketplace lane (#2467) stays a localized,
     additive block rather than edits threaded through every parser above.
     """
-    p_search = sub.add_parser(
-        "search", help="Search the Agent Hub's skills lane for a published skill"
-    )
+    p_search = sub.add_parser("search", help="Search published GAIA skills")
     p_search.add_argument(
         "query", nargs="?", default="", help="Words to match (omit to list all)"
     )
@@ -376,7 +380,7 @@ def _add_marketplace_subparsers(sub: argparse._SubParsersAction) -> None:
         dest="as_json",
         help="Emit JSON instead of a table",
     )
-    p_search.add_argument("--hub-url", default=None, help="Hub origin override")
+    p_search.add_argument("--hub-url", default=None, help="Skill download server URL")
 
     p_install = sub.add_parser(
         "install", help="Install a published skill into ~/.gaia/skills/"
@@ -398,7 +402,7 @@ def _add_marketplace_subparsers(sub: argparse._SubParsersAction) -> None:
         dest="assume_yes",
         help="Grant dangerous permissions without prompting (for CI)",
     )
-    p_install.add_argument("--hub-url", default=None, help="Hub origin override")
+    p_install.add_argument("--hub-url", default=None, help="Skill download server URL")
     p_install.add_argument(
         "--json", action="store_true", dest="as_json", help="Emit JSON instead of text"
     )
@@ -454,11 +458,11 @@ def _add_marketplace_subparsers(sub: argparse._SubParsersAction) -> None:
     p_promote.add_argument("name", help="Captured skill name to promote")
 
     p_publish = sub.add_parser(
-        "publish", help="Validate, audit, sign, and publish a skill to the Agent Hub"
+        "publish", help="Validate, audit, sign, and publish a skill"
     )
     p_publish.add_argument("directory", help="Skill folder to publish")
     p_publish.add_argument(
-        "--hub-url", default=None, help="Hub origin override (default: GAIA_HUB_URL)"
+        "--hub-url", default=None, help="Publishing server URL (default: GAIA_HUB_URL)"
     )
     p_publish.add_argument(
         "--key-name",
@@ -602,13 +606,24 @@ def _manager() -> SkillManager:
 
 
 def _manager_for(args: argparse.Namespace) -> SkillManager:
-    """The CLI manager, plus any agent-bundled roots named by ``--agent-dir``."""
-    agent_skill_dirs = getattr(args, "agent_skill_dirs", None)
-    if not agent_skill_dirs:
+    """The CLI manager, plus GAIA's built-in skills and any ``--agent-dir`` ones."""
+    dirs = list(getattr(args, "agent_skill_dirs", None) or [])
+    builtin = _builtin_skills_dir()
+    if builtin is not None:
+        dirs.append(str(builtin))
+    if not dirs:
         return _manager()
-    return SkillManager(
-        project_dir=default_project_dir(), agent_skill_dirs=agent_skill_dirs
-    )
+    return SkillManager(project_dir=default_project_dir(), agent_skill_dirs=dirs)
+
+
+def _builtin_skills_dir() -> Optional[Path]:
+    """The skills the installed agent carries, where it last unpacked them.
+
+    gaiacpp marks its own pack on every start, so the newest is the one in use
+    (``embedded_skills.cpp``). None until the agent has run once.
+    """
+    packs = (gaia_home() / "cache" / "gaiacpp-skills").glob("*/.complete")
+    return max((p.parent for p in packs), key=lambda p: p.stat().st_mtime, default=None)
 
 
 def _handle_list(args: argparse.Namespace) -> int:
@@ -655,6 +670,7 @@ def _handle_list(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return EXIT_INVALID if errors or lock_error else EXIT_OK
 
+    builtin = _builtin_skills_dir()
     if not skills:
         print("No skills found. Searched:")
         for root in manager.roots:
@@ -665,10 +681,15 @@ def _handle_list(args: argparse.Namespace) -> int:
         print(f"{'NAME':<28} {'VERSION':<10} {'TIER':<13} {'ROOT':<14} TOOLS")
         for skill in skills:
             tools = ", ".join(skill.tool_names) or "-"
+            root = skill.root or "-"
+            if builtin is not None and Path(skill.directory).parent == builtin:
+                root = "built-in"
             print(
                 f"{skill.name:<28} {skill.version or '-':<10} "
-                f"{skill.security_tier:<13} {skill.root or '-':<14} {tools}"
+                f"{skill.security_tier:<13} {root:<14} {tools}"
             )
+    if builtin is None:
+        print("\nGAIA's built-in skills are listed here once gaiacpp has run.")
 
     for shadow in manager.shadowed():
         print(
@@ -766,7 +787,7 @@ def _handle_deltas(args: argparse.Namespace) -> int:
     """Inspect and control the learned overlay on a skill (#2674)."""
     from gaia.skills.deltas_cli import handle_deltas
 
-    return handle_deltas(args, _manager().load(args.name))
+    return handle_deltas(args, _manager_for(args).load(args.name))
 
 
 def _handle_create(args: argparse.Namespace) -> int:
@@ -857,6 +878,10 @@ def _handle_add(args: argparse.Namespace) -> int:
     from gaia.skills.link import SECURITY_WARNING, add_from_link, preview_link
 
     preview = preview_link(args.link, manager=_manager())
+    if args.pin is not None and (not args.pin or args.pin != preview.pin):
+        raise SkillError(
+            "This link changed after review. Preview it again before adding skills."
+        )
     if args.as_json and args.list_only:
         print(json.dumps(preview.to_dict(), indent=2))
         return EXIT_OK
@@ -917,7 +942,15 @@ def _handle_add(args: argparse.Namespace) -> int:
 
 
 def _handle_export(args: argparse.Namespace) -> int:
+    # Preserve the copy export used before bundled skills became discoverable.
+    # A pack ranks first at runtime, but must not replace a user's edits in a backup.
     manager = _manager()
+    available = manager.discover()
+    local_error = manager.discovery_errors.get(str(manager.user_root / args.name))
+    if local_error:
+        raise SkillValidationError(f"Cannot export '{args.name}': {local_error}")
+    if args.name not in available:
+        manager = _manager_for(args)
     skill = manager.load(args.name)
     source = skill.directory
     if source is None:  # pragma: no cover - discovery always sets a path
@@ -1132,8 +1165,7 @@ def _handle_migrate(args: argparse.Namespace) -> int:
             "migrated skill lands at the experimental tier and gets the same checks "
             "as 'gaia skill import', so a skill needing a CLI, files, or another "
             "capability above that tier is refused rather than silently stripped "
-            "of the permission. Install a signed copy from the hub to get it at a "
-            "higher tier.",
+            "of the permission. Install a published copy signed at a higher tier.",
             file=sys.stderr,
         )
         return EXIT_INVALID
@@ -1175,24 +1207,26 @@ def _handle_search(args: argparse.Namespace) -> int:
 
         days = round(CACHE_STALE_AFTER_SECONDS / 86400)
         print(
-            f"⚠ This catalog was last refreshed {found.age_text} — over {days} "
-            "days old. The hub is unreachable, so skills published since are "
-            "missing and skills unpublished since are still listed, including "
-            "any whose security tier changed. Reconnect and re-run to refresh, "
-            "or check GAIA_HUB_URL.",
+            f"⚠ This offline copy was last refreshed {found.age_text} — over {days} "
+            "days old. New skills may be missing, listed skills may no longer be "
+            "available, and a skill's security tier may have changed. Reconnect "
+            "and try again, or check GAIA_HUB_URL.",
             file=sys.stderr,
         )
     elif found.offline:
         print(
-            f"⚠ The hub was unreachable — showing the offline catalog cache from "
-            f"{found.age_text}. It may be stale.",
+            "⚠ GAIA couldn't refresh the list of skills. Showing an offline "
+            f"copy from {found.age_text}. It may be stale.",
             file=sys.stderr,
         )
 
     if not results:
         target = f" matching {args.query!r}" if args.query else ""
         print(f"No published skills{target}.")
-        print("  The hub's skills lane may be empty, or try a broader query.")
+        if args.query:
+            print(
+                "  Try a broader query or run 'gaia skill search' to list all skills."
+            )
         return EXIT_OK
 
     print(f"{'NAME':<28} {'VERSION':<10} {'TIER':<13} {'TOOLS':<6} DESCRIPTION")
@@ -1206,12 +1240,8 @@ def _handle_search(args: argparse.Namespace) -> int:
             f"{entry.get('id', '?'):<28} {entry.get('latest_version', '-'):<10} "
             f"{entry.get('security_tier', '-'):<13} {tools:<6} {description}"
         )
-    origin = (
-        f"offline cache, last refreshed {found.age_text}"
-        if found.offline
-        else f"hub, fetched {found.age_text}"
-    )
-    print(f"\nCatalog: {origin}")
+    origin = "Offline copy last refreshed" if found.offline else "Results fetched"
+    print(f"\n{origin} {found.age_text}.")
     print("Install one with: gaia skill install <name>")
     return EXIT_OK
 
@@ -1275,7 +1305,7 @@ def _handle_remove(args: argparse.Namespace) -> int:
     version = f" {result.version}" if result.version else ""
     print(f"✅ Removed skill '{result.name}'{version} from {result.path}")
     if not result.was_locked:
-        print("   (it was not hub-installed, so no lock entry was tracked)")
+        print("   (no lock entry was tracked for this skill)")
     return EXIT_OK
 
 

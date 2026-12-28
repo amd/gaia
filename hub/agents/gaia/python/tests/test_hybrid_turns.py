@@ -8,9 +8,9 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from gaiapy import stdio
-from gaiapy.agent import GaiaAgent
-from gaiapy.chat_agent import ChatAgent
+from gaia_reference import stdio
+from gaia_reference.agent import GaiaAgent
+from gaia_reference.chat_agent import ChatAgent
 
 from gaia.agents.base import model_switch  # noqa: E402
 from gaia.llm import hybrid
@@ -166,12 +166,12 @@ def test_agent_built_on_hybrid_starts_on_the_cheap_model(monkeypatch):
 
     monkeypatch.setattr(ChatAgent, "__init__", fake_init)
     monkeypatch.setattr(
-        "gaiapy.agent.HybridRouter",
+        "gaia_reference.agent.HybridRouter",
         lambda: SimpleNamespace(
             settings=SimpleNamespace(cheap_model=CHEAP, strong_model=STRONG)
         ),
     )
-    from gaiapy.agent import GaiaAgentConfig
+    from gaia_reference.agent import GaiaAgentConfig
 
     agent = GaiaAgent(GaiaAgentConfig(model_id="hybrid"))
     assert seen["model_id"] == CHEAP and agent.hybrid_router is not None

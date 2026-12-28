@@ -1740,7 +1740,7 @@ TEST(LemonadeClientLoadParity, UsesCompactArgsWhenTheLauncherTurnsTheFullServerO
 }
 
 TEST(LemonadeClientLoadParity, FailsLoudlyWhenCatalogUnreadableWithExplicitBackend) {
-    TempGaiaConfig cfg({{"llamacpp_backend", "vulkan"}});
+    TempGaiaConfig cfg(json{{"llamacpp_backend", "vulkan"}});
     LoadParityMockServer srv;
     srv.modelsStatus = 500;
     srv.models = {{"error", "catalog down"}};

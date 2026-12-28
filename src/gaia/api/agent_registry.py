@@ -17,15 +17,21 @@ now a skill the flagship loads on demand.
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypedDict, Union
 
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.api_agent import ApiAgent
-from gaia.agents.install_hints import source_install_command
 from gaia.api.flagship import api_unavailable_reason
+from gaia.api.native_agent import NativeApiAgent
 from gaia.api.sse_handler import SSEOutputHandler
 
 logger = logging.getLogger(__name__)
+
+
+class _AgentModel(TypedDict):
+    class_name: str
+    init_params: Dict[str, Any]
+    description: str
 
 
 # Agent mappings: "model" name -> (Agent class, init params). These are the
@@ -35,9 +41,9 @@ logger = logging.getLogger(__name__)
 # One entry, the flagship. The per-task agents this map used to expose were
 # collapsed into skills the flagship loads on demand, so "which agent" is no
 # longer a routing decision a caller has to make up front.
-AGENT_MODELS = {
+AGENT_MODELS: Dict[str, _AgentModel] = {
     "gaia": {
-        "class_name": "gaiapy.agent.GaiaAgent",
+        "class_name": "gaia.api.native_agent.NativeApiAgent",
         "init_params": {
             "silent_mode": True,
             "streaming": False,
@@ -134,7 +140,7 @@ class AgentRegistry:
         Dynamically load agent class from module path.
 
         Args:
-            class_path: Full module path (e.g., "gaiapy.agent.GaiaAgent")
+            class_path: Full module path (e.g., "gaia.api.native_agent.NativeApiAgent")
 
         Returns:
             Agent class
@@ -149,7 +155,7 @@ class AgentRegistry:
         self._loaded_classes[class_path] = cls
         return cls
 
-    def get_agent(self, model_id: str) -> Agent:
+    def get_agent(self, model_id: str) -> Union[NativeApiAgent, Agent]:
         """
         Instantiate and return agent for model ID with SSE output handler.
 
@@ -174,6 +180,10 @@ class AgentRegistry:
             )
 
         config = AGENT_MODELS[model_id]
+        if model_id == "gaia":
+            reason = api_unavailable_reason()
+            if reason:
+                raise ValueError(reason)
 
         try:
             agent_class = self._load_agent_class(config["class_name"])
@@ -192,17 +202,7 @@ class AgentRegistry:
             return agent_class(**init_params)
         except ImportError as e:
             logger.error(f"Failed to load agent {model_id}: {e}")
-            reason = api_unavailable_reason()
-            if reason:
-                raise ValueError(reason) from e
-            hint = ""
-            if model_id == "gaia":
-                hint = (
-                    " The 'gaia' model is the flagship agent, which ships as the "
-                    "'gaia-agent-gaia' wheel. It is not published yet (#2240); "
-                    f"install it from source: '{source_install_command('gaia-agent-gaia')}'."
-                )
-            raise ValueError(f"Agent {model_id} not available: {e}.{hint}") from e
+            raise ValueError(f"Agent {model_id} not available: {e}") from e
 
     def list_models(self) -> List[Dict[str, Any]]:
         """

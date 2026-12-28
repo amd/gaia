@@ -207,6 +207,7 @@ def registry_tool_names(tmp_path_factory) -> frozenset[str]:
     from gaia.agents.tools.audio_generation_tools import AudioGenerationToolsMixin
     from gaia.agents.tools.audio_tools import AudioToolsMixin
     from gaia.agents.tools.browser_tools import BrowserToolsMixin
+    from gaia.agents.tools.cli_setup_tools import CliSetupToolsMixin
     from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin
     from gaia.agents.tools.dictation_tools import DictationToolsMixin
     from gaia.agents.tools.email_tools import EmailToolsMixin
@@ -224,11 +225,13 @@ def registry_tool_names(tmp_path_factory) -> frozenset[str]:
         """Enough surface for the registrars.
 
         ``_memory_store`` must be non-None or memory registration is skipped;
-        ``_bookmarks`` is read by the filesystem registrar.
+        ``_bookmarks`` is read by the filesystem registrar, and
+        ``_repeat_install_refusal`` by the CLI setup one.
         """
 
         _memory_store = object()
         _bookmarks = None
+        _repeat_install_refusal = None
 
         def _get_memory_store(self):
             return self._memory_store
@@ -248,6 +251,7 @@ def registry_tool_names(tmp_path_factory) -> frozenset[str]:
         (WaitToolsMixin, "register_wait_tools"),
         (UserInputToolsMixin, "register_user_input_tools"),
         (DictationToolsMixin, "register_dictation_tools"),
+        (CliSetupToolsMixin, "register_cli_setup_tools"),
     ]
 
     before = dict(_TOOL_REGISTRY)
@@ -288,9 +292,9 @@ def _chat_agent_inline_tools() -> frozenset[str]:
     # job does not install; skip rather than judge the list against nothing.
     gaiapy = pytest.importorskip("gaiapy")
 
-    source = (Path(gaiapy.__file__).parent / "chat_agent.py").read_text(
-        encoding="utf-8"
-    )
+    source = (
+        Path(gaiapy.__file__).parent.parent / "gaia_reference" / "chat_agent.py"
+    ).read_text(encoding="utf-8")
     inline = {
         "execute_python_file",
         "run_python",
@@ -1014,9 +1018,9 @@ def test_daily_brief_and_guide_do_not_underclaim_tts_or_scheduling():
     must stay.
     """
     gaiapy = pytest.importorskip("gaiapy")
-    source = (Path(gaiapy.__file__).parent / "chat_agent.py").read_text(
-        encoding="utf-8"
-    )
+    source = (
+        Path(gaiapy.__file__).parent.parent / "gaia_reference" / "chat_agent.py"
+    ).read_text(encoding="utf-8")
     assert "def text_to_speech(" in source
 
     daily_brief = (STARTER_ROOT / "daily-brief" / "SKILL.md").read_text(
@@ -1054,7 +1058,7 @@ def test_the_guides_run_a_skill_snippet_still_type_checks():
     followed by ``process_query``. Renaming any of those would leave the guide
     quietly wrong, which is worse than no guide at all.
     """
-    chat_agent = pytest.importorskip("gaiapy.chat_agent")
+    chat_agent = pytest.importorskip("gaia_reference.chat_agent")
 
     assert hasattr(chat_agent.ChatAgent, "load_skill")
     assert hasattr(chat_agent.ChatAgent, "unload_skill")

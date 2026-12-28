@@ -3,7 +3,7 @@
 
 /**
  * Keys the default app menu used to carry on Windows and Linux. The window has
- * no menu there, so zoom, reload and DevTools are wired here instead.
+ * no menu there, so zoom, reload, quit and DevTools are wired here instead.
  */
 
 const ZOOM_STEP = 0.5;
@@ -22,14 +22,42 @@ function windowKeyAction(input, { devTools }) {
   if (key === "-" || key === "_") return "zoom-out";
   if (key === "0") return "zoom-reset";
   if (key === "r" && !input.shift) return "reload";
+  // On a non-Latin layout, such as Arabic, `key` is that alphabet's letter, so the physical key decides.
+  const latin = key.charCodeAt(0) < 128;
+  if (!input.shift && (key === "q" || (!latin && input.code === "KeyQ"))) return "quit";
   return null;
 }
 
-/** Wire the keys onto a window's webContents; `onZoom` runs after each zoom key. */
-function installWindowKeys(webContents, { devTools, onZoom = () => {} }) {
+/** How long a page that doesn't answer can delay Ctrl+Q. */
+const FOCUS_CHECK_MS = 1000;
+const TERMINAL_HAS_KEYBOARD = "!!document.activeElement?.closest('.xterm')";
+
+/** Whether the keyboard is in the terminal, where Ctrl+Q belongs to the shell and its programs. */
+async function terminalHasKeyboard(webContents) {
+  let timer = null;
+  const giveUp = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), FOCUS_CHECK_MS);
+  });
+  try {
+    return (await Promise.race([webContents.executeJavaScript(TERMINAL_HAS_KEYBOARD), giveUp])) === true;
+  } catch (err) {
+    console.error(`[window-keys] Couldn't tell where the keyboard is, so Ctrl+Q quits: ${err.message}`);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Wire the keys onto a window's webContents; `onZoom` runs after each zoom key, `onQuit` on Ctrl+Q. */
+function installWindowKeys(webContents, { devTools, onQuit, onZoom = () => {} }) {
   webContents.on("before-input-event", (event, input) => {
     const action = windowKeyAction(input, { devTools });
     if (!action) return;
+    if (action === "quit") {
+      // The key still reaches the page, so a terminal gets it. A held key repeats; one press asks once.
+      if (!input.isAutoRepeat) void terminalHasKeyboard(webContents).then((inTerminal) => inTerminal || onQuit());
+      return;
+    }
     event.preventDefault();
     const level = webContents.getZoomLevel();
     if (action === "zoom-in") webContents.setZoomLevel(Math.min(ZOOM_MAX, level + ZOOM_STEP));

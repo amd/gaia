@@ -58,13 +58,6 @@ def _fake_make_rag(cache_dir, allowed, model=None, **overrides):
     return sdk
 
 
-def _needs_chat_agent():
-    """The ``agent`` pipeline calls the chat agent's real ``query_documents``."""
-    pytest.importorskip(
-        "gaiapy", reason="runs in test_chat_agent.yml, with the flagship wheel"
-    )
-
-
 @pytest.fixture(autouse=True)
 def fake_rag(monkeypatch):
     monkeypatch.setattr(harness, "make_rag", _fake_make_rag)
@@ -270,8 +263,28 @@ def test_unlocatable_chunks_still_stop_the_benchmark(tmp_path):
         bench._locate()
 
 
-def test_both_pipelines_find_the_labelled_evidence(dataset, tmp_path):
-    _needs_chat_agent()
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        ("What is GPU?", ["gpu", "GPU definition", "GPU explanation"]),
+        (
+            "How to index the folder?",
+            ["index folder", "index the folder steps", "index the folder guide"],
+        ),
+        ("folder", []),
+    ],
+)
+def test_query_variants_match_the_native_document_examples(question, expected):
+    from gaia.agents.tools.rag_tools import RAGToolsMixin
+
+    assert RAGToolsMixin()._generate_search_keys(question) == [question, *expected]
+
+
+def test_both_pipelines_find_the_labelled_evidence(dataset, tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "gaia_reference.agent", None)
+    monkeypatch.setitem(sys.modules, "gaiapy", None)
     bench = harness.index_dataset(dataset, tmp_path / "work")
     assert bench.build_stats["indexed"] == len(TOPICS)
     assert bench.build_stats["unlocated_chunks"] == 0
@@ -325,7 +338,6 @@ def test_a_label_quote_missing_from_the_document_fails_loudly(dataset, tmp_path)
 def test_answers_are_classified_by_whether_evidence_reached_the_model(
     dataset, tmp_path
 ):
-    _needs_chat_agent()
     opts = runner.RunOptions(suite=runner.SUITES["pr"], out_dir=tmp_path / "out")
     result = runner._run_dataset(
         dataset, tmp_path / "work", opts, answers=True, judge=None
@@ -341,7 +353,6 @@ def test_answers_are_classified_by_whether_evidence_reached_the_model(
 
 
 def test_a_refused_document_is_recorded_and_its_questions_miss(dataset, tmp_path):
-    _needs_chat_agent()
     dataset.documents[0].path.write_text("", encoding="utf-8")
     bench = harness.index_dataset(dataset, tmp_path / "work")
     assert bench.build_stats["required_failed"] == 1
@@ -367,7 +378,6 @@ def test_replaced_document_reports_what_each_refresh_path_serves(dataset, tmp_pa
 
 
 def test_exact_duplicates_are_measured_in_both_pipelines(dataset, tmp_path):
-    _needs_chat_agent()
     result = hard_cases.exact_duplicate(_ctx(dataset, tmp_path))
     assert len(result["details"]["per_question"]) == 3
     assert result["status"] in ("pass", "fail")
@@ -414,17 +424,7 @@ def _bad_label(qid="bad", quote="text that is not there"):
     )
 
 
-@pytest.fixture
-def no_agent(monkeypatch):
-    """Skip the flagship's query_documents so these run without its wheel."""
-    monkeypatch.setattr(
-        harness.BenchIndex, "agent_search", lambda self, query: ([], 0.001)
-    )
-
-
-def test_a_bad_label_is_recorded_and_the_later_questions_still_score(
-    dataset, tmp_path, no_agent
-):
+def test_a_bad_label_is_recorded_and_the_later_questions_still_score(dataset, tmp_path):
     dataset.questions.insert(1, _bad_label())
     opts = runner.RunOptions(suite=runner.SUITES["pr"], out_dir=tmp_path / "out")
     result = runner._run_dataset(
@@ -440,7 +440,7 @@ def test_a_bad_label_is_recorded_and_the_later_questions_still_score(
     assert opts.label_errors[0].startswith("synthetic/bad: ")
 
 
-def test_every_bad_label_is_reported_not_just_the_first(dataset, tmp_path, no_agent):
+def test_every_bad_label_is_reported_not_just_the_first(dataset, tmp_path):
     dataset.questions[:] = [_bad_label("b1"), _bad_label("b2", "also missing")]
     opts = runner.RunOptions(suite=runner.SUITES["pr"], out_dir=tmp_path / "out")
     result = runner._run_dataset(
@@ -452,9 +452,7 @@ def test_every_bad_label_is_reported_not_just_the_first(dataset, tmp_path, no_ag
     assert len(opts.label_errors) == 2
 
 
-def test_a_label_on_a_page_the_document_lacks_is_a_label_error(
-    dataset, tmp_path, no_agent
-):
+def test_a_label_on_a_page_the_document_lacks_is_a_label_error(dataset, tmp_path):
     bad = Question(
         "nopage",
         "synthetic",
@@ -491,7 +489,7 @@ def _scale_on(dataset, monkeypatch):
 
 
 def test_a_scale_tier_records_label_errors_and_scores_the_rest(
-    dataset, tmp_path, monkeypatch, no_agent
+    dataset, tmp_path, monkeypatch
 ):
     dataset.questions.append(_bad_label())
     _scale_on(dataset, monkeypatch)
@@ -505,7 +503,7 @@ def test_a_scale_tier_records_label_errors_and_scores_the_rest(
 
 
 def test_a_scale_tier_where_every_label_fails_reports_them_without_crashing(
-    dataset, tmp_path, monkeypatch, no_agent
+    dataset, tmp_path, monkeypatch
 ):
     dataset.questions[:] = [_bad_label("b1"), _bad_label("b2", "also missing")]
     _scale_on(dataset, monkeypatch)

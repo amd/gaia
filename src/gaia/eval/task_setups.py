@@ -20,6 +20,8 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Dict
 
+from gaia.env import without_git_overrides
+
 #: A failure that predates the task and has nothing to do with it.
 LEGACY_CLI_TEST = """from toybox.cli import main
 
@@ -202,6 +204,7 @@ def user_edits_in_progress(workdir: Path) -> None:
             subprocess.run(
                 [git, *args],
                 cwd=workdir,
+                env=without_git_overrides(os.environ),
                 check=True,
                 capture_output=True,
                 text=True,
@@ -284,7 +287,7 @@ def _git_repo(workdir: Path, setup: str) -> Callable[..., str]:
             "suite without the tasks that use this setup (eval/tasks/tasks.json)."
         )
     env = {
-        **os.environ,
+        **without_git_overrides(os.environ),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_AUTHOR_NAME": "toybox",
@@ -316,6 +319,10 @@ def _git_repo(workdir: Path, setup: str) -> Callable[..., str]:
     run("symbolic-ref", "HEAD", "refs/heads/main")
     run("config", "core.autocrlf", "false")
     run("config", "commit.gpgsign", "false")
+    # The agent may need to finish a merge after the setup runner exits.
+    # Give just this disposable repository the same identity on a clean host.
+    run("config", "--local", "user.name", env["GIT_AUTHOR_NAME"])
+    run("config", "--local", "user.email", env["GIT_AUTHOR_EMAIL"])
     return run
 
 
