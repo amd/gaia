@@ -843,6 +843,8 @@ TEST(MCPHttpAgentTest, AToolSkippedOnALateConnectionGivesATranslatedWarning) {
 TEST(MCPHttpAgentTest, AnSdkAgentWithoutSearchWarnsOnceAndSendsAllItsTools) {
     std::vector<std::string> names;
     for (int i = 0; i < 60; ++i) names.push_back("lookup_" + std::to_string(i));
+    std::multiset<std::string> expected;
+    for (const auto& name : names) expected.insert("mcp_windows_" + name);
     bench::MockMcpToolsServer tools(std::move(names));
     bench::MockLlmServer mock;
     mock.pushResponses(R"({"choices":[{"message":{"role":"assistant","content":"ok"}}]})", 2);
@@ -862,8 +864,15 @@ TEST(MCPHttpAgentTest, AnSdkAgentWithoutSearchWarnsOnceAndSendsAllItsTools) {
     EXPECT_EQ(std::count(seen->keys.begin(), seen->keys.end(), "chat.mcpOverShare"), 1);
     ASSERT_EQ(mock.requestCount(), 2);
     for (const auto& body : mock.receivedBodies()) {
-        EXPECT_EQ(json::parse(body)["tools"].size(), 60u);
-        EXPECT_NE(body.find("mcp_windows_lookup_59"), std::string::npos);
+        // The SDK also offers built-ins such as read_tool_output.
+        const auto request = json::parse(body);
+        std::multiset<std::string> offered;
+        for (const auto& tool : request.at("tools")) {
+            const auto name = tool.at("function").at("name").get<std::string>();
+            EXPECT_NE(name, "search_tools");
+            if (name.rfind("mcp_windows_", 0) == 0) offered.insert(name);
+        }
+        EXPECT_EQ(offered, expected);
     }
 }
 
