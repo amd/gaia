@@ -79,11 +79,17 @@ public:
 
     /// Split a file into page-tagged text. Throws with the reason a file can't be read.
     /// `withoutText`, if given, collects the PDF pages that hold no text: blank, or a scan.
-    /// `damaged`, if given, collects the PDF pages GAIA's own reader can't read, and the rest are
-    /// returned; without it one damaged page refuses the file.
+    /// Set docxBodyOnly for dictation to omit Word headers and footers.
     static std::vector<std::pair<int, std::string>> extractPages(const std::string& path,
                                                                  std::vector<int>* withoutText = nullptr,
-                                                                 std::vector<int>* damaged = nullptr);
+                                                                 bool docxBodyOnly = false);
+
+    /// Collect the PDF pages GAIA's reader could not read and return the rest.
+    /// Callers that omit `damaged` still get an error for a damaged page.
+    static std::vector<std::pair<int, std::string>> extractPages(const std::string& path,
+                                                                 std::vector<int>* withoutText,
+                                                                 bool docxBodyOnly,
+                                                                 std::vector<int>* damaged);
 
     /// A PDF page's text with each run of unreadable glyphs (U+FFFD, e.g. a
     /// table's dot leaders) and stray control characters made one space.

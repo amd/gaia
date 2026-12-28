@@ -300,6 +300,8 @@ def test_a_key_in_a_late_row_is_masked_like_one_in_the_first(tmp_path):
     rows = [["id", "note"], *[[i, "ok"] for i in range(8)], [8, f"token {key}"]]
     result = _table(tmp_path, "csv", rows)
     assert key in str(result["sample_rows"][8])
+    assert "per_group_totals" not in result
+    assert "note" in result["per_group_totals_not_computed"]
     masked = redact_file_content(result)
     assert key not in str(masked) and len(masked["sample_rows"]) == 9
 

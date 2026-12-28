@@ -51,7 +51,7 @@ const PLAN = {
     profile: 'gaia', lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
     chat_model: { id: GEMMA_ID, user_set: false, size_gb: 5.97, downloaded: false },
     recommended_model: GEMMA_ID, decided_after_server: false, memory_gb: 16, memory_source: 'AMD iGPU',
-    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, source: 'lemonade' },
+    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, reserve_gb: 10, source: 'lemonade' },
     download_gb: 6.3, disk_warning: null, skipped_models: [], options: [], models: [], catalog: CATALOG,
     components: COMPONENTS, backends: BACKENDS,
     system: {
@@ -81,6 +81,8 @@ const PLAN_PRESENT = {
     download_gb: 0,
     catalog: CATALOG.map((e) => (e.planned ? { ...e, downloaded: true, size_gb: 0 } : e)),
 };
+// The download fits, and would leave 100 MB.
+const PLAN_NEARLY_FULL = { ...PLAN, disk: { ...PLAN.disk, free_gb: 6.4 } };
 const PLAN_SHORT = { ...PLAN, disk: { ...PLAN.disk, free_gb: 2.1 } };
 // The chat model is here; the document model's file is too, but the model server hasn't registered it.
 const PLAN_FILE_FOUND = {
@@ -628,6 +630,16 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await toPlan(page);
             await expect(page.locator('.setup-stage .setup-error')).toBeVisible();
+        },
+    },
+    {
+        name: 'plan-disk-nearly-full',
+        answers: { plan: PLAN_NEARLY_FULL },
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(page.locator('.setup-stage .setup-error')).toBeVisible();
+            await page.locator('.setup-footer .btn-primary').click();
+            await expect(page.getByRole('alertdialog')).toBeVisible();
         },
     },
     {

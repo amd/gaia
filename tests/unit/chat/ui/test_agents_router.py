@@ -272,3 +272,51 @@ class TestAgentsRouterWithoutRegistry:
         client = TestClient(app)
         resp = client.get("/api/agents")
         assert resp.status_code == 503
+
+
+class TestAgentInstalledAfterStartup:
+    """First-run setup installs the engine while the server is already up."""
+
+    @pytest.fixture
+    def registry(self, tmp_path, monkeypatch):
+        from gaia.daemon.sidecars import gaiacpp_fetch
+        from gaia.hub import installer
+
+        monkeypatch.setattr(installer, "list_installed", lambda: {})
+        self.version = None
+        monkeypatch.setattr(gaiacpp_fetch, "ready_version", lambda: self.version)
+        registry = AgentRegistry()
+        monkeypatch.setattr(
+            registry, "_prime_installed_wheel_agents_path", lambda: None
+        )
+        monkeypatch.setattr(registry, "_discover_installed_agents", lambda: None)
+        return registry
+
+    def test_the_agent_list_shows_it_without_a_first_chat(self, registry):
+        app = create_app(db_path=":memory:")
+        app.state.agent_registry = registry
+        client = TestClient(app)
+        assert client.get("/api/agents").json()["agents"] == []
+
+        self.version = "0.28.3"
+
+        ids = [a["id"] for a in client.get("/api/agents").json()["agents"]]
+        assert ids == ["gaia"]
+
+    def test_the_warm_up_finds_it(self, registry, monkeypatch):
+        from gaia.ui import _chat_helpers, warmup
+
+        monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
+        monkeypatch.setattr(_chat_helpers, "_eval_provider_kwargs", lambda: {})
+        monkeypatch.setattr(_chat_helpers, "get_agent_registry", lambda: registry)
+        asked = []
+        monkeypatch.setattr(
+            warmup, "new_chat_model", lambda *_: asked.append(1) or (None, None)
+        )
+        warmup._warm_new_chat_prefix(MagicMock())
+        assert not asked
+
+        self.version = "0.28.3"
+
+        warmup._warm_new_chat_prefix(MagicMock())
+        assert asked

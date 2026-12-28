@@ -6,6 +6,7 @@ import { AlertTriangle, HardDrive, HelpCircle, Loader2 } from 'lucide-react';
 import { useT, type Translate } from '../../i18n/useT';
 import type { Say } from '../../i18n/registry';
 import type { SetupCatalogEntry, SetupModelProgress, SetupPlan } from '../../types';
+import { diskShortText, driveName } from './diskSpace';
 import { formatBytes, formatFitGb, formatSize } from './format';
 import { useDebounced, useTweened } from './motion';
 import { Reveal } from './Reveal';
@@ -208,9 +209,7 @@ export function SelectionSummary({ plan, selection, agentGb = 0 }: SummaryProps)
                     <p className="mc-disk-warn" role="note">
                         <AlertTriangle size={13} aria-hidden="true" />
                         <span>
-                            {short.drop
-                                ? t('setup.summary.shortDrop', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: drive ?? t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb), name: short.drop.name, saves: formatSize(short.drop.size_gb ?? 0) })
-                                : t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: drive ?? t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) })}
+                            {diskShortText(short, t, { drive, drop: short.drop, otherwise: 'untick' })}
                         </span>
                     </p>
                 )}
@@ -218,13 +217,6 @@ export function SelectionSummary({ plan, selection, agentGb = 0 }: SummaryProps)
             <span className="visually-hidden" aria-live="polite">{announced}</span>
         </div>
     );
-}
-
-/** "C:" from "C:\Users\me\.cache\huggingface\hub"; the folder itself elsewhere. */
-export function driveName(path: string | null): string | null {
-    if (!path) return null;
-    const win = /^([A-Za-z]:)[\\/]/.exec(path);
-    return win ? win[1] : path;
 }
 
 function round1(n: number): number {

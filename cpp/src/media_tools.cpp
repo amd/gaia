@@ -953,7 +953,7 @@ std::string documentPassage(const fs::path& source, const std::string& pages, js
     size_t chars = 0;
     int from = 0, to = 0;
     std::vector<int> damaged;
-    const auto read = DocumentIndex::extractPages(source.u8string(), nullptr, &damaged);
+    const auto read = DocumentIndex::extractPages(source.u8string(), nullptr, /*docxBodyOnly=*/true, &damaged);
     damaged.erase(std::remove_if(damaged.begin(), damaged.end(), [&](int p) { return p < first || p > last; }),
                   damaged.end());
     for (const auto& [page, body] : read) {

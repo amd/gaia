@@ -3315,7 +3315,8 @@ TEST_F(GaiacppSidecar, HelperReadsStayInTheirChatsOwnFolderWhileAnotherChatRuns)
     mock().pushResponse(answerReply("Chat B read other."));
     mock().pushResponse(answerReply("Helper read work note."));
     mock().pushResponse(answerReply("Chat A done."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // Require a real helper even though the task names just one tiny file.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--max-helpers", "1"}));
 
     Turn a(port_, queryBody("run-ha", "delegate read",
                             {{"session_id", "chat-ha"},
@@ -9521,7 +9522,7 @@ TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
 }
 
 TEST_F(GaiacppSidecar, ThePromptDeniesTheBrowserPaneOnlyWhereThereIsNone) {
-    const std::string denied = "open pages in the browser pane";
+    const std::string denied = "open pages in GAIA's own browser";
     const fs::path skill = root_ / "home" / "skills" / "read-the-page";
     fs::create_directories(skill);
     std::ofstream(skill / "SKILL.md")
