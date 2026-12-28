@@ -123,13 +123,19 @@ def test_the_refusal_comes_before_the_approval_prompt(tmp_path):
     assert refusal is not None and "dev_server" in refusal["error"]
 
 
-@pytest.mark.parametrize("platform", ["posix", "nt"])
-def test_a_package_script_that_ends_has_a_way_to_run(platform, monkeypatch):
-    monkeypatch.setattr(dev_servers, "os", SimpleNamespace(name=platform))
+@pytest.mark.parametrize(
+    ("platform", "os_name", "suggest_timeout"),
+    [("linux", "posix", True), ("darwin", "posix", False), ("win32", "nt", False)],
+)
+def test_a_package_script_that_ends_has_a_way_to_run(
+    platform, os_name, suggest_timeout, monkeypatch
+):
+    monkeypatch.setattr(dev_servers, "os", SimpleNamespace(name=os_name))
+    monkeypatch.setattr(dev_servers, "sys", SimpleNamespace(platform=platform))
     found = dev_servers.server_in_command("npm start")
     refusal = dev_servers.server_refusal(found.what, None, False)
     assert "which usually keeps running" in refusal and "never exits" not in refusal
-    assert ("put `timeout 120` in front" in refusal) == (platform == "posix")
+    assert ("timeout 120" in refusal) == suggest_timeout
 
 
 def test_gaiacpp_knows_the_same_script_names():

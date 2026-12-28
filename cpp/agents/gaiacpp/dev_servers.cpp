@@ -570,7 +570,12 @@ std::string serverRefusal(const ServerMatch& server, ServerPane pane, bool posix
         out += ", a server that never exits. Waiting for it would time out even on another port. ";
     } else {
         out += ", which usually keeps running. Waiting for a server would time out even on another port. ";
-        if (posix) out += "If this script ends by itself, put `timeout 120` in front of the command. ";
+#if !defined(__APPLE__)
+        if (posix) {
+            out += "If this script ends by itself and GNU timeout is available, "
+                   "put `timeout 120` in front of the command. ";
+        }
+#endif
     }
     if (pane == ServerPane::Unavailable) return out + backgroundServerHint(server, posix);
     const nlohmann::json start = {{"action", "start"},

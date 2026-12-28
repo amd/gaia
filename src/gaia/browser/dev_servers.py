@@ -825,10 +825,11 @@ def server_refusal(what: str, folder: Optional[str], offered: bool) -> str:
         f"Not run: this starts {what}, {keeps}. This tool waits "
         "for its command to finish, so it would hang the turn until it times out."
     )
-    # Windows' own timeout only waits; it runs nothing.
-    if what == PACKAGE_SCRIPT and os.name != "nt":
+    # Windows' timeout only waits. A standard Mac may have no timeout at all.
+    if what == PACKAGE_SCRIPT and os.name != "nt" and sys.platform != "darwin":
         head += (
-            " If this script ends by itself, put `timeout 120` in front of the command."
+            " If this script ends by itself and GNU timeout is available,"
+            " put `timeout 120` in front of the command."
         )
     return f"{head} {_how_to_serve(folder, offered)}"
 

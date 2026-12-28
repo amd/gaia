@@ -396,8 +396,9 @@ in this example.
   it in the background, stop it after the check and keep the check's exit
   status. To keep it running, use your own terminal. A background
   server that other computers on your network could reach is refused too.
-  Full access runs the command as requested. Scripts such as `npm run dev:seed` still run. If your
-  `npm start` ends by itself, ask GAIA to run it as `timeout 120 npm start`.
+  Full access runs the command as requested. Scripts such as `npm run dev:seed` still run.
+  If `npm start` ends by itself, you can run it in your own terminal. On Linux with GNU
+  `timeout`, you can also ask GAIA to run `timeout 120 npm start`.
   If a shell command times out, GAIA can flag a
   possible server. Check which step was running before giving it more time.
   A timed-out check that may have started a server stops polling. The browser

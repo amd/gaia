@@ -326,8 +326,12 @@ TEST(DevServerTest, TheHintStartsTheServerTheWayItsRunnerTakesOptions) {
 TEST(DevServerTest, APackageScriptThatEndsHasAWayToRun) {
     const std::string refusal = serverRefusal(serverInCommand("npm start", ""), ServerPane::Unavailable, true);
     EXPECT_EQ(refusal.rfind("Not run: this starts a package dev script, which usually keeps running. Waiting for a server "
-                            "would time out even on another port. If this script ends by itself, put `timeout 120` in "
-                            "front of the command. ", 0), 0u) << refusal;
+                            "would time out even on another port. ", 0), 0u) << refusal;
+#ifdef __APPLE__
+    EXPECT_EQ(refusal.find("timeout 120"), std::string::npos) << refusal;
+#else
+    EXPECT_NE(refusal.find("put `timeout 120` in front"), std::string::npos) << refusal;
+#endif
     EXPECT_FALSE(serverInCommand("timeout 120 npm start", ""));
     // cmd.exe's timeout only waits.
     const std::string native = serverRefusal(serverInCommand("npm start", ""), ServerPane::Unavailable, false);
