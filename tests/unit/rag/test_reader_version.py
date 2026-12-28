@@ -151,10 +151,28 @@ def test_text_from_an_older_reader_is_read_again(tmp_path, document, older, meth
     assert NEW_TEXT in served
 
 
-def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path):
+@pytest.mark.parametrize(
+    "suffix,previous", [(".docx", 2), (".docx", 3), (".docx", 4), (".pptx", 1)]
+)
+def test_equation_reader_refreshes_word_and_powerpoint_once(tmp_path, suffix, previous):
+    path = tmp_path / f"equations{suffix}"
+    _WRITERS[suffix](path)
+    _cache_older_text(tmp_path, path, text="Old n/k", reader_version=previous)
+
+    result, served = _index(tmp_path, path)
+    assert not result.get("from_cache")
+    assert NEW_TEXT in served
+    assert "Old n/k" not in served
+    assert _index(tmp_path, path)[0]["from_cache"]
+
+
+@pytest.mark.parametrize(
+    "older", [{"xlsx_reader": 1}, {"reader_version": 1}], ids=["legacy", "version-1"]
+)
+def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path, older):
     workbook = tmp_path / "report.xlsx"
     _xlsx(workbook)
-    _cache_older_text(tmp_path, workbook, xlsx_reader=1)
+    _cache_older_text(tmp_path, workbook, **older)
 
     result, served = _index(tmp_path, workbook)
     assert not result.get("from_cache")

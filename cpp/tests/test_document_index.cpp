@@ -2193,6 +2193,12 @@ std::string docxBodyFile(const TempDir& d, const std::string& body) {
         buildStoredZip({{"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"}}));
 }
 
+// What a damaged Word file's error says: which file, and what to do about it.
+std::string damagedWord(const std::string& file) {
+    return "Can't read Word file " + fs::u8path(file).filename().u8string() +
+           ": it is damaged. Open it in Word, save it as a new .docx file and try again.";
+}
+
 // The shared extractor joins paragraphs like the Python reader, without a trailing separator.
 std::string docxBodyText(const TempDir& d, const std::string& body) {
     std::vector<std::pair<int, std::string>> pages;
@@ -2242,12 +2248,12 @@ TEST(DocxTextTest, UnmatchedMoveMarkersRejectTheDocumentWithoutPartialText) {
     const auto broken = docxBodyFile(d, R"(</w:moveFrom><w:p><w:moveFrom w:id="1"><w:r><w:t>One.</w:t></w:r></w:p>)"
                                        R"(<w:p><w:r><w:t>Two.</w:t></w:r><w:moveFrom w:id="2"><w:r><w:t>Gone.</w:t></w:r>)"
                                        R"(</w:moveFrom></w:p><w:p><w:r><w:t>Three.</w:t></w:r></w:p>)");
-    EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
+    EXPECT_EQ(extractError(broken), damagedWord(broken));
     std::string many;
     for (int i = 0; i < 200000; ++i) many += "<w:moveFrom>";
     const auto start = std::chrono::steady_clock::now();
     const auto deep = docxBodyFile(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom");
-    EXPECT_EQ(extractError(deep), "Invalid Word document structure.");
+    EXPECT_EQ(extractError(deep), damagedWord(deep));
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
@@ -2650,6 +2656,16 @@ TEST(DocxTextTest, AnEquationIsPartOfItsSentence) {
         {"<m:sSup>" + mathArg("e", u8"\u03B1") + mathArg("sup", u8"\u00E9") + "</m:sSup>", u8"\u03B1^\u00E9"},
         {"<m:nary>" + mathArg("e", "x") + "</m:nary>", u8"\u222B x"},
         {mathRun("a &lt; b &amp;amp; c"), "a < b &amp; c"},
+        {"<m:d><m:e><m:f><m:fPr><m:type m:val='noBar'/></m:fPr>" + mathArg("num", "n") + mathArg("den", "k") +
+             "</m:f></m:e></m:d>",
+         u8"(n\u00A6k)"},
+        {u8"<m:acc><m:accPr><m:chr m:val='\u0305'/></m:accPr>" + mathArg("e", "x") + "</m:acc>", u8"x\u0304"},
+        {"<m:bar><m:barPr><m:pos m:val='top'/></m:barPr>" + mathArg("e", "x") + "</m:bar>", u8"x\u0304"},
+        {"<m:bar><m:barPr><m:pos m:val='top'/></m:barPr>" + mathArg("e", "A+B") + "</m:bar>", u8"(A+B)\u0304"},
+        {"<m:bar><m:barPr><m:pos m:val='top'/></m:barPr>" + mathArg("e", "AB") + "</m:bar>", u8"(AB)\u0304"},
+        {"<m:bar>" + mathArg("e", "x") + "</m:bar>", u8"x\u0332"},
+        {"<m:acc>" + mathArg("e", u8"\u03B8") + "</m:acc>", u8"\u03B8\u0302"},
+        {u8"<m:acc><m:accPr><m:chr m:val='\u20D7'/></m:accPr>" + mathArg("e", "v") + "</m:acc>", u8"v\u20D7"},
     };
     for (const auto& [omml, expected] : cases) {
         EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Dose </w:t></w:r><m:oMath>" + omml +
@@ -2721,14 +2737,14 @@ TEST(DocxTextTest, EquationsFollowScopedNamespacesAndTableCells) {
 TEST(DocxTextTest, DamagedOrExcessivelyNestedEquationsRejectTheDocument) {
     TempDir d;
     const auto broken = docxBodyFile(d, "<w:p><m:oMath><m:f></w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>");
-    EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
+    EXPECT_EQ(extractError(broken), damagedWord(broken));
     std::string open, close;
     for (int i = 0; i < 128; ++i) {
         open += "<m:d><m:e>";
         close += "</m:e></m:d>";
     }
     const auto deep = docxBodyFile(d, "<w:p><m:oMath>" + open + mathRun("x") + close + "</m:oMath></w:p>");
-    EXPECT_EQ(extractError(deep), "Invalid Word document structure.");
+    EXPECT_EQ(extractError(deep), damagedWord(deep));
 }
 
 TEST(DocxTextTest, LineBreaksBecomeNewlines) {
@@ -2762,7 +2778,7 @@ TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
                               R"(<w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
               "Before.\nBoxed.\nAfter.");
     const auto broken = docxBodyFile(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)");
-    EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
+    EXPECT_EQ(extractError(broken), damagedWord(broken));
 }
 
 TEST(DocxTextTest, TextboxParagraphsAndRowsFollowTheWholeSentence) {
