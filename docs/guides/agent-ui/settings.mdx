@@ -209,12 +209,21 @@ Model server status, logs, the model server and llama.cpp backend, and custom mo
 
 <Accordion title="Developer">
 
-**Developer mode** lets GAIA work on its own code in a separate worktree.
-It requires DeepSeek V4.1 Flash 1214 on Fireworks and the GAIA engineering service.
-The pane explains what is missing. Review the problem statement, coder and
-model before approving a fix. The coder runs with your permissions and can
-approve its own tool calls. Review the resulting branch before merging.
-See [Developer mode](/reference/harnesses#developer-mode) for setup and limitations.
+**Developer mode** starts off. With DeepSeek V4.1 Flash 1214 on Fireworks and
+the GAIA engineering service, **Self-repair** adds three tabs.
+
+- **Findings** lets you describe an issue on this PC and review a synthetic
+  example. Automatic proposals for repeated problems need a second opt-in.
+- **Self-test** exercises settings, simulated mail, skills and the Agent UI.
+  The screenshots use synthetic data. You can request a repair for the first failure.
+- **Fixes** shows the patch, tests and a separate preview you can reload.
+  Generated code runs with your account permissions when you authorize it.
+  Pushing a commit and opening a draft PR requires a separate review of the
+  exact changes, public identity and recipient.
+
+Use **Check access** to confirm the GitHub account and writable fork.
+See [Improve GAIA while using it](/guides/harness-engineering) for setup,
+privacy limits and recovery.
 Dynamic tools and the state of your MCP servers are here too.
 
 **Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.

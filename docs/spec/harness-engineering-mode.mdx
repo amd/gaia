@@ -1,38 +1,35 @@
 ---
 title: "Harness Engineering Mode"
-description: "MVP: a developer-mode skill and local MCP context bridge to Claude Code and Codex; a path to autonomous GAIA engineering later"
+description: "GAIA's managed self-repair workflow and its separate, consent-based MCP bridge to external coding apps."
 ---
 
 # Harness Engineering Mode
 
-**Status:** Architecture scope with an initial skill + MCP implementation. See the implementation boundary below; broader planned capabilities are not release claims.
-**Updated:** September 15, 2026.
-**Implementation base:** `481a0972` on refreshed `origin/main`; development and tests run in a dedicated worktree. The original architecture review inspected `70de05022b12f0076e522c19b83f478b17196340`.
+**Updated December 28, 2026.** The [user guide](/guides/harness-engineering)
+and [native repair design](/plans/developer-mode) describe current behavior.
+The numbered sections below retain the original design for coding-app handoffs.
 
-## Implementation boundary (this PR)
+## Implementation boundary
 
-The initial implementation provides developer-mode-only skill/tools and a local
-stdio MCP bridge, explicit recipient-bound **snapshots** with expiry/revocation,
-managed clone/worktrees, diagnosis/code-scope approval, native app handoff, and
-reported preview/result records. The user-facing workflow is documented in
-[Improve GAIA while using it](/guides/harness-engineering).
+There are two distinct workflows behind the same opt-in.
 
-Developer mode is a saved setting (`developer_mode` in `~/.gaia/config.json`)
-with a switch in both apps. The [native agent](/reference/harnesses#developer-mode)
-uses a Python tool service and `fireworks.deepseek-v4p1-flash-1214` for this workflow.
-The fix loop that follows from it is scoped
-in [Developer mode](/plans/developer-mode).
+- **Native GAIA repairs** use developer-mode chat tools, a local review panel
+  and CLI commands. A dedicated Fireworks worker receives a synthetic task
+  and reads public source in a managed worktree. The host checks the resulting
+  Git tree, runs approved tests and supervises a short-lived Agent UI preview.
+  Native proposals based on repeated failure counts need a second opt-in.
+  Only a person at the local UI or interactive terminal can approve a
+  contribution to the authenticated account's fork and a draft upstream PR.
+- **Coding-app handoffs** use the stdio MCP bridge, recipient-bound snapshots,
+  expiring and revocable access, diagnosis and code-scope approval, managed
+  worktrees and reported preview and result records. The external app controls
+  its own execution and publication. GAIA does not certify its reported checks
+  or supervise its preview. Repeated exchanges need fresh snapshot approvals.
 
-Repeated iteration uses individually approved feedback snapshots. **Live grants,
-automatic event/trace capture, verified preview supervision/controls, a dedicated
-job-card UI, packaged build-manifest generation, and automatic release/PR lookup
-are design extensions below, not implemented capabilities.** Existing build metadata
-is reported when verifiable, otherwise unknown. The native coding app performs
-upstream research and candidate process launches; GAIA labels its returned evidence
-as reported. Persistent candidate activation and stable updates remain separate.
-
-The shared library keeps future internal execution possible. Only Claude Code and
-Codex are wired as native backends. Self-assessment and internal fixing remain v2.
+Neither workflow automatically exports full traces, screenshots or live
+conversation data. An explicit handoff can share the approved text with
+another app and provider. No workflow installs a candidate over the running
+release.
 
 ## 1. Decision: skill + MCP is the MVP
 

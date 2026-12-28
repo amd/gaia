@@ -1,20 +1,20 @@
 ---
 title: "Developer Mode"
-description: "Fix and improve GAIA from inside GAIA: a switch in both apps, a model gate, a fix loop that reloads the running app, and the eval that picks the coding agent"
+description: "How GAIA prepares a private reproduction, verifies repairs on shared source and previews a candidate before publication."
 icon: "wrench"
 ---
 
 # Developer mode
 
-> **Status** · Phase 1 shipped. Native repair and self-testing are in development.
+> **Status** · Native repair, self-testing and isolated previews are available behind Developer mode.
 >
-> **Updated** · December 27, 2026
+> **Updated** · December 28, 2026
 
 ## Goal
 
 While using the Agent UI or the terminal UI, tell GAIA "this is broken, fix it"
-or "make this part better", watch it work in its own session, and try the fix in
-the running app a moment later. Using GAIA and improving GAIA become one loop.
+or "make this part better". Inspect the proposed repair under **Fixes** and
+try it in a separate local preview.
 
 ## What existed before
 
@@ -34,10 +34,10 @@ the running app a moment later. Using GAIA and improving GAIA become one loop.
 |---|---|
 | `developer_mode` in `~/.gaia/config.json` | One saved setting both apps write. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it for a launch and locks the switch. |
 | Model gate | The current native chat requires DeepSeek V4.1 Flash 1214 on Fireworks. The terminal UI, core service and native engine check the same two model ID spellings. See [developer mode setup](/reference/harnesses#developer-mode) for the interpreter requirement. |
-| Agent UI | **Settings → Developer**: the switch, an info bubble that says what it does, and what holds it back (the chat model, or Fast and light) with a button to the fix. Saving stops the idle agent, so the next message picks it up. |
+| Agent UI | **Settings → Advanced** contains the switch, an info bubble that says what it does, and what holds it back (the chat model, or Fast and light) with a button to the fix. Saving stops the idle agent, so the next message picks it up. |
 | Terminal UI | `/developer`: the same switch and explanation, and this launch's diagnostics, trace and control API. A change applies when GAIA is restarted. |
-| `gaia engineering fix` | The fix loop's core, from the command line: a worktree cut from the running commit and one headless coding run in it, by GAIA on DeepSeek or by `claude -p` (`--coder claude-code`). Nothing is applied to the running GAIA; the coder is told, not forced, to stay in the worktree. |
-| Fix from a chat | In a developer-mode chat, "fix that" calls `start_gaia_fix`: GAIA shows the problem statement, asks for approval, runs the coder in the background and reports the worktree and the files changed through `gaia_fix_status`. |
+| `gaia engineering fix` | Fetch official main into the managed cache and run the selected coder in a dedicated worktree. With GAIA selected, `--test` authorizes independent execution of focused checks. |
+| Fix from a chat | `start_gaia_fix` requests approval for a synthetic reproduction. `gaia_fix_status` reports counts and the verdict for that chat. Paths, logs, diffs and publication grants stay on the host. |
 | Who fixes | **Fixes are done by** on both Developer screens: GAIA (the default) or Claude Code, saved as `developer_coder`. Claude Code can be chosen only where `claude` is on PATH. If it was chosen and then removed, both screens say a fix cannot start until it is installed or GAIA is chosen. With GAIA, `developer_coder_model` picks the model from `CODER_MODELS`, the models with a `gaia-fixes` result that clears the rule below. `gaia engineering fix` and `start_gaia_fix` use the saved choice unless one is named. |
 | Tools for small models | Both Developer screens can force one feature tier for every chat model (`feature_tier`; `GAIA_FEATURE_TIER` outranks it). The saved choice applies only while developer mode is on. It warns that small models have not passed the evals for the extra tools. |
 | Moved | Dynamic tools and MCP server status moved from Advanced to Developer. Logs, the model server and the custom model ID stay under Advanced: users are sent there by error messages and the troubleshooting guide. |
@@ -46,12 +46,11 @@ The gate is a model, not a provider key check, because developer mode is coding
 work and only evaluated models should do it. A model joins the gate when it
 passes the eval below.
 
-## Phase 2: the fix loop (scoped)
+## Phase 2: the fix loop
 
 ### Acceptance criteria for the native workflow
 
-Keep the existing Developer switch off by default. The following design extends the
-initial plan below and takes precedence where the two differ.
+The existing Developer switch is off by default. [Improve GAIA while using it](/guides/harness-engineering) covers setup and day-to-day use.
 
 | Operation | Boundary | Verification |
 |---|---|---|
@@ -63,58 +62,47 @@ initial plan below and takes precedence where the two differ.
 | Try | Use controlled examples for screenshots and layout checks. Open or reload a separate candidate for local retesting. | Confirm the candidate revision, separate writable data and a working return to the original app. |
 | Contribute | Only the developer can authorize the exact outgoing patch. Restrict publication to the authenticated account's fork and a draft PR to official main. | Check author, message, filenames, added content, base, branch and destination. Refuse unexpected history and stale approvals. |
 
-Use the existing Settings → Developer pane, its switches, status text and error
+Use the existing Settings → Advanced pane, its switches, status text and error
 styles. Show the next action when a prerequisite is missing. Keep the feature
 out of regular settings and ordinary chat prompts when disabled.
 
-The first comparison measures native GAIA on a small set of repeatable tasks.
-Report failures, elapsed time and actual test outcomes. The historical scores
-below describe a different implementation.
+### Verification and failure handling
 
-1. **Ask.** In a developer-mode chat the user describes the problem. GAIA
-   gathers what it can see (the chat, the failing turn, logs) and shows what the
-   fix session will get.
-2. **Worktree.** GAIA makes a git worktree for the fix. From a source checkout
-   it branches from the running commit, so the fix applies to what is on
-   screen. From an installed build it uses the engineering clone in GAIA's
-   cache.
-3. **Fix session.** GAIA starts a separate session named after the task
-   ("Fix: composer chip clipped"), working in that worktree. The user can open
-   it and watch every step. This needs the agent to start, name and message
-   sessions, which is being built as its own change (multi-session tasks).
-4. **Coder.** The session runs the coding agent the eval chose: GAIA on
-   DeepSeek, or `claude -p` in the worktree with its transcript mirrored into
-   the session.
-5. **Check.** The session runs the tests it touched and reports back to the
-   chat that asked.
-6. **Try it.** One action applies the fix to the running app and reloads it.
-   **Keep** merges the branch; **Discard** removes the worktree.
+The native worker has file tools inside one worktree. A separate host captures
+the changed files with an isolated Git index. Only regular text files in the
+allowed source, test and guide directories can be selected. Tests and builds
+need permission to run as the current user. The host creates a Git-free copy
+of the recorded tree and checks its identity again after testing.
+
+The verifier includes companion suites from the original revision. A Python
+regression must fail on the original source and pass on the proposed tree.
+If the intended behavior requires changing an old expected value, a structural
+check limits that change to a scalar in an equality assertion. The outgoing
+description discloses the count. A generic failure category and public test
+paths can guide one correction. Raw test output stays out of that request.
 
 ### Reloading, per surface
 
-| Changed | From a source checkout | Installed build |
-|---|---|---|
-| Agent UI frontend | Rebuild `dist`, reload the window | Not possible: the app ships a built bundle |
-| Agent UI backend | Restart the backend through the desktop supervisor | Not possible |
-| Agent (Python) | Restart the sidecar; it loads the checkout's source | Not possible: the agent is a frozen binary |
-| Terminal UI | Rebuild, then start again on the same session | Not possible |
+A verified repair can start a temporary Agent UI server. It builds the UI
+from the selected tree, imports the matching Python source, builds a new
+native agent for C++ changes and places edited skill packages next to a
+private copy of the agent. The browser gets a short-lived launch code on a
+distinct loopback hostname. Its storage and model settings are separate.
+Users can reload this window, close it or stop the preview from the original
+app. The installed app and the terminal session continue to use their original
+code. There is no automatic activation, merge or release.
 
-So "try it right away" is a source-checkout feature. An installed build can
-still produce a fix branch and a pull request; it cannot run it.
+### Small, repeatable evaluation
 
-### What has to change first
-
-- **Worktree location.** Engineering worktrees live under `~/.gaia/cache`,
-  which a chat's folder grant refuses. Fix worktrees go beside the checkout
-  (`<repo>/.gaia-worktrees/<id>`) or under a folder the user picks.
-- **Base commit.** The engineering clone tracks upstream. A fix for the running
-  app must start from the running commit, with a note when the checkout has
-  uncommitted changes.
-- **Reload hooks.** The desktop app has a backend restart but nothing the
-  renderer can call to reload itself; the terminal UI cannot start itself
-  again. Both need one command.
-- **Consent.** A fix session may edit only its worktree. Applying a fix to the
-  running app, and anything that leaves the PC, stays a separate approval.
+`gaia engineering benchmark --allow-code --trials 3` measures three historical
+Python defects in tool outcomes, memory and scheduling. Each worker sees the
+original problem and pre-fix source. Each grader gets a new copy of the original
+harness, the candidate production files and the shipped regression tests.
+The memory case runs the two classes containing the original failures, excluding
+unrelated environment-dependent integrations. Report success, latency, input
+and cached tokens, tool times, retries and independent test results. This small
+evaluation exercises the managed repair path. The wider historical model
+comparison below used a different implementation.
 
 ## Phase 3: which coding agent
 

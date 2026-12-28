@@ -1,107 +1,166 @@
 ---
 title: "Improve GAIA while using it"
-description: "Use developer mode to hand approved context to Claude Code or Codex, investigate a problem, and iterate on a worktree fix."
+description: "Report a problem privately, test a GAIA fix in a separate preview and review a draft pull request."
 ---
 
 # Improve GAIA while using it
 
-Developer mode lets you report a GAIA agent, TUI or WebUI problem during daily work,
-then investigate it in your existing Claude Code or Codex application. GAIA shares
-only the snapshots you explicitly approve through a local MCP server. Your coding
-app owns the implementation conversation, edits, tests and contribution workflow.
+Developer mode is **off by default**. With it on, GAIA can investigate a problem
+in a fresh worktree, test a patch and show you a preview. Your installed app
+and your own source checkout stay in place.
 
-This first version is developer-initiated. Automatic self-assessment and GAIA's
-own coding executor are future features. Stable auto-update is tracked separately
-in [issue #3898](https://github.com/amd/gaia/issues/3898).
+For example, after a failed inbox search, tell GAIA **“Fix that search problem
+in GAIA.”** Review the synthetic example it proposes. A follow-up such as
+**“Did that fix pass its tests?”** checks the job in the same chat. You can
+also use **Settings → Advanced → Developer mode → Self-repair** for the whole
+workflow, including local feedback, verification and publication.
 
 ## Before you start
 
-- Install GAIA with its MCP dependencies: `pip install 'amd-gaia[mcp]'`.
-- Install and sign in to Claude Code or Codex yourself. GAIA does not copy your login.
-- Install Git. Developer initialization clones the official `amd/gaia` repository
-  into GAIA's cache; later fixes use dedicated worktrees.
-- On this first pilot, use macOS for the app-opening integration.
-
-Developer mode is a distinct opt-in from `--dev`, which only shows diagnostics.
-Normal GAIA sessions neither load the engineering skill nor register its tools.
-The engineering MCP server also refuses startup without its own explicit
-`--developer-mode` flag. Connecting a client does not authorize reading any task.
+- Use the GAIA agent with **DeepSeek V4.1 Flash 1214 on Fireworks**
+  (`fireworks.deepseek-v4p1-flash-1214`). Connect Fireworks in Settings or set
+  `FIREWORKS_API_KEY`. The repair worker uses the Fireworks API directly.
+  Cloud repairs need network access and use your Fireworks quota.
+- Install Git. Use a trusted Python installation with GAIA and its development
+  and UI dependencies. For the packaged app, set `GAIA_ENGINEERING_PYTHON`
+  to the absolute path of that environment's Python executable. Make sure
+  `gaiacpp` is available. See [native setup](/reference/harnesses#developer-mode).
+- Agent UI tests and previews require Node.js and npm. UI checks install
+  dependencies and a matching Chromium build. Native changes need CMake, the
+  platform C++ toolchain and GAIA's build dependencies, including vcpkg on Windows.
+- To contribute, sign in with GitHub CLI (`gh auth login`) and create a writable
+  fork named `gaia` of `amd/gaia`. **Check access** checks the current account and
+  fork. You can work on a local fix without a GitHub login.
 
 ## Start GAIA in developer mode
 
-The native agent runs developer mode with `fireworks.deepseek-v4p1-flash-1214`. Engineering calls require that model and web access.
-A chat that switches away from that model mid-way keeps the tools listed, but
-each one refuses until the chat is back on it.
+In Agent UI, enable **Settings → Advanced → Developer mode**. In the terminal
+UI, use `/developer`, then restart the session. Both apps share the saved setting.
+For a single terminal launch, use `gaia-cli --developer-mode`. Diagnostics
+(`--dev`) are a separate setting.
 
-Turn it on once and it is saved for both apps:
-
-- **Agent UI:** **Settings → Advanced → Developer → Developer mode**. It applies from your
-  next message.
-- **Terminal UI:** type `/developer` and press space. It applies when GAIA is
-  restarted; `gaia-cli --resume` reopens the session.
-- **Command line:** `gaia config set developer_mode true`.
-
-For one launch only, without saving anything:
+`GAIA_DEVELOPER_MODE=1` enables and locks the switch for the launch.
+`GAIA_DEVELOPER_MODE=0` locks it off, including for nested engineering commands.
+Select the supported chat model and allow web access. Switching to another
+model disables the engineering tools. The CLI below assumes a saved opt-in.
+For an individual command, you can use `gaia engineering --developer-mode doctor`.
 
 ```bash
-gaia-cli --developer-mode --dev
+gaia config set developer_mode true
+gaia engineering doctor
+gaia engineering setup
 ```
 
-From a source checkout, build `tui/bin/gaia-cli` and run:
-
-```bash
-./tui/bin/gaia-cli --developer-mode --dev
-```
-
-`GAIA_DEVELOPER_MODE=1` does the same for any GAIA process, and
-`GAIA_DEVELOPER_MODE=0` turns a saved switch off for one launch. While it is
-set, the switch in both apps is locked.
-
-In WebUI, select the **GAIA flagship** agent; the Chat agent does not carry this capability.
-
-The flagship loads the bundled engineering skill and prepares the source cache in
-background. Ask **“Show engineering setup status”** to see completion or an error.
-Ordinary conversations remain available if source-cache initialization fails.
+Setup prepares GAIA's own copy of the official repository in its cache.
+A managed repair fetches current upstream source, which can differ from an
+older installed version. Each repair gets a dedicated branch and worktree.
+The first run may need time to download dependencies.
 
 ## Have GAIA fix it itself
 
-From a source checkout, one command hands a problem to a coding agent in a
-worktree of its own:
+1. **Report the problem.** On the Findings tab, enter what went wrong and
+   choose **Review scope**. Check the feature and the proposed example.
+   If the scope is wrong, dismiss it and name the feature and symptom more
+   precisely. You can also select a recent finding before adding feedback.
+2. **Choose what can run.** **Propose a fix** allows the worker to read,
+   search and edit public source files in a separate worktree. Checking the
+   execution box enables **Fix and test**. The chat confirmation includes
+   test execution. Tests and builds can run code with your account permissions.
+   The temporary profile limits inherited state. It is not an OS sandbox.
+3. **Inspect the result.** In **Fixes**, select the repair and choose
+   **View changes**. You can run the checks after reviewing a proposal.
+   GAIA runs focused suites on an export of the recorded revision, including
+   matching existing tests. Python regressions must fail on the original
+   source. Empty or skipped checks cannot verify a repair. A failed check can
+   trigger one correction attempt. Closing the chat can interrupt its worker.
+4. **Try the fix.** On a verified revision choose **Start preview** and then
+   **Open preview**. The separate local app has fresh storage and Developer
+   mode off. Use synthetic examples. You can reload the preview or open setup
+   if you need a local model. The preview stops after 30 minutes, when you stop
+   it or when Developer mode is turned off. A preview does not replace the
+   running installation or import your accounts.
+5. **Contribute when ready.** **Review draft PR** shows the exact diff, public
+   GitHub login, no-reply email, destination, branch, commit title and PR text.
+   Check every line for private information. Only type `PUBLISH` and confirm
+   if you want that revision made public. GAIA creates a single commit on a
+   repair branch in your fork and opens a draft against `amd/gaia:main`.
+   Changed source or identity invalidates approval. After a lost response,
+   retry the same submission. GAIA checks for the existing pull request.
+
+## What stays private
+
+**Ordinary chat still goes to your chosen chat model**, including the tool
+results that the chat uses. For a sensitive report, use the **Findings** form
+on this PC. Its text is classified locally. Only fixed categories and counts
+are kept. The worker gets a synthetic exercise selected from those categories,
+plus public source. No transcript, trace body, log text, attachment or screenshot
+is copied into the automatic repair brief or PR text.
+
+A separate scan rejects suspect paths and patch content. It cannot recognize
+every private detail. Review the complete patch before publishing. The public
+account name and the no-reply address will be visible in Git history. Chat,
+background proposals and the self-tester have no publish tool.
+
+## Daily observations and self-tests
+
+In eligible chats, the native agent groups failures, timeouts, repeated errors
+and slow tools into local findings. A brief feature hint can scope “fix that”
+on the next turn. Private and cancelled turns are excluded. You can dismiss
+an individual finding.
+
+**Propose fixes for repeated problems** is a second, independent opt-in.
+After two observations of a category GAIA may prepare a local proposal. The
+limit across chats is two per rolling 24 hours, at most one per category.
+Automatic proposals do not run the generated tests or push changes. Turn
+the option off to withdraw that permission.
+
+On **Self-test**, choose quick checks for settings, mock mail and skills, UI
+checks, or both. UI checks capture local screenshots in light and dark themes
+on a fixture app. They check clipping, overflow, keyboard focus and runtime
+errors. No live desktop is captured. You can request a fix for the first
+reproduced failure. The original self-test stays failed until the source is
+fixed. Review the candidate's own checks under **Fixes**.
+
+## Command line
 
 ```bash
-gaia engineering fix "The schedule card says Runs: 1 while the first run is still going"
+gaia engineering report "The inbox showed the same thread twice"
+gaia engineering findings
+gaia engineering fix --finding --test inbox/duplicate
+gaia engineering repairs
+gaia engineering review FIX_ID
+gaia engineering verify FIX_ID
+gaia engineering publish FIX_ID
 ```
 
-GAIA cuts a git worktree from the commit you are running, under `~/gaia-fixes`,
-and runs the flagship headless in it on `fireworks.deepseek-v4p1-flash-1214`. When it
-ends, GAIA prints the branch, the folder and the files it changed, and applies
-nothing to the GAIA you are running. The coder runs with full access, as
-`gaia -p --full-access` does: your permissions, its own tool calls approved,
-and the shell free to run test suites and build tools, which it needs to check
-its fix. That is the same reach `--coder claude-code` has. It is told to stay in
-the worktree and not to commit or push, and GAIA tells you if it committed anyway. Review the worktree
-with `git diff`, then merge the branch or delete it.
+For sensitive input, use `gaia engineering report -` and supply the description
+on standard input so it stays out of shell history. Use a fix ID from
+`repairs`. Publishing requires an interactive terminal and a separate
+confirmation. A manual checkout supplied via `--repo` cannot use managed
+verification or publication. The advanced `--public-task` switch sends a
+developer-authored source brief verbatim. Never pass feedback or private
+examples through that switch.
 
-`--coder claude-code` runs the same problem through the Claude Code CLI
-(`claude -p`) instead, for a big feature or for work GAIA's own agent cannot
-yet do. It needs the CLI installed and signed in, and uses your Claude usage.
-The [`gaia-fixes` eval](/reference/eval#gaia-fixes-suite) is what decides which
-of the two is the default.
+```bash
+gaia engineering proposals status
+gaia engineering self-test --suite quick
+gaia engineering self-test --suite all --repair
+gaia engineering benchmark --allow-code --trials 1
+```
 
-Without `--coder`, the fix goes to the coder chosen under **Fixes are done by**
-on the Developer screen of either app (`developer_coder` in
-`~/.gaia/config.json`): GAIA unless you chose Claude Code. With GAIA as the
-coder, `developer_coder_model` is the model it fixes on; only models that
-passed the eval can be chosen.
+The benchmark spends Fireworks tokens and runs code from three historical
+GAIA revisions. It reproduces the original failures, checks the published
+solutions, then grades GAIA's fixes against the held-out tests. It cannot
+publish benchmark worktrees.
 
-In a developer-mode chat you can ask for the same thing in words: "fix that".
-GAIA shows the problem statement it will hand over and asks you to approve it,
-starts the coder in the background, and tells you the worktree, the branch and
-the files changed when it has finished. Ask "how is the fix going?" at any
-time. This needs GAIA running from a source checkout.
+## Use an external coding app
 
-Watching a fix in its own session and reloading the app with the result are
-the next steps: see [Developer mode](/plans/developer-mode).
+The optional Claude Code CLI coder needs its own installation and sign-in.
+Its changes are for manual review. For a separate investigation in a Claude
+Code or Codex desktop app, you can explicitly share selected snapshots through
+the MCP bridge below. These shares have a separate privacy boundary. The
+coding app and its model provider receive the content you authorize. The
+app-opening integration supports macOS.
 
 ## Connect your coding app
 
@@ -255,4 +314,4 @@ no unattended approval switch. The MCP server cannot grant itself either approva
   reported as unknown; do not infer it from the shell's current repository.
 
 The [architecture scope](/spec/harness-engineering-mode) describes the shared library
-and future autonomous extension points.
+and the separate coding-app handoff.
