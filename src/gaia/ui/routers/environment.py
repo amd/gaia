@@ -100,6 +100,8 @@ class OutputItem(WireModel):
     openable: bool
     revealable: bool
     observed_only: bool = False
+    # Alternate spellings already present in this chat, e.g. a linked folder.
+    aliases: List[str] = Field(default_factory=list)
 
 
 class SessionOutputs(WireModel):

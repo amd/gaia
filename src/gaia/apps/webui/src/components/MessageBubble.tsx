@@ -51,7 +51,6 @@ import { LiveEyes, MoodEyes } from './StepGlyph';
 import type { Message, AgentStep, RenderCardData, SkillInfo } from '../types';
 import { TurnChanges } from './TurnChanges';
 import { DocumentCards } from './artifact-pane/DocumentCards';
-import { SavedFiles } from '../workspace/SavedFiles';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
@@ -672,9 +671,6 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <RenderCard key={i} render={card.render} data={card.data} />
                     ))}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} message={message.id} latest={latest} />}
-                    {message.role === 'assistant' && !isStreaming && writtenFiles.length > 0 && (
-                        <SavedFiles key={message.session_id + ':' + message.id} session={message.session_id} files={writtenFiles} />
-                    )}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
                         <div className="msg-drop-confirm" role="alertdialog" aria-labelledby={`${userBodyId}-drop`}>
@@ -786,32 +782,31 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         && isAuthRequiredMessage(cleanedContent) && (
                         <EmailConnectCta content={cleanedContent} />
                     )}
-                    {message.role === 'assistant' && !isStreaming && (message.stats || latencyMs != null || message.created_at) && (
-                        <div className="msg-stats" aria-label={t('msg.about')}>
-                            {message.created_at && (
-                                <span className="msg-stats-ts" title={formatFullTimestamp(message.created_at, t)}>
-                                    {formatShortTimestamp(message.created_at, t)}
-                                </span>
+                    {message.role === 'assistant' && !isStreaming && (
+                        <TurnChanges key={message.session_id + ':' + message.id}
+                            sessionId={message.session_id} messageId={message.id} files={writtenFiles}>
+                            {(message.stats || latencyMs != null || message.created_at) && (
+                                <div className="msg-stats" aria-label={t('msg.about')}>
+                                    {message.created_at && (
+                                        <span className="msg-stats-ts" title={formatFullTimestamp(message.created_at, t)}>
+                                            {formatShortTimestamp(message.created_at, t)}
+                                        </span>
+                                    )}
+                                    {message.stats?.retried && message.stats.model && (
+                                        <span title={t('msg.retriedWithTitle', { model: message.stats.model })}>{displayModelName(message.stats.model)}</span>
+                                    )}
+                                    {!message.stats?.retried && message.stats?.route?.model && (
+                                        <span className="msg-stats-route" title={t('msg.route', { reason: message.stats.route.reason ?? '' })}>
+                                            {displayModelName(message.stats.route.model)}
+                                        </span>
+                                    )}
+                                    <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />
+                                </div>
                             )}
-                            {message.stats?.retried && message.stats.model && (
-                                <span title={t('msg.retriedWithTitle', { model: message.stats.model })}>{displayModelName(message.stats.model)}</span>
+                            {message.stats?.route?.degraded && message.stats.route.notice && (
+                                <div className="msg-route-notice" role="status">{message.stats.route.notice}</div>
                             )}
-                            {!message.stats?.retried && message.stats?.route?.model && (
-                                <span className="msg-stats-route" title={t('msg.route', { reason: message.stats.route.reason ?? '' })}>
-                                    {displayModelName(message.stats.route.model)}
-                                </span>
-                            )}
-                            <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />
-                        </div>
-                    )}
-                    {message.role === 'assistant' && !isStreaming && message.stats?.route?.degraded && message.stats.route.notice && (
-                        <div className="msg-route-notice" role="status">{message.stats.route.notice}</div>
-                    )}
-                    {message.role === 'assistant' && !isStreaming && message.id > 0 && message.session_id && (
-                        <TurnChanges
-                            sessionId={message.session_id}
-                            messageId={message.id}
-                        />
+                        </TurnChanges>
                     )}
                     {message.role === 'assistant' && <ReadAloudNote messageId={readAloudId} />}
                     {message.role === 'assistant' && <ReadAloudError messageId={readAloudId} />}

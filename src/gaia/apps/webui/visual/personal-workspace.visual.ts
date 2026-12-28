@@ -1084,6 +1084,7 @@ for (const locale of ['en', 'ar']) {
             'C:/Team/' + 'Volunteer hours by department '.repeat(5) + '.xlsx',
         ];
         const files = paths.map(path => ({ path, name: path.split('/').pop()!, openable: true }));
+        const resolved = 'C:/Shared/Current/Briefing.pptx';
         const messages = [
             { ...MESSAGES.messages[0], content: 'Prepare both decks and a copy of the attendance workbook.' },
             { ...MESSAGES.messages[1], content: 'The two decks share the figures in the workbook.',
@@ -1093,6 +1094,7 @@ for (const locale of ['en', 'ar']) {
         await page.route(u => u.pathname === base + '/outputs', r => r.fulfill({ json: {
             session_id: ANSWER_SESSION, items: files.map((f, i) => ({
                 ...f, id: String(i), kind: 'export', message_id: 2, state: 'present', revealable: true,
+                ...(i === 1 ? { path: resolved, aliases: [f.path] } : {}),
             })),
         } }));
         const opened: unknown[] = [];
@@ -1115,10 +1117,77 @@ for (const locale of ['en', 'ar']) {
             expect(await stack.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
         }
         await cards.nth(1).press('Enter');
-        await expect.poll(() => opened).toEqual([{ path: paths[1], session_id: ANSWER_SESSION, launch: true }]);
+        await expect.poll(() => opened).toEqual([{ path: resolved, session_id: ANSWER_SESSION, launch: true }]);
         await cards.nth(1).press('Escape');
         await expect(count).toBeFocused();
         await expect(cards).toHaveCount(1);
+        await expect(page.locator('.composer-input:visible').first()).toHaveValue(draft);
+        expect(app.issues).toEqual([]);
+    });
+
+    test('a command leaves three reports and one explanation (' + locale + ')', async ({ page }) => {
+        const title = 'Volunteer shifts';
+        const draft = 'Please double-check the totals.';
+        const app = await desktop(page, {
+            locale, theme: locale === 'ar' ? 'dark' : 'light', chats: [chat(0, title)], draft: [ANSWER_SESSION, draft],
+        });
+        const paths = ['Weekly report.docx', 'Shift totals.xlsx', 'Brief.pdf'].map(f => 'C:/Benefit/' + f);
+        const base = '/api/sessions/' + ANSWER_SESSION;
+        const messages = [
+            { ...MESSAGES.messages[0], content: 'Make a report, a workbook and a one-page brief.' },
+            { ...MESSAGES.messages[1], content: 'The team filled 318 shifts.', library_notices: [], agent_steps: [],
+                turn_summary: { files: [], pages: [], documents: [], sites: [], cost: { kind: 'local' } } },
+        ];
+        const turn: TurnChanges = {
+            turn_id: 'weekly', session_id: ANSWER_SESSION, message_id: messages[1].id,
+            started_at: ago(1), finished_at: ago(0), restored_at: null, incomplete: true, files: [],
+            untracked: [{ kind: 'shell', detail: 'python weekly.py', paths }],
+        };
+        let reads = 0;
+        let checks = 0;
+        await page.route(u => u.pathname === base + '/messages', r => r.fulfill({ json: { messages, total: 2 } }));
+        await page.route(u => u.pathname === base + '/changes', r => {
+            reads++;
+            return r.fulfill({ json: { turns: [turn] } });
+        });
+        await page.route(u => u.pathname === base + '/outputs', r => {
+            checks++;
+            return r.fulfill({ json: { session_id: ANSWER_SESSION, items: paths.map((path, i) => ({
+                id: String(i), kind: 'export', message_id: turn.message_id, path, name: path.split('/').pop(),
+                state: 'present', openable: true, revealable: true, observed_only: true, created_at: ago(0),
+            })) } });
+        });
+        const opened: unknown[] = [];
+        await page.route(u => u.pathname === '/api/files/open', r => {
+            opened.push(r.request().postDataJSON());
+            return r.fulfill({ json: { status: 'ok' } });
+        });
+        await page.locator('.sb-row-main').filter({ hasText: title }).click();
+        const stack = page.locator('.saved-files');
+        const count = stack.locator('.saved-sheet-count');
+        const cards = stack.locator('.saved-sheet-open');
+        const confirm = stack.locator('.saved-sheet-confirm');
+        await expect(cards).toHaveCount(1);
+        await expect(cards.first()).toContainText('Weekly report.docx');
+        await expect(stack.locator('.saved-group-note')).toHaveCount(1);
+        await count.press('Enter');
+        await expect(cards).toHaveCount(3);
+        expect(reads).toBe(1);
+        expect(checks).toBe(0);
+        await page.setViewportSize({ width: 320, height: 690 });
+        expect(await stack.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await cards.nth(1).press('Enter');
+        await expect(confirm).toHaveCount(1);
+        await cards.last().press('Enter');
+        await expect(stack.locator('.saved-sheet').last().locator('.saved-sheet-confirm')).toHaveCount(1);
+        await expect(confirm).toHaveCount(1);
+        expect(opened).toEqual([]);
+        await confirm.press('Enter');
+        await expect.poll(() => opened).toEqual([{ path: paths[2], session_id: ANSWER_SESSION, launch: true }]);
+        await expect(cards.last()).toBeFocused();
+        await cards.last().press('Escape');
+        await expect(count).toBeFocused();
+        await expect(count).toBeInViewport();
         await expect(page.locator('.composer-input:visible').first()).toHaveValue(draft);
         expect(app.issues).toEqual([]);
     });

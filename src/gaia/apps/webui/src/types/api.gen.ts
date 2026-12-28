@@ -3240,6 +3240,7 @@ export interface OpenFileResponse {
  * A chat output or a file seen changing during a command.
  */
 export interface OutputItem {
+  aliases?: string[];
   change: ("edited" | "created" | "deleted") | null;
   created_at: string | null;
   detail: string | null;
@@ -4872,6 +4873,9 @@ export interface TunnelStopped {
  * One turn's file changes.
  */
 export interface TurnChanges {
+  aliases?: {
+    [k: string]: string | undefined;
+  };
   files: TurnFileChange[];
   finished_at: string | null;
   incomplete: boolean;

@@ -121,6 +121,34 @@ def command_outputs(turn: Dict[str, Any]) -> List[str]:
     ]
 
 
+def changes_with_aliases(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
+    """Link a summary spelling only to a path recorded in that same answer."""
+    turns = file_snapshots.list_turns(session_id)
+    messages = [
+        turn["message_id"]
+        for turn in turns
+        if turn["message_id"] and (turn["files"] or command_outputs(turn))
+    ]
+    reported = db.reported_file_paths(session_id, messages)
+    for turn in turns:
+        paths = reported.get(turn["message_id"])
+        if not paths:
+            continue
+        recorded = [f["path"] for f in turn["files"]] + command_outputs(turn)
+        targets = {os.path.normcase(os.path.normpath(p)): p for p in recorded}
+        for path in paths:
+            if not os.path.isabs(path) or "\0" in path:
+                continue
+            if os.path.normcase(os.path.normpath(path)) in targets:
+                continue
+            # Undo already stores resolved paths. Only consult the filesystem
+            # for a different spelling, never once per generated file.
+            target = targets.get(_key(path))
+            if target:
+                turn.setdefault("aliases", {})[path] = target
+    return turns
+
+
 def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     """Everything the chat produced, newest first."""
     times = db.get_message_times(session_id)
@@ -151,6 +179,7 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     items: List[Dict[str, Any]] = []
     newest_file: Dict[str, Dict[str, Any]] = {}
     observed: Dict[str, Dict[str, Any]] = {}
+    spellings: Dict[str, set[str]] = {}
     seen_writes = set()
     cached_media = set()
 
@@ -168,6 +197,10 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         observed_only: bool = False,
     ) -> None:
         key = _key(path)
+        # A summary can name a linked folder while Undo records its target.
+        # Match here, before deduplication, without resolving user input from
+        # a client or asking the renderer to guess from a leaf name.
+        spellings.setdefault(key, set()).add(path)
         # Two spellings in one turn share one undo record.
         if (message_id, key) in seen_writes:
             return
@@ -175,6 +208,7 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         recorded = changes.pop((message_id, key), None)
         if recorded:
             path = recorded["path"]
+            spellings[key].add(path)
         item = _item(
             _file_kind(path),
             Path(path).name,
@@ -268,7 +302,13 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         or not item["path"]
         or _key(item["path"]) not in newest_file
     ]
-    items.extend(newest_file.values())
+    for key, item in newest_file.items():
+        names = spellings.get(key)
+        if names:
+            names.discard(item["path"])
+            if names:
+                item["aliases"] = sorted(names)
+        items.append(item)
 
     items.sort(
         key=lambda i: (i["created_at"] or "", i["message_id"] or 0), reverse=True

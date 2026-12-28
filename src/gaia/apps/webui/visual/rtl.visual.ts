@@ -9415,15 +9415,18 @@ for (const locale of ['ar', 'en']) {
         const notice = page.locator('.server-down-notice');
         await expect(notice).toHaveCount(1);
         const reply = page.locator('.msg-assistant').last();
-        const replyRaw = await reply.innerText();
-        const replyText = stripIsolates(replyRaw);
-        if (locale === 'en') {
-            expect(replyText).toContain(SERVER_DOWN_TOOLS_REPLY);
-        } else {
-            expect(replyText).toContain('أُنجز قبل التوقف: 3 من استدعاءات الأدوات (read_file 2x, run_shell_command 1x)؛ وما غيّرته بقي محفوظًا.');
-            expect(replyRaw).toContain('\u2068read_file 2x, run_shell_command 1x\u2069');
-            expect(replyRaw).toContain('\u2068127.0.0.1:13305\u2069');
-        }
+        // The notice and the saved reply render separately. Assert on one visible snapshot.
+        await expect(async () => {
+            const replyRaw = await reply.innerText();
+            const replyText = stripIsolates(replyRaw);
+            if (locale === 'en') {
+                expect(replyText).toContain(SERVER_DOWN_TOOLS_REPLY);
+            } else {
+                expect(replyText).toContain('أُنجز قبل التوقف: 3 من استدعاءات الأدوات (read_file 2x, run_shell_command 1x)؛ وما غيّرته بقي محفوظًا.');
+                expect(replyRaw).toContain('\u2068read_file 2x, run_shell_command 1x\u2069');
+                expect(replyRaw).toContain('\u2068127.0.0.1:13305\u2069');
+            }
+        }).toPass({ timeout: 5000 });
         await shot(page, `server-down-tools-${locale}`);
         expect(await audit(page)).toEqual([]);
     });

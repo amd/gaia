@@ -47,6 +47,38 @@ describe('file history metadata', () => {
         expect(getOutputs).toHaveBeenCalledTimes(3);
     });
 
+    it('uses the target of the recorded link without matching a similar filename', async () => {
+        const copy = { ...deck, path: 'C:/Archive/Q3.pdf' };
+        const target = 'C:/Reports/Q3.pdf';
+        vi.mocked(getOutputs).mockResolvedValueOnce({
+            items: [{ ...item, path: target, aliases: [deck.path] }],
+        } as never);
+        const index = historyLookup([deck, copy]);
+        expect(await index.output(deck)).toMatchObject({ state: 'present', target });
+        expect(await index.output(copy)).toBeNull();
+        expect(getOutputs).toHaveBeenCalledOnce();
+    });
+
+    it('finds a linked diff only from the recorded spelling of this exact answer', async () => {
+        const linked = 'C:/Reports/Q3.pdf';
+        const old = { ...deck, message_id: 1 };
+        const dangling = { ...deck, message_id: 2 };
+        const other = { ...deck, session_id: 'other' };
+        const row = { turn_id: 'linked', session_id: deck.session_id, message_id: deck.message_id,
+            files: [{ path: linked }], aliases: { [deck.path]: linked } };
+        vi.mocked(api.listTurnChanges).mockResolvedValue({ turns: [
+            row,
+            { ...row, message_id: old.message_id, aliases: {} },
+            { ...row, message_id: dangling.message_id, files: [{ path: 'D:/Reports/Q3.pdf' }] },
+        ] } as never);
+        const index = historyLookup([deck, old, dangling, other]);
+        expect(await index.turn(deck)).toEqual({ id: 'linked', path: linked });
+        expect(await index.turn(old)).toBeUndefined();
+        expect(await index.turn(dangling)).toBeUndefined();
+        expect(await index.turn(other)).toBeUndefined();
+        expect(getOutputs).not.toHaveBeenCalled();
+    });
+
     it('distinguishes a replacement seen by a command from a recorded write', async () => {
         vi.mocked(getOutputs).mockResolvedValueOnce({
             items: [{ ...item, path: 'c:\\BOARD\\q3.pdf', change: null, observed_only: true }, { ...item, path: notes.path }],
@@ -67,9 +99,9 @@ describe('file history metadata', () => {
         ] } as never);
         expect(await index.output(original)).toBeNull();
         expect(await index.output(other)).toMatchObject({ change: 'created' });
-        expect(await index.turn(deck)).toBe('win');
+        expect(await index.turn(deck)).toEqual({ id: 'win', path: 'c:\\board\\Q3.PDF' });
         expect(await index.turn(original)).toBeUndefined();
-        expect(await index.turn(other)).toBe('unix');
+        expect(await index.turn(other)).toEqual({ id: 'unix', path: other.path });
     });
 
     it('does not reuse failures, other sessions or unrelated turns', async () => {
@@ -84,7 +116,7 @@ describe('file history metadata', () => {
             { turn_id: 'wrong', message_id: deck.message_id, files: [{ path: notes.path }] },
             { turn_id: 'right', message_id: deck.message_id, files: [{ path: deck.path }] },
         ] } as never);
-        expect(await index.turn(deck)).toBe('right');
+        expect(await index.turn(deck)).toEqual({ id: 'right', path: deck.path });
         expect(await index.turn(notes)).toBeUndefined();
         expect(api.listTurnChanges).toHaveBeenCalledOnce();
         expect(await index.turn(other)).toBeUndefined();

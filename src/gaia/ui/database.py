@@ -1772,6 +1772,36 @@ class ChatDatabase:
             )
         return out
 
+    def reported_file_paths(
+        self, session_id: str, message_ids: List[int]
+    ) -> Dict[int, List[str]]:
+        """Only read summaries with a matching change record, never whole chats."""
+        paths = {}
+        for start in range(0, len(message_ids), 400):
+            batch = message_ids[start : start + 400]
+            marks = ",".join("?" for _ in batch)
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT id, turn_summary FROM messages "
+                    f"WHERE session_id = ? AND id IN ({marks}) AND role = 'assistant' "
+                    "AND instr(turn_summary, '\"path\"') > 0",
+                    [session_id, *batch],
+                ).fetchall()
+            for row in rows:
+                try:
+                    summary = json.loads(row["turn_summary"])
+                    paths[row["id"]] = [
+                        f["path"]
+                        for f in summary.get("files") or ()
+                        if isinstance(f, dict) and isinstance(f.get("path"), str)
+                    ]
+                except (AttributeError, ValueError, TypeError) as exc:
+                    # An unreadable old receipt must not disable Review or Undo.
+                    logger.warning(
+                        "Unreadable file list on answer %s: %s", row["id"], exc
+                    )
+        return paths
+
     def answer_costs(
         self, session_id: Optional[str] = None, since_day: Optional[str] = None
     ) -> List[Dict[str, Any]]:

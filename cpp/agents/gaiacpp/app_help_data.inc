@@ -2028,11 +2028,17 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Outputs",
-     "When GAIA saves a presentation, spreadsheet, PDF or Word document, look under\n"
-         "the answer. Choose **Open** to use the current file or the folder icon to find\n"
-         "it on disk. If you see a file count, select it to unfold the rest. **Esc**\n"
-         "folds the list back up. If another app may have saved a replacement, GAIA\n"
-         "asks you to choose **Open current file** before it opens that copy.\n"
+     "Look under the answer for a presentation, spreadsheet, PDF or Word document\n"
+         "GAIA recorded. Choose **Open** to use the current file or the folder icon to\n"
+         "find it on disk. Select the file count to unfold a set. In a large set,\n"
+         "the first file stays in place while you browse the rest eight at a time.\n"
+         "Use **Find another file** to search by filename or folder. **Esc** folds\n"
+         "the list back up.\n"
+         "\n"
+         "Sometimes GAIA only saw a file change while a command ran. Those files share\n"
+         "a note under the answer while GAIA has that record. Check the folder and\n"
+         "choose **Open current file** to open a particular copy. Seeing a file change\n"
+         "alone does not add it to **My work** \342\206\222 **Creations**.\n"
          "\n"
          "**Outputs** lists results from the chat, newest first. Each file has one row.\n"
          "If a file changed in a folder while a command ran, GAIA may have seen the\n"
@@ -2047,9 +2053,12 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Use **Open** or **Show in folder**. Scripts, programs and web pages offer\n"
          "only **Show in folder** because opening them could run code. A missing file\n"
-         "says **No longer on disk**. Items an undo removed show as **Undone**.\n"
-         "\n"
-         "Exports, images, generated audio, scheduled tasks and saved memories also\n"
+         "says **No longer on disk**. Items an undo removed show as **Undone**.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 The session panel \342\200\272 Outputs",
+     "Exports, images, generated audio, scheduled tasks and saved memories also\n"
          "appear here. A document GAIA newly indexed can appear here. A file you\n"
          "attached stays under **Documents** when GAIA indexes it again.",
      "",

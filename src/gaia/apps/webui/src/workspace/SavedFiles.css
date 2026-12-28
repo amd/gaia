@@ -80,12 +80,55 @@
     margin-inline: 2px 6px;
     border-radius: 8px;
 }
-.saved-sheet > small {
+.saved-sheet > small, .saved-group-note {
     display: block;
-    padding: 0 14px 12px;
+    padding: 5px 14px 12px;
     overflow-wrap: anywhere;
     color: var(--text-secondary);
 }
+.saved-files .saved-group-note {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 5px 8px;
+    font-size: 13px;
+}
+.saved-group-note svg { flex: none; }
+.saved-group-note { text-wrap: pretty; }
+
+.saved-file-search, .saved-file-pages {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.saved-file-search { flex-wrap: wrap; }
+.saved-file-search input {
+    min-width: 0;
+    flex: 1 1 165px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    padding: 8px 10px;
+    background: var(--bg-card);
+    color: inherit;
+    font: inherit;
+}
+.saved-file-search input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.saved-file-pages {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    margin-inline: auto;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+}
+.saved-file-pages button {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+}
+.saved-file-pages:dir(rtl) svg { transform: scaleX(-1); }
 .saved-sheet .saved-sheet-confirm {
     display: flex;
     align-items: center;
@@ -99,6 +142,7 @@
     overflow-wrap: anywhere;
 }
 .saved-files button[aria-disabled="true"] { cursor: progress; }
+.saved-file-pages button[aria-disabled="true"] { cursor: default; opacity: .5; }
 .saved-files button:hover { background: var(--tint-hover); }
 .saved-files button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
@@ -106,6 +150,7 @@
     justify-self: end;
     justify-content: center;
     gap: 6px;
+    margin-top: 6px;
     font-size: 13px;
     min-height: 34px;
     padding-inline: 10px;
@@ -124,7 +169,6 @@
     pointer-events: none;
 }
 .saved-files[data-stack="true"] > .saved-sheet::before { inset: 0 18px -8px; }
-.saved-files[data-stack="true"] .saved-sheet-count { margin-top: 6px; }
 
 @container saved (max-width: 359px) {
     .saved-sheet-print { width: 52px; height: 34px; }

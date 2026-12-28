@@ -11277,6 +11277,13 @@
     "additionalProperties": true,
     "description": "A chat output or a file seen changing during a command.",
     "properties": {
+      "aliases": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Aliases",
+        "type": "array"
+      },
       "change": {
         "anyOf": [
           {
@@ -19666,6 +19673,13 @@
     "additionalProperties": true,
     "description": "One turn's file changes.",
     "properties": {
+      "aliases": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Aliases",
+        "type": "object"
+      },
       "files": {
         "items": {
           "$ref": "#/components/schemas/TurnFileChange"

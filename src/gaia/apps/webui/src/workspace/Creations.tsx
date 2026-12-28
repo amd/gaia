@@ -128,8 +128,9 @@ function CreationDetails({ entries, lookup, pages }: { entries: WorkCreation[]; 
         );
         return () => { stopped = true; };
     }, [latest, lookup, revision, t]);
+    const target = output?.target ?? path;
     const showFile = () => run(async () => {
-        const file = await api.previewFile(path, 35, session_id);
+        const file = await api.previewFile(target, 35, session_id);
         const text = file.is_text ? file.preview_lines.join('\n') : '';
         const partial = text.length > 12000 || (file.is_text && file.total_lines != null && file.total_lines > file.preview_lines.length);
         setPreview(file.is_text ? visibleText(text.slice(0, 12000), true) + (partial ? '\n…' : '') || t('work.blank')
@@ -138,9 +139,9 @@ function CreationDetails({ entries, lookup, pages }: { entries: WorkCreation[]; 
     const compare = (entry: WorkCreation) => run(async () => {
         setDiff(undefined);
         const version = chatRevision(index, entry.session_id);
-        const turnId = await lookup.turn(entry, version);
-        const files = turnId ? (await api.getTurnDiff(entry.session_id, turnId)).files : [];
-        const file = files.find(f => sameFile(f.path, entry.path));
+        const turn = await lookup.turn(entry, version);
+        const file = turn && (await api.getTurnDiff(entry.session_id, turn.id)).files
+            .find(f => sameFile(f.path, turn.path));
         setDiff({ id: entry.message_id, revision: version, data: recordedDiff(file, t) });
     });
     const live = output && output.state === 'present' && output.change !== 'deleted';
@@ -167,11 +168,11 @@ function CreationDetails({ entries, lookup, pages }: { entries: WorkCreation[]; 
             </button>}
             {output.openable && <button type="button" className="work-secondary" disabled={busy}
                 aria-describedby={observed}
-                onClick={() => void run(() => api.openFileInApp(path, session_id))}>
+                onClick={() => void run(() => api.openFileInApp(target, session_id))}>
                 <ArrowUpRight size={14} />{t('work.openFile')}
             </button>}
             {output.revealable && <button type="button" className="work-secondary" disabled={busy}
-                onClick={() => void run(() => api.openFileOrFolder(path, true, session_id))}>
+                onClick={() => void run(() => api.openFileOrFolder(target, true, session_id))}>
                 <FolderOpen size={14} />{t('work.folder')}
             </button>}
         </div>}
