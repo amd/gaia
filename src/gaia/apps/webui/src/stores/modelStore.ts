@@ -349,7 +349,7 @@ export function selectInferenceLocation(
     currentSessionId: string | null,
     picked?: string | null,
 ): InferenceLocation | undefined {
-    const open = sessions.find((s) => s.id === currentSessionId);
+    const open = currentSessionId === null ? undefined : sessions.find((s) => s.id === currentSessionId);
     if (open) return open;
     const latest = sessions[0];
     return picked && latest?.effective_model && latest.effective_model !== picked ? undefined : latest;
@@ -434,6 +434,7 @@ export function selectChipModel(
     sessions: Session[],
     currentSessionId: string | null,
 ): string | null {
+    if (currentSessionId === null) return active?.model || null;
     const session = sessions.find((s) => s.id === currentSessionId);
     return session?.effective_model || active?.model || null;
 }

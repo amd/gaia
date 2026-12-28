@@ -171,7 +171,8 @@ export function Composer({
     // The caret, or null while a range is selected: the `/` menu follows the word it is in.
     const [caret, setCaret] = useState<number | null>(null);
     const readCaret = useCallback((el: HTMLTextAreaElement) => {
-        setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : null);
+        // Only a slash can open the skill menu. Avoid a second render on every ordinary edit.
+        setCaret(el.value.includes('/') && el.selectionStart === el.selectionEnd ? el.selectionStart : null);
     }, []);
     const skillMenu = useSkillCommands(disabled ? '' : value, caret);
     const placeCaret = useRef<number | null>(null);
@@ -193,7 +194,7 @@ export function Composer({
     const focusBox = useCallback(() => textareaRef.current?.focus(), [textareaRef]);
 
     // The skill or built-in command that runs on send, marked in the text.
-    const hasSlash = namesASkill(value);
+    const hasSlash = value.includes('/') && namesASkill(value);
     const skills = useInstalledSkills(hasSlash);
     const allCommands = useMemo(
         () => (hasSlash ? mergeWithBuiltinCommands(skills, !!browserPaneApi(), (key) => t(key)) : null),

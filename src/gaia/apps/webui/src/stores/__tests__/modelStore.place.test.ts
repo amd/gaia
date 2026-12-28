@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../services/api');
 
-import { inferencePlace, selectInferenceLocation } from '../modelStore';
+import { inferencePlace, selectChipModel, selectInferenceLocation } from '../modelStore';
 import { translator } from '../../i18n/useT';
 import type { ActiveModel, Session } from '../../types';
 
@@ -107,6 +107,17 @@ describe('inferencePlace', () => {
 describe('selectInferenceLocation', () => {
     const s = (id: string, remote: boolean) =>
         ({ id, inference_remote: remote } as unknown as Session);
+
+    it('shows the selected model on New chat without walking the history', () => {
+        const latest = { ...s('a', true), effective_model: 'cloud' };
+        const history = [latest, s('b', false)];
+        const find = vi.spyOn(history, 'find');
+        expect(selectInferenceLocation(history, null, 'local')).toBeUndefined();
+        expect(selectInferenceLocation(history, null, 'cloud')).toBe(latest);
+        expect(selectChipModel({ model: 'local' } as ActiveModel, history, null)).toBe('local');
+        expect(find).not.toHaveBeenCalled();
+        expect(selectChipModel(null, history, 'a')).toBe('cloud');
+    });
 
     it('prefers the open session, then the most recent one', () => {
         const sessions = [s('a', true), s('b', false)];

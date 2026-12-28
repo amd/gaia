@@ -7,7 +7,7 @@ import { log } from '../utils/logger';
 import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore } from '../stores/workStore';
-import { draftKeys, watchDraftKeys } from '../utils/savedDraft';
+import { sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
 import { workSources, type Activity } from './workModel';
 import type { WorkDesk, WorkProject } from '../types/api.gen';
 
@@ -115,7 +115,7 @@ export function useSources() {
 }
 
 export function useActivity(): Activity {
-    const drafts = useSyncExternalStore(watchDraftKeys, draftKeys);
+    const drafts = useSyncExternalStore(watchDraftKeys, sessionDraftKeys);
     const awaiting = useChatStore((s) => s.awaitingBySession);
     const running = useChatStore((s) => s.runningSessionIds);
     const queued = useChatStore((s) => s.queuedSessionIds);

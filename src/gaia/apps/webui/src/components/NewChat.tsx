@@ -399,6 +399,11 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
         if (!step) inputRef.current?.focus();
     };
     const innerRef = useRef<HTMLDivElement | null>(null);
+    const moveFrom = useRef<number | undefined>(undefined);
+    const moveComposer = useCallback((next: boolean) => {
+        moveFrom.current = innerRef.current?.getBoundingClientRect().top;
+        setSending(next);
+    }, []);
     const composerRef = useRef<HTMLDivElement | null>(null);
     const attachments = useAttachments();
     const picked = usePickedElementsStore((s) => s.chips.length > 0);
@@ -475,7 +480,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
         if (current.draftDocumentIds.length && (useWorkStore.getState().library !== 'ready' ||
             unavailableFiles(current.draftDocumentIds, current.documents).length)) return;
         sendingRef.current = true;
-        setSending(true);
+        moveComposer(true);
         setError(null);
         setAgentRefused(false);
         const memoryOnly = isTemporaryDraft(NEW_CHAT_DRAFT_KEY);
@@ -536,9 +541,9 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
             putBack();
         } finally {
             sendingRef.current = false;
-            setSending(false);
+            moveComposer(false);
         }
-    }, [attachments, onSend, t, draftPrivate]);
+    }, [attachments, onSend, t, draftPrivate, moveComposer]);
 
     const readingSkillsRef = useRef(false);
     const submit = useCallback(async () => {
@@ -592,34 +597,35 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
         el.setSelectionRange(el.value.length, el.value.length);
     }, [initialText, onPrefillUsed]);
 
-    // Sending, not typing, drops the composer to the bottom: the box never moves under the cursor.
+    // Read the two positions only when the composer moves. Routine edits
+    // should neither flush the layout here nor interrupt a send in flight.
     const docked = sending;
-    const innerTop = useRef<{ top: number; docked: boolean } | null>(null);
     useLayoutEffect(() => {
         const el = innerRef.current;
-        if (!el) return;
-        // Measure from where it sits now, not mid-way through a previous move.
+        const before = moveFrom.current;
+        moveFrom.current = undefined;
+        if (!el || before === undefined || prefersReducedMotion() || typeof el.animate !== 'function') return;
         if (typeof el.getAnimations === 'function') el.getAnimations().forEach((a) => a.cancel());
-        const top = el.getBoundingClientRect().top;
-        const before = innerTop.current;
-        innerTop.current = { top, docked };
-        if (!before || before.docked === docked || prefersReducedMotion() || typeof el.animate !== 'function') return;
+        const dy = before - el.getBoundingClientRect().top;
+        if (!dy) return;
         const easing = getComputedStyle(document.documentElement).getPropertyValue('--ease').trim();
         if (!easing) throw new Error('Motion token --ease is not set; check styles/index.css.');
         el.animate(
-            [{ transform: `translateY(${before.top - top}px)` }, { transform: 'none' }],
+            [{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
             { duration: durationMs('--duration-slow'), easing },
         );
-    });
+    }, [docked]);
 
     const lastExample = useRef('');
     const fillPrompt = useCallback((prompt: string) => {
         const prev = lastExample.current;
-        const draft = (prev && text.endsWith(prev) ? text.slice(0, -prev.length) : text).trimEnd();
         lastExample.current = prompt;
-        setText(draft ? `${draft}\n\n${prompt}` : prompt);
+        setText((current) => {
+            const draft = (prev && current.endsWith(prev) ? current.slice(0, -prev.length) : current).trimEnd();
+            return draft ? `${draft}\n\n${prompt}` : prompt;
+        });
         inputRef.current?.focus();
-    }, [text, setText]);
+    }, [setText]);
 
     const downloading = download?.state === 'starting' || download?.state === 'downloading';
     const activity = sending ? 'sending' : downloading ? 'download' : starting || warming !== null ? 'loading' : 'idle';
@@ -628,6 +634,11 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const research = useResearchItem(null, sending);
     const internet = useDraftInternetItem(sending);
     const privacy = useDraftPrivateItem(sending);
+    const controls = useMemo(() => <>
+        <PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip />
+        <DraftMemoryChip memory={privacy.memory} disabled={sending} />
+        {compactLibrary && !tour && <LibraryChoice disabled={sending} />}
+    </>, [compactLibrary, privacy.memory, sending, tour]);
     const [reviewing, setReviewing] = useState(false);
     const library = useDraftLibrary(reviewing && interrupted?.choices.draftDocumentIds.length ? interrupted : undefined);
     const check = useRecoveryProject(reviewing && !!interrupted?.project && !draftPrivate && !interrupted.privateChat);
@@ -716,11 +727,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                                 <PrivateChip on={draftPrivate} onOff={() => setDraftPrivate(false)} disabled={sending} />
                             </>
                         )}
-                        status={<>
-                            <PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip />
-                            <DraftMemoryChip memory={privacy.memory} disabled={sending} />
-                            {compactLibrary && !tour && <LibraryChoice disabled={sending} />}
-                        </>}
+                        status={controls}
                     />
                 </div>
                 {interrupted && !sending && (

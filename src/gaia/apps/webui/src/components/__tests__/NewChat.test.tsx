@@ -581,6 +581,27 @@ describe('NewChat empty state', () => {
         expect(main).not.toHaveClass('is-docked');
     });
 
+    it('keeps typing out of the dock animation and adds an example to the latest text', async () => {
+        const { container } = render(<NewChat onSend={vi.fn()} />);
+        const first = await screen.findByRole('button', { name: /^Ask about your documents:/ });
+        const other = screen.getByRole('button', { name: /^Research a topic:/ });
+        const inner = container.querySelector('.new-chat-inner')!;
+        const getAnimations = vi.fn(() => []);
+        Object.defineProperty(inner, 'getAnimations', { value: getAnimations });
+        const input = screen.getByLabelText('Message');
+        for (const value of ['R', 'Review', 'Review the estimates']) {
+            fireEvent.change(input, { target: { value } });
+        }
+        expect(getAnimations).not.toHaveBeenCalled();
+        fireEvent.click(first);
+        expect(input).toHaveValue('Review the estimates\n\n' + START.cards[0].prompt);
+        fireEvent.click(other);
+        expect(input).toHaveValue('Review the estimates\n\n' + START.cards[1].prompt);
+        fireEvent.change(input, { target: { value: 'My own summary' } });
+        fireEvent.click(first);
+        expect(input).toHaveValue('My own summary\n\n' + START.cards[0].prompt);
+    });
+
     it('drops the composer to the bottom when the message is sent', async () => {
         let finish: (v: boolean) => void = () => {};
         const onSend = vi.fn(() => new Promise<boolean>((r) => { finish = r; }));

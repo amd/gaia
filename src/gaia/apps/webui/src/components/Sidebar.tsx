@@ -25,7 +25,7 @@ import {
 } from '../utils/sessionGrouping';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
-import { NEW_CHAT_DRAFT_KEY, chatDraftKey, draftKeys, watchDraftKeys } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, chatDraftKey, draftKeys, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
 import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
 import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
@@ -397,7 +397,6 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
     const currentSessionId = useChatStore((s) => s.currentSessionId);
-    const drafts = useSyncExternalStore(watchDraftKeys, draftKeys);
     const interrupted = useChatStore((s) => s.unsentDrafts.length > 0);
     const runningSessionIds = useChatStore((s) => s.runningSessionIds);
     const queuedSessionIds = useChatStore((s) => s.queuedSessionIds);
@@ -840,7 +839,9 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     // A selected destination stays visible when its neighbours are folded away.
     const visibleTools = tools.filter((item) => isCollapsed || showTools || item.on);
     const inChat = !everyday.some((item) => item.on) && !tools.some((item) => item.on);
-    const newChatDraft = (!!currentSessionId || !inChat) && (interrupted || drafts.has(NEW_CHAT_DRAFT_KEY));
+    const showNewDraft = !!currentSessionId || !inChat;
+    const drafts = useSyncExternalStore(watchDraftKeys, showNewDraft ? draftKeys : sessionDraftKeys);
+    const newChatDraft = showNewDraft && (interrupted || drafts.has(NEW_CHAT_DRAFT_KEY));
     const navItem = ({ key, hue, label, icon: Icon, atWork, on, onClick }: typeof everyday[number]) => (
         <button
             key={key}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { visibleName } from '../utils/calendarApproval.core';
-import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, MoreHorizontal, Shuffle, SlidersHorizontal, Undo2, X } from 'lucide-react';
 import { TryChips, starterChoices } from '../components/TryChips';
 import { useCardOrder } from '../hooks/useCardOrder';
@@ -31,7 +31,8 @@ interface Props {
     pending: boolean;
 }
 
-export function DayCards(props: Props) {
+// Typing changes the draft, but the hand only needs to redraw when its inputs change.
+export const DayCards = memo(function DayCards(props: Props) {
     const desk = useWorkStore((s) => s.desk);
     const ready = useWorkStore((s) => s.sessionsReady);
     const { onPick, cards, pending, disabled } = props;
@@ -40,7 +41,7 @@ export function DayCards(props: Props) {
         return <TryChips onPick={onPick} cards={cards} disabled={disabled} pending={pending} />;
     }
     return <PersonalCards {...props} desk={desk} />;
-}
+});
 
 interface Card {
     id: string;

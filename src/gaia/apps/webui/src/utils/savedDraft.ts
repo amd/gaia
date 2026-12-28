@@ -33,6 +33,7 @@ function retain(key: string, value: string) {
 }
 const listeners = new Set<() => void>();
 let keys: Set<string> | null = null;
+let sessionKeys: ReadonlySet<string> | null = null;
 
 /** The draft key for a chat's input. */
 export const chatDraftKey = (sessionId: string) => `chat:${sessionId}`;
@@ -53,18 +54,33 @@ export function draftKeys(): ReadonlySet<string> {
     return keys;
 }
 
+/** A new message has no session until it is sent. Editing it must not
+ * re-rank every existing chat or rebuild the sidebar history. */
+export function sessionDraftKeys(): ReadonlySet<string> {
+    const all = draftKeys();
+    if (sessionKeys) return sessionKeys;
+    sessionKeys = all.has(NEW_CHAT_DRAFT_KEY)
+        ? new Set([...all].filter(key => key !== NEW_CHAT_DRAFT_KEY))
+        : all;
+    return sessionKeys;
+}
+
 function notifyDraft(key: string, present: boolean) {
     // No sidebar updates as the user keeps typing.
     if (!keys || keys.has(key) === present) return;
     keys = new Set(keys);
     if (present) keys.add(key);
     else keys.delete(key);
+    if (key !== NEW_CHAT_DRAFT_KEY) sessionKeys = null;
     for (const listener of listeners) listener();
 }
 
 function onStorage(event: StorageEvent) {
     if (event.key !== null && !event.key.startsWith(PREFIX)) return;
+    // Another window may be typing. Key membership changes on creation or removal only.
+    if (event.key !== null && event.oldValue !== null && event.newValue !== null) return;
     keys = null;
+    if (event.key !== PREFIX + NEW_CHAT_DRAFT_KEY) sessionKeys = null;
     for (const listener of listeners) listener();
 }
 
@@ -76,6 +92,7 @@ export function watchDraftKeys(listener: () => void) {
         if (listeners.size) return;
         window.removeEventListener('storage', onStorage);
         keys = null;
+        sessionKeys = null;
     };
 }
 
