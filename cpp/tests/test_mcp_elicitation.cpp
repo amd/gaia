@@ -345,6 +345,19 @@ TEST(McpElicitation, AMalformedOrOversizedRequestGetsAnErrorNotAPrompt) {
     EXPECT_EQ(out["answers"][0]["result"]["action"], "accept");
 }
 
+TEST(McpElicitation, ALongReplacementReachesThePersonInFull) {
+    Rig rig("replacement");
+    Person person;
+    MCPClient client = connected(rig, &person);
+    const std::string message = "Replace the document with " + std::string(8192, 'x') + " ending here.";
+    const json out = run(client, askOnce(question(message)));
+    ASSERT_EQ(person.asked.size(), 1u);
+    EXPECT_EQ(person.asked.front().message, message);
+    EXPECT_EQ(out["answers"][0]["result"]["action"], "accept");
+    const json args = {{"server", "gaia-computer"}, {"message", person.asked.front().message}};
+    EXPECT_TRUE(contains(approvalSummary(kMcpQuestionPrompt, args), message));
+}
+
 TEST(McpElicitation, AFormModeNamedOutrightIsAccepted) {
     Rig rig("mode-form");
     Person person;
