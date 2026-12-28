@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
+from gaia.agents.base import file_snapshots
 from gaia.agents.base.verification import EXECUTED_KEY
 from gaia.agents.tools.browser_tools import PRIMARY_SOURCE_MARKER
 from gaia.llm.inference_location import InferenceLocation
@@ -185,6 +186,8 @@ class TurnLedger:
 
     def __init__(self) -> None:
         self._calls: List[Dict[str, Any]] = []
+        self._temporary: set[Path] = set()
+        self._file_error = False
 
     def tool_started(self, tool: str) -> None:
         self._calls.append({"tool": tool, "args": {}, "done": False})
@@ -314,6 +317,27 @@ class TurnLedger:
         """Unique absolute paths written by finished tool calls so far in this turn."""
         return list(dict.fromkeys(self._written()))
 
+    def has_file_results(self) -> bool:
+        """A native write or index may have named a working copy."""
+        return any(
+            call["success"]
+            and (
+                call["tool"] in WRITE_TOOLS
+                or call["tool"] in _INDEX_TOOLS
+                or call["tool"] == "generate_3d_model"
+            )
+            for call in self._finished()
+        )
+
+    def finish_native_files(self, session_id: str, turn_id: str) -> None:
+        """Save only delivered results. My work can outlive Undo history."""
+        try:
+            hidden = file_snapshots.temporary_paths_for_turn(session_id, turn_id)
+            self._temporary = {Path(os.path.realpath(p)) for p in hidden}
+        except (file_snapshots.SnapshotError, OSError, ValueError) as exc:
+            logger.error("Could not check this turn's file list: %s", exc)
+            self._file_error = True
+
     def _written(self) -> List[str]:
         paths: List[str] = []
         for call in self._finished():
@@ -417,8 +441,9 @@ class TurnLedger:
         """Things the turn made besides files: images, indexed documents,
         memories and schedules, for the session panel's Outputs (#5277)."""
         out: List[Dict[str, Any]] = []
-        # Use the inputs at turn start. The library also attaches new indexes at the end.
+        # Inputs and temporary indexes do not take up a delivered document's slot.
         seen_documents = {Path(os.path.realpath(p)) for p in attached_documents}
+        seen_documents.update(self._temporary)
         documents_left = _MAX_FILES
         for call in self._finished():
             tool, args, data = call["tool"], call["args"], call["data"]
@@ -478,6 +503,8 @@ class TurnLedger:
                         item["copy_of"] = kept
                     out.append(item)
             elif tool in _INDEX_TOOLS and status != "in_progress":
+                if self._file_error:
+                    continue
                 indexed: Dict[str, int] = {}
                 if tool == "index_document":
                     self._collect_indexed_result(data, indexed)
@@ -573,11 +600,17 @@ class TurnLedger:
         documents = self._documents(display_names or {})
         files: List[Dict[str, Any]] = []
         seen = set()
+        # Match resolved paths as the Outputs panel does, before the summary's
+        # file limit. Otherwise intermediate copies can crowd out the result.
         for path in [*written_files, *self._written()]:
+            if self._file_error:
+                break
             key = os.path.normcase(os.path.normpath(path))
             if key in seen or not os.path.isfile(path):
                 continue
             seen.add(key)
+            if self._temporary and Path(os.path.realpath(path)) in self._temporary:
+                continue
             files.append(
                 {
                     "path": path,
@@ -595,6 +628,8 @@ class TurnLedger:
             "live_data": self.live_data(),
             "cost": _cost(location, usage or {}),
         }
+        if self._file_error:
+            out["error"] = "GAIA couldn’t verify which files this answer produced."
         if location is not None:
             out["model"] = {
                 "remote": location.remote,

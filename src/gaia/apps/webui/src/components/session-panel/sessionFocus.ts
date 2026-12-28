@@ -17,6 +17,7 @@ import { useScheduleStore } from '../../stores/scheduleStore';
 import { useSessionPanelStore, type PanelSectionId } from '../../stores/sessionPanelStore';
 import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { commandArg } from '../../utils/commandArg';
+import { sameFile } from '../../utils/windowsPaths';
 import type { AgentStep, CommandOutput, Document, Message, Schedule } from '../../types';
 import type { ScopeEntry } from '../../types/sessionPanel';
 
@@ -59,14 +60,7 @@ export interface SessionFocus {
 
 const CODING_SKILLS = /^(coding|code|git|github)/i;
 
-export function fileKey(path: string): string {
-    // The same Windows path can arrive with different case and separators.
-    return /^(?:[a-z]:[\\/]|\\\\)/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
-}
-
-export function sameFile(a: string, b: string): boolean {
-    return fileKey(a) === fileKey(b);
-}
+export { fileKey, sameFile } from '../../utils/windowsPaths';
 
 /** The latest plan among *steps* and how far it got; *running* says whether its turn is still going. */
 function planOf(steps: AgentStep[], running: boolean, stoppedShort = false): LivePlan | null {

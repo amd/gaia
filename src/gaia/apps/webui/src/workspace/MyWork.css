@@ -651,6 +651,20 @@
 .work-file { border-bottom: 1px solid var(--border); scroll-margin-block: 6px 3rem; }
 .work-file > button[aria-expanded=true] > svg:last-child { rotate: 180deg; }
 .work-file-detail { padding: 7px 18px 13px; border-radius: var(--radius-lg); background: var(--bg-card); margin-bottom: 12px; }
+.work-panel .work-file-note {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+    max-width: 100%;
+    margin-block-start: 8px;
+    padding: 7px 10px;
+    font-size: var(--fs-ui);
+    line-height: 1.45;
+    background: color-mix(in srgb, var(--accent-solid) 10%, var(--bg-card));
+    border-radius: var(--radius-md);
+}
+.work-file-note svg { flex: none; color: var(--accent); }
 .work-comparison {
     margin-block: 6px 12px;
     min-width: 0;

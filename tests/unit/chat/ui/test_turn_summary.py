@@ -33,6 +33,71 @@ def _call(ledger, tool, args, data, success=True):
     ledger.tool_result(data, success)
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "unfinished",
+        "no files",
+        "bad entry",
+        "bad path",
+        "bad flag",
+        "encoding",
+        "array",
+        "wrong turn",
+    ],
+)
+def test_damaged_native_file_list_preserves_cost_and_model(
+    tmp_path, monkeypatch, damage
+):
+    from gaia.agents.base import file_snapshots as fs
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    draft = tmp_path / "working.md"
+    with fs.recording_turn("review") as rec:
+        fs.before_change(draft, "file_write")
+        draft.write_text("in progress", encoding="utf-8")
+    path = rec.dir / "manifest.json"
+    manifest = json.loads(path.read_text("utf-8"))
+    entry = manifest["files"][0]
+    invalid = {
+        "unfinished": {"finished_at": None},
+        "no files": {"files": None},
+        "bad entry": {"files": [None]},
+        "bad path": {"files": [{**entry, "path": None}]},
+        "bad flag": {"files": [{**entry, "temporary": "yes"}]},
+        "wrong turn": {"turn_id": "other"},
+    }
+    if damage in ("encoding", "array"):
+        path.write_bytes(b"\xff" if damage == "encoding" else b"[]")
+    else:
+        path.write_text(json.dumps({**manifest, **invalid[damage]}), encoding="utf-8")
+
+    ledger = TurnLedger()
+    _call(ledger, "write_file", {"file_path": str(draft)}, {"success": True})
+    ledger.finish_native_files("review", rec.turn_id)
+    summary = ledger.summary(location=LOCAL)
+    assert summary["files"] == []
+    assert "verify which files" in summary["error"]
+    assert summary["cost"] == {"kind": "local"}
+    assert summary["model"]["name"] == LOCAL.model_name
+
+
+def test_turn_without_an_undo_record_can_still_index_a_document(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    path = str(tmp_path / "report.md")
+    ledger = TurnLedger()
+    _call(
+        ledger,
+        "index_document",
+        {"file_path": path},
+        {"status": "success", "file_path": path},
+    )
+    ledger.finish_native_files("review", "no-changes")
+    summary = ledger.summary(location=LOCAL)
+    assert "error" not in summary
+    assert [f["path"] for f in summary["outputs"]] == [path]
+
+
 # ── Sources ─────────────────────────────────────────────────────────────
 
 

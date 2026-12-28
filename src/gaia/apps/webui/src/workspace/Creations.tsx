@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { visibleName, visibleText } from '../utils/calendarApproval.core';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { scrollBehavior } from '../utils/motion';
-import { ArrowUpRight, ChevronDown, FileText, Folder, FolderOpen, FolderPlus, History, Search } from 'lucide-react';
+import { sameFile } from '../utils/windowsPaths';
+import { ArrowUpRight, ChevronDown, FileClock, FileText, Folder, FolderOpen, FolderPlus, History, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import type { Translate } from '../i18n/translator';
 import type { FileDiff } from '../types/changes';
@@ -138,10 +139,12 @@ function CreationDetails({ entries, lookup, pages }: { entries: WorkCreation[]; 
         const version = chatRevision(index, entry.session_id);
         const turnId = await lookup.turn(entry, version);
         const files = turnId ? (await api.getTurnDiff(entry.session_id, turnId)).files : [];
-        const file = files.find(f => f.path === entry.path);
+        const file = files.find(f => sameFile(f.path, entry.path));
         setDiff({ id: entry.message_id, revision: version, data: recordedDiff(file, t) });
     });
     const live = output && output.state === 'present' && output.change !== 'deleted';
+    const notice = useId();
+    const observed = live && output.observed_only ? notice : undefined;
     return <div className="work-file-detail">
         <p className="work-path" dir="ltr">{visibleName(path)}</p>
         {fileError && <p role="alert" className="work-hint">{fileError}</p>}
@@ -149,12 +152,18 @@ function CreationDetails({ entries, lookup, pages }: { entries: WorkCreation[]; 
         {output === undefined && !fileError && <p role="status">{t('work.state.checking')}</p>}
         {busy && <p role="status">{t('work.loading')}</p>}
         {output !== undefined && !live && <p role="status">{t(output?.state === 'undone' ? 'work.undone' : 'work.gone')}</p>}
+        {observed && <p id={observed} role="status" className="work-file-note">
+            <FileClock size={16} aria-hidden="true" />
+            <span>{t('out.observed')}</span>
+        </p>}
         {live && <div className="work-actions">
             {output.revealable && <button type="button" className="work-secondary" disabled={busy} aria-expanded={!!preview}
+                aria-describedby={observed}
                 onClick={() => preview ? setPreview(undefined) : void showFile()}>
                 <Search size={14} />{t(preview ? 'fileBrowser.closePreview' : 'work.preview')}
             </button>}
             {output.openable && <button type="button" className="work-secondary" disabled={busy}
+                aria-describedby={observed}
                 onClick={() => void run(() => api.openFileInApp(path, session_id))}>
                 <ArrowUpRight size={14} />{t('work.openFile')}
             </button>}

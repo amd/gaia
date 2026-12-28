@@ -47,6 +47,31 @@ describe('file history metadata', () => {
         expect(getOutputs).toHaveBeenCalledTimes(3);
     });
 
+    it('distinguishes a replacement seen by a command from a recorded write', async () => {
+        vi.mocked(getOutputs).mockResolvedValueOnce({
+            items: [{ ...item, path: 'c:\\BOARD\\q3.pdf', change: null, observed_only: true }, { ...item, path: notes.path }],
+        } as never);
+        const index = historyLookup([deck, notes]);
+        expect(await index.output(deck)).toMatchObject({ observed_only: true, change: null });
+        expect(await index.output(notes)).not.toMatchObject({ observed_only: true });
+    });
+
+    it('matches Windows spelling variants but keeps case-sensitive report paths apart', async () => {
+        const original = { ...deck, path: '/work/Q3.pdf' };
+        const other = { ...deck, path: '/work/q3.pdf' };
+        const index = historyLookup([deck, original, other]);
+        vi.mocked(getOutputs).mockResolvedValue({ items: [{ ...item, path: other.path }] } as never);
+        vi.mocked(api.listTurnChanges).mockResolvedValue({ turns: [
+            { turn_id: 'win', message_id: deck.message_id, files: [{ path: 'c:\\board\\Q3.PDF' }] },
+            { turn_id: 'unix', message_id: other.message_id, files: [{ path: other.path }] },
+        ] } as never);
+        expect(await index.output(original)).toBeNull();
+        expect(await index.output(other)).toMatchObject({ change: 'created' });
+        expect(await index.turn(deck)).toBe('win');
+        expect(await index.turn(original)).toBeUndefined();
+        expect(await index.turn(other)).toBe('unix');
+    });
+
     it('does not reuse failures, other sessions or unrelated turns', async () => {
         const other = { ...deck, session_id: 'staff', message_id: 84 };
         const index = historyLookup([deck, notes, other]);

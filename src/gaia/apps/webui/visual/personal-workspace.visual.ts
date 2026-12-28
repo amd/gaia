@@ -1020,12 +1020,13 @@ test('an engineer checks a diff then jumps to its answer in a long chat with a d
     } }));
     await page.route(u => u.pathname === base + '/changes', r =>
         r.fulfill({ json: { turns: [{
-            turn_id: 'six', session_id: ANSWER_SESSION, message_id: 6, files: [{ path, change: 'edited', tool: 'edit_file' }],
+            turn_id: 'six', session_id: ANSWER_SESSION, message_id: 6,
+            files: [{ path: path.replaceAll('/', '\\'), change: 'edited', tool: 'edit_file' }],
             started_at: ago(2), finished_at: ago(2), restored_at: null, untracked: [], incomplete: false,
         } satisfies TurnChanges] } }));
     await page.route(u => u.pathname === base + '/changes/six/diff', r => r.fulfill({ json: {
         turn_id: 'six', files: [{
-            path, unified: '-return next()\n+return compatible()', change: 'edited',
+            path: path.toLowerCase().replaceAll('/', '\\'), unified: '-return next()\n+return compatible()', change: 'edited',
             truncated: false, binary: false, too_large: false, before_size: 13, after_size: 19,
         } satisfies FileDiff],
     } }));
@@ -1050,6 +1051,33 @@ test('an engineer checks a diff then jumps to its answer in a long chat with a d
     await expect(target).toBeInViewport({ timeout: 12_000 });
     await expect(page.locator('.composer-input').first()).toHaveValue(draft);
     await expect(target).toBeInViewport();
+    expect(app.issues).toEqual([]);
+});
+
+test('a replacement at the old report path is identified before previewing it', async ({ page }) => {
+    const app = await desktop(page, { chats: [chat(0, 'Sales report')] });
+    const path = 'C:/Files/Report.txt';
+    const original = { path, key: path, session_id: app.chats[0].id, message_id: 7, created_at: ago(3) };
+    await page.route(u => u.pathname === '/api/my-work/creations', r =>
+        r.fulfill({ json: { items: [original], before: null, unreadable: 0 } }));
+    await page.route(u => u.pathname.endsWith('/outputs'), r => r.fulfill({ json: {
+        items: [{ path: 'c:\\files\\report.txt', message_id: 19, state: 'present', change: null,
+            observed_only: true, revealable: true, openable: true }],
+    } }));
+    await page.route(u => u.pathname === '/api/files/preview', r =>
+        r.fulfill({ json: { is_text: true, preview_lines: ['Revised in another editor'] } }));
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Creations' }).click();
+    await panel.locator('.work-file [aria-expanded]').press('Enter');
+    await expect(panel.getByText('Another app may have saved this file. Undo leaves it in place.')).toBeVisible();
+    for (const name of ['Preview current file', 'Open current file']) {
+        await expect(panel.getByRole('button', { name })).toHaveAccessibleDescription(/Another app may have saved/);
+    }
+    await expect(panel.locator('.work-record')).toHaveCount(1);
+    await expect(panel.getByTitle('Go to source')).toContainText('Sales report');
+    await panel.getByRole('button', { name: 'Preview current file' }).press('Enter');
+    await expect(panel.locator('.work-preview')).toHaveText('Revised in another editor');
     expect(app.issues).toEqual([]);
 });
 
