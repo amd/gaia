@@ -66,6 +66,16 @@ AREAS = {
         "Inspect the Agent UI under src/gaia/apps/webui/src/components. Use long synthetic labels at "
         "390px and 1280px viewport widths. Check that content wraps and actions remain reachable.",
     ),
+    "composer": (
+        "Chat composer",
+        "Inspect src/gaia/apps/webui/src/components/Composer.tsx at the boxRef element first. "
+        "Use a synthetic conversation at 390x844 and 1280x800 in light and dark themes.",
+    ),
+    "developer-ui": (
+        "Developer panel",
+        "Inspect src/gaia/apps/webui/src/components/settings/DeveloperSettings.tsx and its CSS. "
+        "Use synthetic settings at 1280x800 in light and dark themes.",
+    ),
     "activity": (
         "Activity history",
         "Inspect src/gaia/apps/webui/src/components/AgentActivity.tsx and AgentActivityViews.tsx in "
@@ -153,9 +163,27 @@ MAIL_HTTP["mail-search/disclosure"] = (
     "search terms from errors and logs. Preserve the exception type."
 )
 
+# Share the reproduction with publication, even when the user returns to
+# Findings later and the original self-test screenshots are unavailable.
+BROWSER_LAYOUTS = {
+    "composer/layout": (
+        "Scroll .messages-scroll to the bottom. The last reply must end above the visible .composer."
+    ),
+    "developer-ui/layout": (
+        "Open Advanced settings. Scroll #developer-mode-title into view. "
+        "Its center must be on screen and unobstructed."
+    ),
+}
+UI_REGRESSION = (
+    "Keep the original tests, visual fixtures and probes intact. "
+    "Fix the component and add a separate focused Vitest .test.tsx regression under "
+    "src/gaia/apps/webui/src. Follow existing tests and use a stable DOM assertion."
+)
+
 # The only evidence carried forward from a turn is an allowlisted pair.
 # Vary the reproduction with the failure without attaching any source event.
 REPRODUCTIONS = {
+    **BROWSER_LAYOUTS,
     "preview/cleanup": (
         "On Windows a preview helper can lose its parent between process samples. "
         "When the preview interpreter exits, the helper must exit too, even if "
@@ -232,12 +260,21 @@ _AREA_WORDS = (
         r"activity|tool card|tool (?:row|history)|step history|atividades?|actividad(?:es)?|aktivität\w*|(?:ال)?نشاط",
     ),
     (
+        "developer-ui",
+        r"(?:developer|dev)(?: mode)? (?:panel|heading|title)|developer-mode-title",
+    ),
+    (
+        "composer",
+        r"composer|message box|chat input|reply box|cuadro de mensaje|caixa de mensagem|"
+        r"nachrichtenfeld|حقل الرسالة",
+    ),
+    (
         "developer",
         r"developer|dev mode|developer_mode|gaia_developer_mode|desarrollador|desenvolvedor|entwickler\w*|(?:ال)?مطور",
     ),
     (
         "interface",
-        r"layout|screen|window|mobile|interface|ui|ux|button|sidebar|composer|overflow|wrap|clipp\w*|"
+        r"layout|screen|window|mobile|interface|ui|ux|button|sidebar|overflow|wrap|clipp\w*|"
         r"pantalla|ventana|botón|interfaz|tela|janela|botão|barra lateral|"
         r"bildschirm|fenster|schaltfläche|seitenleiste|oberfläche|(?:ال)?(?:شاشة|زر|واجهة|نافذة)",
     ),
@@ -286,6 +323,7 @@ _SYMPTOM_WORDS = (
     ),
     (
         "layout",
+        r"(?:cover\w*|hides?|obscur\w*) (?:the )?(?:last )?(?:answer|reply|message)|"
         r"clipp\w*|overflow\w*|overlap\w*|cut off|wrap\w*|offscreen|cropp\w*|"
         r"(?:re)?cortad\w*|superpo\w*|abgeschnitten|überlapp\w*|مقطوع\w*|متداخل\w*",
     ),
@@ -364,6 +402,15 @@ class Finding:
         return cls(area, symptom)
 
     def task(self) -> str:
+        if self.code in BROWSER_LAYOUTS:
+            hint = (
+                " Check its positioning and narrow-screen styles. Render Composer as in "
+                "__tests__/Composer.test.tsx with window.innerWidth set to the affected width. "
+                "Assert on the rendered DOM or style. Avoid regex tests on source or CSS text."
+                if self.area == "composer"
+                else ""
+            )
+            return f"{BROWSER_LAYOUTS[self.code]} {AREAS[self.area][1]}{hint} {UI_REGRESSION}"
         if self.code in MAIL_HTTP:
             if self.symptom == "http-404":
                 hint = (

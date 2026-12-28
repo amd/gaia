@@ -376,7 +376,7 @@ def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
     issue = (
         Finding.feedback("The UI leaked my read_email ID")
         if outcome == "mail_failed"
-        else Finding("interface", "layout")
+        else Finding("composer", "layout")
     )
     job = repairs.create(issue, "gaia")
     key = job["fix_id"]
@@ -399,6 +399,7 @@ def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
         return checks.Check("build", "passed", 1)
 
     def test_assets(ui, tests, env):
+        assert checks.UI_TEST in tests
         if outcome == "changed":
             (ui / "dist/index.html").write_bytes(b"replaced")
         return checks.Check("vitest", "passed", 1)

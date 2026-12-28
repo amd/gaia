@@ -27,7 +27,7 @@ from gaia.engineering.check_runner import (
     MailFailure,
     run,
 )
-from gaia.engineering.findings import MAIL_HTTP
+from gaia.engineering.findings import BROWSER_LAYOUTS, MAIL_HTTP
 from gaia.engineering.isolation import (
     isolated_profile,
     temporary_directory,
@@ -552,15 +552,16 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
                 regressions = selected["pytest"].copy()
                 native_regressions = selected["gtest"].copy()
                 web_regressions = [UI + name for name in selected["vitest"]]
-                if case := record.get("case"):
-                    if case == "interface":
-                        if not selected["ui"] or UI + UI_TEST in candidate.files:
-                            raise ValueError("Preserve the original browser regression")
-                        selected["vitest"].append(UI_TEST)
-                    else:
-                        if CASES[case] in candidate.files or not selected["pytest"]:
-                            raise ValueError("Preserve the original failing suite")
-                        selected["pytest"].append(CASES[case])
+                case = record.get("case")
+                # Deferred repairs must retain the original browser checks too.
+                if case == "interface" or record.get("finding") in BROWSER_LAYOUTS:
+                    if not selected["ui"] or UI + UI_TEST in candidate.files:
+                        raise ValueError("Preserve the original browser regression")
+                    selected["vitest"].append(UI_TEST)
+                elif case:
+                    if CASES[case] in candidate.files or not selected["pytest"]:
+                        raise ValueError("Preserve the original failing suite")
+                    selected["pytest"].append(CASES[case])
                 record["paired"], record["changed_expectations"] = include_existing(
                     repo, candidate, selected
                 )

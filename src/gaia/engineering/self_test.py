@@ -17,7 +17,7 @@ from gaia.engineering.check_runner import (
     MAIL_READ_CONTRACT,
     UI_TEST,
 )
-from gaia.engineering.findings import Finding, Findings
+from gaia.engineering.findings import BROWSER_LAYOUTS, UI_REGRESSION, Finding, Findings
 from gaia.engineering.isolation import (
     isolated_profile,
     temporary_directory,
@@ -45,8 +45,6 @@ def regression(finding: Finding, scenes=()) -> str:
         "phone": "Mobile chat at 390x844.",
     }
     signals = {
-        "heading": "The center of #developer-mode-title is off screen or covered after scrolling it into view.",
-        "composer": "At the bottom of .messages-scroll the last reply must end above the visible .composer.",
         "layout": "A visible control or message extends past the viewport or cuts off its text.",
         "keyboard": "Tab left focus on the page body.",
         "theme": "The dominant screenshot background does not match the selected theme.",
@@ -65,27 +63,19 @@ def regression(finding: Finding, scenes=()) -> str:
         ]
         if failures:
             page, theme = name.split("-")
+            context = f"Browser failure in the {theme} theme. {where[page]}"
+            if finding.code in BROWSER_LAYOUTS:
+                return f"{context} {finding.task()}"
             if page == "developer":
                 target = "settings/DeveloperSettings.tsx and its CSS."
-            elif "composer" in scene["issues"]:
-                target = (
-                    "Composer.tsx at the boxRef element first. Check its positioning "
-                    "and narrow-screen styles. Render Composer as in __tests__/Composer.test.tsx "
-                    "with window.innerWidth set to the affected width. Assert on the "
-                    "rendered DOM or style. Avoid regex tests on source or CSS text."
-                )
             else:
                 target = "MessageBubble.tsx and its CSS."
             evidence = (
-                f"Browser failure in the {theme} theme. {where[page]} {failures[0]}"
+                f"{context} {failures[0]}"
                 f" Inspect src/gaia/apps/webui/src/components/{target}"
             )
             break
-    return (
-        evidence + " Keep the original tests, visual fixtures and probes intact. "
-        "Fix the component and add a separate focused Vitest .test.tsx regression under "
-        "src/gaia/apps/webui/src. Follow existing tests and use a stable DOM assertion."
-    )
+    return f"{evidence} {UI_REGRESSION}"
 
 
 def reproduce(item, scenes):
@@ -100,6 +90,10 @@ def reproduce(item, scenes):
     if item.suite == "ui" and item.status == "failed":
         for scene in scenes:
             if "layout" in scene["issues"]:
+                if "composer" in scene["issues"]:
+                    return Finding("composer", "layout")
+                if "heading" in scene["issues"]:
+                    return Finding("developer-ui", "layout")
                 return Finding("interface", "layout")
             if "keyboard" in scene["issues"]:
                 return Finding("interface", "accessibility")
@@ -249,6 +243,8 @@ class SelfTests:
                 # search_email lives in the message suite. Preserve the
                 # specific finding without inventing a separate test path.
                 suite = "mail-read" if finding.area == "mail-search" else finding.area
+                if problem.suite == "ui":
+                    suite = "interface"
                 self.repairs.save(job, case=suite, expected_base=record["base"])
                 record["fix_id"] = job["fix_id"]
                 atomic_json(self.path(key), record)

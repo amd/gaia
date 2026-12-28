@@ -293,16 +293,53 @@ def test_composer_obstruction_guides_the_worker_to_the_rendered_control(
         tests.repairs, "repair", lambda record, task, **kw: tasks.append(task)
     )
     result = tests.run("ui", repair=True)
-    assert result["findings"] == ["interface/layout"]
+    assert result["findings"] == ["composer/layout"]
+    job = tests.repairs.get(result["fix_id"])
+    assert job["finding"] == "composer/layout" and job["case"] == "interface"
     (task,) = tasks
     assert size in task and "last reply" in task
     assert "components/Composer.tsx" in task and "Composer.test.tsx" in task
     assert "window.innerWidth" in task and "MessageBubble" not in task
     assert "long synthetic labels" not in task
     assert task == self_test.regression(
-        Finding("interface", "layout"), [dict(scene, text="private", width=12345)]
+        Finding("composer", "layout"), [dict(scene, text="private", width=12345)]
     )
     assert "private" not in task and "12345" not in task
+
+
+@pytest.mark.parametrize(
+    "scene,signal,code,marker",
+    [
+        ("phone-dark", "composer", "composer/layout", "last reply"),
+        ("developer-light", "heading", "developer-ui/layout", "#developer-mode-title"),
+    ],
+)
+def test_deferred_browser_repair_and_submission_keep_the_same_exercise(
+    tests, monkeypatch, scene, signal, code, marker
+):
+    observation = dict(scene=scene, issues=["layout", signal])
+    monkeypatch.setattr(
+        self_test.visual, "check_ui", lambda *a: [checks.Check("ui", "failed", 5, 1)]
+    )
+    monkeypatch.setattr(self_test.visual, "assessments", lambda p: [observation])
+    result = tests.run("ui", repair=False)
+    assert result["findings"] == [code] and not tests.repairs.list()
+    root = tests.repairs.service.root
+    assert json.loads((root / "findings.json").read_text()) == {code: 1}
+    (item,) = Findings(root).list()
+    calls = []
+    monkeypatch.setattr(tests.repairs.workers, "start", lambda name, job: job())
+    monkeypatch.setattr(
+        tests.repairs, "repair", lambda record, task, **kw: calls.append((record, task))
+    )
+    finding = Finding.from_code(item["code"])
+    tests.repairs.start(finding, "gaia", "test", run_tests=False)
+    ((job, task),) = calls
+    assert job["finding"] == code and task == item["task"]
+    job.update(checks=[dict(suite="ui", status="passed", passed=6, failed=0)])
+    _, body = publication._description(job)
+    for text in (task, body, self_test.regression(finding, [observation])):
+        assert marker in text and "long synthetic labels" not in text
 
 
 def test_refuse_arbitrary_suite_and_stop_on_opt_out(tests, monkeypatch):
