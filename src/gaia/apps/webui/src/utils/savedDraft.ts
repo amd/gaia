@@ -69,7 +69,12 @@ export function sessionDraftKeys(): ReadonlySet<string> {
 // whose last message is months old. The home screen only reads these times.
 const EDITED = 'gaia:draft-edited:';
 let latest: { key: string; at: number } | undefined;
-export function draftEditTimes(drafts: ReadonlySet<string>) {
+// Home and My work share the session snapshot. A new snapshot on every
+// membership or edit change lets both views reuse a single storage pass.
+const editTimes = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, number>>();
+export function draftEditTimes(drafts: ReadonlySet<string>): ReadonlyMap<string, number> {
+    const cached = editTimes.get(drafts);
+    if (cached) return cached;
     const times = new Map<string, number>();
     try {
         for (const key of drafts) {
@@ -77,6 +82,7 @@ export function draftEditTimes(drafts: ReadonlySet<string>) {
             const at = Number(localStorage.getItem(EDITED + key));
             if (Number.isFinite(at) && at > 0) times.set(key, at);
         }
+        if (drafts === sessionKeys) editTimes.set(drafts, times);
     } catch (err) {
         log.ui.warn('Could not read draft edit times', err);
     }
@@ -225,6 +231,8 @@ export function writeSavedDraft(key: string, value: string, privateChat = false)
     if (privateChat || !value) {
         retain(key, '');
         forgetEdit(key);
+        // Going private removes a time even when the draft stays in this window.
+        if (value) notifyEdit(key);
     }
     if (!value) temporary.delete(key);
     try {
