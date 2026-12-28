@@ -7099,7 +7099,7 @@ TEST_F(GaiacppSidecar, HeldDocumentsAcceptOnlyBoundedNamesAndTemporaryStates) {
     EXPECT_TRUE(modelRequests().empty());
 }
 
-TEST_F(GaiacppSidecar, AttachedDocumentAppearsInSystemPromptAsIndexed) {
+TEST_F(GaiacppSidecar, AttachedDocumentIsNamedWithTheMessageAsIndexed) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     const fs::path attached = root_ / "home" / "chat" / "uploads" / "quarterly_report.txt";
     std::ofstream(attached) << "Total Active Units: 1,480 robots. Battery Replacement Cost: $18,200.";
@@ -7115,10 +7115,12 @@ TEST_F(GaiacppSidecar, AttachedDocumentAppearsInSystemPromptAsIndexed) {
 
     const auto reqs = modelRequests();
     ASSERT_FALSE(reqs.empty());
-    const std::string system = reqs.front()["messages"][0]["content"].get<std::string>();
-    EXPECT_NE(system.find("Indexed documents"), std::string::npos) << system;
-    EXPECT_NE(system.find("quarterly_report.txt"), std::string::npos) << system;
-    EXPECT_NE(system.find("query_documents"), std::string::npos) << system;
+    const std::string asked = reqs.front()["messages"].back()["content"].get<std::string>();
+    EXPECT_NE(asked.find("Indexed documents"), std::string::npos) << asked;
+    EXPECT_NE(asked.find("quarterly_report.txt"), std::string::npos) << asked;
+    EXPECT_NE(asked.find("query_documents"), std::string::npos) << asked;
+    // Named in the instructions, every chat with an attachment would have a local model read them all again.
+    EXPECT_EQ(reqs.front()["messages"][0].dump().find("quarterly_report.txt"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, AppChatWithNothingAttachedSaysToAttachALibraryDocumentNotSearchTheDisk) {
@@ -8767,7 +8769,7 @@ TEST_F(GaiacppSidecar, AFileRemovedFromAFolderStillAttachedIsNotCalledRemoved) {
     const auto bodies = mock().receivedBodies();
     ASSERT_GT(bodies.size(), sent);
     const std::string prompt =
-        json::parse(bodies[sent])["messages"][0]["content"].get<std::string>();
+        json::parse(bodies[sent])["messages"].back()["content"].get<std::string>();
     const std::string marker = "The user removed these files from this chat:";
     const size_t at = prompt.find(marker);
     ASSERT_NE(at, std::string::npos) << "lone.txt is gone and must be named: " << prompt.substr(0, 3000);
