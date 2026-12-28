@@ -7,6 +7,7 @@ from gaia.agents.tools._calendar.errors import (
     CalendarError,
     CalendarEventGone,
     CalendarEventNotFound,
+    CalendarOutcomeUnknown,
     CalendarWriteUnreadable,
 )
 from gaia.agents.tools._calendar.google import GoogleCalendarBackend
@@ -31,6 +32,7 @@ __all__ = [
     "CalendarEventNotFound",
     "CalendarPage",
     "CalendarWindow",
+    "CalendarOutcomeUnknown",
     "CalendarWriteUnreadable",
     "CancelOutcome",
     "EventPatch",
