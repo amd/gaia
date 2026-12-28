@@ -13,6 +13,11 @@ const NONE: WorkProject[] = [];
 
 export function useWorkAccess(ready: boolean) {
     const connected = useChatStore((s) => s.backendConnected);
+    useEffect(() => useChatStore.subscribe((next, prev) => {
+        if (next.currentSessionId === prev.currentSessionId) return;
+        const work = useWorkStore.getState();
+        if (work.jump && work.jump.id !== next.currentSessionId) work.reveal(null);
+    }), []);
     useEffect(() => {
         if (!ready || !connected) return;
         const refresh = () => {

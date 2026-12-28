@@ -134,5 +134,11 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
         offer({ key: 'repeat:' + print, kind: 'repeat', id: print, title: '', count, print, weekly,
             reason: 'repeat', at: now, rank: weekly ? 71 : Math.min(57, 44 + count) });
     }
+    if (ideas.some(s => s.kind === 'document' || s.kind === 'group')) {
+        const labels = index.folders;
+        for (const s of ideas) {
+            if ((s.kind === 'document' || s.kind === 'group') && labels.has(s.id)) s.detail = labels.get(s.id);
+        }
+    }
     return ideas;
 }

@@ -11,6 +11,7 @@ export type WorkTab = 'projects' | 'chats' | 'creations' | 'watching' | 'archive
 export interface WorkRequest {
     tab?: WorkTab;
     project?: string;
+    file?: string;
     /** The user chose a specific source or a proposed group to collect. */
     add?: WorkLink;
     group?: string;
@@ -32,7 +33,7 @@ interface WorkState {
     open: (request?: WorkRequest) => void;
     close: () => void;
     load: () => Promise<void>;
-    save: (change: Change) => Promise<boolean>;
+    save: (change: Change, background?: 'feedback') => Promise<boolean>;
     held: boolean;
     draftProject: string | null;
     drafting: boolean;
@@ -55,11 +56,25 @@ const status = (err: unknown) => err instanceof ApiError ? err.httpStatus : 0;
 const refusal = (code: number): Problem =>
     code === 409 ? 'conflict' : code === 413 ? 'full' : code === 422 ? 'invalid' : 'save';
 
+// The profile lives on this PC. A lost reply must not freeze the editor.
+// Revision checks also cover the case where an aborted write reached disk.
+async function profile(method: 'GET' | 'PUT', body?: WorkDesk) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), method === 'PUT' ? 12_000 : 8_000);
+    try {
+        return checked(await apiFetch<WorkDesk>(method, '/my-work', body, undefined, controller.signal));
+    } finally {
+        window.clearTimeout(timeout);
+    }
+}
+
 /** Edits are functions of the latest acknowledged version. Serialize rapid
  * clicks here. A stale window has to reload before it can edit again. */
 export const useWorkStore = create<WorkState>((set, get) => {
     let writes = Promise.resolve(true);
     let reads = 0;
+    let pendingWrites = 0;
+    let pendingEdits = 0;
     return {
         desk: null, problem: null, unavailable: false, sessionsReady: false, loading: false, saving: false, request: null,
         open: (request = {}) => set({ request }),
@@ -67,11 +82,11 @@ export const useWorkStore = create<WorkState>((set, get) => {
         held: false, jump: null, draftProject: null, drafting: false,
         reveal: (jump) => set({ jump }),
         load: async () => {
-            if (get().loading || get().saving) return;
+            if (get().loading || pendingWrites) return;
             const request = ++reads;
             set({ loading: true });
             try {
-                const desk = checked(await apiFetch<WorkDesk>('GET', '/my-work'));
+                const desk = await profile('GET');
                 if (request !== reads) return;
                 const previous = get().desk;
                 set({ desk: previous?.revision === desk.revision ? previous : desk, loading: false, unavailable: false, problem: null });
@@ -83,17 +98,19 @@ export const useWorkStore = create<WorkState>((set, get) => {
                     ...(unavailable && noAccess) });
             }
         },
-        save: (change) => {
+        save: (change, background) => {
             if (!get().desk || get().problem === 'conflict') return Promise.resolve(false);
             ++reads;
-            set({ saving: true, loading: false });
+            pendingWrites++;
+            if (!background) pendingEdits++;
+            set({ saving: pendingEdits > 0, loading: false });
             const run = async () => {
                 const { desk, problem } = get();
                 if (!desk || problem === 'conflict') return false;
                 try {
                     const changed = change(desk);
                     if (changed === desk) return true;
-                    const saved = checked(await apiFetch<WorkDesk>('PUT', '/my-work', changed));
+                    const saved = await profile('PUT', changed);
                     if (saved.revision !== desk.revision + 1) throw new Error('Unexpected My work revision');
                     set({ desk: saved, problem: null });
                     return true;
@@ -105,7 +122,10 @@ export const useWorkStore = create<WorkState>((set, get) => {
             };
             const pending = writes.then(run);
             writes = pending;
-            return pending.finally(() => { if (writes === pending) set({ saving: false }); });
+            return pending.finally(() => {
+                pendingWrites--;
+                if (!background && --pendingEdits === 0) set({ saving: false });
+            });
         },
     };
 });

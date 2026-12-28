@@ -71,6 +71,27 @@ describe('a private new chat', () => {
         expect(row).toHaveAccessibleDescription(/is off in Settings/i);
     });
 
+    it('withholds the old permission while Settings closes or a focused window refreshes', async () => {
+        render(<Privacy />);
+        const on = { name: 'Remember across chats: on' };
+        expect(await screen.findByRole('button', on)).toBeVisible();
+        let finish!: () => void;
+        getSettings.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(memory(true)); }));
+        reopenSettings();
+        expect(screen.queryByRole('button', on)).not.toBeInTheDocument();
+        await act(async () => finish());
+        expect(screen.getByRole('button', on)).toBeVisible();
+        let late!: () => void;
+        getSettings.mockImplementationOnce(() => new Promise(resolve => { late = () => resolve(memory(true)); }));
+        act(() => { window.dispatchEvent(new Event('focus')); });
+        expect(screen.queryByRole('button', on)).not.toBeInTheDocument();
+        getSettings.mockResolvedValueOnce(memory(false));
+        act(() => { window.dispatchEvent(new Event('focus')); });
+        expect(await screen.findByRole('button', { name: 'Remember across chats: off' })).toBeVisible();
+        await act(async () => late());
+        expect(screen.queryByRole('button', on)).not.toBeInTheDocument();
+    });
+
     it('picks up memory being switched off once Settings closes', async () => {
         render(<Privacy />);
         expect(await addMenuRow('Private chat')).toBeEnabled();

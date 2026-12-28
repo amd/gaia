@@ -19,7 +19,8 @@ import { expandDesktopCommands, hasGaiaBrowserCommand } from '../utils/builtinCo
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { useHoldComposer } from '../workspace/composer';
 import { useWorkStore } from '../stores/workStore';
-import { takeDraftProject } from '../workspace/projectLink';
+import { restoreProject, takeDraftProject } from '../workspace/projectLink';
+import { duplicateFolders } from '../workspace/workModel';
 import { DraftProject } from '../workspace/DraftProject';
 import { DayCards } from '../workspace/DayCards';
 import { QuickTour, type TourStop } from './QuickTour';
@@ -184,6 +185,7 @@ const LibraryDocuments = memo(function LibraryDocuments({ hideOffer }: { hideOff
     const setShowDocLibrary = useChatStore((s) => s.setShowDocLibrary);
     const held = new Set(draftIds);
     const attached = documents.filter((d) => held.has(d.id));
+    const labels = attached.length ? duplicateFolders(documents) : new Map<string, string>();
     // Keep selected files visible. Defer the unrelated library offer during a tour.
     const n = hideOffer ? 0 : documents.filter((d) => d.indexing_status === 'complete' && !held.has(d.id)).length;
     if (!attached.length && !n) return null;
@@ -198,9 +200,9 @@ const LibraryDocuments = memo(function LibraryDocuments({ hideOffer }: { hideOff
                     aria-label={t('newChat.docs.forChat')}
                 >
                     {shown.map((d) => (
-                        <li key={d.id} className="new-chat-doc">
+                        <li key={d.id} className="new-chat-doc" title={d.filepath}>
                             <FileText size={12} aria-hidden="true" />
-                            <span dir="ltr">{visibleName(d.filename)}</span>
+                            <span dir="ltr">{visibleName(d.filename)}{labels.has(d.id) && ' · ' + labels.get(d.id)}</span>
                             <button
                                 type="button"
                                 className="new-chat-doc-remove"
@@ -365,6 +367,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const hasLocalFiles = attachments.attachments.length > 0 || picked;
     useHoldComposer(hasLocalFiles || sending);
     const drafting = !!text;
+    const hasProject = useWorkStore(s => !!s.draftProject);
     useEffect(() => {
         useWorkStore.setState({ drafting });
         if (!drafting || draftPrivate) takeDraftProject();
@@ -453,13 +456,16 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                 if (origin.elements) usePickedElementsStore.getState().restore(null, origin.elements);
                 if (recovery && unsent && !memoryOnly) editInterrupted(recovery);
                 if (memoryOnly && unsent) writeSavedDraft(NEW_CHAT_DRAFT_KEY, unsent, true);
-                if (origin.project && !origin.sessionId && unsent) useWorkStore.setState({ draftProject: origin.project });
+                if (origin.project && !origin.sessionId && unsent && !restoreProject(origin.project)) {
+                    setError(error => [error, t('work.lostProject')].filter(Boolean).join(' '));
+                }
                 if (unsent) setText((current) => current ? `${unsent}\n\n${current}` : unsent);
             } else {
                 // Never mix text from a departed composer into a replacement draft.
                 const item = {
                     text: unsent, privateChat: draftPrivate || memoryOnly || !!origin.departed?.memoryOnly,
                     files: attachments.uploadedFiles(), pane: origin.pane, elements: origin.elements, choices,
+                    project: !origin.sessionId && !memoryOnly && !draftPrivate ? origin.project : undefined,
                 };
                 const kept = keepInterrupted(item);
                 useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, kept] }));
@@ -483,9 +489,9 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                 useChatStore.getState().updateQueue(sessionId, (q) => held.reduce(add, q));
             }
         } catch (err) {
-            putBack();
             if (err instanceof FlagshipMissing) setAgentRefused(true);
             else setError(requestErrorText(err));
+            putBack();
         } finally {
             sendingRef.current = false;
             setSending(false);
@@ -590,8 +596,14 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
         if (restore) {
             const choices = library.kept ? { ...interrupted.choices, draftDocumentIds: library.kept } : interrupted.choices;
             restoreDraftChoices(choices, interrupted.privateChat);
-            if (!draftPrivate) editInterrupted({ ...interrupted, choices: draftChoices() });
-            if (library.missing) setError(t('newChat.unsentMissing'));
+            const link = draftPrivate || interrupted.privateChat ? undefined : interrupted.project;
+            const project = restoreProject(link);
+            if (!draftPrivate) editInterrupted({ ...interrupted, choices: draftChoices(), project });
+            const warnings = [
+                library.missing && t('newChat.unsentMissing'),
+                link && !project && t('work.lostProject'),
+            ].filter(Boolean);
+            if (warnings.length) setError(warnings.join(' '));
             if (interrupted.privateChat) {
                 writeSavedDraft(NEW_CHAT_DRAFT_KEY, interrupted.text, true);
             }
@@ -696,8 +708,10 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                 )}
                 {folder.error && <p className="new-chat-error" role="alert">{folder.error}</p>}
                 {folder.picker}
-                {!draftPrivate && <DraftProject />}
-                <LibraryDocuments hideOffer={tour !== null || compactLibrary} />
+                <div className="day-attachments">
+                    {!draftPrivate && <DraftProject />}
+                    <LibraryDocuments hideOffer={tour !== null || compactLibrary} />
+                </div>
                 {warming !== null && !starting && warming.seconds >= WARM_UP_SHOWN_AFTER_S && (
                     <p className="new-chat-warmup" role="status">{warmUpLine(warming, t)}</p>
                 )}
@@ -712,7 +726,8 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                     }} />
                 ) : (
                     <DayCards cards={start?.cards} pending={!start && !startError && !startSlow} onPick={fillPrompt}
-                        disabled={sending} blocked={hasLocalFiles} personal={!draftPrivate && privacy.memory === 'on'}
+                        disabled={sending} blocked={hasLocalFiles || hasLibraryFiles} personal={!draftPrivate && privacy.memory === 'on'}
+                        writing={hasLocalFiles || hasLibraryFiles || hasProject}
                         onOpen={onWorkChat ?? useChatStore.getState().setCurrentSession} />
                 )}
                 {!agentProblem && startError && <AssistantUnavailable detail={startError} onRetry={() => loadStart()} />}

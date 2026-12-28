@@ -230,7 +230,7 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
     const stale = existing && existing.updated !== start.updated && confirmed !== existing.updated;
     const sources = useMemo(() => sourceChoices(index, form.links), [index, form.links]);
     const choices = useMemo(() => sources.filter((l) =>
-        matches(query.trim(), titleOf(l, index), l.kind === 'document' ? index.docs.get(l.id)?.filepath : undefined)),
+        matches(query.trim(), titleOf(l, index), l.kind === 'document' ? index.docs.get(l.id)?.filepath : index.repeatedTitles.has(l.id) ? '#' + l.id.slice(-6) : undefined)),
         [index, sources, query]);
     const patch = (next: Partial<WorkProject>) => {
         dirty(true);

@@ -6,12 +6,9 @@ import { Check, ChevronDown, Eye, EyeOff, X } from 'lucide-react';
 import type { AddItem } from './AddMenu';
 import { Popover } from './Popover';
 import { useT } from '../i18n/useT';
-import { getMemorySettings } from '../services/memoryApi';
+import { useMemoryStatus, type MemoryState } from '../hooks/useMemoryStatus';
 import { useChatStore } from '../stores/chatStore';
-import { log } from '../utils/logger';
-
-/** Whether chats are remembered: null until it is read, 'unknown' when it couldn't be. */
-export type MemoryState = 'on' | 'off' | 'unknown' | null;
+export type { MemoryState } from '../hooks/useMemoryStatus';
 
 /**
  * The plus menu's Private switch for a new chat, so not even its first message is
@@ -21,40 +18,19 @@ export function useDraftPrivateItem(disabled?: boolean): AddItem & { memory: Mem
     const t = useT();
     const on = useChatStore((s) => s.draftPrivate);
     const setOn = useChatStore((s) => s.setDraftPrivate);
-    const settingsOpen = useChatStore((s) => s.settingsSection !== null);
-    const [memoryEnabled, setMemoryEnabled] = useState<boolean | null>(null);
-    const [readFailed, setReadFailed] = useState(false);
-
-    // Re-read on close: Settings can switch memory off while this screen stays mounted.
-    useEffect(() => {
-        if (settingsOpen) return;
-        let cancelled = false;
-        getMemorySettings()
-            .then((s) => {
-                if (cancelled) return;
-                setMemoryEnabled(s.memory_enabled);
-                setReadFailed(false);
-            })
-            .catch((err) => {
-                if (cancelled) return;
-                log.ui.error('Could not read the memory setting for the Private switch', err);
-                setMemoryEnabled(null);
-                setReadFailed(true);
-            });
-        return () => { cancelled = true; };
-    }, [settingsOpen]);
+    const memory = useMemoryStatus();
+    const off = memory === 'off';
 
     // A hidden Private choice would make the next chat private for good, unseen.
     useEffect(() => {
-        if (memoryEnabled === false && on) setOn(false);
-    }, [memoryEnabled, on, setOn]);
+        if (off && on) setOn(false);
+    }, [off, on, setOn]);
 
-    const off = memoryEnabled === false;
     return {
         key: 'private', Icon: EyeOff, label: t('composer.privateChat'),
-        note: off ? t('composer.memoryOffTitle') : readFailed ? t('composer.memoryUnknownTitle') : t('composer.privateChatNote'),
+        note: off ? t('composer.memoryOffTitle') : memory === 'unknown' ? t('composer.memoryUnknownTitle') : t('composer.privateChatNote'),
         pressed: on, disabled: disabled || off, onPick: () => setOn(!on),
-        memory: off ? 'off' : readFailed ? 'unknown' : memoryEnabled === null ? null : 'on',
+        memory,
     };
 }
 

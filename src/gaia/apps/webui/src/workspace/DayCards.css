@@ -17,6 +17,16 @@
 .day-library bdi { overflow-wrap: anywhere; white-space: normal; }
 .day-library .popover { width: min(274px, 82vw); }
 
+.day-attachments:empty { display: none; }
+.day-attachments:has(.day-link) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px;
+    margin-block-start: 8px;
+}
+.day-attachments:has(.day-link) > * { margin: 0; min-width: 0; }
+.day-attachments:has(.day-link) .new-chat-docs { flex: 1 1 min(210px, 100%); }
 .day-link {
     margin-block: 8px 2px;
     display: inline-flex;
@@ -100,8 +110,8 @@
     touch-action: pan-y;
     user-select: none;
 }
-.day-paper[data-scene="1"] { --sky: var(--print-sand); --ink: var(--print-clay); }
-.day-paper[data-scene="2"] { --sky: var(--print-mist); --ink: var(--print-navy); }
+.day-paper[data-scene="1"], .day-fan span[data-scene="1"] { --sky: var(--print-sand); --ink: var(--print-clay); }
+.day-paper[data-scene="2"], .day-fan span[data-scene="2"] { --sky: var(--print-mist); --ink: var(--print-navy); }
 .day-paper::before, .day-paper::after, .day-face, .day-reverse {
     border: 1px solid var(--border-light);
     border-radius: 12px;
@@ -224,6 +234,63 @@
         .day-paper:hover .day-art svg { transform: scale(1.045); }
     }
 }
+.day-hand[hidden] { display: none; }
+.day-desk[data-folded] .day-heading { justify-content: flex-start; }
+.day-desk[data-folded] h2 { flex: 0 1 auto; margin-inline-end: 0; }
+.day-heading .day-toggle {
+    max-width: 100%;
+    padding-inline: 0 5px;
+    text-align: start;
+    font: inherit;
+    color: inherit;
+}
+.day-toggle > svg { flex-shrink: 0; color: var(--text-secondary); }
+.day-toggle[aria-expanded=true] > svg { transform: rotate(180deg); }
+.day-desk[data-folded] .day-toggle { font-size: var(--fs-ui); color: var(--text-secondary); }
+.day-heading .day-toggle:hover { background: transparent; color: var(--accent); }
+.day-fan {
+    position: relative;
+    flex: 0 0 62px;
+    height: 35px;
+    margin-inline-end: 4px;
+}
+.day-fan span {
+    --sky: var(--print-sage);
+    --ink: var(--print-pine);
+    --n: 0;
+    position: absolute;
+    left: 12px;
+    top: 3px;
+    width: 38px;
+    height: 25px;
+    border: 2px solid var(--bg-card);
+    border-block-end-width: 5px;
+    border-radius: 4px;
+    box-shadow: 0 1px 3px rgb(0 0 0 / .24), 0 0 0 1px var(--border-light);
+    transform: translateX(calc(11px * var(--n))) rotate(calc(13deg * var(--n)));
+    transform-origin: 50% 112%;
+    overflow: hidden;
+    background: var(--sky);
+    color: var(--ink);
+}
+.day-fan span:nth-child(1) { --n: -1; }
+.day-fan span:nth-child(2) { top: 1px; z-index: 1; }
+.day-fan span:nth-child(3) { --n: 1; }
+.day-fan svg { display: block; width: 100%; height: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+    .day-toggle > svg { transition: transform var(--duration) var(--ease); }
+    .day-fan span {
+        animation: gather-print var(--duration-slow) var(--ease) backwards;
+        transition: transform var(--duration) var(--ease-spring);
+    }
+    .day-toggle:is(:hover,:focus-visible) .day-fan span {
+        transform: translate(calc(13px * var(--n)), -2px) rotate(calc(21deg * var(--n)));
+    }
+}
+@keyframes gather-print {
+    0% { opacity: 0; transform: translate(calc(32px * var(--n)), -10px) scale(1.24) rotate(calc(24deg * var(--n))); }
+    55% { opacity: 1; transform: translate(calc(9px * var(--n)), 1px) rotate(calc(8deg * var(--n))); }
+}
 @keyframes ink-grow { from { transform: scaleY(.4); } }
 @keyframes ink-draw { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
 @keyframes ink-lift { 38% { transform: translateY(-9px); } 74% { transform: translateY(1px); } }
@@ -238,7 +305,7 @@
 @container (width < 560px) {
     .day-hand { grid-template-columns: 1fr; gap: 11px; }
     .day-heading h2 { font-size: var(--fs-label); }
-    .day-heading button { flex-shrink: 0; max-width: 44%; }
+    .day-heading > button { flex-shrink: 0; }
     .day-face { display: grid; grid-template-columns: 20% 1fr; padding: 0; gap: 0 12px; align-items: center; }
     .day-art { grid-row: span 2; margin: 0; min-height: 65px; height: 100%; }
     .day-title { align-self: end; padding-inline-end: 36px; }
@@ -247,7 +314,8 @@
     .day-art::after { display: none; }
     .day-heading { flex-wrap: wrap; }
     .day-heading h2 { flex: 1 1 115px; }
-    .day-heading button { max-width: 40%; }
+    .day-heading > button { max-width: 40%; }
+    .day-heading .day-toggle { max-width: 100%; }
     .day-title { white-space: normal; overflow-wrap: anywhere; }
     .day-art > svg { max-height: 110px; }
     .day-reverse { transform: none; visibility: hidden; }

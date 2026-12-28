@@ -4,7 +4,7 @@
 import { FolderOpen, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { useWorkStore } from '../stores/workStore';
-import { takeDraftProject } from './projectLink';
+import { unlinkDraftProject } from './projectLink';
 
 export function DraftProject() {
     const t = useT();
@@ -12,7 +12,7 @@ export function DraftProject() {
     if (!project) return null;
     return (
         <button type="button" className="day-link" title={t('work.unlink')}
-            aria-label={t('work.unlink') + ' · ' + project.name} onClick={takeDraftProject}>
+            aria-label={t('work.unlink') + ' · ' + project.name} onClick={unlinkDraftProject}>
             <FolderOpen size={15} /><bdi>{project.name}</bdi><X size={13} />
         </button>
     );

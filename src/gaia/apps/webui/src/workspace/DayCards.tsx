@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowUpRight, Bell, Check, ChevronLeft, Eye, FolderPlus, MoreHorizontal, Shuffle, SlidersHorizontal, Undo2, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, MoreHorizontal, Shuffle, SlidersHorizontal, Undo2, X } from 'lucide-react';
 import { TryChips, starterChoices } from '../components/TryChips';
 import { useCardOrder } from '../hooks/useCardOrder';
 import { useT } from '../i18n/useT';
@@ -25,6 +25,7 @@ interface Props {
     onOpen: (id: string) => void;
     personal: boolean;
     blocked: boolean;
+    writing: boolean;
     disabled: boolean;
     pending: boolean;
 }
@@ -75,7 +76,7 @@ function takeCard(button: HTMLElement, opening: boolean) {
     fly.onfinish = fly.oncancel = () => ghost.remove();
 }
 
-function PersonalCards({ desk, cards = [], onPick, onOpen, blocked }: Props & { desk: WorkDesk }) {
+function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: Props & { desk: WorkDesk }) {
     const t = useT();
     const index = useSources();
     const activity = useActivity();
@@ -83,11 +84,16 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked }: Props & { 
     const open = useWorkStore((s) => s.open);
     const save = useWorkStore((s) => s.save);
     const problem = useWorkStore((s) => s.problem);
+    const [fold, setFold] = useState<boolean>();
+    const folded = fold ?? writing;
+    const handId = useId();
     const [offset, setOffset] = useState(0);
     const [flip, setFlip] = useState<string>();
     const [undo, setUndo] = useState<string>();
     const [notice, setNotice] = useState<MessageKey>();
     const [choices] = useState(desk.choices);
+    // A deliberate choice to reopen the cards lasts for the current draft.
+    useEffect(() => { setFold(undefined); setFlip(undefined); }, [writing]);
     // Let the choice influence the next visit. Keep this hand steady while composing.
     const ideas = useMemo(() => suggestions(index, { ...desk, choices }, activity, now),
         [index, activity, desk, now, choices]);
@@ -153,15 +159,14 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked }: Props & { 
             if (watch) open(watch.kind === 'project' ? { project: watch.id } : { tab: 'watching', watch });
         } else if (s?.kind === 'document') {
             if (!store.documents.some((d) => d.id === s.id && readyFile(d))) return setNotice('work.unavailable');
-            takeCard(event.currentTarget, false);
-            store.addDraftDocuments([s.id]);
-            onPick(t.bare('work.filePrompt'));
+            takeCard(event.currentTarget, true);
+            open({ file: s.id });
         } else if (card.prompt) {
             takeCard(event.currentTarget, false);
             onPick(card.prompt);
         }
         setNotice(undefined);
-        if (s) void save((d) => ({ ...d, choices: [s.print, ...d.choices].slice(0, 40) }));
+        if (s) void save((d) => ({ ...d, choices: [s.print, ...d.choices].slice(0, 40) }), 'feedback');
     }
 
     async function dismiss(key: string) {
@@ -197,38 +202,53 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked }: Props & { 
         </>;
     }
     if (!ideas.length && !undo) return <TryChips cards={cards} onPick={onPick} />;
+    const alert = reasons.some(r => r === 'input' || r === 'changed' || r === 'due');
     return (
-        <section className="day-desk" aria-label={t('work.ideas')} onKeyDown={(e) => {
+        <section className="day-desk" data-folded={folded || undefined} aria-label={t('work.ideas')} onKeyDown={(e) => {
             if (e.key === 'Escape' && flip) {
                 e.stopPropagation();
                 setFlip(undefined);
-                e.currentTarget.querySelector<HTMLButtonElement>('[aria-expanded=true]')?.focus();
+                e.currentTarget.querySelector<HTMLButtonElement>('.day-turn[aria-expanded=true]')?.focus();
             }
         }}>
             <div className="day-heading">
-                <h2>{observation()}</h2>
-                {hand > 0 && <button type="button" onClick={() => deal(-1)} title={t('work.previousDeal')} aria-label={t('work.previousDeal')}>
+                <h2>
+                    <button type="button" className="day-toggle" aria-expanded={!folded} aria-controls={handId}
+                        title={t(folded ? 'work.unfold' : 'work.fold')}
+                        onClick={() => { setFold(!folded); setFlip(undefined); }}>
+                        {folded && <span className="day-fan" aria-hidden="true">
+                            {shown.map((card, i) => <span key={card.id} data-scene={order[i]}>
+                                <WorkPrint name={card.topic} />
+                            </span>)}
+                        </span>}
+                        {folded && !alert ? t('work.unfold') : observation()}
+                        <ChevronDown size={14} />
+                    </button>
+                </h2>
+                {!folded && hand > 0 && <button type="button" onClick={() => deal(-1)} title={t('work.previousDeal')} aria-label={t('work.previousDeal')}>
                     <ChevronLeft size={15} className="day-back" />
                 </button>}
-                {hands > 1 && <button type="button" ref={more} onClick={() => deal(1)}>
+                {!folded && hands > 1 && <button type="button" ref={more} onClick={() => deal(1)}>
                     <Shuffle size={14} />{t('work.more')}
                 </button>}
                 <button type="button" onClick={() => open({ preferences: true })} title={t('work.options')} aria-label={t('work.options')}>
                     <SlidersHorizontal size={15} />
                 </button>
             </div>
-            <div key={offset} className="day-hand" role="group" aria-label={t('newChat.cardsLabel')} data-deal={offset > 0 || undefined}>
-                {shown.map((card, pos) => {
+            <div key={offset} id={handId} className="day-hand" hidden={folded} role="group" aria-label={t('newChat.cardsLabel')} data-deal={offset > 0 || undefined}>
+                {!folded && shown.map((card, pos) => {
                     const s = card.suggestion;
                     const back = flip === card.id;
-                    const detail = s?.kind === 'group' ? t.plural('work.chatCount', s.count ?? 0) : s?.detail || (s?.at && s.kind !== 'repeat'
+                    const repeated = s?.kind === 'chat' && index.repeatedTitles.has(s.id);
+                    const detail = s && repeated ? '#' + s.id.slice(-6) : s?.kind === 'group' ? s.detail || t.plural('work.chatCount', s.count ?? 0) : s?.detail || (s?.at && s.kind !== 'repeat'
                         ? new Date(s.at).toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric' }) : '');
-                    const hint = [card.title, card.label, detail, card.why].filter(Boolean).join(' · ');
+                    const path = s?.kind === 'document' || s?.kind === 'group' ? index.docs.get(s.id)?.filepath : undefined;
+                    const hint = [card.title, card.label, path || detail, card.why].filter(Boolean).join(' · ');
                     return (
                         <article key={card.id} className="day-paper" data-scene={order[pos]} data-kind={s?.kind} data-topic={card.topic} data-reason={s?.reason}
                             data-flip={back || undefined} {...cardEvents(pos)}>
                             <button className="day-face" type="button" title={hint} onClick={(event) => pick(event, card)}
-                                aria-label={[card.label, card.title, detail].filter(Boolean).join(' · ')} inert={back || undefined}>
+                                aria-label={[card.label, card.title, path || detail].filter(Boolean).join(' · ')} inert={back || undefined}>
                                 <span className="day-art"><WorkPrint name={card.topic} /></span>
                                 <span className="day-title"><bdi>{card.title}</bdi></span>
                                 <span className="day-label">

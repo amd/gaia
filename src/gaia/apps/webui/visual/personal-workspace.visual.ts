@@ -5,6 +5,7 @@
  * or remote services. Any unexpected API call fails the journey. */
 import { expect, test, type Page } from '@playwright/test';
 import { ANSWER_SESSION, MESSAGES, mockApi, NOW, SESSIONS, useLocale, useTheme } from './fixtures';
+import type { FileDiff, TurnChanges } from '../src/types/changes';
 import type { WorkDesk } from '../src/types/api.gen';
 
 const day = 86_400_000;
@@ -51,6 +52,8 @@ async function desktop(page: Page, data: {
         const limit = Number(params.get('limit') || 200);
         await r.fulfill({ json: { sessions: app.chats.slice(offset, offset + limit), total: app.chats.length } });
     });
+    await page.route(u => u.pathname === '/api/chat/active', r =>
+        r.fulfill({ json: { session_ids: [], queued: [], awaiting_user: {} } }));
     await page.route(u => u.pathname === '/api/documents', r => r.fulfill({ json: {
         documents: app.docs, total: app.docs.length, total_size_bytes: app.docs.length * 1234, total_chunks: app.docs.length * 2,
     } }));
@@ -156,5 +159,299 @@ test('a slow save cannot discard later typing or silently close a project editor
     hold.release();
     await expect(panel.locator('.work-book')).toBeVisible();
     expect(app.desk.projects[0].notes).toBe('Pick a room');
+    expect(app.issues).toEqual([]);
+});
+
+test('a business owner confirms the exact invoice and never silently mixes two files', async ({ page }) => {
+    const app = await desktop(page, { docs: [
+        file('a', 'May.pdf', 'Stone Mill/Invoices'), file('b', 'May.pdf', 'Fair Farm/Invoices'),
+    ] });
+    const a = page.locator('.day-face').filter({ hasText: 'Stone Mill' });
+    const b = page.locator('.day-face').filter({ hasText: 'Fair Farm' });
+    await expect(a).toHaveCount(1);
+    await expect(b).toHaveCount(1);
+    await b.click();
+    const panel = pane(page);
+    await expect(panel.locator('.work-brief')).toContainText('C:/Fair Farm/Invoices/May.pdf');
+    await panel.locator('textarea').fill('Were the two payments applied?');
+    await panel.locator('.work-brief .work-primary').click();
+    await expect(composer(page)).toHaveValue('Were the two payments applied?');
+    await expect(page.locator('.new-chat-doc')).toContainText('Fair Farm');
+    await expect(page.locator('.day-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await page.locator('.day-toggle').press('Enter');
+    await a.click();
+    await panel.locator('.work-brief .work-primary').click();
+    await expect(panel.locator('.work-status')).toBeVisible();
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.locator('.new-chat-doc')).toHaveCount(1);
+    await expect(page.locator('.new-chat-doc')).toContainText('Fair Farm');
+    await expect(composer(page)).toHaveValue('Were the two payments applied?');
+    expect(app.issues).toEqual([]);
+});
+
+test('a returning climber can flip, undo a dismissal and opt out without losing work', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const app = await desktop(page, { chats: [chat(0, 'Climbing at Index', 1), chat(1, 'Ski weekend', 2)] });
+    const paper = page.locator('.day-paper').filter({ hasText: 'Climbing' });
+    const turn = paper.locator('.day-turn');
+    await turn.press('Enter');
+    await expect(paper.locator('.day-reverse')).toContainText('You worked on this recently');
+    await page.keyboard.press('Escape');
+    await expect(turn).toBeFocused();
+    await turn.click();
+    await paper.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(paper).toHaveCount(0);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(paper).toBeVisible();
+    expect(app.desk.dismissed).toEqual([]);
+    await expect(page.locator('.day-desk')).toBeInViewport();
+    expect(await page.locator('.day-desk').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
+    await page.locator('.day-heading').getByRole('button', { name: 'Home suggestions' }).click();
+    await pane(page).getByText('Examples only').click();
+    await expect(page.locator('.day-desk')).toHaveCount(0);
+    await pane(page).getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.locator('.try-chip')).toHaveCount(3);
+    expect(app.chats).toHaveLength(2);
+    expect(app.issues).toEqual([]);
+});
+
+test('a new user with Memory off can try an example without sending or saving a preference', async ({ page }) => {
+    const app = await desktop(page, { memory: false, chats: [chat(0, 'Customer contract')] });
+    await expect(composer(page)).toBeFocused();
+    await expect(page.locator('.day-desk')).toHaveCount(0);
+    await page.locator('.try-chip').first().click();
+    await expect(composer(page)).not.toHaveValue('');
+    await expect(composer(page)).toBeFocused();
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('an executive distinguishes two board reports and returns to the origin even when the file is gone', async ({ page }) => {
+    const app = await desktop(page, { chats: [chat(0, 'Board packet'), chat(1, 'Staff meeting')] });
+    const make = (folder: string, session_id: string, message_id: number) => ({
+        session_id, message_id, created_at: ago(1), path: 'C:/' + folder + '/Q3.pdf', key: folder + '/Q3.pdf',
+    });
+    const items = [make('Board', ANSWER_SESSION, 2), make('Staff', app.chats[1].id, 3)];
+    await page.route(u => u.pathname === '/api/my-work/creations',
+        r => r.fulfill({ json: { items, unreadable: 0, before: null } }));
+    let loads = 0;
+    await page.route(u => u.pathname === '/api/sessions/' + ANSWER_SESSION + '/outputs', r => {
+        loads++;
+        return r.fulfill({ json: { items: [] } });
+    });
+    await openWork(page);
+    await pane(page).getByRole('button', { name: 'Creations' }).click();
+    await expect(pane(page).locator('.work-file')).toHaveCount(2);
+    const board = pane(page).locator('.work-file').filter({ hasText: 'Board' });
+    const toggle = board.locator('button[aria-expanded]');
+    await toggle.click();
+    await expect(board).toContainText('read the original answer');
+    await expect(board.getByRole('button', { name: 'Open current file' })).toHaveCount(0);
+    await toggle.click();
+    await toggle.click();
+    await expect(board).toContainText('read the original answer');
+    expect(loads).toBe(1);
+    await board.getByTitle('Go to source').click();
+    await expect(page.getByText('Rainier this weekend:', { exact: true }).first()).toBeVisible();
+    expect(app.issues).toEqual([]);
+});
+
+test('a writer can cross a line, delete and keep typing without moving the composer', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    const app = await desktop(page, { chats: [chat(0, 'Book club notes')] });
+    await expect(face(page, 'Book club')).toBeVisible();
+    const input = composer(page);
+    const y = () => input.evaluate(el => el.getBoundingClientRect().top);
+    await input.fill('i'.repeat(79));
+    const start = await y();
+    await input.press('i');
+    await expect(page.locator('.day-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(Math.abs(await y() - start)).toBeLessThan(1);
+    await input.press('Backspace');
+    await expect(input).toHaveValue('i'.repeat(79));
+    await expect(input).toBeFocused();
+    expect(Math.abs(await y() - start)).toBeLessThan(1);
+    expect(app.issues).toEqual([]);
+});
+
+test('a designer can exit a proposal while feedback is still saving', async ({ page }) => {
+    const saving = gate();
+    const chats = [chat(0, 'Onboarding', 0, ['a']), chat(1, 'Signup screen', 0, ['a'])];
+    const app = await desktop(page, { saveGate: saving.wait, chats, docs: [file('a', 'Iteration.pdf', 'Design')] });
+    await page.locator('.day-paper[data-kind=group] .day-face').click();
+    const field = pane(page).locator('input[data-focus]');
+    await expect(field).toBeEditable();
+    await page.keyboard.press('Escape');
+    await expect(pane(page)).toHaveCount(0);
+    await composer(page).fill('A different question');
+    saving.release();
+    await expect.poll(() => app.writes.length).toBe(1);
+    expect(app.desk.projects).toEqual([]);
+    await expect(composer(page)).toHaveValue('A different question');
+    expect(app.issues).toEqual([]);
+});
+
+test('a window returning to the foreground checks Memory again before it offers any titles', async ({ page }) => {
+    const app = await desktop(page, { chats: [chat(0, 'Customer notes')] });
+    await expect(face(page, 'Customer notes')).toBeVisible();
+    const response = gate();
+    await page.route(u => u.pathname === '/api/memory/settings', async r => {
+        await response.wait;
+        await r.fulfill({ json: { memory_enabled: false } });
+    });
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await expect(page.locator('.day-desk')).toHaveCount(0);
+    response.release();
+    await expect(page.getByRole('button', { name: 'Remember across chats: off' })).toBeVisible();
+    await expect(page.locator('.day-desk')).toHaveCount(0);
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('a large library can find a chat beyond the first 4,000 and keep the page small', async ({ page }) => {
+    const chats = Array.from({ length: 4200 }, (_, i) => chat(i, 'Estimate ' + (i + 1)));
+    const docs = Array.from({ length: 1600 }, (_, i) => file('d' + i, 'Quote.pdf', 'Customers/' + i));
+    const app = await desktop(page, { chats, docs, draft: [chats[4199].id, 'Check the discount.'] });
+    await expect(face(page, 'Estimate 4200')).toBeVisible({ timeout: 15_000 });
+    await page.route(u => u.pathname === '/api/sessions/search', r =>
+        r.fulfill({ json: { results: [], truncated: false, query: new URL(r.request().url()).searchParams.get('q') } }));
+    await openWork(page);
+    await pane(page).getByRole('button', { name: 'Chats', exact: true }).click();
+    expect(await pane(page).locator('.work-main').count()).toBeLessThanOrEqual(40);
+    await pane(page).getByRole('searchbox').fill('Estimate 4200');
+    await expect(pane(page).locator('.work-main')).toHaveCount(1);
+    await expect(pane(page).locator('.work-main')).toContainText('Estimate 4200');
+    await expect(pane(page)).not.toContainText('Check the discount.');
+    await pane(page).getByRole('button', { name: 'Drafts', exact: true }).click();
+    await expect(pane(page).locator('.work-main')).toHaveCount(1);
+    expect(app.issues).toEqual([]);
+});
+
+test('a project editor shows a conflicting revision and keeps unsaved edits until explicitly resolved', async ({ page }) => {
+    const project = { id: 'p', name: 'Pricing', notes: 'Draft', next_step: 'Pick a rate', archived: false,
+        updated: NOW.getTime(), links: [] };
+    const app = await desktop(page, { desk: { ...empty(), projects: [project] } });
+    await face(page, 'Pricing').click();
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Edit project' }).click();
+    await panel.locator('textarea').fill('My edit');
+    app.desk = { ...app.desk, revision: app.desk.revision + 1,
+        projects: [{ ...project, updated: project.updated + 20, notes: 'Their edit' }] };
+    await panel.getByRole('button', { name: 'Save project' }).click();
+    await expect(panel.getByRole('alert')).toContainText('Another window');
+    await panel.getByRole('button', { name: 'Reload' }).click();
+    await expect(panel.locator('textarea')).toHaveValue('My edit');
+    await expect(panel.getByRole('alert')).toContainText('Their edit');
+    await expect(panel.getByRole('button', { name: 'Save project' })).toBeDisabled();
+    await panel.getByRole('button', { name: 'Keep my edits' }).click();
+    await panel.getByRole('button', { name: 'Save project' }).click();
+    await expect(panel.locator('.work-book')).toBeVisible();
+    expect(app.desk.projects[0].notes).toBe('My edit');
+    expect(app.issues).toEqual([]);
+});
+
+test('an engineer checks a diff then jumps to its answer in a long chat with a draft', async ({ page }) => {
+    const messages = Array.from({ length: 210 }, (_, i) => ({
+        ...MESSAGES.messages[i % 2], id: i + 1,
+        content: i === 5 ? 'Keep the old API until the migration finishes.' : 'Migration discussion ' + (i + 1),
+    }));
+    const draft = 'Run the compatibility suite before pushing.';
+    const app = await desktop(page, {
+        theme: 'dark', chats: [{ ...chat(0, 'PR #402 checkout'), message_count: messages.length }],
+        draft: [ANSWER_SESSION, draft],
+    });
+    const path = 'C:/src/web/checkout.ts';
+    const creation = { key: path, path, session_id: ANSWER_SESSION, message_id: 6, created_at: ago(2) };
+    const base = '/api/sessions/' + ANSWER_SESSION;
+    await page.route(u => u.pathname === base + '/messages', r => r.fulfill({ json: { messages, total: messages.length } }));
+    await page.route(u => u.pathname === '/api/my-work/creations', r =>
+        r.fulfill({ json: { items: [creation], before: null, unreadable: 0 } }));
+    await page.route(u => u.pathname === base + '/changes', r =>
+        r.fulfill({ json: { turns: [{
+            turn_id: 'six', session_id: ANSWER_SESSION, message_id: 6, files: [{ path, change: 'edited', tool: 'edit_file' }],
+            started_at: ago(2), finished_at: ago(2), restored_at: null, untracked: [], incomplete: false,
+        } satisfies TurnChanges] } }));
+    await page.route(u => u.pathname === base + '/changes/six/diff', r => r.fulfill({ json: {
+        turn_id: 'six', files: [{
+            path, unified: '-return next()\n+return compatible()', change: 'edited',
+            truncated: false, binary: false, too_large: false, before_size: 13, after_size: 19,
+        } satisfies FileDiff],
+    } }));
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Creations' }).press('Enter');
+    await panel.locator('.work-file [aria-expanded]').press('Enter');
+    await panel.getByRole('button', { name: 'See changes' }).press('Enter');
+    await expect(panel.locator('.work-preview')).toContainText('+return compatible()');
+    await panel.getByTitle('Go to source').press('Enter');
+    const target = page.getByText('Keep the old API until the migration finishes.').first();
+    await expect(target).toBeInViewport({ timeout: 12_000 });
+    await expect(page.locator('.composer-input').first()).toHaveValue(draft);
+    await expect(target).toBeInViewport();
+    expect(app.issues).toEqual([]);
+});
+
+test('the same path changes owner while a preview is loading', async ({ page }) => {
+    const app = await desktop(page, { chats: [chat(0, 'Work report'), chat(1, 'Club report')] });
+    const wait = gate();
+    const path = 'C:/Files/report.txt';
+    const items = app.chats.map((s, i) => ({
+        key: path, path, session_id: s.id, message_id: 7 - i, created_at: ago(i),
+    }));
+    await page.route(u => u.pathname === '/api/my-work/creations', r =>
+        r.fulfill({ json: { items, before: null, unreadable: 0 } }));
+    await page.route(u => u.pathname.endsWith('/outputs'), r => r.fulfill({ json: {
+        items: r.request().url().includes(ANSWER_SESSION) ? [{ path, state: 'present', revealable: true, openable: true }] : [],
+    } }));
+    let started = false;
+    await page.route(u => u.pathname === '/api/files/preview', async r => {
+        started = true;
+        await wait.wait;
+        await r.fulfill({ json: { is_text: true, preview_lines: ['Hidden report text'] } });
+    });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Creations' }).click();
+    await panel.locator('.work-file [aria-expanded]').click();
+    await panel.getByRole('button', { name: 'Preview current file' }).click();
+    await expect.poll(() => started).toBe(true);
+    app.chats[0].private = true;
+    await expect(panel.locator('.work-record')).toHaveCount(1, { timeout: 12_000 });
+    await expect(panel).toContainText('Club report');
+    await expect(panel).not.toContainText('Work report');
+    await expect(panel).toContainText('read the original answer');
+    const reply = page.waitForResponse(r => r.url().includes('/files/preview'));
+    wait.release();
+    await reply;
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(panel).not.toContainText('Hidden report text');
+    await expect(panel.getByRole('button', { name: 'Open current file' })).toHaveCount(0);
+    expect(app.issues).toEqual([]);
+});
+
+test('a parent puts a reminder away, sees why it returns and finishes it without deleting the chat', async ({ page }) => {
+    const title = 'School signup';
+    const app = await desktop(page, { chats: [chat(0, title)] });
+    const panel = pane(page);
+    await page.locator('.day-paper[data-kind=chat] .day-turn').click();
+    await page.locator('.day-reverse').getByRole('button', { name: 'Keep an eye on this' }).click();
+    await panel.getByText('On a date I choose').click();
+    await panel.locator('input[type=date]').fill('2026-10-19');
+    await panel.locator('input[type=checkbox]').check();
+    await panel.getByRole('textbox', { name: 'Note to myself' }).fill('Return the signed form.');
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(panel).toContainText('Waiting for date');
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(face(page, title)).toHaveCount(0);
+    await page.clock.setFixedTime(new Date('2026-10-20T15:00:00Z'));
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await expect(page.locator('.day-paper[data-reason=due]')).toContainText(title);
+    await face(page, title).click();
+    await expect(panel.getByRole('textbox', { name: 'Note to myself' })).toHaveValue('Return the signed form.');
+    await panel.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(panel).toContainText('Choose a chat, file or project to follow');
+    expect(app.desk.watches).toEqual([]);
+    expect(app.chats[0].title).toBe(title);
     expect(app.issues).toEqual([]);
 });

@@ -59,10 +59,14 @@ export function SourceInfo({ link, detail }: { link: WorkLink; detail?: string }
     const { index } = useDesk();
     const doc = link.kind === 'document' ? index.docs.get(link.id) : undefined;
     const name = titleOf(link, index);
-    const sub = detail || (doc ? folderOf(doc.filepath) : link.message_id ? t('work.exchange', { id: link.message_id }) : undefined);
+    const repeated = link.kind === 'chat' && index.repeatedTitles.has(link.id);
+    const time = repeated ? when(index.chats.get(link.id)?.updated_at ?? null, t) : '';
+    const hint = detail || (doc ? index.folders.get(link.id) || folderOf(doc.filepath) :
+        link.message_id ? t('work.exchange', { id: link.message_id }) : undefined);
+    const sub = repeated ? [hint, time !== hint && time, '#' + link.id.slice(-6)].filter(Boolean).join(' · ') : hint;
     return <>
         {link.kind === 'document' ? <FileText size={17} /> : <MessagesSquare size={17} />}
-        <span className="work-row-text">
+        <span className="work-row-text" title={doc?.filepath}>
             <bdi>{name || t('work.unavailable')}</bdi>
             {name && sub && <small className={link.message_id && detail ? 'work-quote' : undefined}><bdi>{sub}</bdi></small>}
         </span>

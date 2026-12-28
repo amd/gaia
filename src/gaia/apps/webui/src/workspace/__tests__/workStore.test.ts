@@ -41,6 +41,41 @@ describe('edits shared by windows', () => {
         expect(api.mock.calls.map((c) => (c[2] as WorkDesk).revision)).toEqual([0, 1, 2]);
     });
 
+    it('keeps the UI interactive during feedback but orders the next intentional edit after it', async () => {
+        let done!: () => void;
+        api.mockImplementationOnce((_method, _path, body) => new Promise(resolve => {
+            done = () => resolve(accept(body));
+        }));
+        api.mockImplementation((_method, _path, body) => accept(body));
+        const feedback = getState().save(add('ski'), 'feedback');
+        await Promise.resolve();
+        expect(getState().saving).toBe(false);
+        const edit = getState().save(add('invoice'));
+        expect(getState().saving).toBe(true);
+        done();
+        expect(await feedback).toBe(true);
+        expect(await edit).toBe(true);
+        expect(getState()).toMatchObject({ saving: false, desk: { revision: 2, choices: ['invoice', 'ski'] } });
+    });
+
+    it('releases a stalled save without losing the last acknowledged state', async () => {
+        vi.useFakeTimers();
+        try {
+            api.mockImplementationOnce((_m, _url, _body, _headers, signal) => new Promise((_resolve, reject) => {
+                signal?.addEventListener('abort', () => reject(new Error('timeout')));
+            }));
+            const edit = getState().save(add('code'));
+            await vi.advanceTimersByTimeAsync(16_000);
+            expect(getState().saving).toBe(false);
+            expect(await edit).toBe(false);
+            expect(getState()).toMatchObject({ desk: blank(), saving: false, problem: 'save' });
+            api.mockImplementationOnce((_method, _path, body) => accept(body));
+            expect(await getState().save(add('code'))).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('does not let a delayed refresh roll back a save', async () => {
         let release!: () => void;
         api.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(blank()); }));

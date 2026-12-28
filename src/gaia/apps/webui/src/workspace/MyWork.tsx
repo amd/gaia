@@ -7,11 +7,10 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useT } from '../i18n/useT';
-import { getMemorySettings } from '../services/memoryApi';
+import { useMemoryStatus } from '../hooks/useMemoryStatus';
 import { useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore, type WorkRequest, type WorkTab } from '../stores/workStore';
-import { log } from '../utils/logger';
 import { DeskContext, useDesk, type DeskActions, type Page } from './deskContext';
 import { useActivity, useSources, useWorkTime } from './useWork';
 import { isChat, watchState } from './workModel';
@@ -27,6 +26,7 @@ const tabs = [
 ] as const;
 
 function firstPage(request: WorkRequest | null): Page {
+    if (request?.file) return { view: 'brief', file: request.file };
     if (request?.project) return { view: 'project', id: request.project };
     if (request?.group) return { view: 'edit', group: request.group };
     if (request?.add) return { view: 'choose', link: request.add };
@@ -98,21 +98,18 @@ export function MyWork({ onOpen, onPrepare }: {
     const [status, setStatus] = useState('');
     const [editing, setEditing] = useState(false);
     const [confirm, setConfirm] = useState<{ go: () => void } | null>(null);
-    const [memory, setMemory] = useState<boolean | null>(null);
+    const memory = useMemoryStatus();
+    // Wait on first open only. A later check can hide a proposal without
+    // unmounting a project form and dropping the user's unsaved changes.
+    const checked = useRef(false);
+    if (memory !== null) checked.current = true;
     const privateChat = useChatStore((s) => s.draftPrivate || !!s.sessions.find((c) => c.id === s.currentSessionId)?.private);
     const changed = useMemo(() => desk?.watches.some((w) => {
         const state = watchState(w, index, now);
         return state === 'changed' || state === 'due';
     }), [desk, index, now]);
     useEffect(() => {
-        let left = false;
         if (!useWorkStore.getState().desk) void load();
-        getMemorySettings().then((s) => { if (!left) setMemory(s.memory_enabled); },
-            () => {
-                if (!left) setMemory(false);
-                log.ui.warn('Skipping automatic groups because Memory could not be read');
-            });
-        return () => { left = true; };
     }, [load]);
     const guard = (go: () => void) => {
         if (saving) return;
@@ -153,7 +150,7 @@ export function MyWork({ onOpen, onPrepare }: {
     }, [page]);
     const openChat: DeskActions['openChat'] = (link) => {
         const store = useChatStore.getState();
-        if (held && link.id !== store.currentSessionId) return setStatus(t('work.holdFiles'));
+        if ((held || (!store.currentSessionId && store.draftDocumentIds.length)) && link.id !== store.currentSessionId) return setStatus(t('work.holdFiles'));
         if (!store.sessions.some((s) => s.id === link.id && isChat(s))) return setStatus(t('work.unavailable'));
         reveal(link.message_id ? link : null);
         close();
@@ -172,9 +169,9 @@ export function MyWork({ onOpen, onPrepare }: {
     };
     const actions: DeskActions | null = desk && {
         desk, index, active, now, query: text.trim(), save, saving, navigate,
-        dirty: setEditing, cancel: exit, openChat, prepare, schedule, notice: setStatus, learn: ready && memory === true && !privateChat,
+        dirty: setEditing, cancel: exit, openChat, prepare, schedule, notice: setStatus, learn: ready && memory === 'on' && !privateChat,
     };
-    const checkingGroup = page.view === 'edit' && page.group && memory === null;
+    const checkingGroup = page.view === 'edit' && page.group && !checked.current;
     const select = (tab: WorkTab) => {
         setStatus('');
         setTrail([{ view: 'list', tab }]);

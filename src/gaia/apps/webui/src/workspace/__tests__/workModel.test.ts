@@ -132,8 +132,21 @@ describe('shared-file groups', () => {
         expect(sourceChoices(index, proposals[0].links).map(sourceKey).sort()).toEqual(['chat:c', 'document:east', 'document:west']);
         const ideas = suggestions(index, home, quiet, now);
         expect(ideas.find((s) => s.kind === 'group')).toMatchObject({ id: 'east', count: 2 });
-        expect(ideas.find((s) => s.id === 'west')?.detail).toBe('Invoices / west');
+        expect(ideas.find((s) => s.id === 'west')?.detail).toBe('west');
         expect(folderOf('C:\\Projects\\Acme\\review.docx')).toBe('Projects / Acme');
+    });
+
+    it('disambiguates deeper equal folder suffixes and repeated titles without using private names', () => {
+        const index = workSources([
+            chat('first', { title: 'Launch review' }), chat('second', { title: 'Launch review' }),
+            chat('alone'), chat('hidden', { private: true, title: 'alone' }),
+        ], [file('east', { filepath: 'C:/East/2026/March/May.pdf' }),
+            file('west', { filepath: 'C:\\West\\2026\\March\\May.pdf' })], [], []);
+        expect(index.repeatedTitles).toEqual(new Set(['first', 'second']));
+        expect(index.folders.get('east')).toBe('East / 2026 / March');
+        expect(index.folders.get('west')).toBe('West / 2026 / March');
+        expect(suggestions(index, home, quiet, now).filter(s => s.kind === 'document').map(s => s.detail))
+            .toEqual(['East / 2026 / March', 'West / 2026 / March']);
     });
 
     it.each(['chat:a', 'group:east', 'document:east'])('does not suggest a group after dismissing %s', (dismissed) => {

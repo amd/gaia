@@ -30,6 +30,8 @@ export interface Sources {
     schedules: Map<string, Schedule>;
     projects: Map<string, WorkProject>;
     publicFiles: Set<string>;
+    folders: Map<string, string>;
+    repeatedTitles: Set<string>;
 }
 export interface Activity {
     drafts: ReadonlySet<string>;
@@ -63,7 +65,15 @@ export function workSources(sessions: Session[], documents: Document[], schedule
         docs.set(doc.id, doc);
         if (!hidden.has(doc.id) || shared.has(doc.id)) publicFiles.add(doc.id);
     }
-    return { chats, docs, publicFiles, schedules: new Map(schedules.map((s) => [s.id, s])),
+    const first = new Map<string, string>();
+    const repeatedTitles = new Set<string>();
+    for (const chat of chats.values()) {
+        const name = chat.title.trim().toLowerCase();
+        const match = first.get(name);
+        if (!match) first.set(name, chat.id);
+        else { repeatedTitles.add(match); repeatedTitles.add(chat.id); }
+    }
+    return { chats, docs, publicFiles, repeatedTitles, folders: duplicateFolders(docs.values()), schedules: new Map(schedules.map((s) => [s.id, s])),
         projects: new Map(projects.map((p) => [p.id, p])) };
 }
 
@@ -78,6 +88,36 @@ export function titleOf(source: Source, index: Sources): string | undefined {
 
 export function folderOf(path: string) {
     return path.split(/[\\/]/).slice(0, -1).filter(Boolean).slice(-2).join(' / ');
+}
+
+/** Use the shortest parent suffix that distinguishes repeated filenames,
+ * including two customers whose files are both under "Invoices". */
+export function duplicateFolders(docs: Iterable<Document>) {
+    const names = new Map<string, Document[]>();
+    const labels = new Map<string, string>();
+    for (const doc of docs) {
+        const name = doc.filename.toLowerCase();
+        const same = names.get(name);
+        if (same) same.push(doc);
+        else names.set(name, [doc]);
+    }
+    for (const group of names.values()) {
+        if (group.length < 2) continue;
+        let paths = group.map(doc => ({ id: doc.id, parts: doc.filepath.split(/[\\/]/).slice(0, -1).filter(Boolean) }));
+        for (let n = 1; paths.length; n++) {
+            const labelsHere = new Set<string>();
+            const repeated = new Set<string>();
+            for (const { id, parts } of paths) {
+                const value = parts.slice(-n).join(' / ');
+                labels.set(id, value);
+                const key = value.toLowerCase();
+                if (labelsHere.has(key)) repeated.add(key);
+                labelsHere.add(key);
+            }
+            paths = paths.filter(({ id, parts }) => parts.length > n && repeated.has(labels.get(id)!.toLowerCase()));
+        }
+    }
+    return labels;
 }
 
 /** Keep ids, counts and server timestamps. A rename or read receipt alone
