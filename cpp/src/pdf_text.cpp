@@ -1766,6 +1766,7 @@ void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<Pag
         const size_t before = pages.size();
         std::vector<size_t> lost;
         for (const Obj& kid : *k.arr) {
+            if (pages.size() > kMaxPages) break;
             if (kid.t == Obj::T::Ref && !seen.insert(kid.ref).second) continue;
             try {
                 const Obj child = doc.resolve(kid);
@@ -1787,13 +1788,23 @@ void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<Pag
         }
         if (!count.isNum() || count.num < 0) return;
         const size_t listed = std::min<size_t>(toOffset(count.num), kMaxPages);
-        size_t found = pages.size() - before;
-        for (; found > listed && !lost.empty(); --found, lost.pop_back()) {
-            pages.erase(pages.begin() + static_cast<long>(lost.back()));
-        }
-        if (found < listed && !lost.empty()) {
+        const size_t found = pages.size() - before;
+        if (found > listed) {
+            const size_t surplus = std::min(found - listed, lost.size());
+            size_t next = lost.size() - surplus;
+            size_t to = lost[next];
+            for (size_t from = to; from < pages.size(); ++from) {
+                if (next < lost.size() && lost[next] == from) {
+                    ++next;
+                } else {
+                    pages[to++] = std::move(pages[from]);
+                }
+            }
+            pages.resize(to);
+        } else if (found < listed && pages.size() < kMaxPages) {
             const PageNode same = pages[lost.back()];
-            pages.insert(pages.begin() + static_cast<long>(lost.back()), listed - found, same);
+            pages.insert(pages.begin() + static_cast<long>(lost.back()),
+                         std::min(listed - found, kMaxPages - pages.size()), same);
         }
         return;
     }

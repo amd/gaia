@@ -408,6 +408,38 @@ TEST(PdfTextTest, ALostGroupOfPagesCountsAsAllItsPagesAndADanglingEntryAsNone) {
     EXPECT_EQ(damaged, std::vector<int>{1});
 }
 
+TEST(PdfTextTest, BrokenPageEntriesPastTheCountAreDroppedAndTheirNumberIsCapped) {
+    const auto withKids = [](const std::string& kids, const std::string& count) {
+        const std::string page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents ";
+        return buildPdf({"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [" + kids + "]" + count + " >>",
+                         page + "6 0 R >>", page + "7 0 R >>", kHelvetica,
+                         stream("BT /F1 12 Tf 72 700 Td (First) Tj ET"),
+                         stream("BT /F1 12 Tf 72 700 Td (Second) Tj ET")});
+    };
+    const auto broken = [](size_t n) {
+        std::string kids;
+        for (size_t i = 0; i < n; ++i) kids += "null ";
+        return kids;
+    };
+    std::vector<int> damaged;
+    auto pages = pagesOf(pdfText(withKids("null 3 0 R null 4 0 R null null", " /Count 4"), kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 4u);
+    EXPECT_EQ(damaged, (std::vector<int>{1, 3}));
+    EXPECT_NE(pages[1].find("First"), std::string::npos) << pages[1];
+    EXPECT_NE(pages[3].find("Second"), std::string::npos) << pages[3];
+
+    damaged.clear();
+    const std::string many = broken(20000);
+    pages = pagesOf(pdfText(withKids(many + "3 0 R " + many + "4 0 R " + many, " /Count 2"), kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_TRUE(damaged.empty());
+    EXPECT_NE(pages[0].find("First"), std::string::npos) << pages[0];
+    EXPECT_NE(pages[1].find("Second"), std::string::npos) << pages[1];
+
+    pdfText(withKids("3 0 R " + broken(150000), ""), kLimit, &damaged);
+    EXPECT_EQ(damaged.size(), 100000u);
+}
+
 TEST(PdfTextTest, MissingContentIsDamageNotABlankPage) {
     std::string pdf = gaia::test::pdfWithDamagedPages(2, {});
     const std::string ref = "/Contents 5 0 R";
