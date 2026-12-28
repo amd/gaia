@@ -54,6 +54,15 @@ for path in packages:
     line += "; site.addsitedir(" + ascii(path) + ")"
 (site/'gaia-preview.pth').write_text(line + '\n', encoding='ascii')
 """
+# A helper can start and lose its parent between process-tree samples.
+# Have the preview interpreter hold its own Windows kill-on-close job
+# before importing the app. Only this disposable app and its children
+# join the job. The installed app and its shared daemon stay outside.
+_WINDOWS_LIFETIME = """
+import os
+from gaia.utils.end_with_me import end_with_me
+end_with_me(os.getpid())
+"""
 _BOOT = """
 import sys
 from pathlib import Path
@@ -203,10 +212,12 @@ def _start_server(folder, env, port, native):
         GAIA_DEVELOPER_MODE="0",
     )
     options = process_tree.popen_kwargs()
+    script = _BOOT
     if os.name == "nt":
         options["creationflags"] |= subprocess.CREATE_NO_WINDOW
+        script = _WINDOWS_LIFETIME + script
     return subprocess.Popen(
-        [python, "-I", "-B", "-c", _BOOT, str(root), str(dist), str(port)],
+        [python, "-I", "-B", "-c", script, str(root), str(dist), str(port)],
         cwd=work,
         env=env,
         stdin=subprocess.DEVNULL,

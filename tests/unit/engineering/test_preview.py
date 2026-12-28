@@ -493,6 +493,56 @@ def test_preview_retries_cleanup_and_reports_files_left_after_stop(
             folder.cleanup()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job object lifetime")
+def test_preview_closes_a_helper_created_between_process_samples(monkeypatch):
+    # The daemon can start in the last instant before a preview closes.
+    # Deliberately give the host no opportunity to sample a descendant.
+    code = """
+import subprocess, sys, time
+from pathlib import Path
+from gaia.utils.terminal import background_popen_kwargs, popen_outliving_job
+helper = '''
+import os, time
+from pathlib import Path
+Path('pid').write_text(str(os.getpid()))
+Path('pid').replace('started')
+time.sleep(60)
+'''
+popen_outliving_job([sys.executable, "-I", "-c", helper],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    **background_popen_kwargs())
+while not Path('exit').exists():
+    time.sleep(.05)
+"""
+    monkeypatch.setattr(preview, "_BOOT", code)
+    monkeypatch.setattr(preview.developer_mode, "interpreter", lambda: sys.executable)
+    source = Path(__file__).resolve().parents[3]
+    with preview.isolated_profile(preview=True) as env:
+        work = Path(env["HOME"]) / "work"
+        started = work / "started"
+        proc = preview._start_server(source, env, 0, Path(sys.executable))
+        helper = None
+        try:
+            deadline = time.monotonic() + 30
+            while not started.exists():
+                assert proc.poll() is None, "Preview launcher exited"
+                assert time.monotonic() < deadline, "Preview helper did not start"
+                time.sleep(0.05)
+            child = psutil.Process(int(started.read_text()))
+            assert Path(child.cwd()).samefile(work)
+            helper = child
+            (work / "exit").touch()
+            assert proc.wait(timeout=15) == 0
+            if helper.is_running():
+                helper.wait(timeout=4)
+            assert not helper.is_running()
+        finally:
+            preview.process_tree.kill_tree(proc)
+            if helper and helper.is_running():
+                helper.kill()
+                helper.wait(timeout=5)
+
+
 def test_preview_crash_reaps_a_detached_helper(source, monkeypatch, tmp_path):
     repairs, _ = source
     view = preview.Preview(lambda path: "unused")
