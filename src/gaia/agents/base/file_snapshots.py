@@ -180,6 +180,7 @@ class TurnRecorder:
         self._index: Dict[str, Dict[str, Any]] = {}
         self._closed = False
         self._finished = False
+        self._manifest_saved = False
 
     @property
     def has_changes(self) -> bool:
@@ -188,6 +189,7 @@ class TurnRecorder:
     def _save(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         _write_json_atomic(self.dir / MANIFEST, self._manifest)
+        self._manifest_saved = True
 
     def capture(self, path: os.PathLike | str, tool: Optional[str] = None) -> None:
         """Save *path* as it is now, unless this turn already saved it."""
@@ -352,7 +354,9 @@ class TurnRecorder:
                 return
             self._closed = True
             self._drop_unchanged_watched()
-            if not self.has_changes:
+            # An earlier save marks the turn as pending on disk. Close it even
+            # if every step is now omitted from the user's list of changes.
+            if not self._manifest_saved and not self.has_changes:
                 self._finished = True
                 return
             (self.dir / "blobs").mkdir(parents=True, exist_ok=True)
@@ -594,12 +598,28 @@ def _unchanged_since_copy(entry: Dict[str, Any]) -> bool:
         return False
 
 
+#: Tools that change nothing of the user's, which chats saved by gaiacpp up to
+#: v0.28.2 still list. ``call_tool`` is a call that found no tool to run.
+_CHANGED_NOTHING = frozenset("""
+    browser_back browser_find browser_open browser_scroll browser_sessions
+    browser_snapshot browser_tabs browser_wait_for_login call_tool
+    clear_code_index delegate_task engineering_status env_inspect
+    gaia_fix_status index_codebase index_document notify_desktop
+    open_engineering_app open_url request_user_input reset_shell_session
+    set_loop_state skill_status sleep summarize_document transcribe_audio unload_skill
+    """.split())
+
+
 def _may_have_written(manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The turn's untracked work that may have changed files.
 
     Entries saved before ``may_write`` existed count as writes.
     """
-    return [u for u in manifest.get("untracked", []) if u.get("may_write", True)]
+    return [
+        u
+        for u in manifest.get("untracked", [])
+        if u.get("may_write", True) and u.get("kind") not in _CHANGED_NOTHING
+    ]
 
 
 # ---------------------------------------------------------------------------

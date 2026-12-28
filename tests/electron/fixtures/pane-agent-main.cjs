@@ -89,6 +89,20 @@ app.whenReady().then(async () => {
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
   });
+  // Far more text than one read holds: in the page, in a box that scrolls, and in one piece of text.
+  const longPort = await listen((req, res) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of the story goes on for a while.`);
+    const pinned = `<div style="position:fixed;top:0;height:20px">Saved just now</div><p style="display:none">hidden words</p>`;
+    const story = lines.map((line) => `<p>${line.replace("story", "st<b>ory</b>")}</p>`).join("");
+    const body = {
+      "/box": `<style>html, body { margin: 0; height: 100%; overflow: hidden }</style><div style="height:100%;overflow:auto">${story}</div>`,
+      "/app": `<div style="position:fixed;inset:0;display:flex"><div style="width:200px;overflow:auto">${`<p style="font-size:5px;margin:0">Folder ${"named ".repeat(12)}</p>`.repeat(900)}</div><div style="flex:1;overflow:auto">${story}</div></div>`,
+      "/indented": lines.map((line) => `<p>\n${" ".repeat(40)}${line}\n${" ".repeat(36)}</p>`).join("\n"),
+      "/menu": `${story}<nav id="menu" style="position:fixed;top:0;right:0;width:200px;height:100%;overflow:auto">${"<p>Menu entry</p>".repeat(900)}</nav><script>menu.scrollTop = 500</script>`,
+      "/one": `<pre>${lines.join("\n")}</pre>`,
+    }[req.url] || pinned + story;
+    res.setHeader("Content-Type", "text/html").end(`<!doctype html><title>Story</title>${body}`);
+  });
   // One frame from the page's own site and one from another, which nothing else here opens.
   const cardPort = await listen((_req, res) => res.setHeader("Content-Type", "text/html").end("card number, please"));
   const framesPort = await listen((req, res) => {
@@ -203,13 +217,21 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
+  const long = {};
+  for (const name of ["page", "box", "app", "one", "indented", "menu"]) {
+    const top = await turn(["browser_open", { url: `http://127.0.0.1:${longPort}/${name}` }]);
+    const down = await turn(["browser_scroll", { pages: 5 }]);
+    const end = await turn(...Array(8).fill(["browser_scroll", { pages: 7 }]));
+    const up = await turn(...Array(9).fill(["browser_scroll", { direction: "up", pages: 7 }]));
+    long[name] = { top: top.said.join(), down: down.said.join(), end: end.said.at(-1), up: up.said.at(-1) };
+  }
   const framed = {};
   framed.opened = await turn(["browser_open", { url: `http://127.0.0.1:${framesPort}/` }]);
   const [, book] = /(f\d+g\d+e\d+)\W+button\W+Book/.exec(framed.opened.said.join()) || [];
   framed.clicked = await turn(["browser_click", { ref: book }]);
   framed.found = await turn(["browser_find", { text: "confirmed" }]);
   framed.approved = await turn(["browser_snapshot", { frame_site: `http://127.0.0.1:${cardPort}` }]);
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, framesPort, cardPort, refused, opened, chosen, acted, followed, framed })}`);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, framesPort, cardPort, framed })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

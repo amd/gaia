@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The app-help card reaches the chat and its saved step when the agent is relayed."""
+"""A tool's card reaches the chat and its saved step when the agent is relayed."""
 
 from __future__ import annotations
 
@@ -13,6 +13,12 @@ import pytest
 
 from gaia.agents.tools import app_help
 from gaia.agents.tools.app_help_tools import AppHelpToolsMixin
+from gaia.agents.tools.connect_card import (
+    CONNECT_CARD_KEY,
+    CONNECT_CARD_KIND,
+    connect_card,
+    with_connect_remedy,
+)
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
 
@@ -46,10 +52,8 @@ def _gaiacpp_wire(topic: str):
     ]
 
 
-@pytest.mark.parametrize("wire_of", [_sidecar_wire, _gaiacpp_wire])
-def test_a_relayed_card_is_streamed_and_saved_with_its_step(
-    wire_of, tmp_path, monkeypatch
-):
+def _stream_and_reopen(wire, tmp_path, monkeypatch):
+    """The turn's tool_result as streamed, and the saved answer as a reopened chat reads it."""
     import gaia.ui._chat_helpers as chat_helpers_module
     import gaia.ui.sidecar.daemon_client as daemon_client_module
     import gaia.ui.sidecar.relay as relay_module
@@ -64,8 +68,6 @@ def test_a_relayed_card_is_streamed_and_saved_with_its_step(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
-
-    wire = wire_of("turn off memory")
 
     def _fake_relay_query(handler, proxy, **kw):
         for event in wire:
@@ -112,13 +114,81 @@ def test_a_relayed_card_is_streamed_and_saved_with_its_step(
     asyncio.run(_drive())
 
     (result,) = [e for e in streamed if e.get("type") == "tool_result"]
+    persisted = [m for m in db.get_messages(session["id"]) if m["role"] == "assistant"]
+    return result, message_to_response(persisted[0])
+
+
+@pytest.mark.parametrize("wire_of", [_sidecar_wire, _gaiacpp_wire])
+def test_a_relayed_card_is_streamed_and_saved_with_its_step(
+    wire_of, tmp_path, monkeypatch
+):
+    result, reopened = _stream_and_reopen(
+        wire_of("turn off memory"), tmp_path, monkeypatch
+    )
     assert result["render"] == app_help.APP_HELP_CARD_KIND
     assert result["data"]["items"][0] == {"setting": "memory"}
-
-    persisted = [m for m in db.get_messages(session["id"]) if m["role"] == "assistant"]
-    steps = message_to_response(persisted[0]).agent_steps
-    cards = [(s.render, s.data) for s in steps if s.render]
+    cards = [(s.render, s.data) for s in reopened.agent_steps if s.render]
     assert cards == [(app_help.APP_HELP_CARD_KIND, result["data"])]
+
+
+@pytest.mark.parametrize("answer", ["No mailbox is connected.", ""])
+def test_the_connect_button_is_still_there_when_the_chat_is_reopened(
+    answer, tmp_path, monkeypatch
+):
+    card = connect_card(["google", "microsoft"], agent_id="installed:gaia")
+    data = {"error": "No mailbox.", "success": False, CONNECT_CARD_KEY: card}
+    wire = [
+        {"type": "tool_call", "tool": "call_tool", "args": {"name": "list_inbox"}},
+        {"type": "tool_result", "tool": "call_tool", "data": data},
+        {"type": "final", "answer": answer},
+    ]
+    result, reopened = _stream_and_reopen(wire, tmp_path, monkeypatch)
+    assert result["render"] == CONNECT_CARD_KIND
+    cards = [(s.render, s.data) for s in reopened.agent_steps if s.render]
+    assert cards == [(CONNECT_CARD_KIND, result["data"])]
+    assert result["data"]["providers"] == ["google", "microsoft"]
+    # The phone omits this desktop control. It still needs a readable answer.
+    assert reopened.content.strip()
+    assert reopened.failed is (not answer)
+
+
+@pytest.mark.parametrize(
+    "skill,tool",
+    [("calendar", "list_calendar_events"), ("send-email", "list_drafts")],
+)
+def test_a_native_skill_connect_button_reaches_the_saved_step(
+    skill, tool, tmp_path, monkeypatch
+):
+    payload = {"error": "No account.", "success": False, "action": tool}
+    if skill == "calendar":
+        payload["status"] = "error"
+    with_connect_remedy(
+        payload, ["google"], agent_id="installed:gaia", surface="agent_ui"
+    )
+    # skill_service._reply after gaiacpp takes out its own bookkeeping.
+    data = {
+        "status": "error",
+        "skill_tool": f"{skill}/{tool}",
+        "result": payload,
+        "error": payload["error"],
+    }
+    args = {"skill": skill, "tool": tool, "arguments": {}}
+    wire = [
+        {"type": "tool_call", "tool": "run_skill_tool", "args": args},
+        {"type": "tool_result", "tool": "run_skill_tool", "data": data},
+        {"type": "final", "answer": "Connect your account."},
+    ]
+    result, reopened = _stream_and_reopen(wire, tmp_path, monkeypatch)
+    assert result["success"] is False
+    assert result["summary"] == "No account."
+    assert result["render"] == CONNECT_CARD_KIND
+    assert result["data"]["providers"] == ["google"]
+    (step,) = [s for s in reopened.agent_steps if s.render]
+    assert (step.render, step.data, step.result) == (
+        CONNECT_CARD_KIND,
+        result["data"],
+        result["summary"],
+    )
 
 
 def test_a_gaiacpp_result_from_another_tool_never_becomes_the_card():

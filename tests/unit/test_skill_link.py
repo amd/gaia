@@ -536,6 +536,28 @@ def test_preview_lists_each_skills_permissions_in_plain_words(library):
     ]
 
 
+def test_link_preview_explains_how_to_get_a_skill_above_the_ceiling(
+    library, monkeypatch
+):
+    payload = _library_zip(
+        {
+            "README.md": "# Skill library",
+            "skills/gh-triage/SKILL.md": (
+                "---\nname: gh-triage\ndescription: Triage issues\nmetadata:\n  gaia:\n"
+                "    permissions:\n      - shell:execute:gh\n---\n\nTriage issues.\n"
+            ),
+        }
+    )
+    monkeypatch.setattr(
+        skill_link, "_download", lambda url, dest: (dest.write_bytes(payload), dest)[1]
+    )
+
+    (skill,) = preview_link("acme/skills", manager=library).skills
+    assert "shell:execute:gh" in skill.error
+    assert "Install a published copy signed at 'community' or higher" in skill.error
+    assert "hub" not in skill.error.lower()
+
+
 def test_preview_survives_a_skill_with_malformed_permissions(monkeypatch, tmp_path):
     payload = _library_zip(
         {

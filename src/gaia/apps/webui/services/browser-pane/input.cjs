@@ -193,7 +193,21 @@ const FOCUS_JS = `(sel) => { ${DEEP_QUERY_JS} const el = deepQuery(sel); if (!el
 
 const VIEWPORT_CENTER_JS = `() => ({ x: Math.round((window.innerWidth || 0) / 2), y: Math.round((window.innerHeight || 0) / 2) })`;
 
-const SCROLL_JS = `(deltaY) => { window.scrollBy({ top: deltaY, behavior: "instant" }); return true; }`;
+// Many apps never scroll the page itself, only the box that fills it.
+const SCROLL_JS = `(deltaY) => {
+  const by = { top: deltaY, behavior: "instant" };
+  const from = window.scrollY;
+  window.scrollBy(by);
+  if (window.scrollY !== from) return true;
+  let box = null;
+  for (const el of document.querySelectorAll("*")) {
+    if (el.scrollHeight <= el.clientHeight || el.clientHeight <= window.innerHeight / 2) continue;
+    if (!/auto|scroll/.test(getComputedStyle(el).overflowY)) continue;
+    if (!box || el.clientWidth * el.clientHeight > box.clientWidth * box.clientHeight) box = el;
+  }
+  if (box) box.scrollBy(by);
+  return true;
+}`;
 
 const FILE_INPUT_PROBE_JS = `(sel) => {
   ${DEEP_QUERY_JS}
