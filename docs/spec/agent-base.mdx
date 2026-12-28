@@ -241,8 +241,10 @@ def process_query(
             "cost_usd": float | None,  # Those tokens at Fireworks' list price
                                      # (gaia.llm.pricing); None for any other
                                      # provider and for a model with no card
-            "caveats": list,         # host="conversation": notes kept out of
-                                     # the answer
+            "caveats": list,         # Notes to display beside the answer in
+                                     # conversation hosts. Also includes partial
+                                     # summary warnings for workspace replies with
+                                     # a required format or length.
             "stop_reason": str,      # Why the turn ended: "answered",
                                      # "max_steps", "deadline", "model_call",
                                      # "output_cap", "tool_call_format",

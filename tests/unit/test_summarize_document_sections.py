@@ -25,6 +25,7 @@ from gaia.agents.tools.rag_tools import (
     RAGToolsMixin,
 )
 from gaia.llm.lemonade_client import LARGE_DEFAULT_MODEL_NAME
+from gaia.rag.sdk import RAGSDK
 from gaia.tool_cancellation import set_tool_cancel_event
 
 DOC = "/docs/handbook.pdf"
@@ -62,8 +63,15 @@ class _Host(RAGToolsMixin):
 def summarize():
     saved = dict(_TOOL_REGISTRY)
 
-    def build(chat, pages):
-        _Host(chat, pages).register_rag_tools()
+    def build(chat, pages, text=None, *, cached=True):
+        host = _Host(chat, pages)
+        if text is not None:
+            host.rag.file_metadata[DOC]["full_text"] = text
+        if not cached:
+            metadata = host.rag.file_metadata.pop(DOC)
+            extracted = metadata.pop("full_text")
+            host.rag._extract_text_from_file = lambda _: (extracted, metadata)
+        host.register_rag_tools()
         return _TOOL_REGISTRY["summarize_document"]["function"]
 
     yield build
@@ -247,11 +255,7 @@ def test_a_summary_cut_off_at_the_limit_is_an_error_not_a_summary(summarize):
 def test_text_with_no_page_markers_is_still_summarized_in_sections(summarize):
     """A transcript has no [Page N], so it used to go out as one oversized prompt."""
     chat = _Chat()
-    tool = summarize(chat, pages=1)
-    host_text = "spoken word " * 5000
-    meta = _TOOL_REGISTRY["summarize_document"]["function"].__closure__
-    rag = next(c.cell_contents for c in meta if isinstance(c.cell_contents, _Host)).rag
-    rag.file_metadata[DOC]["full_text"] = host_text
+    tool = summarize(chat, pages=1, text="spoken word " * 5000)
 
     result = tool(file_path=DOC, summary_type="brief", max_words_per_section=1000)
 
@@ -275,9 +279,229 @@ def test_a_section_cut_off_returns_what_was_done_and_names_the_gap(summarize):
     assert "cut off" in result["error"]
     assert result["sections_processed"] == 1
     assert result["pages_covered"] == ["1-2"]
-    assert result["pages_missing"] and result["pages_missing"][0].startswith("2")
+    assert result["pages_missing"] == ["3-6"]
+    assert (
+        "[Page 2]" in chat.prompts[1]
+    ), "the overlap still gives the next section context"
     assert "leaves out" in result["instruction"]
     assert len(chat.calls) == 2, "no synthesis or later section after the failure"
+
+
+def test_a_split_page_is_partial_and_overlap_does_not_reopen_a_finished_page(summarize):
+    chat = _Chat(finish_reasons=["stop", "length"])
+    text = "[Page 1]\nshort\n[Page 2]\n" + "word " * 300 + "\n[Page 3]\nend"
+    result = summarize(chat, pages=3, text=text)(
+        file_path=DOC, max_words_per_section=100
+    )
+
+    assert result["status"] == "partial"
+    assert result["pages_covered"] == ["1"]
+    assert result["pages_partial"] == ["2"]
+    assert result["pages_missing"] == ["3"]
+    assert "partial" in result["instruction"]
+    assert len(chat.calls) == 2
+
+
+def test_sparse_and_repeated_markers_never_claim_a_gap_or_a_whole_page(summarize):
+    # A page can have another marker for its images. Pages 2 and 7 are
+    # blank, 4 and 8 have no marker, and page 5 crosses the failed section.
+    chat = _Chat(finish_reasons=["stop", "length"])
+    text = "\n".join(
+        f"[Page {number}]\n" + "word " * words
+        for number, words in [
+            (1, 20),
+            (2, 0),
+            (3, 20),
+            (5, 20),
+            (5, 50),
+            (6, 20),
+            (7, 0),
+        ]
+    )
+    result = summarize(chat, pages=8, text=text)(
+        file_path=DOC, max_words_per_section=100
+    )
+
+    assert result["status"] == "partial"
+    assert result["pages_covered"] == ["1", "3"]
+    assert result["pages_partial"] == ["5"]
+    assert result["pages_missing"] == ["6"]
+    assert result["pages_without_text"] == ["2", "4", "7-8"]
+    assert "no readable text" in result["instruction"]
+
+
+@pytest.mark.parametrize("cap", [60, 200])
+def test_completed_indexed_text_reports_blank_pages_without_cutting_the_summary(
+    summarize, cap
+):
+    chat = _Chat()
+    text = "[Page 1]\n" + "word " * 50 + "\n[Page 2]\n[Page 3]\n" + "word " * 50
+    result = summarize(chat, pages=4, text=text)(
+        file_path=DOC, max_words_per_section=cap
+    )
+
+    assert result["status"] == "success"
+    assert result["pages_covered"] == ["1", "3"]
+    assert result["pages_without_text"] == ["2", "4"]
+    assert "no readable text" in result["instruction"]
+    assert result["summary"] == "summary"
+
+
+def test_no_page_numbers_keeps_section_labels_when_stopped(summarize):
+    chat = _Chat(finish_reasons=["stop", "length"])
+    result = summarize(chat, pages=1, text="word " * 150)(
+        file_path=DOC, max_words_per_section=100
+    )
+
+    assert result["status"] == "partial"
+    assert result["pages_covered"] == []
+    assert result["pages_missing"] == ["section 2"]
+    assert not result.get("pages_without_text")
+
+
+def test_a_whole_document_cut_short_at_the_default_limit_has_disjoint_ranges(summarize):
+    chat = _Chat(finish_reasons=["stop", "length"])
+    text = "\n".join(f"[Page {i}]\n" + "word " * 300 for i in range(1, 401))
+    result = summarize(chat, pages=400, text=text)(file_path=DOC)
+
+    assert result["status"] == "partial"
+    assert result["sections_processed"] == 1
+    assert result["sections_total"] == 7
+    assert result["pages_covered"] == ["1-66"]
+    assert result["pages_missing"] == ["67-400"]
+    assert not result["pages_partial"]
+    assert not result["pages_without_text"]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "See [Page 2] for context.",
+        "[Page 2] has details.",
+        "See [Page 19] in the appendix.",
+        "See\n[Page 19]\nin the appendix.",
+    ],
+)
+def test_page_references_stay_in_the_text(summarize, reference):
+    chat = _Chat()
+    text = f"[Page 1]\n{reference}\n[Page 2]"
+    result = summarize(chat, pages=2, text=text)(file_path=DOC)
+
+    assert result["pages_covered"] == ["1"]
+    assert result["pages_without_text"] == ["2"]
+    assert reference in chat.prompts[0]
+
+
+def _image_page(number, native, *texts):
+    """Use the SDK's exact image dividers and labels without running a VLM."""
+    images = [{"image_num": n, "text": text} for n, text in enumerate(texts, 1)]
+    body = RAGSDK.__new__(RAGSDK)._merge_page_texts(native, images, number)
+    return f"[Page {number}]\n{body}"
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_empty_image_results_make_no_summary_call(summarize, cached):
+    chat = _Chat()
+    text = _image_page(1, "", "", " \t\n")
+    result = summarize(chat, pages=1, text=text, cached=cached)(file_path=DOC)
+
+    assert result["status"] == "error"
+    assert "No readable text" in result["error"]
+    assert not chat.calls
+
+
+@pytest.mark.parametrize("crlf", [False, True])
+def test_only_readable_image_text_and_notes_count_as_coverage(summarize, crlf):
+    chat = _Chat()
+    text = "\n\n".join(
+        [
+            _image_page(1, "", ""),
+            _image_page(2, "Native text", ""),
+            _image_page(3, "", "", "Chart caption"),
+            "[Page 4]\n",
+            "[Page 5]\n**Content Extracted from Images:**\nA real heading\n---",
+            "[Page 6]\n",
+            "[Page 4] **Speaker Notes:**\nSpeaker detail",
+        ]
+    )
+    if crlf:
+        text = text.replace("\ufe0f", "").replace("\n", "\r\n")
+    result = summarize(chat, pages=6, text=text)(file_path=DOC)
+
+    assert result["status"] == "success"
+    assert result["pages_covered"] == ["2-5"]
+    assert result["pages_without_text"] == ["1", "6"]
+    prompt = chat.prompts[0].replace("\r\n", "\n")
+    assert "Native text" in prompt
+    assert "Chart caption" in prompt
+    assert "**Speaker Notes:**\nSpeaker detail" in prompt
+    assert "**Content Extracted from Images:**\nA real heading\n---" in prompt
+
+
+def test_empty_image_labels_do_not_count_as_partial_or_skipped_text(summarize):
+    chat = _Chat(finish_reasons=["stop", "length"])
+    text = "\n\n".join(
+        [
+            _image_page(1, "", ""),
+            _image_page(2, "orchard " * 50, ""),
+            _image_page(3, "", "", " "),
+            _image_page(4, "", "harvest " * 50),
+        ]
+    )
+    result = summarize(chat, pages=4, text=text)(
+        file_path=DOC, max_words_per_section=60
+    )
+
+    assert result["status"] == "partial"
+    assert result["pages_covered"] == ["2"]
+    assert result["pages_missing"] == ["4"]
+    assert result["pages_partial"] == []
+    assert result["pages_without_text"] == ["1", "3"]
+
+
+def test_no_readable_pages_make_no_model_call(summarize):
+    chat = _Chat()
+    result = summarize(chat, pages=2, text="[Page 1]\n[Page 2]\n")(file_path=DOC)
+
+    assert result["status"] == "error"
+    assert not chat.calls
+
+
+def test_failed_synthesis_keeps_all_finished_sections_and_their_page_coverage(
+    summarize,
+):
+    chat = _Chat(finish_reasons=["stop", "stop", "length"])
+    result = summarize(chat, pages=2)(file_path=DOC, max_words_per_section=60)
+
+    assert result["status"] == "partial"
+    assert result["sections_processed"] == result["sections_total"] == 2
+    assert "cut off" in result["error"]
+    assert result["iterations"] == len(result["segment_summaries"]) == 2
+    assert result["pages_covered"] == ["1-2"]
+    assert result["pages_missing"] == result["pages_partial"] == []
+    assert "section notes" in result["instruction"]
+
+
+@pytest.mark.parametrize(
+    "failure, reason",
+    [
+        (ConnectionError, "connection"),
+        (TimeoutError, "timed out"),
+        (ValueError, "combine"),
+    ],
+)
+def test_synthesis_failure_reports_a_safe_cause(summarize, failure, reason):
+    def fail_synthesis():
+        if len(chat.calls) == 3:
+            raise failure("private response including document text")
+
+    chat = _Chat(on_send=fail_synthesis)
+    result = summarize(chat, pages=2)(file_path=DOC, max_words_per_section=60)
+
+    assert result["status"] == "partial"
+    assert reason in result["error"]
+    assert "private response" not in str(result)
+    assert len(result["segment_summaries"]) == 2
 
 
 def test_a_first_section_cut_off_is_still_an_error(summarize):
@@ -290,21 +514,23 @@ def test_a_first_section_cut_off_is_still_an_error(summarize):
     assert "cut off" in result["error"]
 
 
-def test_a_stop_mid_section_is_not_reported_as_a_partial_summary(summarize):
+@pytest.mark.parametrize("stop_after", [2, 3])
+def test_a_stop_during_a_summary_is_not_reported_as_partial(summarize, stop_after):
     from gaia.tool_cancellation import ToolCancelled
 
     sent = []
 
-    def stop_on_second():
+    def stop():
         sent.append(1)
-        if len(sent) == 2:
+        if len(sent) == stop_after:
             raise ToolCancelled()
 
-    tool = summarize(_Chat(on_send=stop_on_second), pages=6)
+    tool = summarize(_Chat(on_send=stop), pages=2)
 
-    result = tool(file_path=DOC, summary_type="brief", max_words_per_section=120)
+    result = tool(file_path=DOC, summary_type="brief", max_words_per_section=60)
 
     assert result["status"] == "error"
+    assert len(sent) == stop_after
 
 
 # A page of 50 words with a 60-word cap: every page after the first opens a section.
@@ -387,7 +613,8 @@ def test_a_summary_that_would_outrun_its_time_stops_with_what_it_has(
     assert result["sections_processed"] == 2
     assert result["sections_total"] == 10
     assert len(chat.calls) == 2
-    assert result["pages_missing"][-1] == "9-10"
+    assert result["pages_covered"] == ["1-2"]
+    assert result["pages_missing"] == ["3-10"]
 
 
 def test_a_fast_summary_never_hits_the_time_budget(summarize, monkeypatch):

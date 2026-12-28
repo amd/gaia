@@ -149,9 +149,25 @@ cache is locked keeps the `index_document` tool's `error_type` and its
    - Structured output with metadata
    - A document past 24 sections is refused before any model call, with a hint to
      query the parts the user cares about
-   - A section that fails, or a run about to pass its 420 s budget, ends with
-     `status: "partial"`: the finished section summaries plus `pages_covered` and
-     `pages_missing`; a failure on the first section is still an error
+   - When a section fails or another section would exceed the 420 s budget,
+     the tool returns `status: "partial"` with the finished notes. Failure on
+     the first section is still an error. If only final synthesis fails, the
+     tool returns all section notes and marks the summary partial. The `error`
+     field distinguishes an output cutoff, a timeout or a connection failure
+     when the cause is known.
+   - Coverage describes the indexed text in completed sections. Each numbered
+     page appears in one range list. `pages_covered` holds pages covered in full,
+     `pages_partial` holds pages split across finished and unfinished sections,
+     and `pages_missing` holds skipped pages. Overlap for context counts once.
+     Documents without page markers retain labels such as `section 2` for missing
+     sections. `pages_without_text` identifies pages with no readable text,
+     including gaps in a known page count. Tell the user about these pages even
+     when the summary of all indexed text succeeds.
+   - For a partial result, the Python agent adds missing coverage details to a
+     workspace answer. A conversation host or a request for a constrained reply
+     such as JSON receives them in `result["caveats"]`, leaving the reply intact.
+     Hosts should display those caveats alongside the reply. A successful retry
+     for that document clears its warning. A new question starts with no warnings.
 
 ### Non-Functional Requirements
 
@@ -468,12 +484,21 @@ class RAGToolsMixin:
 
         Returns:
             {
-                "status": "success" | "error",
-                "summary": str,  # Structured markdown
-                "summary_type": str,
+                "status": "success" | "partial" | "error",
+                "summary": str,  # Successful summaries only
+                "summary_type": str,  # summary_style if final synthesis fails
                 "document": str,
                 "total_words": int,
                 "sections_processed": int,
+                "sections_total": int,  # Partial results and over-limit plans
+                "error": str,  # Partial results and errors
+                # On partial results or when pages have no readable text
+                "pages_covered": List[str],
+                "pages_partial": List[str],
+                "pages_missing": List[str],
+                "pages_without_text": List[str],
+                # Finished notes for multiple sections. If final synthesis
+                # fails the keys are segment_summaries and iterations (count).
                 "section_summaries": List[{
                     "section": int,
                     "summary": str
