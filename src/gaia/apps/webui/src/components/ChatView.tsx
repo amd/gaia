@@ -387,12 +387,16 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     carryMessageKeys(shown, msgs, messageKeysRef.current);
                     setMessages(keepFailedReply(shown, msgs));
                     lastMsgCountRef.current = msgs.length;
+                    // The opening read may have failed. A recovered transcript
+                    // can now reveal a requested turn, including a missing one.
+                    setHistoryLoaded(true);
                 }
                 if (isInitial) setHistoryLoaded(true);
             } catch (err) {
                 if (cancelled) return;
                 if (isInitial) {
                     log.chat.error(`Failed to load messages for session=${sessionId}`, err);
+                    lastMsgCountRef.current = -1;
                     setMessages([]);
                 }
             } finally {

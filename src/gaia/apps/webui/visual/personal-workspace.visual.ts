@@ -1118,6 +1118,8 @@ test('one search finds a project, follow-up, chat, library file and creation wit
         docs: [file('ride', 'Baker shuttle.pdf', 'Ski trips'), file('private', 'Baker private card.pdf', 'Personal')],
         desk: { ...empty(), projects: [project,
             { ...project, id: 'old', name: 'Baker archived', archived: true },
+            { ...project, id: 'other', name: 'Baker private file group', archived: true,
+                links: [{ kind: 'document', id: 'private', message_id: null }] },
             { ...project, id: 'private', name: 'Baker private notes', links: [{ ...project.links[0], id: privateTrip.id }] }],
             watches: [paid, { ...paid, id: privateTrip.id, note: 'Baker private deposit' }] },
     });
@@ -1149,6 +1151,11 @@ test('one search finds a project, follow-up, chat, library file and creation wit
     await expect(panel.locator('.work-book')).toContainText('Ski weekend');
     await page.keyboard.press('Escape');
     await expect(search).toHaveValue('Baker');
+    for (const [tab, expected] of [['Projects', 'Ski weekend'], ['Watching', paid.note], ['Archive', 'Baker archived']]) {
+        await panel.getByRole('button', { name: tab, exact: true }).click();
+        await expect(panel).toContainText(expected);
+        await expect(panel).not.toContainText('private');
+    }
     await panel.getByRole('button', { name: 'Creations', exact: true }).click();
     await expect(search).toHaveAccessibleName('Search in Creations');
     await expect(panel.locator('.work-file')).toHaveCount(1);
@@ -1160,7 +1167,53 @@ test('one search finds a project, follow-up, chat, library file and creation wit
     expect(app.issues).toEqual([]);
 });
 
-for (const scope of ['all', 'chats']) {
+test('search keeps a saved project when a linked chat is deleted', async ({ page }) => {
+    const project = { id: 'baker', name: 'Winter carpool', notes: '', next_step: 'Check who can drive',
+        updated: NOW.valueOf(), archived: false, links: [{ kind: 'chat' as const, id: 'gone', message_id: null }] };
+    const watch = { id: project.id, kind: 'project' as const, note: 'Book the van', due: NOW.valueOf() + day,
+        seen: '', paused: false, shelved: false };
+    const app = await desktop(page, { chats: [chat(0, 'Receipts')], desk: { ...empty(), projects: [project], watches: [watch] } });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('searchbox').fill('Winter carpool');
+    await expect(panel.getByRole('region', { name: 'Watching' })).toContainText(watch.note);
+    await panel.getByRole('region', { name: 'Projects' }).getByRole('button', { name: /Winter carpool/ }).click();
+    await expect(panel.locator('.work-memo')).toContainText(project.next_step);
+    await expect(panel.locator('.work-row')).toContainText('This item is no longer available.');
+    expect(app.issues).toEqual([]);
+});
+
+test('only a change to a matched chat invalidates its search excerpt and jump target', async ({ page }) => {
+    const source = { ...chat(0, 'Travel plans'), message_count: 7 };
+    const app = await desktop(page, { chats: [source, chat(1, 'Other')] });
+    let calls = 0;
+    const hold = gate();
+    await page.route(u => u.pathname === '/api/my-work/chats/search', async r => {
+        const first = ++calls === 1;
+        if (!first) await hold.wait;
+        await r.fulfill({ json: { query: 'Baker', truncated: false, results: first ? [{
+            session_id: source.id, title: source.title, field: 'message', message_id: 6,
+            snippet: { before: 'Cabin in ', match: 'Baker', after: ' sleeps four' },
+        }] : [] } });
+    });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('searchbox').fill('Baker');
+    await expect(panel).toContainText('Cabin in Baker');
+    app.chats[1].title = 'Baker shuttle';
+    await expect(panel).toContainText('Baker shuttle', { timeout: 12_000 });
+    await expect(panel).toContainText('Cabin in Baker');
+    expect(calls).toBe(1);
+    app.chats[0].message_count = 6;
+    await expect.poll(() => calls, { timeout: 12_000 }).toBe(2);
+    await expect(panel).not.toContainText('Cabin in Baker');
+    await expect(panel).not.toContainText('Travel plans');
+    hold.release();
+    await expect(panel.getByRole('region', { name: 'Chats' }).locator('button.work-main')).toHaveCount(1);
+    expect(app.issues).toEqual([]);
+});
+
+for (const scope of ['all', 'chats', 'reconnect']) {
     test('My work search (' + scope + ') opens the exact exchange in a long chat without losing the draft', async ({ page }) => {
         const messageId = scope === 'all' ? 5 : 6;
         const phrase = 'Reserve a van for the Baker trip';
@@ -1171,8 +1224,11 @@ for (const scope of ['all', 'chats']) {
         const draft = 'Ask whether they can pick us up at 7.';
         const source = { ...chat(0, 'Winter logistics'), message_count: messages.length };
         const app = await desktop(page, { chats: [source], draft: [source.id, draft] });
-        await page.route(u => u.pathname === '/api/sessions/' + source.id + '/messages', r =>
-            r.fulfill({ json: { messages, total: messages.length } }));
+        let reads = 0;
+        await page.route(u => u.pathname === '/api/sessions/' + source.id + '/messages', r => {
+            if (++reads === 1 && scope === 'reconnect') return r.fulfill({ status: 503, json: { detail: 'Offline' } });
+            return r.fulfill({ json: { messages, total: messages.length } });
+        });
         await page.route(u => u.pathname === '/api/my-work/chats/search', r => {
             expect(r.request().url()).not.toContain('Baker');
             expect(r.request().postDataJSON()).toEqual({ text: 'Baker' });
@@ -1190,6 +1246,7 @@ for (const scope of ['all', 'chats']) {
         await expect(target).toBeInViewport({ timeout: 12_000 });
         await expect(page.locator('.composer-input').first()).toHaveValue(draft);
         await expect(target).toBeInViewport();
+        if (scope === 'reconnect') expect(reads).toBeGreaterThan(1);
         expect(app.issues).toEqual([]);
     });
 }

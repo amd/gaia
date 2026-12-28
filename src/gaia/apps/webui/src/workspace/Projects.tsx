@@ -12,7 +12,7 @@ import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups
 import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
 import { WorkPrint } from './WorkPrint';
 import { Pocket, ProjectStart } from './ProjectStart';
-import { linkKey, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
+import { linkKey, searchableProject, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
 import { Creations } from './Creations';
 import { ChooseAnswer, useCollectedAnswers } from './Exchanges';
 
@@ -28,6 +28,7 @@ export function Projects({ archived = false }: { archived?: boolean }) {
     const { desk, index, navigate, query, learn, now } = useDesk();
     const away = shelvedProjects(desk, index, now);
     const projects = desk.projects.filter((p) => p.archived === archived && !away.has(p.id) &&
+        (!query || searchableProject(p, index)) &&
         (matches(query, p.name, p.next_step, p.notes) || p.links.some((l) => matches(query, titleOf(l, index)))));
     const groups = useMemo(() => !archived && learn && desk.mode === 'personal'
         ? proposedGroups(desk, index, now) : [], [archived, learn, desk, index, now]);

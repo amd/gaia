@@ -7,7 +7,7 @@ import { useDesk } from './deskContext';
 import { CreationRows, useCreationResults } from './Creations';
 import { useChatResults } from './WorkChats';
 import { Forward, LinkedRow, WorkList, matchTerms, when } from './WorkParts';
-import { distinguish, readyFile, sourceKey, titleOf } from './workModel';
+import { distinguish, readyFile, searchableProject, searchableWatch, sourceKey, titleOf } from './workModel';
 
 function Results({ title, children }: { title: string; children: ReactNode }) {
     return <section className="work-found" aria-label={title}>
@@ -26,19 +26,15 @@ export function WorkSearch() {
     const files = useCreationResults(query);
     const { projects, documents, watches } = useMemo(() => {
         const matches = matchTerms(query);
-        const visible = new Set<string>();
         const projects = desk.projects.filter((project) => {
-            if (project.archived || !project.links.every(link => link.kind === 'chat'
-                ? index.chats.has(link.id) : index.publicFiles.has(link.id))) return false;
-            visible.add(project.id);
+            if (project.archived || !searchableProject(project, index)) return false;
             return matches(project.name, project.next_step, project.notes) ||
                 project.links.some(link => matches(titleOf(link, index)));
         });
         const documents = [...index.docs.values()].filter(doc =>
             index.publicFiles.has(doc.id) && readyFile(doc) && matches(doc.filename, doc.filepath));
         const watches = desk.watches.filter(item => {
-            if (item.kind === 'document' && !index.publicFiles.has(item.id)) return false;
-            if (item.kind === 'project' && !visible.has(item.id)) return false;
+            if (!searchableWatch(item, index)) return false;
             const title = titleOf(item, index);
             return !!title && matches(title, item.note, distinguish(item, index));
         });

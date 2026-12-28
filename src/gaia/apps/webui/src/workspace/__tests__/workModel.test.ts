@@ -13,7 +13,7 @@ import { matches, matchTerms } from '../WorkParts';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
 import {
-    DAY, changedLink, changedLinks, completedKey, folderOf, observed, readyFollowUps, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
+    DAY, changedLink, changedLinks, completedKey, folderOf, observed, readyFollowUps, searchableProject, searchableWatch, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
     type Activity, type Source, type Sources,
 } from '../workModel';
 
@@ -260,6 +260,22 @@ describe('follow-up state and project lifecycle', () => {
         expect(suggestions(index, desk, quiet, now).map(s => s.id)).toEqual([project.id]);
         expect(suggestions(index, desk, { ...quiet, awaiting: { alpha: {} } }, now)[0].reason).toBe('input');
         expect(suggestions(index, { ...desk, watches: [] }, quiet, now).map(s => s.id)).toContain('alpha');
+    });
+
+    it('keeps project metadata searchable for deleted sources but hides private and unverified ownership', () => {
+        const hidden = chat('alpha', { private: true, document_ids: ['beta'] });
+        const empty = workSources([], [], [], [project]);
+        const restricted = workSources([hidden], [], [], [project]);
+        const pending = workSources([], [file('beta', { sessions_using: 1 })], [], [project]);
+        expect(searchableProject(project, empty)).toBe(true);
+        expect(searchableProject(project, restricted)).toBe(false);
+        expect(searchableProject({ ...project, links: [project.links[1]] }, restricted)).toBe(false);
+        expect(searchableProject(project, { ...empty, library: 'checking' })).toBe(false);
+        expect(searchableProject(project, pending)).toBe(false);
+        const wake = follow(empty, target, { due: now });
+        expect(searchableWatch(wake, empty)).toBe(true);
+        expect(searchableWatch(wake, restricted)).toBe(false);
+        expect(searchableWatch(wake, pending)).toBe(false);
     });
 
     it('describes the observed change without guessing a reply or a successful run', () => {

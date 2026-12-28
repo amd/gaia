@@ -265,8 +265,9 @@ export function MyWork({ onOpen, onPrepare }: {
                     {(!gateGroup || checked.current === page) && (actions ? <DeskContext.Provider value={actions}>
                         <div className="work-page" key={page.view === 'list' ? page.tab : page.view}
                             inert={page.view === 'project' && saving || undefined} aria-busy={saving}>
-                            {across ? (ready ? <WorkSearch key={actions.query} /> :
-                                <p className="work-hint" role="status">{t('work.chatRefresh')}</p>) : content(page)}
+                            {page.view === 'list' && actions.query && !ready
+                                ? <p className="work-hint" role="status">{t('work.chatRefresh')}</p>
+                                : across ? <WorkSearch key={actions.query} /> : content(page)}
                         </div>
                     </DeskContext.Provider> : loading && <p role="status">{t('work.loading')}</p>)}
                 </div>

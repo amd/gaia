@@ -31,6 +31,7 @@ export interface Sources {
     schedules: Map<string, Schedule>;
     projects: Map<string, WorkProject>;
     publicFiles: Set<string>;
+    restricted: Set<string>;
     library: 'ready' | 'checking' | 'failed';
     folders: Map<string, string>;
     repeatedTitles: Set<string>;
@@ -55,10 +56,12 @@ export const DAY = 86400000;
 export function workSources(sessions: Session[], documents: Document[], schedules: Schedule[], projects: WorkProject[]): Sources {
     const chats = new Map<string, Session>();
     const hidden = new Set<string>();
+    const restricted = new Set<string>();
     const shared = new Set<string>();
     for (const s of sessions) {
         const visible = isChat(s);
         if (visible) chats.set(s.id, s);
+        else restricted.add('chat:' + s.id);
         for (const id of s.document_ids ?? []) (visible ? shared : hidden).add(id);
     }
     const docs = new Map<string, Document>();
@@ -69,6 +72,7 @@ export function workSources(sessions: Session[], documents: Document[], schedule
         // ownership is not evidence that this is a public document.
         if (shared.has(doc.id) || (!hidden.has(doc.id) && !(doc.sessions_using > 0))) publicFiles.add(doc.id);
     }
+    for (const id of hidden) if (!shared.has(id)) restricted.add('document:' + id);
     const first = new Map<string, string>();
     const repeatedTitles = new Set<string>();
     for (const chat of chats.values()) {
@@ -77,8 +81,28 @@ export function workSources(sessions: Session[], documents: Document[], schedule
         if (!match) first.set(name, chat.id);
         else { repeatedTitles.add(match); repeatedTitles.add(chat.id); }
     }
-    return { chats, docs, library: 'ready', publicFiles, repeatedTitles, folders: duplicateFolders(docs.values()), schedules: new Map(schedules.map((s) => [s.id, s])),
+    return { chats, docs, library: 'ready', publicFiles, restricted, repeatedTitles, folders: duplicateFolders(docs.values()), schedules: new Map(schedules.map((s) => [s.id, s])),
         projects: new Map(projects.map((p) => [p.id, p])) };
+}
+
+/** A complete session list includes private and automated sessions. Keep
+ * those links out of every search, even when the match is a project note.
+ * A deleted source still leaves the user's project name searchable. */
+export function searchableProject(project: WorkProject, index: Sources) {
+    return project.links.every(link => {
+        if (index.restricted.has(sourceKey(link))) return false;
+        return link.kind === 'chat' || (index.library === 'ready' &&
+            (!index.docs.has(link.id) || index.publicFiles.has(link.id)));
+    });
+}
+
+export function searchableWatch(watch: WorkWatch, index: Sources) {
+    if (watch.kind === 'project') {
+        const project = index.projects.get(watch.id);
+        return !!project && !project.archived && searchableProject(project, index);
+    }
+    if (watch.kind === 'document') return index.publicFiles.has(watch.id);
+    return !!titleOf(watch, index);
 }
 
 /** Scope reads to the source session. Polling other chats, schedules or

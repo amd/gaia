@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Eye, FilePenLine, FolderPlus, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { findWorkChats } from '../stores/workStore';
@@ -9,29 +9,38 @@ import type { WorkChatHits } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { useDesk } from './deskContext';
 import { SourceInfo, WorkList, matchTerms, when } from './WorkParts';
-import { stamp } from './workModel';
+import { chatRevision, stamp } from './workModel';
 
 export function useChatResults(filter = 'all') {
     const { active, query, index } = useDesk();
-    const [hits, setHits] = useState<WorkChatHits>();
+    const [page, setPage] = useState<{ data: WorkChatHits; revisions: string[] }>();
     const [failed, setFailed] = useState(false);
+    const current = useRef(index);
+    current.current = index;
+    // Hide a stale excerpt and its jump target on the same render. Only
+    // changes to a returned chat warrant another transcript search.
+    const hits = page?.data.query === query && page.data.results.every((hit, i) =>
+        chatRevision(index, hit.session_id) === page.revisions[i]) ? page.data : undefined;
+    // Recheck each page even if it was stale before it arrived.
     useEffect(() => {
         setFailed(false);
-        setHits(undefined);
-        if (!query) return;
+        if (!query || hits) return;
         const abort = new AbortController();
         const timer = window.setTimeout(() => {
-            findWorkChats(query, abort.signal).then((results) => {
-                if (!abort.signal.aborted) setHits(results);
+            const before = current.current;
+            findWorkChats(query, abort.signal).then((data) => {
+                if (abort.signal.aborted) return;
+                if (data.query !== query) return setFailed(true);
+                setPage({ data, revisions: data.results.map(hit => chatRevision(before, hit.session_id)) });
             }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
         }, 200);
         return () => { window.clearTimeout(timer); abort.abort(); };
-    }, [query]);
+    }, [query, page, hits]);
 
     const drafts = active.drafts;
     const rows = useMemo(() => {
         const matches = matchTerms(query);
-        const found = new Map((hits?.query === query ? hits.results : []).map((r) => [r.session_id, r]));
+        const found = new Map((hits?.results ?? []).map((r) => [r.session_id, r]));
         return [...index.chats.values()].flatMap((chat) => {
             const draft = drafts.has(chatDraftKey(chat.id));
             const input = !!active.awaiting[chat.id];
