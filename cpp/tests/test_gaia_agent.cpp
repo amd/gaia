@@ -15910,6 +15910,7 @@ TEST(GaiaAgentScratchDir, AskAboutAnExistingFileOrATemporaryFolderTheUserNamed) 
     check("Save this in /tmp.", "Yes, go ahead.", "new.txt", true);
     check("", "Update the file.", "saved.txt", true);
     check("", "Write the report.", "outside.txt", true);  // new file in an existing project
+    check("", "Write the report.", "new/deeper/outside.txt", true);
     check("Summarize this.\n\n[GAIA Memory Context]\n/tmp", "Yes, go ahead.", "new.txt", false);
     EXPECT_EQ(readText(temp.path / "saved.txt"), "existing");
     EXPECT_FALSE(fs::exists(fs::u8path(loose)));

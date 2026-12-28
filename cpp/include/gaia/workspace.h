@@ -129,7 +129,8 @@ public:
     /// is not such a path or there is no scratch folder.
     std::string scratchPathFor(const std::string& path) const;
 
-    /// scratchPathFor(), "" when something is at `path` already: that file may be what the user means.
+    /// scratchPathFor(), "" when the file, or the folder in temp that holds it, is there already: the
+    /// user may mean that one.
     std::string scratchPathForNew(const std::string& path) const;
 
     /// Folders the tools may read but never write, asked for at each check (a loaded skill's own

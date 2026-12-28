@@ -1078,15 +1078,15 @@ void Workspace::setScratch(std::string dir) {
 }
 
 namespace {
-// The part of `path` after a shared temp folder's name, as "/x"; nullopt when it is spelled under none.
-std::optional<std::string> underSharedTemp(const std::string& path) {
+// A shared temp folder as `path` spells it, and the part after it as "/x"; nullopt when it is under none.
+std::optional<std::pair<std::string, std::string>> underSharedTemp(const std::string& path) {
     for (const char* temp : {"/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "$TMPDIR", "$TEMP", "$TMP"}) {
         const size_t n = std::strlen(temp);
         if (path.compare(0, n, temp) != 0 || (path.size() > n && path[n] != '/' && path[n] != '\\')) continue;
         std::string rest = fs::u8path(path.substr(n)).generic_u8string();
         while (!rest.empty() && rest.back() == '/') rest.pop_back();
         if ((rest + "/").find("/../") != std::string::npos) return std::nullopt;
-        return rest;
+        return std::make_pair(std::string(temp), rest);
     }
     return std::nullopt;
 }
@@ -1100,27 +1100,25 @@ std::string Workspace::scratchPathFor(const std::string& path) const {
     }
     const auto rest = scratch.empty() ? std::nullopt : underSharedTemp(path);
     // Forward slashes read the same in bash, in PowerShell and to the file tools.
-    return rest ? fs::u8path(scratch).generic_u8string() + *rest : "";
+    return rest ? fs::u8path(scratch).generic_u8string() + rest->second : "";
 }
 
 std::string Workspace::scratchPathForNew(const std::string& path) const {
     const std::string instead = scratchPathFor(path);
     if (instead.empty()) return "";
-    std::error_code ec;
-    if (fs::symlink_status(fs::u8path(path), ec).type() != fs::file_type::not_found && path[0] != '$') return "";
+    // A subfolder already there can be another project or an export destination, however deep in it the
+    // new file goes. Keep its usual approval.
+    const auto [folder, rest] = *underSharedTemp(path);
+    const std::string top = rest.substr(0, rest.find('/', 1));
+    const auto taken = [&top](const std::string& temp) {
+        std::error_code ec;
+        return fs::symlink_status(fs::u8path(temp + top), ec).type() != fs::file_type::not_found;
+    };
+    if (path[0] != '$' && taken(folder)) return "";
     // $TMPDIR, and Git Bash's /tmp, are the system's temp folder.
+    std::error_code ec;
     const fs::path temp = fs::temp_directory_path(ec);
-    if (ec) return "";
-    const auto suffix = *underSharedTemp(path);
-    const fs::path native = fs::u8path(temp.u8string() + suffix);
-    if (fs::symlink_status(native, ec).type() != fs::file_type::not_found) return "";
-    // An existing subfolder can be another project or an export destination. Keep its usual approval.
-    if (suffix.find('/', 1) != std::string::npos &&
-        (fs::is_directory(native.parent_path(), ec) ||
-         (path[0] != '$' && fs::is_directory(fs::u8path(path).parent_path(), ec)))) {
-        return "";
-    }
-    return instead;
+    return ec || taken(temp.u8string()) ? "" : instead;
 }
 
 std::shared_ptr<const Workspace> Workspace::forReading() const {
