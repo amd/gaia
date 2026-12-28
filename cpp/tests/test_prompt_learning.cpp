@@ -904,6 +904,48 @@ TEST(LearningRoutine, NewObservationsCannotCrowdOutEverySkillOrFreezeTheLibrary)
     EXPECT_FALSE(db.routine("unrelated", "rule386", 0).id);
 }
 
+TEST(LearningRoutine, OverflowRewardsCheckedReuseTemporarilyAndPreservesSpaceForLearning) {
+    Study s;
+    auto& db = s.store;
+    auto add = [&](int n, json state, std::int64_t prior = 0) {
+        const auto key = "job-" + std::to_string(n);
+        const auto session = key + "-" + std::to_string(prior);
+        const auto u = db.storeExperiencedTurn(session, "user", "question", std::nullopt);
+        const auto v = db.storeExperiencedTurn(session, "assistant", "result", std::nullopt);
+        return db.saveRoutine("scope", key, prior, session, u, v, 0, state, true);
+    };
+    const json checked = {{"kind","transform"},{"revision",1},{"checks_passed",2},{"recent",80},{"reuses",3}};
+    ASSERT_TRUE(add(0, checked));
+    int index = 0;
+    for (const auto* field : {"shadow","retired","recent","checks_passed","reuses"}) {
+        json state = checked;
+        if (std::string(field) == "shadow" || std::string(field) == "retired")
+            state[field] = true;
+        else state[field] = 0;
+        ASSERT_TRUE(add(++index, state));
+    }
+    auto once = checked;
+    once["reuses"] = 1;
+    for (int i = 6; i < 520; ++i) ASSERT_TRUE(add(i, once));
+    for (int i = 520; i < 720; ++i) ASSERT_TRUE(add(i, {{"kind","transform"},{"revision",0}}));
+    EXPECT_GT(db.routine("scope","job-0",0).id, 0);
+    for (int i = 1; i < 6; ++i) EXPECT_EQ(db.routine("scope","job-"+std::to_string(i),0).id, 0);
+    EXPECT_EQ(db.listRoutines("scope",0).size(), 480u);
+    for (int i=688;i<720;++i) {
+        const auto seed = db.routine("scope","job-"+std::to_string(i),0);
+        ASSERT_GT(seed.id,0);
+        ASSERT_TRUE(add(i,checked,seed.id));
+    }
+    EXPECT_EQ(db.listRoutines("scope",0).size(), 512u);
+    // Jump the monotonic counter to model many thousands of intervening
+    // uses. Old popularity must not confer permanent immunity.
+    Database writer(s.home.memory());
+    writer.execute("UPDATE sqlite_sequence SET seq=seq+15000 WHERE name='gaiacpp_routines'");
+    for (int i=720;i<1234;++i) ASSERT_TRUE(add(i,once));
+    EXPECT_EQ(db.routine("scope","job-0",0).id, 0);
+    EXPECT_EQ(db.listRoutines("scope",0).size(), 512u);
+}
+
 TEST(LearningRoutine, WorkspaceOptOutOutlivesEvictionAndSkillUpdatesAreCompareAndSwap) {
     Study s;
     auto& db = s.store;
@@ -1775,7 +1817,100 @@ TEST(PromptPolicy, IntegerProjectionRequiresCompleteConsistentRowsAndUnambiguous
     EXPECT_TRUE(PromptCoach::tableSummary(std::string(33000,'x'), ',').empty());
     EXPECT_EQ(PromptCoach::profile("Read samples.tsv. Report totals by station."), "tables");
     EXPECT_EQ(PromptCoach::profile("Read stats.csv. Give the first row."), "reads");
-    EXPECT_FALSE(PromptCoach::summaryOnly("Read stats.csv. Report totals by room and give all rows."));
+    EXPECT_FALSE(PromptCoach::summaryOnly("Read stats.csv. Report totals by room and give all rows.", s));
+}
+
+TEST(PromptPolicy, OmittedGroupsCannotBeReplacedByGrandTotals) {
+    std::string numeric = "room,visits\n";
+    for (int i = 0; i < 129; ++i) numeric += std::to_string(i % 13) + ",2\n";
+    const auto totals = PromptCoach::tableSummary(numeric, ',');
+    ASSERT_FALSE(totals.empty());
+    EXPECT_FALSE(PromptCoach::summaryOnly("Give only aggregate totals by room.", totals));
+    EXPECT_FALSE(PromptCoach::summaryOnly("Give only aggregate totals per room.", totals));
+    EXPECT_FALSE(PromptCoach::summaryOnly("Give only aggregate totals by visits and room.", totals));
+    EXPECT_FALSE(PromptCoach::summaryOnly("Give only aggregates. Report the median.", totals));
+    EXPECT_FALSE(PromptCoach::summaryOnly("Give only aggregates. Report the highest value.", totals));
+    EXPECT_FALSE(PromptCoach::summaryOnly("Give only aggregates. Report averages and totals.", totals));
+    EXPECT_TRUE(PromptCoach::tableSummary("room,visits\nWest,2\nWEST,5", ',').empty());
+    const auto single = PromptCoach::tableSummary("Room,visits\nEast,2\nEast,3", ',');
+    ASSERT_EQ(single.at("by").at("Room").at("East").at("sums").at("visits"), 5);
+    EXPECT_TRUE(PromptCoach::summaryOnly("Give only aggregate totals by room.", single));
+    EXPECT_TRUE(PromptCoach::summaryOnly("Give only aggregate metrics. Report top room by visits.", single));
+    const auto unjoined = PromptCoach::tableSummary("room,paid,visits\nEast,1,2\nWest,1,5\nEast,0,1", ',');
+    for (const auto* q : {"Give only aggregate totals by room for paid orders.",
+                          "Give only aggregate totals by room. Count paid orders.",
+                          "Give only aggregate totals for paid 1 by room.",
+                          "Give only aggregate totals by room and paid.",
+                          "Give only aggregate totals per room where paid is 1.",
+                          "Give only aggregate metrics. Report total visits for room South.",
+                          "Give only aggregate totals of revenue by room."})
+        EXPECT_FALSE(PromptCoach::summaryOnly(q, unjoined)) << q;
+    EXPECT_TRUE(PromptCoach::summaryOnly("Give only aggregate totals of visits by room.", unjoined));
+    EXPECT_TRUE(PromptCoach::summaryOnly("Give only aggregate metrics. Report total visits for room East.", unjoined));
+    EXPECT_TRUE(PromptCoach::summaryOnly("Give only aggregate metrics. Give total visits and row count "
+                                         "for paid 1, using keys visits and rows. Return a JSON object in your answer.", unjoined));
+}
+
+TEST(PromptPolicy, CompactAggregatesPreserveEverySumNegativeAndZero) {
+    std::string csv = "code,charge,refund\n";
+    for (int i = 1; i <= 9; ++i)
+        csv += "c" + std::to_string(i) + "," + std::to_string(i - 2) + "," + std::to_string(7 - i) + "\n";
+    const auto table = PromptCoach::tableSummary(csv, ',');
+    ASSERT_FALSE(table.empty());
+    const auto packed = PromptCoach::compactTotals(table);
+    ASSERT_LT(packed.dump().size(), table.dump().size());
+    EXPECT_EQ(packed.at("columns"), json::array({"rows","sum charge","sum refund",
+                                                  "negative count charge","negative count refund"}));
+    auto check = [](const json& old, const json& current) {
+        const auto counts = old.value("negative_counts", json::object());
+        EXPECT_EQ(current, json::array({old.at("rows"), old["sums"]["charge"], old["sums"]["refund"],
+                                         counts.value("charge", 0), counts.value("refund", 0)}));
+    };
+    check(table.at("all"), packed.at("all"));
+    for (const auto& [key, groups] : table.at("by").items()) {
+        ASSERT_EQ(groups.size(), packed.at("by").at(key).size());
+        for (const auto& [group, stats] : groups.items())
+            check(stats, packed.at("by").at(key).at(group));
+    }
+    EXPECT_TRUE(PromptCoach::compactTotals({}).empty());
+    EXPECT_FALSE(PromptCoach::summaryOnly("Read a.csv. Give only aggregates and show individual rows.", table));
+}
+
+TEST(PromptPolicy, GroupRatesRequireTheNamedBinaryFieldAndACompleteUnfilteredPopulation) {
+    const std::string q = "Read orders.csv. Rank each region by refund percentage, best first.";
+    const auto ask = "Read returns.csv. Return each region followed by its refund percentage, best first.";
+    const std::string data = "region,refunded\nEast,1\nWest,0\nWest,1\nEast,1\nEast,1\nEast,0";
+    const auto rates = PromptCoach::groupRates(ask, data, ',');
+    ASSERT_FALSE(rates.empty());
+    EXPECT_EQ(rates["by_group"]["East"]["percent"], 75);
+    EXPECT_EQ(rates["by_group"]["West"]["percent"], 50);
+    EXPECT_EQ(rates["by_group"]["East"]["ones"], 3);
+    EXPECT_EQ(rates["by_group"]["West"]["rows"], 2);
+    EXPECT_FALSE(PromptCoach::groupRates("Show each site and its renewal rate.",
+        "site\trenewal\r\na\t1\r\nb\t0", '\t').empty());
+    for (const auto* bad : {"region,refunded\nA,1\nB,20", "region,refunded\nA,1\nB,",
+                            "region,refunded\nA,0\nTotal,1", "region,refunded\nA,0\nA,1",
+                            "region,refunded\nA,1\nB,00", "region,refunded,date\nA,0,1\nB,1,2",
+                            "region,ordered\nA,1\nB,0", "site,refunded\nA,1\nB,0"}) {
+        EXPECT_TRUE(PromptCoach::groupRates(ask, bad, ',').empty()) << bad;
+    }
+    EXPECT_TRUE(PromptCoach::groupRates(q, data, ',').empty());
+    EXPECT_TRUE(PromptCoach::groupRates(ask + std::string(" Exclude duplicate rows."), data, ',').empty());
+}
+
+TEST(PromptAgent, CheckedRatesComeFromTheCurrentCompleteReadAndNeverEnterTheSystemPrompt) {
+    LiveAgent x;
+    x.train();
+    std::ofstream("orders.csv") << "store,paid\nEast,1\nWest,0\nWest,1\n";
+    auto a = x.agent("paid");
+    x.mock.pushResponse(answer("East 100%, West 50%."));
+    a->processQuery("Read orders.csv. Return each store followed by its paid percentage, best first.");
+    const auto messages = x.firstModelBody().at("messages");
+    EXPECT_EQ(messages.front().dump().find("percent_one"), std::string::npos);
+    const auto result = json::parse(messages.back().at("content").get<std::string>());
+    ASSERT_TRUE(result.contains("percent_one")) << result.dump();
+    EXPECT_EQ(result["percent_one"]["by_group"]["West"]["percent"], 50);
+    EXPECT_NE(result["content"].get<std::string>().find("West,0"), std::string::npos);
 }
 
 TEST(PromptAgent, ScopedTableStrategyUsesTheCurrentFileWithoutSavingCells) {
@@ -1799,16 +1934,36 @@ TEST(PromptAgent, ScopedTableStrategyUsesTheCurrentFileWithoutSavingCells) {
         for (int i = 0; i < 800; ++i) out << "Amber,2\nRose,-1\n";
     }
     auto a = x.agent("fresh");
+    const auto beforeTotals = x.mock.receivedBodies().size();
     x.mock.pushResponse(answer("Amber 1600 Rose -800"));
     a->processQuery("Read rooms.csv. Give only aggregate totals by room.");
     const auto body = x.firstModelBody();
+    EXPECT_EQ(x.mock.receivedBodies().size(), beforeTotals + 1);
     ASSERT_EQ(a->learningStats()["table_totals"], true) << a->learningStats().dump();
     const auto payload = body["messages"].back().at("content").get<std::string>();
     EXPECT_NE(payload.find("1600"), std::string::npos);
     EXPECT_NE(payload.find("-800"), std::string::npos);
     EXPECT_EQ(payload.find("Blue"), std::string::npos);
     EXPECT_EQ(payload.find("Amber,2"), std::string::npos);
-    EXPECT_LT(payload.size(), 1800u);
+    EXPECT_EQ(payload.find("Computed from all"), std::string::npos);
+    EXPECT_EQ(payload.find("pandas.read_csv"), std::string::npos);
+    EXPECT_LT(payload.size(), 900u);
+
+    // Decoding advice matters on a follow-up read. Keep it with the raw rows.
+    {
+        std::ofstream out("rooms.csv", std::ios::binary);
+        out.write("\xFF\xFE", 2);
+        std::string csv = "room,visits\n";
+        for (int i = 0; i < 129; ++i) csv += "West,8\nEast,5\n";
+        for (auto ch : csv) out.put(ch).put(0);
+    }
+    auto decoded = x.agent("encoded");
+    x.mock.pushResponse(answer("done"));
+    decoded->processQuery("Read rooms.csv. Give only aggregate totals by room.");
+    const auto data = x.firstModelBody().dump();
+    EXPECT_EQ(data.find("aggregate_view"), std::string::npos);
+    EXPECT_NE(data.find("West,8"), std::string::npos);
+    EXPECT_NE(data.find("UTF-16"), std::string::npos);
 
     {
         std::ofstream out("rooms.csv");
@@ -1819,6 +1974,26 @@ TEST(PromptAgent, ScopedTableStrategyUsesTheCurrentFileWithoutSavingCells) {
     x.mock.pushResponse(answer("A 130 B 260"));
     medium->processQuery("Read rooms.csv. Give only aggregate totals by room.");
     EXPECT_NE(x.firstModelBody().dump().find("aggregate_view"), std::string::npos);
+    {
+        std::ofstream out("rooms.csv");
+        out << "room,visits\n";
+        for (int i = 0; i < 129; ++i) out << "Room" << (i % 13) << ",3\n";
+    }
+    auto wide = x.agent("too-many-groups");
+    x.mock.pushResponse(answer("done"));
+    wide->processQuery("Read rooms.csv. Give only aggregate totals by room.");
+    EXPECT_EQ(x.firstModelBody().dump().find("aggregate_view"), std::string::npos);
+    EXPECT_NE(x.firstModelBody().dump().find("Room12,3"), std::string::npos);
+    {
+        std::ofstream out("rooms.csv");
+        out << "room,paid,visits\n";
+        for (int i = 0; i < 44; ++i) out << "East,1,2\nWest,1,5\nEast,0,1\n";
+    }
+    auto both = x.agent("filtered-group");
+    x.mock.pushResponse(answer("done"));
+    both->processQuery("Read rooms.csv. Give only aggregate totals by room for paid orders.");
+    EXPECT_EQ(x.firstModelBody().dump().find("aggregate_view"), std::string::npos);
+    EXPECT_NE(x.firstModelBody().dump().find("East,0,1"), std::string::npos);
     auto ordinary = x.agent("ordinary");
     x.mock.pushResponse(answer("A 130 B 260"));
     ordinary->processQuery(ask);
@@ -2399,6 +2574,29 @@ TEST(PromptAgent, AManualSequenceCanBenefitFromAFormatReminderAfterBothReads) {
     EXPECT_NE(messages.back().dump().find("just the named keys"),std::string::npos);
 }
 
+TEST(PromptPolicy, ACompleteCopyPreservesUnspecifiedFields) {
+    for (auto q : {"Read a.json and b.txt. Return the full updated configuration as an object. Return JSON.",
+                   "Edit the two fields and show the entire proposed copy as an object. Return just JSON.",
+                   "Produce the complete record. Return a JSON object."}) {
+        const auto note = PromptCoach::outputGuidance(q);
+        EXPECT_NE(note.find("nested"), std::string::npos) << q;
+        EXPECT_EQ(note.find("just the named keys"), std::string::npos);
+    }
+    for (auto q : {"Read the entire configuration. Return only JSON. Give the keys id and name.",
+                   "Use the complete record. Return a JSON object.",
+                   "Do not return the full record. Give only the keys id and name. Return JSON.",
+                   "Return the full JSON object with only the fields id and name. Return JSON."}) {
+        EXPECT_EQ(PromptCoach::outputGuidance(q).find("nested"), std::string::npos) << q;
+    }
+    const auto reminder = PromptCoach::formatIssue("Give only the matching names and costs.", "Case17 5", {"Case17"});
+    EXPECT_FALSE(reminder.empty());
+    EXPECT_EQ(reminder.find("one per line"), std::string::npos);
+    EXPECT_NE(reminder.find("format requested"), std::string::npos);
+    EXPECT_NE(PromptCoach::outputGuidance("Give an object with keys owner and start. Return JSON.").find("just the named keys"),
+              std::string::npos);
+    EXPECT_EQ(PromptCoach::outputGuidance("Return one JSON object.").find("just the named keys"), std::string::npos);
+}
+
 TEST(PromptPolicy, TypedFormattingRespectsCollectionsAndExplicitNegativeClauses) {
     const std::string q = "Read report.csv. Create a table with one row per site. Return HTML.";
     EXPECT_TRUE(PromptCoach::requestedReads(q).empty());
@@ -2571,6 +2769,10 @@ TEST(PromptPolicy, RankingRespectsTheMeasureAndCannotExpandReadAuthority) {
     EXPECT_NE(PromptCoach::outputGuidance("Read quality.csv. Rank teams by satisfaction.").find("Higher benefits"),
               std::string::npos);
     EXPECT_TRUE(PromptCoach::outputGuidance("Read quality.csv. Report departments by name.").empty());
+    const std::string metric = "Read rail.csv. Return each line_id followed by its delay rate, best first.";
+    EXPECT_EQ(PromptCoach::requestedReads(metric).size(), 1u);
+    EXPECT_TRUE(PromptCoach::requestedReads(metric + " Delay reading until I confirm.").empty());
+    EXPECT_TRUE(PromptCoach::requestedReads(metric + " Read only the header.").empty());
     EXPECT_TRUE(PromptCoach::requestedReads(q + " Never read quality.csv.").empty());
     EXPECT_TRUE(PromptCoach::outputGuidance(q + " Never read quality.csv.").empty());
 }

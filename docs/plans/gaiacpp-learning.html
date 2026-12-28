@@ -451,9 +451,43 @@ draw();
 <tr><td>Unproven ideas still waiting for evidence</td><td>512</td><td>502</td><td>10 fewer</td></tr>
 <tr><td>Total stored workflows</td><td>512</td><td>512</td><td>Unchanged</td></tr>
 </tbody></table></div>
-<p><b>How Gaia makes room.</b> Imagine a developer who has tested a useful report generator, then starts hundreds of unrelated jobs. Each new job can suggest a skill. Up to 384 recently used methods with training evidence get priority. At least 128 places remain open for newer work to earn a second example. As more methods qualify, older ones can still expire.</p>
 <p><b>Two harder repeats.</b> In one project, all ten tools survived 1,024 different requests. Spread across 128 projects, all ten survived 3,072 requests. In each case the ten follow-up answers were correct without a model call, and the library held 512 histories.</p>
 <p class="small">Both 600-task runs used 660 saved conversations and a scripted responder. Before adding distractions, we checked all ten tools on a fresh example. After the distractions we restarted the agent and changed every input again. Every answer was correct in both versions. The old version needed the responder to do the work again. Neither version stores a shortcut to an old answer.</p>
+</article>
+<article class="box pad space" id="overflow">
+<p class="kicker">One project · 550 practiced tasks · 1,024 distractions</p>
+<h3>What survives when the skill library is full?</h3>
+<p class="takeaway">Gaia kept <b>480 of 550</b> practiced tasks ready to run locally, up from 384. When a method was missing, Gaia had to ask the model again. The library stayed at 512 entries.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>After the same distractions</th><th>Earlier policy</th><th>With reuse credit</th><th>Change</th></tr></thead><tbody>
+<tr><td>Tasks answered locally</td><td>384 / 550</td><td>480 / 550</td><td class="gain">+25%</td></tr>
+<tr><td>Model calls needed on return</td><td>166</td><td>70</td><td class="gain">−58%</td></tr>
+<tr><td>Oldest ten, each used three times beforehand¹</td><td>0 / 10</td><td>10 / 10</td><td class="gain">+100 points</td></tr>
+<tr><td>Wrong local answers on the 550 returns</td><td>0</td><td>0</td><td>Unchanged</td></tr>
+<tr><td>Places left for unproven tasks at this load</td><td>128</td><td>32</td><td class="loss">96 fewer</td></tr>
+</tbody></table></div>
+<p class="small">¹ Separate repeat. We brought the first ten tools back twice more before adding the other 540. The main comparison gave each of those ten one local run. None of the ten survived that harder version. Both tests used a scripted model, so a correct fallback tells us that Gaia asked again. A live model could still get that answer wrong.</p>
+<p><b>Why something has to give.</b> A developer who uses a working import script every week should be able to find it after trying hundreds of new tasks. But protecting every old idea would block tomorrow’s useful discovery. Here’s how Gaia decides which histories to keep when a new task arrives.</p>
+<figure class="lesson-path" aria-label="How 512 slots are shared when the library fills">
+<div><small>384 places</small><b>Recent practice</b><p>Give priority to tasks with a revision and a saved example. If fewer qualify, newer work can use the spare places.</p></div>
+<div><small>32 places</small><b>New work</b><p>Give the newest remaining tasks room for a second example. A large burst of new tasks can still push out a recent idea.</p></div>
+<div><small>96 places</small><b>Useful older tools</b><p>Keep the most recent of the rest, giving a limited advantage to tools that passed checks and worked again. The advantage wears off with disuse.</p></div>
+</figure>
+<details><summary>What this tests and what it misses</summary>
+<p>Gaia saved 4,617 chats in a temporary home, including 215 requests to inspect the library. We asked for all five rankings. Each returned the same 512 distinct entries, in order, across 43 pages. No page listed more than 12 skills. No program source or internal task key appeared. Across the 1,024 unrelated requests the system message stayed at 16,003 bytes. Training peaked at 16,035 bytes. The database finished at 5.64 MB, up from 5.23 MB under the earlier policy. Saving more conversations still uses disk space.</p>
+<p>These were 550 separately learned jobs with similar account names based on ten operations, including counting distinct items, reading labeled records and sorting values. New inputs were graded independently on return. Equivalent operations across different accounts may give the same answer, so this cannot rule out every possible mix-up. The neighboring-project and correction tests below check different kinds of mistakes.</p>
+<p>The reuse advantage applies to active skills with a passed check and a recent score of at least 60 out of 100. Each of the first three reuses offsets 4,096 newer entries in the learning journal. That is one full library times eight recent receipts. This is a retention rule. User corrections and deletion still take effect immediately.</p>
+</details></article>
+<article class="box pad space" id="flight-data">
+<p class="kicker">Public data · 12 slices of New York flights</p>
+<h3>Does an experienced agent need to reread every row?</h3>
+<p class="takeaway">The same 240 independently checked numbers reached Gaia in <b>67% fewer tokens</b>. This measures the table information sent to the model. The full task also includes instructions, the question and the answer.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>What the agent sends for 12 tables</th><th>Qwen4 tokens</th><th>Change from original</th><th>Correct figures</th></tr></thead><tbody>
+<tr><td>Original summaries and repeated column names</td><td>6,915</td><td>Baseline</td><td>240 / 240</td></tr>
+<tr><td>Share column names across airports</td><td>6,135</td><td class="gain">−11%</td><td>240 / 240</td></tr>
+<tr><td>Also remove duplicate prose and script advice</td><td>2,268</td><td class="gain">−67%</td><td>240 / 240</td></tr>
+</tbody></table></div>
+<p><b>Example.</b> “Give only aggregate totals by origin” can use a complete summary. “For each airport, count delays on one carrier” needs the intersection of two groups. Separate totals by carrier and airport would lose the answer. Gaia keeps the rows when it cannot establish coverage, when values are missing or when the reader warns about the file.</p>
+<p class="small">We used the origin, departure delay and arrival delay from <a href="https://github.com/tidyverse/nycflights13">nycflights13</a>. We sampled 240 consecutive records at each of 12 fixed offsets. Of 2,880 rows, 34 were incomplete. Complete rows were graded on counts, both sums and both negative counts per airport and overall. A separate table with a missing value retained its raw rows. A scripted responder let us inspect the exact tool results and count them with the Qwen4 tokenizer. A native test also checks that Gaia’s verification step accepts a valid total without asking again.</p>
 </article>
 <article class="box pad space" id="heavy-use">
 <p class="kicker">12,199 saved chats · 64 projects · 330 separate processes</p>

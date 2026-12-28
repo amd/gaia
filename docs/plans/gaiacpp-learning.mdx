@@ -123,17 +123,34 @@ later revisions that relied on it. A memory wipe invalidates pending writes.
 Concurrent sessions must still refer to the current version before saving.
 The automatic library keeps up to 512 routine histories, at most eight
 recent usage snapshots per history and up to twelve training dependencies.
-A burst of unrelated tasks used to remove older tools even when the new
-tasks each had only one example. Now up to 384 recently used histories
-with a revision and a retained example take priority. At least 128 places
-remain available for new tasks. When fewer histories qualify, new tasks
-can use the extra places. A full library can still age out an older skill.
+When a new idea arrives at the limit, Gaia makes room in three steps.
+
+1. Give priority to the 384 most recent workflows with a revision and a
+   retained example. If there are fewer, recent candidates fill the gap.
+2. Keep the next 32 most recently used entries. A new idea has time to
+   gather evidence, even when the library is full of proven skills.
+3. Choose the remaining 96 by recency, with a limited advantage for a
+   method that has worked repeatedly. To qualify, a method must be active,
+   have a successful check and score at least 60 on recent checks. Each of
+   its first three reuses offsets 4,096 later journal writes, equivalent
+   to one library of eight usage snapshots each. The credit cannot
+   accumulate indefinitely. An expired method loses its entire history.
 
 After 600 unrelated requests the previous policy lost all ten tested
 programs. With this change all ten still worked on their next example.
 They also survived 1,024 one-off requests within a single project and
 3,072 spread across 128 projects. A scripted responder let us check that
 none of these next examples needed a model call.
+A second test filled one project with 550 practiced jobs based on ten
+operations, added 1,024 unrelated tasks, then revisited all 550 on new
+inputs. Limited credit for reuse increased local answers from 384 to 480
+and reduced calls to the scripted model from 166 to 70. Each of the
+first ten disappeared after only one use. In a repeat where each had
+three uses, all ten survived. Across five rankings, each of the 512
+skills appeared exactly once per ranking. The 4,617 saved chats in the
+first test occupied 5.64 MB, compared with 5.23 MB previously.
+Fewer new ideas can wait at once when the library is this crowded.
+
 A compact reference lets feedback in an older chat reach the same revision
 after snapshots expire. Chat history itself still uses space. Emptying
 a library and deleting all conversations have different consequences.
@@ -285,6 +302,8 @@ paired trials and records the executable digest.
 | What happens when all old tasks resemble this one? | `learning_endurance.py BINARY --sizes 100000 --cycles 2 --busy 16 --output busy.jsonl` puts every earlier attempt under the same workflow. The new requests start fresh chats in separate processes with a scripted responder. |
 | Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |
 | Can new work displace every tested tool? | `learning_library.py BINARY --noise 600 --projects 16 --output library.jsonl` tests ten different programs on fresh inputs before and after 600 one-off jobs. |
+| What if all 512 places are full? | Run `learning_library.py BINARY --projects 1 --practiced 540 --noise 1024 --output filled.jsonl`. Repeat with `--frequent` and a fresh output file to revisit each of the ten oldest tools two extra times before adding 540 more. |
+| Can a shorter summary still support the answer? | Run `learning_projection.py BINARY --data PUBLIC_DATA --output flights.jsonl`. Use the directory from `learning_public_data.py`. A scripted responder captures twelve complete tables and a missing-value control. Count only the returned tool text when comparing projections. |
 | Can frequent corrections overwhelm old choices? | Add `--mixed --rounds 200 --workspaces 64 --restart 37 --cycles 48` to `learning_lifetime.py BINARY --output heavy.jsonl` for the 12,199-chat replay. |
 | Will a busy project pull in unrelated habits? | `learning_lifetime.py BINARY --rounds 8 --workspaces 4 --restart 17 --output lifetime.jsonl` saves all 251 chats through the sidecar with a scripted responder. Use 128 rounds, 32 workspaces, a restart every 31 chats and `--cycles 48` for a longer test. |
 | Will an overfitted tool be withdrawn? | `learning_interference.py BINARY --output shift.jsonl` interleaves ten deliberately misleading sets of examples, nine processes and 80 graded checks. A scripted teacher supplies the bad programs and possible repairs. Add `--port PORT` to give Qwen4 all four stages after the controlled setup, including code repair. Use `--boundaries` to run four additional threshold and label challenges separately. |

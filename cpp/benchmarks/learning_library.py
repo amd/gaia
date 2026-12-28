@@ -8,6 +8,7 @@ import hashlib
 import json
 import sqlite3
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -26,6 +27,173 @@ def contacts(noise, width):
         yield i % width, f"Department dept{i:05d}. {title}", values, ref(values)
 
 
+SORTS = dict(
+    frequency="reuses",
+    reliability="reliability_lower_bound",
+    durability="sessions",
+    usefulness="usefulness",
+    overall="rating",
+)
+
+
+def practice(i, phase):
+    name = list(CASES)[i % len(CASES)]
+    title, ref, _, program, _ = CASES[name]
+    values = regular(name, i * 16 + phase + 10)
+    return (
+        0,
+        f"Account acct{i:05d}. {title}",
+        values,
+        ref(values),
+        program if phase == 2 else None,
+    )
+
+
+def check_page(page, metric, seen, last, total):
+    """Require a full ranking, not a correct first page and a broken cursor."""
+    items = page["skills"]
+    if page["total"] != total or not 0 < len(items) <= 12:
+        raise RuntimeError("Invalid ranking page size")
+    size = 0
+    for item in items:
+        size += len(
+            json.dumps(item, separators=(",", ":"), ensure_ascii=False).encode()
+        )
+        name = item["name"]
+        score = item[metric] if item[metric] is not None else -1
+        if name in seen or score > last:
+            raise RuntimeError("Unstable skill ranking")
+        if any(k in item for k in ("source", "task_key", "head_id", "origin_id")):
+            raise RuntimeError("Private field in a ranking")
+        seen.add(name)
+        last = score
+    if (
+        size > 6144
+        or len(seen) > total
+        or page["next_offset"] != (len(seen) if len(seen) < total else None)
+    ):
+        raise RuntimeError("Oversized page or inconsistent cursor")
+    return last
+
+
+def rankings(agent, folder, capture, save, total):
+    known = set()
+    for order, metric in SORTS.items():
+        seen, last = set(), float("inf")
+        while len(seen) < total:
+            calls = []
+
+            def reply(messages):
+                calls.append(messages)
+                if len(calls) > 1:
+                    return dict(role="assistant", content="Inspected.")
+                return dict(
+                    role="assistant",
+                    content=None,
+                    tool_calls=[
+                        dict(
+                            type="function",
+                            id="list",
+                            function=dict(
+                                name="inspect_learned_skills",
+                                arguments=json.dumps(
+                                    dict(sort_by=order, offset=len(seen))
+                                ),
+                            ),
+                        )
+                    ],
+                )
+
+            capture.response = reply
+            start = time.monotonic()
+            event = query(
+                agent,
+                folder,
+                f"Rank my skills by {order}. Start at offset {len(seen)}.",
+                session=f"inspect-{order}-{len(seen)}",
+                max_steps=3,
+                collect_metered_failures=True,
+            )
+            elapsed = time.monotonic() - start
+            if (
+                event.get("failed")
+                or event.get("unexpected_approvals")
+                or len(calls) != 2
+            ):
+                raise RuntimeError("Skill inspection unavailable")
+            payload = next(
+                m["content"] for m in reversed(calls[-1]) if m["role"] == "tool"
+            )
+            page = json.loads(payload)
+            last = check_page(page, metric, seen, last, total)
+            save(
+                "inspection",
+                order=order,
+                count=len(page["skills"]),
+                size=len(payload.encode()),
+                elapsed=elapsed,
+            )
+        if known and known != seen:
+            raise RuntimeError("Different skills across rankings")
+        known = seen
+
+
+def settlement(i, phase, version=0):
+    """The same words and input shape, but different per-project agreements."""
+    name = ["highest", "lowest", "signed", "zero"][(i + version) % 4]
+    _, reference, _, program, _ = CASES[name]
+    # Vary length too. A count that never changes must not earn local execution.
+    values = [50 + phase, 19 + phase, 72 + phase] + [31] * (phase % 2)
+    return (
+        i,
+        "Compute the daily settlement under this department's agreement.",
+        values,
+        reference(values),
+        program if phase == 2 else None,
+    )
+
+
+def replacements(binary, endpoint, home, projects, turn, save):
+    # Use every agreement at least twice before reusing a pathname. Each
+    # pass starts another native process. All work is under the temporary root.
+    def batch(stage, phase, version=0):
+        with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+            for i in range(len(projects)):
+                turn(agent, stage, *settlement(i, phase, version))
+
+    for phase in range(4):
+        batch("teach", phase)
+    batch("known", 4)
+    batch("restart", 5)
+    with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+        for i in range(len(projects)):
+            _, title, values, *_ = settlement(i, 6)
+            turn(
+                agent,
+                "similar",
+                i,
+                title.replace("daily", "monthly"),
+                values,
+                {"need": "terms"},
+            )
+
+    for i, folder in enumerate(projects):
+        # Keep the old directory alive so neither a reused inode nor
+        # post-deletion filesystem metadata caching can explain a collision.
+        root = home.resolve().parent
+        previous = root / f"previous-{i}"
+        if (
+            folder.resolve().parent != root
+            or previous.exists()
+            or previous.resolve().parent != root
+        ):
+            raise RuntimeError("Expected isolated workspace")
+        folder.rename(previous)
+        folder.mkdir()
+    batch("replaced", 7, 1)
+    save("complete", **measure(home))
+
+
 def measure(home):
     with closing(sqlite3.connect(home / "memory.db")) as db:
         if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -37,6 +205,10 @@ def measure(home):
         states = [json.loads(row[0]) for row in heads]
         return dict(
             histories=len(states),
+            largest_project=db.execute(
+                "SELECT MAX(n) FROM (SELECT COUNT(DISTINCT task) AS n FROM gaiacpp_routines "
+                "WHERE task!='preference' AND revision>0 GROUP BY scope)"
+            ).fetchone()[0],
             single=sum(s.get("revision") == 0 for s in states),
             active=sum("source" in s and not s.get("shadow") for s in states),
             retired=sum(bool(s.get("retired")) for s in states),
@@ -48,6 +220,8 @@ def measure(home):
 def run(args):
     if not (1 <= args.projects <= 128 and 1 <= args.noise <= 10000):
         raise ValueError("Expected 1–128 projects and 1–10,000 distractions")
+    if not 0 <= args.practiced <= 2048:
+        raise ValueError("Expected 0–2048 additional practiced tasks")
     binary = args.binary.resolve(strict=True)
     with (
         tempfile.TemporaryDirectory(prefix="gaia-overflow-") as temp,
@@ -60,11 +234,21 @@ def run(args):
         for project in projects:
             project.mkdir()
 
+        stale = 0
+
         def save(kind, **row):
+            nonlocal stale
+            if kind == "replaced" and (row["local"] or not row["correct"]):
+                stale += 1
+            if kind == "complete" and args.replacements:
+                row["stale_answers"] = stale
             print(json.dumps(dict(type=kind, **row)), file=stream, flush=True)
 
         def respond(messages):
             capture.calls += 1
+            capture.system = sum(
+                len(m["content"].encode()) for m in messages if m["role"] == "system"
+            )
             if capture.program and capture.calls == 1:
                 return dict(
                     role="assistant",
@@ -87,9 +271,11 @@ def run(args):
 
         def turn(agent, phase, folder, title, values, answer, program=None):
             nonlocal index
+            capture.system = None
             capture.calls = 0
             capture.program = program
             capture.answer = answer
+            start = time.monotonic()
             question = title + " Return only JSON. Data: " + json.dumps(values)
             event = query(
                 agent,
@@ -99,24 +285,34 @@ def run(args):
                 max_steps=4,
                 collect_metered_failures=True,
             )
-            if (
-                event.get("failed")
-                or event.get("unexpected_approvals")
-                or decode(event.get("answer", "")) != answer
-            ):
+            correct = decode(event.get("answer", "")) == answer
+            if event.get("failed") or event.get("unexpected_approvals"):
                 raise RuntimeError(f"Unexpected agent result at {index}")
+            if not correct and phase != "replaced":
+                raise RuntimeError(f"Wrong response at {index} in {phase}")
             info = event.get("learning", {}).get("routine", {})
             local = bool(info.get("local"))
             if local != (capture.calls == 0):
                 raise RuntimeError("Local execution counter mismatch")
+            if phase in ("known", "restart") and not local:
+                raise RuntimeError(
+                    f"No working baseline in project {folder} at {phase}"
+                )
+            if phase == "similar" and local:
+                raise RuntimeError(
+                    f"Changed instruction reused a daily rule in project {folder}"
+                )
             save(
                 phase,
                 index=index,
                 project=folder,
                 calls=capture.calls,
+                correct=correct,
                 local=local,
                 event=info.get("event"),
                 task=title,
+                system_bytes=capture.system,
+                elapsed=time.monotonic() - start,
             )
             index += 1
             return info.get("event")
@@ -124,18 +320,29 @@ def run(args):
         save(
             "metadata",
             model="scripted",
-            noise=args.noise,
+            noise=0 if args.replacements else args.noise,
+            practiced=0 if args.replacements else args.practiced,
+            frequent=args.frequent,
+            replacements=args.replacements,
             projects=args.projects,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
         )
 
-        def check(phase):
+        if args.replacements:
+            return replacements(binary, endpoint, home, projects, turn, save)
+
+        def check(phase, label=None):
             with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
                 for i, (name, (title, ref, _, program, _)) in enumerate(CASES.items()):
                     values = regular(name, phase)
                     event = turn(
                         agent,
-                        "train" if phase < 4 else "before" if phase == 4 else "after",
+                        label
+                        or (
+                            "train"
+                            if phase < 4
+                            else "before" if phase == 4 else "after"
+                        ),
                         i % args.projects,
                         title,
                         values,
@@ -148,6 +355,32 @@ def run(args):
         for i in range(5):
             check(i)
         save("checkpoint", **measure(home))
+        if args.frequent:
+            for extra in (10, 11):
+                check(extra, "frequent")
+        # All extra jobs share one project and differ by a short identifier.
+        # Practice sequentially, with a real local run before moving on.
+        for offset in range(0, args.practiced, 12):
+            with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+                for i in range(offset, min(offset + 12, args.practiced)):
+                    for phase in range(5 + (i % 3 if i % 7 == 0 else 0)):
+                        event = turn(agent, "practice", *practice(i, phase))
+                        if phase == 4 and event != "reused":
+                            raise RuntimeError(f"No transfer for account {i}: {event}")
+            if offset % 120 == 0:
+                save("growth", **measure(home))
+        if args.practiced:
+            stats = measure(home)
+            if stats["active"] != min(512, len(CASES) + args.practiced):
+                raise RuntimeError("Practiced skills collided or disappeared early")
+            save("filled", **stats)
+            # Saturation can legitimately evict the oldest practiced tasks.
+            # Count all losses. Retrieve before introducing further churn.
+            with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+                # Job zero holds every extra task, making it the largest
+                # workspace. Count the actual retained entries independently.
+                rankings(agent, projects[0], capture, save, stats["largest_project"])
+            capture.response = respond
         source = iter(contacts(args.noise, args.projects))
         for offset in range(0, args.noise, 32):
             with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
@@ -156,6 +389,10 @@ def run(args):
                         raise RuntimeError(f"The distraction at {index} was not stored")
         save("checkpoint", **measure(home))
         check(5)
+        for offset in range(0, args.practiced, 32):
+            with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+                for j in range(offset, min(offset + 32, args.practiced)):
+                    turn(agent, "revisit", *practice(args.practiced - j - 1, 12))
         save("complete", **measure(home))
 
 
@@ -164,5 +401,21 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--projects", type=int, default=16)
+    parser.add_argument(
+        "--frequent",
+        action="store_true",
+        help="Return to the ten initial tools twice more before the library fills",
+    )
     parser.add_argument("--noise", type=int, default=600)
+    parser.add_argument(
+        "--practiced",
+        type=int,
+        default=0,
+        help="Additional distinct skills trained through use before the one-off tasks",
+    )
+    parser.add_argument(
+        "--replacements",
+        action="store_true",
+        help="Instead run conflicting agreements and replace each directory at its old path",
+    )
     run(parser.parse_args())

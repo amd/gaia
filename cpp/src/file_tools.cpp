@@ -7,6 +7,7 @@
 #include "path_utils.h"
 #include "settings.h"
 #include "sha256.h"
+#include "table_guidance.h"
 #include "windows_name.h"
 
 #include <algorithm>
@@ -1310,8 +1311,8 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
         std::string ext = fs::u8path(path).extension().u8string();
         ext = gaia::detail::lowerAscii(std::move(ext));
         if ((ext == ".csv" || ext == ".tsv") && totalLines > 20) {
-            out["note"] = (out.contains("note") ? out["note"].get<std::string>() + " " : std::string()) + "To total, count or compare this data, read the file by its path in a script "
-                          "(pandas.read_csv or the csv module). Don't paste its rows into a command.";
+            out["note"] = (out.contains("note") ? out["note"].get<std::string>() + " " : std::string()) +
+                          detail::kTabularScriptAdvice;
         }
         // Rows that are not data, and labels that differ only by case or spacing, are what a
         // small model's script totals wrongly.
@@ -1450,10 +1451,7 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                 if (!summary.empty()) {
                     out["summary"] = summary;
                     note += std::string(note.empty() ? "" : " ") +
-                            "The summary field was computed from every data row, with header repeats, blank lines "
-                            "and totals rows left out and labels matched ignoring case and spacing. Take totals, "
-                            "counts, averages and shares from it. Some groupings may be omitted. Check the original "
-                            "rows before calling a label or month absent, and distinguish missing data from zero.";
+                            detail::kTabularSummaryAdvice;
                 }
                 if (!note.empty()) out["note"] = out.contains("note") ? out["note"].get<std::string>() + " " + note : note;
             }

@@ -29,6 +29,72 @@ class Pressure(unittest.TestCase):
             self.assertTrue(question.endswith(title))
             self.assertEqual(ref(values), answer)
 
+    def test_same_words_and_same_numbers_have_four_distinct_settlements(self):
+        from learning_library import settlement
+
+        for i in range(4):
+            self.assertNotEqual(settlement(i, 0)[3], settlement(i, 1)[3])
+        for phase in range(8):
+            jobs = [settlement(i, phase) for i in range(4)]
+            self.assertEqual(len({j[1] for j in jobs}), 1)
+            self.assertEqual(len({tuple(j[2]) for j in jobs}), 1)
+            self.assertEqual(len({j[3] for j in jobs}), 4)
+            for i, job in enumerate(jobs):
+                self.assertNotEqual(job[3], settlement(i, phase, 1)[3])
+
+    def test_many_practiced_jobs_use_new_data_and_stable_names(self):
+        from learning_library import practice
+
+        jobs = [practice(i, 2) for i in range(530)]
+        self.assertEqual(len({job[1] for job in jobs}), 530)
+        for i, (project, task, data, _, program) in enumerate(jobs):
+            late = practice(i, 12)
+            self.assertEqual((project, task), late[:2])
+            self.assertNotEqual(data, late[2])
+            self.assertTrue(program)
+            self.assertIsNone(late[-1])
+
+    def test_skill_page_rejects_repetition_cursor_errors_and_unranked_output(self):
+        from learning_library import check_page
+
+        page = dict(total=2, skills=[dict(name="new", reuses=4)], next_offset=None)
+        self.assertEqual(check_page(page, "reuses", {"old"}, 6, 2), 4)
+        for change in (
+            dict(name="old"),
+            dict(reuses=7),
+            dict(source="private"),
+            dict(name="a" * 6145),
+        ):
+            invalid = dict(page, skills=[dict(page["skills"][0], **change)])
+            with self.assertRaises(RuntimeError):
+                check_page(invalid, "reuses", {"old"}, 6, 2)
+        with self.assertRaises(RuntimeError):
+            check_page(dict(page, next_offset=0), "reuses", {"old"}, 6, 2)
+
+    def test_signed_flight_oracle_rejects_swaps_omissions_and_duplicate_columns(self):
+        from learning_projection import check
+
+        rows = [("A", "2", "-5"), ("B", "4", "0")]
+        table = dict(
+            columns=[
+                "rows",
+                "sum dep_delay",
+                "sum arr_delay",
+                "negative count arr_delay",
+            ],
+            all=[2, 6, -5, 1],
+            by=dict(origin=dict(A=[1, 2, -5, 1], B=[1, 4, 0, 0])),
+        )
+        self.assertEqual(check(rows, table), 15)
+        for change in (
+            dict(all=[2, -5, 6, 1]),
+            dict(all=[2, 6, -5, 0]),
+            dict(columns=["rows", "sum dep_delay", "sum arr_delay", "rows"]),
+            dict(by=dict(origin=dict(A=[1, 2, -5, 1]))),
+        ):
+            with self.assertRaises(ValueError):
+                check(rows, dict(table, **change))
+
     def test_canary_distinguishes_current_answer_and_prior_chat(self):
         def sent(suffix):
             return signals([dict(role="assistant", content=MARKER + suffix)], 17)

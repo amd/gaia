@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -82,10 +83,70 @@ std::string PromptCoach::tableSource(const std::string& request) {
     return m[1].str();
 }
 
-bool PromptCoach::summaryOnly(const std::string& request) {
-    static const std::regex summary(R"(\b(?:give|return|output|report) only (?:aggregate|aggregates|totals)\b)",
-                                    std::regex::icase);
-    return std::regex_search(request, summary);
+bool PromptCoach::summaryOnly(const std::string& request, const json& totals) {
+    // A projection can stand alone only for a small, affirmative set of
+    // requests. Keep rows for a second dimension, a filter on a grouping,
+    // an unknown statistic, or text we can't account for.
+    if (request.size() > 2048 || totals.empty()) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex summary(
+        R"(^(?:(?:please )?read (?:the )?(?:file )?[a-z0-9_-]{1,64}\.(?:csv|tsv)\. )?)"
+        R"((?:give|return|output|report) only (?:aggregate(?:s| metrics| totals)?|totals)\b)");
+    std::smatch match;
+    if (!std::regex_search(text, match, summary)) return false;
+    std::string rest = match.suffix().str();
+    std::map<std::string, std::set<std::string>> groups;
+    std::set<std::string> measures;
+    for (const auto& group : totals.at("by").items())
+        for (const auto& entry : group.value().items())
+            groups[detail::lowerAscii(group.key())].insert(detail::lowerAscii(entry.key()));
+    for (const auto& entry : totals.at("all").at("sums").items())
+        measures.insert(detail::lowerAscii(entry.key()));
+
+    // Format instructions do not introduce new data requirements.
+    static const std::regex format(
+        R"((?:\. (?:return|give) (?:(?:a|only|just) )?json(?: object)?(?: in (?:your|the) answer)?)?)"
+        R"((?:\. leave files unchanged)?[.!]?$)");
+    static const std::regex keys(
+        R"([,.]? (?:use|using) (?:exactly )?(?:the )?keys [a-z0-9_-]{1,40})"
+        R"((?:, (?:and )?[a-z0-9_-]{1,40}| and [a-z0-9_-]{1,40}){0,11}$)");
+    rest = std::regex_replace(rest, format, "");
+    rest = std::regex_replace(rest, keys, "");
+    static const std::regex grouped(
+        R"((?: of ([a-z][a-z0-9_-]*))? (?:by|per|for each) ([a-z][a-z0-9_-]*))");
+    if (std::regex_match(rest, match, grouped))
+        return groups.count(match[2].str()) && (!match[1].matched || measures.count(match[1].str()));
+
+    // One equality restriction on an existing group can be answered by
+    // looking up that group's row. Joint slices are never represented.
+    static const std::regex single(R"( for ([a-z][a-z0-9_-]*) ([a-z0-9_-]+)$)");
+    bool filtered = false;
+    if (std::regex_search(rest, match, single)) {
+        if (match[0].str() != " for all rows") {
+            if (!groups[match[1].str()].count(match[2].str())) return false;
+            filtered = true;
+        }
+        rest = match.prefix().str();
+    }
+    static const std::regex all(R"(^ for all rows\b)");
+    rest = std::regex_replace(rest, all, "");
+    static const std::regex rank(R"(\btop ([a-z][a-z0-9_-]*) by ([a-z][a-z0-9_-]*)(?: \(break ties alphabetically\))?)");
+    if (std::regex_search(rest, match, rank)) {
+        if (filtered || !groups.count(match[1].str()) || !measures.count(match[2].str())) return false;
+        rest = match.prefix().str() + match.suffix().str();
+    }
+    static const std::set<std::string> words = {"give","report","return","the","overall","total","totals",
+        "sum","sums","and","of","count","counts","row","rows","negative","values","entries"};
+    if (rest.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-,. ") != std::string::npos) return false;
+    static const std::regex word(R"([a-z0-9_-]+)");
+    for (std::sregex_iterator it(rest.begin(), rest.end(), word), end; it != end; ++it) {
+        const auto token = it->str();
+        if (words.count(token) || measures.count(token)) continue;
+        // A label like Q2 may refer to the value 2 in a column named Q.
+        if (filtered || token.size() < 2 || !groups.count(token.substr(0, 1)) ||
+            !groups.at(token.substr(0, 1)).count(token.substr(1))) return false;
+    }
+    return true;
 }
 
 std::string PromptCoach::ruleFor(const std::string& profile) {
@@ -387,7 +448,11 @@ bool PromptCoach::allowsPreparation(const std::string& request) {
     static const std::regex metric(
         R"(\b((?:give|return|list|report|show|output) (?:each|every) [a-z][a-z0-9_]{0,30}) followed by )"
         R"(((?:its |the )?(?:[a-z]{1,24} ){0,2}(?:rate|percentage|count|value|score|cost|amount))\b)");
-    const auto display = std::regex_replace(detail::lowerAscii(request), metric, "$1 and $2");
+    auto display = std::regex_replace(detail::lowerAscii(request), metric, "$1 and $2");
+    // "Its delay rate" names a measure. "Delay reading" is an instruction.
+    // Preserve all text outside the noun phrase, including any later limits.
+    static const std::regex latency(R"(\b(its|the) delay (rate|percentage)\b)");
+    display = std::regex_replace(display, latency, "$1 latency $2");
     return !std::regex_search(std::regex_replace(display, labels, ""), unsafe);
 }
 
@@ -626,8 +691,8 @@ std::string PromptCoach::formatIssue(const std::string& request, const std::stri
         if (std::regex_search(request, selection)) {
             for (std::sregex_iterator it(answer.begin(), answer.end(), token), end; it != end; ++it)
                 if (unmatched.count(it->str()))
-                    return "The draft includes an identifier from a nonmatching mapping row. Check the matching "
-                           "values in key_overlap against the other source. Give only supported matches.";
+                    return "The draft names a nonmatching mapping row. Include only matches. Keep the fields, "
+                           "order and format requested by the user. Omit rejected items.";
         }
     }
     const auto type = requestedArtifact(request);
@@ -693,14 +758,30 @@ std::string PromptCoach::outputGuidance(const std::string& request) {
     }
     if (kind == Artifact::Json || kind == Artifact::Object) {
         static const std::regex boolean(R"(\b(?:boolean|bool)\b)", std::regex::icase);
+        // A partial edit is often described using only the changed fields.
+        // Treating that list as an exhaustive schema loses unchanged data.
+        static const std::regex entire(
+            R"((?:^|[.!?] +|, +| and )(?:please )?(?:return|produce|output|show|provide|give) )"
+            R"((?:(?:just|only) )?(?:(?:the|a|an) )?(?:entire|full|complete|whole) )"
+            R"((?:[a-z]+ ){0,3}(?:copy|object|config|configuration|document|record|json)\b)",
+            std::regex::icase);
+        static const std::regex named(R"(\b(?:with|using|exactly|only) (?:the )?(?:keys|fields|properties)\b)", std::regex::icase);
+        static const std::regex subset(
+            R"(\b(?:(?:give|return|show|provide|output|list|keep|include|with|using|exactly|only|just) )"
+            R"((?:(?:the|these|only|just|following) ){0,3}(?:keys|fields|properties)|omit|excluding|subset)\b)",
+            std::regex::icase);
+        if (std::regex_search(request, entire) && !std::regex_search(request, subset))
+            return "Return the entire updated JSON. Preserve every original field, including nested objects, "
+                   "except where a change was requested. No fences or explanation.";
         std::string note = kind == Artifact::Object
-            ? "Return one raw JSON object. Use just the named keys at the top level. "
-              "Begin with { and end with }. No fences, wrappers or extra records."
+            ? "Return one raw JSON object. Begin with { and end with }. No fences, wrappers or extra records."
             : "Return a single valid JSON value of the requested shape. No Markdown or explanation.";
+        if (kind == Artifact::Object && std::regex_search(request, named))
+            note += " Use just the named keys at the top level.";
         if (std::regex_search(request, boolean))
             note += " Check what true would do. A flag for rewriting or removing something the user wants "
                     "preserved must be false.";
-        if (kind == Artifact::Object) note += " No Markdown or explanation.";
+        if (kind == Artifact::Object) note += " No explanation.";
         return note;
     }
     if (!allowsPreparation(request)) return {};
@@ -738,10 +819,12 @@ std::string PromptCoach::outputGuidance(const std::string& request) {
             R"(\b(?:affected|impacted|matching|eligible|applicable|relevant|corresponding|qualifying)\b)",
             std::regex::icase);
         if (std::regex_search(request, subset) && requestedReads(request).size() == 2)
-            return "Check each candidate against the other source. Include only matches to the requested criteria. "
-                   "Omit unrelated entries entirely. Preserve uncertainty.";
-        return "Give only the requested fields, then stop. Omit excluded values even in parentheses, "
-               "notes or explanations. Preserve uncertainty.";
+            return "Verify each match against the other source. Give only matching items. No notes, rejected items or "
+                   "explanations. Preserve uncertainty.";
+        static const std::regex correction(R"(\b(?:correction|instead)\b)", std::regex::icase);
+        if (std::regex_search(request, correction))
+            return "Give only the requested fields from the latest instruction. Omit superseded values entirely.";
+        return "Give only the requested fields. No extra notes or rejected alternatives. Preserve uncertainty.";
     }
     return {};
 }

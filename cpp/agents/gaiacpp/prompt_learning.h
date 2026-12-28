@@ -64,7 +64,9 @@ struct PromptCoach {
     /// Classify an observed result only. It never authorizes preparation.
     static std::string tableSource(const std::string& request);
     static json tableSummary(const std::string& data, char delimiter);
-    static bool summaryOnly(const std::string& request);
+    static json groupRates(const std::string& request, const std::string& data, char delimiter);
+    static json compactTotals(const json& summary);
+    static bool summaryOnly(const std::string& request, const json& totals);
 };
 
 }  // namespace gaia

@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <charconv>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
+
+#include "text_util.h"
 
 namespace gaia {
 namespace {
@@ -103,12 +106,21 @@ json PromptCoach::tableSummary(const std::string& data, char delimiter) {
         numbers.push_back(std::move(values));
     }
     if (numeric.empty() || labels.size() < 2) return {};
+    // Don't hide categories when the aggregate cannot represent them.
+    // A single category is meaningful too (including its actual name).
+    for (size_t c = 0; c < header.size(); ++c) {
+        if (numeric.count(c)) continue;
+        if (distinct[c].size() > kMaxGroups) return {};
+        std::set<std::string> folded;
+        for (const auto& key : distinct[c])
+            if (!folded.insert(detail::lowerAscii(key)).second) return {};
+    }
     Stats overall;
     std::map<std::string, std::map<std::string, Stats>> by;
     for (size_t i = 0; i < labels.size(); ++i) {
         overall.add(numbers[i], numeric, header);
         for (size_t c = 0; c < header.size(); ++c) {
-            if (distinct[c].size() > kMaxGroups || distinct[c].size() < 2) continue;
+            if (distinct[c].size() > kMaxGroups) continue;
             by[header[c]][labels[i][c]].add(numbers[i], numeric, header);
         }
     }
@@ -118,6 +130,77 @@ json PromptCoach::tableSummary(const std::string& data, char delimiter) {
     // Tighter than the ordinary tool limit. No truncation of a derived table.
     if (result.dump().size() > 3600) return {};
     return result;
+}
+
+// Share column names across groups on long results. Preserve every
+// count and sum, including implicit zeroes for groups without negatives.
+json PromptCoach::compactTotals(const json& summary) {
+    if (summary.empty()) return {};
+    const auto& all = summary.at("all");
+    json columns = json::array({"rows"});
+    std::vector<std::pair<std::string, std::string>> fields;
+    for (const auto* kind : {"sums", "negative_counts"}) {
+        if (!all.contains(kind)) continue;
+        for (const auto& entry : all.at(kind).items()) {
+            fields.emplace_back(kind, entry.key());
+            columns.push_back((fields.back().first == "sums" ? "sum " : "negative count ") + entry.key());
+        }
+    }
+    const auto pack = [&](const json& stats) {
+        json values = json::array({stats.at("rows")});
+        for (const auto& [kind, key] : fields) {
+            if (kind == "sums") values.push_back(stats.at(kind).at(key));
+            else values.push_back(stats.contains(kind) ? stats.at(kind).value(key, 0) : 0);
+        }
+        return values;
+    };
+    json out = {{"columns", columns}, {"all", pack(all)}, {"by", json::object()}};
+    for (const auto& [name, groups] : summary.at("by").items())
+        for (const auto& [key, stats] : groups.items()) out["by"][name][key] = pack(stats);
+    return out.dump().size() + 32 < summary.dump().size() ? out : summary;
+}
+
+// Use each group's population as its denominator. Only add evidence
+// for unfiltered binary rates over complete two-column inputs. Keep the
+// raw rows so the model can check what a one means.
+json PromptCoach::groupRates(const std::string& request, const std::string& data, char delimiter) {
+    if (data.empty() || data.size() > 8192 || request.size() > 768 ||
+        (delimiter != ',' && delimiter != '\t')) return {};
+    static const std::regex metric(
+        R"(\b(?:each|every|per|by) ([a-z][a-z0-9_-]{0,38}) (?:followed by |and |with )?)"
+        R"((?:its |the )?([a-z][a-z0-9_-]{1,39}) (?:percentage|rate)\b)");
+    static const std::regex filter(
+        R"(\b(?:include|including|exclude|excluding|except|omit|ignore|only|filter|before|after|where|when|)"
+        R"(unless|if|without|among|weighted|share|overall|total|unique|distinct|not|zero|false|missing|skip)\b)");
+    const auto text = detail::lowerAscii(request);
+    std::smatch match;
+    if (!std::regex_search(text, match, metric) || std::regex_search(text, filter)) return {};
+    std::istringstream input(data);
+    std::string line;
+    std::getline(input, line);
+    const auto names = fields(line, delimiter);
+    if (names.size() != 2 || detail::lowerAscii(names[0]) != match[1].str()) return {};
+    const auto flag = detail::lowerAscii(names[1]);
+    const auto metricName = match[2].str();
+    if (flag == match[1].str() || (flag != metricName && flag != metricName + "ed" &&
+        flag != metricName + "ive" && flag != metricName + "d")) return {};
+    struct Rate { int ones = 0; int rows = 0; };
+    std::map<std::string, Rate> counts;
+    while (std::getline(input, line)) {
+        const auto row = fields(line, delimiter);
+        if (row.size() != 2 || (row[1] != "1" && row[1] != "0")) return {};
+        const auto group = detail::lowerAscii(row[0]);
+        if (group == "total" || group == "subtotal" || group == "na" || group == "null") return {};
+        auto& rate = counts[row[0]];
+        ++rate.rows;
+        rate.ones += row[1] == "1";
+        if (counts.size() > kMaxGroups) return {};
+    }
+    if (counts.size() < 2) return {};
+    json rates = json::object();
+    for (const auto& [key, value] : counts)
+        rates[key] = {{"ones", value.ones}, {"rows", value.rows}, {"percent", 100.0 * value.ones / value.rows}};
+    return {{"group", names[0]}, {"indicator", names[1]}, {"by_group", rates}};
 }
 
 }  // namespace gaia

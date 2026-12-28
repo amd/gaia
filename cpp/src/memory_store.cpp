@@ -1632,6 +1632,49 @@ std::int64_t routineHead(Database& db, const std::string& scope, const std::stri
     auto q = db.prepare("SELECT id FROM gaiacpp_routines WHERE scope=? AND task=? ORDER BY id DESC LIMIT 1");
     return q.bindAll(scope, key).step() ? q.columnInt64(0) : 0;
 }
+
+// Reserve 384 places for recently practiced workflows and at least 32 for
+// fresh examples. The other 96 are contested only when a new task arrives
+// at capacity. An older, checked tool can survive a burst of one-off work.
+// Reading just these candidates avoids parsing every skill on every turn.
+void trimRoutineLibrary(Database& db) {
+    auto q = db.prepare(R"SQL(
+        WITH heads AS (
+            SELECT MAX(id) AS latest,MAX(revision)>0 AND MAX(example)>0 AS trained
+            FROM gaiacpp_routines WHERE task<>'preference' GROUP BY scope,task
+        ), remaining AS (
+            SELECT latest,trained FROM heads WHERE (SELECT COUNT(*) FROM heads)>512
+            ORDER BY trained DESC,latest DESC LIMIT -1 OFFSET 384
+        )
+        SELECT latest,CASE WHEN trained THEN state ELSE NULL END
+        FROM remaining JOIN gaiacpp_routines ON id=latest
+        ORDER BY latest DESC LIMIT -1 OFFSET 32
+    )SQL");
+    std::vector<std::pair<std::int64_t, std::int64_t>> candidates;
+    while (q.step()) {
+        const auto id = q.columnInt64(0);
+        const auto raw = q.columnText(1);
+        int uses = 0;
+        if (!raw.empty()) {
+            const auto entry = json::parse(raw);
+            if (!entry.value("shadow", false) && !entry.value("retired", false) &&
+                entry.value("checks_passed", 0) > 0 && entry.value("recent", 0) >= 60)
+                uses = std::clamp(entry.value("reuses", 0), 0, 3);
+        }
+        // Use the journal's write order, never the machine clock. One use
+        // is worth one turnover of 512 x 8 use receipts. Cap that credit
+        // so even a very popular skill cannot keep its position forever.
+        const auto score = id - (3 - uses) * 512 * 8;
+        candidates.emplace_back(score, id);
+    }
+    std::sort(candidates.rbegin(), candidates.rend());
+    for (size_t i = 96; i < candidates.size(); ++i) {
+        // Remove the entire lineage together, including dependent links.
+        db.prepare("DELETE FROM gaiacpp_routines WHERE (scope,task) IN "
+                   "(SELECT scope,task FROM gaiacpp_routines WHERE id=?)")
+            .bindAll(candidates[i].second).execute();
+    }
+}
 }  // namespace
 
 bool MemoryStore::routineCurrent(const std::string& scope, const std::string& key, std::int64_t expected,
@@ -1726,26 +1769,7 @@ bool MemoryStore::saveRoutine(const std::string& scope, const std::string& key, 
     auto count = db_->prepare("SELECT COUNT(*) FROM gaiacpp_routines WHERE scope=? AND task=? AND example=1");
     if (count.bindAll(scope, key).step() && count.columnInt(0) > 12)
         db_->prepare("DELETE FROM gaiacpp_routines WHERE scope=? AND task=?").bindAll(scope, key).execute();
-    if (!expected) {
-        // A stream of unrelated one-off requests must not evict every
-        // practiced skill. Keep the 384 most recently used revisions with
-        // training evidence. The remaining 128+ places turn over by recency,
-        // so new work can still earn a second example even in a full library.
-        // Remove an entire history together, including dependent links.
-        db_->execute(R"SQL(
-            WITH heads AS (
-                SELECT scope,task,MAX(id) AS latest,MAX(revision)>0 AND MAX(example)>0 AS trained
-                FROM gaiacpp_routines WHERE task<>'preference' GROUP BY scope,task
-            ), practiced AS (
-                SELECT latest FROM heads WHERE trained ORDER BY latest DESC LIMIT 384
-            )
-            DELETE FROM gaiacpp_routines WHERE (scope,task) IN (
-                SELECT scope,task FROM heads
-                ORDER BY latest IN (SELECT latest FROM practiced) DESC,latest DESC
-                LIMIT -1 OFFSET 512
-            )
-        )SQL");
-    }
+    if (!expected) trimRoutineLibrary(*db_);
     tx.commit();
     return true;
 }

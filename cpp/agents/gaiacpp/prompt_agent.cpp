@@ -11,6 +11,8 @@
 
 #include "learning.h"
 #include "prompt_learning.h"
+#include "table_guidance.h"
+#include "text_util.h"
 
 namespace gaia {
 namespace fs = std::filesystem;
@@ -594,13 +596,24 @@ void GaiaAgent::coachLoop(const std::string& name, const json& args, json& resul
                 t.flags |= PromptCoach::Tabular;
                 if (turnStep() == 0 && t.active.id && usesLearnedActions()) {
                     auto projection = result;
-                    if (PromptCoach::summaryOnly(turnRequest()) &&
-                        (content.size() > 4096 || derived.at("all").at("rows").get<int>() > 128)) {
-                        projection["content"] = "Aggregate view of every row. For raw values use file_read with a line range.";
+                    if ((content.size() > 4096 || derived.at("all").at("rows").get<int>() > 128) &&
+                        PromptCoach::summaryOnly(turnRequest(), derived) &&
+                        detail::standardTableAdvice(result.value("note", ""))) {
+                        // The compact result already contains the requested quantities.
+                        // Avoid a second prose table or a conflicting suggestion to run
+                        // a script. A specific file_read warning keeps the original view.
+                        // Retain the evidence marker used by the numerical
+                        // answer checks, including a warning on unsupported zeros.
+                        projection["summary"] = "Totals for all " + derived.at("all").at("rows").dump() +
+                            " rows and single groups. Absent negative counts are zero. No cross-filters.";
+                        projection.erase("note");
+                        projection["content"] = "For raw rows use file_read with a line range.";
                         projection["aggregate_view"] = true;
+                        derived = PromptCoach::compactTotals(derived);
+                    } else {
+                        projection["scope"] = "All rows or one group at a time. Absent negative counts mean zero. No cross-filters.";
                     }
                     projection["aggregates"] = std::move(derived);
-                    projection["scope"] = "All rows or single groups. Absent negative counts mean zero. No cross-filters.";
                     if (options_.answerSchema.empty()) {
                         const auto hint = PromptCoach::outputGuidance(turnRequest());
                         if (!hint.empty()) projection["workflow_note"] = hint;
@@ -673,6 +686,16 @@ void GaiaAgent::coachLoop(const std::string& name, const json& args, json& resul
             if (wanted.size() == 1 || !other.empty()) {
                 result["workflow_note"] = hint;
                 t.advised = true;
+                if (wanted.size() == 1 && file.size() > 4) {
+                    const auto ext = detail::lowerAscii(file.substr(file.size() - 4));
+                    if (ext == ".csv" || ext == ".tsv") {
+                        auto rates = PromptCoach::groupRates(turnRequest(), result["content"].get_ref<const std::string&>(),
+                                                             ext == ".csv" ? ',' : '\t');
+                        if (!rates.empty() && result.dump().size() + rates.dump().size() + 64 <
+                            static_cast<size_t>((std::max)(0, config().toolResultCharLimit())))
+                            result["percent_one"] = std::move(rates);
+                    }
+                }
                 if (!other.empty() && turnStep() == 0 && PromptCoach::requestedReads(turnRequest()).size() == 2) {
                     const auto& current = result["content"].get_ref<const std::string&>();
                     std::set<std::string> unmatched;
