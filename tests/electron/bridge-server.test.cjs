@@ -1336,6 +1336,27 @@ describe("the browser's own view of the page's frames", () => {
     expect(located.at(-1)).toEqual(["DOM.getNodeForLocation", expect.objectContaining({ x: 50, y: 50 }), "s1"]);
   });
 
+  test("GAIA's cursor layer over the page doesn't hide the embedded page under it", async () => {
+    const { cdp } = await browserSees({
+      frames: { main: tree("M", `${PAGE}/`), s1: tree("W", `${WIDGET}/pay`, [], "M") },
+      boxes: { 101: { content: [100, 200, 400, 200, 400, 300, 100, 300], width: 300, height: 100 } },
+    });
+    const CURSOR_LAYER = 7;
+    const send = cdp.wc.debugger.sendCommand.getMockImplementation();
+    cdp.wc.debugger.sendCommand.mockImplementation((method, params = {}, sid) => {
+      if (method === "DOM.getNodeForLocation") {
+        if (sid) return Promise.resolve({ backendNodeId: 5, frameId: "W" });
+        // As in Chromium: true also hits elements with pointer-events: none.
+        return Promise.resolve({ backendNodeId: params.ignorePointerEventsNone ? CURSOR_LAYER : 101, frameId: "M" });
+      }
+      if (method === "DOM.describeNode") {
+        return Promise.resolve({ node: params.backendNodeId === 101 ? { nodeName: "IFRAME", frameId: "W" } : { nodeName: "DIV" } });
+      }
+      return send(method, params, sid);
+    });
+    await expect(cdp.landingOrigin(150, 250)).resolves.toBe(WIDGET);
+  });
+
   test("a point in the page itself, or in a blank frame it wrote, is the page's site", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`, [tree("B", "about:srcdoc", [], "M")]) },
@@ -1345,7 +1366,7 @@ describe("the browser's own view of the page's frames", () => {
     await expect(cdp.landingOrigin(150, 10)).resolves.toBe(PAGE);
   });
 
-  test("a point on a scrolled page adds layout viewport scroll offsets and ignores pointer-events:none", async () => {
+  test("a point on a scrolled page adds layout viewport scroll offsets", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`) },
       hits: { main: (x, y) => ({ backendNodeId: 5, frameId: "M", at: [x, y] }) },
@@ -1360,7 +1381,7 @@ describe("the browser's own view of the page's frames", () => {
     const located = cdp.wc.debugger.sendCommand.mock.calls.filter(([m]) => m === "DOM.getNodeForLocation");
     expect(located.at(-1)).toEqual([
       "DOM.getNodeForLocation",
-      expect.objectContaining({ x: 180, y: 1520, ignorePointerEventsNone: true }),
+      expect.objectContaining({ x: 180, y: 1520, ignorePointerEventsNone: false }),
     ]);
   });
 

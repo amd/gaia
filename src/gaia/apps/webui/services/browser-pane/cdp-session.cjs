@@ -395,9 +395,10 @@ class TabCdp {
       const vp = (metrics && (metrics.cssLayoutViewport || metrics.layoutViewport)) || {};
       const docX = x + (Number(vp.pageX) || 0);
       const docY = y + (Number(vp.pageY) || 0);
+      // Hit what a real click hits: GAIA's cursor layer covers the page and takes no clicks.
       const hit = await this.send(
         "DOM.getNodeForLocation",
-        { x: Math.round(docX), y: Math.round(docY), includeUserAgentShadowDOM: true, ignorePointerEventsNone: true },
+        { x: Math.round(docX), y: Math.round(docY), includeUserAgentShadowDOM: true, ignorePointerEventsNone: false },
         sessionId
       );
       const { node } = await this.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }, sessionId);
