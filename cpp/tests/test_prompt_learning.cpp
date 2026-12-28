@@ -801,6 +801,9 @@ TEST(LearningRoutine, AReviewCheckWaitsForTheSourceInsteadOfMatchingProseAndType
     templateCheck("const t = `Price \\${qty >= 5} or ${'a >= b'}`;", false);
     templateCheck("const t = `Price ${value /* } >= 5 */} compare >= 3 here`;", false);
     templateCheck("const t = `Price ${/}/.test(v)} compared >= 5`;", false);
+    templateCheck("type R = Pick<Options, 'name' | 'id'> | undefined;", false);
+    templateCheck("type T = Pick<Options, 'name'> & Other;", false);
+    templateCheck("const smaller = input < limit && value > 0;", true);
     std::string nested = "qty >= 5";
     for (int i = 0; i < 10; ++i) nested = "`${" + nested + "}`";
     templateCheck(nested, false);
@@ -2634,6 +2637,107 @@ TEST(LearningRoutine, ACorrectToolChecksNewRelationshipsOnceAndVeryWideRowsEvery
             EXPECT_EQ(stats.at("local"), local);
             if (i >= 5 && !local) EXPECT_EQ(stats.at("event"), "audit_passed");
         }
+    }
+}
+
+TEST(LearningRoutine, AChangeInWhichRowsSortTogetherRequiresIndependentEvidence) {
+    // Both columns rise then fall and the first column stays smaller.
+    // Only the relative order of non-neighboring rows changes.
+    for (bool sound : {false, true}) {
+        LiveAgent x;
+        x.options.autoSkills = true;
+        for (int i = 1; i <= 7; ++i) {
+            const auto id = "ranking-" + std::to_string(i);
+            auto agent = x.agent(id);
+            json rows = json::array();
+            for (int j : {1,3,2}) {
+                rows.push_back({{"delay", 10*i+j}, {"fare", 100*i + (i < 6 || j == 3 ? j : 3-j)}});
+            }
+            const auto q = "Report the fare for the shortest delay. Return only JSON. Data: " + rows.dump();
+            const auto expected = std::to_string(100*i + (i < 6 ? 1 : 2));
+            if (i == 3) {
+                const std::string key = sound ? "delay" : "fare";
+                x.mock.pushResponse(requestTool("build_transform", {{"code",
+                    "local best=input[1] for _,r in ipairs(input) do if r." + key +
+                    "<best." + key + " then best=r end end return best.fare"}}));
+            }
+            const bool local = i == 5 || (sound && i == 7);
+            if (!local) x.mock.pushResponse(answer(expected));
+            const auto reply = agent->processQuery(q);
+            ASSERT_EQ(reply.at("status"), "success");
+            EXPECT_EQ(reply.at("result"), expected);
+            agent->rememberTurn(id, q, reply.at("result"), {{"steps",1},{"tokens",110},{"elapsed",2.6}});
+            const auto stats = agent->routineStats();
+            EXPECT_EQ(stats.at("local"), local);
+            if (i == 6) {
+                EXPECT_TRUE(stats.at("audit").get<bool>());
+                EXPECT_EQ(stats.at("event"), sound ? "audit_passed" : "withdrawn");
+            }
+        }
+    }
+}
+
+TEST(LearningRoutine, OneTableCannotTeachAnotherToIgnoreAChangeOfSortKey) {
+    // A ticket number and a day can sort together despite different
+    // types. The second table has always disagreed about the order.
+    for (bool nested : {false,true}) {
+        LiveAgent x;
+        x.options.autoSkills = true;
+        for (int i = 1; i <= 6; ++i) {
+            const auto id = "ticket-" + std::to_string(i);
+            auto agent = x.agent(id);
+            const auto table = [&](bool flip) {
+                json rows = json::array();
+                for (int j : {1,3,2}) {
+                    rows.push_back({{"ticket",10*i+j},
+                                    {"day","2026-12-0" + std::to_string(flip && j < 3 ? 3-j : j)}});
+                }
+                return rows;
+            };
+            const auto data = nested ? json::array({table(i == 6), table(true)}) : table(i == 6);
+            const auto q = std::string(nested ? "In the first batch, " : "") +
+                "return the ticket number for the earliest day. Return only JSON. Data: " + data.dump();
+            const auto expected = std::to_string(10*i + (i < 6 ? 1 : 2));
+            if (i == 3) {
+                const std::string source = nested ? "input[1]" : "input";
+                x.mock.pushResponse(requestTool("build_transform", {{"code",
+                    "local low=1000 for _,r in ipairs(" + source + ") do low=math.min(low,r.ticket) end return low"}}));
+            }
+            if (i != 5) x.mock.pushResponse(answer(expected));
+            const auto reply = agent->processQuery(q);
+            ASSERT_EQ(reply.at("status"), "success");
+            EXPECT_EQ(reply.at("result"), expected);
+            agent->rememberTurn(id, q, reply.at("result"), {{"steps",1},{"tokens",110},{"elapsed",2.6}});
+            EXPECT_EQ(agent->routineStats().at("local"), i == 5);
+            if (i == 6) EXPECT_EQ(agent->routineStats().at("event"), "withdrawn");
+        }
+    }
+}
+
+TEST(LearningRoutine, RepeatedLabelsCanStopDescribingTheSameGroups) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    for (int i = 1; i <= 6; ++i) {
+        const auto id = "groups-" + std::to_string(i);
+        auto agent = x.agent(id);
+        // Both groups repeat and have unrelated sort order throughout.
+        // In the final batch two vendors share one department.
+        const json rows = json::array({
+            {{"dept", "b"}, {"vendor", "x"}, {"cost", i}},
+            {{"dept", "a"}, {"vendor", "z"}, {"cost", 20}},
+            {{"dept", "c"}, {"vendor", "y"}, {"cost", 11}},
+            {{"dept", "b"}, {"vendor", i < 6 ? "x" : "y"}, {"cost", 1}}});
+        const auto q = "Total costs in the first department listed. Return only JSON. Data: " + rows.dump();
+        if (i == 3) x.mock.pushResponse(requestTool("build_transform", {{"code",
+            "local t=0 for _,r in ipairs(input) do if r.vendor==input[1].vendor then t=t+r.cost end end return t"}}));
+        const auto expected = std::to_string(i+1);
+        if (i != 5) x.mock.pushResponse(answer(expected));
+        const auto reply = agent->processQuery(q);
+        ASSERT_EQ(reply.at("status"), "success");
+        EXPECT_EQ(reply.at("result"), expected);
+        agent->rememberTurn(id, q, reply.at("result"), {{"steps",1},{"tokens",110},{"elapsed",2.6}});
+        EXPECT_EQ(agent->routineStats().at("local"), i == 5);
+        if (i == 6) EXPECT_EQ(agent->routineStats().at("event"), "withdrawn");
     }
 }
 

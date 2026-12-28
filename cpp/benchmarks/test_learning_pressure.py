@@ -18,7 +18,14 @@ from learning_endurance import MARKER
 from learning_eval import ScriptReceipts, indexed_passages
 from learning_everyday import EverydayCase
 from learning_evidence import checkpoints
-from learning_interference import BOUNDARIES, CASES, record_cases, regular, variation
+from learning_interference import (
+    BOUNDARIES,
+    CASES,
+    ranking_cases,
+    record_cases,
+    regular,
+    variation,
+)
 from learning_lifetime import (
     RULES,
     command_scenario,
@@ -754,6 +761,84 @@ class Pressure(unittest.TestCase):
                 for s in ("without", "if ", "..", "only ", "by file size", "after ")
             ):
                 self.assertEqual(files, [])
+
+    def test_sort_stream_keeps_distinct_source_rows_and_mixed_types(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "learning_interference.RANK_COLUMNS", (("trips", "n", "day", int, str),)
+            ),
+        ):
+            root = Path(tmp)
+            path = root / "trips.csv"
+            path.write_text(
+                "n,day\n,ignored\n1,abc\n1,duplicate\n2,abc\n"
+                + "".join(f"{i},date-{(17*i)%241:03}\n" for i in range(3, 241)),
+                encoding="utf8",
+            )
+            a = ranking_cases(root, stream=True)
+            b = ranking_cases(root, second=True, stream=True)
+            k = "n-by-day"
+            self.assertEqual(a[1][k][0][0], {"n": 1, "day": "abc"})
+            self.assertEqual(a[1][k][0][1]["n"], 3)
+            self.assertEqual(a[1][k][-1][-1]["n"] + 1, b[1][k][0][0]["n"])
+            self.assertEqual(len(a[1][k]), 28)
+            self.assertEqual(len(b[1][k]), 28)
+            self.assertEqual(a[2][k], [])
+            for group in (a, b):
+                for batch in group[1][k]:
+                    self.assertEqual(len({r["day"] for r in batch}), 3)
+                    self.assertEqual(len({r["n"] for r in batch}), 3)
+            name, ref, bad, good, shift = ranking_cases(root)[0][k]
+            self.assertNotEqual(ref(shift), sorted(r["n"] for r in shift))
+            self.assertNotEqual(bad, good)
+            path.write_text("n,day\n2,a\n", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "Insufficient unambiguous"):
+                ranking_cases(root, stream=True)
+
+    def test_sort_key_confusion_hides_between_nonadjacent_rows(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "learning_interference.RANK_COLUMNS",
+                (("flights", "actual", "scheduled", int, int),),
+            ),
+        ):
+            root = Path(tmp)
+            path = root / "flights.csv"
+            original = {(501 + i, (17 * i) % 239 + 1) for i in range(239)}
+            path.write_text(
+                "actual,scheduled\n"
+                + "".join(f"{x},{y}\n" for x, y in sorted(original)),
+                encoding="utf8",
+            )
+            first, second = ranking_cases(root), ranking_cases(root, True)
+            self.assertEqual(first[3], second[3])
+            self.assertEqual(len(first[0]), 2)
+            for name, (_, oracle, wrong, fixed, shift) in first[0].items():
+                field, key = name.split("-by-")
+                self.assertIn("x." + field + "<", wrong)
+                self.assertIn("x." + key + "<", fixed)
+                self.assertEqual(shift, first[2][name][0])
+                seen = set()
+                for part in (1, 2):
+                    for batch in first[part][name] + second[part][name]:
+                        self.assertEqual(len(batch), 3)
+                        for row in batch:
+                            source = (row["actual"], row["scheduled"])
+                            self.assertIn(source, original)
+                            self.assertNotIn(source, seen)
+                            seen.add(source)
+                        for f in (field, key):
+                            self.assertLess(batch[0][f], batch[1][f])
+                            self.assertLess(batch[2][f], batch[1][f])
+                        self.assertEqual(
+                            oracle(batch) == sorted(r[field] for r in batch), part == 1
+                        )
+                self.assertEqual(len(seen), 84)
+            path.write_text("actual,scheduled\n2,1\n", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "distinct ranked"):
+                ranking_cases(root)
 
     def test_correlated_records_change_only_the_field_relationship(self):
         with (

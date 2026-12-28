@@ -361,7 +361,7 @@ bool hasComparison(const std::string& code, bool python) {
             const auto prev = code.find_last_not_of(" \t", i - 1);
             const auto next = code.find_first_not_of(" \t", i + 1);
             if (prev != code.npos && next != code.npos && code[prev] != '/' &&
-                code[next] != '/' && code[next] != '{') return true;
+                code[next] != '/' && code[next] != '{' && code[next] != '|' && code[next] != '&') return true;
         }
     }
     return false;
@@ -1057,6 +1057,15 @@ struct InputRange {
     size_t pairs = 0;
     bool incomplete = false;
 
+    void record(const std::string& path, const Fields& key, unsigned flags) {
+        auto [entry, added] = relations[path].try_emplace(key, 0u);
+        if (added && ++pairs > 512) {
+            incomplete = true;
+            return;
+        }
+        entry->second |= flags;
+    }
+
     void observeRow(const json& row, const std::string& path) {
         if (row.size() < 2 || incomplete) return;
         // Bound both the work per record and the number of pairs over
@@ -1065,22 +1074,84 @@ struct InputRange {
             incomplete = true;
             return;
         }
-        auto& fields = relations[path];
         for (auto left = row.begin(); left != row.end(); ++left) {
             if (!left->is_primitive() || left->is_null()) continue;
             auto right = left;
             while (++right != row.end()) {
                 const bool numbers = left->is_number() && right->is_number();
                 if (!numbers && left->type() != right->type()) continue;
-                const Fields key{left.key(), right.key()};
-                auto [entry, added] = fields.try_emplace(key, 0u);
-                if (added && ++pairs > 512) {
-                    incomplete = true;
-                    return;
-                }
                 // For text and booleans only equality matters. A change
                 // of alphabetical order alone is common in real records.
-                entry->second |= *left == *right ? 1u : numbers && *left > *right ? 2u : 4u;
+                record(path, {left.key(), right.key()}, *left == *right ? 1u : numbers && *left > *right ? 2u : 4u);
+                if (incomplete) return;
+            }
+        }
+    }
+
+    // If two fields have always sorted (or grouped) the same records
+    // together, examples cannot tell which field a program used. Look
+    // for the first split, even if it involves non-adjacent rows. Keep
+    // only deviations from an exact relationship. Once columns have
+    // varied independently, ordinary reshuffling needs no extra check.
+    enum : unsigned { OrderDiffers = 8, ReverseDiffers = 16, GroupsDiffer = 32 };
+
+    void observeOrder(const json& rows, const std::string& path) {
+        if (incomplete || rows.size() < 2 || !rows.front().is_object()) return;
+        if (rows.front().size() < 2) return;
+        struct Order {
+            std::vector<size_t> rank, group;
+            size_t highest = 0;
+        };
+        std::map<std::string, Order> columnsByName;
+        const auto& first = rows.front();
+        for (auto it = first.begin(); it != first.end(); ++it) {
+            if (!it->is_primitive() || it->is_null()) continue;
+            // Restrict the comparison to fields present and comparable
+            // in every row. Never compare across two nested lists.
+            std::vector<std::pair<const json*, size_t>> sorted;
+            for (const auto& row : rows) {
+                const auto value = row.find(it.key());
+                if (value == row.end() || (value->type() != it->type() &&
+                    !(value->is_number() && it->is_number()))) break;
+                sorted.emplace_back(&*value, sorted.size());
+            }
+            if (sorted.size() != rows.size()) continue;
+            std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+                return *a.first < *b.first;
+            });
+            auto& order = columnsByName[it.key()];
+            order.rank.resize(rows.size());
+            order.group.resize(rows.size());
+            size_t group = 0;
+            for (size_t i = 0; i < sorted.size(); ++i) {
+                if (i && *sorted[i - 1].first != *sorted[i].first) {
+                    group = i;
+                    ++order.highest;
+                }
+                order.rank[sorted[i].second] = order.highest;
+                // The first original row with this value identifies a
+                // group even when labels or their alphabetical order vary.
+                order.group[sorted[i].second] = sorted[group].second;
+            }
+        }
+        // The two keys can have different types (a date string and
+        // a numeric ticket number, for example). Only ranks are compared.
+        for (auto l = columnsByName.begin(); l != columnsByName.end(); ++l) {
+            auto r = l;
+            while (++r != columnsByName.end()) {
+                const auto& a = l->second;
+                const auto& b = r->second;
+                unsigned changes = 0;
+                if (a.group != b.group) changes |= GroupsDiffer;
+                if (a.rank != b.rank) changes |= OrderDiffers;
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    if (a.rank[i] + b.rank[i] != b.highest) {
+                        changes |= ReverseDiffers;
+                        break;
+                    }
+                }
+                record(path, {l->first, r->first}, changes);
+                if (incomplete) return;
             }
         }
     }
@@ -1092,6 +1163,8 @@ struct InputRange {
             unsigned direction = 0;
         };
         std::map<std::string, Series> series;
+        // Keep sibling lists separate even when their shapes match.
+        std::string position;
         const auto visit = [&](const auto& self, const json& value, const std::string& path) -> void {
             if (value.is_object()) {
                 observeRow(value, path);
@@ -1103,7 +1176,14 @@ struct InputRange {
             if (value.is_array()) {
                 c.shortest = (std::min)(c.shortest, value.size());
                 c.longest = (std::max)(c.longest, value.size());
-                for (const auto& item : value) self(self, item, path + "[]");
+                const auto child = path + "[]";
+                const auto prefix = position.size();
+                for (size_t i = 0; i < value.size(); ++i) {
+                    if (value[i].is_structured()) position += "[" + std::to_string(i) + "]";
+                    self(self, value[i], child);
+                    position.resize(prefix);
+                }
+                observeOrder(value, child + position);
                 return;
             }
             if (value.is_boolean()) {

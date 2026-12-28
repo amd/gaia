@@ -519,6 +519,7 @@ draw();
 <tr><td><a href="#code-hints">A coding reminder appears on the wrong file</a></td><td class="gain">47.7% → 99.9% correct in two other projects</td><td>Gaia stopped spending the reminder on documentation. It missed two sorts and gave one unnecessary reminder on code.</td></tr>
 <tr><td><a href="#which-check">Several habits fit the same code</a></td><td class="gain">25% → 75% correct on real issues (+50 points)</td><td>After 36 real edits Gaia chose well on 27 of 36 unfamiliar issues. Adding 28,610 older chats changed none of those decisions. It still missed nine useful checks.</td></tr>
 <tr><td><a href="#active-chat">An old file looks just like the current one</a></td><td class="gain">50.1% → 100% correct (+49.9 points)</td><td>Across 349 deliberately confusing file pairs, the revision sent no reminder to the wrong file. Active chat history still costs tokens. The opening instructions stayed the same size.</td></tr>
+<tr><td><a href="#sorting-confusion">Two ways of sorting used to agree</a></td><td class="gain">144 wrong local answers → 0</td><td>Sorting by the wrong field worked throughout practice. The new check detected all 48 changes. On 1,152 ordinary requests, it required two extra calls.</td></tr>
 <tr><td><a href="#field-confusion">A familiar file changes meaning</a></td><td class="gain">72 wrong shortcuts → 0</td><td>Gaia rechecks a suspect shortcut when previously linked columns stop agreeing. A different kind of change can still escape that check.</td></tr>
 <tr><td><a href="#skill-evidence">A well-used skill looks like a new one</a></td><td class="gain">0 of 5 → 5 of 5 counts correct</td><td>All five used to show 12 supporting chats. The ranking now distinguishes 4,096 chats from 256 with no extra history saved.</td></tr>
 <tr><td><a href="#ranking-cost">Counting old uses gets slow</a></td><td class="gain">2,492 ms → 116 ms (95.3% less time)</td><td>With a million links between chats and skills, a new library can count the links directly. Older libraries need to check for duplicates.</td></tr>
@@ -577,6 +578,31 @@ draw();
 <details><summary>What is compared, and what can still fool it?</summary><div class="text">
 <p>Gaia checks whether two values in the same record used to be equal. For numbers, it also remembers which was larger while replaying the examples. It keeps these comparisons only during the check. A row with over 24 fields or more than 512 distinct field pairs across the data needs an independent answer. New patterns beyond six saved examples can require repeated checks.</p>
 <p>This catches a changed relationship between two fields. A tax calculation could still be wrong because of a combination of three fields. A wrong model answer could also agree with a wrong tool. A trusted external check remains important for consequential decisions.</p>
+</div></details>
+</article>
+<article class="box pad space" id="sorting-confusion">
+<p class="kicker">Sorting real public records · controlled answers and repairs</p>
+<h3>What if two columns usually put records in the same order?</h3>
+<p class="takeaway"><b>Gaia caught the wrong sort key at the first change in all 48 trials.</b> Previously it returned 144 wrong answers across three changed batches. In a separate run with 1,152 ordinary requests, Gaia asked for two extra checks. Both versions answered all 1,152 correctly with a scripted responder.</p>
+<figure class="lesson-path" aria-label="Example using the recorded and scheduled departures of three flights">
+<div><small>What you asked</small><b>Sort by actual departure</b><p>Show scheduled times, in the order the planes really left. During practice, sorting by the schedule happened to work too.</p></div>
+<div><small>First plane</small><b>8:14 → show 8:10</b><p>This plane left four minutes late. The old program would put the 8:00 flight first.</p></div>
+<div><small>Second plane</small><b>8:41 → show 8:00</b><p>A longer delay moved the earlier flight into second place. The 16:44 flight still came last.</p></div>
+<div><small>What Gaia checks</small><b>Did the order split?</b><p>Gaia sees that the sort orders now differ. It asks for an answer without showing the program’s prediction. A mismatch stops reuse.</p></div>
+</figure>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Same requests in each run</th><th>Earlier checks</th><th>Same types only</th><th>All tested types</th><th>Change from start</th></tr></thead><tbody>
+<tr><td>Bad sort caught on first change</td><td>0 / 48</td><td>36 / 48</td><td>48 / 48</td><td class="gain">+100 points</td></tr>
+<tr><td>Wrong answers returned locally</td><td>144</td><td>36</td><td>0</td><td class="gain">100% fewer</td></tr>
+<tr><td>Correct answers starting with a flawed tool</td><td>240 / 384</td><td>348 / 384</td><td>384 / 384</td><td class="gain">+37.5 points</td></tr>
+<tr><td>Correct tools rechecked on the first change</td><td>0 / 48</td><td>36 / 48</td><td>48 / 48</td><td class="loss">48 extra calls</td></tr>
+<tr><td>Next three batches answered locally by correct tools</td><td>144 / 144</td><td>144 / 144</td><td>144 / 144</td><td>Unchanged</td></tr>
+</tbody></table></div>
+<details><summary>How much did this cost on ordinary work? Where can it still fail?</summary><div>
+<p>We took records in source order from <a href="https://github.com/tidyverse/nycflights13">NYC flights and weather</a> and <a href="https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9">NYC 311</a>, skipping missing or tied keys. For each of 24 jobs on two slices, Gaia practiced on four batches and handled 24 more. It restarted every four batches. These examples could disagree from the start.</p>
+<p><b>1,030 → 1,028 local answers out of 1,152.</b> Total checks, including routine checks, rose from 122 to 124. The two new checks concerned scheduled and actual arrivals. Messages to the responder grew 1.6%, from 2,032,172 to 2,065,482 bytes. The combined skill records grew 0.6%, from 266,390 to 267,992 bytes. These sizes exclude the transcripts and the rest of the database. This measures the cost of asking again, separate from live token use and speed.</p>
+<p>For the trap we deliberately selected records where the wrong key worked four times, then failed. We tested answers with both flawed and correct programs, using 1,152 saved chats in 36 processes per version. A scripted responder supplied both the replacement and expected answers. In all 48 trials the replacement passed another check and answered the final changed batch locally.</p>
+<p>Comparing just numbers with numbers missed cases like a ticket number and its closing date. Gaia now compares the positions of the rows, including ties, and checks whether groups still contain the same rows. It treats separate tables in the same request separately. It rebuilds this information during a check. No new list of positions is saved or sent to the model.</p>
+<p>Once two fields have varied independently, a new ordering alone may no longer look unusual. Missing fields, rules involving several columns and mistakes shared by the tool and the model can still fool the check. Independent tests matter.</p>
 </div></details>
 </article>
 <article class="box pad space" id="bad-shortcuts">

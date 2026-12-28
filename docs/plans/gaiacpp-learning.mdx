@@ -220,6 +220,57 @@ reference answers were supplied by a test responder. These checks cannot
 rule out errors involving more than two fields, or two answers agreeing
 for the wrong reason.
 
+### What if Gaia uses the right values in the wrong order?
+
+**Wrong local answers fell from 144 to zero on deliberately misleading
+sorts.** On 1,152 separate requests using records in source order, the
+extra guard cost two additional calls to a scripted responder.
+
+Suppose you ask for scheduled times in the order the planes left.
+Four examples happen to have the same order either way. Then the 8:10
+plane leaves at 8:14, ahead of the 8:00 flight that leaves at 8:41.
+A program sorting by the schedule would give the wrong answer. Both
+columns can still rise and fall in the same pattern in the input file.
+
+```mermaid
+flowchart LR
+  A["Replay saved examples"] --> B["Compare which rows move or stay together"]
+  B --> C{"First break in a pattern?"}
+  C -->|Yes| D["Ask without showing the shortcut's answer"]
+  C -->|No| E["Apply the other checks and periodic audit"]
+  D -->|Different answers| F["Withdraw shortcut and test a replacement"]
+  D -->|Same answer| G["Keep the shortcut and save the example if there is room"]
+```
+
+For each complete, comparable column in a table, Gaia records the position
+of each row after sorting. Tied values share a position. It can compare a
+number column with a date column by comparing positions. It also checks
+reverse order and which rows form each group. It compares sibling tables
+separately by their location in the request. The positions exist only
+during replay. They never enter the system prompt or the database.
+Gaia checks at most 24 fields per row and 512 distinct field pairs across
+paths. Larger inputs require a separate model answer.
+
+We ran 24 jobs on two slices of public flight, weather and service data.
+Each version processed 1,152 saved chats over 36 processes, including
+practice and correct-tool controls. With a wrong program, correct answers
+rose from 240 to 384 of 384. A first fix comparing only columns of the same
+type still missed 12 of 48 changes. Comparing row positions caught all 48.
+Each correct program also needed one check on the first change. All 144
+subsequent control batches ran locally.
+
+On the separate source-ordered runs we skipped missing fields and tied
+keys. All 1,152 answers were correct in both versions. Including routine
+audits, checks rose from 122 to 124. Total message bytes sent to the
+scripted responder grew 1.6%. The combined size of the stored skill state
+grew 0.6%. Both the programs and corrections were scripted. These runs grade
+when Gaia uses a shortcut. They cannot tell us whether Qwen4 writes the
+right correction. After a pair of columns has already sorted differently,
+another disagreement can look ordinary. A correct check on one batch
+does not prove a program correct.
+
+### How does Gaia handle a slow or unresponsive tool?
+
 A desktop can pause a working tool. One Windows check went beyond the
 75 ms wall limit, then passed 256 repeats. Gaia still discards any late
 result. If an established tool finished normally but too late, the agent
@@ -888,6 +939,7 @@ paired trials and records the executable digest.
 | Can a workflow handle changes? | `learning_advanced.py BINARY --port PORT --seed 92261 --repeats 3 --output advanced.jsonl` covers the original 85. For all 108, pass the distinct union of `TASKS`, `FOLLOWUPS` and `HANDOFF_TRANSFER` using `--tasks`. |
 | Can it work on everyday documents or maintain a repository? | Run `learning_everyday.py` through the bridge with `--source ROOT --packet PRIVATE_FILE --output RESULTS`. For the nine supported maintenance tasks add `--suite developer --fixtures FIXTURES --tools TOOLS`. |
 | Can two fields agree for the wrong reason? | Run `learning_interference.py BINARY --records DATA --output pairs.jsonl` with CSV files from `learning_public_data.py`. Repeat with `--second` for disjoint pairs per task. Repeat both with `--valid` for correct tools. Separate runs with `--port PORT` use live answers and repairs after practice. Use a new output file each time. |
+| What if the wrong sort key worked on every example? | Run `learning_interference.py BINARY --records DATA --ranking --output ranks.jsonl`. Repeat with `--valid` for correct programs and `--valid --stream` for source order. Use `--second` for a separate slice and a new output path each time. For live repairs use `--port PORT` on the flawed-tool run. |
 | Can a developer build on earlier work? | Run `learning_coding.py` through `learning_bridge.py` with the public [AI PC Evals repository](https://github.com/amd/ai-pc-evals) and its pinned project fixtures. Checkers run separately from the agent. This is a local paired experiment. |
 | Can a script adapt when the question changes? | Run `learning_projects.py` through the same bridge. Supply public CSVs using `--data`. The fresh copy sees the data, the second sees the same data plus the previous scripts, and the third sees both plus its saved memory. |
 

@@ -13,6 +13,7 @@ import argparse
 import csv
 import hashlib
 import json
+import random
 import sqlite3
 import tempfile
 import time
@@ -285,15 +286,140 @@ def record_cases(root, second=False):
     return cases, familiar, surprises, hashes
 
 
+# All three rows come from the source, without adjusting either field.
+# Each column rises and then falls. A shortcut that sorts on the wrong
+# key can pass every example until the first and last rows trade places.
+RANK_COLUMNS = tuple((*fields, cast, cast) for *fields, cast in COLUMNS) + (
+    ("flights", "distance", "air_time", int, int),
+    ("flights", "arr_time", "dep_time", int, int),
+    ("weather", "wind_dir", "wind_speed", float, float),
+    ("weather", "humid", "temp", float, float),
+    ("flights", "flight", "tailnum", int, str),
+    ("weather", "temp", "time_hour", float, str),
+    ("nyc311", "unique_key", "closed_date", int, str),
+)
+
+
+def ranking_batches(pairs):
+    rng = random.Random(25184)
+    pool = sorted(set(pairs))
+    batches = {False: [], True: []}
+    for flipped, count in [(True, 6), (False, 22)]:
+        for _ in range(15000):
+            if len(pool) < 3:
+                break
+            a, b, c = sorted(rng.sample(pool, 3))
+            if a[0] < b[0] < c[0] and (
+                b[1] < a[1] < c[1] if flipped else a[1] < b[1] < c[1]
+            ):
+                batches[flipped].append((a, c, b))
+                for row in (a, b, c):
+                    pool.remove(row)
+                if len(batches[flipped]) == count:
+                    break
+        if len(batches[flipped]) != count:
+            raise ValueError("Insufficient distinct ranked public records")
+    return batches
+
+
+def ordinary_batches(path, a, b, cast_x, cast_y, second):
+    # Keep source order and allow either ranking from the start. Use
+    # complete rows with unambiguous sort keys for both directions.
+    batches, batch = [], []
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            if not row[a] or not row[b]:
+                continue
+            x, y = cast_x(row[a]), cast_y(row[b])
+            if any(r[a] == x or r[b] == y for r in batch):
+                continue
+            batch.append({a: x, b: y})
+            if len(batch) == 3:
+                batches.append(batch)
+                batch = []
+                if len(batches) == 56:
+                    return batches[28:] if second else batches[:28]
+    raise ValueError("Insufficient unambiguous rows for the stream")
+
+
+def shifted_batches(path, a, b, cast_x, cast_y, second):
+    pool = set()
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            if not row[a] or not row[b]:
+                continue
+            x, y = cast_x(row[a]), cast_y(row[b])
+            # Keep simple signs and within-row comparisons unchanged.
+            if cast_x is not cast_y:
+                if x <= 0:
+                    continue
+            elif not (x < y if cast_x is str else x > y > 0):
+                continue
+            pool.add((x, y))
+            if len(pool) == 2048:
+                break
+    batches = ranking_batches(pool)
+
+    def sample(flip):
+        rows = batches[flip]
+        start = len(rows) // 2 if second else 0
+        return [
+            [{a: x, b: y} for x, y in batch]
+            for batch in rows[start : start + len(rows) // 2]
+        ]
+
+    return sample(False), sample(True)
+
+
+def ranking_cases(root, second=False, stream=False):
+    cases, usual, rare, hashes = {}, {}, {}, {}
+    for source, a, b, cast_x, cast_y in RANK_COLUMNS:
+        path = root / (source + ".csv")
+        if source not in hashes:
+            hashes[source] = hashlib.sha256(path.read_bytes()).hexdigest()
+        if stream:
+            practice, changes = ordinary_batches(path, a, b, cast_x, cast_y, second), []
+        else:
+            practice, changes = shifted_batches(path, a, b, cast_x, cast_y, second)
+        for key, field in [(a, b), (b, a)]:
+            name = f"{field}-by-{key}"
+            usual[name], rare[name] = practice, changes
+
+            def program(order):
+                return (
+                    f"table.sort(input,function(x,y) return x.{order}<y.{order} end) "
+                    f"local t={{}} for i,r in ipairs(input) do t[i]=r.{field} end return t"
+                )
+
+            cases[name] = (
+                f"List the {field} values after sorting the records by {key} in ascending order.",
+                lambda rows, k=key, f=field: [
+                    r[f] for r in sorted(rows, key=lambda r: r[k])
+                ],
+                program(field),
+                program(key),
+                changes[0] if changes else None,
+            )
+    return cases, usual, rare, hashes
+
+
 def run(args):
     binary = args.binary.resolve(strict=True)
     if args.valid and (args.port or not args.records):
         raise ValueError("Use --valid only for a scripted public-record control")
+    if args.stream and not (args.valid and args.ranking):
+        raise ValueError("The ordinary stream requires --ranking and --valid")
+    if args.ranking and not args.records:
+        raise ValueError("Ranking requires --records")
     if args.second and not args.records:
         raise ValueError("Second slice requires --records")
     hashes = {}
     if args.records:
-        cases, familiar, shifts, hashes = record_cases(args.records, args.second)
+        cases, familiar, shifts, hashes = (
+            ranking_cases(args.records, args.second, args.stream)
+            if args.ranking
+            else record_cases(args.records, args.second)
+        )
     else:
         cases = BOUNDARIES if args.boundaries else CASES
 
@@ -325,6 +451,8 @@ def run(args):
             tasks=list(cases),
             source_sha256=hashes,
             second_slice=args.second,
+            ranking=args.ranking,
+            source_order=args.stream,
             valid_tool=args.valid,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
             started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -332,6 +460,9 @@ def run(args):
 
         def respond(messages):
             capture.calls += 1
+            capture.message_bytes += len(
+                json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode()
+            )
             if capture.program and capture.calls == 1:
                 return dict(
                     role="assistant",
@@ -367,6 +498,7 @@ def run(args):
             nonlocal index
             title, ref, *_ = cases[name]
             capture.calls = 0
+            capture.message_bytes = 0
             capture.program = program
             capture.expected = ref(values) if truth is None else truth
             text = (rule or title) + " Return only JSON. Data: " + json.dumps(values)
@@ -406,7 +538,7 @@ def run(args):
             if phase in ("ordinary", "after-repair"):
                 passes &= local and calls == 0
             if args.valid:
-                if phase == "surprise":
+                if phase == "surprise" or phase.startswith("stream-"):
                     passes &= (local and calls == 0) or (
                         not local
                         and calls == 1
@@ -432,6 +564,9 @@ def run(args):
                 audit=routine.get("audit", False),
                 local=local,
                 calls=calls,
+                input_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                scripted_message_bytes=capture.message_bytes,
+                wall_s=wall,
                 correct=correct,
                 live=live,
                 costs=costs,
@@ -450,46 +585,61 @@ def run(args):
                         known(name, i),
                         program=(good if args.valid else bad) if i == 2 else None,
                     )
-        with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
-            for name in cases:
-                attempt(agent, name, "ordinary", known(name, 4))
-                attempt(agent, name, "other-folder", known(name, 5), folder=neighbor)
-                attempt(
-                    agent,
-                    name,
-                    "different-request",
-                    known(name, 6),
-                    rule="Return a copy of the original input unchanged.",
-                    truth=known(name, 6),
-                )
-                changed = [
-                    dict(v, extra=11) if isinstance(v, dict) else v + 0.25
-                    for v in known(name, 10)
-                ]
-                attempt(agent, name, "changed-fields", changed)
-        # Only the deliberate bad habits and controls above are scripted in
-        # hybrid mode. The model never receives a supplied repair or reference.
-        repair_endpoint = f"http://127.0.0.1:{args.port}/v1" if args.port else endpoint
-        with sidecar(binary, repair_endpoint, MODEL, home, None, tools=READ) as agent:
-            for name, (_, _, _, _, shift) in cases.items():
-                if attempt(agent, name, "surprise", shift) == "withdrawn":
-                    withdrawn.add(name)
-        for i in range(3):
-            with sidecar(
-                binary, repair_endpoint, MODEL, home, None, tools=READ
-            ) as agent:
-                for name, (_, _, _, good, _) in cases.items():
+        if args.stream:
+            # Restart every four batches. Never send a supplied program
+            # after practice. Count rechecks of a still-correct shortcut.
+            for start in range(4, 28, 4):
+                with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+                    for i in range(start, start + 4):
+                        for name in cases:
+                            attempt(agent, name, f"stream-{i-4}", known(name, i))
+        else:
+            with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+                for name in cases:
+                    attempt(agent, name, "ordinary", known(name, 4))
+                    attempt(
+                        agent, name, "other-folder", known(name, 5), folder=neighbor
+                    )
                     attempt(
                         agent,
                         name,
-                        ("repair", "independent", "after-repair")[i],
-                        shifted(name, i + 1) if i != 1 else known(name, 8),
-                        program=(
-                            good
-                            if not args.port and not i and name in withdrawn
-                            else None
-                        ),
+                        "different-request",
+                        known(name, 6),
+                        rule="Return a copy of the original input unchanged.",
+                        truth=known(name, 6),
                     )
+                    changed = [
+                        dict(v, extra=11) if isinstance(v, dict) else v + 0.25
+                        for v in known(name, 10)
+                    ]
+                    attempt(agent, name, "changed-fields", changed)
+            # Only the deliberate bad habits and controls above are scripted in
+            # hybrid mode. The model never receives a supplied repair or reference.
+            repair_endpoint = (
+                f"http://127.0.0.1:{args.port}/v1" if args.port else endpoint
+            )
+            with sidecar(
+                binary, repair_endpoint, MODEL, home, None, tools=READ
+            ) as agent:
+                for name, (_, _, _, _, shift) in cases.items():
+                    if attempt(agent, name, "surprise", shift) == "withdrawn":
+                        withdrawn.add(name)
+            for i in range(3):
+                with sidecar(
+                    binary, repair_endpoint, MODEL, home, None, tools=READ
+                ) as agent:
+                    for name, (_, _, _, good, _) in cases.items():
+                        attempt(
+                            agent,
+                            name,
+                            ("repair", "independent", "after-repair")[i],
+                            shifted(name, i + 1) if i != 1 else known(name, 8),
+                            program=(
+                                good
+                                if not args.port and not i and name in withdrawn
+                                else None
+                            ),
+                        )
         with closing(sqlite3.connect(home / "memory.db")) as db:
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise ValueError("Invalid database")
@@ -499,7 +649,7 @@ def run(args):
         save(
             "complete",
             chats=index,
-            processes=9,
+            processes=10 if args.stream else 9,
             rows=rows[0],
             state_bytes=rows[1],
             ended_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -517,6 +667,16 @@ if __name__ == "__main__":
         "--valid",
         action="store_true",
         help="Start with a correct public-data tool to measure unnecessary checks",
+    )
+    parser.add_argument(
+        "--ranking",
+        action="store_true",
+        help="Change which records come first under two different sort keys",
+    )
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="Measure checks on correct sort tools with 28 batches in source order",
     )
     parser.add_argument(
         "--second",
