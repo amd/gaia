@@ -1131,6 +1131,7 @@ private:
         bool otherReadFailure = false;
         // Ordinals of distinct, user-named files. Reset at the turn boundary.
         std::set<size_t> assignedFiles;
+        bool smallReadSentBack = false;  // once per request: asked again, it runs
         UsageStats usage;
         double wallSeconds = 0.0;
     };

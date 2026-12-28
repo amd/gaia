@@ -570,6 +570,18 @@ TEST(SseParserDecodedArguments, AnEmptyObjectIsKept) {
     EXPECT_EQ(parser.malformedEventCount(), 0u);
 }
 
+TEST(SseParserDecodedArguments, AnEmptyArrayMeansACompleteEmptyArgumentMap) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"ping","arguments":[]}})"));
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":{}}})"));
+    ASSERT_EQ(parser.toolCalls().size(), 1u);
+    EXPECT_EQ(parser.toolCalls()[0].arguments, "{}");
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":{"value":1}}})"));
+    EXPECT_EQ(parser.malformedEventCount(), 1u);
+}
+
 TEST(SseParserDecodedArguments, TheSameObjectSentAgainChangesNothing) {
     SseParser parser([](const std::string&) {});
     const std::string call =
@@ -624,7 +636,7 @@ TEST(SseParserDecodedArguments, DecodedObjectsForParallelCallsStayApart) {
 }
 
 TEST(SseParserDecodedArguments, ArgumentsOfAnyOtherTypeAreReportedNeverReadAsNone) {
-    for (const char* value : {"42", "true", "false", "[1,2]", "[]", "3.5", "[{\"target\":\"x\"}]"}) {
+    for (const char* value : {"42", "true", "false", "[1,2]", "[null]", "3.5", "[{\"target\":\"x\"}]"}) {
         SseParser parser([](const std::string&) {});
         feedString(parser, toolCallEvent(std::string(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":)") +
                                          value + "}}"));
@@ -654,7 +666,7 @@ TEST(SseParserDecodedArguments, TextPiecesStillJoinAsBefore) {
 TEST(SseParserDecodedArguments, RandomShapesAreKeptOrReported) {
     std::mt19937 rng(20260611);
     const std::vector<std::string> shapes = {
-        R"({"target":"notes.txt"})", R"("{\"target\":\"notes.txt\"}")", "{}", "\"\"", "null",
+        R"({"target":"notes.txt"})", R"("{\"target\":\"notes.txt\"}")", "{}", "[]", "\"\"", "null",
         "7", "true", "[1]", R"({"a":{"b":[1,2,{"c":null}]}})", "-0.5", R"("{}")"};
     for (int round = 0; round < 3000; ++round) {
         SseParser parser([](const std::string&) {});

@@ -7,6 +7,7 @@
 #include "../agents/gaiacpp/engineering_tools.h"
 #include "../agents/gaiacpp/mail_tools.h"
 #include "../agents/gaiacpp/python_service.h"
+#include "../agents/gaiacpp/skill_packages.h"
 #include "support/env.h"
 
 #include <filesystem>
@@ -147,6 +148,31 @@ TEST_F(PythonServiceTest, AReportedErrorKeepsItsMeaningAndStopRemainsCancellatio
     stop = true;
     EXPECT_THROW(call(host, {{"hang", true}}), MCPCancelledError);
     EXPECT_FALSE(host.running());
+}
+
+TEST_F(PythonServiceTest, AnInstallCheckWithNoResultInstallsNothingAndAsksNobody) {
+    testsupport::EnvGuard python("GAIA_SKILL_PYTHON");
+    python.set(MCP_HOSTILE_SERVER_BIN);
+    const auto install = [](const json& params) {
+        ToolRegistry tools;
+        SkillLibrary library({SkillRoot{"user", "skills", true, false}});
+        const auto clear = registerSkillPackages(tools, library, true, [&] { return params; });
+        int asked = 0;
+        tools.setConfirmCallback([&](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto result = tools.executeTool("install_skill", {{"name", "notes"}});
+        clear();
+        EXPECT_EQ(asked, 0);
+        EXPECT_EQ(result.at("executed"), false);
+        return result.at("error").get<std::string>();
+    };
+    // A helper too old to know the check refuses it, and is never sent the install.
+    EXPECT_EQ(install(json::object()), "no check_skill_install");
+    const auto said = install({{"arguments", {{"script", json::array({{{"exit", 3}}})}}}});
+    EXPECT_NE(said.find("nothing was installed"), std::string::npos) << said;
+    EXPECT_EQ(said.find("may already have succeeded"), std::string::npos) << said;
 }
 
 TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
