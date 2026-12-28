@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""An unchanged Office document or PDF is read again after its reader changes."""
+"""Version changes refresh Office files and check saved PDFs for page damage."""
 
 from __future__ import annotations
 
@@ -144,18 +144,22 @@ def _cache_older_text(tmp_path, path, text="Old text.", **metadata):
 
 @pytest.mark.parametrize("method", ["index_document", "reindex_document"])
 @pytest.mark.parametrize("older", [{}, {"reader_version": 0}], ids=["none", "older"])
-def test_text_from_an_older_reader_is_read_again(tmp_path, document, older, method):
+def test_text_from_an_older_reader_is_checked_once(tmp_path, document, older, method):
     _cache_older_text(tmp_path, document, **older)
 
     result, served = _index(tmp_path, document, method=method)
 
-    assert not result.get("from_cache")
-    assert NEW_TEXT in served
-    assert "Old text" not in served
-    # The entry was replaced, so the next session loads it.
-    result, served = _index(tmp_path, document)
+    if document.suffix == ".pdf":
+        # Reader 1 only changed the handling of damaged pages.
+        assert result["from_cache"]
+        assert "Old text" in served
+    else:
+        assert not result.get("from_cache")
+        assert NEW_TEXT in served
+        assert "Old text" not in served
+    result, again = _index(tmp_path, document)
     assert result["from_cache"]
-    assert NEW_TEXT in served
+    assert again == served
 
 
 def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path):

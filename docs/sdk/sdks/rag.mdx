@@ -73,8 +73,15 @@ can't exhaust memory.
 
 Line breaks inside Excel cells become spaces so each row stays on one line.
 In a new session, the first time you index a workbook, Word document,
-presentation or PDF that an older reader cached, the SDK reads it again to
+or presentation that an older reader cached, the SDK reads it again to
 refresh the saved text.
+
+For a PDF saved before the page-number fix, the SDK first checks for missing
+page entries or content. A healthy document keeps its saved text and image
+descriptions. If a repair fails, the saved text remains searchable and the
+SDK records the attempt so that opening the same file does not repeat it.
+Page numbers in that older copy may be inaccurate. To try again, index a
+fresh export of the PDF.
 
 A damaged page in a PDF doesn't stop the rest from being indexed.
 `index_document` then returns `damaged_pages` (a list of page numbers) and

@@ -4372,7 +4372,7 @@ constexpr SectionEntry kSections[] = {
      "settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Document indexing fails",
-     "- The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it\n"
+     "- Check the reason under the document in the library. If only some pages are damaged, GAIA can still index the readable pages. Check which pages are missing before relying on a summary. If no text can be read, try a fresh copy, remove the password or use text recognition (OCR) on a scan.\n"
          "- Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)\n"
          "- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**\n"
          "- Keep file size under 100MB\n"

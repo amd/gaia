@@ -1303,8 +1303,14 @@ class RAGSDK:
             and self.config.vlm_model is not None
         )
 
-    def _unread_images_note(self, pages: int) -> str:
+    def _unread_images_note(self, pages: int, *, repair_failed: bool = False) -> str:
         """Tell the user which images went unread and how to get them read."""
+        if repair_failed:
+            return (
+                f"Images on {pages} page(s) could not be read. The saved PDF text "
+                "is still available, but its page numbers may be out of date. "
+                "Index a fresh export of the PDF to try again."
+            )
         return (
             f"Text in images on {pages} page(s) was not read because the vision "
             f"model ({self.config.vlm_model}) was not available. Once it is, "
@@ -1319,17 +1325,22 @@ class RAGSDK:
             stats["damaged_pages"] = pages
             stats["damaged_pages_note"] = damaged_pages_note(pages)
 
+    @staticmethod
+    def _waiting_for_images(metadata: Dict[str, Any]) -> bool:
+        state = metadata.get("pdf_page_repair")
+        if state:
+            return state == "waiting"
+        return metadata.get("vlm_available") is False and bool(
+            metadata.get("unread_image_pages")
+        )
+
     def _images_readable_now(self, metadata: Dict[str, Any]) -> bool:
         """Whether a cache made without the vision model should be re-extracted.
 
         Only a cache that recorded unread images qualifies, and only once the
         model answers now. Older caches never recorded it and are left alone.
         """
-        if metadata.get("vlm_available") is not False:
-            return False
-        if not metadata.get("unread_image_pages"):
-            return False
-        return self._vision_model_answers()
+        return self._waiting_for_images(metadata) and self._vision_model_answers()
 
     def _vision_model_answers(self) -> bool:
         """Whether images can be read now: they are wanted and the model is up."""
@@ -1351,6 +1362,89 @@ class RAGSDK:
                 f"Could not reach the vision model, keeping the cache: {e}"
             )
             return False
+
+    @staticmethod
+    def _pdf_needs_page_repair(file_path: str) -> bool:
+        """Look for missing page entries or contents without reading any pictures."""
+        with pdf_parse_limits():
+            reader = PdfReader(file_path)
+            if reader.is_encrypted and not reader.decrypt(""):
+                raise EncryptedPDFError("Cannot check the saved PDF without a password")
+            if take_out_lost_pages(reader):
+                return True
+            for page in reader.pages:
+                _beat()
+                try:
+                    check_page_content(page)
+                except Exception as exc:  # pylint: disable=broad-except
+                    # A PDF library can report several errors for a missing stream.
+                    if _stop_behind(exc) is not None or isinstance(exc, MemoryError):
+                        raise
+                    return True
+        return False
+
+    def _refresh_saved_pdf(
+        self, file_path: str, cache_path: str, cached: dict, generation: os.stat_result
+    ) -> Optional[tuple]:
+        """Repair old page numbers once. Keep searchable text if the repair fails."""
+        metadata = cached.setdefault("metadata", {})
+        state = metadata.get("pdf_page_repair")
+        if state == "failed":
+            self.log.warning(
+                "Using saved PDF text. Page numbers may be outdated: %s", file_path
+            )
+            return None
+        try:
+            # The page tree need only be checked once, even if the vision
+            # model cannot read a scan until a later session.
+            repair = state == "waiting" or self._pdf_needs_page_repair(file_path)
+            unread = self._waiting_for_images(metadata)
+            if not repair and not unread:
+                metadata["reader_version"] = _READER_VERSIONS[".pdf"]
+            elif (
+                metadata.get("vlm_pages") or unread
+            ) and not self._vision_model_answers():
+                if state == "waiting":
+                    return None
+                self.log.warning(
+                    "Keeping saved PDF text until the vision model is available"
+                )
+                metadata["pdf_page_repair"] = "waiting"
+            else:
+                if metadata.get("vlm_pages"):
+                    fresh = self._read_images_again(
+                        file_path, ".pdf", cached.get("full_text", ""), cache_path
+                    )
+                else:
+                    fresh = self._extract_and_chunk(file_path, ".pdf")
+                if (
+                    fresh
+                    and fresh[0].strip()
+                    and fresh[2]
+                    and not fresh[1].get("vision_errors")
+                ):
+                    return fresh
+                raise PDFExtractionError(
+                    "The new read could not preserve the saved text"
+                )
+        except Exception as exc:  # pylint: disable=broad-except
+            stop = _stop_behind(exc)
+            if stop is not None:
+                raise stop from exc
+            self.log.warning(
+                "Keeping saved text for %s. Page numbers may be outdated: %s",
+                file_path,
+                exc,
+            )
+            metadata["pdf_page_repair"] = "failed"
+
+        # Keep the original chunks, image captions and embeddings. The cache key
+        # changes when the file changes, so this never defers a new document.
+        try:
+            self._save_cache(cache_path, cached, unchanged_since=generation)
+        except (OSError, FileLockError) as exc:
+            self.log.warning("Could not record the PDF page check: %s", exc)
+        return None
 
     def _read_by_older_reader(self, file_type: str, metadata: Dict[str, Any]) -> bool:
         """Whether a cached document should be read again by the current reader.
@@ -1381,9 +1475,7 @@ class RAGSDK:
             old = _caption_blocks(saved_text)
             text, metadata = self._extract_text_from_file(file_path, previous=old)
             if metadata.pop("vision_errors", 0) or metadata.get("unread_image_pages"):
-                self._warn_older_text_kept(
-                    "the vision model could not read every slide"
-                )
+                self._warn_older_text_kept("the vision model could not read every page")
                 return None
             permanent = metadata.pop("only_unsupported_vectors", False)
             if metadata.get("failed_image_pages"):
@@ -1392,7 +1484,11 @@ class RAGSDK:
                         "the saved captions have no page numbers"
                     )
                     return None
-                if not permanent and self._first_incomplete_read(cache_path, file_type):
+                if (
+                    file_type != ".pdf"
+                    and not permanent
+                    and self._first_incomplete_read(cache_path, file_type)
+                ):
                     self._warn_older_text_kept(
                         "a picture was skipped or its caption was empty"
                     )
@@ -1440,10 +1536,7 @@ class RAGSDK:
 
         Call with ``_state_lock`` held.
         """
-        metadata = self.file_metadata.get(file_path, {})
-        return metadata.get("vlm_available") is False and bool(
-            metadata.get("unread_image_pages")
-        )
+        return self._waiting_for_images(self.file_metadata.get(file_path, {}))
 
     def unread_images_readable(self, file_path: str) -> bool:
         """Whether indexing *file_path* again would read images it left unread."""
@@ -1566,7 +1659,13 @@ class RAGSDK:
         self._hmac_key = key
         return self._hmac_key
 
-    def _save_cache(self, cache_path: str, cache_data: dict):
+    def _save_cache(
+        self,
+        cache_path: str,
+        cache_data: dict,
+        *,
+        unchanged_since: Optional[os.stat_result] = None,
+    ):
         """
         Save cache data as JSON with HMAC-SHA256 integrity signature.
 
@@ -1577,6 +1676,7 @@ class RAGSDK:
         Args:
             cache_path: Path to the cache file (should end in .json)
             cache_data: Dictionary with 'chunks', 'full_text', and 'metadata' keys
+            unchanged_since: Skip a metadata-only update if a newer cache replaced this one.
         """
         json_bytes = b"".join(cache_json.dump_pieces(cache_data))
         key = self._get_hmac_key()
@@ -1584,6 +1684,10 @@ class RAGSDK:
 
         # One lock over both files, so a reader never pairs new JSON with an old .sig.
         with file_lock(_cache_lock_target(cache_path)):
+            if unchanged_since is not None and not os.path.samestat(
+                unchanged_since, os.stat(cache_path)
+            ):
+                return
             write_bytes_atomic(cache_path, json_bytes)
             write_bytes_atomic(cache_path + ".sig", signature.encode("utf-8"))
             if cache_data.get("metadata", {}).get("reader_version") is not None:
@@ -5105,12 +5209,20 @@ These positions indicate where to split the text."""
                 print(f"💾 Loading from cache: {Path(file_path).name}")
             self.log.info(f"📦 Loading cached index for: {file_path}")
             try:
+                pdf_generation = os.stat(cache_path) if file_type == ".pdf" else None
                 cached_data = self._verify_and_load_cache(cache_path)
                 cached_chunks = cached_data["chunks"]
                 cached_full_text = cached_data.get("full_text", "")
                 cached_metadata = cached_data.get("metadata", {})
 
-                if self._images_readable_now(cached_metadata):
+                # Check old PDFs before the general image retry. A model coming
+                # back online must not bypass the saved text if the read fails.
+                check_pdf = (
+                    pdf_generation is not None
+                    and _READER_VERSIONS[".pdf"] == 1
+                    and cached_metadata.get("reader_version") in (None, 0)
+                )
+                if not check_pdf and self._images_readable_now(cached_metadata):
                     raise _ImagesReadableNow()
                 if file_type in HTML_EXTENSIONS and not cached_metadata.get(
                     "html_text"
@@ -5121,7 +5233,15 @@ These positions indicate where to split the text."""
                     and cached_metadata.get("secrets_masked") != _SETTINGS_MASK
                 ):
                     raise ValueError("cached settings file may hold secret values")
-                if self._read_by_older_reader(file_type, cached_metadata):
+                if check_pdf:
+                    reread = self._refresh_saved_pdf(
+                        file_path, cache_path, cached_data, pdf_generation
+                    )
+                    if reread is not None:
+                        raise ValueError(
+                            "replacing saved PDF text to repair page numbers"
+                        )
+                elif self._read_by_older_reader(file_type, cached_metadata):
                     has_image_text = bool(cached_metadata.get("vlm_pages"))
                     if has_image_text:
                         reread = self._read_images_again(
@@ -5264,7 +5384,9 @@ These positions indicate where to split the text."""
                 if cached_metadata.get("unread_image_pages"):
                     stats["unread_image_pages"] = cached_metadata["unread_image_pages"]
                     stats["unread_images_note"] = self._unread_images_note(
-                        cached_metadata["unread_image_pages"]
+                        cached_metadata["unread_image_pages"],
+                        repair_failed=cached_metadata.get("pdf_page_repair")
+                        == "failed",
                     )
                 self._note_damaged_pages(stats, cached_metadata)
                 stats["total_indexed_files"] = len(self.indexed_files)

@@ -37,7 +37,7 @@ def pdf_parse_limits():
     return apply_configuration(array_maximum_element_count=PDF_MAX_ARRAY_ELEMENTS)
 
 
-# pypdf's own page-tree limits, and the most pages one lost entry can stand for.
+# pypdf's own page-tree limits, and the most pages lost groups can add to a document.
 _MAX_TREE_ENTRIES = 100_000
 _MAX_TREE_DEPTH = 100
 _MAX_LOST_PAGES = 10_000
@@ -96,11 +96,12 @@ def take_out_lost_pages(reader) -> List[int]:
             return None
 
     seen = 0
+    room = _MAX_LOST_PAGES
     unreadable: Dict[int, Tuple[list, set]] = {}
 
     def readable_pages(node, path) -> List[bool]:
         """One entry per page under *node*: whether its own entry can be read."""
-        nonlocal seen
+        nonlocal seen, room
         kids = read(node.get("/Kids"))
         slots: List[bool] = []
         lost: List[int] = []
@@ -133,8 +134,9 @@ def take_out_lost_pages(reader) -> List[int]:
         if surplus:
             dropped = set(lost[-surplus:])
             return [slot for at, slot in enumerate(slots) if at not in dropped]
-        missing = min(count - len(slots), _MAX_LOST_PAGES)
+        missing = min(count - len(slots), room)
         if missing > 0:
+            room -= missing
             slots[lost[-1] : lost[-1]] = [False] * missing
         return slots
 
