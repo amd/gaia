@@ -295,9 +295,8 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
 }
 
 void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
-    const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
     // Without both, nothing could ever find or call a held-back tool.
-    const bool findable = usable("search_tools") && usable("call_tool");
+    const bool findable = hasToolDiscovery();
     if (findable && named.empty()) return;
     const std::vector<std::string> heldBack = heldBackTools_;
     for (const std::string& name : heldBack) {
@@ -2732,7 +2731,7 @@ Answer any question about your provider, model, or whether you are local or clou
                        ? " For a request to save a direct file link, use download_file instead of web_fetch."
                        : "")
                 : std::string()) +
-           (!heldBackTools_.empty() && featureAvailable("search_tools") && featureAvailable("call_tool")
+           (!heldBackTools_.empty() && hasToolDiscovery()
                 ? " If a tool you need is absent, find it with search_tools. Use call_tool(name, arguments) for "
                   "a found tool outside the list. The same permissions apply."
                 : "") +
@@ -3821,9 +3820,10 @@ bool mentionsDocument(const std::string& request) {
 }  // namespace
 
 std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
+    if (fastMode() || heldBackTools_.empty() || !hasToolDiscovery()) return {};
     std::vector<std::string> reachable;
     for (const auto& name : heldBackTools_) {
-        if (canReachTool(name)) reachable.push_back(name);
+        if (!tools().isListed(name) && featureAvailable(name)) reachable.push_back(name);
     }
     const std::string request = history_summary::userWords(turnRequest());
     auto names = toolsForRequest(reachable, request);
@@ -3842,6 +3842,29 @@ std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
         if (!stated) lines += line;
     }
     return lines.empty() ? "" : kToolHints + lines;
+}
+
+void GaiaAgent::onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const {
+    // Check the actual request, including hints already in this turn. A retry
+    // can discard another prefix after the local budget has shortened it once.
+    const auto missing = toolHints(messages);
+    if (missing.empty()) return;
+    const std::string end = "\n[End GAIA Memory Context]";
+    for (size_t i = messages.size(); i > turnStart; --i) {
+        Message& m = messages[i - 1];
+        if (m.role != MessageRole::USER) continue;
+        auto& text = m.parts && !m.parts->empty() ? m.parts->back().text : m.content;
+        if (!detail::endsWith(text, end)) continue;
+        // Keep a partially restored list together, under one heading.
+        const auto heading = text.rfind(kToolHints);
+        if (heading != std::string::npos && heading > text.rfind("[GAIA Memory Context")) {
+            const auto width = std::char_traits<char>::length(kToolHints);
+            text.insert(heading + width, missing, width);
+        } else {
+            text.insert(text.size() - end.size(), missing);
+        }
+        return;
+    }
 }
 
 void GaiaAgent::onTurnStart() {
@@ -11321,13 +11344,17 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     return announcedStepNote(reviewedPart(answer), seen);
 }
 
+bool GaiaAgent::hasToolDiscovery() const {
+    return featureAvailable("call_tool") && tools().isListed("call_tool") &&
+           featureAvailable("search_tools") && tools().isListed("search_tools");
+}
+
 bool GaiaAgent::canReachTool(const std::string& name) const {
     if (!featureAvailable(name)) return false;
     if (tools().isListed(name)) return true;
     // Dynamic discovery can still reach a held-back tool. An explicitly
     // hidden tool or an unavailable dispatcher must not prompt advice.
-    return featureAvailable("call_tool") && tools().isListed("call_tool") &&
-           featureAvailable("search_tools") && tools().isListed("search_tools") &&
+    return hasToolDiscovery() &&
            std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
 }
 

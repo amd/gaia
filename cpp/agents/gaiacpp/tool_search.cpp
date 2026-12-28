@@ -191,6 +191,7 @@ std::vector<std::string> toolsForRequest(const std::vector<std::string>& candida
             // "Write a poem" is no sign of write_clipboard: writing goes in the reply or a file.
             if (part.size() < 5 || part == "write") continue;
             for (const auto& w : wanted) {
+                if (w.size() < 4) continue;  // "his" is no reason to offer get_generation_history.
                 const bool prefix = w.size() >= part.size() ? w.compare(0, part.size(), part) == 0
                                                             : part.compare(0, w.size(), w) == 0;
                 if (prefix) best = std::max(best, part.size());

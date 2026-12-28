@@ -99,6 +99,9 @@ TEST(SearchToolsTest, ARequestPicksTheToolsWhoseNamesItUses) {
     EXPECT_EQ(toolsForRequest(heldBack, "take screenshots of my screen and search the web"),
               std::vector<std::string>({"take_screenshot", "web_search"}));
     EXPECT_TRUE(toolsForRequest(heldBack, "hello there").empty());
+    const std::vector<std::string> files = {"list_files", "get_generation_history"};
+    EXPECT_TRUE(toolsForRequest(files, "He loves his garden").empty());
+    EXPECT_EQ(toolsForRequest(files, "list his files"), std::vector<std::string>{"list_files"});
 }
 
 TEST(SearchToolsTest, AToolHintIsItsSignatureAndOneSentence) {

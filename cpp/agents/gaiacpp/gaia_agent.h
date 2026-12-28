@@ -436,6 +436,7 @@ protected:
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
@@ -768,6 +769,7 @@ private:
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
+    bool hasToolDiscovery() const;
     bool canReachTool(const std::string& name) const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
