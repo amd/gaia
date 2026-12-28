@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DISSOLVE_S, TILE_PITCH, TileField } from '../npuTiles';
 
 const W = 600;
@@ -110,6 +110,34 @@ describe('TileField', () => {
         run(f, 0.3);
         expect(maxEnergy(f)).toBeGreaterThan(0.3);
         expect(f.energyAt(...tileAt(f, 15, 15))).toBe(0);
+    });
+
+    it('skips distant dots when several keystroke ripples overlap', () => {
+        const f = field();
+        for (let i = 0; i < 5; i++) {
+            f.ripple(300, 150, 0.45);
+            f.step(1 / 30);
+        }
+        // Count distance measurements instead of timing the test machine.
+        const distance = vi.spyOn(Math, 'hypot');
+        try {
+            f.step(1 / 30);
+            expect(distance.mock.calls.length).toBeLessThan(f.cols * f.rows);
+        } finally {
+            distance.mockRestore();
+        }
+        expect(maxEnergy(f)).toBeGreaterThan(0.1);
+        expect(f.energyAt(0, 0)).toBe(0);
+    });
+
+    it('keeps the uneven outer edge of a keystroke ripple', () => {
+        const f = field();
+        f.ripple(300, 150, 0.45);
+        for (let i = 0; i < 23; i++) f.step(1 / 30);
+        // At this frame the seeded ring has reached beyond its round radius.
+        const [x, y] = f.offsetAt(...tileAt(f, 435, 135));
+        expect(x).toBeGreaterThan(0.18);
+        expect(y).toBeLessThan(0);
     });
 
     it('makes a keystroke ripple fainter than a send', () => {
