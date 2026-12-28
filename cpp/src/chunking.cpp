@@ -12,6 +12,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace gaia {
@@ -113,7 +114,7 @@ std::size_t utf8Length(const std::string& s) {
     return count;
 }
 
-/// Python's `len(text) // 4` token estimate.
+/// C++ uses the same estimate for every script, four code points per token.
 std::size_t estimateTokens(const std::string& s) {
     return utf8Length(s) / 4;
 }
@@ -154,12 +155,19 @@ std::vector<std::string> splitWhitespace(const std::string& s) {
 }
 
 void replaceAll(std::string& s, const std::string& from, const std::string& to) {
-    if (from.empty()) return;
-    std::size_t pos = 0;
-    while ((pos = s.find(from, pos)) != std::string::npos) {
-        s.replace(pos, from.size(), to);
-        pos += to.size();
+    std::size_t found = from.empty() ? std::string::npos : s.find(from);
+    if (found == std::string::npos) return;
+    // Built in one pass: replacing in place moves the rest of the text every time.
+    std::string out;
+    out.reserve(s.size());
+    std::size_t copied = 0;
+    for (; found != std::string::npos; found = s.find(from, copied)) {
+        out.append(s, copied, found - copied);
+        out += to;
+        copied = found + from.size();
     }
+    out.append(s, copied, std::string::npos);
+    s = std::move(out);
 }
 
 // --------------------------------------------------------------------------
@@ -437,27 +445,104 @@ TextFormat classify(const std::string& extension) {
     return TextFormat::PlainText;
 }
 
+/// Python's _SENTENCE_SCAN_MAX_CHARS: a longer line is cut before it is split into sentences.
+constexpr std::size_t kSentenceScanMaxChars = 200000;
+
+/// Python's _JOINS_PREVIOUS: accents, variation selectors, skin tones and the
+/// zero-width joiner belong to the character before them.
+bool joinsPrevious(unsigned cp) {
+    return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+           (cp >= 0x1DC0 && cp <= 0x1DFF) || cp == 0x200D || (cp >= 0x20D0 && cp <= 0x20FF) ||
+           (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) ||
+           (cp >= 0x1F3FB && cp <= 0x1F3FF);
+}
+
+/// Part of a paragraph. `glued` marks one cut off the piece before it with no
+/// space between, so joining the two must not add one.
+struct Piece {
+    std::string text;
+    bool glued = false;
+};
+
+/// Python's _cut_long_line: stripped parts of at most `maxChars` code points, cut
+/// in the back half of each window at whitespace, else after punctuation, else
+/// between two characters. One pass, so a line of many megabytes stays fast.
+std::vector<Piece> cutLongLine(const std::string& line, std::size_t maxChars) {
+    std::vector<Piece> parts;
+    bool spaceBefore = true;
+    const auto add = [&](std::size_t from, std::size_t to) {
+        const std::string raw = line.substr(from, to - from);
+        std::string part = stripUnicode(raw);
+        if (part.empty()) {
+            spaceBefore = true;
+            return;
+        }
+        const bool glued = !spaceBefore && raw.compare(0, part.size(), part) == 0;
+        spaceBefore = !(raw.size() >= part.size() && raw.compare(raw.size() - part.size(), part.size(), part) == 0);
+        parts.push_back({std::move(part), glued});
+    };
+    const std::size_t half = std::max<std::size_t>(1, maxChars / 2);
+    constexpr std::size_t none = std::string::npos;
+    std::size_t start = 0;
+    for (;;) {
+        std::size_t space = none, punctuation = none, whole = none;
+        std::size_t i = start;
+        unsigned previous = 0;
+        for (std::size_t n = 0; n <= maxChars && i < line.size(); ++n) {
+            const CodePoint cp = codePointAt(line, i);
+            if (n >= half) {
+                const char c = cp.value < 0x80 ? static_cast<char>(cp.value) : '\0';
+                if (c == ' ' || (c >= '\t' && c <= '\r')) space = i;
+                if (n > half && !joinsPrevious(cp.value) && previous != 0x200D) whole = i;
+                if (n < maxChars && (c == ',' || c == ';' || c == '}' || c == ']' || c == '>')) punctuation = cp.next;
+                if (n == maxChars) {
+                    const std::size_t cut = space != none ? space : punctuation != none ? punctuation
+                                            : whole != none ? whole : i;
+                    add(start, cut);
+                    start = cut;
+                    break;
+                }
+            }
+            previous = cp.value;
+            i = cp.next;
+        }
+        if (i >= line.size()) break;
+    }
+    add(start, line.size());
+    return parts;
+}
+
 /// Cut a piece longer than the budget at its line breaks, so a table with no
-/// sentence ends (one row per line) still fits chunk-sized pieces. A single
-/// line stays whole, as in Python.
-std::vector<std::string> withinBudget(const std::vector<std::string>& sentences, std::size_t budget) {
-    std::vector<std::string> out;
+/// sentence ends (one row per line) still fits chunk-sized pieces. A line of
+/// more than `longLine` tokens is cut too.
+std::vector<Piece> withinBudget(const std::vector<Piece>& sentences, std::size_t budget, std::size_t longLine) {
+    std::vector<Piece> out;
     for (const auto& sentence : sentences) {
-        if (estimateTokens(sentence) <= budget) {
+        if (estimateTokens(sentence.text) <= budget) {
             out.push_back(sentence);
             continue;
         }
+        bool glued = sentence.glued;
         std::string piece;
-        for (const auto& line : detail::splitLines(sentence)) {
+        for (const auto& line : detail::splitLines(sentence.text)) {
             const std::string row = stripUnicode(line);
             if (row.empty()) continue;
+            if (const std::size_t rowTokens = estimateTokens(row); rowTokens > longLine) {
+                if (!piece.empty()) out.push_back({std::move(piece), std::exchange(glued, false)});
+                piece.clear();
+                // Less the space that joins it to the overlap, so a chunk keeps to its size.
+                for (auto& part : cutLongLine(row, budget * utf8Length(row) / rowTokens - 3)) {
+                    out.push_back({std::move(part.text), part.glued || std::exchange(glued, false)});
+                }
+                continue;
+            }
             if (!piece.empty() && estimateTokens(piece) + estimateTokens(row) + 1 > budget) {
-                out.push_back(std::move(piece));
+                out.push_back({std::move(piece), std::exchange(glued, false)});
                 piece.clear();
             }
             piece += piece.empty() ? row : "\n" + row;
         }
-        if (!piece.empty()) out.push_back(std::move(piece));
+        if (!piece.empty()) out.push_back({std::move(piece), glued});
     }
     return out;
 }
@@ -551,9 +636,24 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
         const std::size_t paraTokens = estimateTokens(para);
 
         if (paraTokens > chunkSizeTokens) {
-            const auto sentences = withinBudget(splitIntoSentences(para), chunkSizeTokens - overlapTokens);
-            for (const auto& sentence : sentences) {
-                const std::size_t sentenceTokens = estimateTokens(sentence);
+            std::vector<Piece> whole;
+            const bool oneLongLine =
+                utf8Length(para) > kSentenceScanMaxChars && para.find('\n') == std::string::npos;
+            const std::vector<Piece> parts = oneLongLine ? cutLongLine(para, kSentenceScanMaxChars)
+                                                         : std::vector<Piece>(1, Piece{para, false});
+            for (const auto& part : parts) {
+                bool glued = part.glued;
+                for (auto& sentence : splitIntoSentences(part.text)) {
+                    whole.push_back({std::move(sentence), std::exchange(glued, false)});
+                }
+            }
+            const std::size_t budget = chunkSizeTokens - overlapTokens;
+            // A sentence that fits a chunk stays whole.
+            const auto sentences = withinBudget(whole, budget, oneLongLine ? budget : chunkSizeTokens);
+            for (const auto& [sentence, glued] : sentences) {
+                // A cut shorter than four characters rounds down to zero.
+                // Count it so tiny pieces cannot reassemble into one unbounded line.
+                const std::size_t sentenceTokens = std::max<std::size_t>(1, estimateTokens(sentence));
 
                 if (currentSize + sentenceTokens > chunkSizeTokens && !currentChunk.empty()) {
                     const std::string overlapText = detail::join(currentChunk, " ");
@@ -568,7 +668,8 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
                     }
                 }
 
-                currentChunk.push_back(sentence);
+                if (glued && !currentChunk.empty()) currentChunk.back() += sentence;
+                else currentChunk.push_back(sentence);
                 currentSize += sentenceTokens;
             }
         } else if (currentSize + paraTokens > chunkSizeTokens && !currentChunk.empty()) {

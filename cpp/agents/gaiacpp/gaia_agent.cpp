@@ -417,30 +417,33 @@ void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
 
 std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
     if (event.value("type", "") != "tool_call") return std::nullopt;
-    // The tool that runs, found as the registry finds it: a call may use another case or a unique ending.
-    const auto resolved = [this](const std::string& name) -> std::string {
+    // Whether a call by this name is for `target`: as typed, as the registry resolves it, or as a
+    // short name of it that several tools share, which the registry refuses.
+    const auto means = [this](const std::string& name, const std::string& target) {
+        const std::string typed = detail::lowerAscii(name);
         const std::string full = tools().resolveName(name);
-        return full.empty() ? detail::lowerAscii(name) : full;
+        return typed == target || full == target || (full.empty() && detail::endsWith(target, "_" + typed));
     };
-    const std::string tool = resolved(event.value("tool", ""));
+    const std::string tool = event.value("tool", "");
     const auto& args = event.at("args");
-    const bool wrapped = tool == "call_tool";
+    const bool wrapped = means(tool, "call_tool");
     if (wrapped && (!args.contains("name") || !args["name"].is_string())) return std::nullopt;
-    const std::string ran = wrapped ? resolved(args["name"].get<std::string>()) : tool;
-    if (ran != "remember" && ran != "update_memory") return std::nullopt;
+    const std::string named = wrapped ? args["name"].get<std::string>() : tool;
+    const bool save = means(named, "remember");
+    if (!save && !means(named, "update_memory")) return std::nullopt;
 
     // An edit keeps the stored entry's privacy, which its arguments don't say, so its text never shows.
     json shown = {{"fact", "[private]"}};
-    if (ran == "remember") shown["sensitive"] = true;
+    if (save) shown["sensitive"] = true;
     // A repeat keeps the stored privacy. Check before the row goes out, without changing
     // what runs. The registry also understands wrapped arguments sent as JSON text.
-    if (ran == "remember" && memory_ && !memoryOff()) {
+    if (tools().resolveName(named) == "remember" && memory_ && !memoryOff()) {
         try {
-            const auto save = tools().callIdentity(
+            const auto saved = tools().callIdentity(
                 "remember", wrapped ? tools().callIdentity("call_tool", args).at("arguments") : args);
-            const std::string fact = save.value("fact", "");
-            if (!save.value("sensitive", false) &&
-                !memory_->repeatsPrivateFact(fact, save.value("category", "fact"))) {
+            const std::string fact = saved.value("fact", "");
+            if (!saved.value("sensitive", false) &&
+                !memory_->repeatsPrivateFact(fact, saved.value("category", "fact"))) {
                 if (!MemoryStore::holdsCredential(fact)) return std::nullopt;
                 shown = {{"fact", "[redacted]"}};  // not a private memory, so not called one
             }
