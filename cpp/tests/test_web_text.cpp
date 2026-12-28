@@ -342,7 +342,7 @@ TEST(WebText, BrokenMarkupKeepsThePagesText) {
     EXPECT_EQ(htmlPageText("a<script src='x'/>b</script>c"), "ac");
     EXPECT_EQ(htmlPageText("a<script src='x'/>b<h:p>c</h:p><![CDATA[1 < 2 &amp;]]>", true), "ab\nc\n1 < 2 &amp;");
     EXPECT_EQ(htmlPageText("<h:script>init()</h:script><h:style>p { color: red }</h:style><h:p>Fees</h:p>", true),
-              "Fees");
+              "Fees\n");
     EXPECT_EQ(htmlPageText("Caf&eacute; &pound;5 &deg;C co&shy;op &bogus; &amp;eacute;"),
               "Caf\xC3\xA9 \xC2\xA3" "5 \xC2\xB0" "C coop &bogus; &eacute;");
 }
