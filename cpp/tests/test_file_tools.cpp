@@ -186,6 +186,13 @@ TEST_F(FileToolsTest, FileRead_PdfHeaderWinsOverEncodingAndFilename) {
     }
 }
 
+TEST_F(FileToolsTest, FileRead_EmptyPdfKeepsItsDeclaredType) {
+    const auto path = writeFile("empty.pdf", "");
+    const auto info = FileIOTools::fileRead().callback({{"path", path}, {"metadata", true}});
+    EXPECT_EQ(info.value("mime_type", ""), "application/pdf") << info.dump();
+    EXPECT_EQ(info.value("size_bytes", 1u), 0u);
+}
+
 TEST_F(FileToolsTest, FileRead_QuotingAPdfHeaderIsStillText) {
     const auto read = FileIOTools::fileRead().callback;
     const std::string note = "The first line of a PDF looks like this:\n%PDF-1.4";

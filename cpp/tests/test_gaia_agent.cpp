@@ -9322,7 +9322,8 @@ TEST(GaiaAgentTest, ReadingAPdfAsTextNamesOnlyAvailableDocumentTools) {
             EXPECT_EQ(error.find("query_documents") != std::string::npos, !off) << error;
             EXPECT_EQ(error.find("index_document") != std::string::npos, !off) << error;
             if (off) continue;
-            EXPECT_NE(error.find(".pdf extension"), std::string::npos) << error;
+            EXPECT_NE(error.find("Use index_document"), std::string::npos) << error;
+            EXPECT_NE(error.find("copy with a .pdf extension before indexing"), std::string::npos) << error;
             tools.setEnabled("index_document", false);
             error = read();
             EXPECT_EQ(error.find("index_document"), std::string::npos) << error;

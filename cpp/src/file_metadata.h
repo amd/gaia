@@ -227,7 +227,7 @@ inline json inspect(const std::string& path, std::ifstream& input) {
     }
     result["encoding"] = kind == TextKind::Utf16 ? "UTF-16" : kind == TextKind::Utf8 ? "UTF-8" : "Windows-1252";
     if (text.compare(0, 3, "\xef\xbb\xbf") == 0) text.erase(0, 3);
-    if (type == types.end() || ext == ".pdf") result["mime_type"] = "text/plain";
+    if (type == types.end() || (ext == ".pdf" && size > 0)) result["mime_type"] = "text/plain";
     size_t end = 0;
     while (end < text.size() && end < 1024) {
         const auto unit = decodeUtf8At(text, end);
