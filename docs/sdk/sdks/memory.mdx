@@ -650,6 +650,8 @@ def store(
 
 The comparison keeps words in every script and the AM or PM in a clock time. Saving “Take my pill at 8:00 pm” leaves an existing 8:00 am entry intact. Forgetting one of those entries also leaves the other in place.
 
+**Corrections:** when the user's message states a change, `remember` calls `retire_corrected(new_id, said)`. It supersedes an entry only when both facts have the same subject and relation in the same context and entity, and only the value differs: another time, date, number, code or name, a denial of the same words, or a value the user named as wrong ("ochre, not teal"). Two live entries with different values, a new value that would drop part of the old one, or any other doubt keeps every entry. The rule reads the words only, so it adds no model call. It lives in `memory_correction.py`, and gaiacpp's copy runs the same cases (`tests/fixtures/memory_correction_cases.json`).
+
 **Validation:** `content` must be non-empty (raises `ValueError` otherwise). Content longer than 2000 characters is silently truncated. `due_at`, if provided, is normalized to timezone-aware ISO 8601.
 
 **Embedding:** After storage, `MemoryMixin` immediately embeds the new item via `_embed_text()` and writes the embedding BLOB back via `store_embedding()`. The vector index is incrementally updated.

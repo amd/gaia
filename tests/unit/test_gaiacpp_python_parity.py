@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 import pytest
 
-from gaia.agents.base import history, history_compaction
+from gaia.agents.base import history, history_compaction, memory_correction
 from gaia.agents.base.denied_effects import (
     _NEUTRAL_PROGRAMS,
     _PATH_DELETERS,
@@ -63,6 +63,11 @@ def c_text(body: str) -> str:
     joined = "".join(re.findall(_STRING, body))
     raw = joined.encode("latin-1").decode("unicode_escape")
     return raw.encode("latin-1").decode("utf-8")
+
+
+def raw_text(body: str) -> str:
+    """Adjacent ``R"WORDS(...)WORDS"`` pieces as the one string they make."""
+    return "".join(re.findall(r'R"WORDS\((.*?)\)WORDS"', body, re.DOTALL))
 
 
 def numbers(body: str) -> tuple:
@@ -328,6 +333,22 @@ MIRRORS = [
         c_text,
         "gaia.agents.base.history.MEMORY_CONTEXT_HEADER and its line break",
         lambda: history.MEMORY_CONTEXT_HEADER + "\n",
+    ),
+    Mirror(
+        "memory correction word table",
+        "cpp/src/memory_correction.cpp",
+        r"kWordTable =(.*?);\n\n",
+        raw_text,
+        "gaia.agents.base.memory_correction.WORD_TABLE",
+        lambda: memory_correction.WORD_TABLE.lstrip("\n"),
+    ),
+    Mirror(
+        "memory correction spellings read as one",
+        "cpp/src/memory_correction.cpp",
+        r"kSameWords =(" + _C_LITERALS + r");",
+        lambda body: "".join(_strings(body)),
+        "gaia.agents.base.memory_correction.SAME_WORDS",
+        lambda: memory_correction.SAME_WORDS,
     ),
 ]
 

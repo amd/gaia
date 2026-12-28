@@ -10,6 +10,7 @@
 #include <gaia/secrets.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -806,7 +807,7 @@ TEST(MemoryStoreTest, TheRememberDescriptionSteersCorrectionsAndEnvironmentBlock
     ASSERT_NE(tool, nullptr);
     EXPECT_NE(tool->description.find("corrects a stored fact"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("is retired for you"), std::string::npos) << tool->description;
-    EXPECT_NE(tool->description.find("never keep both"), std::string::npos) << tool->description;
+    EXPECT_NE(tool->description.find("naming what it is about"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("update_memory"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("forget it and remember the new one"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("environment blocker"), std::string::npos) << tool->description;
@@ -1139,6 +1140,50 @@ TEST(MemoryStoreTest, ACorrectionRetiresTheFactItCorrects) {
     EXPECT_FALSE(h.m.forget(teal)) << "the retired version went with the fact that replaced it";
 }
 
+TEST(MemoryStoreTest, AShorterSaveStillUsesTheOwnerNamedByTheUser) {
+    CorrectionHost h;
+    for (const std::string fact : {"My budget is 500 euros", "The budget is 500 euros"}) {
+        h.remember(fact, fact);
+    }
+    ASSERT_EQ(h.live("budget").size(), 2u);
+    h.remember("Could you update the budget from 500 euros to 650 euros?", "Budget is 650 euros");
+    auto live = h.live("budget");
+    std::sort(live.begin(), live.end());
+    EXPECT_EQ(live, (std::vector<std::string>{"Budget is 650 euros", "My budget is 500 euros"}));
+}
+
+TEST(MemoryStoreTest, AnAmountSharedByTwoOwnersCannotIdentifyEitherBudget) {
+    CorrectionHost h;
+    for (const std::string fact : {"My budget is 500 euros", "The budget is 500 euros"}) {
+        h.remember(fact, fact);
+    }
+    ASSERT_EQ(h.live("budget").size(), 2u);
+    const auto result = h.remember("Update budget from 500 euros to 650 euros", "Budget is 650 euros");
+    EXPECT_FALSE(result.contains("replaced")) << result.dump();
+    EXPECT_EQ(h.live("budget").size(), 3u);
+}
+
+TEST(MemoryStoreTest, OnlyTheNamedPreviousBudgetIsRetired) {
+    CorrectionHost h;
+    for (const std::string fact : {"My budget is 450 euros", "My budget is 500 euros"}) {
+        h.remember(fact, fact);
+    }
+    ASSERT_EQ(h.live("budget").size(), 2u);
+    h.remember("Update my budget from 500 euros to 650 euros", "My budget is 650 euros");
+    auto live = h.live("budget");
+    std::sort(live.begin(), live.end());
+    EXPECT_EQ(live, (std::vector<std::string>{"My budget is 450 euros", "My budget is 650 euros"}));
+}
+
+TEST(MemoryStoreTest, ForgettingATemporaryAmountKeepsTheRegularBudget) {
+    CorrectionHost h;
+    const std::string usual = "My budget is 500 euros";
+    h.remember(usual, usual);
+    const auto change = h.remember("Actually my budget is 650 euros for March", "My budget is 650 euros");
+    ASSERT_TRUE(h.m.forget(change["id"].get<std::string>()));
+    EXPECT_EQ(h.live("budget"), std::vector<std::string>{usual});
+}
+
 TEST(MemoryStoreTest, ARetiredEntryIsKeptNotDeleted) {
     CorrectionHost h;
     const std::string teal = h.remember("My favourite colour is teal", "My favourite colour is teal")["id"].get<std::string>();
@@ -1261,6 +1306,90 @@ TEST(MemoryStoreTest, ACorrectionRetiresEveryEquallyCloseOlderWording) {
                               "Favourite colour is ochre, not teal");
     EXPECT_EQ(r["replaced"].size(), 2u) << r.dump();
     EXPECT_EQ(h.m.count(), 1u);
+}
+
+TEST(MemoryStoreTest, AnUnmatchedCorrectionReportsThatBothEntriesStay) {
+    CorrectionHost h;
+    const std::string old = "The API gateway runs on port 8080 with basic HTTP auth";
+    const auto initial = h.remember(old, old);
+    EXPECT_EQ(initial.value("message", "").find("No earlier entry"), std::string::npos);
+    const auto result = h.remember(
+        "Update: we just migrated the API gateway to port 443 with OAuth 2.0. "
+        "The old port 8080 config is no longer valid. Please update your memory.",
+        "The API gateway runs on port 443 with OAuth 2.0");
+    EXPECT_FALSE(result.contains("replaced")) << result.dump();
+    EXPECT_EQ(h.live("gateway").size(), 2u);
+    const std::string message = result.value("message", "");
+    EXPECT_NE(message.find("No earlier entry was replaced"), std::string::npos);
+    EXPECT_NE(message.find("recall"), std::string::npos);
+    EXPECT_NE(message.find("update_memory"), std::string::npos);
+    EXPECT_EQ(message.find("8080"), std::string::npos);
+}
+
+TEST(MemoryStoreTest, ForgettingATemporaryMeetingStillLeavesTheReturnTime) {
+    CorrectionHost h;
+    const std::string usual = "My standup is at 9:05";
+    h.remember(usual, usual);
+    const auto result = h.remember("My standup is now at 10:15. Next week it is back at 9:05.",
+                                   "My standup is at 10:15");
+    const std::string message = result.value("message", "");
+    EXPECT_NE(message.find("No earlier entry was replaced"), std::string::npos);
+    EXPECT_NE(message.find("temporary"), std::string::npos);
+    ASSERT_TRUE(h.m.forget(result["id"].get<std::string>()));
+    EXPECT_EQ(h.live("standup"), std::vector<std::string>{usual});
+}
+
+TEST(MemoryStoreTest, ACorrectionThatCouldMeanEitherOfTwoValuesKeepsBoth) {
+    CorrectionHost h;
+    h.remember("My meeting is at 9:00", "My meeting is at 9:00");
+    h.remember("My meeting is at 14:00", "My meeting is at 14:00");
+    json r = h.remember("Update: my meeting is at 15:00", "My meeting is at 15:00");
+    EXPECT_FALSE(r.contains("replaced")) << r.dump();
+    EXPECT_EQ(h.m.count(), 3u);
+    r = h.remember("Correction: my meeting is at 16:00, not 14:00", "My meeting is at 16:00");
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["replaced"][0]["content"], "My meeting is at 14:00") << "the one the user named";
+}
+
+TEST(MemoryStoreTest, ACorrectionLeavesAnotherProjectsFactAlone) {
+    const auto dir = fs::temp_directory_path() / ("gaia-correction-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const std::string path = (dir / "memory.db").u8string();
+    {
+        MemoryStore m(path);
+        m.remember("The build uses port 8080");
+        Database db(path);
+        db.execute("UPDATE knowledge SET context = 'workspace:other'");
+        std::vector<MemoryEntry> replaced;
+        m.remember("The build uses port 9090", "fact", "", "", false, "", true, &replaced,
+                   "Update: the build uses port 9090");
+        EXPECT_TRUE(replaced.empty());
+        m.remember("The build uses port 9191", "fact", "", "", false, "", true, &replaced,
+                   "Update: the build uses port 9191");
+        ASSERT_EQ(replaced.size(), 1u);
+        EXPECT_EQ(replaced[0].content, "The build uses port 9090");
+        EXPECT_EQ(m.count(), 2u) << "the other project and this project's current port";
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Python runs the same pairs in tests/unit/test_memory_correction_supersedes.py.
+TEST(MemoryCorrectionParityTest, ReplacesOnlyTheSameThingWithAnotherValue) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "memory_correction_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/memory_correction_cases.json is missing";
+    const json cases = json::parse(in)["cases"];
+    ASSERT_GE(cases.size(), 60u);
+    for (const auto& c : cases) {
+        CorrectionHost h;
+        const std::string stored = c["stored"], fact = c["fact"];
+        h.remember("Remember: " + stored, stored);
+        const json r = h.remember(c["said"].get<std::string>(), fact);
+        ASSERT_EQ(r["status"], "success") << c.dump();
+        const bool replace = c["expect"] == "replace" && !c.value("missed", false);
+        EXPECT_EQ(r.contains("replaced"), replace) << c.dump() << r.dump();
+        EXPECT_EQ(h.m.count(), replace ? 1u : 2u) << c.dump();
+    }
 }
 
 TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {

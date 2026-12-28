@@ -188,11 +188,45 @@ Agent: "Updated -- ochre it is. Teal is no longer kept."
 ```
 
 When your message corrects a saved fact ("correction", "actually", "no longer",
-"moved to", "is now"), the new fact replaces the one it corrects instead of sitting
-beside it: the old entry is kept in the fact history (see
+"moved to", "is now"), the new fact replaces the old one if both are about the same
+thing and only the value changed. The change can be a time, date, number, version,
+a name you explicitly replace or a plain "not anymore". For a name, give both
+values. "Correction: my manager is Bo, not Ana" identifies the earlier entry.
+"My manager is Bo" alone may leave both names in memory.
+The old entry is kept in the fact history (see
 [Fact lineage](#how-memory-improves-over-time)) but is no longer recalled,
-listed or summarised. A fact about a different subject, or one that merely
-repeats what is saved, is left alone.
+listed or summarised.
+
+If you mention several things, put the correction and its new value in the same
+sentence. For example, "I moved to Seattle. Is my standup now at 10:15?" leaves
+the previous meeting time available for recall. To change that time, say "My
+standup is now at 10:15."
+
+For a change in amount, give the old and new values. "Update my budget
+from 500 euros to 650 euros" leaves a separate 450 euro entry alone.
+If you say "My budget is now 650 euros for March" and GAIA saves only
+"My budget is 650 euros", the regular budget stays in memory. You can
+forget the new entry without losing the regular one. If the saved entry is
+missing a detail, ask GAIA to update that entry with the full wording.
+
+For a regular event, name the time that changed. For example, "Update my
+standup from 9:05 to 10:15" identifies the old time even if you have
+another meeting at 2:00. For a temporary change, include the limit in
+your message. For example, "My standup is now at 10:15. It's temporary."
+keeps the 9:05 entry even if the assistant saves only the new time.
+"It reverts on Monday" and "Next week it is back at 9:05" also keep
+the original time. To check what GAIA kept, ask it to recall both
+entries. Asking for an update on a meeting is different from asking
+to change it.
+
+When GAIA saves a correction and leaves the earlier entries alone, the
+memory tool tells the assistant that nothing was replaced. If the old fact
+is wrong, you can ask GAIA to find it and update that specific entry.
+
+When GAIA isn't sure, it keeps both. "Update: the GPU uses build-64" never removes "The CPU
+uses build-32", and "Actually I like tea" doesn't remove "I like coffee". To be
+sure the old value goes, name it ("ochre, not teal"), or ask GAIA to forget it. This works in
+English and, for common phrasings, in German, Spanish and Arabic.
 
 ### recall
 
@@ -223,9 +257,9 @@ Modifies an existing memory entry. The agent uses `recall` first to find the ID,
 
 ```
 You: "Actually, we switched from React to Vue"
-Agent: "Updated -- I've changed your project's framework from React to Vue 3."
-       [agent recalls the React fact and updates it in place; saving the
-        correction with remember would retire the React fact the same way]
+Agent: "I updated the project framework from React to Vue."
+       [the agent looks up the React entry and updates it directly.
+        Saving Vue as a separate memory would keep both entries.]
 
 You: "What's today looking like?"
 Agent: "You have a busy afternoon. By the way, your online course

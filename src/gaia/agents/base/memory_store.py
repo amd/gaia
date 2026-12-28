@@ -52,6 +52,7 @@ from typing import (
 )
 from uuid import uuid4
 
+from gaia.agents.base.memory_correction import replaced_facts
 from gaia.credential_shapes import redact_credentials, redact_credentials_in
 from gaia.home import default_gaia_home, make_private_dir, make_private_sqlite
 from gaia.utils.sqlite_wal import enable_wal
@@ -422,32 +423,6 @@ def _as_datetime(iso: str) -> datetime:
     """Parse a stored timestamp; a naive one is taken as local time."""
     dt = datetime.fromisoformat(iso)
     return dt if dt.tzinfo is not None else dt.astimezone()
-
-
-def correction_score(fact: str, existing: str) -> Optional[Tuple[int, float]]:
-    """How closely a fact the user stated as a correction replaces *existing*.
-
-    ``(shared stems, share of the larger set)`` when it does: at least two
-    shared stems covering half of the shorter statement, a stem of its own
-    (the new value), and either a stem of the entry's it drops (the old
-    value) or a denial of what they share ("ochre, not teal"). So a
-    correction that only restates part of an entry ("my sister is Ana" for
-    "my sister Ana lives in Porto") leaves it standing, and so does a fact
-    that extends one ("my daughter is allergic to peanuts too" for
-    "allergic to peanuts"). None otherwise. gaiacpp's ``correctionScore`` is
-    the same rule.
-    """
-    new, old = content_stems(fact), content_stems(existing)
-    if not new or not old:
-        return None
-    shared = new & old
-    if len(shared) < 2 or 2 * len(shared) < min(len(new), len(old)):
-        return None
-    if new <= old:
-        return None
-    if old <= new and not (_negates(fact, shared) and not _negates(existing, shared)):
-        return None
-    return len(shared), len(shared) / max(len(new), len(old))
 
 
 def _same_memory(a: set, b: set) -> bool:
@@ -3121,23 +3096,25 @@ class MemoryStore:
             cursor = self._conn.execute(sql, (entity, limit))
             return [self._row_to_knowledge_dict(r) for r in cursor.fetchall()]
 
-    def retire_corrected(self, new_id: str) -> List[Dict]:
+    def retire_corrected(self, new_id: str, said: str = "") -> List[Dict]:
         """Retire the live entries a correction stored as *new_id* replaces.
 
-        The caller has established that the user corrected a stored fact.
-        Every live row about the same subject that ``correction_score`` ranks
-        highest against the new content gets ``superseded_by = new_id``, so
-        search, listings and the system prompt stop showing it while
-        :meth:`forget` on the new row still reaches it. Facts and preferences
-        are one pool, as dedup treats them; every other category corrects
-        only its own. Returns the retired rows as they were.
+        The caller has established that the user corrected a stored fact, in
+        the message *said*. The live rows in the same context that
+        :func:`~gaia.agents.base.memory_correction.replaced_facts` is sure it
+        replaces get ``superseded_by = new_id``, so search, listings and the
+        system prompt stop showing them while :meth:`forget` on the new row
+        still reaches them. Any other row stays. Facts and preferences are
+        one pool, as dedup treats them; every other category corrects only
+        its own. Returns the retired rows as they were.
 
         Raises:
             ValueError: *new_id* is not a knowledge row.
         """
         with self._locked():
             row = self._conn.execute(
-                "SELECT content, category, entity FROM knowledge WHERE id = ?",
+                "SELECT content, category, entity, context FROM knowledge "
+                "WHERE id = ?",
                 (new_id,),
             ).fetchone()
             if row is None:
@@ -3145,7 +3122,7 @@ class MemoryStore:
                     f"retire_corrected(): no memory with id {new_id}; pass the "
                     "id store() returned for the correction"
                 )
-            content, category, entity = row
+            content, category, entity, context = row
             kinds = (
                 sorted(INTERCHANGEABLE_CATEGORIES)
                 if category in INTERCHANGEABLE_CATEGORIES
@@ -3158,22 +3135,19 @@ class MemoryStore:
             candidates = self._conn.execute(
                 f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge k
-                WHERE k.id != ? AND k.superseded_by IS NULL
+                WHERE k.id != ? AND k.superseded_by IS NULL AND k.context = ?
                       AND k.category IN ({",".join("?" * len(kinds))})
                       AND {same_subject}
                 """,
-                (new_id, *kinds, *subject_params),
+                (new_id, context, *kinds, *subject_params),
             ).fetchall()
-            scored = []
-            for cand in candidates:
-                item = self._row_to_knowledge_dict(cand)
-                score = correction_score(content, item["content"])
-                if score is not None:
-                    scored.append((score, item))
-            if not scored:
+            items = [self._row_to_knowledge_dict(cand) for cand in candidates]
+            retired = [
+                items[i]
+                for i in replaced_facts(content, [e["content"] for e in items], said)
+            ]
+            if not retired:
                 return []
-            best = max(score for score, _ in scored)
-            retired = [item for score, item in scored if score == best]
             now = _now_iso()
             try:
                 for item in retired:

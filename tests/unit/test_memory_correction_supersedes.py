@@ -13,17 +13,26 @@ cpp/tests/test_memory_store.cpp.
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
+from pathlib import Path
 from typing import List
 
 import pytest
 
 from gaia.agents.base.memory import MemoryMixin, asks_to_change_memory
-from gaia.agents.base.memory_store import MemoryStore, correction_score
+from gaia.agents.base.memory_correction import replaced_facts
+from gaia.agents.base.memory_store import MemoryStore
 from gaia.agents.base.tools import _TOOL_REGISTRY
 
 TEAL = "My favourite colour is teal"
 OCHRE = "Favourite colour is ochre, not teal"
+
+CASES = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "memory_correction_cases.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
 
 
 class _Host(MemoryMixin):
@@ -106,21 +115,104 @@ def test_other_messages_are_not_corrections(text):
     assert not asks_to_change_memory(text)
 
 
-def test_the_score_needs_shared_words_a_new_value_and_a_dropped_one():
-    assert correction_score(OCHRE, TEAL) == (3, 0.75)
-    assert correction_score("Favourite colour is ochre", TEAL) == (2, 2 / 3)
-    assert correction_score("My favourite food is pizza", TEAL) is None
-    # The same words again carry no new value: dedup's job, not a correction.
-    assert correction_score(TEAL, TEAL) is None
-    # A fact that says less than the entry corrects nothing.
-    sister = "Sister Ana lives in Porto"
-    assert correction_score("Sister is Ana", sister) is None
-    assert correction_score("Sister Ana moved to Braga", sister) == (2, 0.5)
-    # A fact that says everything the entry says, and more, extends it ...
-    peanuts = "Allergic to peanuts"
-    assert correction_score("Daughter is allergic to peanuts", peanuts) is None
-    # ... unless it denies what they share.
-    assert correction_score("Not allergic to peanuts anymore", peanuts) == (2, 2 / 3)
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_only_the_same_thing_with_another_value_is_replaced(store, case):
+    """gaiacpp runs the same pairs in cpp/tests/test_memory_store.cpp."""
+    host = _Host(store)
+    _remember(host, f"Remember: {case['stored']}", case["stored"])
+    result = _remember(host, case["said"], case["fact"])
+    replace = case["expect"] == "replace" and not case.get("missed")
+    assert [r["content"] for r in result.get("replaced", [])] == (
+        [case["stored"]] if replace else []
+    )
+    if case["expect"] == "keep":
+        assert case["stored"] in _live(store)
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("سامي يحب القهوة", "سامر يحب القهوة"),
+        ("Mikä on ä", "Mikä on ö"),
+        ("I take my pill at 8:00 am", "I take my pill at 8:00 pm"),
+        ("I take my pill at 8:00 pm", "I take my pill at 8:00 am"),
+    ],
+)
+def test_saving_a_second_fact_never_overwrites_the_first(store, first, second):
+    host = _Host(store)
+    _remember(host, "Remember this", first)
+    _remember(host, "Remember this too", second)
+    assert sorted(_live(store)) == sorted([first, second])
+
+
+def test_an_unmatched_correction_reports_that_both_entries_stay(store):
+    host = _Host(store)
+    old = "The API gateway runs on port 8080 with basic HTTP auth"
+    new = "The API gateway runs on port 443 with OAuth 2.0"
+    initial = _remember(host, old, old)
+    assert "No earlier entry" not in initial["message"]
+    result = _remember(
+        host,
+        "Update: we just migrated the API gateway to port 443 with OAuth 2.0. "
+        "The old port 8080 config is no longer valid. Please update your memory.",
+        new,
+    )
+    assert "replaced" not in result
+    assert set(_live(store)) == {old, new}
+    assert "No earlier entry was replaced" in result["message"]
+    assert "recall" in result["message"] and "update_memory" in result["message"]
+    assert "8080" not in result["message"]
+
+
+def test_forgetting_a_temporary_meeting_still_leaves_the_return_time(store):
+    host = _Host(store)
+    usual = "My standup is at 9:05"
+    _remember(host, usual, usual)
+    result = _remember(
+        host,
+        "My standup is now at 10:15. Next week it is back at 9:05.",
+        "My standup is at 10:15",
+    )
+    assert "No earlier entry was replaced" in result["message"]
+    assert "temporary" in result["message"]
+    assert store.forget(result["knowledge_id"])
+    assert _live(store, "standup") == [usual]
+
+
+def test_a_correction_that_could_mean_either_of_two_values_keeps_both(store):
+    host = _Host(store)
+    _remember(host, "My meeting is at 9:00", "My meeting is at 9:00")
+    _remember(host, "My meeting is at 14:00", "My meeting is at 14:00")
+    result = _remember(host, "Update: my meeting is at 15:00", "My meeting is at 15:00")
+    assert "replaced" not in result
+    assert len(_live(store)) == 3
+    result = _remember(
+        host,
+        "Correction: my meeting is at 16:00, not 14:00",
+        "My meeting is at 16:00",
+    )
+    assert [r["content"] for r in result["replaced"]] == ["My meeting is at 14:00"]
+
+
+def test_a_correction_leaves_another_projects_fact_alone(store):
+    host = _Host(store)
+    store.store(
+        category="fact",
+        content="The build uses port 8080",
+        context="workspace:other",
+    )
+    result = _remember(
+        host, "Update: the build uses port 9090", "The build uses port 9090"
+    )
+    assert "replaced" not in result
+    result = _remember(
+        host, "Update: the build uses port 9191", "The build uses port 9191"
+    )
+    assert [r["content"] for r in result["replaced"]] == ["The build uses port 9090"]
+    assert sorted(_live(store)) == [
+        "The build uses port 8080",
+        "The build uses port 9191",
+    ]
 
 
 def test_a_correction_retires_the_fact_it_corrects(store):
@@ -335,6 +427,57 @@ def test_a_correction_retires_every_equally_close_older_wording(store):
     )
     assert len(result["replaced"]) == 2
     assert _live(store) == [OCHRE]
+
+
+def test_a_shorter_save_still_uses_the_owner_named_by_the_user():
+    # Python deduplicates these equal amounts before applying a correction.
+    # Both rows can already exist, e.g. from the native store.
+    entries = ["My budget is 500 euros", "The budget is 500 euros"]
+    said = "Could you update the budget from 500 euros to 650 euros?"
+    assert replaced_facts("Budget is 650 euros", entries, said) == [1]
+
+
+def test_an_amount_shared_by_two_owners_cannot_identify_either_budget():
+    entries = ["My budget is 500 euros", "The budget is 500 euros"]
+    said = "Update budget from 500 euros to 650 euros"
+    for order in (entries, entries[::-1]):
+        assert replaced_facts("Budget is 650 euros", order, said) == []
+
+
+def test_a_shorter_save_only_retires_the_budget_being_changed(store):
+    host = _Host(store)
+    for fact in ("My budget is 450 euros", "The budget is 500 euros"):
+        _remember(host, fact, fact)
+    assert len(_live(store)) == 2
+    _remember(host, "Could you update the budget to 650 euros?", "Budget is 650 euros")
+    assert sorted(_live(store)) == ["Budget is 650 euros", "My budget is 450 euros"]
+
+
+def test_only_the_named_previous_budget_is_retired(store):
+    host = _Host(store)
+    for amount in ("450", "500"):
+        fact = f"My budget is {amount} euros"
+        _remember(host, fact, fact)
+    assert len(_live(store)) == 2
+    _remember(
+        host,
+        "Update my budget from 500 euros to 650 euros",
+        "My budget is 650 euros",
+    )
+    assert sorted(_live(store)) == ["My budget is 450 euros", "My budget is 650 euros"]
+
+
+def test_forgetting_a_temporary_amount_keeps_the_regular_budget(store):
+    host = _Host(store)
+    usual = "My budget is 500 euros"
+    _remember(host, usual, usual)
+    change = _remember(
+        host,
+        "Actually my budget is 650 euros for March",
+        "My budget is 650 euros",
+    )
+    assert store.forget(change["knowledge_id"])
+    assert _live(store) == [usual]
 
 
 def test_forgetting_the_current_fact_takes_its_retired_version_with_it(store):
