@@ -4,9 +4,10 @@
 import { visibleName } from '../utils/calendarApproval.core';
 import type { WorkDesk } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
+import { isPlaceholderTitle } from '../utils/sessionTitle';
 import { proposedGroups } from './groups';
 import {
-    changedLinks, chatFileLabel, chatTag, completedKey, DAY, distinguish, engineeringPrint, filePrint, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
+    changedLinks, chatActivity, chatFileLabel, chatTag, completedKey, DAY, distinguish, engineeringPrint, filePrint, folderOf, iconPrint, readyFile, sourceKey, stamp, titleOf, topic, watchState,
     type Activity, type Print, type Sources, type Suggestion,
 } from './workModel';
 
@@ -18,8 +19,18 @@ export const canRepeat = (print: Print) =>
 function routine(print: Print, title: string) {
     if (print !== 'code') return print;
     const task = engineeringPrint(title);
-    return !task || task === 'patch' ? print : task;
+    return task === 'patch' ? print : task;
 }
+
+// Look at local calendar dates. A week containing a clock change is not
+// necessarily 168 hours long.
+function dayStartWeeksAgo(today: Date, weeks: number) {
+    const earlier = new Date(today);
+    earlier.setDate(earlier.getDate() - 7 * weeks);
+    return earlier.setHours(0, 0, 0, 0);
+}
+
+interface Pair { last?: Suggestion; earlier?: string }
 
 /** Ranking is explainable, bounded and local. No file or message reads, even
  * for large accounts. No automatic return is allowed to preempt a real ask. */
@@ -38,7 +49,12 @@ export function suggestions(
     type Visit = { id: string; at: number; sameWeekday: boolean };
     const habits = new Map<string, { print: Print; visits: Map<string, Visit> }>();
     const today = new Date(now);
-    const todayKey = today.toDateString();
+    const midnight = dayStartWeeksAgo(today, 0);
+    const lastWeek = dayStartWeeksAgo(today, 1);
+    const priorWeek = dayStartWeeksAgo(today, 2);
+    const cutoff = dayStartWeeksAgo(today, 3);
+    const handled = new Set<string>();
+    const pairs = new Map<string, Pair | null>();
     const groups = new Map(proposedGroups(desk, index, now, true).map((g) => [g.id, g]));
     const recent = new Map<string, number>();
     desk.choices.slice(0, 20).forEach((key, i) => recent.set(key, (recent.get(key) ?? 0) + (i < 6 ? 3 : 1)));
@@ -125,39 +141,72 @@ export function suggestions(
     for (const s of index.chats.values()) {
         const key = 'chat:' + s.id;
         const input = !!activity.awaiting[s.id];
-        if (!input && (away.has(key) || watching.has(key))) continue;
         const draft = activity.drafts.has(chatDraftKey(s.id));
         if (!input && !draft && !s.message_count && !activity.busy.has(s.id)) continue;
-        const at = stamp(s.updated_at);
+        const at = chatActivity(s, activity, now);
         const age = now - at;
+        // Today's public work can retire a routine even if it already
+        // belongs to a project, reminder or a card the user dismissed.
+        const todayWork = surface === 'home' && at >= midnight && age >= 0 && s.message_count > 0;
+        const current = todayWork ? topic(s.title) : undefined;
+        if (current) {
+            const task = canRepeat(current) && routine(current, s.title);
+            if (task) handled.add(task);
+            if (index.repeatedTitles.has(s.id)) pairs.set(s.title.trim().toLowerCase(), null);
+        }
+        if (!input && (away.has(key) || watching.has(key))) continue;
         const busy = activity.busy.has(s.id);
+        // A read flag stays with the conversation. It shouldn't label a
+        // result new forever or crowd a current project off the first page.
+        const fresh = at >= cutoff;
         const reason = input ? 'input' : busy ? 'running' : draft ? 'draft' :
-            s.unread && s.last_run_status === 'failed' ? 'failed' :
-            s.unread && s.last_run_status === 'done' ? 'finished' : s.pinned ? 'pinned' : 'resume';
+            fresh && s.unread && s.last_run_status === 'failed' ? 'failed' :
+            fresh && s.unread && s.last_run_status === 'done' ? 'finished' : s.pinned ? 'pinned' : 'resume';
         if ((reason === 'resume' || reason === 'pinned') && completed('chat', s.id)) continue;
-        const print = topic(s.title, s.icon);
-        if (surface === 'home' && !hidden.has(key) && age >= 0 && age < 56 * DAY && s.message_count > 0 && canRepeat(print)) {
-            // One public example per local day. A fresh draft, a failure or a
-            // request belongs on its own card, never inside a routine.
+        if (reason === 'resume' && (!fresh || active.has(key))) continue;
+        if (reason === 'draft' && !s.pinned && age > 56 * DAY) continue;
+        // A generic work icon can decorate a chat but cannot prove a launch.
+        const subject = current ?? topic(s.title);
+        const print = subject === 'conversation' ? iconPrint(s.icon) : subject;
+        const task = canRepeat(subject) && routine(subject, s.title);
+        const eligible = surface === 'home' && !hidden.has(key) && at < midnight && s.message_count > 0;
+        if (eligible && task && reason === 'resume') {
+            // Only one public example per local date.
             const date = new Date(at);
             const day = date.toDateString();
-            if (day === todayKey || (reason === 'resume' && !active.has(key))) {
-                const task = routine(print, s.title);
-                let habit = habits.get(task);
-                if (!habit) {
-                    habit = { print, visits: new Map() };
-                    habits.set(task, habit);
-                }
-                const latest = habit.visits.get(day);
-                if (!latest || at > latest.at) {
-                    habit.visits.set(day, { id: s.id, at, sameWeekday: date.getDay() === today.getDay() });
-                }
+            let habit = habits.get(task);
+            if (!habit) {
+                habit = { print, visits: new Map() };
+                habits.set(task, habit);
+            }
+            const latest = habit.visits.get(day);
+            if (!latest || at > latest.at) {
+                habit.visits.set(day, { id: s.id, at, sameWeekday: date.getDay() === today.getDay() });
             }
         }
-        if (reason === 'resume' && age > 21 * DAY) continue;
-        if (reason === 'resume' && active.has(key)) continue;
-        const rank = { input: 145, running: 63, draft: 91, failed: 88, finished: 83, pinned: 48, resume: 35 }[reason];
-        offer({ key, kind: 'chat', id: s.id, title: s.title, print, reason, at, rank, detail: chatLabel(s.id) });
+        const draftRank = s.pinned ? 91 : 91 - 2 * Math.max(0, age / DAY - 21);
+        const rank = { input: 145, running: 63, draft: draftRank, failed: 88, finished: 83, pinned: 48, resume: 35 }[reason];
+        const idea: Suggestion = { key, kind: 'chat', id: s.id, title: s.title, print, reason, at, rank, detail: chatLabel(s.id) };
+        offer(idea);
+
+        // A real pair of dates can be useful even when GAIA doesn't know
+        // the subject. Never write a prompt or guess which customer it is.
+        if (!eligible || task || at < priorWeek || !index.repeatedTitles.has(s.id) || isPlaceholderTitle(s.title)) continue;
+        const title = s.title.trim().toLowerCase();
+        if (title.length < 12 || title.split(/\s+/).filter(word => /\p{L}/u.test(word)).length < 2) continue;
+        const pair = pairs.get(title);
+        if (pair === null) continue;
+        const day = new Date(at).setHours(0, 0, 0, 0);
+        if (reason !== 'resume' || s.document_ids?.length) pairs.set(title, null);
+        else if (day === lastWeek && !pair?.last) pairs.set(title, { ...pair, last: idea });
+        else if (day === priorWeek && !pair?.earlier) pairs.set(title, { ...pair, earlier: s.id });
+        else pairs.set(title, null);
+    }
+
+    for (const pair of pairs.values()) {
+        if (!pair?.last || !pair.earlier) continue;
+        const { last, earlier } = pair;
+        offer({ ...last, previous: [last.id, earlier], weekly: true, rank: 71 });
     }
 
     for (const [id, doc] of index.docs) {
@@ -175,7 +224,7 @@ export function suggestions(
         }
     }
     for (const [task, { print, visits }] of habits) {
-        if (visits.size < 2 || visits.has(todayKey) || hidden.has('repeat:' + print)) continue;
+        if (visits.size < 2 || handled.has(task) || hidden.has('repeat:' + print)) continue;
         const days = [...visits.values()];
         const matching = days.filter(v => v.sameWeekday);
         const weekly = matching.length >= 2;
@@ -206,12 +255,12 @@ export function suggestions(
     const first: Suggestion[] = [];
     const others: Suggestion[] = [];
     for (const s of ideas) {
-        if (s.reason === 'resume' && grouped.has(s.id)) continue;
+        if (s.reason === 'resume' && !s.weekly && grouped.has(s.id)) continue;
         if (first.length < 3) {
             const task = s.kind === 'repeat' ? s.id : routine(s.print, s.title);
-            if (s.reason !== 'resume' || !canRepeat(s.print) || !seen.has(task)) {
+            if (s.reason !== 'resume' || !task || !canRepeat(s.print) || !seen.has(task)) {
                 first.push(s);
-                seen.add(task);
+                if (task) seen.add(task);
                 continue;
             }
         }

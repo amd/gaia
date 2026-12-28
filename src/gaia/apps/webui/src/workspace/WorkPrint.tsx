@@ -268,7 +268,44 @@ function subject(name: string) {
     }
 }
 
-export function WorkPrint({ name, title }: { name: string; title?: string }) {
+/** Two visits, in the user's calendar. The buttons on the back give full dates. */
+function calendarLeaf(day: string, front: boolean) {
+    return (
+        <g transform={front ? 'translate(137 46) rotate(5)' : 'translate(85 45) rotate(-13)'}>
+            <path d="M-28-27H29V29L24 33H-28Z" opacity=".17"/>
+            <path d="M-28-28H28V21L18 31H-28Z" fill="var(--print-ivory)"/>
+            <path d="M-28-28H28V-16H-28Z" fill={front ? 'currentColor' : 'var(--print-honey)'}/>
+            <path d="M-17-32v9M17-32v9" stroke="currentColor" strokeLinecap="round" strokeWidth="4"/>
+            <path d="M18 31V21H28Z" fill="var(--print-honey)"/>
+            <text x={front ? 0 : -2} y="16" direction="ltr" textAnchor="middle" fontSize="31"
+                fontFamily="Georgia, serif" fontWeight="bold">{day}</text>
+        </g>
+    );
+}
+
+function WeekPrint({ days }: { days: string[] }) {
+    return (
+        <svg aria-hidden="true" data-print="week" viewBox="0 0 266 92" preserveAspectRatio="xMidYMid slice" fill="currentColor">
+            <path className="ink-setting" d="M0 0h79L0 70ZM97 92l106-92h63v26l-77 66Z" opacity=".12"/>
+            <circle cx="189" cy="44" r="25" fill="var(--print-sun)"/>
+            <path opacity=".24" d="M48 77l49-44 75 21-28 24-51 10Z"/>
+            <g className="day-dates">
+                <g className="day-page">{calendarLeaf(days[1], false)}</g>
+                {calendarLeaf(days[0], true)}
+                <path d="M120 69q19-4 33-1" className="ink-stroke" pathLength="1" fill="none"
+                    stroke="var(--print-honey)" strokeWidth="2.4" strokeLinecap="round"/>
+            </g>
+            <g className="ink-setting" transform="translate(178 75) rotate(-51)">
+                <path d="M-8 0 4-5h42V5H4Z" fill="var(--print-honey)"/>
+                <path d="M-8 0 4-5V5Z" fill="var(--print-ivory)"/>
+                <path d="m-8 0 6-2v4Zm48-5h6V5h-6Z"/>
+            </g>
+        </svg>
+    );
+}
+
+export function WorkPrint({ name, title, days }: { name: string; title?: string; days?: string[] }) {
+    if (days?.length === 2) return <WeekPrint days={days} />;
     const print = name === 'code' && title ? engineeringPrint(title) ?? name : name;
     const drawing = subject(print);
     if (!drawing) return <StarterPrint topic={name} />;

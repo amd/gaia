@@ -256,6 +256,7 @@ const messages: Messages = {
     'work.today.next': 'Dein nächster Schritt steht schon fest',
     'work.today.group': 'Diese Chats könnten zusammengehören',
     'work.today.weekly': 'Wie sonst am {day}?',
+    'work.why.twoDates': 'An diesem Wochentag gab es in den letzten beiden Wochen je einen Chat mit diesem Titel. Öffne den letzten Chat oder wähle ein Datum.',
     'work.why.weekly': 'Du hast dich schon an mindestens zwei anderen Tagen wie heute damit beschäftigt. Starte bei Bedarf einen Entwurf.',
     'work.weekly': 'Entwurf für diese Woche',
     'work.fromChats': 'Aus früheren Chats',

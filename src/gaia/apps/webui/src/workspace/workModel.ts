@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { chatDraftKey } from '../utils/savedDraft';
 import { visibleName } from '../utils/calendarApproval.core';
 /** Only metadata already listed by GAIA. No transcript reads, network calls or file access. */
 import type { Document, Schedule, Session } from '../types';
@@ -40,6 +41,7 @@ export interface Sources {
 }
 export interface Activity {
     drafts: ReadonlySet<string>;
+    edits?: ReadonlyMap<string, number>;
     awaiting: Readonly<Record<string, unknown>>;
     busy: ReadonlySet<string>;
 }
@@ -54,6 +56,14 @@ export function stamp(time: string | null) {
     return Date.parse(utc) || 0;
 }
 export const DAY = 86400000;
+
+/** An edit is evidence of a return, never of a new message or a changed project. */
+export function chatActivity(chat: Session, activity: Activity, now: number) {
+    const key = chatDraftKey(chat.id);
+    const edit = activity.drafts.has(key) ? activity.edits?.get(key) : undefined;
+    const at = stamp(chat.updated_at);
+    return edit && edit > at && edit <= now ? edit : at;
+}
 
 export function workSources(sessions: Session[], documents: Document[], schedules: Schedule[], projects: WorkProject[]): Sources {
     const chats = new Map<string, Session>();
@@ -375,6 +385,10 @@ const art: Record<string, Print> = {
     search: 'research-report', calendar: 'check-in',
 };
 
+export function iconPrint(icon?: string): Print {
+    return icon && Object.prototype.hasOwnProperty.call(art, icon) ? art[icon] : 'conversation';
+}
+
 /** Reuse one coding preference while distinguishing the actual task.
  * Only inspect the short, already-visible title. A generic "test" or a PR
  * campaign could just as easily be about something else. */
@@ -407,7 +421,7 @@ export function topic(name: string, icon?: string): Print {
     if (/\b(checklist|to-do|tasks?|packing list|pendientes)\b/i.test(name)) return 'cards.try.checklist';
     if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return 'data-analysis';
     if (/\.(pdf|md|txt|docx?|odt)$/i.test(name)) return 'document-brief';
-    return icon && Object.prototype.hasOwnProperty.call(art, icon) ? art[icon] : 'conversation';
+    return iconPrint(icon);
 }
 
 /** Finishing a reminder retires only this version of the ordinary card.

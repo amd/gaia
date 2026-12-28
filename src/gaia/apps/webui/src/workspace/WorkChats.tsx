@@ -9,7 +9,7 @@ import type { WorkChatHits } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { useDesk } from './deskContext';
 import { SourceInfo, WatchButton, WorkList, matchTerms, sourceAction, when } from './WorkParts';
-import { chatFileLabel, chatRevision, chatTag, stamp, type Sources } from './workModel';
+import { chatActivity, chatFileLabel, chatRevision, chatTag, type Sources } from './workModel';
 
 function matchRevision(index: Sources, hit: WorkChatHits['results'][number]) {
     const revision = chatRevision(index, hit.session_id);
@@ -50,6 +50,7 @@ export function useChatResults(filter = 'all') {
     const drafts = active.drafts;
     const rows = useMemo(() => {
         const matches = matchTerms(query);
+        const now = Date.now();
         const found = new Map((hits?.results ?? []).map((r) => [r.session_id, r]));
         return [...index.chats.values()].flatMap((chat) => {
             const draft = drafts.has(chatDraftKey(chat.id));
@@ -59,10 +60,10 @@ export function useChatResults(filter = 'all') {
                 (filter === 'input' && !input) || (!hit && !matches(chat.title, chatFileLabel(chat.id, index), chatTag(chat.id, index)))) return [];
             const snippet = hit?.field === 'message' ? hit.snippet : null;
             const jumpTo = hit?.message_id && snippet ? { message_id: hit.message_id, match: snippet.match } : undefined;
-            return [{ chat, draft, input, jumpTo, at: stamp(chat.updated_at),
+            return [{ chat, draft, input, jumpTo, at: chatActivity(chat, active, now),
                 detail: snippet && [snippet.before, snippet.match, snippet.after].join('') }];
         }).sort((a, b) => Number(b.input) - Number(a.input) || b.at - a.at);
-    }, [index, active.awaiting, hits, query, drafts, filter]);
+    }, [index, active, hits, query, drafts, filter]);
 
     // A title hit may change pages when the transcript arrives. A folder
     // hit may be absent altogether until the library confirms its owners.
@@ -94,11 +95,11 @@ export function WorkChats() {
         {truncated && <p className="work-hint">{t('work.narrow')}</p>}
         {(!loading || rows.length > 0) && <WorkList items={rows} pending={loading}
             rowId={r => 'chat:' + r.chat.id} filter={filter} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
-            {({ chat, input, draft, detail, jumpTo }) => {
+            {({ chat, input, draft, detail, jumpTo, at }) => {
                 const link = { id: chat.id, kind: 'chat', message_id: null } as const;
                 return <div key={chat.id} className="work-row">
                     <button className="work-main" title={chat.title} onClick={() => openChat({ ...link, ...jumpTo })}>
-                        <SourceInfo link={link} detail={detail || when(chat.updated_at, t)} query={query} />
+                        <SourceInfo link={link} detail={detail || when(at, t)} query={query} />
                         {input ? <span className="work-changed">{t('work.reason.input')}</span>
                             : draft ? <FilePenLine size={16} aria-label={t('work.reason.draft')} />
                                 : chat.unread && <span className="work-dot" role="img" aria-label={t('work.filter.unread')} />}

@@ -7,7 +7,7 @@ import { log } from '../utils/logger';
 import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore } from '../stores/workStore';
-import { sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
+import { draftEditTimes, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
 import { workSources, type Activity } from './workModel';
 import type { WorkDesk, WorkProject } from '../types/api.gen';
 
@@ -136,11 +136,12 @@ export function useSources(surface?: 'cards') {
 
 export function useActivity(): Activity {
     const drafts = useSyncExternalStore(watchDraftKeys, sessionDraftKeys);
+    const edits = useMemo(() => draftEditTimes(drafts), [drafts]);
     const awaiting = useChatStore((s) => s.awaitingBySession);
     const running = useChatStore((s) => s.runningSessionIds);
     const queued = useChatStore((s) => s.queuedSessionIds);
-    return useMemo(() => ({ drafts, awaiting, busy: new Set([...running, ...queued]) }),
-        [drafts, awaiting, running, queued]);
+    return useMemo(() => ({ drafts, edits, awaiting, busy: new Set([...running, ...queued]) }),
+        [drafts, edits, awaiting, running, queued]);
 }
 
 /** No ticking clock. Re-evaluate on return, at a reminder or the next local day. */

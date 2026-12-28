@@ -148,6 +148,87 @@ describe('the hand GAIA deals on return', () => {
         }
     });
 
+    it('keeps a fresh edit in an old chat ahead of current work without filling the deck with last season', () => {
+        const backlog = Array.from({ length: 90 }, (_, i) => chat('old' + i, {
+            updated_at: time(116 + i), unread: i >= 45, last_run_status: 'done',
+        }));
+        const index = workSources([...backlog, chat('flowers'), chat('seeds'), chat('plan')], [], [], []);
+        const activity = {
+            ...quiet,
+            drafts: new Set(backlog.slice(0, 45).map(s => chatDraftKey(s.id))),
+            edits: new Map([[chatDraftKey('old35'), now], [chatDraftKey('old12'), now + DAY]]),
+        };
+        const ideas = suggestions(index, home, activity, now);
+        expect(ideas.map(s => s.id)).toEqual(['old35', 'flowers', 'seeds', 'plan']);
+        expect(ideas[0]).toMatchObject({ reason: 'draft', at: now });
+        expect(suggestions(index, home, { ...activity, awaiting: { old70: 'question' } }, now)[0].id).toBe('old70');
+        expect([...index.chats.values()].filter(c => c.unread)).toHaveLength(45);
+    });
+
+    it('lets a quiet routine fade and keeps unrelated engineering work separate', () => {
+        const routines = (a: Session, b: Session) =>
+            suggestions(workSources([a, b], [], [], []), home, quiet, now).filter(s => s.kind === 'repeat');
+        expect(routines(chat('September invoices', { updated_at: time(49) }),
+            chat('August invoices', { updated_at: time(42) }))).toEqual([]);
+        expect(routines(chat('Choir', { updated_at: time(7), icon: 'work' }),
+            chat('Printing posters', { updated_at: time(14), icon: 'work' }))).toEqual([]);
+        expect(routines(chat('Debug printer', { updated_at: time(7) }),
+            chat('Use GitHub for hosting', { updated_at: time(14) }))).toEqual([]);
+        expect(routines(chat('PR #33', { updated_at: time(7) }),
+            chat('Git basics', { updated_at: time(14) }))).toEqual([]);
+    });
+
+    it('offers both dates for a distinctive recurring title without making up a prompt', () => {
+        const choir = (id: string, days: number, fields: Partial<Session> = {}) =>
+            chat(id, { title: 'Choir rehearsal notes', updated_at: time(days), ...fields });
+        const first = choir('first', 14);
+        const second = choir('second', 7);
+        const current = Array.from({ length: 100 }, (_, i) => chat('other' + i));
+        for (const sessions of [[first, ...current, second], [second, first, ...current]]) {
+            const index = workSources(sessions, [], [], []);
+            const ideas = suggestions(index, home, quiet, now);
+            expect(ideas[0]).toMatchObject({ kind: 'chat', id: 'second', title: first.title, reason: 'resume',
+                weekly: true, previous: ['second', 'first'], at: stamp(second.updated_at) });
+            expect(ideas.filter(s => ['first', 'second'].includes(s.id))).toHaveLength(1);
+            expect(suggestions(index, home, quiet, now, 'project').some(s => s.weekly)).toBe(false);
+            expect(suggestions(index, { ...home, dismissed: ['chat:first'] }, quiet, now).some(s => s.weekly)).toBe(false);
+            expect(suggestions(index, home, { ...quiet, drafts: new Set(['chat:second']) }, now).some(s => s.weekly)).toBe(false);
+        }
+        for (const rows of [
+            [first, second, choir('today', 0)], [first, second, choir('ambiguous', 7.2)],
+            [first, choir('late', 6)], [first, choir('attached', 7, { document_ids: ['private'] })],
+            [first, { ...second, private: true }], [second, { ...first, unread: true, last_run_status: 'done' as const }],
+            [first, { ...second, kind: 'eval' as Session['kind'] }],
+            [first, second].map(s => ({ ...s, title: 'New chat' })),
+            [first, second].map(s => ({ ...s, title: 'Untitled session' })),
+        ]) {
+            expect(suggestions(workSources(rows, [], [], []), home, quiet, now).some(s => s.weekly)).toBe(false);
+        }
+    });
+
+    it.each(['Invoice check', 'Choir rehearsal notes'])('knows %s has already happened today in a project', title => {
+        const sessions = [chat('prior', { title, updated_at: time(14) }), chat('last', { title, updated_at: time(7) }),
+            chat('today', { title, updated_at: time(0) })];
+        const current = { ...project, links: [{ kind: 'chat' as const, id: 'today', message_id: null }] };
+        const index = workSources(sessions, [], [], [current]);
+        const ideas = suggestions(index, { ...home, projects: [current] }, quiet, now);
+        expect(ideas.some(s => s.kind === 'repeat' || s.weekly)).toBe(false);
+        expect(ideas[0].id).toBe(current.id);
+        expect(ideas.some(s => s.id === 'today')).toBe(false);
+    });
+
+    it('uses whole local Fridays across a clock change and ignores the preceding Thursday', () => {
+        const friday = new Date(2026, 10, 6, 23, 45);
+        const sessions = [23, 30, 22].map(day => chat(String(day), {
+            title: 'Choir rehearsal notes', updated_at: new Date(2026, 9, day, 0, 15).toISOString(),
+        }));
+        const index = workSources(sessions, [], [], []);
+        for (const hours of [0, 23]) {
+            friday.setHours(hours);
+            expect(suggestions(index, home, quiet, +friday)[0].previous).toEqual(['30', '23']);
+        }
+    });
+
     it('uses a distinct recent weekday twice before proposing a routine and retires it for today', () => {
         const older = chat('a', { title: 'Invoice', updated_at: time(7) });
         const twice = chat('b', { title: 'Expenses', updated_at: time(7) });

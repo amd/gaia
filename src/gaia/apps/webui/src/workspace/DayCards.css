@@ -279,6 +279,8 @@
     }
     .day-face:is(:hover, :focus-visible) .ink-stroke { animation: ink-draw var(--duration-spring) var(--ease); }
     .day-face:is(:hover, :focus-visible) .ink-lift { animation: ink-lift var(--duration-spring) var(--ease); }
+    .day-page { transform-origin: 126px 64px; transition: transform var(--duration-slow) var(--ease-spring); }
+    .day-face:is(:hover, :focus-visible) .day-page { transform: translateX(-8px) rotate(-8deg); }
     .day-face:is(:hover, :focus-visible) .ink-slide { animation: ink-slide var(--duration-spring) var(--ease); }
     .day-paper {
         transform: translateY(var(--lift));
@@ -475,12 +477,15 @@
     .day-title { white-space: normal; overflow-wrap: anywhere; }
     .day-art > svg { max-height: 110px; }
     /* The square thumbnail needs the whole instrument, branch or page. */
+    .day-art > svg[data-print="week"],
     .day-paper[data-topic="code"] .day-art > svg {
         position: absolute;
         inset-block-start: 50%;
         translate: 0 -50%;
         height: min(100%, 10.4cqi);
     }
+    .day-paper .day-art > svg[data-print="week"] { height: min(100%, 13cqi); }
+    .day-dates { transform: translateX(20px); }
     .day-art .ink-setting { display: none; }
     .day-reverse { transform: none; visibility: hidden; }
     .day-paper[data-flip] .day-reverse { visibility: visible; }

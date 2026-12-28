@@ -65,6 +65,56 @@ export function sessionDraftKeys(): ReadonlySet<string> {
     return sessionKeys;
 }
 
+// Keep recency separate from text. A restored draft may belong to a chat
+// whose last message is months old. The home screen only reads these times.
+const EDITED = 'gaia:draft-edited:';
+let latest: { key: string; at: number } | undefined;
+export function draftEditTimes(drafts: ReadonlySet<string>) {
+    const times = new Map<string, number>();
+    try {
+        for (const key of drafts) {
+            if (!key.startsWith('chat:') || temporary.has(key)) continue;
+            const at = Number(localStorage.getItem(EDITED + key));
+            if (Number.isFinite(at) && at > 0) times.set(key, at);
+        }
+    } catch (err) {
+        log.ui.warn('Could not read draft edit times', err);
+    }
+    return times;
+}
+
+function notifyEdit(key: string) {
+    if (!sessionKeys?.has(key)) return;
+    sessionKeys = new Set(sessionKeys);
+    for (const listener of listeners) listener();
+}
+
+/** Only on a real edit. No extra storage traffic as typing continues. */
+export function markDraftEdited(key: string) {
+    if (!key.startsWith('chat:') || temporary.has(key) || unsaved.has(key)) return;
+    const at = Date.now();
+    if (latest?.key === key && at >= latest.at && at - latest.at < 3600000) return;
+    latest = { key, at };
+    try {
+        localStorage.setItem(EDITED + key, String(at));
+    } catch (err) {
+        // The words were saved first. A missing time must not block a send.
+        log.ui.warn('Could not record the draft edit time', err);
+        return;
+    }
+    notifyEdit(key);
+}
+
+function forgetEdit(key: string) {
+    if (!key.startsWith('chat:')) return;
+    if (latest?.key === key) latest = undefined;
+    try {
+        localStorage.removeItem(EDITED + key);
+    } catch (err) {
+        log.ui.warn('Could not clear the draft edit time', err);
+    }
+}
+
 function notifyDraft(key: string, present: boolean) {
     // No sidebar updates as the user keeps typing.
     if (!keys || keys.has(key) === present) return;
@@ -76,6 +126,12 @@ function notifyDraft(key: string, present: boolean) {
 }
 
 function onStorage(event: StorageEvent) {
+    if (event.key?.startsWith(EDITED)) {
+        const key = event.key.slice(EDITED.length);
+        if (latest?.key === key) latest = undefined;
+        return notifyEdit(key);
+    }
+    if (event.key === null) latest = undefined;
     if (event.key !== null && !event.key.startsWith(PREFIX)) return;
     // Another window may be typing. Key membership changes on creation or removal only.
     if (event.key !== null && event.oldValue !== null && event.newValue !== null) return;
@@ -166,7 +222,10 @@ export function writeSavedDraft(key: string, value: string, privateChat = false)
         return true;
     }
     if (privateChat && value) temporary.set(key, value);
-    if (privateChat || !value) retain(key, '');
+    if (privateChat || !value) {
+        retain(key, '');
+        forgetEdit(key);
+    }
     if (!value) temporary.delete(key);
     try {
         if (value && !privateChat) localStorage.setItem(PREFIX + key, value);

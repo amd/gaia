@@ -260,6 +260,7 @@ export const enMessages = {
     'work.today.next': 'You left yourself a next step',
     'work.today.group': 'These chats might belong together',
     'work.today.weekly': 'Part of your {day} routine?',
+    'work.why.twoDates': 'You used this title on this weekday in each of the past two weeks. Open the latest chat or choose either date.',
     'work.why.weekly': 'You worked on this topic on this weekday at least twice. Start a new draft if it’s useful.',
     'work.weekly': 'Draft for this week',
     'work.fromChats': 'From earlier chats',

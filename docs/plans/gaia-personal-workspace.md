@@ -36,7 +36,7 @@ A person returning after three months should be able to recognize a piece of wor
 
 | Information | What the interface can do with it |
 | --- | --- |
-| Session id, title, icon, typed draft presence, status, attached document ids, unread flag, timestamp | Rank eligible continuations. Return by id. Never read an inactive draft to rank it. |
+| Session id, title, icon, draft presence and local edit time, status, attached document ids, unread flag, timestamp | Rank eligible continuations. Return by id. Never read an inactive draft to rank it. |
 | Indexed document id, filename, state and context | Offer a specific document, disambiguate duplicates, attach only on a direct choice. |
 | Project id, label, references to chat and optional message ids, saved decisions, next step, status | Maintain a reversible set of links and a short handoff. Historical conversations keep their identity and original content. |
 | Watch id, source, observed revision or date, acknowledgment, pause state | Compare observed changes. Collapse repeated updates. Surface the original source, reason, readiness and controls. |
@@ -48,6 +48,16 @@ Prefer the existing session, document, schedule, output and search services. Onl
 ### What GAIA may infer
 
 Use explicit user choices before guesses. Match a recurring topic, a shared source or repeated outcomes. Generic words alone are a weak signal. Recommend associations and let the person correct them. Derive project summaries from recorded evidence, clearly separate a suggestion from an observed fact, and never assume a pending item is finished. Suppress automatic history suggestions when Memory is off, unreadable or a new chat is Private. Exclude private, evaluation and unattended conversations from automatic project discovery. Respect source removal and changes of privacy.
+
+### Coming back after a break
+
+A chat may be months old even if someone typed a follow-up today. Use a local edit time alongside a saved chat draft. Record it only for a changed, non-private draft and clear it with the draft. Opening the chat must not make a stale idea fresh. When no edit time is available, use the date of the chat. Ranking never needs the words of an unsent message.
+
+Keep live requests, reminders and explicit pins. Give drafts less priority after three weeks. After eight weeks, leave unpinned drafts in Chats. Stop calling a result new after three weeks. My work still offers Drafts and Unread. Do not change a read flag, draft or reminder to clean up the home screen.
+
+Require evidence of the same task before suggesting a code review. Retire a suggested routine when the work goes quiet. For a subject without a matching task, try the exact same distinctive title on the last two occurrences of this weekday. Keep the latest chat on the front of a single card. Two dated calendar leaves lead to the original conversations on the reverse. Skip ambiguous titles, attached files, private or unattended chats, drafts, outstanding requests and work already handled today. Never make up a question or combine their content.
+
+Test the first screen with 44 abandoned drafts, 44 old results and three new chats. Reopen a much older conversation, type a fresh follow-up, restart and check its place. With a choir rehearsal on each of the two previous Fridays, open each date by keyboard. Remove a source, change privacy and turn off Memory while the card is open. Its label and dates must follow the same visibility rules as the chat.
 
 ### What survives failure
 
@@ -92,5 +102,7 @@ Exercise each journey with a distinct dataset. Test inconvenient variants too, i
 18. **Find one chart among 29.** You stop the board update just after GAIA saves Briefing.pptx. While the edit record is unfinished, the deck can sit beside 29 numbered layers. Open their stack and choose 12. In a narrow window, the other numbers stay within reach above the file. Search for slide-layer-12.svg to go straight to it.
 19. **Take the deck with you.** A parent is making the volunteer night slides for the spring benefit. Type “Make a slide for volunteer night. We filled 318 shifts this spring.” The PowerPoint appears under the answer. Open it or show its folder. Type “Add a thank-you for the night crew.” Leave the draft there, go to My work → Creations and save that exchange to Spring benefit. Go to source returns to the answer with the draft intact.
 20. **Pick one of 1,000.** A shop owner has one totals sheet and 1,000 exports named April.csv. Open the stack under the answer. The totals stay in place. See eight more files at a time, or type “summit april” in Find another file. Only Summit Prints matches. Press Esc to fold the stack. The draft about checking the invoice is still there.
+21. **Return after a break.** In October a parent opens GAIA with 44 unsent drafts and 44 unread results left from June. The first three cards pick up this week’s school garden work. My work → Chats still lists the earlier Drafts and Unread results. Type a new follow-up in the old Spring benefit chat and reopen GAIA. That draft now comes first.
+22. **Find last Friday’s rehearsal.** A choir member used “Choir rehearsal notes” on October 2 and 9. On Friday the 16th, a pair of calendar pages shows those dates. Continue chat opens the 9th. Turn the card over and choose the 2nd to find the earlier venue. Dismiss puts both dates away and Undo brings them back. Once today’s rehearsal is in a project the old pair steps aside.
 
 The production interface ran in Chrome on Windows with fictional records. A separate test connected the renderer to the session, library and My work routes with a temporary SQLite database. Across 4,200 chats and 100,800 messages, search excluded 55 private or evaluation chats. Back found the selected customer among 1,600 same-name files. The model lookup was simulated. For Volunteer night, the native GAIA agent saved a PowerPoint during a scripted conversation. The test checked the slide title on disk, both file actions, the project’s link to the exact answer and the unsent draft after returning. It intercepted the requests to open the deck and its folder before launching another app. In a separate native session, I checked the value 318 inside a Word report, an Excel workbook and a PDF made by a Python script. GAIA saw those files appear during the command. It asked before opening each one and kept them out of Creations on that evidence alone. A CSV saved through a Windows junction pointed to the correct file and See changes showed the edited row. I intercepted file launches and checked their targets. The desktop shell, a live model and a physical low-resource laptop still need separate checks.

@@ -18,7 +18,7 @@ import type { StartCard } from '../types';
 import type { WorkDesk } from '../types/api.gen';
 import { durationMs, prefersReducedMotion } from '../utils/motion';
 import { WorkPrint } from './WorkPrint';
-import { chatTag, isChat, readyFile, sourceKey, stamp, type Suggestion } from './workModel';
+import { chatTag, completedKey, isChat, readyFile, sourceKey, stamp, type Suggestion } from './workModel';
 import { suggestions } from './suggestions';
 import { useActivity, useSources, useWorkTime } from './useWork';
 import './DayCards.css';
@@ -59,6 +59,7 @@ interface Card {
     why: string;
     suggestion?: Suggestion;
     prompt?: string;
+    days?: string[];
 }
 
 function illustration(s: Suggestion, i: number, ideas: Suggestion[]) {
@@ -114,13 +115,14 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
     const folded = fold ?? writing;
     const handId = useId();
     const [flip, setFlip] = useState<string>();
-    const [undo, setUndo] = useState<string>();
+    const [undo, setUndo] = useState<string[]>();
     const [notice, setNotice] = useState<MessageKey>();
     const [choices] = useState(desk.choices);
     // A deliberate choice to reopen the cards lasts for the current draft.
     useEffect(() => { setFold(undefined); setFlip(undefined); }, [writing]);
     // Let the choice influence the next visit. Keep this hand steady while composing.
-    const ranked = useMemo(() => suggestions(index, { ...desk, choices }, activity, now),
+    // A chat or draft can change in another window between wake-ups.
+    const ranked = useMemo(() => suggestions(index, { ...desk, choices }, activity, Math.max(now, Date.now())),
         [index, activity, desk, now, choices]);
     // Rechecking permission can preserve a visible hand, never introduce
     // a new title or disclose a different set of routine sources.
@@ -157,17 +159,19 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
         };
     }, []);
     const deck: Card[] = ideas.map((s, i) => ({
-        id: s.key,
+        id: s.kind === 'chat' && s.previous ? 'week:' + s.key : s.key,
         topic: illustration(s, i, ideas),
+        days: s.kind === 'chat' ? s.previous?.map(id =>
+            new Date(stamp(index.chats.get(id)?.updated_at ?? null)).toLocaleDateString(dateLocale(t), { day: 'numeric' })) : undefined,
         title: s.kind === 'repeat' ? t.bare(('work.again.' + s.id) as MessageKey) : s.title,
         prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.id) as MessageKey) : undefined,
         label: s.reason === 'input' && activity.awaiting[s.id] === 'permission' ? t.bare('row.status.waiting') :
             s.reason === 'input' && activity.awaiting[s.id] === 'question' ? t.bare('row.status.question') :
             s.kind === 'watch' && s.count && s.count > 1 ? t('work.sourceChanges', { count: s.count }) :
-            s.weekly ? t.bare('work.weekly') :
+            s.weekly && s.kind === 'repeat' ? t.bare('work.weekly') :
             s.reason === 'due' && new Date(s.at).toDateString() !== new Date(now).toDateString()
                 ? t.bare('work.state.due') : t.bare(`work.reason.${s.reason}`),
-        why: s.weekly ? t.bare('work.why.weekly') : t.bare(`work.why.${s.reason}`),
+        why: s.weekly ? t.bare(s.kind === 'chat' ? 'work.why.twoDates' : 'work.why.weekly') : t.bare(`work.why.${s.reason}`),
         suggestion: s,
     }));
     defaults.forEach((d, i) => deck.push({
@@ -183,6 +187,10 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
     const ids = deck.slice(start, start + size).map(c => c.id + ':' + (c.suggestion?.reason ?? 'example'));
     const { order, cardEvents, reset } = useCardOrder(ids);
     const shown = order.map((i) => deck[start + i]);
+    // Never reopen the back of a card that left the hand. A pending Memory
+    // check can briefly withhold a card without removing the source.
+    const gone = !checkingMemory && flip && !shown.some(card => card.id === flip);
+    useEffect(() => { if (gone) setFlip(undefined); }, [gone]);
     const reasons = shown.map((c) => c.suggestion?.reason);
     const observation = () => {
         if (shown.some(c => c.suggestion?.reason === 'input' && activity.awaiting[c.suggestion.id] === 'permission')) {
@@ -197,8 +205,9 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
         if (results) return t(results === 1 ? 'work.today.finished' : 'work.today.results');
         if (reasons.includes('next')) return t('work.today.next');
         if (shown.some((c) => c.suggestion?.weekly)) {
-            const day = new Date(now).toLocaleDateString(dateLocale(t), { weekday: 'long' });
-            return t('work.today.weekly', { day });
+            return t.compose((say, code) => say('work.today.weekly', {
+                day: new Date(now).toLocaleDateString(code, { weekday: 'long' }),
+            }));
         }
         if (reasons.includes('group')) return t('work.today.group');
         return t('work.ideas');
@@ -264,18 +273,23 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
         </div>;
     }
 
-    async function dismiss(key: string) {
-        const ok = await save((d) => ({ ...d, dismissed: [key, ...d.dismissed.filter((k) => k !== key)].slice(0, 200) }));
+    async function dismiss(s: Suggestion) {
+        // A pair is one visible choice. Retire just these two versions so
+        // the other date cannot immediately reappear under the same title.
+        const keys = s.kind === 'chat' && s.previous
+            ? s.previous.map(id => completedKey({ kind: 'chat', id }, index) ?? 'chat:' + id)
+            : [s.key];
+        const ok = await save((d) => ({ ...d, dismissed: [...keys, ...d.dismissed.filter(k => !keys.includes(k))].slice(0, 200) }));
         if (!ok) return;
         setFlip(undefined);
-        setUndo(key);
+        setUndo(keys);
         setNotice(undefined);
         more.current?.focus({ preventScroll: true });
     }
 
     function actions(s?: Suggestion): ReactNode {
         if (!s) return null;
-        const link = s.kind === 'document' || s.kind === 'chat' ? { kind: s.kind, id: s.id, message_id: null } as const : null;
+        const link = s.kind === 'document' || (s.kind === 'chat' && !s.previous) ? { kind: s.kind, id: s.id, message_id: null } as const : null;
         const watch = s.kind === 'watch' ? desk.watches.find((w) => sourceKey(w) === s.id) : undefined;
         return <>
             {watch && <button type="button" data-no-drag onClick={() => open({ watch })}>
@@ -290,7 +304,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                 <button type="button" data-no-drag onClick={() => open({ add: link })} aria-label={t('work.add')} title={t('work.add')}><FolderPlus size={16} /></button>
             </>}
             {s.kind !== 'watch' && s.reason !== 'input' && (
-                <button type="button" data-no-drag onClick={() => void dismiss(s.key)}><X size={14} />{t.bare('work.dismiss')}</button>
+                <button type="button" data-no-drag onClick={() => void dismiss(s)}><X size={14} />{t.bare('work.dismiss')}</button>
             )}
         </>;
     }
@@ -330,7 +344,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                         onClick={() => { setFold(!folded); setFlip(undefined); }}>
                         {!recall && folded && <span className="day-fan" aria-hidden="true">
                             {shown.map((card, i) => <span key={card.id} data-scene={order[i]}>
-                                <WorkPrint name={card.topic} title={card.title} />
+                                <WorkPrint name={card.topic} title={card.title} days={card.days} />
                             </span>)}
                         </span>}
                         {!recall && (folded && !alert ? t('work.unfold') : observation())}
@@ -354,11 +368,11 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                     const history = s?.previous;
                     const turn = back ? t('work.back') : history ? plainTranslator(t.locale).plural('work.chatCount', history.length) : t('work.why');
                     const Signal = s?.reason === 'input' ? activity.awaiting[s.id] === 'permission' ? Shield : MessageCircleQuestion
-                        : history ? PencilLine : s?.reason === 'finished' ? MessageSquareText : s?.kind === 'watch' ? Bell : ArrowUpRight;
-                    const follow = size === 1 && s && (s.kind === 'chat' || s.kind === 'project' || s.kind === 'document')
+                        : s?.kind === 'repeat' ? PencilLine : s?.reason === 'finished' ? MessageSquareText : s?.kind === 'watch' ? Bell : ArrowUpRight;
+                    const follow = size === 1 && !history && s && (s.kind === 'chat' || s.kind === 'project' || s.kind === 'document')
                         ? { kind: s.kind, id: s.id } : null;
                     const clue = s?.kind === 'chat' ? s.detail : undefined;
-                    const tag = s?.kind === 'chat' ? chatTag(s.id, index) : undefined;
+                    const tag = s?.kind === 'chat' && !history ? chatTag(s.id, index) : undefined;
                     const detail = s?.kind === 'watch' && s.count && s.count > 1 ? '' :
                         s?.kind === 'group' ? s.detail || t.plural('work.chatCount', s.count ?? 0) : s?.detail || tag || (s?.at && s.kind !== 'repeat'
                         ? new Date(s.at).toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric' }) : '');
@@ -368,11 +382,11 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                     const path = file && visibleName(index.docs.get(file)?.filepath ?? '');
                     const hint = [card.title, card.label, path || detail, card.why].filter(Boolean).join(' · ');
                     return (
-                        <article key={card.id} className="day-paper" data-scene={order[pos]} data-kind={s?.kind} data-topic={card.topic} data-reason={s?.reason}
+                        <article key={card.id} className="day-paper" data-scene={order[pos]} data-kind={history ? 'repeat' : s?.kind} data-topic={card.topic} data-reason={s?.reason}
                             data-flip={back || undefined} data-follow={follow ? true : undefined} {...cardEvents(pos)}>
                             <button className="day-face" type="button" title={hint} onClick={(event) => pick(event, card)}
                                 aria-label={[card.label, card.title, path || detail].filter(Boolean).join(' · ')} inert={back || undefined}>
-                                <span className="day-art"><WorkPrint name={card.topic} title={card.title} /></span>
+                                <span className="day-art"><WorkPrint name={card.topic} title={card.title} days={card.days} /></span>
                                 <span className="day-title" data-file-label={clue ? true : undefined}><bdi>{clue || card.title}</bdi></span>
                                 <span className="day-label">
                                     <Signal size={14} />
@@ -397,7 +411,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                                     {detail && <small><bdi>{detail}</bdi></small>}
                                 </div>}
                                 <div className="day-tools">
-                                    {history && <button type="button" data-no-drag onClick={event => pick(event, card)}>
+                                    {s?.kind === 'repeat' && <button type="button" data-no-drag onClick={event => pick(event, card)}>
                                         <PencilLine size={14} />{t.bare('work.reason.repeat')}
                                     </button>}
                                     {actions(s)}
@@ -412,7 +426,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                     : notice ? t(notice) : undo && <>
                         <Check size={14} />{t('work.dismissed')}
                         <button type="button" onClick={async () => {
-                            if (await save((d) => ({ ...d, dismissed: d.dismissed.filter((k) => k !== undo) }))) {
+                            if (await save((d) => ({ ...d, dismissed: d.dismissed.filter(k => !undo.includes(k)) }))) {
                                 setUndo(undefined);
                                 more.current?.focus({ preventScroll: true });
                             }

@@ -4,7 +4,7 @@
 /** Production renderer using controlled, local records. No models, real files
  * or remote services. Any unexpected API call fails the journey. */
 import { expect, test, type Page } from '@playwright/test';
-import { ANSWER_SESSION, MESSAGES, mockApi, NOW, SESSIONS, useLocale, useTheme } from './fixtures';
+import { ANSWER_SESSION, answersLike, MESSAGES, mockApi, NOW, SESSIONS, useLocale, useTheme } from './fixtures';
 import type { FileDiff, TurnChanges } from '../src/types/changes';
 import type { ActiveRuns } from '../src/types';
 import type { WorkDesk } from '../src/types/api.gen';
@@ -257,6 +257,148 @@ test('a returning climber can flip, undo a dismissal and opt out without losing 
     await pane(page).getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.locator('.try-chip')).toHaveCount(3);
     expect(app.chats).toHaveLength(2);
+    expect(app.issues).toEqual([]);
+});
+
+test('current work gets the first hand, even after a summer of old drafts and unread results', async ({ page }) => {
+    const current = ['School garden volunteers', 'Which seed supplier?', 'Planting day'].map((name, i) => chat(i + 1, name, i));
+    const past = chat(0, 'Spring benefit', 115);
+    const old = Array.from({ length: 88 }, (_, i) => ({ ...chat(i + 10, 'Budget ' + i, 116 + i),
+        unread: i >= 44, last_run_status: i >= 44 ? 'done' as const : null }));
+    await page.addInitScript(ids => {
+        for (const id of ids) localStorage.setItem('gaia:draft:chat:' + id, 'Notes from June');
+    }, old.slice(0, 44).map(s => s.id));
+    const app = await desktop(page, { chats: [...current, past, ...old] });
+    await expect(page.locator('.day-title')).toHaveText(current.map(c => c.title));
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Chats', exact: true }).click();
+    await panel.getByRole('button', { name: 'Drafts', exact: true }).click();
+    await expect(panel.locator('.work-main').first()).toContainText('Budget 0');
+    await panel.getByRole('button', { name: 'Unread', exact: true }).click();
+    await expect(panel.locator('.work-main').first()).toContainText('Budget 44');
+    await page.keyboard.press('Escape');
+    await page.route(u => u.pathname === '/api/sessions/' + past.id, r => r.request().method() === 'GET'
+        ? r.fulfill({ json: past }) : r.fallback());
+    await page.locator('.sb-row-main').filter({ hasText: past.title }).click();
+    const input = page.locator('.composer-input:visible').first();
+    await expect(composer(page)).toHaveCount(0);
+    const draft = 'Ask about the garden tables.';
+    await input.fill(draft);
+    await page.locator('.sb-nav-label').filter({ hasText: /^New chat$/ }).click();
+    await expect(page.locator('.day-title').first()).toHaveText(past.title);
+    await page.reload();
+    await expect(page.locator('.day-title').first()).toHaveText(past.title);
+    await expect(page.locator('.day-desk')).not.toContainText(draft);
+    await openWork(page);
+    await panel.getByRole('button', { name: 'Chats', exact: true }).click();
+    await panel.getByRole('button', { name: 'Drafts', exact: true }).click();
+    await expect(panel.locator('.work-main').first()).toContainText(past.title);
+    await panel.locator('.work-main').first().click();
+    await expect(input).toHaveValue(draft);
+    expect(app.issues).toEqual([]);
+});
+
+test('a rehearsal returns with two real dates and no invented prompt', async ({ page }) => {
+    const name = 'Choir rehearsal notes';
+    const chats = [chat(0, name, 7), chat(1, name, 14), chat(2, 'Book the studio', 2)];
+    const app = await desktop(page, { chats });
+    let reads = 0;
+    for (const [i, earlier] of chats.slice(0, 2).entries()) {
+        const base = '/api/sessions/' + earlier.id;
+        await answersLike(page, earlier.id, { messages: [], total: 0 });
+        await page.route(u => u.pathname === base, r => r.request().method() === 'GET'
+            ? r.fulfill({ json: earlier }) : r.fallback());
+        await page.route(u => u.pathname === base + '/messages', r => {
+            reads++;
+            return r.fulfill({ json: { messages: [
+                { id: 1, role: 'user', session_id: earlier.id, created_at: earlier.updated_at, content: 'Where are we rehearsing this Friday?' },
+                { id: 2, role: 'assistant', session_id: earlier.id, created_at: earlier.updated_at,
+                    content: i ? 'The church hall.' : 'The blue studio.' },
+            ], total: 2 } });
+        });
+    }
+    const draft = 'Check travel times first.';
+    await composer(page).fill(draft);
+    await expect(page.locator('.day-title')).toHaveText([name, 'Book the studio']);
+    const paper = page.locator('.day-paper[data-kind=repeat]');
+    const days = [14, 7].map(days => new Date(ago(days)).getDate().toString());
+    await expect(paper.locator('[data-print=week] text')).toHaveText(days);
+    await expect(paper.locator('.day-label')).toContainText('Continue chat');
+    await paper.locator('.day-turn').press('Enter');
+    const rows = paper.locator('.day-earlier button');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText('Oct ' + days[1]);
+    await expect(rows.last()).toContainText('Oct ' + days[0]);
+    await expect(paper.getByRole('button', { name: 'Start a draft' })).toHaveCount(0);
+    expect(reads).toBe(0);
+    expect(app.writes).toEqual([]);
+    await paper.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(page.locator('.day-title')).toHaveText(['Book the studio']);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await paper.locator('.day-turn').press('Enter');
+    await rows.last().press('Enter');
+    await expect(page.getByText('The church hall.', { exact: true }).first()).toBeVisible();
+    await page.locator('.sb-nav-label').filter({ hasText: /^New chat$/ }).click();
+    await expect(composer(page)).toHaveValue(draft);
+    await paper.locator('.day-face').press('Enter');
+    await expect(page.getByText('The blue studio.', { exact: true }).first()).toBeVisible();
+    expect(app.issues).toEqual([]);
+});
+
+test('a second window can retire a routine and move a fresh draft to the front without taking focus', async ({ page }) => {
+    const name = 'Choir rehearsal notes';
+    const old = chat(2, 'Summer show', 118);
+    const app = await desktop(page, { chats: [chat(0, name, 7), chat(1, name, 14), old] });
+    const history = page.locator('.day-paper [data-print=week]');
+    await expect(history).toBeVisible();
+    const message = 'My next question';
+    await composer(page).fill(message);
+    const other = await page.context().newPage();
+    await other.route('**/other', route => route.fulfill({ contentType: 'text/html', body: '<title>Other window</title>' }));
+    await other.goto(new URL('/other', page.url()).href);
+    await page.bringToFront();
+    await composer(page).focus();
+    const later = NOW.getTime() + 60000;
+    await page.clock.setFixedTime(later);
+    await other.evaluate(([id, at]) => {
+        localStorage.setItem('gaia:draft:chat:' + id, 'Ask about seating.');
+        localStorage.setItem('gaia:draft-edited:chat:' + id, at);
+    }, [old.id, String(later)]);
+    await expect(page.locator('.day-title').first()).toHaveText(old.title);
+    await expect(page.locator('.day-desk')).not.toContainText('Ask about seating.');
+    app.chats = [{ ...chat(3, name), updated_at: new Date(later).toISOString() }, ...app.chats];
+    await expect(page.locator('.sb-row-title').filter({ hasText: name })).toHaveCount(3, { timeout: 13000 });
+    await expect(history).toHaveCount(0);
+    await expect(composer(page)).toBeFocused();
+    await expect(composer(page)).toHaveValue(message);
+    await other.close();
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('a rehearsal card closes if a date becomes private or Memory turns off', async ({ page }) => {
+    const name = 'Choir rehearsal notes';
+    const chats = [chat(0, name, 7), chat(1, name, 14), chat(2, 'Call Jules', 1)];
+    const app = await desktop(page, { chats });
+    const turn = page.locator('.day-paper[data-kind=repeat] .day-turn');
+    const dates = page.locator('.day-earlier button');
+    await turn.press('Enter');
+    await dates.last().focus();
+    app.chats = chats.map((c, i) => i === 1 ? { ...c, private: true } : c);
+    await expect(dates).toHaveCount(0, { timeout: 13000 });
+    await expect(page.locator('.day-toggle')).toBeFocused();
+    await expect(page.locator('.day-title').filter({ hasText: name })).toHaveCount(1);
+    app.chats = chats;
+    await expect(turn).toBeVisible({ timeout: 13000 });
+    await expect(turn).toHaveAttribute('aria-expanded', 'false');
+    await turn.press('Enter');
+    await expect(dates).toHaveCount(2);
+    await page.route(u => u.pathname === '/api/memory/settings', r => r.fulfill({ json: { memory_enabled: false } }));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.locator('.day-desk')).toHaveCount(0);
+    await expect(page.locator('.new-chat')).not.toContainText(name);
+    expect(app.writes).toEqual([]);
     expect(app.issues).toEqual([]);
 });
 

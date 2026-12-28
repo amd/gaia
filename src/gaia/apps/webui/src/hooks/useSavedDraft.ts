@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { chatDraftKey, keepDraft, readDraft } from '../utils/savedDraft';
+import { chatDraftKey, keepDraft, markDraftEdited, readDraft } from '../utils/savedDraft';
 
 /**
  * A text box's contents, kept in localStorage per `key`, so a message being
@@ -14,15 +14,21 @@ import { chatDraftKey, keepDraft, readDraft } from '../utils/savedDraft';
 export function useSavedDraft(key: string | null, initial = '', privateChat = false): [string, Dispatch<SetStateAction<string>>] {
     const [value, setValue] = useState(() => (key && readDraft(key)) || initial);
     const keyRef = useRef(key);
+    const previous = useRef(value);
 
     useEffect(() => {
         if (keyRef.current !== key) {
             // This render still holds the previous chat's value.
             keyRef.current = key;
-            setValue(key ? readDraft(key) : '');
+            previous.current = key ? readDraft(key) : '';
+            setValue(previous.current);
             return;
         }
-        if (key) keepDraft(key, value, privateChat);
+        if (key) {
+            keepDraft(key, value, privateChat);
+            if (!privateChat && value && value !== previous.current) markDraftEdited(key);
+        }
+        previous.current = value;
     }, [key, value, privateChat]);
 
     return [value, setValue];

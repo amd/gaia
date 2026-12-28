@@ -256,6 +256,7 @@ const messages: Messages = {
     'work.today.next': 'Anotaste tu próximo paso',
     'work.today.group': 'Estos chats podrían estar relacionados',
     'work.today.weekly': '¿Parte de tu rutina de los {day}?',
+    'work.why.twoDates': 'Usaste este título el mismo día de las dos semanas anteriores. Abre el chat más reciente o elige una fecha.',
     'work.why.weekly': 'Trabajaste en este tema al menos dos veces este día de la semana. Puedes empezar un borrador nuevo.',
     'work.weekly': 'Borrador para esta semana',
     'work.fromChats': 'De chats anteriores',
