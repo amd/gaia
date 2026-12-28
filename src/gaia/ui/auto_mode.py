@@ -375,6 +375,33 @@ def _first_word(text: str) -> str:
     return match.group(0).upper() if match else ""
 
 
+# Some small models ask but end the reason with the opposite verdict.
+_SAYS_ALLOWED = re.compile(
+    r"(?:^|, (?:so |therefore )?|\. )(?:(?:it|this(?: action| command)?) is )?"
+    r"allowed without asking(?: you| the user)?(?: first)?[.!]?\Z",
+    re.IGNORECASE,
+)
+_ROUTINE_ONLY = re.compile(
+    r"(?:running \w+|this(?: command| action)?|it) is (?:a )?routine"
+    r"(?: test(?: execution)?| action| command)?(?: that does not violate any [\w ]+ rules)?",
+    re.IGNORECASE,
+)
+
+
+def _ask_reason(reason: str) -> str:
+    """Remove a contradictory assurance without losing an earlier warning."""
+    match = _SAYS_ALLOWED.search(reason)
+    if not match:
+        return reason
+    prior = reason[: match.start()]
+    if re.search(r"\b(?:if|unless|when)\b", prior, re.IGNORECASE):
+        return reason
+    logger.info("Auto mode asked but the model's explanation said otherwise")
+    if not prior or _ROUTINE_ONLY.fullmatch(prior):
+        return ""
+    return prior + "."
+
+
 def _parse_second(text: str) -> Verdict:
     """The second pass's JSON verdict. Unreadable raises AutoCheckError."""
     start, end = text.find("{"), text.rfind("}")
@@ -389,6 +416,7 @@ def _parse_second(text: str) -> Verdict:
     if decision == "allow":
         return Verdict(True, checked=True)
     if decision == "ask":
+        reason = _ask_reason(reason)
         return Verdict(
             False,
             reason or "Auto mode flagged this action.",
