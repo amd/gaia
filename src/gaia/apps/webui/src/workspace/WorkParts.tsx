@@ -97,13 +97,20 @@ export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, 
         row.classList.add('work-bookmark');
         target.addEventListener('blur', () => row.classList.remove('work-bookmark'), { once: true });
     }, [anchor, start, returnTo]);
+    const paging = useRef(false);
+    // Focus when the new rows mount. A deferred frame can steal focus
+    // from the next action and send Enter to a different revision.
+    useLayoutEffect(() => {
+        if (!paging.current) return;
+        paging.current = false;
+        if (anchor >= 0) return;
+        const first = list.current?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)');
+        first?.focus({ preventScroll: true });
+        first?.scrollIntoView?.({ block: 'nearest' });
+    }, [offset, anchor]);
     const change = (delta: number) => {
+        paging.current = true;
         go(start + delta);
-        requestAnimationFrame(() => {
-            const first = list.current?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)');
-            first?.focus({ preventScroll: true });
-            first?.scrollIntoView?.({ block: 'nearest' });
-        });
     };
     if (!items.length) return <div className="work-empty">{empty ?? t('work.empty')}</div>;
     return <div className="work-set" ref={list} onClickCapture={rowId ? capture : undefined}>
