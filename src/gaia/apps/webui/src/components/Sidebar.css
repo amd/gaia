@@ -119,10 +119,25 @@
 }
 
 .sb-actions {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 2px;
     padding: 4px 8px 8px;
+    /* Leave a usable chat list on a short display even with every tool open. */
+    max-height: max(120px, 100% - 230px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.sb-actions > * { flex: none; }
+.sb-tools-toggle[aria-expanded="true"] > svg:last-child { rotate: 180deg; }
+@media (prefers-reduced-motion: no-preference) {
+    .sb-tools-toggle > svg:last-child { transition: rotate var(--duration) var(--ease); }
+    .sb-tools-toggle[aria-expanded="true"] ~ .sb-nav-item { animation: sb-reveal var(--duration) var(--ease); }
+}
+@keyframes sb-reveal {
+    from { opacity: 0; translate: 0 -5px; }
 }
 
 .sb-nav-item {
@@ -266,14 +281,25 @@
     pointer-events: auto;
 }
 
-/* The title gives them room (69px past the row's padding, and an 8px gap; 18px more beside
-   the private mark), since a Latin title in an Arabic row starts on their side. The 100%
-   keeps this cap out of line breaking, so the time stays on its line. */
-.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-title {
+/* Keep the original name width for time wrapping. Only its contents shrink
+   around the action strip, so showing buttons never moves the next row. */
+.sb-row-identity {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+}
+.sb-row[data-row-actions]:is(:hover, :focus-within) .sb-row-identity {
     max-width: min(100%, 100cqi - 77px);
 }
-.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-icon + .sb-row-title {
-    max-width: min(100%, 100cqi - 95px);
+@container (width < 215px) {
+    .sb-row[data-row-actions]:is(:hover, :focus-within) .sb-draft {
+        max-width: min(100%, 12px);
+        color: transparent;
+        background: var(--accent-dim);
+        overflow: hidden;
+    }
 }
 
 .sb-row-actions.is-editing {
@@ -316,6 +342,34 @@
 .sb-row-icon {
     flex-shrink: 0;
     color: var(--text-muted);
+}
+
+/* A folded paper tab for an unsent draft. Keep the title and status on their own lines. */
+.sb-draft {
+    flex: none;
+    position: relative;
+    padding: 1px 7px 1px 5px;
+    color: var(--accent);
+    font-size: var(--fs-label);
+    line-height: 1.4;
+    border-radius: 3px;
+    background: var(--accent-dim);
+    clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
+}
+.sb-draft::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    border-left: 5px solid var(--accent-light);
+    border-top: 5px solid transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .sb-draft { animation: sb-file-draft var(--duration) var(--ease); }
+}
+@keyframes sb-file-draft {
+    from { transform: translateY(-4px) rotate(-4deg); opacity: 0; }
+    76% { transform: translateY(1px) rotate(1deg); }
 }
 
 .sb-row-title {
@@ -796,18 +850,20 @@ html[dir='rtl'] .sb-row-menu-id {
 }
 
 /* With a place to name, it takes the icon and the dot beside it, and the model name the whole line below. */
-.sb-location:has(.sb-location-place) {
+/* Use a state class here. A relational selector targeting svg makes Chromium
+   recalculate icons throughout the app when the composer changes. */
+.sb-location.has-place {
     display: grid;
     grid-template-columns: auto auto 1fr;
     gap: 1px 5px;
     align-content: center;
 }
 
-.sb-location:has(.sb-location-place) .sb-location-text { display: contents; }
+.sb-location.has-place .sb-location-text { display: contents; }
 
-.sb-location:has(.sb-location-place) .sb-location-name { grid-area: 2 / 1 / auto / -1; }
+.sb-location.has-place .sb-location-name { grid-area: 2 / 1 / auto / -1; }
 
-.sb-location:has(.sb-location-place) > svg { width: 11px; height: 11px; }
+.sb-location.has-place > svg { width: 11px; height: 11px; }
 
 /* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {
@@ -852,5 +908,28 @@ html[dir='rtl'] .sb-row-menu-id {
     /* Right to left, the drawer slides in from the right edge. */
     .sb:dir(rtl):not(.is-open) {
         transform: translateX(100%);
+    }
+}
+
+.sb-group-label .sb-total {
+    margin-inline-start: 6px;
+    font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .sb-row.is-active::before {
+        content: "";
+        position: absolute;
+        inset-inline-start: 3px;
+        inset-block: 28%;
+        width: 2px;
+        border-radius: 2px;
+        background: var(--text-secondary);
+        animation: locateChat var(--duration) var(--ease) both;
+        pointer-events: none;
+    }
+    @keyframes locateChat {
+        from { transform: scaleY(0); opacity: 0; }
+        50% { transform: scaleY(1.3); opacity: 1; }
+        to { transform: scaleY(1); opacity: 0.55; }
     }
 }

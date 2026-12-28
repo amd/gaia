@@ -88,6 +88,8 @@ interface SessionPanelState {
     setOpen: (open: boolean) => void;
     /** Open the docked panel for the user without remembering it as their choice. */
     autoOpen: () => void;
+    /** Follow an open dialog into the new layout without changing saved preferences. */
+    followDialog: (overlay: boolean) => void;
     /** Shown by `autoOpen`, not by the user; giving the side to another pane then remembers nothing. */
     autoOpened: boolean;
     /** Give the right side to another pane: an auto-opened panel just hides, a user-opened one closes as before. */
@@ -127,6 +129,10 @@ export const useSessionPanelStore = create<SessionPanelState>((set, get) => ({
     autoOpen: () => {
         if (get().closedByUser || get().open) return;
         set({ open: true, autoOpened: true });
+    },
+    followDialog: (overlay) => {
+        if (overlay) set({ overlayOpen: true });
+        else if (!get().open) set({ open: true, autoOpened: true });
     },
     yieldSide: () => {
         if (get().autoOpened) set({ open: false, autoOpened: false });

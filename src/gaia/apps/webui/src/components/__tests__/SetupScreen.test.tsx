@@ -850,6 +850,12 @@ describe('SetupScreen: first run, local', () => {
         await waitFor(() => expect(onReady).toHaveBeenCalledExactlyOnceWith(undefined));
     });
 
+    it('offers a tour without picking or sending a task', async () => {
+        const onReady = await startLocal();
+        fireEvent.click(await screen.findByRole('button', { name: 'Quick tour' }));
+        await waitFor(() => expect(onReady).toHaveBeenCalledExactlyOnceWith(undefined, true));
+    });
+
     // Setup tested a chat on this model; an older pick must not be what chat opens on (#6632).
     it('opens chat on the model setup set up and tested, on the first run too', async () => {
         mockedApi.selectModel.mockResolvedValue({ provider: 'local', model: QWEN.id, label: QWEN.name, remote: false, is_default: false });

@@ -281,7 +281,7 @@ class OutlookReadBackend:
             f"Microsoft Graph request failed: {where} returned "
             f"{response.status_code}" + (f" ({code})" if code else "") + ". "
             "Retry; if it persists, check Microsoft 365 service status and "
-            "reconnect Microsoft under Connectors in the sidebar."
+            "reconnect Microsoft under Settings > Connectors."
         )
 
     def _get(self, path: str, *, params: Optional[dict] = None) -> Any:
@@ -546,7 +546,7 @@ class OutlookWriteBackend(OutlookReadBackend):
         if resp.status_code == 403:
             raise MailboxAuthError(
                 "Microsoft Graph refused this because the connection can't write "
-                "mail (403). Reconnect Microsoft under Connectors in the sidebar and "
+                "mail (403). Reconnect Microsoft under Settings > Connectors and "
                 "approve reading and sending mail. (request: "
                 f"{where}; code: {_error_detail(resp) or 'forbidden'})"
             )
