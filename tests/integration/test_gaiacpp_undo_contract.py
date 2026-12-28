@@ -496,12 +496,19 @@ def test_a_skill_tool_is_the_same_call_under_every_name(world, mode, internet):
             return json.dumps(kept, sort_keys=True).replace(folder.name[-6:], "ID")
 
         steps = [e for e in turn.events if str(e.get("type")).startswith("tool_")]
+        # The backend displays the skill and its tool for every spelling of the call.
+        assert [(s["type"], s["tool"]) for s in steps] == [
+            ("tool_start", "slide-decks/build_deck"),
+            ("tool_args", "slide-decks/build_deck"),
+            ("tool_result", "slide-decks/build_deck"),
+        ]
+        assert steps[1]["args"] == arguments
+        assert steps[2]["success"] is False
         records = [t["untracked"] for t in _turns(world, session)]
         return [plain(e) for e in cards], [plain(e) for e in steps], records
 
     expected = outcome("run_skill_tool")
-    cards, steps, _ = expected
-    assert any('"tool": "run_skill_tool"' in s for s in steps), steps
+    cards, _, _ = expected
     assert len(cards) == (1 if internet else 0), cards
     for name in ("slide-decks/build_deck", "build_deck", "call_tool"):
         assert outcome(name) == expected, name
