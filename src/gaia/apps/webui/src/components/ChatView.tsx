@@ -222,6 +222,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const [liveHistoryNotice, setLiveHistoryNotice] = useState<string | null>(null);
     // Render keys that outlive a message's temporary id, and answers already on screen as the live bubble.
     const messageKeysRef = useRef(new Map<number, number>());
+    const temporaryRepliesRef = useRef(new WeakSet<Message>());
     const settledIdsRef = useRef(new Set<number>());
     // Auto-read needs the saved choice before the first reply finishes.
     useReadAloudSettings();
@@ -554,7 +555,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const showResources = useResourceMonitorStore((s) => s.visible);
     const setShowResources = useResourceMonitorStore((s) => s.setVisible);
     const headerTitle = isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session);
-    const { header, fit } = useHeaderFit(`${headerTitle}|${session?.private}|${t('chat.more')}`);
+    const { header, fit } = useHeaderFit(`${headerTitle}|${editingTitle}|${session?.private}|${t('chat.more')}`);
     const resourcesToggleRef = useRef<HTMLButtonElement>(null);
     // Closing with the ✕ hides the strip in every chat; offer it back for a moment.
     const [resourcesClosedNote, setResourcesClosedNote] = useState(false);
@@ -956,13 +957,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             toolOccurredRef.current = false;
                         }
                         fullContent += content;
-                        // The answer has begun, so the reasoning before it is over.
-                        const steps = useChatStore.getState().agentSteps;
-                        const last = steps[steps.length - 1];
-                        if (last?.type === 'thinking' && last.active) {
-                            updateLastAgentStep({ active: false, latencyMs: Date.now() - last.timestamp });
-                        }
                     }
+                    // The first answer can arrive directly after loading, without a reasoning step.
+                    const store = useChatStore.getState();
+                    const last = store.agentSteps[store.agentSteps.length - 1];
+                    if (last?.active && (last.type === 'thinking' || last.type === 'status')) {
+                        updateLastAgentStep({ active: false, latencyMs: Date.now() - last.timestamp });
+                    }
+                    if (store.livePhase === 'reading') store.setLiveStatus(null);
                     // Safety net: strip any tool-call JSON that leaked past the
                     // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_SUB_RE).
                     let cleaned = stripToolCallJson(fullContent).trim();
@@ -1303,6 +1305,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         const tookMs = began && !stopState ? Date.now() - began - waitedMsRef.current : 0;
                         useChatStore.getState().setGaiaMood(endingMood(cleanToolCallContent(content), tookMs));
                     }
+                    if (!event.message_id) temporaryRepliesRef.current.add(assistantMsg);
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
                     if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
@@ -1333,27 +1336,31 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 lastMsgCountRef.current = -1;
                                 return;
                             }
-                            // Only cards a tool step persisted come back from the
-                            // backend; keep the live ones (e.g. confirmations) by
-                            // id, else role+content.
-                            // The server's saved stop wins over a stop it never confirmed.
+                            // Keep live cards (e.g. confirmations) on their own reply.
+                            // Only temporary ids need the same one-to-one pairing as the bubbles.
                             const prevMsgs = useChatStore.getState().messages;
-                            const prevWithCards = prevMsgs.filter((m) => m.cards && m.cards.length > 0);
-                            const msgs: Message[] = fromApiMessages(data.messages).map((m) => {
-                                const prev = prevWithCards.find(
-                                    (p) => p.id === m.id || (p.role === m.role && p.content === m.content),
-                                );
+                            const saved = fromApiMessages(data.messages);
+                            // A saved reply deleted in another window can be missing too.
+                            // Don't pair it with a new reply just because their text matches.
+                            const savedIds = new Set(saved.map((m) => m.id));
+                            const shown = prevMsgs.filter((m) =>
+                                m.role !== 'assistant' || savedIds.has(m.id) || temporaryRepliesRef.current.has(m));
+                            carryMessageKeys(shown, saved, messageKeysRef.current);
+                            const byId = new Map(shown.map((m) => [m.id, m]));
+                            const msgs: Message[] = saved.map((m) => {
+                                const prev = byId.get(m.id);
+                                const key = messageKeysRef.current.get(m.id);
+                                const live = prev ?? (key == null ? undefined : byId.get(key));
                                 return {
                                     ...m,
-                                    cards: prev?.cards ?? m.cards,
-                                    stopState: m.stopState ?? prevMsgs.find((p) => p.id === m.id)?.stopState,
-                                    failed: m.failed ?? prevMsgs.find((p) => p.id === m.id)?.failed,
-                                    failure: m.failure ?? prevMsgs.find((p) => p.id === m.id)?.failure,
-                                    agentProgram: m.agentProgram ?? prevMsgs.find((p) => p.id === m.id)?.agentProgram,
-                                    retryable: m.retryable ?? prevMsgs.find((p) => p.id === m.id)?.retryable,
+                                    cards: live?.cards?.length ? live.cards : m.cards,
+                                    stopState: m.stopState ?? prev?.stopState,
+                                    failed: m.failed ?? prev?.failed,
+                                    failure: m.failure ?? prev?.failure,
+                                    agentProgram: m.agentProgram ?? prev?.agentProgram,
+                                    retryable: m.retryable ?? prev?.retryable,
                                 };
                             });
-                            carryMessageKeys(prevMsgs, msgs, messageKeysRef.current);
                             setMessages(msgs);
                             lastMsgCountRef.current = msgs.length;
                             if (reattach && !content && lastTurnMessage(msgs)?.role === 'user') {
@@ -1991,7 +1998,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
-            <header ref={header} className="task-header">
+            <header ref={header} className={fit === 'menu' ? 'task-header is-compact' : 'task-header'}>
                 <div className="task-header-left">
                     {editingTitle ? (
                         <input

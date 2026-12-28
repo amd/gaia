@@ -269,6 +269,35 @@ def test_a_cpp_change_triggers_both_workflows():
         assert "cpp/**" in _triggers(workflow)["pull_request"]["paths"], workflow
 
 
+def test_gaiacpps_app_help_is_held_to_the_python_answers_on_every_os():
+    """The C++ test skips without the answers, so CI must write them and pass them on."""
+    from util.build_app_help import GUIDES
+    from util.check_ci_path_coverage import PathFilter
+
+    job = _job("build_cpp.yml", "build-and-test")
+    build_cases = _running(job, "python util/build_app_help.py --cases ")
+    run_tests = _running(job, "ctest --test-dir cpp/build ")
+    assert build_cases < run_tests
+    writer, test = job["steps"][build_cases], job["steps"][run_tests]
+    assert "if" not in writer and "if" not in test
+    _loud(job, writer)
+    _loud(job, test)
+    written = writer["run"].split("--cases ")[1].split()[0]
+    assert test["env"]["GAIA_APP_HELP_CASES"] == ("${{ github.workspace }}/" + written)
+    for event in ("push", "pull_request"):
+        paths = _triggers("build_cpp.yml")[event]["paths"]
+        trigger = PathFilter("paths", tuple(paths))
+        for guide, _ in GUIDES:
+            assert trigger.fires_on(guide), (event, guide)
+        assert {
+            "src/gaia/agents/tools/__init__.py",
+            "src/gaia/agents/tools/app_help*.py",
+            "src/gaia/agents/tools/connect_card.py",
+            "src/gaia/agents/base/surfaces.py",
+            "util/build_app_help.py",
+        } <= set(paths), event
+
+
 # ── the harness contract suite ──
 
 
@@ -539,6 +568,20 @@ def test_electron_tracks_the_shared_harness_modes(event):
 
 
 # ── the terminal UI ──
+
+
+def test_tui_coverage_reports_drops_before_merge_and_enforces_only_on_main():
+    job = _job("build_tui.yml", "coverage")
+    index = _running(job, "util/coverage_ratchet.py check")
+    assert _running(job, "make cover 2>&1") < index
+    check = job["steps"][index]
+    # The area comparison used to run only after merging a PR.
+    assert "if" not in check
+    assert check["env"]["ENFORCE"] == (
+        "${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}"
+    )
+    assert 'if [ "$ENFORCE" != true ]; then mode=(--report-only)' in check["run"]
+    assert '"${mode[@]}"' in check["run"]
 
 
 def test_the_tui_tests_run_the_real_gaiacpp_on_every_os():

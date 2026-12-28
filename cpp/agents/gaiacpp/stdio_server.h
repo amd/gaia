@@ -95,7 +95,7 @@ std::string workspaceGrantRoot(const std::string& folder);
 
 /// True when "accept edits" may write `target` without asking: inside one of
 /// `roots`, and not somewhere a write changes what runs (.git, a dotfile or
-/// dot-folder, a folder on PATH, a file cmd.exe would run in place of a
+/// dot-folder, a folder on PATH, an MCP server list, a file cmd.exe would run in place of a
 /// program). A home folder or a drive root never counts as a root.
 bool editIsInside(const std::string& target, const std::vector<std::string>& roots);
 
@@ -150,6 +150,7 @@ private:
     /// the waiting events instead, or one status when none wait.
     void runQuery(const std::string& query, bool events = false);
     json runApiRequest(const std::string& line);
+    bool applyTurnEffort(AgentConfig& cfg) const;
     bool documentControls() const;
     bool apiRequestSeen_ = false;
     /// post_event: hand the agent the event and write one status, queued or refused.

@@ -387,12 +387,15 @@ TEST(SkillUnavailableReasonTest, OptionalFeaturesFollowTheSession) {
     EXPECT_TRUE(unavailableFeaturesPrompt("m", false, false, all).empty());
     const auto missing = unavailableFeaturesPrompt("m", false, false, none);
     EXPECT_NE(missing.find("transcribe"), std::string::npos);
+    // What is missing depends on the chat, and it is no news until someone asks for it.
+    EXPECT_NE(missing.find("## Only if asked for one of these\nIn this session you can't "), std::string::npos) << missing;
+    EXPECT_NE(missing.find("Never bring these up yourself."), std::string::npos) << missing;
     EXPECT_NE(missing.find("install skills"), std::string::npos);
-    EXPECT_NE(missing.find("browser pane"), std::string::npos);
+    EXPECT_NE(missing.find("own browser"), std::string::npos);
     const auto desktop = unavailableFeaturesPrompt("m", false, false, [](const std::string& name) {
         return name == "browser_open";
     });
-    EXPECT_EQ(desktop.find("browser pane"), std::string::npos);
+    EXPECT_EQ(desktop.find("own browser"), std::string::npos);
     EXPECT_NE(desktop.find("install skills"), std::string::npos);
     EXPECT_EQ(missing.find("gaiapy"), std::string::npos);
     const auto compact = unavailableFeaturesPrompt("small", true, false, all);
@@ -1190,6 +1193,18 @@ TEST(SkillLockTest, LoadsASkillPythonInstalledAndRefusesItAfterOneByteChanges) {
     EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "lock-demo"}})["status"], "error");
     EXPECT_THROW(lib.activateSkill("lock-demo"), SkillError) << "a /name command goes through the same check";
     EXPECT_THROW(lib.loadSkill("lock-demo"), SkillError) << "and so does a configured skill set";
+
+    lib.setAppGuidance(true);
+    const auto blocked = reg.executeTool("load_skill", json{{"name", "lock-demo"}});
+    ASSERT_EQ(blocked["status"], "error") << blocked.dump();
+    const auto app = blocked.value("error", "");
+    EXPECT_NE(app.find("changed after installation"), std::string::npos) << app;
+    EXPECT_NE(app.find("trusted source"), std::string::npos) << app;
+    EXPECT_EQ(app.find("gaiacpp skills"), std::string::npos) << app;
+    EXPECT_EQ(app.find("gaia skill"), std::string::npos) << app;
+    EXPECT_THROW(lib.activateSkill("lock-demo"), SkillError);
+    lib.setAppGuidance(false);
+    EXPECT_EQ(loadError(lib, "lock-demo"), why);
 }
 
 TEST(SkillLockTest, RefusesAnAddedFileAndAChangedVersion) {
@@ -1279,6 +1294,11 @@ TEST(SkillLockTest, AnUnreadableLockRefusesInstalledSkillsOnly) {
     const std::string why = loadError(lib, "plain");
     EXPECT_NE(why.find("skill-lock.json is not readable JSON"), std::string::npos) << why;
     EXPECT_NE(why.find("GAIA will not silently discard the provenance"), std::string::npos) << why;
+    lib.setAppGuidance(true);
+    const auto app = loadError(lib, "plain");
+    EXPECT_NE(app.find("installation record"), std::string::npos) << app;
+    EXPECT_EQ(app.find("gaia skill"), std::string::npos) << app;
+    lib.setAppGuidance(false);
     EXPECT_EQ(loadError(lib, "shipped"), "");
 
     writeBytes(root / "skill-lock.json", R"({"schema_version": 2, "skills": {}})");
@@ -1311,6 +1331,9 @@ TEST(SkillLockTest, EachTierAllowsWhatPythonsCeilingAllows) {
                                   std::find(allowed.begin(), allowed.end(), grantName) != allowed.end();
             const std::string why = loadError(lib, "probe");
             EXPECT_EQ(why.empty(), expected) << tier << " / " << declared << ": " << why;
+            if (!expected) {
+                EXPECT_NE(why.find("Install a published copy signed at"), std::string::npos) << why;
+            }
             ++checked;
         }
     }

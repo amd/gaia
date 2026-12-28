@@ -37,6 +37,7 @@ import json
 import logging
 from typing import Callable, Dict, List, Optional, Tuple
 
+from gaia.agents.base.surfaces import agent_surface, in_app
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.agents.tools._email.outgoing import OutgoingMessage
 from gaia.agents.tools._email.phishing import (
@@ -62,8 +63,6 @@ from gaia.agents.tools._email.waiting import (
 )
 from gaia.agents.tools.connect_card import (
     CONNECTORS_SETTINGS,
-    agent_surface,
-    in_app,
     token_fault,
     with_connect_card,
     with_connect_remedy,
@@ -232,7 +231,7 @@ def _thread_key(message: Dict) -> str:
 
 def _not_connected(provider: str, app: bool = False) -> str:
     if app:
-        return f"not connected. It is connected under {CONNECTORS_SETTINGS}"
+        return f"not connected. Open {CONNECTORS_SETTINGS} to connect it"
     return f"not connected. Run `gaia connectors connect {provider}`"
 
 
@@ -366,7 +365,7 @@ def _write_scopes(provider: str, operation: str, app: bool = False) -> Tuple[str
         raise MailboxError(
             f"This {name} connection lacks {' '.join(missing)}, which GAIA needs "
             f"to {'send' if operation == OPERATION_SEND else 'draft'} mail. Nothing "
-            f"was changed. Reconnect {name} in Settings -> Connectors and approve "
+            f"was changed. Reconnect {name} under {CONNECTORS_SETTINGS} and approve "
             "reading, composing and sending mail, leaving that option ticked on "
             f"{name}'s consent screen. In a terminal: `gaia connectors connect "
             f"{provider} --scopes {' '.join(union)}`. See {_EMAIL_DOCS_URL}",
@@ -523,6 +522,19 @@ class EmailToolsMixin:
 
     def _email(self):
         """The mailbox backend for this agent, built on first use."""
+        from gaia.agents.tools._email import fixture
+
+        eval_mailbox = fixture.fixture_path()
+        if (
+            eval_mailbox
+            and self._email_backend is not None
+            and not fixture.is_attached()
+        ):
+            # The eval admin endpoint can detach the fixture after this agent or
+            # mail helper already opened it. Drop the cached backend so reads go
+            # through the normal detached error path.
+            self._email_backend = None
+            self._email_backend_is_owned = False
         if self._email_backend is None:
             self._email_backend = self._build_email_backend()
             self._email_backend_is_owned = True
@@ -707,11 +719,12 @@ class EmailToolsMixin:
             """Check whether a mailbox is connected and readable.
 
             Call this first when the user asks about email and you are
-            unsure a mailbox is set up, or after an email tool fails.
+            unsure a mailbox is set up, or an email tool fails without
+            naming a fix.
 
             `alternatives` non-empty means another usable mailbox lost on
             precedence; the user switches by removing GAIA's access to the
-            active one under Settings > Connectors.
+            active one under Connectors in the sidebar.
 
             Returns the address and folder counts, or an error naming what
             to fix.

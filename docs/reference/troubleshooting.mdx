@@ -423,9 +423,10 @@ icon: "bug"
     gaia api start --port 8080
     ```
 
-    If `gaia api start` says it can't run in this GAIA install, you're on the
-    installed build, which has no API server. Use a source install, or
-    `gaia -p` from scripts — see [`gaia api`](/reference/cli#api-server).
+    If `gaia api start` says it requires gaiacpp, run
+    `gaia agent-program download` to install the matching engine. You can also
+    set `GAIA_GAIACPP_PATH` to a compatible local build. Then start the API
+    again. See [`gaia api`](/reference/cli#api-server).
 
     **Check if port is in use:**
     ```powershell
@@ -622,8 +623,9 @@ error. To run the chat model in the cloud instead, see
     ```bash
     lemonade load <model> --llamacpp-args "<your args>" --save-options
     ```
-    With one slot (`-np 1`), side work evicts the conversation's cache, so the turn after a
-    title or memory update can be slower in a long chat.
+    With one slot (`-np 1`), side work evicts the conversation's cache, so the step after an
+    Auto mode check or a memory update can be slower in a long chat. GAIA doesn't ask the
+    model for a title there; the chat is named from your first message.
 
     GAIA retries the failed start 3 times, because the AMD Vulkan driver sometimes fails a
     start and then recovers. If it still fails, GAIA won't send that same load again for 2

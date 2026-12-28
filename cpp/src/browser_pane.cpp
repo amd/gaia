@@ -162,6 +162,24 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     return 'clickable';
   };
+  // Holds what the user typed, whatever role the page gives it.
+  const isField = (el) => el.isContentEditable || ['TEXTAREA', 'SELECT'].includes(el.tagName) ||
+    (el.tagName === 'INPUT' && !['submit', 'button', 'reset', 'image'].includes(el.type));
+  // What the eye reads on a control whose accessible name says something else.
+  // Its other visible words, for the card, and all of its words when the card has to cut them.
+  const wordsOf = (el, name) => {
+    const words = [el.tagName === 'INPUT' ? el.value : el.innerText, el.getAttribute('title'), el.getAttribute('aria-label')].map(squash);
+    return {
+      shown: Array.from(new Set(words.slice(0, 2).map(clean))).filter((w) => w && w !== name).join(', '),
+      whole: words.filter((w) => w.length > maxNameChars).join(' ').slice(0, 2000),
+    };
+  };
+  // False for a script behind an address that goes nowhere, such as "#!".
+  const leads = (el) => {
+    if (el.tagName !== 'A' || !(el.getAttribute('href') || '').trim() || el.protocol === 'javascript:') return false;
+    if (el.href.split('#')[0] !== window.location.href.split('#')[0] || !el.href.includes('#')) return true;
+    return el.hash.length > 1 && document.getElementById(el.hash.slice(1)) !== null;
+  };
   const collect = (root, out) => {
     for (const el of root.querySelectorAll('*')) {
       if (el.matches(SELECTOR)) out.push(el);
@@ -189,83 +207,240 @@ constexpr const char* kSnapshotJs = R"JS(
     'textbox', 'password', 'checkbox', 'radio', 'select',
     'combobox', 'searchbox', 'switch', 'file', 'range', 'color', 'date', 'time',
   ]);
-  const elements = [];
-  const buttonLabelCounts = Object.create(null);
-  const seenLinkKey = new Map();
+  const hrefOf = (el) => {
+    if (el.tagName.toLowerCase() !== 'a') return '';
+    const rawHref = (el.getAttribute('href') || '').trim();
+    const rawLower = rawHref.toLowerCase();
+    if (!rawHref || rawHref.startsWith('#') || rawLower.startsWith('javascript:') || rawLower.startsWith('mailto:')) return '';
+    const resolved = (typeof el.href === 'string' ? el.href : el.href.baseVal).trim();  // a link in an <svg> has no plain href
+    const resLower = resolved.toLowerCase();
+    return resLower.startsWith('javascript:') || resLower.startsWith('mailto:') ? '' : resolved.slice(0, 180);
+  };
+  const inView = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
+  };
+  const found = [];
+  const sameNamed = new Map();
+  const seenLinks = new Map();
   let truncated = false;
-  let n = 0;
+  const unlisted = new Set();
+  let unlistedFull = false;
+  // Everything left off the list comes through here, so pressing Enter still asks about it.
+  const leaveOut = (el) => {
+    truncated = true;
+    if (unlistedFull || leads(el) || isField(el)) return;
+    if (unlisted.size >= 1000) { unlistedFull = true; return; }
+    const name = nameOf(el);
+    const { shown, whole } = wordsOf(el, name);
+    unlisted.add(name).add(shown).add(whole);
+  };
   for (const el of collect(document, [])) {
     if (!visible(el)) continue;
+    const seen = inView(el);
+    if (!seen && found.length >= 10 * maxElements) { leaveOut(el); continue; }
     const role = roleOf(el);
     const name = nameOf(el);
-    const tag = el.tagName.toLowerCase();
-    let href = '';
-    if (tag === 'a') {
-      const rawHref = (el.getAttribute('href') || '').trim();
-      const rawLower = rawHref.toLowerCase();
-      if (rawHref && !rawHref.startsWith('#') &&
-          !rawLower.startsWith('javascript:') && !rawLower.startsWith('mailto:')) {
-        const resolved = (el.href || '').trim();
-        const resLower = resolved.toLowerCase();
-        if (resolved && !resLower.startsWith('javascript:') && !resLower.startsWith('mailto:')) {
-          href = resolved.slice(0, 180);
-        }
-      }
-    }
+    const href = hrefOf(el);
     if (role === 'link' && !name) continue;
     if (!name && !href && !INPUT_ROLES.has(role)) continue;
-    if ((role === 'button' || role === 'clickable') && name) {
-      const key = name.toLowerCase();
-      const count = (buttonLabelCounts[key] || 0) + 1;
-      buttonLabelCounts[key] = count;
-      if (count > 3) continue;
-    }
-    if (role === 'link' && name && href) {
+    if (role === 'link' && href) {
       const linkKey = name.toLowerCase() + '\0' + href;
       const r = el.getBoundingClientRect();
       const area = Math.max(1, r.width * r.height);
-      const prev = seenLinkKey.get(linkKey);
+      const prev = seenLinks.get(linkKey);
       if (prev) {
-        if (area < prev.area) {
-          prev.el.removeAttribute(attr);
-          el.setAttribute(attr, prev.ref);
-          prev.el = el;
-          prev.area = area;
-        }
+        if (area < prev.area) { prev.el = el; prev.area = area; }
+        prev.seen = prev.seen || seen;
         continue;
       }
-      if (elements.length >= maxElements) { truncated = true; break; }
-      const ref = 'g' + gen + 'e' + (++n);
-      el.setAttribute(attr, ref);
-      const rec = { ref, role, name, href };
-      if (isDisabled(el)) rec.disabled = true;
-      elements.push(rec);
-      seenLinkKey.set(linkKey, { el, ref, area });
+      const link = { el, role, name, href, area, seen, same: [] };
+      seenLinks.set(linkKey, link);
+      found.push(link);
       continue;
     }
-    if (elements.length >= maxElements) { truncated = true; break; }
-    const ref = 'g' + gen + 'e' + (++n);
+    const key = role + '\0' + name.toLowerCase();
+    if (!sameNamed.has(key)) sameNamed.set(key, []);
+    const same = sameNamed.get(key);
+    const item = { el, role, name, href, seen, same, repeat: (role === 'button' || role === 'clickable') && same.length >= 3 };
+    same.push(item);
+    found.push(item);
+  }
+  // What is on screen comes first, then the page in order, with half the list at most for repeats of a name.
+  let repeats = 0;
+  for (const item of found) item.rank = item.seen ? 0 : item.repeat && ++repeats > maxElements / 2 ? 2 : 1;
+  const chosen = new Set([0, 1, 2].flatMap((r) => found.filter((item) => item.rank === r)).slice(0, maxElements));
+  // What a page is known by must not change with where it is scrolled to.
+  const known = found.slice(0, 10 * maxElements).map(({ el, name }) =>
+    name + '\t' + (el.type === 'password' ? '' : clean(String(el.value ?? ''))) + (el.checked || el.getAttribute('aria-checked') === 'true' ? 'x' : ''));
+)JS"  // MSVC allows 16 KB in one piece.
+R"JS(  // What tells one of several same-named controls from the rest, or '' when nothing on the page surely does.
+  const ROW = 'tr,li,article,[role=row],[role=listitem]';
+  const contextOf = ({ el, role, name, same }) => {
+    if (same.length < 2) return '';
+    let card = el;
+    let near = '';
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (same.some((other) => other.el !== el && up.contains(other.el))) break;
+      card = up;
+      const around = squash(up.innerText);
+      const isRow = up.matches(ROW);
+      if (around.length > maxNameChars && !(isRow && !near)) {
+        // Too much to show whole: its heading and the words closest to the control. With several, any could be its own.
+        const headings = Array.from(up.querySelectorAll('h1,h2,h3,h4,h5,h6')).filter(visible);
+        const title = headings.length === 1 ? squash(headings[0].innerText) : '';
+        return clean(near.includes(title) ? near : title + ' ' + near);
+      }
+      if (around.toLowerCase() !== name.toLowerCase()) near = clean(around);
+      if (isRow) break;
+    }
+    if (near) return near;
+    const textOf = (node) => node.nodeType === Node.TEXT_NODE ? node.data :
+      node.nodeType === Node.ELEMENT_NODE && visible(node) ? node.innerText || '' : '';
+    if (role === 'checkbox' || role === 'radio') {
+      // Its words follow it, unless some stand before it on the same line: then they could be either's.
+      let prev = card.previousSibling;
+      while (prev && prev.nodeName !== 'BR' && !textOf(prev).trim()) prev = prev.previousSibling;
+      if (prev && prev.nodeName !== 'BR') return '';
+      let after = '';
+      for (let node = card.nextSibling; node && node.nodeName !== 'BR'; node = node.nextSibling) {
+        if (node.nodeType === Node.ELEMENT_NODE && (node.matches(SELECTOR) || node.querySelector(SELECTOR))) break;
+        after += ' ' + textOf(node);
+      }
+      return clean(after);
+    }
+    // Nothing wraps the item, so only a heading above it says which one it is.
+    // One after the last of them means the headings may come after their controls instead.
+    let headingLast = false;
+    for (let node = card.nextElementSibling; node; node = node.nextElementSibling) {
+      if (same.some((other) => node.contains(other.el))) headingLast = false;
+      else if (visible(node) && (/^H[1-6]$/.test(node.nodeName) || node.querySelector('h1,h2,h3,h4,h5,h6'))) headingLast = true;
+    }
+    if (headingLast) return '';
+    let before = '';
+    for (let node = card.previousSibling; node; node = node.previousSibling) {
+      if (same.some((other) => node.contains(other.el))) break;
+      before = textOf(node) + ' ' + before;
+      if (/^H[1-6]$/.test(node.nodeName) && visible(node)) return clean(before);
+    }
+    return '';
+  };
+  const elements = [];
+  for (const item of found) {
+    const { el, role, name, href } = item;
+    if (!chosen.has(item)) { leaveOut(el); continue; }
+    const tag = el.tagName.toLowerCase();
+    const ref = 'g' + gen + 'e' + (elements.length + 1);
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
+    const context = contextOf(item);
+    if (context) rec.context = context;
     if (href) rec.href = href;
+    if (isField(el)) {
+      rec.field = true;
+    } else {
+      const { shown, whole } = wordsOf(el, name);
+      if (shown) rec.shown = shown;
+      if (whole && !leads(el)) rec.whole = whole;
+    }
+    if (leads(el)) rec.leads = true;
     if (isDisabled(el)) rec.disabled = true;
-    if (el.checked) rec.checked = true;
+    if (el.checked || el.getAttribute('aria-checked') === 'true') rec.checked = true;
+    if (el.getAttribute('aria-selected') === 'true') rec.selected = true;
     if (tag === 'input' || tag === 'textarea') {
       const v = clean(el.value);
       const noisy = rec.role === 'password' || rec.role === 'checkbox' || rec.role === 'radio';
       if (v && !noisy) rec.value = v;
     }
+    if (tag === 'select') {
+      rec.options = Array.from(el.options).slice(0, 8).map((o) => clean(o.label || o.value));
+      rec.more_options = el.options.length - rec.options.length;
+      rec.value = Array.from(el.selectedOptions).slice(0, 8).map((o) => clean(o.label || o.value)).join(', ');
+    }
     elements.push(rec);
   }
   const rawText = squash(((document.body && document.body.innerText) || '') + ' ' + shadowText(document));
-  return {
+  const page = {
     url: window.location.href,
     title: document.title || '',
     elements,
+    known,
     truncated,
+    unlisted: Array.from(unlisted).filter(Boolean),
+    unlisted_full: unlistedFull,
     text: rawText.slice(0, maxTextChars),
     text_truncated: rawText.length > maxTextChars,
   };
+  // What scrolled: the page, or the largest box in it, as SCROLL_JS in input.cjs picks it.
+  const scroller = () => {
+    if (window.scrollY > 0) return document.body;
+    // The page scrolls before any box in it, so a scrolled box is only a sidebar.
+    const root = document.documentElement;
+    const locked = [root, document.body].some((el) => /hidden|clip/.test(window.getComputedStyle(el).overflowY));
+    if (!locked && root.scrollHeight > window.innerHeight + 1) return null;
+    let box = null;
+    for (const el of document.querySelectorAll('*')) {
+      if (el.scrollHeight <= el.clientHeight || el.clientHeight <= window.innerHeight / 2) continue;
+      if (!/auto|scroll/.test(window.getComputedStyle(el).overflowY)) continue;
+      if (!box || el.clientWidth * el.clientHeight > box.clientWidth * box.clientHeight) box = el;
+    }
+    return box && box.scrollTop > 0 ? box : null;
+  };
+  const scrolled = page.text_truncated ? scroller() : null;
+  if (scrolled) {
+    const range = document.createRange();
+    const isAbove = (node, at) => {
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      const r = range.getBoundingClientRect();
+      return r.height > 0 && r.bottom <= 0;
+    };
+    const maxPinnedChars = 1000;
+    // Room for the spaces at both ends, which are trimmed.
+    const below = { text: '', max: maxTextChars + 2, last: null };
+    const pinned = { text: '', max: maxPinnedChars + 2, last: null };
+    const add = (into, node) => {
+      if (into.text.length > into.max || !node.data.trim()) return;
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      if ((r.width < 1 && r.height < 1) || r.bottom <= 0) return;
+      if (into === pinned && r.top >= window.innerHeight) return;
+      if (window.getComputedStyle(node.parentElement || node.getRootNode().host).visibility === 'hidden') return;
+      let from = 0;
+      if (r.top < 0) {
+        let end = node.length - 1;
+        while (from < end) {
+          const mid = (from + end) >> 1;
+          if (isAbove(node, mid)) from = mid + 1; else end = mid;
+        }
+      }
+      const last = into.last;
+      const joined = last && Math.abs(last.top - r.top) < last.height && Math.abs(r.left - last.right) < 1;
+      into.text = (into.text + (joined ? '' : ' ') + node.data.slice(from)).replace(/\s+/g, ' ');
+      into.last = r;
+    };
+    const walk = (node, into) => {
+      if (into.text.length > into.max || (node === scrolled && into === pinned)) return;
+      if (node.nodeType === Node.TEXT_NODE) { add(into, node); return; }
+      if (node.nodeType === Node.ELEMENT_NODE && node !== scrolled) {
+        const position = window.getComputedStyle(node).position;
+        if (position === 'fixed' || position === 'sticky') into = pinned;
+      }
+      const slotted = node.tagName === 'SLOT' ? node.assignedNodes() : [];
+      for (const child of slotted.length ? slotted : (node.shadowRoot || node).childNodes) walk(child, into);
+    };
+    walk(scrolled, below);
+    if (scrolled !== document.body) walk(document.body, pinned);
+    page.page_start = page.text;
+    page.scrolled = true;
+    const text = squash(below.text);
+    page.text = text.slice(0, maxTextChars);
+    page.text_truncated = text.length > maxTextChars;
+    const pinnedText = squash(pinned.text);
+    page.pinned_text = pinnedText.slice(0, maxPinnedChars);
+    page.pinned_truncated = pinnedText.length > maxPinnedChars;
+  }
+  return page;
 }
 )JS";
 
@@ -305,13 +480,17 @@ json cancelledLogin(const std::string& lastUrl) {
 
 class BridgeHttpError : public std::runtime_error {
 public:
-    BridgeHttpError(std::string code, const std::string& message)
-        : std::runtime_error(message), code_(std::move(code)) {}
+    BridgeHttpError(std::string code, const std::string& message, bool unanswered = false)
+        : std::runtime_error(message), code_(std::move(code)), unanswered_(unanswered) {}
 
     const std::string& code() const noexcept { return code_; }
 
+    /// The desktop app got the request, or may have, and no reply came back.
+    bool unanswered() const noexcept { return unanswered_; }
+
 private:
     std::string code_;
+    bool unanswered_;
 };
 
 /// Page or model text for an approval card: one line, in quotes it can't close, cut to 80 characters.
@@ -429,7 +608,7 @@ std::string normalizeBrowserUrl(const std::string& rawUrl) {
     const std::string lower = detail::lowerAscii(url);
     if (lower.rfind("file:", 0) == 0) {
         throw std::invalid_argument(
-            "GAIA Browser does not open file:// URLs directly. Serve the folder over http://localhost first.");
+            "GAIA Browser opens web addresses, not files on disk. Serve the folder on http://localhost and open that.");
     }
     if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0) {
         if (lower.find("://") != std::string::npos) {
@@ -727,34 +906,142 @@ std::string fenceBrowserPage(const std::string& url, const std::string& title, c
     return oss.str();
 }
 
-bool isDestructiveBrowserLabel(const std::string& label) {
-    if (label.empty()) return false;
-    const std::string lower = detail::lowerAscii(label);
-    static const std::set<std::string> kDestructiveWords = {
-        "delete", "remove", "submit", "buy", "purchase", "order",
-        "pay", "checkout", "send", "post", "publish", "confirm",
-    };
-    std::string token;
-    std::string prevToken;
-    auto checkToken = [&]() -> bool {
-        if (token.empty()) return false;
-        if (kDestructiveWords.count(token) > 0) return true;
-        if (prevToken == "check" && token == "out") return true;
-        prevToken = token;
-        token.clear();
-        return false;
-    };
-    for (unsigned char c : lower) {
+namespace {
+
+/// A label as it reads on screen: lower-case words with accents and look-alike letters folded, a space on each side.
+std::string foldedWords(const std::string& label) {
+    std::string out = " ";
+    size_t pos = 0;
+    while (pos < label.size()) {
+        const uint32_t cp = nextUtf8Codepoint(label, pos);
+        if (isDroppedInvisibleOrCombining(cp)) continue;
+        if (cp == 0xDF) out.push_back('s');  // German sharp s reads as "ss"
+        const unsigned char c = cp == 0xDF ? 's' : static_cast<unsigned char>(foldFenceCodepoint(cp));
         if (std::isalnum(c)) {
-            token.push_back(static_cast<char>(c));
-        } else if (checkToken()) {
-            return true;
+            out.push_back(static_cast<char>(c));
+        } else if (out.back() != ' ') {
+            out.push_back(' ');
         }
     }
-    return checkToken();
+    if (out.back() != ' ') out.push_back(' ');
+    return out;
+}
+
+template <size_t N>
+bool hasAnyPhrase(const std::string& words, const char* const (&phrases)[N]) {
+    return std::any_of(std::begin(phrases), std::end(phrases), [&](const char* phrase) {
+        return words.find(" " + std::string(phrase) + " ") != std::string::npos;
+    });
+}
+
+template <size_t N>
+bool hasAnyPart(const std::string& label, const char* const (&parts)[N]) {
+    return std::any_of(std::begin(parts), std::end(parts),
+                       [&](const char* part) { return label.find(part) != std::string::npos; });
+}
+
+// Arabic has no folding here and joins its prefixes to the word, so these match anywhere in the label.
+bool hasArabicActionWord(const std::string& label) {
+    static const char* const kWords[] = {
+        "\xD8\xAD\xD8\xB0\xD9\x81",  // delete
+        "\xD8\xA7\xD8\xAD\xD8\xB0\xD9\x81",  // delete!
+        "\xD8\xB4\xD8\xB1\xD8\xA7\xD8\xA1",  // buying
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // buy now
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x8A\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // buy now
+        "\xD8\xA5\xD9\x86\xD8\xB4\xD8\xA7\xD8\xA1\x20\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",  // create account
+        "\xD8\xA5\xD9\x86\xD8\xB4\xD8\xA7\xD8\xA1\x20\xD8\xA7\xD9\x84\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",  // create the account
+        "\xD8\xA5\xD9\x84\xD8\xBA\xD8\xA7\xD8\xA1\x20\xD8\xA7\xD9\x84\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD8\xA7\xD9\x83",  // cancel subscription
+        "\xD8\xA5\xD8\xB2\xD8\xA7\xD9\x84\xD8\xA9\x20\xD8\xA7\xD9\x84\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",  // remove account
+        "\xD8\xA7\xD8\xB7\xD9\x84\xD8\xA8\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // order now
+        "\xD8\xA5\xD8\xAA\xD9\x85\xD8\xA7\xD9\x85\x20\xD8\xA7\xD9\x84\xD8\xB7\xD9\x84\xD8\xA8",  // complete order
+        "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF\x20\xD8\xA7\xD9\x84\xD8\xB7\xD9\x84\xD8\xA8",  // confirm order
+        "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF\x20\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9",  // confirm payment
+        "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // pay now
+        "\xD9\x85\xD8\xB3\xD8\xAD",  // erase
+        "\xD9\x86\xD8\xB4\xD8\xB1\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // publish now
+        "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84\x20\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84\xD8\xA9",  // send message
+        "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84\x20\xD8\xA7\xD9\x84\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84\xD8\xA9",  // send the message
+        "\xD8\xAA\xD8\xAD\xD9\x88\xD9\x8A\xD9\x84",  // transfer
+    };
+    // On its own only: "publish" also starts the word for a news bulletin.
+    if (detail::trimAllSpace(label) == "\xD9\x86\xD8\xB4\xD8\xB1") return true;
+    return hasAnyPart(label, kWords);
+}
+
+// Said by ordinary links too, such as "payment methods", so these count only on a button.
+bool hasArabicButtonWord(const std::string& label) {
+    static const char* const kWords[] = {
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x8A",  // buy
+        "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9",  // pay!
+        "\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9",  // payment
+        "\xD8\xA3\xD8\xB1\xD8\xB3\xD9\x84",  // send!
+        "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84",  // send
+        "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF",  // confirm
+        "\xD8\xA5\xD8\xB2\xD8\xA7\xD9\x84\xD8\xA9",  // remove
+    };
+    return hasAnyPart(label, kWords);
+}
+
+} // namespace
+
+bool isIrreversibleBrowserLabel(const std::string& label) {
+    // The first block matches _IRREVERSIBLE_PHRASES in browser_use_tools.py. The rest are the UI's other languages.
+    static const char* const kPhrases[] = {
+        "pay now", "pay and", "confirm payment", "complete purchase", "purchase", "buy now", "place order", "order now",
+        "confirm order", "checkout", "check out", "transfer", "withdraw", "send money", "donate", "delete",
+        "permanently", "deactivate", "close account", "terminate", "erase", "wipe", "cancel subscription",
+        "unsubscribe", "create an account", "create your account", "create my account", "cancel my subscription",
+        "create new account", "create a new account", "create free account", "create a free account",
+        "create your free account", "cancel your subscription", "cancel membership", "place your order", "place my order", "submit order", "submit your order",
+        "complete order", "complete your order", "complete booking", "complete your booking", "place bid", "buy it now",
+        "empty trash", "send email", "send message", "publish", "send invite", "create account", "remove account",
+        "revoke", "leave organization", "leave organisation", "leave team", "leave workspace", "reset", "discard",
+        // German
+        "loschen", "jetzt kaufen", "jetzt bestellen", "kostenpflichtig bestellen", "zahlungspflichtig bestellen",
+        "jetzt bezahlen", "zur kasse", "uberweisen", "abo kundigen", "konto erstellen", "konto eroffnen", "konto anlegen", "zurucksetzen",
+        "nachricht senden", "veroffentlichen", "jetzt zahlen", "kundigen", "bestellung abschicken", "bestellung aufgeben",
+        "kauf abschliessen", "konto schliessen",
+        // Spanish
+        "eliminar", "borrar", "comprar ahora", "pagar ahora", "realizar pedido", "confirmar pedido", "transferir",
+        "cancelar suscripcion", "cancelar la suscripcion", "cancelar mi suscripcion", "crear cuenta", "crear una cuenta",
+        "crear mi cuenta", "crear tu cuenta", "crear nueva cuenta", "crear una nueva cuenta",
+        "realizar compra", "finalizar pedido", "tramitar pedido", "realizar pago", "cerrar cuenta", "restablecer", "enviar mensaje", "publicar",
+        // Brazilian Portuguese
+        "excluir", "apagar", "comprar agora", "pagar agora", "finalizar compra", "fazer pedido",
+        "cancelar assinatura", "cancelar a assinatura", "criar conta", "criar uma conta",
+        "criar minha conta", "criar sua conta", "criar nova conta", "criar uma nova conta", "concluir compra",
+        "encerrar conta", "redefinir", "enviar mensagem",
+    };
+    static const std::regex kAmount(R"( (pay|purchase|buy|subscribe)( (usd|eur|gbp|cad|aud|inr|jpy|now|for))* \d)");
+    const std::string words = foldedWords(label);
+    return hasAnyPhrase(words, kPhrases) || std::regex_search(words, kAmount) || hasArabicActionWord(label);
+}
+
+bool isDestructiveBrowserLabel(const std::string& label) {
+    static const char* const kWords[] = {
+        "remove", "submit", "buy", "order", "pay", "send", "post", "confirm",
+        "entfernen", "kaufen", "bestellen", "bezahlen", "senden", "absenden", "bestatigen",
+        "quitar", "comprar", "pagar", "pedir", "enviar", "confirmar", "remover",
+        "sign up", "register", "registrieren", "registrarse", "registrarme", "registrate", "cadastrar", "cadastre se",
+    };
+    return hasAnyPhrase(foldedWords(label), kWords) || hasArabicButtonWord(label) || isIrreversibleBrowserLabel(label);
 }
 
 namespace {
+
+/// Whether Enter must ask when the page has a button with this label. Leaves out words that sit beside every
+/// search box, such as "Submit" and "Sort order".
+bool isRiskyForEnter(const std::string& label) {
+    static const char* const kPayWords[] = {
+        "pay", "buy", "kaufen", "bestellen", "bezahlen", "comprar", "pagar", "pedir",
+    };
+    static const char* const kArabicPayWords[] = {
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x8A",  // buy
+        "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9",  // pay
+    };
+    const std::string words = foldedWords(label);
+    return words == " order " || hasAnyPhrase(words, kPayWords) || hasAnyPart(label, kArabicPayWords) || isIrreversibleBrowserLabel(label);
+}
 
 std::string extractHeaderLine(const std::string& text, const std::string& prefix) {
     size_t pos = 0;
@@ -865,7 +1152,8 @@ void BrowserPaneSession::checkInternetPolicy(const std::string& url) const {
     }
 }
 
-json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec) const {
+json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec,
+                                    bool cancellable) const {
     const auto disc = discoverBrowserPane();
     if (!disc) {
         throw std::runtime_error(
@@ -875,21 +1163,152 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(disc->port);
     cfg.timeoutSec = timeoutSec;
     cfg.connectTimeoutSec = connectTimeoutSec;
-    cfg.cancelCheck = cancelCheck_;
+    if (cancellable) cfg.cancelCheck = cancelCheck_;
 
     HttpClient client(cfg);
     HttpHeaders headers = {
         {"Authorization", "Bearer " + disc->token},
         {"Content-Type", "application/json"},
     };
+    // Going back is a step on the page too; a step already done stays done whatever follows.
+    const bool acts = op == "act" || op == "navigate";
+    const Sent before = sent_;
+    if (acts && before == Sent::Nothing) sent_ = Sent::Maybe;
     try {
         HttpResponse res = client.post("/v1/" + op, body.dump(), headers, timeoutSec, connectTimeoutSec);
-        return res.body.empty() ? json::object() : json::parse(res.body);
+        json reply = res.body.empty() ? json::object() : json::parse(res.body);
+        // A batch reports only one outcome to Undo. A reply from the desktop
+        // can still say that it did not hear back from the page.
+        if (acts && reply.is_object() && !reply.empty() && !reply.value("uncertain", false)) sent_ = Sent::All;
+        return reply;
     } catch (const HttpCancelledError&) {
         throw;
     } catch (const HttpError& e) {
-        throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e));
+        // The app turned it down, or was never asked; a server error or a lost reply says neither.
+        const bool refused = e.status() > 0 && e.status() < 500;
+        const bool reached = e.transport() != TransportFailure::ConnectFailed && e.transport() != TransportFailure::BadAddress;
+        if (acts && (refused || !reached)) sent_ = before;
+        throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e), e.status() == 0 && reached);
     }
+}
+
+json BrowserPaneSession::runStep(const std::function<json()>& step) {
+    sent_ = Sent::Nothing;
+    json out;
+    try {
+        out = step();
+    } catch (const std::exception& e) {
+        out = {{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
+    }
+    if (sent_ == Sent::Maybe) out["uncertain"] = true;
+    if (sent_ == Sent::All && out.value("status", "") == "error") out["acted"] = true;
+    // A batch reports the step it stopped at instead of failing.
+    if (sent_ == Sent::Nothing && out.contains("stopped_reason")) out["acted"] = false;
+    return out;
+}
+
+json BrowserPaneSession::postStep(const std::string& op, const json& body) const {
+    try {
+        const json reply = postBridge(op, body);
+        if (reply.is_object() && !reply.empty()) return reply;
+    } catch (const BridgeHttpError& e) {
+        if (!e.unanswered()) throw;
+    } catch (const HttpCancelledError&) {
+    } catch (const json::exception&) {
+    }
+    return {{"uncertain", true}};
+}
+
+json BrowserPaneSession::postAct(const json& action, const json& target, const std::vector<std::string>& origins) const {
+    return postStep("act", {
+        {"sessionId", requireSessionId()},
+        {"tabId", nullptr},
+        {"action", action},
+        {"target", target},
+        {"allowedOrigins", json(origins)},
+    });
+}
+
+bool BrowserPaneSession::stayOnUnsavedPage() const {
+    const json sid = requireSessionId();
+    const json reply = postBridge("dialog", {{"sessionId", sid}, {"op", "get"}, {"tabId", nullptr}});
+    const json box = reply.value("dialog", json());
+    if (!box.is_object() || box.value("type", "") != "beforeunload" || box.value("openedBy", "") != "agent") return false;
+    postBridge("dialog", {{"sessionId", sid}, {"op", "answer"}, {"tabId", nullptr}, {"accept", false},
+                          {"text", nullptr}, {"allowedOrigins", json::array()}});
+    return true;
+}
+
+json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did) {
+    bool uncertain = reply.value("uncertain", false);
+    const std::string part = reply.value("did", "");
+    std::string next;
+    if (reply.contains("after") && reply["after"].is_array()) {
+        for (const auto& line : reply["after"]) next += " " + line.get<std::string>();
+    }
+
+    json out;
+    bool heldUp = false;  // the page asked before it could be left
+    bool approvalNeeded = reply.contains("blockedUrl") || reply.value("openedUnapproved", false);
+    if (reply.contains("blockedUrl")) next += " To open it, call browser_open with the address in blocked_url, which asks the user first.";
+    if (reply.contains("dialog") && reply["dialog"].is_object()) {
+        const json& box = reply["dialog"];
+        if (box.value("type", "") == "beforeunload") {
+            heldUp = true;
+            uncertain = false;  // the box says how far the step got
+            next += " The page has changes that aren't saved, so GAIA stayed on it. To go to another address, call "
+                    "browser_open, which opens it in a new tab and keeps this page. If this step was meant to send or "
+                    "save something, that did not go through: tell the user to do it themselves in the browser pane.";
+            try {
+                stayOnUnsavedPage();
+                out = takeSnapshot("Observing page...");
+            } catch (const std::exception& e) {
+                next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+            }
+        } else {
+            const std::string words = box.value("message", "");
+            next += " The page now shows a box" + (words.empty() ? std::string() : " that says " + quotedForCard(words)) +
+                    ". GAIA can't answer it, and it closes unanswered when this turn ends. If it asks a question, tell "
+                    "the user to do this step themselves in the browser pane.";
+        }
+    } else {
+        try {
+            out = takeSnapshot("Observing page...");
+        } catch (const BridgeHttpError& e) {
+            approvalNeeded = approvalNeeded || e.code() == "off_scope" || e.code() == "blocked_navigation";
+            if (e.code() != "off_scope") {
+                next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+                if (e.code() == "blocked_navigation") {
+                    next += " To open that address, call browser_open with it, which asks the user first.";
+                }
+            } else if (next.find(" The page is now on ") == std::string::npos) {
+                next += " The page is now on a site the user hasn't approved, so nothing on it was read. To read it, call "
+                        "browser_snapshot, which asks the user first.";
+            }
+        } catch (const std::exception& e) {
+            next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+        }
+    }
+    if (!uncertain && part.empty() && next.empty() && !approvalNeeded) return out;
+
+    if (!out.is_object()) out = {{"status", "ok"}, {"page_read", false}};
+    if (const json sent = reply.value("pressed", json::array()); !sent.empty()) {
+        out["already_pressed"] = sent;
+        std::lock_guard<std::mutex> lock(mu_);
+        pressed_ = sent;
+    }
+    out["acted"] = true;
+    if (uncertain) out["uncertain"] = true;
+    if (!part.empty()) out["partial"] = true;
+    if (approvalNeeded) out["approval_needed"] = true;
+    if (reply.contains("blockedUrl")) out["blocked_url"] = reply["blockedUrl"];
+    out["message"] =
+        uncertain ? "This step was sent but not confirmed, so it may have been done. Don't do it "
+                    "again unless the page shows it wasn't." + next
+        : !part.empty() ? "Only part of this step was done. " + part + next +
+                              " Don't start it again: read the page and do only what is missing."
+                        : did + next + (heldUp ? " Don't do this step again." : " This step is done; don't do it again.");
+    return out;
 }
 
 json BrowserPaneSession::showPane() {
@@ -972,14 +1391,22 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         return takeSnapshot("Observing page...");
     }
 
+    std::string kept;
     if (reuseActive) {
-        postBridge("navigate", {
-            {"sessionId", sid},
-            {"tabId", activeId},
-            {"to", url},
-            {"allowedOrigins", originsJson},
-        });
-    } else {
+        try {
+            postBridge("navigate", {
+                {"sessionId", sid},
+                {"tabId", activeId},
+                {"to", url},
+                {"allowedOrigins", originsJson},
+            });
+        } catch (const BridgeHttpError& e) {
+            if (e.code() != "dialog_open" || !stayOnUnsavedPage()) throw;
+            reuseActive = false;
+            kept = "The page before it has changes that aren't saved, so it stays open in its own tab.";
+        }
+    }
+    if (!reuseActive) {
         postBridge("tabs", {
             {"sessionId", sid},
             {"op", "open"},
@@ -996,7 +1423,9 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
-    return takeSnapshot("Observing page...");
+    json out = takeSnapshot("Observing page...");
+    if (!kept.empty()) out["message"] = kept;
+    return out;
 }
 
 json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
@@ -1051,7 +1480,6 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     }
 
     std::map<std::string, RefMeta> nextMeta;
-    std::map<std::string, int> buttonLabelCounts;
     static const std::set<std::string> kInputRoles = {
         "textbox", "password", "checkbox", "radio", "select",
         "combobox", "searchbox", "switch", "file", "range", "color", "date", "time",
@@ -1062,12 +1490,16 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         const std::string name = detail::trimAllSpace(el.value("name", ""));
         const std::string href = detail::trimAllSpace(el.value("href", ""));
         if (name.empty() && href.empty() && kInputRoles.count(role) == 0) return false;
-        if ((role == "button" || role == "clickable") && !name.empty()) {
-            const std::string key = detail::lowerAscii(name);
-            if (++buttonLabelCounts[key] > 3) return false;
-        }
         return true;
     };
+
+    std::vector<std::string> unlisted;
+    bool unlistedFull = false;
+    for (const auto& frame : res["frames"]) {
+        if (!frame.value("ok", false) || !frame.contains("value") || !frame["value"].is_object()) continue;
+        unlistedFull = unlistedFull || frame["value"].value("unlisted_full", false);
+        for (const auto& label : frame["value"].value("unlisted", json::array())) unlisted.push_back(label.get<std::string>());
+    }
 
     json merged = mainFrame["value"];
     json filteredElements = json::array();
@@ -1082,6 +1514,11 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     "",
+                    el.value("shown", ""),
+                    el.value("leads", false),
+                    el.value("whole", ""),
+                    el.value("field", false),
+                    el.value("context", ""),
                 };
             }
             filteredElements.push_back(el);
@@ -1109,6 +1546,11 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     frameOrigin,
+                    el.value("shown", ""),
+                    el.value("leads", false),
+                    el.value("whole", ""),
+                    el.value("field", false),
+                    el.value("context", ""),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1122,12 +1564,25 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         std::lock_guard<std::mutex> lock(mu_);
         prevRefMeta_ = std::move(refMeta_);
         refMeta_ = std::move(nextMeta);
+        unlistedLabels_ = std::move(unlisted);
+        unlistedFull_ = unlistedFull;
         if (!url.empty() && url != lastSnapshotUrl_) {
             lastSnapshotUrl_ = url;
+            pagesSeen_.clear();
             lastClickUrl_.clear();
             lastClickSlot_.clear();
             sameSlotClickStreak_ = 0;
         }
+        // Scrolling shows other text, but it isn't a new page.
+        std::string shows = merged.value("page_start", merged.value("text", ""));
+        for (const auto& label : merged.value("known", json::array())) shows += "\n" + label.get<std::string>();
+        for (const auto& el : merged["elements"]) {
+            if (merged.contains("known") && el.value("ref", "").rfind("f", 0) != 0) continue;
+            shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
+        }
+        pageIsNew_ = pagesSeen_.insert(std::hash<std::string>{}(shows)).second;
+        if (pageIsNew_ && !lastClickDestructive_) sameSlotClickStreak_ = std::min(sameSlotClickStreak_, 1);
+        pressed_ = res.value("pressed", json::array());
     }
     const bool userInteracted =
         res.contains("userInteracted") && res["userInteracted"].is_boolean() && res["userInteracted"].get<bool>();
@@ -1137,6 +1592,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         {"title", title},
         {"snapshot", formatSnapshot(merged)},
     };
+    if (const json sent = pressed(); !sent.empty()) out["already_pressed"] = sent;
     if (userInteracted) {
         out["user_interacted"] = true;
         out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
@@ -1152,23 +1608,47 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             body << "[" << el.value("ref", "") << "] " << el.value("role", "element");
             const std::string name = el.value("name", "");
             if (!name.empty()) body << " \"" << name << "\"";
+            if (const std::string context = el.value("context", ""); !context.empty()) body << " in \"" << context << "\"";
             const std::string href = el.value("href", "");
             if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
             if (!val.empty()) body << " value=\"" << val << "\"";
+            if (el.contains("options") && el["options"].is_array() && !el["options"].empty()) {
+                body << " (options:";
+                const char* sep = " ";
+                for (const auto& option : el["options"]) {
+                    if (!option.is_string()) continue;
+                    body << sep << option.get<std::string>();
+                    sep = ", ";
+                }
+                if (const int more = el.value("more_options", 0); more > 0) body << " and " << more << " more";
+                body << ")";
+            }
             if (el.value("checked", false)) body << " (checked)";
+            if (el.value("selected", false)) body << " (selected)";
             if (el.value("disabled", false)) body << " (disabled)";
             body << "\n";
         }
-        if (merged.value("truncated", false)) body << "(more elements omitted)\n";
+        if (merged.value("truncated", false)) body << "(more elements omitted; scroll to where they are to list them)\n";
         body << "\n";
     }
     const std::string text = merged.value("text", "");
-    if (!text.empty()) {
+    if (merged.value("scrolled", false)) {
+        body << "Page text from where the page is scrolled to (scroll up for what comes before):\n"
+             << (text.empty() ? "(no text from here down)" : text);
+        if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
+        if (const std::string pinned = merged.value("pinned_text", ""); !pinned.empty()) {
+            body << "\n\nText that stays on screen:\n" << pinned;
+            if (merged.value("pinned_truncated", false)) body << "\n(text truncated)";
+        }
+    } else if (!text.empty()) {
         body << "Page text:\n" << text;
-        if (merged.value("text_truncated", false)) body << "\n(text truncated)";
+        if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
     }
-    return fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
+    const std::string page = fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
+    if (!body.str().empty()) return page;
+    return page + "\nThe page shows nothing GAIA can read yet. It may still be filling in, so read it again before "
+                  "deciding that an earlier step failed.";
 }
 
 std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLocked(const std::string& ref) const {
@@ -1179,10 +1659,8 @@ std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLock
 
 std::string BrowserPaneSession::findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const {
     auto isCandidateAllowed = [&](const RefMeta& cand) -> bool {
-        if (cand.frameId != target.frameId) return false;
-        if (!wasDestructive && cand.role != "link" && isDestructiveBrowserLabel(cand.label)) {
-            return false;
-        }
+        if (cand.frameId != target.frameId || cand.context != target.context) return false;
+        if (!wasDestructive && isDestructive(cand)) return false;
         return true;
     };
 
@@ -1258,9 +1736,12 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
         targetMeta = lookupRefMetaLocked(ref);
         if (targetMeta) {
             if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
-            wasDestructive = (targetMeta->role != "link") && isDestructiveBrowserLabel(targetMeta->label);
+            wasDestructive = isDestructive(*targetMeta);
         }
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        // On a long page another control can take the same place in the list.
+        // What can't be undone is counted by place alone: the words around it may be a stock count.
+        if (targetMeta && !wasDestructive) slot += "\n" + targetMeta->context;
 
         // Strip snapshot generation prefix (e.g. "g53e5" -> "e5") so repeated toggles of the
         // same control across snapshots are caught before burning the turn budget.
@@ -1281,6 +1762,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
 
     auto commitClickStreak = [&]() {
         std::lock_guard<std::mutex> lock(mu_);
+        lastClickDestructive_ = wasDestructive;
         if (!slot.empty() && !curUrl.empty() && curUrl == lastClickUrl_ && slot == lastClickSlot_) {
             ++sameSlotClickStreak_;
         } else {
@@ -1294,19 +1776,13 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                             const std::vector<std::string>& allowed) {
         json act = {{"kind", "click"}};
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
-        postBridge("act", {
-            {"sessionId", sid},
-            {"tabId", nullptr},
-            {"action", std::move(act)},
-            {"target", {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}},
-            {"allowedOrigins", json(allowed)},
-        });
+        const json reply = postAct(act, {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}, allowed);
+        commitClickStreak();
+        return readAfterStep(reply, "The click was done.");
     };
 
     try {
-        performClick(ref, frameId, origins);
-        commitClickStreak();
-        return takeSnapshot("Observing page...");
+        return performClick(ref, frameId, origins);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1327,9 +1803,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
             }
             if (!matchedRef.empty()) {
                 try {
-                    performClick(matchedRef, matchedFrameId, retryOrigins);
-                    commitClickStreak();
-                    return takeSnapshot("Observing page...");
+                    return performClick(matchedRef, matchedFrameId, retryOrigins);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
@@ -1417,14 +1891,8 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
 
     json act = {{"kind", "upload"}, {"files", resolvedFiles}};
     if (!cursorLabel.empty()) act["label"] = cursorLabel;
-    postBridge("act", {
-        {"sessionId", sid},
-        {"tabId", nullptr},
-        {"action", std::move(act)},
-        {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
-        {"allowedOrigins", json(origins)},
-    });
-    return takeSnapshot("Observing page...");
+    const json reply = postAct(act, {{"frameId", frameId}, {"selector", refSelector(ref)}}, origins);
+    return readAfterStep(reply, "The files were attached.");
 }
 
 json BrowserPaneSession::type(const std::string& ref, const std::string& text, bool pressEnter,
@@ -1446,7 +1914,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         targetMeta = lookupRefMetaLocked(ref);
         if (targetMeta) {
             if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
-            wasDestructive = (targetMeta->role != "link") && isDestructiveBrowserLabel(targetMeta->label);
+            wasDestructive = isDestructive(*targetMeta);
         }
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         lastClickUrl_.clear();
@@ -1458,18 +1926,12 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
                            const std::vector<std::string>& allowed) {
         json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
-        postBridge("act", {
-            {"sessionId", sid},
-            {"tabId", nullptr},
-            {"action", std::move(act)},
-            {"target", {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}},
-            {"allowedOrigins", json(allowed)},
-        });
+        const json reply = postAct(act, {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}, allowed);
+        return readAfterStep(reply, pressEnter ? "The text was entered and Enter was pressed." : "The text was entered.");
     };
 
     try {
-        performFill(ref, frameId, origins);
-        return takeSnapshot("Observing page...");
+        return performFill(ref, frameId, origins);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1488,10 +1950,10 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
                     retryOrigins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
                 }
             }
-            if (!matchedRef.empty()) {
+            // The page read again may show a button that Enter was never approved for.
+            if (!matchedRef.empty() && !(pressEnter && !enterRisk(matchedRef).empty())) {
                 try {
-                    performFill(matchedRef, matchedFrameId, retryOrigins);
-                    return takeSnapshot("Observing page...");
+                    return performFill(matchedRef, matchedFrameId, retryOrigins);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
@@ -1549,13 +2011,34 @@ json BrowserPaneSession::back() {
         touched_ = true;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
     }
-    postBridge("navigate", {
+    const json reply = postStep("navigate", {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"to", "back"},
         {"allowedOrigins", json(origins)},
     });
-    return takeSnapshot();
+    const bool stayed = reply.contains("dialog") && reply["dialog"].is_object() && reply["dialog"].value("type", "") == "beforeunload";
+    return readAfterStep(reply, stayed ? "GAIA did not go back." : "GAIA went back a page.");
+}
+
+std::string BrowserPaneSession::unapprovedTab(const json& tab, const json& listing) const {
+    const auto url = tab.find("url");
+    const std::string at = url != tab.end() && url->is_string() ? detail::trimAllSpace(url->get<std::string>()) : "";
+    if (at.empty() || detail::lowerAscii(at) == "about:blank") return "blank (new tab — no page loaded yet)";
+    const std::string origin = browserOriginOf(at);
+    if (origin.empty()) return "a page whose site GAIA cannot identify";
+    // The bridge lists this chat's running dev servers afresh. Never turn one into a site grant.
+    const auto servers = listing.find("devServerOrigins");
+    if (servers != listing.end() && servers->is_array() && isLoopbackBrowserUrl(origin) &&
+        std::find(servers->begin(), servers->end(), origin) != servers->end()) return "";
+    std::function<bool(const std::string&)> always;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (approvedOrigins_.count(origin)) return "";
+        always = isOriginAlwaysAllowed_;
+    }
+    if (always && always(origin)) return "";
+    return "a page on " + origin + " that the user hasn't approved. Call browser_snapshot to ask before reading it.";
 }
 
 json BrowserPaneSession::tabs(const std::string& switchTo) {
@@ -1563,10 +2046,26 @@ json BrowserPaneSession::tabs(const std::string& switchTo) {
     json req = {{"sessionId", sid}, {"op", switchTo.empty() ? "list" : "select"}};
     if (!switchTo.empty()) req["tabId"] = switchTo;
     json reply = postBridge("tabs", req);
+    json tabs = json::array();
+    if (reply.contains("tabs") && reply["tabs"].is_array()) {
+        for (const auto& t : reply["tabs"]) {
+            if (!t.is_object()) continue;
+            const std::string page = unapprovedTab(t, reply);
+            if (page.empty()) {
+                tabs.push_back(t);
+                continue;
+            }
+            json named = {{"page", page}};
+            for (const char* key : {"id", "active", "openedBy", "control"}) {
+                if (t.contains(key)) named[key] = t[key];
+            }
+            tabs.push_back(std::move(named));
+        }
+    }
     return {
         {"status", "ok"},
         {"active_tab_id", reply.contains("activeTabId") ? reply["activeTabId"] : json(nullptr)},
-        {"tabs", reply.contains("tabs") ? reply["tabs"] : json::array()},
+        {"tabs", std::move(tabs)},
     };
 }
 
@@ -1893,18 +2392,37 @@ std::string BrowserPaneSession::roleForRef(const std::string& ref) const {
     return meta ? meta->role : std::string();
 }
 
+bool BrowserPaneSession::isDestructive(const RefMeta& meta) {
+    // A link that only leads somewhere may have "buy" or "order" in its headline. Anything else a page calls a link acts.
+    const auto risky = meta.role == "link" && meta.leads ? isIrreversibleBrowserLabel
+                                                                                 : isDestructiveBrowserLabel;
+    return risky(meta.label) || risky(meta.shown) || risky(meta.whole);
+}
+
+std::string BrowserPaneSession::contextForRef(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto meta = lookupRefMetaLocked(ref);
+    return meta ? meta->context : std::string();
+}
+
 bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
     if (ref.empty()) return false;
-    std::optional<RefMeta> meta;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        meta = lookupRefMetaLocked(ref);
+    std::lock_guard<std::mutex> lock(mu_);
+    // Without a name, as for an element the user picked, nothing says it is safe.
+    const auto meta = lookupRefMetaLocked(ref);
+    return !meta || isDestructive(*meta);
+}
+
+std::string BrowserPaneSession::enterRisk(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!lookupRefMetaLocked(ref)) return "GAIA hasn't read this field's page, so it can't tell what Enter may press";
+    std::vector<std::string> labels = unlistedLabels_;
+    for (const auto& [_, meta] : refMeta_) {
+        if (!meta.leads && !meta.field) labels.insert(labels.end(), {meta.label, meta.shown, meta.whole});
     }
-    if (!meta) return false;
-    // Ordinary navigation links (<a href>) on an already-approved site are not destructive actions
-    // even when a headline contains words like "buy", "post", or "order".
-    if (meta->role == "link") return false;
-    return isDestructiveBrowserLabel(meta->label);
+    const auto risky = std::find_if(labels.begin(), labels.end(), isRiskyForEnter);
+    if (risky == labels.end()) return unlistedFull_ ? "The page has more buttons than GAIA can check, and Enter may press one" : "";
+    return "The page has " + quotedForCard(*risky) + ", which Enter may press";
 }
 
 std::string BrowserPaneSession::actSummary(const std::string& tool, const json& args) {
@@ -1932,7 +2450,9 @@ std::string BrowserPaneSession::actSummary(const std::string& tool, const json& 
     } else {
         const std::string role = roleForCard(meta->role);
         const bool named = !detail::trimAllSpace(meta->label).empty();
-        const std::string what = role + (named ? " " + quotedForCard(meta->label) : " with no name");
+        std::string what = role + (named ? " " + quotedForCard(meta->label) : " with no name");
+        if (!meta->context.empty()) what += " in " + quotedForCard(meta->context);
+        if (!meta->shown.empty()) what += ", which shows " + quotedForCard(meta->shown) + ",";
         const std::string article = named ? "the " : (role == "item" || role == "option") ? "an " : "a ";
         target = current ? article + what
                          : "what was " + article + what + " (the page has changed since)";
@@ -1947,8 +2467,10 @@ std::string BrowserPaneSession::actSummary(const std::string& tool, const json& 
     const std::string text = args.value("text", "");
     if (meta && meta->role == "select") return "Choose " + quotedForCard(text) + " in " + target;
     const bool enter = args.value("press_enter", false);
-    if (text.empty()) return (enter ? "Clear and press Enter in " : "Clear ") + target;
-    return "Type " + quotedForCard(text) + (enter ? " and press Enter in " : " into ") + target;
+    const std::string risk = enter ? enterRisk(ref) : "";
+    const std::string why = risk.empty() ? "" : ". " + risk;
+    if (text.empty()) return (enter ? "Clear and press Enter in " : "Clear ") + target + why;
+    return "Type " + quotedForCard(text) + (enter ? " and press Enter in " : " into ") + target + why;
 }
 
 std::string BrowserPaneSession::windowRefusal() const {
@@ -1979,13 +2501,8 @@ std::string BrowserPaneSession::activeTabSummary() const noexcept {
             const bool isActive = (!activeId.empty() && t.value("id", "") == activeId) ||
                                   (activeId.empty() && t.value("active", false));
             if (!isActive) continue;
-            if (!t.contains("url") || !t["url"].is_string()) {
-                return "blank (new tab — no page loaded yet)";
-            }
+            if (const std::string page = unapprovedTab(t, reply); !page.empty()) return page;
             const std::string url = detail::trimAllSpace(t["url"].get<std::string>());
-            if (url.empty() || detail::lowerAscii(url) == "about:blank") {
-                return "blank (new tab — no page loaded yet)";
-            }
             const std::string title =
                 t.contains("title") && t["title"].is_string() ? detail::trimAllSpace(t["title"].get<std::string>()) : "";
             return title.empty() ? url : (title + " (" + url + ")");
@@ -2020,14 +2537,7 @@ json BrowserPaneSession::scroll(const std::string& direction, double pages, cons
 
     json act = {{"kind", "scroll"}, {"deltaY", deltaY}};
     if (!cursorLabel.empty()) act["label"] = cursorLabel;
-    postBridge("act", {
-        {"sessionId", sid},
-        {"tabId", nullptr},
-        {"action", std::move(act)},
-        {"target", nullptr},
-        {"allowedOrigins", json(origins)},
-    });
-    return takeSnapshot("Observing page...");
+    return readAfterStep(postAct(act, nullptr, origins), "The page was scrolled.");
 }
 
 json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::string& origin)> isOriginApproved) {
@@ -2112,6 +2622,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
+                if (const std::string risk = pressEnter ? enterRisk(ref) : ""; !risk.empty()) {
+                    stoppedReason = risk + ". That requires fresh confirmation; call browser_type directly.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
                 latestSnap = type(ref, text, pressEnter);
                 if (!latestSnap.value("acted", true)) {
                     stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "type"}, {"status", "page_changed"}, {"ref", ref}});
@@ -2140,6 +2655,14 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 stoppedAt = static_cast<int>(i + 1);
                 break;
             }
+            const bool acts = toolName == "click" || toolName == "type" || toolName == "scroll" || toolName == "back";
+            if (acts && latestSnap.contains("message")) {
+                if (latestSnap.value("partial", false)) stepResults.back()["status"] = "partial";
+                if (latestSnap.value("uncertain", false)) stepResults.back()["status"] = "uncertain";
+                stoppedReason = latestSnap["message"].get<std::string>();
+                stoppedAt = static_cast<int>(i + 1);
+                break;
+            }
         } catch (const std::exception& e) {
             stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", toolName}, {"status", "error"}, {"error", e.what()}});
             stoppedReason = e.what();
@@ -2154,6 +2677,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         {"total_steps", static_cast<int>(total)},
         {"steps", std::move(stepResults)},
     };
+    // A successful batch of only reads leaves nothing for Undo to report.
+    const auto& completed = out.at("steps");
+    if (std::all_of(completed.begin(), completed.end(), [](const json& step) {
+            return step.at("tool") == "snapshot" || step.at("tool") == "find";
+        })) out["acted"] = false;
     if (!stoppedReason.empty()) {
         out["stopped_reason"] = stoppedReason;
         out["stopped_at_step"] = stoppedAt;
@@ -2162,6 +2690,8 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         out["url"] = latestSnap.value("url", "");
         out["title"] = latestSnap.value("title", "");
         out["snapshot"] = latestSnap.value("snapshot", "");
+        if (latestSnap.contains("blocked_url")) out["blocked_url"] = latestSnap["blocked_url"];
+        if (latestSnap.value("approval_needed", false)) out["approval_needed"] = true;
     }
     return out;
 }
@@ -2172,10 +2702,12 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
         std::lock_guard<std::mutex> lock(mu_);
         wasTouched = touched_;
         touched_ = false;
+        pressed_ = json::array();
     }
     if (!wasTouched || sessionId_.empty()) return;
     try {
-        postBridge("dialog", {{"sessionId", sessionId_}, {"op", "release"}});
+        // A stopped turn ends too, or the user's next message couldn't press again.
+        postBridge("dialog", {{"sessionId", sessionId_}, {"op", "release"}}, 5, 2, /*cancellable=*/false);
     } catch (...) {
         // Best-effort cleanup at turn end; bridge may already be closed.
     }
@@ -2299,7 +2831,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
         };
         info.callback = [session](const json& args) -> json {
-            return session->click(args.at("ref").get<std::string>());
+            return session->runStep([&] { return session->click(args.at("ref").get<std::string>()); });
         };
         registry.registerTool(std::move(info));
     }
@@ -2308,16 +2840,18 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_type";
-        info.description = "Type text into an input element in GAIA's side browser pane by its ref and return the updated snapshot.";
+        info.description = "Type text into an input element, or choose a dropdown (select) option by its text, in GAIA's side browser pane by its ref. Returns the updated snapshot.";
         info.parameters = {
             {"ref", ToolParamType::STRING, true, "Element ref from browser_snapshot (e.g. g1e5) or a picked element (e.g. p1)."},
-            {"text", ToolParamType::STRING, true, "Text to enter into the element."},
+            {"text", ToolParamType::STRING, true, "Text to enter into the element, or the option to choose."},
             {"press_enter", ToolParamType::BOOLEAN, false, "Whether to press Enter after typing (default false)."},
         };
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
-        info.grantScope = [session](const json&) -> std::string {
+        info.grantScope = [session](const json& args) -> std::string {
+            const std::string ref = detail::trimAllSpace(args.value("ref", ""));
+            if (args.value("press_enter", false) && !session->enterRisk(ref).empty()) return "";
             try {
                 const std::string origin = session->currentOrigin();
                 return origin.empty() ? "" : "site:" + origin;
@@ -2326,9 +2860,10 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
         };
         info.callback = [session](const json& args) -> json {
-            return session->type(args.at("ref").get<std::string>(),
-                                 args.at("text").get<std::string>(),
-                                 args.value("press_enter", false));
+            return session->runStep([&] {
+                return session->type(args.at("ref").get<std::string>(), args.at("text").get<std::string>(),
+                                     args.value("press_enter", false));
+            });
         };
         registry.registerTool(std::move(info));
     }
@@ -2365,7 +2900,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 if (!item.is_string()) throw std::invalid_argument("each entry in paths must be a string.");
                 paths.push_back(item.get<std::string>());
             }
-            return session->upload(ref, paths);
+            return session->runStep([&] { return session->upload(ref, paths); });
         };
         registry.registerTool(std::move(info));
     }
@@ -2374,7 +2909,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_scroll";
-        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot.";
+        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot, with the page's text from there on.";
         info.parameters = {
             {"direction", ToolParamType::STRING, false, "Scroll direction: \"down\" or \"up\" (default \"down\")."},
             {"pages", ToolParamType::NUMBER, false, "Viewport pages to scroll (default 0.8)."},
@@ -2412,7 +2947,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         };
         info.policy = ToolPolicy::ALLOW;
         info.callback = [session, isOriginApproved](const json& args) -> json {
-            return session->batch(args.at("steps"), isOriginApproved);
+            return session->runStep([&] { return session->batch(args.at("steps"), isOriginApproved); });
         };
         registry.registerTool(std::move(info));
     }

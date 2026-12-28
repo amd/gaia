@@ -102,22 +102,32 @@ describe('Choose your models', () => {
 
     it('says how much to free and the one model to drop when the disk is short, and Continue becomes Continue anyway', () => {
         const onContinue = vi.fn();
-        render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 11.2, source: 'lemonade' } })} onContinue={onContinue} />);
+        render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 17, reserve_gb: 10, source: 'lemonade' } })} onContinue={onContinue} />);
         expect(within(summary()).getByRole('note')).toHaveTextContent(
-            'Needs 29.6 GB; only 11.2 GB free on D:. Free 18.4 GB or untick Qwen3.6-35B-A3B (saves 23.3 GB).',
+            'Needs 29.6 GB; only 17.0 GB free on D:. Free 22.6 GB to keep 10.0 GB spare, or untick Qwen3.6-35B-A3B (saves 23.3 GB).',
         );
         fireEvent.click(screen.getByRole('button', { name: 'Continue anyway' }));
         expect(onContinue).toHaveBeenCalledExactlyOnceWith(true);
     });
 
     it('goes back to plain Continue once a smaller pick makes it fit', () => {
-        render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 11.2, source: 'lemonade' } })} />);
+        render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 17, reserve_gb: 10, source: 'lemonade' } })} />);
         fireEvent.click(chat(/Gemma-4-E4B-it/));
         expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
     });
 
+    it('warns when the download fits but nearly fills the drive', () => {
+        const onContinue = vi.fn();
+        render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 29.7, reserve_gb: 10, source: 'lemonade' } })} onContinue={onContinue} />);
+        expect(within(summary()).getByRole('note')).toHaveTextContent(
+            'This download leaves only 100 MB free on D:. Free 9.9 GB to keep 10.0 GB spare, or untick Qwen3.6-35B-A3B (saves 23.3 GB).',
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Continue anyway' }));
+        expect(onContinue).toHaveBeenCalledExactlyOnceWith(true);
+    });
+
     it('shows no free space or after-value when free space is unknown', () => {
-        render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: null, free_gb: null, source: null } })} />);
+        render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: null, free_gb: null, reserve_gb: 10, source: null } })} />);
         expect(within(summary()).queryByText('Free')).not.toBeInTheDocument();
         expect(within(summary()).queryByText(/unknown/i)).not.toBeInTheDocument();
         expect(within(summary()).queryByText('After')).not.toBeInTheDocument();
@@ -155,6 +165,15 @@ describe('Choose your models', () => {
         expect(screen.getByText('Everything is already on this PC.')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Change models' }));
         expect(chat(/Qwen3\.6-35B-A3B/)).toHaveAccessibleName(/On this PC/);
+        expect(screen.getByRole('radio', { name: 'Graphics (GPU)' })).toBeEnabled();
+        expect(screen.queryByText(/Show untested models/)).toBeNull();
+        expect(screen.getByRole('switch', { name: 'Experimental backends' })).toBeEnabled();
+    });
+
+    it('does not offer to change experimental backends on an unreachable server', () => {
+        const p = COLD_BIG();
+        render(<Harness plan={{ ...p, lemonade: { ...p.lemonade, reachable: false } }} />);
+        expect(screen.queryByRole('switch', { name: 'Experimental backends' })).toBeNull();
     });
 
     it('goes back to the recommended set', () => {

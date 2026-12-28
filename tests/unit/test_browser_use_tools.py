@@ -113,6 +113,12 @@ def test_render_names_the_tools_that_act_outside_the_page_block():
     assert "browser_click" not in render(_snap(elements=[]))
 
 
+def test_a_page_with_nothing_to_read_is_not_reported_as_empty():
+    nothing = "The page shows nothing GAIA can read yet."
+    assert nothing not in render(_snap())
+    assert nothing in render(_snap(elements=[], text="", tables=[]))
+
+
 def test_render_can_omit_page_text():
     out = render(_snap(), include_text=False)
     assert "Body text here." not in out
@@ -621,6 +627,11 @@ IRREVERSIBLE_LABELS = [
     "Publish post",
     "Complete purchase",
     "Cancel subscription",
+    "Cancel my subscription",
+    "Create an Account",
+    "Create a new account",
+    "Place your order",
+    "Empty trash",
     "Erase all data",
     "Send money",
     "Reset",

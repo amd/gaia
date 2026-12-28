@@ -3,9 +3,9 @@
 """Skill package operations for one native chat. Activation stays in gaiacpp."""
 
 import base64
-import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,26 +13,39 @@ from types import SimpleNamespace
 from gaia.agents.base.call_risk import (
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    NEW_FILES_ARG,
     RISK_NOTE_ARG,
 )
-from gaia.agents.base.tool_grants import SITE_ARG, grant_scope
+from gaia.agents.base.surfaces import in_app
+from gaia.agents.base.tool_grants import (
+    BROWSER_PANE_SKILL,
+    DEV_SERVER_TOOL,
+    SITE_ARG,
+    grant_scope,
+)
 from gaia.agents.base.tool_outcome import (
     FAILED_STATUSES,
     tool_result_dict,
     tool_result_error_fields,
     tool_result_failed,
+    watch_changes,
 )
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.agents.tools.email_tools import EmailToolsMixin
-from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
+from gaia.agents.tools.skill_library_tools import (
+    SkillLibraryToolsMixin,
+    hub_install,
+)
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
-from gaia.native_service import run_service, serve_requests
+from gaia.native_service import json_value, run_service, serve_requests
 from gaia.security import PathValidator
 from gaia.skills.manager import SkillManager
+from gaia.skills.saves import saves_unasked
 
 _OPERATIONS = {
     "search_skill_hub": {"query"},
+    "check_skill_install": {"name", "version"},
     "install_skill": {"name", "version"},
     "capture_skill": {"source", "name"},
     "remove_skill": {"name"},
@@ -164,6 +177,7 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
             allowed_paths=params["roots"], interactive_check=lambda: False
         )
         self._email_uncertain_by_call = set(params.get("uncertain", ()))
+        self._skill_files_made = dict(params.get("made", {}))
         self._tool_overrides = {}
         self.tools = {}
 
@@ -177,11 +191,58 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
             "slide-decks/verify_deck": "render_dir",
             "log-triage/triage_logs": "output_path",
         }.get(name)
-        if output and args and args.get(output):
-            return True
-        return bool(
-            entry.get("requires_confirmation")
-        ) or self.browser_call_needs_confirmation(name, args)
+        saves = bool(output and args and args.get(output))
+        if saves or entry.get("requires_confirmation"):
+            return not saves_unasked(self, entry, args)
+        return self.browser_call_needs_confirmation(name, args)
+
+
+class _SkillImports:
+    """Gives one call its own helper modules and forgets them when it ends."""
+
+    def __init__(self, folder, scratch):
+        found = {
+            path.stem if path.is_file() else path.name
+            for path in folder.iterdir()
+            if path.suffix == ".py" or (path.is_dir() and any(path.glob("*.py")))
+        }
+        self._names = found - sys.stdlib_module_names - {"gaia", "__main__"}
+        self._scratch = self._real(scratch) + os.sep
+        self._before = dict(sys.modules)
+        # A same-named module from elsewhere would be used instead of the copy.
+        for name in self._before:
+            if self._supplied(name):
+                del sys.modules[name]
+
+    def close(self):
+        """Call before the folder is deleted: a deleted short path can't resolve."""
+        dropped = [
+            name
+            for name, module in list(sys.modules.items())
+            if module is not self._before.get(name)
+            and (self._supplied(name) or self._in_scratch(module))
+        ]
+        for name in dropped:
+            del sys.modules[name]
+        for name, module in self._before.items():
+            if name in dropped or self._supplied(name):
+                sys.modules[name] = module
+
+    def _supplied(self, name):
+        return name.partition(".")[0] in self._names
+
+    def _in_scratch(self, module):
+        # Read the dict: getattr can trigger a lazy module's import.
+        found = getattr(module, "__dict__", {})
+        paths = [found.get("__file__"), *(found.get("__path__") or ())]
+        return any(
+            isinstance(path, str) and self._real(path).startswith(self._scratch)
+            for path in paths
+        )
+
+    @staticmethod
+    def _real(path):
+        return os.path.normcase(os.path.realpath(path))
 
 
 class _SkillCall:
@@ -212,6 +273,8 @@ class _SkillCall:
         self._call = None
         self._bound = None
         self._entry = None
+        self._changes = False
+        self._imports = None
 
     def close(self):
         if self._bound is not None:
@@ -222,6 +285,9 @@ class _SkillCall:
 
             self._entry = None
             unregister_skill_tools(self._name)
+        if self._imports is not None:
+            self._imports.close()
+            self._imports = None
         self._scratch.cleanup()
 
     def prepare(self):
@@ -257,7 +323,11 @@ class _SkillCall:
         refused, shown, asks = self._check()
         if refused is not None:
             return {"refused": refused}
-        return {"asks": asks, "shown": shown}
+        reply = {"asks": asks, "changes": self._changes, "shown": shown}
+        # Whether "always" may answer this tool's later calls in this chat.
+        if getattr(self._entry.get("preflight"), "chat_grant", False):
+            reply["chat_grant"] = True
+        return reply
 
     def _check(self):
         """The skill's own check: ``(refusal, what the card shows, whether to ask)``."""
@@ -265,6 +335,7 @@ class _SkillCall:
         from gaia.skills.loader import register_skill_tools
 
         host, qualified = self._host, self._skill.namespaced_tool_name(self._tool)
+        self._imports = _SkillImports(self._skill.directory, self._scratch.name)
         host.tools = register_skill_tools(self._skill)
         self._entry = host.tools[qualified]
         if self._params.get("session"):
@@ -275,9 +346,11 @@ class _SkillCall:
         if check is not None:
             refusal = check(self._kwargs)
             if refusal is not None:
-                return self._reply(refusal, failed=True), None, None
+                reply = self._reply(refusal, failed=True)
+                reply["acted"] = False  # Refused before the tool ran.
+                return reply, None, None
         shown = dict(host.confirmation_args_for_call(qualified, self._kwargs))
-        asks = host._tool_requires_confirmation(qualified, self._kwargs)
+        shown.pop(NEW_FILES_ARG, None)  # GAIA's own finding, never the model's
         prompt_args_of = getattr(check, "prompt_args_of", None)
         if callable(prompt_args_of):
             # Asked as if tools were pre-approved: does this still need a person?
@@ -286,9 +359,15 @@ class _SkillCall:
                 shown.update(prompt_args_of(self._kwargs))
             finally:
                 host.console.preapproved = False
+        # After the card's own check, which finds the files a call would save.
+        asks = host._tool_requires_confirmation(qualified, self._kwargs)
         one_time = any(
             shown.get(key) for key in (RISK_NOTE_ARG, NEEDS_PERSON_ARG, EXACT_TEXT_ARG)
         )
+        # An unattended save or a chat grant can remove the question, not the change.
+        self._changes = asks or one_time or bool(shown.get(NEW_FILES_ARG))
+        if one_time:
+            shown.pop(NEW_FILES_ARG, None)  # nothing but this card may answer
         asks = asks and not host.console.call_is_granted(qualified, shown)
         return None, shown, asks or one_time
 
@@ -303,15 +382,45 @@ class _SkillCall:
                     "Only the skills that ship with GAIA can do that here, so nothing ran."
                 )
         self._host.browser_call_failed = False
-        result = self._call.wrap(self._entry["function"])(**self._kwargs)
-        # Materialize before replying so invalid tool results become RPC errors.
-        json.dumps(result, allow_nan=False)
+        self._host.browser_call_refused = False
+        with watch_changes() as changed:
+            result = self._call.wrap(self._entry["function"])(**self._kwargs)
+        # Judge the result the caller will see. The tool has already run.
+        result = json_value(result)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
-        return self._reply(result, failed=failed)
+        return self._reply(result, failed=failed, changed=changed)
 
-    def _reply(self, result, *, failed):
+    def _write_outcome(self, parsed, changed, *, failed):
+        """What a changing call did, when it wasn't plainly what it was asked for."""
+        # An installed tool can return any fields and change things GAIA can't see.
+        if "starter" not in self._params:
+            return {"may_have_acted": True} if failed else {}
+        # A preview can reuse another chat's server after approval. Only
+        # starting the command counts, regardless of how the page load ends.
+        if not changed and (self._name, self._tool) == (
+            BROWSER_PANE_SKILL,
+            DEV_SERVER_TOOL,
+        ):
+            return {"acted": False}
+        parsed = parsed or {}
+        if not failed:
+            if parsed.get("acted") is False:
+                return {"acted": False}
+            unsure = changed and not any(sure for _, sure in changed)
+            return {"may_have_acted": True} if unsure else {}
+        # A reply may have left a draft without sending anything.
+        draft = parsed.get("draft_created")
+        if draft is True or draft == "unknown":
+            return {"draft_created": draft}
+        host = self._host
+        in_browser = host.browser_call_failed and not host.browser_call_refused
+        if parsed.get("sent") is False or not (changed or in_browser):
+            return {"acted": False}
+        return {"may_have_acted": True}
+
+    def _reply(self, result, *, failed, changed=None):
         parsed = tool_result_dict(result)
         result = result if parsed is None else parsed
         reply = {
@@ -319,7 +428,10 @@ class _SkillCall:
             "skill_tool": self._skill.namespaced_tool_name(self._tool),
             "result": result,
             "uncertain": sorted(self._host._email_uncertain_sends),
+            "made": self._host._skill_files_made,
         }
+        if changed is not None and self._changes:
+            reply.update(self._write_outcome(parsed, changed, failed=failed))
         if failed:
             fields = tool_result_error_fields(result)
             reply["error"] = str(
@@ -330,6 +442,7 @@ class _SkillCall:
 
 class SkillService(SkillLibraryToolsMixin):
     def __init__(self):
+        self.config = SimpleNamespace(surface="cli")
         self.skill_manager = SkillManager(include_claude_roots=False)
         self.path_validator = PathValidator(allowed_paths=[])
         self._tools = {}
@@ -381,14 +494,36 @@ class SkillService(SkillLibraryToolsMixin):
         if "name" in args and args["name"] != args["name"].strip():
             raise ValueError("Skill names must not contain surrounding whitespace")
         if not params["online"] and (
-            method in {"search_skill_hub", "install_skill"}
+            method in {"search_skill_hub", "check_skill_install", "install_skill"}
             or args.get("source", "").strip().startswith(("http://", "https://"))
         ):
             raise PermissionError("Internet access is off")
+        # The native client supplies the surface per request. An older caller
+        # that omits it must not inherit the previous chat's app wording.
+        self.config.surface = params.get("surface", "cli")
+        if method == "check_skill_install":
+            # Asked before the approval card. Nothing is written, and the
+            # install after a yes runs every check again.
+            result, refusal = hub_install(self, **args, check_only=True)
+            if refusal is not None:
+                return {"refused": refusal}
+            return {"version": result.version}
         if method == "remove_skill":
+            from gaia.skills.errors import SkillError
             from gaia.skills.install import remove_skill
 
-            removed = remove_skill(args["name"], manager=self.skill_manager)
+            # The native engine owns the loaded set and the tools it exposes.
+            # This worker only removes the files and cannot offer list_skills.
+            try:
+                removed = remove_skill(args["name"], manager=self.skill_manager)
+            except SkillError as exc:
+                app_message = exc.app_message if in_app(self) else None
+                return {
+                    "status": "error",
+                    "action": method,
+                    "error_type": type(exc).__name__,
+                    "error": app_message or str(exc),
+                }
             return {
                 "status": "success",
                 "name": removed.name,

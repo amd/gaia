@@ -4,6 +4,7 @@
 package modelsetup
 
 import (
+	"math"
 	"sort"
 	"strings"
 
@@ -162,6 +163,11 @@ func newSelection(p setupapi.Plan, cloud bool) selection {
 	}
 	for _, e := range p.Catalog {
 		r := entryFrom(e)
+		// The entry describes the whole pool. The plan reserves room for
+		// other apps. An NPU uses its own pool, independent of that budget.
+		if !r.npu && r.haveGB != nil && p.CapacityGB != nil && *p.CapacityGB < *r.haveGB {
+			r.haveGB = p.CapacityGB
+		}
 		if cloud && !(r.embedding && r.planned) {
 			continue
 		}
@@ -491,18 +497,19 @@ func (s selection) downloadGB() float64 {
 	return total
 }
 
-// shortfall is the disk warning, or "" when the selection fits or free space
-// is unknown. The model to drop is the largest pending one whose removal alone
-// makes it fit, as the backend's own warning picks it.
-func (s selection) shortfall(free *float64, drive string) string {
-	if free == nil {
+// shortfall is the disk warning, or "" when the selection leaves the drive's
+// reserve free or free space is unknown. The model to drop is the largest
+// pending one whose removal alone clears it, as the backend's own warning picks it.
+func (s selection) shortfall(disk setupapi.Disk, drive string) string {
+	if disk.FreeGB == nil {
 		return ""
 	}
-	need := s.downloadGB()
-	if need <= *free {
+	need, free := s.downloadGB(), *disk.FreeGB
+	// To 0.1 GB, as the backend rounds it.
+	short := math.Round((need+disk.ReserveGB-free)*10) / 10
+	if need <= 0 || short <= 0 {
 		return ""
 	}
-	short := need - *free
 	var largest rowEntry
 	for _, r := range s.pending() {
 		if r.left() > largest.left() {
@@ -510,16 +517,39 @@ func (s selection) shortfall(free *float64, drive string) string {
 		}
 	}
 	if largest.id != "" && largest.left() >= short {
-		return diskShortfall(need, *free, drive, largest.name, largest.left())
+		return diskShortfall(need, free, disk.ReserveGB, drive, largest.name, largest.left())
 	}
-	return diskShortfall(need, *free, drive, "", 0)
+	return diskShortfall(need, free, disk.ReserveGB, drive, "", 0)
 }
 
-// noFit is the first ticked download that won't fit this PC's memory and has
-// not been confirmed yet.
+// searchChange is a download choice that can change the chat model's fit.
+// Skipping a model already on disk cannot stop the agent from using it.
+func (s selection) searchChange() (rowEntry, bool) {
+	for _, r := range s.rows {
+		if r.embedding && r.planned && !r.downloaded && s.ticked[r.id] != r.selected {
+			return r, true
+		}
+	}
+	return rowEntry{}, false
+}
+
+// noFit checks the selected chat model even when it is the default or on disk.
+// A changed search download gets its new verdict from the plan returned by Skip.
 func (s selection) noFit(acked map[string]bool) (rowEntry, bool) {
+	overBudget := func(r rowEntry) bool {
+		return r.fits != nil && !*r.fits && !r.cantRunHere() && r.needGB != nil && r.haveGB != nil
+	}
+	if r, ok := s.find(s.chat); ok && !s.cloud && !acked[r.id] && (r.tight || overBudget(r)) {
+		if _, changing := s.searchChange(); !changing {
+			return r, true
+		}
+	}
 	for _, r := range s.pending() {
-		if r.fits != nil && !*r.fits && !acked[r.id] && r.needGB != nil && r.haveGB != nil {
+		// The selected chat was checked above, or waits for the new search plan.
+		if !s.cloud && sameID(r.id, s.chat) {
+			continue
+		}
+		if !acked[r.id] && overBudget(r) {
 			return r, true
 		}
 	}

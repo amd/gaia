@@ -10,6 +10,8 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Changed
 
+- **Internet setting.** The API reference now explains that `internet_off`
+  filters recognised online tool calls. Scripts can still use the network.
 - **One native engine.** Chat, terminal and Python sessions now run on
   `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
   Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python
@@ -31,6 +33,44 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
   `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
   `fetchGaiacpp` and `ConfigError`.
+- A failed `gaiacpp` turn now includes `final.provider_error` when an online
+  model reports 404, 403 or 429 inside its stream. Clients can mark the exact
+  unavailable model while keeping the explanation in `answer`.
+- **A request that kills a local model server is sent once more.** `gaiacpp` sends
+  it again at a slightly different length, if no answer text or tool call had arrived.
+  If the server stops again, the turn ends with a plain sentence. It used to end with
+  the server's own error.
+
+### Fixed
+
+- **The next message starts sooner in Light and Balanced.** With
+  `--no-full-model-server` the model server keeps one conversation in memory, and
+  `gaiacpp`'s own question about whether a job needs a list of stages pushed it out
+  before every message. It now asks that only before a chat's first reply.
+- **A long paste no longer delays the first reply twice.** That question about stages
+  read the whole message. It now gets the first and last 1,500 characters, in every mode.
+- **`gaia serve` reports an agent that stopped on its own.** It ended silently with
+  exit code 0, so a supervisor set to restart on failure never did. It now prints the
+  agent's exit code or signal and exits 1.
+- **`gaiacpp` catches commands that would wait for a server.** In Ask and Auto,
+  GAIA refuses recognized servers such as `python -m http.server` and `npm run dev`
+  before asking for approval. Scripts that finish, such as `npm run dev:seed`,
+  still run. A background server open to the whole network, such as
+  `python -m http.server &`, is refused with a local-only command to use
+  instead. It suggests the browser pane's dev server when
+  available. Full access still runs the command. A timeout can point out a
+  possible server, and `wait_for_condition` stops polling in that case.
+- **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
+  stopped mid-reply, the text stayed on screen but the next turn was told only that the
+  reply failed, so the model said it had never written it.
+- **`analyze_data_file` keeps columns that share a name.** Only the last one was read.
+  Repeats are now numbered, as in `Amount (2)`. Spreadsheet text goes through the same
+  check as other files.
+- **`install_skill` is checked before it asks.** `gaiacpp` showed the approval card
+  first and ran the install checks only after a yes, so an experimental, tampered or
+  already installed skill was refused after being approved. Such a skill is now refused
+  with its reason and no card. One that can be installed asks once, and the card names
+  the version that will be installed.
 
 ## [0.3.15]
 

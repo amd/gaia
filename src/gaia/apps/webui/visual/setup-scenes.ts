@@ -51,7 +51,7 @@ const PLAN = {
     profile: 'gaia', lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
     chat_model: { id: GEMMA_ID, user_set: false, size_gb: 5.97, downloaded: false },
     recommended_model: GEMMA_ID, decided_after_server: false, memory_gb: 16, memory_source: 'AMD iGPU',
-    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, source: 'lemonade' },
+    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, reserve_gb: 10, source: 'lemonade' },
     download_gb: 6.3, disk_warning: null, skipped_models: [], options: [], models: [], catalog: CATALOG,
     components: COMPONENTS, backends: BACKENDS,
     system: {
@@ -81,6 +81,8 @@ const PLAN_PRESENT = {
     download_gb: 0,
     catalog: CATALOG.map((e) => (e.planned ? { ...e, downloaded: true, size_gb: 0 } : e)),
 };
+// The download fits, and would leave 100 MB.
+const PLAN_NEARLY_FULL = { ...PLAN, disk: { ...PLAN.disk, free_gb: 6.4 } };
 const PLAN_SHORT = { ...PLAN, disk: { ...PLAN.disk, free_gb: 2.1 } };
 // The chat model is here; the document model's file is too, but the model server hasn't registered it.
 const PLAN_FILE_FOUND = {
@@ -491,6 +493,16 @@ export interface SetupScene {
     reach: (page: Page) => Promise<void>;
 }
 
+// The smallest model fits in the raw pool but leaves less room than setup reserves for other apps.
+const LOW_MEMORY_PC = {
+    hardware: { ...HARDWARE, ram_gb: 12 },
+    plan: {
+        ...PLAN_SMALL_PC, capacity_gb: 2.1, memory_gb: 2, left_for_apps_gb: 8.5,
+        system: { ...PLAN.system, physical_memory: '12.00 GB' },
+        catalog: [{ ...QWEN_2B, tight: true, need_gb: 4.2, capacity_gb: 7.5 }, { ...EMBED, capacity_gb: 7.5 }],
+    },
+};
+
 /** Every setup screen, in its running, failed and long-content states. */
 export const SETUP_SCENES: SetupScene[] = [
     {
@@ -594,11 +606,40 @@ export const SETUP_SCENES: SetupScene[] = [
         },
     },
     {
+        name: 'plan-low-memory',
+        answers: LOW_MEMORY_PC,
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(hero(page).locator('.setup-card-lines [role="note"]')).toBeVisible();
+        },
+    },
+    {
+        name: 'plan-low-memory-confirm',
+        answers: LOW_MEMORY_PC,
+        reach: async (page) => {
+            await toPlan(page);
+            await page.locator('.setup-footer .btn-primary').click();
+            const dialog = page.getByRole('alertdialog');
+            await expect(dialog).toBeVisible();
+            await expect(dialog).toContainText('Qwen3.5 2B');
+        },
+    },
+    {
         name: 'plan-disk-short',
         answers: { plan: PLAN_SHORT },
         reach: async (page) => {
             await toPlan(page);
             await expect(page.locator('.setup-stage .setup-error')).toBeVisible();
+        },
+    },
+    {
+        name: 'plan-disk-nearly-full',
+        answers: { plan: PLAN_NEARLY_FULL },
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(page.locator('.setup-stage .setup-error')).toBeVisible();
+            await page.locator('.setup-footer .btn-primary').click();
+            await expect(page.getByRole('alertdialog')).toBeVisible();
         },
     },
     {
@@ -717,7 +758,14 @@ export const SETUP_SCENES: SetupScene[] = [
             await toModels(page);
             // A model too big for this PC is not offered; untested ones wait behind a closed disclosure.
             await expect(page.locator('.mc-job .mc-name', { hasText: 'Qwen3.6' })).toHaveCount(0);
-            await expect(page.locator('.mc-job details.mc-more')).not.toHaveAttribute('open');
+            const chat = page.locator('.mc-job').first();
+            await expect(chat.locator('.mc-pill')).toHaveCount(1);
+            await expect(page.locator('.mc-row:has(.mc-pill) .is-verified')).toHaveCount(0);
+            await expect(chat.locator('details.mc-more')).not.toHaveAttribute('open');
+            await expect(chat.locator('.mc-more + .experimental-backends')).toBeVisible();
+            const chatBox = await chat.boundingBox();
+            const deviceBox = await page.locator('.setup-backend').boundingBox();
+            expect(deviceBox!.y).toBeGreaterThanOrEqual(chatBox!.y + chatBox!.height);
             await expect(page.locator('.mc-chip.is-untested')).toBeHidden();
             await expect(page.locator('.mc-row.is-off')).toBeVisible();
             await expect(page.getByRole('checkbox', { name: /Keep trying if the connection drops|واصل المحاولة/ })).toBeChecked();

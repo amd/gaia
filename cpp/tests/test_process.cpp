@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
 #include <stdexcept>
@@ -510,14 +511,14 @@ TEST(ChildEnvScopeTest, EveryProcessTheThreadStartsGetsTheVariables) {
 #endif
     EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find(unset), std::string::npos);
     {
-        const ChildEnvScope outer({{"GAIA_TEST_CHILD_MARK", "1"}});
+        const ChildEnvScope outer(std::map<std::string, std::string>{{"GAIA_TEST_CHILD_MARK", "1"}});
         EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[1]"), std::string::npos);
         EXPECT_NE(ProcessRunner::run(show, 0).stdout_output.find("[1]"), std::string::npos) << "no timeout";
         // The call's own value does not replace the scope's.
         const ProcessResult own = ProcessRunner::run(show, 10000, "", {{"GAIA_TEST_CHILD_MARK", "0"}});
         EXPECT_NE(own.stdout_output.find("[1]"), std::string::npos) << own.stdout_output;
         {
-            const ChildEnvScope inner({{"GAIA_TEST_CHILD_MARK", "2"}});
+            const ChildEnvScope inner(std::map<std::string, std::string>{{"GAIA_TEST_CHILD_MARK", "2"}});
             EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[2]"), std::string::npos);
         }
         EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[1]"), std::string::npos);
@@ -543,7 +544,7 @@ TEST_F(ShellSessionTest, AScopesVariableIsNeverTheSessionsToKeep) {
     const std::string unset = "[]";
     ShellSession session;
     {
-        const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
+        const ChildEnvScope marked(std::map<std::string, std::string>{{"GAIA_TEST_CHILD_MARK", "1"}});
         EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos);
         session.run(clear, 10000);
         EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)
@@ -554,7 +555,7 @@ TEST_F(ShellSessionTest, AScopesVariableIsNeverTheSessionsToKeep) {
     EXPECT_NE(after.find(unset), std::string::npos) << "the session kept a scope's variable: " << after;
     EXPECT_EQ(after.find("[1]"), std::string::npos) << after;
     {
-        const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
+        const ChildEnvScope marked(std::map<std::string, std::string>{{"GAIA_TEST_CHILD_MARK", "1"}});
         EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)
             << "the session unset it after running without the scope";
     }
@@ -1385,6 +1386,11 @@ TEST(BashToolsTest, ATimedOutCommandSaysHowToAskForMoreTime) {
     EXPECT_TRUE(r.value("timed_out", false)) << r.dump();
     EXPECT_NE(r.value("note", "").find("time limit of 1500 ms"), std::string::npos) << r.dump();
     EXPECT_NE(r.value("note", "").find("larger timeout_ms"), std::string::npos) << r.dump();
+    auto suite = r;
+    BashTools::noteUnfinishedSuite(suite);
+    EXPECT_EQ(suite.value("note", "").find("larger timeout_ms"), std::string::npos);
+    EXPECT_NE(suite.value("note", "").find("time limit of 1500 ms"), std::string::npos);
+    EXPECT_NE(suite.value("note", "").find("full suite did not finish"), std::string::npos);
 }
 
 // A loop over a few commits or one big regex needs more than 30 s; the tool's text names the real default.

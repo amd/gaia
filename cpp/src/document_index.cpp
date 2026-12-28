@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <random>
@@ -18,6 +19,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 #include "gaia/file_changes.h"
 #include "gaia/ignore.h"
@@ -25,6 +27,7 @@
 #include "gaia/secrets.h"
 #include "gaia/visible_text.h"
 #include "gaia/web_tools.h"
+#include "html_text.h"
 #include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
@@ -705,7 +708,7 @@ bool equationLetter(char32_t c) {
 
 // Parentheses around `text`, unless it is a single name, number or group.
 std::string equationGroup(const std::string& text) {
-    if (text.find_first_not_of("0123456789.") == std::string::npos) return text;
+    const bool number = !text.empty() && text.find_first_not_of("0123456789.") == std::string::npos;
     bool name = true;
     for (size_t i = 0; name && i < text.size();) {
         const unsigned char lead = static_cast<unsigned char>(text[i]);
@@ -717,7 +720,7 @@ std::string equationGroup(const std::string& text) {
         name = equationLetter(c);
         i += n;
     }
-    if (name) return text;
+    if (number || name) return text;
     int depth = 0;
     for (size_t i = 0; i < text.size(); ++i) {
         depth += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
@@ -744,16 +747,22 @@ std::string equationPartText(const EquationPart& e) {
         }
         return std::string();
     };
-    const auto prop = [&](const char* name, const char* unset) {
+    const auto prop = [&](const char* name, const char* fallback) {
         const auto found = e.props.find(name);
-        return found == e.props.end() ? std::string(unset) : found->second;
+        return found == e.props.end() ? std::string(fallback) : found->second;
     };
     const auto joined = [&](const std::string& between, bool skipEmpty) {
         std::string out;
         bool first = true;
         for (const auto& [_, text] : e.parts) {
             if (skipEmpty && text.empty()) continue;
-            if (!first) out += between;
+            if (!first) {
+                if (between.size() > kMaxExtractBytes - out.size())
+                    throw std::runtime_error("Office equation exceeds the extraction limit.");
+                out += between;
+            }
+            if (text.size() > kMaxExtractBytes - out.size())
+                throw std::runtime_error("Office equation exceeds the extraction limit.");
             out += text;
             first = false;
         }
@@ -763,6 +772,7 @@ std::string equationPartText(const EquationPart& e) {
         const std::string sub = equationGroup(part("sub")), sup = equationGroup(part("sup"));
         return (sub.empty() ? "" : "_" + sub) + (sup.empty() ? "" : "^" + sup);
     };
+    if (e.props.count("del")) return joined("", false);  // its bar or sign was deleted, what is left stays
     const std::string& n = e.name;
     if (n == "f") return equationGroup(part("num")) + "/" + equationGroup(part("den"));
     if (n == "sSup" || n == "sSub" || n == "sSubSup") return equationGroup(part("e")) + scripts();
@@ -917,18 +927,33 @@ int parseCellColumn(const std::string& cellRef) {
     return any ? (col - 1) : -1;
 }
 
-std::string extractFirstV(std::string_view cellBody) {
+std::string extractFirst(std::string_view cellBody, std::string_view name, bool* found = nullptr) {
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(cellBody, pos, tag)) {
         pos = tag.end;
-        if (tag.closing || tag.local != "v" || tag.selfClosing) continue;
+        if (tag.closing || tag.local != name) continue;
+        if (found) *found = true;
+        if (tag.selfClosing) continue;
         size_t after = pos;
-        const size_t closeStart = findMatchingClose(cellBody, pos, "v", after);
+        const size_t closeStart = findMatchingClose(cellBody, pos, name, after);
         if (closeStart == std::string_view::npos) return "";
         return decodeXmlEntities(cellBody.substr(pos, closeStart - pos));
     }
     return "";
+}
+
+std::string extractFirstV(std::string_view cellBody) { return extractFirst(cellBody, "v"); }
+
+constexpr std::string_view kNotCalculated = " (not calculated)";
+
+// What a formula with no saved result shows, or "" when the cell holds no formula.
+std::string uncalculatedFormula(std::string_view cellBody) {
+    bool found = false;
+    const std::string formula = detail::trim(extractFirst(cellBody, "f", &found));
+    if (!found) return "";
+    // Cells that share a formula hold its text only once.
+    return (formula.empty() ? "formula" : "=" + formula) + std::string(kNotCalculated);
 }
 
 enum class CellNumKind { Plain, Date, Percent };
@@ -1100,6 +1125,9 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 }
             }
 
+            // openpyxl saves formulas with an empty <v/>. An empty t="str" is a real empty result.
+            if (value.empty() && cellType != "str") value = uncalculatedFormula(cellBody);
+
             // A cell past the column cap, or with no usable reference past it, is dropped and the sheet says so.
             const size_t col = parsedCol >= 0 ? static_cast<size_t>(parsedCol) : cells.size();
             if (col >= kMaxSpreadsheetColumns) {
@@ -1112,6 +1140,16 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 cells.resize(col + 1);
             }
             budget.parsed(value.size());
+            // A line break within a cell is a space. A CRLF pair is a single break.
+            if (value.find_first_of("\r\n") != std::string::npos) {
+                size_t n = 0;
+                for (size_t i = 0; i < value.size(); ++i) {
+                    const char c = value[i];
+                    if (c == '\r' && i + 1 < value.size() && value[i + 1] == '\n') ++i;
+                    value[n++] = c == '\r' || c == '\n' ? ' ' : c;
+                }
+                value.resize(n);
+            }
             cells[col] = std::move(value);
         }
         if (hasAnyText) rows.push_back(std::move(cells));
@@ -1122,6 +1160,11 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
 bool isNumericCell(const std::string& cell) {
     const std::string t = detail::trim(cell);
     if (t.empty()) return false;
+    // A formula stands where its number would be, so it never makes a row a header.
+    if (t.size() > kNotCalculated.size() &&
+        t.compare(t.size() - kNotCalculated.size(), kNotCalculated.size(), kNotCalculated) == 0) {
+        return true;
+    }
     bool digit = false;
     for (unsigned char c : t) {
         if (std::isdigit(c)) {
@@ -1300,6 +1343,23 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
     return pages;
 }
 
+// A table row is one line of text, so a line break in a cell must not end it.
+std::string cellOnOneLine(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    bool space = false;
+    for (const char c : text) {
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            space = !out.empty();
+            continue;
+        }
+        if (space) out += ' ';
+        space = false;
+        out += c;
+    }
+    return out;
+}
+
 std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
     std::vector<std::string> lines;
     XmlTag tag;
@@ -1364,6 +1424,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
                         if (!para.empty()) cellText += (cellText.empty() ? "" : " ") + para;
                         pPos = afterP;
                     }
+                    cellText = cellOnOneLine(cellText);
                     if (!cellText.empty()) rowLine += (rowLine.empty() ? "" : " | ") + cellText;
                 }
                 if (!rowLine.empty()) lines.push_back(std::move(rowLine));
@@ -1477,13 +1538,6 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
     return pages;
 }
 
-// A reader's error text for a locked PDF: pdftotext says "Incorrect password",
-// PDFKit "password-protected", others "Encrypted". All mean the same thing.
-bool looksPasswordProtected(const std::string& readerError) {
-    const std::string text = detail::lowerAscii(readerError);
-    return text.find("password") != std::string::npos || text.find("encrypted") != std::string::npos;
-}
-
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
 std::string builtinPdfText(const std::string& path) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
@@ -1502,20 +1556,80 @@ std::string builtinPdfText(const std::string& path) {
     }
 }
 
+// The document reader owns namespace scope and validates the XML, including closing tags.
+// Keep only the open parts of a visible equation. The surrounding paragraph owns its text.
+class OfficeEquation {
+    std::vector<EquationPart> open_;
+
+public:
+    bool active() const { return !open_.empty(); }
+
+    void deleted() {
+        if (active() && open_.back().name == "ctrlPr") open_.back().props["del"] = "1";
+    }
+
+    void text(std::string value, OfficeBudget& budget) {
+        if (!active() || value.empty()) return;
+        budget.parsed(sizeof(std::pair<std::string, std::string>) + value.size());
+        open_.back().parts.emplace_back("t", std::move(value));
+    }
+
+    void consume(const XmlTag& tag, std::string value, OfficeBudget& budget, std::string& out) {
+        if (!active() && tag.local != "oMath" && tag.local != "oMathPara") return;
+        if (!tag.closing) {
+            budget.parsed(sizeof(EquationPart) + tag.local.size() + value.size());
+            open_.push_back({std::string(tag.local), std::move(value), {}, {}});
+            if (!tag.selfClosing) return;
+        }
+        if (!active() || open_.back().name != tag.local)
+            throw std::runtime_error("Unmatched closing tag in Office equation.");
+        EquationPart done = std::move(open_.back());
+        open_.pop_back();
+        if (active()) {
+            EquationPart& parent = open_.back();
+            if (done.name == parent.name + "Pr") {
+                parent.props = std::move(done.props);
+                return;
+            }
+            if (detail::endsWith(parent.name, "Pr")) {
+                parent.props.emplace(done.name, done.value);
+                if (done.name == "ctrlPr" && done.props.count("del")) parent.props["del"] = "1";
+                return;
+            }
+        }
+        std::string rendered = equationPartText(done);
+        budget.parsed(rendered.size());
+        if (active()) open_.back().parts.emplace_back(std::move(done.name), std::move(rendered));
+        else out += rendered;
+    }
+};
+
 // Namespace bindings can change in a nested content control. Restore them on close.
+enum class WordTag { Other, Word, Math, DeletedRow, Deletion };
+
 class WordElements {
     struct Element {
         std::string_view name;
         size_t bindings;
-        bool visible;
+        WordTag kind;
         bool hidden;
     };
     std::vector<Element> open_;
-    // Keep support for documents with an undeclared conventional w prefix.
-    std::vector<std::pair<std::string_view, bool>> aliases_{{"w", true}};
+    // Keep support for documents with undeclared conventional w and m prefixes.
+    std::vector<std::pair<std::string_view, WordTag>> aliases_{{"w", WordTag::Word}, {"m", WordTag::Math}};
+    std::string_view root_;
     bool document_ = false;
 
-    bool wordTag(const XmlTag& tag) {
+    WordTag resolve(std::string_view name) const {
+        const auto colon = name.find(':');
+        const auto prefix = colon == std::string_view::npos ? std::string_view{} : name.substr(0, colon);
+        for (auto it = aliases_.rbegin(); it != aliases_.rend(); ++it) {
+            if (it->first == prefix) return it->second;
+        }
+        return WordTag::Other;
+    }
+
+    WordTag wordTag(const XmlTag& tag) {
         size_t pos = 0;
         std::string_view name, value;
         while (nextXmlAttribute(tag.attrs, pos, name, value)) {
@@ -1523,90 +1637,199 @@ class WordElements {
             if (aliases_.size() >= 512) throw std::runtime_error("Too many namespace bindings in Word document.");
             const bool word = value == "http://schemas.openxmlformats.org/wordprocessingml/2006/main" ||
                               value == "http://purl.oclc.org/ooxml/wordprocessingml/main";
-            aliases_.emplace_back(name == "xmlns" ? std::string_view{} : name.substr(6), word);
+            const bool math = value == "http://schemas.openxmlformats.org/officeDocument/2006/math" ||
+                              value == "http://purl.oclc.org/ooxml/officeDocument/math";
+            aliases_.emplace_back(name == "xmlns" ? std::string_view{} : name.substr(6),
+                                  word ? WordTag::Word : math ? WordTag::Math : WordTag::Other);
         }
-        const auto colon = tag.fullName.find(':');
-        const auto prefix = colon == std::string_view::npos ? std::string_view{} : tag.fullName.substr(0, colon);
-        for (auto it = aliases_.rbegin(); it != aliases_.rend(); ++it) {
-            if (it->first == prefix) return it->second;
+        return resolve(tag.fullName);
+    }
+
+    // A note and its reference use the Word namespace's decimal id. Other
+    // attributes named id may belong to extensions. Separators are not notes.
+    std::string noteId(const XmlTag& tag) const {
+        size_t pos = 0;
+        std::string_view name, value;
+        std::string id;
+        while (nextXmlAttribute(tag.attrs, pos, name, value)) {
+            if (resolve(name) != WordTag::Word) continue;
+            if (detail::endsWith(name, ":type") && decodeXmlEntities(value) != "normal") return {};
+            if (detail::endsWith(name, ":id")) id = detail::trim(decodeXmlEntities(value));
         }
-        return false;
+        if (id.empty()) return {};
+        const size_t digits = id.front() == '-' || id.front() == '+' ? 1 : 0;
+        if (id.size() == digits || id.find_first_not_of("0123456789", digits) != std::string::npos) return {};
+        const size_t first = id.find_first_not_of('0', digits);
+        if (first == std::string::npos) return "0";
+        return (id.front() == '-' ? "-" : "") + id.substr(first);
     }
 
 public:
-    bool visible(const XmlTag& tag) {
+    explicit WordElements(std::string_view root) : root_(root) {}
+
+    WordTag read(const XmlTag& tag, std::string* mathValue = nullptr, std::string* id = nullptr) {
         if (tag.closing) {
             if (open_.empty() || open_.back().name != tag.fullName)
                 throw std::runtime_error("Unmatched closing tag in Word document.");
             const auto last = open_.back();
             open_.pop_back();
             aliases_.resize(last.bindings);
-            return last.visible;
+            return last.kind;
         }
         if (tag.local.empty() || open_.size() >= 256) throw std::runtime_error("Invalid Word document structure.");
         const auto before = aliases_.size();
-        const bool word = wordTag(tag);
+        const WordTag kind = wordTag(tag);
+        const bool word = kind == WordTag::Word;
         if (open_.empty()) {
-            if (document_ || !word || tag.local != "document") throw std::runtime_error("Invalid Word document root.");
+            if (document_ || !word || tag.local != root_) throw std::runtime_error("Invalid Word document root.");
             document_ = true;
         }
+        const bool deletion = word && tag.local == "del" && !open_.empty() && !open_.back().hidden;
+        const auto parent = open_.empty() ? std::string_view{} : open_.back().name;
+        const bool deletedRow = deletion && open_.back().kind == WordTag::Word &&
+                                parent.substr(parent.find(':') + 1) == "trPr";
         // Skip fallback shapes, old locations of tracked moves and formatting runs.
         const bool hidden = (!open_.empty() && open_.back().hidden) || tag.local == "Fallback" ||
                             (word && (tag.local == "pPr" || tag.local == "rPr" ||
                                       tag.local == "sdtPr" || tag.local == "del" || tag.local == "moveFrom"));
+        const WordTag visible = hidden ? WordTag::Other : kind;
+        if (visible == WordTag::Math && mathValue) {
+            size_t pos = 0;
+            std::string_view name, value;
+            while (nextXmlAttribute(tag.attrs, pos, name, value)) {
+                if (detail::endsWith(name, ":val") && resolve(name) == WordTag::Math)
+                    *mathValue = decodeXmlEntities(value);
+            }
+        }
+        // A self-closing reference can declare its own prefix.
+        if (visible == WordTag::Word && id &&
+            (tag.local == "footnote" || tag.local == "endnote" ||
+             tag.local == "footnoteReference" || tag.local == "endnoteReference")) {
+            *id = noteId(tag);
+        }
         if (tag.selfClosing) aliases_.resize(before);
-        else open_.push_back({tag.fullName, before, word && !hidden, hidden});
-        return word && !hidden;
+        else open_.push_back({tag.fullName, before, visible, hidden});
+        if (deletion) return deletedRow ? WordTag::DeletedRow : WordTag::Deletion;
+        return visible;
     }
 
     bool complete() const { return document_ && open_.empty(); }
 };
 
-// Keep paragraphs and nested table cells in document order, as in docx_utils.py.
-std::string docxText(const std::string& path) {
-    ZipArchive zip(path, "Word", ".docx");
-    const auto name = fs::u8path(path).filename().u8string();
+// Word keeps footnotes and endnotes in parts of their own; the text only holds references to them.
+struct WordNotes {
+    std::map<std::string, std::string> text;     // by kind and id, "footnote 2"; emptied once read
+    std::map<std::string, std::string> problem;  // by kind: why a note is not in `text`
+
+    // The line for one reference. Each note is read once, however often a crafted file refers to it.
+    std::string take(const std::string& kind, const std::string& id) {
+        const std::string label = kind == "footnote" ? "Footnote: " : "Endnote: ";
+        const auto found = text.find(kind + " " + id);
+        if (found == text.end()) return label + "[not readable: " + problem[kind] + "]";
+        const std::string note = std::exchange(found->second, {});
+        return note.empty() ? "" : label + note;
+    }
+};
+
+// The text of one part of a Word file. A footnotes or endnotes part fills `notes`; the document takes from it.
+std::string wordPartText(std::string_view xml, std::string_view root, WordNotes& notes, OfficeBudget& budget,
+                         const std::string& name) {
     const auto invalid = [&] { throw std::runtime_error("Can't read Word file " + name + ": invalid document XML."); };
-    const std::string entry = zip.resolve("word/document.xml");
-    if (entry.empty()) throw std::runtime_error("Can't read Word file " + name + ": it is not a valid .docx file.");
-    const std::string xml = zip.readEntry(entry);
-    OfficeBudget budget("Word", name);
     struct Block {
         std::string_view kind;
         std::string text;
+        char separator = '\n';  // Blocks within a table cell stay in its row.
+        std::string after{};  // Text boxes and notes follow the sentence in reference order.
         bool hasCell = false;
         bool hasText = false;
+        bool deleted = false;
+        std::string noteKey{};
+
+        void appendBlock(std::string& out, std::string&& value) const {
+            if (value.empty()) return;
+            if (out.empty()) {
+                out = std::move(value);
+            } else {
+                out += separator;
+                out += value;
+            }
+        }
     };
     std::vector<Block> blocks(1);
-    WordElements elements;
+    OfficeEquation equation;
+    WordElements elements(root);
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(xml, pos, tag)) {
         pos = tag.end;
-        if (!elements.visible(tag)) continue;
-        if (tag.local == "p" || tag.local == "tr" || tag.local == "tc") {
+        std::string mathValue, noteId;
+        const auto kind = elements.read(tag, &mathValue, &noteId);
+        if (kind == WordTag::DeletedRow && blocks.back().kind == "tr") blocks.back().deleted = true;
+        if (kind == WordTag::Deletion) equation.deleted();
+        if (kind == WordTag::Word && (tag.local == "footnoteReference" || tag.local == "endnoteReference")) {
+            if (tag.closing || root != "document" || blocks.back().kind != "p") continue;
+            // A tracked deletion marks the row, not its contents. Leave the
+            // note for its first visible reference, including in a nested cell.
+            if (std::any_of(blocks.begin(), blocks.end(), [](const Block& b) { return b.deleted; })) continue;
+            std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", noteId);
+            budget.parsed(line.size());
+            blocks.back().appendBlock(blocks.back().after, std::move(line));
+            continue;
+        }
+        // Inserted runs can contain ordinary Word text inside an equation.
+        if (blocks.back().kind == "p" && (kind == WordTag::Math || (kind == WordTag::Word && equation.active()))) {
+            if (tag.local == "t" && !tag.selfClosing && !tag.closing) {
+                std::string text;
+                XmlTag close;
+                if (!nextXmlTag(xml, pos, close, &text) || !close.closing || elements.read(close) != kind) invalid();
+                pos = close.end;
+                equation.text(decodeXmlEntities(text), budget);
+            } else if (kind == WordTag::Math) {
+                equation.consume(tag, std::move(mathValue), budget, blocks.back().text);
+            }
+            continue;
+        }
+        if (kind != WordTag::Word || equation.active()) continue;
+        const bool note = root != "document" && (tag.local == "footnote" || tag.local == "endnote");
+        if (note || tag.local == "p" || tag.local == "tr" || tag.local == "tc" || tag.local == "txbxContent") {
             if (!tag.closing) {
                 if (blocks.size() >= 128) invalid();
-                blocks.push_back({tag.local, {}});
+                blocks.push_back({tag.local, {}, tag.local == "tc" ? ' ' : blocks.back().separator});
+                if (note && !noteId.empty() && tag.local == root.substr(0, root.size() - 1))
+                    blocks.back().noteKey = std::string(tag.local) + " " + noteId;
                 if (!tag.selfClosing) continue;
             }
             if (blocks.size() == 1 || blocks.back().kind != tag.local) invalid();
             auto part = std::move(blocks.back());
             blocks.pop_back();
             auto& parent = blocks.back();
-            budget.parsed(part.text.size());
-            if (part.kind == "tc") {
+            budget.parsed(part.text.size() + part.after.size());
+            if (note) {
+                if (part.noteKey.empty()) continue;
+                // On one line, so that it stays apart from the text and in its table row.
+                std::istringstream words(part.text);
+                std::string line;
+                for (std::string word; words >> word;) line += (line.empty() ? "" : " ") + word;
+                budget.parsed(sizeof(decltype(notes.text)::value_type) + part.noteKey.size());
+                const auto inserted = notes.text.emplace(std::move(part.noteKey), std::move(line));
+                if (!inserted.second) inserted.first->second = "[not readable: more than one note has this id]";
+            } else if (part.kind == "tc") {
                 if (parent.kind != "tr") invalid();
+                part.text = cellOnOneLine(part.text);
                 if (parent.hasCell) parent.text += " | ";
                 parent.hasCell = true;
                 parent.hasText = parent.hasText || !part.text.empty();
                 parent.text += part.text;
             } else {
-                if (part.kind == "tr" && !part.hasText) continue;
-                if (part.kind == "p") part.text = detail::trim(part.text);
-                if (part.text.empty()) continue;
-                if (!parent.text.empty() && parent.kind != "p") parent.text += parent.kind == "tc" ? ' ' : '\n';
-                parent.text += part.text;
+                if (part.kind == "tr" && (part.deleted || !part.hasText)) continue;
+                if (part.kind == "p") {
+                    part.text = detail::trim(part.text);
+                    part.appendBlock(part.text, std::move(part.after));
+                }
+                // Keep the runs on either side of a drawing together. A nested
+                // paragraph without a text box is still inline content.
+                if (parent.kind == "p" && part.kind != "txbxContent") parent.text += part.text;
+                else parent.appendBlock(parent.kind == "p" ? parent.after : parent.text, std::move(part.text));
             }
             continue;
         }
@@ -1615,7 +1838,7 @@ std::string docxText(const std::string& path) {
         if (tag.local == "t" && !tag.selfClosing) {
             std::string text;
             XmlTag close;
-            if (!nextXmlTag(xml, pos, close, &text) || !close.closing || !elements.visible(close)) invalid();
+            if (!nextXmlTag(xml, pos, close, &text) || !close.closing || elements.read(close) != kind) invalid();
             pos = close.end;
             out += decodeXmlEntities(text);
         } else if (tag.local == "tab" || tag.local == "ptab") {
@@ -1627,8 +1850,54 @@ std::string docxText(const std::string& path) {
         }
     }
     if (blocks.size() != 1 || !elements.complete()) invalid();
-    budget.text(blocks.front().text.size());
     return std::move(blocks.front().text);
+}
+
+// The notes `document` refers to. A notes part that can't be read costs its notes, never the document:
+// each reference to it then says so, beside the sentence the note belongs to.
+WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::string& name) {
+    WordNotes notes;
+    for (const std::string kind : {"footnote", "endnote"}) {
+        if (document.find(kind + "Reference") == std::string_view::npos) continue;
+        const std::string part = "the file's " + kind + "s part ";
+        std::string& problem = notes.problem[kind];
+        problem = part + "is missing";
+        try {
+            const std::string relsEntry = zip.resolve("word/_rels/document.xml.rels");
+            if (relsEntry.empty()) continue;
+            const auto rels = parseRelationships(zip.readEntry(relsEntry), "word/");
+            const auto transitional = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/" + kind + "s";
+            const auto strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/" + kind + "s";
+            const auto rel = std::find_if(rels.begin(), rels.end(), [&](const OoxmlRel& r) {
+                return r.type == transitional || r.type == strict;
+            });
+            const std::string entry = rel == rels.end() ? "" : zip.resolve(rel->target);
+            if (entry.empty()) continue;
+            problem = part + "is damaged or too large";
+            WordNotes read;
+            OfficeBudget budget("Word", name);  // its own: notes never use up the document's
+            wordPartText(zip.readEntry(entry), kind + "s", read, budget, name);
+            notes.text.merge(read.text);
+            problem = part + "doesn't contain it";
+        } catch (const std::exception&) {
+            problem = part + "is damaged or too large";
+        }
+    }
+    return notes;
+}
+
+// Keep paragraphs, their notes and nested table cells in document order, as in docx_utils.py.
+std::string docxText(const std::string& path) {
+    ZipArchive zip(path, "Word", ".docx");
+    const auto name = fs::u8path(path).filename().u8string();
+    const std::string entry = zip.resolve("word/document.xml");
+    if (entry.empty()) throw std::runtime_error("Can't read Word file " + name + ": it is not a valid .docx file.");
+    const std::string xml = zip.readEntry(entry);  // before the notes, which may be larger than the reader allows
+    WordNotes notes = readWordNotes(zip, xml, name);
+    OfficeBudget budget("Word", name);
+    std::string text = wordPartText(xml, "document", notes, budget, name);
+    budget.text(text.size());
+    return text;
 }
 
 constexpr std::uintmax_t kMaxTextBytes = std::uintmax_t{1} << 20;
@@ -1665,25 +1934,6 @@ std::string epubMember(const std::string& base, std::string href) {
     const auto member = normalizeZipTarget(base, path, true);
     if (member.empty() || member.size() > 4096) invalid();
     return member;
-}
-
-// Normalize XHTML before using the HTML reader. An empty <script/> in
-// XHTML must not conceal the rest of a chapter as an unclosed HTML script.
-std::string epubChapterText(std::string_view markup) {
-    std::string html;
-    XmlTag tag;
-    for (size_t pos = 0; nextXmlTag(markup, pos, tag, &html); pos = tag.end) {
-        if (tag.local.empty()) continue;
-        html += tag.closing ? "</" : "<";
-        html += tag.local;
-        html += '>';
-        if (tag.selfClosing) {
-            html += "</";
-            html += tag.local;
-            html += '>';
-        }
-    }
-    return detail::trim(WebTools::htmlToText(html));
 }
 
 std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& path) {
@@ -1759,7 +2009,7 @@ std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& 
         tagsLeft -= tags;
         // In HTML a script can contain literal '<' characters. Only the
         // XHTML media type has XML quoting and self-closing element rules.
-        auto text = item->second.xhtml ? epubChapterText(markup) : detail::trim(WebTools::htmlToText(markup));
+        auto text = detail::trim(detail::htmlPageText(markup, item->second.xhtml));
         if (!text.empty()) chapters.emplace_back(static_cast<int>(chapters.size()) + 1, std::move(text));
     }
     if (chapters.empty()) throw std::runtime_error("The EPUB contains no readable text chapters.");
@@ -1950,6 +2200,9 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     std::vector<std::pair<int, std::string>> pages;
     if (ext == ".pdf") {
         const ShellSafePath safe(path);
+        constexpr int timeoutMs = detail::kPdfReaderTimeoutMinutes * 60000;
+        // Git for Windows ships Xpdf, which defaults to Latin-1.
+        const std::string args = " -layout -enc UTF-8 " + detail::shellQuote(safe.str()) + " -";
 #ifdef _WIN32
         // By full path: cmd.exe would run a pdftotext.bat in the working folder first.
         const std::string pdftotext = findProgramOnPath("pdftotext");
@@ -1957,23 +2210,29 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         bool noPdftotext = pdftotext.empty();
         if (!noPdftotext) {
             // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-            const std::string extract =
-                "\"\"" + pdftotext + "\" -layout " + detail::shellQuote(safe.str()) + " -\"";
-            r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
+            const std::string extract = "\"\"" + pdftotext + "\"" + args + "\"";
+            r = ProcessRunner::run(extract, timeoutMs, "", {}, kMaxExtractBytes);
         }
 #else
-        const std::string extract = "pdftotext -layout " + detail::shellQuote(safe.str()) + " -";
-        ProcessResult r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
+        ProcessResult r = ProcessRunner::run("pdftotext" + args, timeoutMs, "", {}, kMaxExtractBytes);
         bool noPdftotext = r.exitCode == 127;
 #endif
         const char* reader = "pdftotext";
+#ifdef _WIN32
+        const std::string program = pdftotext;
+#else
+        std::string program;
+        if (!noPdftotext && r.exitCode != 0) {
+            program = detail::trim(ProcessRunner::run("command -v pdftotext", 5000).stdout_output);
+        }
+#endif
 #ifdef __APPLE__
         // No poppler on a stock Mac: the system's own PDF reader, one form feed after each page.
         if (noPdftotext) {
             r = ProcessRunner::run("/usr/bin/osascript -l JavaScript -e " + detail::shellQuote(kPdfKitScript) + " " +
                                        detail::shellQuote(path),
-                                   120000, "", {}, kMaxExtractBytes);
-            reader = "macOS";
+                                   timeoutMs, "", {}, kMaxExtractBytes);
+            reader = "the macOS PDF reader";
             noPdftotext = false;
         }
 #endif
@@ -1983,19 +2242,14 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             r.stdout_output = builtinPdfText(path);
             r.exitCode = 0;
         }
+        if (r.cancelled || r.timedOut || r.exitCode != 0) {
+            throw std::runtime_error("Can't read PDF " + fs::u8path(path).filename().u8string() + ": " +
+                                     detail::pdfReaderError(reader, r, program));
+        }
         if (r.stdout_output.size() >= kMaxExtractBytes) {
             throw std::runtime_error("PDF " + path + " has more than " +
                                      std::to_string(kMaxExtractBytes >> 20) +
                                      " MB of text; split it before indexing.");
-        }
-        if (r.exitCode != 0) {
-            const std::string readerError = r.stderr_output.substr(0, 300);
-            if (looksPasswordProtected(readerError)) {
-                throw std::runtime_error("Can't read PDF " + path + ": " +
-                                         detail::pdfPasswordProtectedMessage());
-            }
-            throw std::runtime_error("Can't read PDF " + path + ": " + reader +
-                                     " failed: " + readerError);
         }
         size_t start = 0;
         int page = 1;
@@ -2040,7 +2294,14 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     }
     try {
         ExtractedText e = isSupportedExtension(ext) ? extractFile(path) : extractPlainTextFile(path);
-        pages.emplace_back(0, e.text);
+        // Mask the whole document before splitting a name from its value or
+        // handing text to an embedding server. Keep in sync with SETTINGS_EXTENSIONS.
+        static const std::set<std::string> settings = {
+            ".cfg", ".conf", ".env", ".ini", ".properties", ".toml", ".yaml", ".yml"};
+        if (settings.count(ext) || detail::lowerAscii(fs::path(path).filename().string()) == ".env") {
+            e.text = redactConfigSecrets(e.text);
+        }
+        pages.emplace_back(0, std::move(e.text));
         return pages;
     } catch (const std::runtime_error& e) {
         // Chunking's generic binary error names the C++ SDK hook; keep user-facing tool output plain.
@@ -2455,12 +2716,19 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     if (isUndoStore(file)) throw std::runtime_error("GAIA's undo copies are never indexed.");
     std::vector<DocumentChunk> fresh;
-    std::string extracted;
+    Extract extracted{};
+    // Other readers number chapters or slides, which are not PDF page numbers.
+    const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
     std::vector<int> withoutText;
     for (const auto& [page, text] : extractPages(file, &withoutText)) {
         if (retainText_) {
-            if (!extracted.empty()) extracted += "\n\n";
-            extracted += text;
+            if (!extracted.text.empty()) extracted.text += "\n\n";
+            extracted.text += text;
+            if (trackPages && page > 0) {
+                const auto last = text.find_last_not_of(" \t\r\n\f\v");
+                if (last != std::string::npos)
+                    extracted.pageEnds.emplace_back(page, extracted.text.size() - text.size() + last + 1);
+            }
         }
         auto pieces = splitTextIntoChunks(text, chunking_);
         // A row cut off from its column names can't be found by them.
@@ -2526,7 +2794,10 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     if (!fresh.empty()) {
         lastUsed_[file] = ++accessOrder_;
         if (!withoutText.empty()) pagesWithoutText_[file] = std::move(withoutText);
-        if (retainText_) extracts_[file] = {++nextRevision_, std::move(extracted)};
+        if (retainText_) {
+            extracted.revision = ++nextRevision_;
+            extracts_[file] = std::move(extracted);
+        }
     }
     return fresh.size();
 }
@@ -2535,7 +2806,7 @@ uint64_t DocumentIndex::exportRevision(const std::string& file) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = extracts_.find(file);
     if (it == extracts_.end()) throw std::invalid_argument("Use an exact path from list_indexed_documents");
-    return it->second.first;
+    return it->second.revision;
 }
 
 std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const {
@@ -2548,11 +2819,31 @@ std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const 
 std::string DocumentIndex::exportText(const std::string& file, uint64_t revision) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = extracts_.find(file);
-    if (it == extracts_.end() || it->second.first != revision) {
+    if (it == extracts_.end() || it->second.revision != revision) {
         throw std::invalid_argument("The indexed document changed or was detached. Request a new export.");
     }
     lastUsed_.at(file) = ++accessOrder_;
-    return it->second.second;
+    return it->second.text;
+}
+
+DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file, uint64_t revision,
+                                                         size_t bytes) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = extracts_.find(file);
+    if (it == extracts_.end() || it->second.revision != revision) {
+        throw std::invalid_argument("The indexed document changed or was detached. Request a new summary.");
+    }
+    std::vector<int> covered, partial, missing;
+    size_t previous = 0;
+    for (const auto& [page, end] : it->second.pageEnds) {
+        if (end <= bytes) covered.push_back(page);
+        else if (previous < bytes) partial.push_back(page);
+        else missing.push_back(page);
+        previous = end;
+    }
+    const auto blank = pagesWithoutText_.find(file);
+    return {pageRanges(covered), pageRanges(partial), pageRanges(missing),
+            blank == pagesWithoutText_.end() ? "" : pageRanges(blank->second)};
 }
 
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
@@ -2954,9 +3245,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 continue;
             }
             try {
+                // Use the same absolute path as the index. The UI server can
+                // have a different working directory from this agent.
+                const auto file = fs::absolute(fs::u8path(t)).lexically_normal().u8string();
                 const size_t n = indexFile(t, evicted);
                 total += n;
-                json entry = {{"file", t}, {"chunks", n}};
+                json entry = {{"file", file}, {"chunks", n}};
                 if (const auto blank = pagesWithoutText(t); !blank.empty()) {
                     entry["pages_without_text"] = pageRanges(blank);
                     pagesMissed = true;

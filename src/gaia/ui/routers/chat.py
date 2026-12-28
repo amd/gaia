@@ -513,12 +513,24 @@ async def _answer_tool_prompt(request: ToolConfirmRequest, http_request: Request
                     "once or denied."
                 ),
             )
-        if not pending_tool or grant_scope(pending_tool, pending_args) is None:
+        call_scope = grant_scope(pending_tool, pending_args) if pending_tool else None
+        if call_scope is None:
             raise HTTPException(
                 status_code=409,
                 detail=(
                     "This call has no scope narrow enough to allow always; "
                     "answer it with allow once or deny."
+                ),
+            )
+        from gaia.ui.sidecar.native_tools import is_chat_only_scope
+
+        if request.everywhere and is_chat_only_scope(call_scope.key):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This answer is kept for this chat only: it opens a folder "
+                    "outside the chat's own, or a connector's tool that can do "
+                    "something different next time."
                 ),
             )
     everywhere = always and request.everywhere
@@ -637,10 +649,7 @@ async def _confirm_relayed_tool(
     if everywhere and is_chat_only_scope(scope):
         raise HTTPException(
             status_code=409,
-            detail=(
-                "This answer opens a folder outside the chat's own, so it can be "
-                "allowed for this chat but not kept for every chat."
-            ),
+            detail="You can allow this action for this chat only.",
         )
     undo_id = None
     # A saved grant never answers a warned card, so this chat's agent needs it too.
@@ -914,7 +923,8 @@ async def set_default_permission_mode(body: PermissionModeRequest):
     ``~/.gaia/config.json``.
 
     ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
-    has no Auto and starts in ask. Chats already open keep the mode they have.
+    has no Auto and starts in accept edits, or in ask with ``ask_mode``. Chats
+    already open keep the mode they have.
     A paired phone can't change it: it would apply to every future chat on the
     PC, the TUI's included.
     """

@@ -6,6 +6,7 @@ import { ChevronRight } from 'lucide-react';
 import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
 import { useChatStore } from '../../stores/chatStore';
+import { browserPaneApi } from '../../stores/browserPaneStore';
 import { useDeviceStore } from '../../stores/deviceStore';
 import { log } from '../../utils/logger';
 import { isServerDown } from '../../utils/serverDown';
@@ -37,7 +38,7 @@ export function SettingsLinkRows({ group }: { group: SettingsGroup }) {
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const devices = useDeviceStore((s) => s.available === true);
     const gpuMemory = useGpuMemoryShown(group.links.some((g) => g.links.some((l) => l.needs === 'gpuMemory')));
-    const met: Record<RowNeed, boolean> = { devices, gpuMemory };
+    const met: Record<RowNeed, boolean> = { devices, gpuMemory, browser: !!browserPaneApi() };
     const visible = (l: SettingsLink) => !l.needs || met[l.needs];
 
     return (

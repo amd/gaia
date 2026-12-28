@@ -291,7 +291,9 @@ python hub/agents/gaia/python/packaging/capability_matrix.py --compare-native /p
 ```
 
 Names alone cannot verify parity. For example, native `file_search` handles
-both glob and content queries, and browser tools depend on a reachable pane.
+both glob and content queries. For interactive sign-in, the Agent UI pane
+uses `browser_wait_for_login`. The [standalone browser](#browser-sessions)
+uses `browser_login`.
 
 ### Moving existing workflows
 
@@ -366,13 +368,26 @@ passage that contradicts the proposed answer.
 To summarize a whole indexed document, use `summarize_document` with an exact
 `file_path` from `list_indexed_documents` or a unique filename. Choose `brief`,
 `detailed` (the default) or `bullets` for `summary_type`. You allowed the
-document when you indexed it, so a summary doesn't ask again. The configured chat model receives
-the complete indexed text, which can include private information. Long files
-use multiple model requests. The agent processes up to 24 sections, each
-bounded by `max_words_per_section` (default 20,000) and the model window.
-If the model fails on a section, or the file is longer than that, the tool
-returns a summary of the sections it finished, marked as partial, and says what
-is missing. If the index changes during processing, it reports an error.
+document when you indexed it, so a summary doesn't ask again. The configured
+chat model receives the indexed text, which can include private information.
+The tool reads up to 24 sections. `max_words_per_section` (default 20,000)
+limits the words in each section. The model's context window can require
+smaller sections. The reply limit applies to the model's output.
+
+Each `summarize_document` call has a seven-minute budget, or less if the turn
+has a shorter deadline. GAIA uses the time spent on earlier requests to
+reserve time for combining notes and writing the summary. If it runs out
+of time, reaches the section cap or loses a model reply, it returns a
+partial summary or the finished section notes. A failure before the first
+section finishes, a stop or a change to the indexed file ends the summary
+with an error.
+
+For PDFs, a partial result names the pages covered in full, pages covered
+in part and skipped pages. GAIA separately lists pages with no readable
+text, which may be blank or contain images. A summary can cover all the
+indexed text even when the PDF includes such pages. Page ranges apply
+only to PDFs. EPUB chapters and PowerPoint slides keep their own numbering
+in search results.
 
 For an identifier or phrase, set `literal=true` in `query_documents`.
 This searches indexed passages without sending the query to an embedding
@@ -490,20 +505,20 @@ and messaging integrations cannot use this helper.
 
 ### Managing skills
 
-Interactive chats can search the Hub with `search_skill_hub`. Ask to install
-a named Hub skill, save pasted SKILL.md text, capture a local folder, ZIP or
+Interactive chats can search published skills with `search_skill_hub`. Ask to
+install a named skill, save pasted SKILL.md text, capture a local folder, ZIP or
 URL, or remove a user-installed skill. Review each action carefully. Removal
 deletes the installed files. Unpin a session skill before removing it.
 
-The shared package service checks Hub downloads and audits captured skills.
+The shared package service verifies downloads and audits captured skills.
 Check the result for warnings. The native agent can use instructions on the
 next turn. A skill shipped with the agent takes precedence over an installed
 skill with the same name.
 
 The desktop core and Python launchers supply the service. For direct launches
 set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installed.
-Turning off web access disables Hub lookup, installation, URL capture and
-Python skill calls.
+Turning off web access disables searches for published skills, installation,
+URL capture and Python skill calls.
 
 ### Fast conversations
 
@@ -582,7 +597,8 @@ go to a cloud chat model.
 
 In an interactive chat, GAIA asks before a bundled skill builds or replaces a
 deck, edits slides, exports images, saves deck preferences or adds a workbook
-chart. A deck check or log analysis can run without a prompt when it only reads.
+chart. With Accept edits, Workspace or Auto on, a new file in the chat's
+folder is saved without asking. A deck check or log analysis can run without a prompt when it only reads.
 Choosing an output folder or file for that check adds an approval step.
 Check the destination before approving. A skill runs in a separate process, so
 the desktop marks these changes as potentially incomplete for Undo. Keep a copy
@@ -844,8 +860,10 @@ service uses the existing connector grants and checks for suspicious messages.
 The SDK, CLI and daemon provide the interpreter from the installed core.
 The desktop core supplies its bundled service. For a direct terminal launch, set `GAIA_MAIL_PYTHON` to an absolute
 path to a trusted Python interpreter with `amd-gaia` installed. The service
-starts with the first mail read. The tools are absent with `--no-web` and in the
-messaging bridge.
+starts on demand. Asking “What can you do?” can start it to check local
+mailbox access. That check gives the model only whether GAIA can read mail,
+without opening a message or contacting the mail provider.
+The tools are absent with `--no-web` and in the messaging bridge.
 
 ### Spreadsheet analysis
 
@@ -856,9 +874,15 @@ For example, ask “In records.xlsx, total the Sales sheet by Region for 2025-Q1
 GAIA reports which sheet it read and lists the others. It uses saved cell
 values and does not recalculate formulas.
 
+Totals include only numeric values. If a group or spending period has no
+numbers, its total is unavailable (`null`). A recorded zero still counts.
+Groups with a missing total appear below groups with a known total.
+
 The native agent checks the working folder and passes a snapshot to a local
-Python service. Results can include sample rows and reach the selected chat
-model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
+Python service. A small table comes back whole. A larger one comes back as its
+first five rows with totals that cover every row, and the result says which it
+is. Name fewer columns or a shorter date range to see all of the rows left.
+Results reach the selected chat model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
 uncompressed workbook limit. Split tables over 100,000 rows or 1,000,000
 cells. Convert legacy XLS to XLSX first. The Python launcher supplies the
 interpreter and the desktop core supplies its bundled service. For a direct launch, set `GAIA_DATA_PYTHON` to an

@@ -189,6 +189,15 @@ describe('checked-in GitHub fixture', () => {
   });
 
   it('serves repo stats, the stable release and the candidate without fetching', async () => {
+    // Read the expected tags from the file, so refreshing it needs no edit here.
+    const { repo, releases } = JSON.parse(readFileSync(FIXTURE, 'utf8')) as {
+      repo: { stargazers_count: number; forks_count: number };
+      releases: GithubRelease[];
+    };
+    const finals = releases.filter((r) => !r.prerelease).map((r) => r.tag_name);
+    // Newest version first: a candidate is open only while no final is above it.
+    const open = releases[0].prerelease ? releases[0].tag_name : undefined;
+
     vi.stubEnv('GAIA_GITHUB_FIXTURE', FIXTURE);
     const fetchMock = vi.fn(() => {
       throw new Error('fetch should not run with a fixture');
@@ -196,24 +205,27 @@ describe('checked-in GitHub fixture', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const mod = await import('./github');
-    expect(await mod.getRepoStats()).toEqual({ stars: 1626, forks: 237 });
+    expect(await mod.getRepoStats()).toEqual({
+      stars: repo.stargazers_count,
+      forks: repo.forks_count,
+    });
 
     const stable = await mod.getStableRelease();
-    expect(stable.tag).toBe('v0.26.0');
+    expect(stable.tag).toBe(finals[0]);
     expect(stable.assets.length).toBeGreaterThan(0);
 
     const candidate = await mod.getReleaseCandidate();
-    expect(candidate?.tag).toBe('v0.26.1-rc2');
-    expect(candidate?.downloads.length).toBeGreaterThan(0);
+    expect(candidate?.tag).toBe(open);
+    if (open) expect(candidate?.downloads.length).toBeGreaterThan(0);
 
     const stats = await mod.getReleaseStats();
     expect(stats.releases.map((r) => [r.tag, r.kind])).toEqual([
-      ['v0.26.1-rc2', 'rc'],
-      ['v0.26.0', 'stable'],
+      ...(open ? [[open, 'rc']] : []),
+      ...finals.map((tag) => [tag, 'stable']),
     ]);
-    expect(stats.totalReleaseCount).toBe(1);
+    expect(stats.totalReleaseCount).toBe(finals.length);
     expect(stats.totalDownloadCount).toBeGreaterThan(0);
-    expect(stats.latestRelease?.tag).toBe('v0.26.0');
+    expect(stats.latestRelease?.tag).toBe(finals[0]);
     expect(stats.latestRelease?.installDownloads).toBeGreaterThan(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });

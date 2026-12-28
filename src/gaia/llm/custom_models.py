@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
+from gaia.this_pc import proxies_for
+
 #: Config key holding the user's models (a list of entry dicts).
 CONFIG_KEY = "custom_models"
 
@@ -318,7 +320,9 @@ def llamacpp_release(
 def _http_get(url: str, headers: Optional[Dict[str, str]] = None):
     import requests
 
-    return requests.get(url, headers=headers or {}, timeout=HTTP_TIMEOUT)
+    return requests.get(
+        url, headers=headers or {}, timeout=HTTP_TIMEOUT, proxies=proxies_for(url)
+    )
 
 
 def _arch_cache_path(tag: str) -> Path:
@@ -573,7 +577,12 @@ def inspect_link(
     whether it can be added and whose ``checks`` say what was verified;
     ``error`` is the first failure. Nothing is saved or downloaded.
     """
-    from gaia.llm.model_fit import ModelFitError, capacity_from_system_info, check_fit
+    from gaia.llm.model_fit import (
+        ModelFitError,
+        capacity_from_system_info,
+        check_fit,
+        low_disk_text,
+    )
 
     checks: List[Dict[str, Any]] = []
     report: Dict[str, Any] = {
@@ -730,6 +739,9 @@ def inspect_link(
             "quantization.",
         )
     _check(checks, "fit", "Fits this PC", True, f"{chosen.quant}, {size_gb} GB")
+    low_disk = low_disk_text(size_gb, capacity.disk_free_gb)
+    if low_disk:
+        report["warnings"].append(low_disk)
 
     if not tool_calling:
         report["warnings"].append(
@@ -804,6 +816,7 @@ def _inspect_npu_repo(
         capacity_from_system_info,
         check_fit,
         kv_cache_gb,
+        low_disk_text,
         npu_capacity,
     )
 
@@ -896,6 +909,9 @@ def _inspect_npu_repo(
     if not fit.fits:
         return fail("fit", "Fits this PC", f"{size} GB {fit.reason}.")
     _check(checks, "fit", "Fits this PC", True, f"{size} GB, in system RAM")
+    low_disk = low_disk_text(size, npu.disk_free_gb)
+    if low_disk:
+        report["warnings"].append(low_disk)
     if not tool_calling:
         report["warnings"].append(
             "It has no tool support, so GAIA can chat with it but can't use tools "

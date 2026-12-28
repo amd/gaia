@@ -212,7 +212,8 @@ std::string systemError() { return errno ? std::strerror(errno) : "the read or w
 
 // Copy `from` to `to`, returning the bytes' SHA-256. Its own loop, so a copy never inherits a
 // read-only flag that would stop the record from being deleted later.
-std::string copyHashed(const fs::path& from, const fs::path* to, std::uintmax_t* size) {
+std::string copyHashed(const fs::path& from, const fs::path* to, std::uintmax_t* size,
+                       const TurnRecorder::PublishedBytes* expected = nullptr) {
     errno = 0;
     std::ifstream in(from, std::ios::binary);
     if (!in) throw FileChangeError(from.u8string() + ": " + systemError());
@@ -222,13 +223,33 @@ std::string copyHashed(const fs::path& from, const fs::path* to, std::uintmax_t*
         if (!out) throw FileChangeError(to->u8string() + ": " + systemError());
     }
     Digest sha;
+    std::optional<Digest> payload;
+    if (expected && !expected->header.empty()) payload.emplace();
+    bool changed = false;
     std::uintmax_t total = 0;
     std::vector<char> block(1024 * 1024);
     while (in) {
         in.read(block.data(), static_cast<std::streamsize>(block.size()));
         const std::streamsize got = in.gcount();
         if (got <= 0) break;
-        sha.update(block.data(), static_cast<std::size_t>(got));
+        const auto count = static_cast<std::size_t>(got);
+        if (expected && total + count > expected->size) {
+            changed = true;
+            break;
+        }
+        // The manifest always uses the full file's hash. When a writer
+        // finalized a header last, verify both parts during this same read.
+        if (payload) {
+            const auto& header = expected->header;
+            const auto offset = static_cast<std::size_t>(std::min<std::uintmax_t>(total, header.size()));
+            const auto prefix = std::min(count, header.size() - offset);
+            if (header.compare(offset, prefix, block.data(), prefix) != 0) {
+                changed = true;
+                break;
+            }
+            payload->update(block.data() + prefix, count - prefix);
+        }
+        sha.update(block.data(), count);
         if (to) out.write(block.data(), got);
         if (to && !out) break;
         total += static_cast<std::uintmax_t>(got);
@@ -241,8 +262,15 @@ std::string copyHashed(const fs::path& from, const fs::path* to, std::uintmax_t*
         if (to) fs::remove(*to, ec);
         throw FileChangeError((readFailed ? from : *to).u8string() + ": " + why);
     }
+    const auto hash = sha.hex();
+    if (expected && (changed || total != expected->size ||
+                     (payload ? payload->hex() : hash) != expected->payloadSha256)) {
+        std::error_code ec;
+        if (to) fs::remove(*to, ec);
+        throw FileChangeError(from.u8string() + " changed before its undo copy could be saved.");
+    }
     if (size) *size = total;
-    return sha.hex();
+    return hash;
 }
 
 // Empty denotes a deletion. Links, directories and unreadable files cannot be
@@ -825,18 +853,60 @@ void TurnRecorder::noteCreated(const std::vector<std::pair<std::string, std::vec
     if (!last.empty()) saveNote();
 }
 
-void TurnRecorder::noteUntracked(const std::string& kind, const std::string& detail) {
+void TurnRecorder::notePublished(const std::string& path, const std::string& tool, const PublishedBytes& expected) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) throw FileChangeError("Undo recording has ended.");
+    if (isFileLink(path)) throw FileChangeError("Cannot record a link as a new file: " + path);
+    const auto given = fs::absolute(fs::u8path(path));
+    const auto target = realPath(given.parent_path()) / given.filename();
+    const auto name = target.u8string();
+    if (cleanUtf8(name) != name) throw FileChangeError("Can't record this file for undo: " + cleanUtf8(name));
+    const auto key = keyOf(target);
+    auto& files = manifest_["files"];
+    const auto known = known_.find(key);
+    json entry;
+    if (known == known_.end()) {
+        entry = {{"path", name}, {"tool", tool}, {"existed", false},
+                 {"before_blob", nullptr}, {"before_sha256", nullptr}, {"before_size", nullptr},
+                 {"mode", nullptr}, {"created_dirs", json::array()},
+                 {"after_exists", nullptr}, {"after_blob", nullptr}, {"after_sha256", nullptr}};
+    } else {
+        // Recreating a file the turn deleted keeps its original before-image.
+        // A missing previous write could instead be a deletion by the user.
+        entry = files[known->second];
+        if (entry["after_exists"] != false) throw FileChangeError(name + " changed since the previous write.");
+        entry["tool"] = tool;
+    }
+
+    // A failed snapshot must not leave a pending entry. finish() would
+    // otherwise adopt any edits the user made after the tool returned.
+    if (!started_) start();
+    saveResult(entry, blobName(++revision_, "created"), &expected);
+    if (entry["after_exists"] != true) throw FileChangeError(name + " is no longer a regular file.");
+    if (known == known_.end()) {
+        known_.emplace(key, files.size());
+        files.push_back(std::move(entry));
+    } else {
+        files[known->second] = std::move(entry);
+        rereads_.erase(key);
+        shellFrom_.erase(key);
+    }
+    saveNote();
+}
+
+void TurnRecorder::noteUntracked(const std::string& kind, const std::string& detail, bool uncertain) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) return;
     const std::string text = utf8Clip(cleanUtf8(detail), kMaxDetailBytes);
     json& all = manifest_["untracked"];
     // wait_for_condition runs one command many times over.
-    if (!all.empty() && all.back()["kind"] == kind && all.back()["detail"] == text) return;
+    if (kind == "shell" && !all.empty() && all.back()["kind"] == kind && all.back()["detail"] == text) return;
     all.push_back({{"kind", kind}, {"detail", text}, {"paths", json::array()}, {"may_write", true}});
+    if (uncertain) all.back()["uncertain"] = true;
     saveNote();
 }
 
-void TurnRecorder::saveResult(json& entry, const std::string& name) {
+void TurnRecorder::saveResult(json& entry, const std::string& name, const PublishedBytes* expected) {
     const auto target = fs::u8path(entry["path"].get<std::string>());
     const auto blobs = fs::u8path(dir_) / "blobs";
     std::error_code ec;
@@ -851,13 +921,15 @@ void TurnRecorder::saveResult(json& entry, const std::string& name) {
     if (fs::is_regular_file(status)) {
         std::uintmax_t size = fs::file_size(target, ec);
         if (ec) throw FileChangeError(target.u8string() + ": " + ec.message());
+        if (expected && size != expected->size)
+            throw FileChangeError(target.u8string() + " changed before its undo copy could be saved.");
         if (size <= kMaxAfterCopyBytes) {
             makePrivateFolder(blobs);
             const fs::path copy = blobs / name;
-            result["after_sha256"] = copyHashed(target, &copy, &size);
+            result["after_sha256"] = copyHashed(target, &copy, &size, expected);
             result["after_blob"] = name;
         } else {
-            result["after_sha256"] = copyHashed(target, nullptr, &size);
+            result["after_sha256"] = copyHashed(target, nullptr, &size, expected);
         }
         result["after_size"] = size;
         result["after_exists"] = true;

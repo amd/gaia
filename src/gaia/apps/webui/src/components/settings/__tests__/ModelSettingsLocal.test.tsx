@@ -92,6 +92,15 @@ async function renderAgent() {
 }
 
 describe('ModelSettings local models', () => {
+    it.each([[6.4, '6.0 GB'], [0, '0.0 GB']] as const)('shows a %s GB model budget even when the device has more memory', async (budget, display) => {
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'local', models: MODELS, memory_gb: 9.7, capacity_gb: budget,
+            memory_source: 'AMD iGPU', capacity_error: null,
+        });
+        await renderLocal();
+        expect(await screen.findByText(`Memory for models: ${display} (AMD iGPU).`)).toBeInTheDocument();
+    });
+
     it('has no CPU/GPU/NPU switch', async () => {
         await renderLocal();
         expect(screen.queryByText('Run local models on')).not.toBeInTheDocument();
@@ -145,6 +154,27 @@ describe('ModelSettings local models', () => {
     it('does not warn about a model in use that runs', async () => {
         const card = await renderAgent();
         expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('asks before the provider download and confirms just that model', async () => {
+        mockedApi.setupConfirmFrom.mockReturnValueOnce({
+            code: 'low_disk', message: 'server text', acknowledge: 'acknowledge_low_disk',
+            need_gb: 37.4, free_gb: 37.5, free_up_gb: 9.9, reserve_gb: 10, path: 'C:/hub',
+        });
+        mockedApi.downloadModel.mockRejectedValueOnce(new Error('conflict'));
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'local', memory_gb: 112, memory_source: 'AMD iGPU', capacity_error: null,
+            models: [...MODELS, local('Big-GGUF', { display_name: 'Big Model', downloaded: false, state: 'not_downloaded' })],
+        });
+        await renderLocal();
+        fireEvent.click(screen.getByText('Available to download'));
+        fireEvent.click(screen.getByRole('button', { name: 'Download Big Model' }));
+        const warning = await screen.findByRole('alertdialog', { name: 'This leaves little free disk space' });
+        expect(warning).toHaveTextContent('100 MB');
+        expect(warning).toHaveTextContent('9.9 GB');
+        expect(within(warning).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+        fireEvent.click(within(warning).getByRole('button', { name: 'Download anyway' }));
+        await waitFor(() => expect(mockedApi.downloadModel).toHaveBeenNthCalledWith(2, 'Big-GGUF', false, false, true));
     });
 
     it('groups models and keeps the download group closed until it is needed', async () => {

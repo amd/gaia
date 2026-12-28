@@ -1150,7 +1150,7 @@ class TestConnectionErrors:
         )
         self._from(agent, "agent_ui")
         result = _run(agent, "list_calendar_events")
-        assert "Settings > Connectors" in result["error"]
+        assert "Connectors in the sidebar" in result["error"]
         assert "gaia connectors" not in result["error"]
         # A button for Google would point away from the Microsoft fix.
         assert "connect_card" not in result
@@ -1162,7 +1162,7 @@ class TestConnectionErrors:
         self._state(monkeypatch, {}, {})
         self._from(agent, "tui")
         result = _run(agent, "list_calendar_events")
-        assert "GAIA desktop app, under Settings > Connectors" in result["error"]
+        assert "GAIA desktop app, under Connectors in the sidebar" in result["error"]
         assert "gaia connectors" not in result["error"]
         assert "connect_card" not in result
 

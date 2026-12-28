@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -76,7 +77,7 @@ var toolPhrases = map[string]toolPhrase{
 	// Skill library (the flagship agent's own tools)
 	"list_skills":              {Without: "Checking your installed skills"},
 	"skill_status":             {Without: "Checking which skills are active"},
-	"search_skill_hub":         {With: "Searching the skill hub for %s", Without: "Browsing the skill hub", Arg: "query"},
+	"search_skill_hub":         {With: "Searching skills for %s", Without: "Browsing skills", Arg: "query"},
 	"run_skill_tool":           {With: "Running %s", Without: "Running a skill tool", Arg: "tool"},
 	"review_skill_suggestion":  {Without: "Reviewing a skill correction"},
 	"dismiss_skill_suggestion": {Without: "Dismissing a skill correction"},
@@ -251,6 +252,9 @@ var verbForms = map[string]string{
 	"upload": "Uploading", "write": "Writing",
 }
 
+// memoryID matches a memory's id: a UUID, or "m" plus hex digits.
+var memoryID = regexp.MustCompile(`(?i)^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|m[0-9a-f]{8,})$`)
+
 // salientArgKeys ranks argument names by how much they tell a watching user.
 // A command beats a query beats a path beats a bare name.
 var salientArgKeys = []string{
@@ -297,6 +301,9 @@ func narrationFor(tool string, args json.RawMessage, narration string) string {
 	}
 	if arg == "" {
 		arg = salientArg(args)
+	}
+	if (tool == "forget" || tool == "update_memory") && memoryID.MatchString(arg) {
+		arg = "" // an id names nothing a person knows
 	}
 
 	line := phrase.Without

@@ -17,4 +17,4 @@
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 › Ask anything — Enter to send, Alt+Enter for a new line
-  ● agent gaia connected         ctx 92% nearly full · /connectors · ↑↓/wheel scroll · Ctrl+C quit
+  ● agent gaia connected    ask mode (shift+tab) · ctx 92% nearly full · /connectors · Ctrl+C quit

@@ -10,7 +10,7 @@ checks, release tooling and eval helpers live in [`util/`](../util/README.md).
 
 | Path | What it is |
 |---|---|
-| `dev/` | Run the terminal UI against this checkout (`run-tui.sh`, `run-tui.bat`); `bin/gaia-agent` starts the Python harness from source |
+| `dev/` | Run the terminal UI from this checkout with `run-tui.sh` or `run-tui.bat`. [`bin/gaia-agent`](dev/bin/gaia-agent) starts `gaiacpp` through `python -m gaiapy`. |
 | `audit/` | The nightly code, security and docs audits: rotation, deduplication and issue filing |
 | `cloud_bootstrap.sh` | Creates the editable install when a Claude Code cloud session starts |
 | `test-llm-gateway.ps1`, `diagnose-gateway-auth.ps1` | Hand-run checks of the AMD LLM gateway connection |

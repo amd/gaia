@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "dev_servers.h"
 #include "task_checks.h"
 #include "text_util.h"
 #include "tool_limits.h"
@@ -84,14 +85,14 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "commands run as a cmd.exe script, so write a for-loop variable as %%i "
         "rather than %i. Very long output keeps its start and its end, with a "
         "line between them saying how much was left out. A command gets " +
-        std::to_string(DEFAULT_TIMEOUT_MS / 1000) +
-        " seconds unless timeout_ms asks for more, as a long build or test run needs. "
+        std::to_string(detail::kShellTimeoutMs / 1000) +
+        " seconds unless timeout_ms asks for more, for example for a long build. "
         "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
         {"timeout_ms", ToolParamType::INTEGER, /*required=*/false,
-         "Timeout in milliseconds (default: " + std::to_string(DEFAULT_TIMEOUT_MS) + ")"},
+         "Timeout in milliseconds (default: " + std::to_string(detail::kShellTimeoutMs) + ")"},
         {"description", ToolParamType::STRING, /*required=*/false,
          "What this is for, in 3-8 plain words in the user's language "
          "(\"Listing files in src\"). Shown as the step's title; never changes what runs."},
@@ -102,10 +103,8 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     };
     info.policy = ToolPolicy::CONFIRM;
     info.grantScope = [](const json& args) {
-        const std::string command = args.value("command", "");
-        const bool posix = !detectShell().empty();
         // No scope means no "always": none is offered, stored, or matched to an earlier one.
-        return approvedOneTimeOnly(command, posix) ? std::string() : shellCommandScope(command, posix);
+        return shellGrantScope(args.value("command", ""), !detectShell().empty());
     };
     info.needsConfirm = [session](const json& args) {
         const ShellSession& shell = session ? *session : defaultSession();
@@ -115,6 +114,8 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
 }
 
 namespace {
+constexpr char kRetryLonger[] = " If it needs longer, run it again with a larger timeout_ms.";
+
 std::string durationText(int ms) {
     if (ms % 60000 == 0) return std::to_string(ms / 60000) + (ms == 60000 ? " minute" : " minutes");
     if (ms % 1000 == 0) return std::to_string(ms / 1000) + " s";
@@ -364,17 +365,29 @@ private:
 
 }  // namespace
 
+void BashTools::noteUnfinishedSuite(json& result) {
+    std::string note = result.value("note", "");
+    const auto retry = note.find(kRetryLonger);
+    if (retry != std::string::npos) note.erase(retry, sizeof(kRetryLonger) - 1);
+    if (!note.empty()) note += " ";
+    if (result.value("pytest_failures_observed", false)) note += "Check the failures shown before the timeout. ";
+    result["note"] = note + "Do not retry the broad test run. Use the focused tests that already passed, "
+                            "run any missing tests for the change, and say the full suite did not finish "
+                            "if the requested answer format permits.";
+}
+
 json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string command = args.value("command", "");
     if (command.empty()) {
         return {{"error", "command parameter is required"}};
     }
 
-    int timeoutMs = args.value("timeout_ms", DEFAULT_TIMEOUT_MS);
+    int timeoutMs = args.value("timeout_ms", detail::kShellTimeoutMs);
     if (timeoutMs <= 0) {
-        timeoutMs = DEFAULT_TIMEOUT_MS;
+        timeoutMs = detail::kShellTimeoutMs;
     }
 
+    const std::string startedIn = session.cwd();
     std::optional<ShellChanges> changes;
     try {
         changes.emplace(session, command);
@@ -401,13 +414,24 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string note;
     if (result.timedOut) {
         note = "The command was stopped at its time limit of " + durationText(timeoutMs) + ".";
-        if (!result.cancelled && !result.outputCut()) {
-            const auto item = task_checks::pendingPytestItem(command, result.stdoutText());
+        const bool posix = !detectShell().empty();
+        if (!result.cancelled) {
+            // A command may time out before reaching its server step. A test may have already stopped its server.
+            auto server = serverInCommand(command, startedIn, posix);
+            if (server.background) server = {};  // the line did not wait for it
+            const auto item = result.outputCut() ? std::nullopt : task_checks::pendingPytestItem(command, result.stdoutText());
             if (item) {
                 note += " The last test shown by pytest without a result was `" + *item +
                         "`. This alone does not prove the cause.";
-            } else {
-                note += " If it needs longer, run it again with a larger timeout_ms.";
+            } else if (server || (!result.outputCut() &&
+                                  (announcesServer(result.stdoutText()) || announcesServer(result.stderrText())))) {
+                out["possible_server"] = true;
+                note += server ? " The command includes " + server.what + "." : " Its output mentions a local server.";
+                note += " If it was waiting for a server to exit, a longer timeout_ms won't help. " +
+                        backgroundServerHint(server, posix) +
+                        " For work that should finish, check which step was running and its progress before allowing more time.";
+            } else if (!result.outputCut()) {
+                note += kRetryLonger;
             }
         }
     }
@@ -429,7 +453,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         };
         if (testImportError(out["stdout"].get_ref<const std::string&>()) ||
             testImportError(out["stderr"].get_ref<const std::string&>())) {
-            note = "Test imports failed. Check the project's documented runner, working directory and environment "
+            note = "Test imports failed. Check the project's documented runner, working folder and environment "
                    "before editing imports. For pytest projects, python -m pytest from the project root puts the "
                    "current directory on the import path. Check missing dependencies if that still fails.";
         }
@@ -561,7 +585,7 @@ ToolInfo BashTools::getShellState(std::shared_ptr<ShellSession> session) {
     ToolInfo info;
     info.name = "get_shell_state";
     info.description =
-        "Read the shell session's state: its current working directory and starting directory. "
+        "Read the shell session's state: its current working folder and the folder it started in. "
         "Runs no command and reports no environment variables. Shell commands share one session, "
         "so a 'cd' from an earlier command stays in effect.";
     info.parameters = {};

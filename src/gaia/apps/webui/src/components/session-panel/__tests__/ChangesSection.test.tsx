@@ -5,7 +5,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChangesSection, totalText } from '../ChangesSection';
+import { ChangesSection, totalText, useChanges } from '../ChangesSection';
 import type { ChatFileChange, GitRepo, SessionChanges } from '../../../types/sessionPanel';
 import { NO_CHANGES, resetPanelState, SID, stubPanelApi } from './testUtils';
 
@@ -69,8 +69,13 @@ beforeEach(() => {
     mocked.getSessionChanges.mockResolvedValue(CHANGES);
 });
 
+function Section({ busy, onJump }: { busy: boolean; onJump: (id: number) => boolean }) {
+    const data = useChanges(SID, busy);
+    return <ChangesSection sessionId={SID} busy={busy} data={data} outputPaths={new Set()} onJumpToMessage={onJump} />;
+}
+
 function renderSection(onJump = vi.fn(() => true), busy = false) {
-    return render(<ChangesSection sessionId={SID} busy={busy} onJumpToMessage={onJump} />);
+    return render(<Section busy={busy} onJump={onJump} />);
 }
 
 describe('ChangesSection', () => {
@@ -206,15 +211,15 @@ describe('ChangesSection', () => {
         });
         renderSection();
         expect(await screen.findByRole('note')).toHaveTextContent(
-            "In this chat, GAIA ran 2 Python snippets and 1 command. Undo all only restores files GAIA edited itself, so anything they changed or installed stays.",
+            "Undo all only restores files GAIA edited itself, so this stays: Ran Python code 2 times, ran 1 command.",
         );
     });
 
     it('re-reads totals when a reply ends', async () => {
         const { rerender } = renderSection();
         await waitFor(() => expect(mocked.getSessionChanges).toHaveBeenCalledTimes(1));
-        rerender(<ChangesSection sessionId={SID} busy onJumpToMessage={() => true} />);
-        rerender(<ChangesSection sessionId={SID} busy={false} onJumpToMessage={() => true} />);
+        rerender(<Section busy onJump={() => true} />);
+        rerender(<Section busy={false} onJump={() => true} />);
         await waitFor(() => expect(mocked.getSessionChanges).toHaveBeenCalledTimes(2));
     });
 });

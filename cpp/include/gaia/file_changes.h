@@ -93,9 +93,17 @@ public:
     void noteCreated(const std::vector<std::pair<std::string, std::vector<std::string>>>& created,
                      const std::string& tool);
 
+    /// Expected bytes of an exclusively published file. A header finalized
+    /// after streaming (e.g. WAV) is checked separately from the payload.
+    struct PublishedBytes {
+        std::uintmax_t size;
+        std::string payloadSha256, header;
+    };
+    void notePublished(const std::string& path, const std::string& tool, const PublishedBytes& expected);
+
     /// Work no copy was kept for: the turn is shown as "undo may be incomplete".
     /// Virtual so an agent that never records doesn't link the recorder.
-    virtual void noteUntracked(const std::string& kind, const std::string& detail);
+    virtual void noteUntracked(const std::string& kind, const std::string& detail, bool uncertain = false);
 
     /// Save the state the turn left each file in. A turn that changed nothing leaves no record.
     void finish();
@@ -110,7 +118,7 @@ private:
     void saveOrThrow(const std::string& target);
     void save();
     void saveNote();
-    void saveResult(json& entry, const std::string& name);
+    void saveResult(json& entry, const std::string& name, const PublishedBytes* expected = nullptr);
     void dropUnchangedWatched();
     std::string remedy() const;
 
@@ -149,7 +157,7 @@ GAIA_API std::string recordedWrite(const std::string& path, const std::string& t
                                    const std::function<std::string()>& apply);
 
 /// Record work in the current turn that no copy was kept for.
-GAIA_API void noteUntrackedWork(const std::string& kind, const std::string& detail);
+GAIA_API void noteUntrackedWork(const std::string& kind, const std::string& detail, bool uncertain = false);
 
 /// The files a folder held before a command ran.
 struct FolderWatch {

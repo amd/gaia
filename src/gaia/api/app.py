@@ -22,6 +22,7 @@ from gaia.api.flagship import api_unavailable_reason
 from gaia.api.local_http import assert_bind_is_authenticated
 from gaia.api.sse_handler import warn_if_unconfirmed_tools_allowed
 from gaia.ports import API_SERVER_PORT
+from gaia.this_pc import proxies_for
 from gaia.utils.process_tree import taskkill_exe
 
 logger = logging.getLogger(__name__)
@@ -145,7 +146,7 @@ def check_status(host: str = "localhost", port: int = API_SERVER_PORT) -> None:
     url = f"http://{host}:{port}/health"
     try:
         # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http -- loopback health check only
-        response = requests.get(url, timeout=5)
+        response = requests.get(url, timeout=5, proxies=proxies_for(url))
     except requests.exceptions.Timeout:
         print(f"❌ API server at http://{host}:{port} did not respond within 5s")
         print("Restart it with: gaia api stop && gaia api start")

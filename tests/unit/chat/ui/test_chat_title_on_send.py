@@ -11,6 +11,7 @@ the 24-token title request was spent on the model's reasoning.
 import asyncio
 import json
 import logging
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -98,11 +99,110 @@ def test_a_later_question_does_not_rename_the_chat():
     assert db.get_session(sid)["title"] == PROVISIONAL
 
 
+@pytest.mark.parametrize(
+    "opener", [" \t\n", "Remember my PIN is 4471, keep it private", "The blue bicycle"]
+)
+def test_an_untitled_opening_leaves_the_next_question_to_name_the_chat(opener):
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    with patch.object(
+        ch, "_private_title", side_effect=lambda title, _: title == "The blue bicycle"
+    ):
+        for message, title in [
+            (opener, "New Task"),
+            ("Chat?", "Chat"),
+            ("Thanks", "Chat"),
+        ]:
+            db.begin_turn(sid, message)
+            ch._set_provisional_title(db, sid, message)
+            db.add_message(sid, "assistant", "New Task", ends_turn=True)
+            assert db.get_session(sid)["title"] == title
+
+
+@pytest.mark.parametrize("title, pin", [("New Task", True), ("Travel", False)])
+def test_another_connection_can_pin_or_rename_during_provisional_naming(
+    tmp_path, title, pin
+):
+    path = str(tmp_path / "chat.db")
+    sender = ChatDatabase(path)
+    other = ChatDatabase(path)
+    try:
+        sid = sender.create_session(title="New Task")["id"]
+        sender.begin_turn(sid, "Plan a trip")
+
+        def rename_while_reading(message):
+            other.update_session(sid, title=title, title_is_custom=pin)
+            return message
+
+        assert not sender.set_provisional_title(
+            sid, "Plan a trip", opening_title=rename_while_reading
+        )
+        session = sender.get_session(sid)
+        assert session["title"] == title
+        assert bool(session["title_is_custom"]) is pin
+    finally:
+        other.close()
+        sender.close()
+
+
+def test_a_default_word_only_keeps_its_title_while_its_question_is_in_the_chat():
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+
+    def send(message, replace_from=None):
+        question = db.begin_turn(sid, message, replace_from=replace_from)
+        ch._set_provisional_title(db, sid, message)
+        db.add_message(sid, "assistant", "OK", ends_turn=True)
+        return question
+
+    first = send("Chat?")
+    second = send("What about tomorrow?")
+    send("Thanks", replace_from=second)
+    assert db.get_session(sid)["title"] == "Chat"
+    send("Plan a trip", replace_from=first)
+    assert db.get_session(sid)["title"] == "Plan a trip"
+
+
 def test_a_draft_that_never_sent_keeps_the_draft_title(client):
     """The UI drops untouched "New Task" drafts; one never sent must stay one."""
     sid = client.post("/api/sessions", json={"title": "New Task"}).json()["id"]
     session = client.get(f"/api/sessions/{sid}").json()
     assert session["title"] == "New Task" and session["message_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "message, title",
+    [
+        (
+            r"Summarise C:\Users\Maria\Documents\Projects\2026\House\costs-2026.pdf please",
+            "Summarise costs-2026.pdf please",
+        ),
+        (
+            r"لخص الملف C:\Users\Maria\Documents\Projekte\2026\Haushalt\تقرير-المبيعات.pdf",
+            "لخص الملف تقرير-المبيعات.pdf",
+        ),
+        (
+            "/home/maria/projects/shop/src/checkout/payment_handler.py has a bug",
+            "payment_handler.py has a bug",
+        ),
+        (
+            r'Summarise "C:\Users\Maria\Documents\House Projects\2026\June costs.pdf" please',
+            'Summarise "June costs.pdf" please',
+        ),
+        (
+            "Explain /api/v1/chat/completions and how a chat client handles streamed responses",
+            "Explain /api/v1/chat/completions and how a chat client…",
+        ),
+        (
+            r"""Read "C:\Users\O'Brien\Documents\House Projects\2026\Sam's report.pdf" please""",
+            """Read "Sam's report.pdf" please""",
+        ),
+        ("Fix /etc/hosts and either/or both", "Fix /etc/hosts and either/or both"),
+        ("![photo.jpg](/api/files/uploads/ab12_photo.jpg)", "photo.jpg"),
+    ],
+)
+def test_a_long_path_is_named_by_its_file(message, title):
+    assert ch._title_from_question(message) == title
 
 
 def test_an_attachment_link_is_named_by_its_file():
@@ -282,6 +382,19 @@ def test_a_failed_title_is_requested_again_next_turn():
     assert db.get_session(sid)["title"] == "History of Tea Essay"
 
 
+def _loaded(recipe, args):
+    """The model server reports LOCAL_MODEL loaded on *recipe* with *args*."""
+    entry = {
+        "model_name": LOCAL_MODEL,
+        "recipe": recipe,
+        "recipe_options": {"llamacpp_args": args},
+    }
+    return patch(
+        "gaia.llm.lemonade_client.LemonadeClient.health_check",
+        return_value={"all_models_loaded": [entry]},
+    )
+
+
 def test_a_title_that_keeps_failing_stops_being_requested():
     """Each retry would be another billed call on a cloud model."""
     db, sid = _provisional_chat()
@@ -290,6 +403,92 @@ def test_a_title_that_keeps_failing_stops_being_requested():
 
     assert [t.await_count for t in tries] == [1, 1, 1, 0]
     assert db.get_session(sid)["title"] == PROVISIONAL
+
+
+@pytest.mark.parametrize(
+    "recipe, args, asked",
+    [
+        ("llamacpp", "--parallel 1 --cache-ram 0", 0),
+        ("llamacpp", "--parallel 3 --kv-unified", 1),
+        ("llamacpp", "", 1),
+        ("loom", "", 1),
+        ("flm", "", 1),
+        ("flm", "--parallel 1", 1),
+        ("loom", "-np 1", 1),
+    ],
+)
+def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
+    """There the request would make the next message re-read the whole chat."""
+    db, sid = _provisional_chat()
+
+    with _loaded(recipe, args):
+        made = _retitle(db, sid, LOCAL_MODEL, reply="Tea History")
+
+    assert made.await_count == asked
+    title = db.get_session(sid)["title"]
+    assert title == ("Tea History" if asked else PROVISIONAL)
+
+
+@pytest.mark.parametrize(
+    "first, second, title",
+    [
+        ("今天天气怎么样？", "谢谢", "今天天气怎么样？"),
+        ("どうしたの", "ありがとう", "どうしたの"),
+        ("อากาศดีไหม", "ขอบคุณ", "อากาศดีไหม"),
+        ("Weather?", "Thanks", "Weather"),
+        ("/api/users", "Thanks", "/api/users"),
+        ("report.pdf", "Thanks", "report.pdf"),
+        ("ﾃﾝｷﾊﾄﾞｳ", "Thanks", "ﾃﾝｷﾊﾄﾞｳ"),
+        ("날씨어때", "Thanks", "날씨어때"),
+        ("Hallo", "Wie topfe ich Basilikum um?", "Hallo"),
+        ("مرحبا", "كيف أعتني بنبات الريحان؟", "مرحبا"),
+        ("Weather", "Thanks", "Weather"),
+        ("Chat?", "Thanks", "Chat"),
+        ("New task!", "Thanks", "New task"),
+        ("New Chat", "Thanks", "New Chat"),
+        ("Untitled", "Thanks", "Untitled"),
+        ("Untitled session", "Thanks", "Untitled session"),
+        ("Taxes", "Thanks", "Taxes"),
+        ("Rechnung", "Thanks", "Rechnung"),
+        ("Рецепты", "Thanks", "Рецепты"),
+        ("الطقس", "Thanks", "الطقس"),
+        ("Wie topfe ich Basilikum um?", "Danke", "Wie topfe ich Basilikum um"),
+        ("كيف أعتني بنبات الريحان؟", "شكرا", "كيف أعتني بنبات الريحان؟"),
+        ("Hi", "Remember my PIN is 4471, keep it private", "Hi"),
+    ],
+)
+def test_with_one_slot_the_first_message_names_the_chat(first, second, title):
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    for message in (first, second):
+        db.begin_turn(sid, message)
+        ch._set_provisional_title(db, sid, message)
+        with (
+            _loaded("llamacpp", "--parallel 1"),
+            patch(
+                "gaia.llm.lemonade_manager.LemonadeManager.get_base_url",
+                return_value=LEMONADE,
+            ),
+            patch.object(ch, "_generate_session_title", AsyncMock()) as asked,
+        ):
+            asyncio.run(
+                ch._maybe_update_session_title(db, sid, message, "Ok.", LOCAL_MODEL)
+            )
+        asked.assert_not_awaited()
+
+    assert db.get_session(sid)["title"] == title
+
+
+def test_with_one_slot_a_typed_title_stays():
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    db.begin_turn(sid, "Hallo")
+    db.update_session(sid, title="Hallo", title_is_custom=True)
+
+    with _loaded("llamacpp", "--parallel 1"):
+        _retitle(db, sid, LOCAL_MODEL).assert_not_awaited()
+
+    assert db.get_session(sid)["title"] == "Hallo"
 
 
 def test_small_talk_stops_being_titled_after_a_while():
@@ -1212,6 +1411,13 @@ def test_an_answer_sent_as_the_agent_exits_is_kept(
 # ── A new turn cancels the chat's pending title ──────────────────────────
 
 
+async def _wait_until(happened):
+    # A helper thread runs first, so wait on the clock, not on loop turns.
+    deadline = time.monotonic() + 30
+    while not happened() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+
+
 def test_a_new_turn_cancels_the_chats_pending_title(
     monkeypatch, local_lemonade, sidecar_flagship
 ):
@@ -1253,10 +1459,7 @@ def test_a_new_turn_cancels_the_chats_pending_title(
 
     async def _drive():
         await _turn(ESSAY)
-        for _ in range(1000):
-            if started:
-                break
-            await asyncio.sleep(0)
+        await _wait_until(lambda: started)
         assert started, "the first turn's after-turn title never started"
         db.add_message(sid, "assistant", "Tea began in China.", ends_turn=True)
         await _turn("And one about coffee?")
@@ -1322,10 +1525,7 @@ def _turns_with_a_slow_title_cancel(monkeypatch, cleanup):
             SimpleNamespace(handler=None), db, session, request
         ):
             pass
-        for _ in range(1000):
-            if len(started) > len(stopped):
-                break
-            await asyncio.sleep(0)
+        await _wait_until(lambda: len(started) > len(stopped))
         db.add_message(sid, "assistant", "Tea began in China.", ends_turn=True)
 
     async def _finish():

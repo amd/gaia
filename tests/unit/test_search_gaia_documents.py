@@ -98,6 +98,21 @@ def test_relocated_gaia_home_is_searched(home, monkeypatch):
     assert str(elsewhere / "documents" / "moved_draft.txt") in result
 
 
+def test_find_files_keeps_a_tilde_introduced_by_a_variable(home, monkeypatch):
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(home))
+    monkeypatch.setenv("GAIA_HOME", "$PROFILE_DIR")
+    monkeypatch.setenv("PROFILE_DIR", "~/.gaia")
+    selected = Path.cwd() / "~" / ".gaia" / "documents" / "old_draft.txt"
+    selected.parent.mkdir(parents=True)
+    selected.write_text("current draft\n")
+
+    result = find_files_in(home)("old_draft.txt", scope="home")
+
+    assert str(selected) in result
+    assert _draft(home) not in result
+
+
 def test_search_file_finds_gaia_documents(home):
     mixin = FileSearchToolsMixin()
     mixin.path_validator = Sandbox(home)

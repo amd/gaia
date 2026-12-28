@@ -191,6 +191,22 @@ func TestRelayedSwitchToACloudModelNamesTheProvider(t *testing.T) {
 	}
 }
 
+func TestRelayedSwitchWaitsForAnAnswerBeforeSavingARefusedModel(t *testing.T) {
+	m, _, saves := relayedChat(t)
+	m = submitRelayed(t, m, "/model "+gatewayMdl)
+	m = deliver(t, m, event.CanonicalFinalEvent{
+		Type: "final", Answer: "The model isn't available.", Failed: true,
+		ProviderError: &event.ProviderError{StatusCode: 404, Model: gatewayMdl},
+	})
+	if len(*saves) != 0 || !m.missingModels[gatewayMdl] {
+		t.Fatalf("failed turn saved %+v, missing models %v", *saves, m.missingModels)
+	}
+	m = finishTurn(t, m)
+	if len(*saves) != 1 || (*saves)[0] != (savedCall{"amd", gatewayMdl}) || m.missingModels[gatewayMdl] {
+		t.Fatalf("successful reply saved %+v, missing models %v", *saves, m.missingModels)
+	}
+}
+
 func TestRelayedSwitchToAModelLemonadeDoesNotServeChangesNothing(t *testing.T) {
 	m, c, saves := relayedChat(t)
 	m = submitRelayed(t, m, "/model "+missingMdl)

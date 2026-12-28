@@ -16,8 +16,9 @@ import {
 } from '../stores/modelStore';
 import { MODE_ICONS, RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState, placementText, sameListedModel } from './modelMeta';
 import { InfoBubble } from './InfoBubble';
-import { SupportTag } from './SupportTag';
+import { ProviderModelWarning, SupportTag } from './SupportTag';
 import { formatPrice } from './settings/cloudPrice';
+import { useModelDownload } from '../hooks/useModelDownload';
 import { useT, type Translate } from '../i18n/useT';
 import { LOCAL_PROVIDER, providerName, providerNotice, runModeOfModelId, runModeOfProvider, shownInModelMenus } from '../utils/providerText';
 import { lostModelShort, lostModelText } from '../utils/lostModel';
@@ -149,6 +150,7 @@ const NO_MODE_EXPANDED: Record<RunModeId, boolean> = { local: false, gateway: fa
 /** Where GAIA runs, Local, AMD LLM Gateway or Cloud, with a menu to switch and to pick each mode's chat model. */
 export function RunModeChip() {
     const t = useT();
+    const { requestDownload, downloadPrompt } = useModelDownload();
     const active = useModelStore((s) => s.active);
     const select = useModelStore((s) => s.select);
     const queued = useModelStore((s) => s.queued);
@@ -199,6 +201,11 @@ export function RunModeChip() {
     const closeInfo = useCallback(() => setInfoRow(null), []);
     // Stable, so Popover's focus-on-open doesn't re-run (and refocus its first button) on each render.
     const close = useCallback(() => setOpen(false), []);
+    useEffect(() => {
+        const show = () => setOpen(true);
+        window.addEventListener('gaia:open-model-menu', show);
+        return () => window.removeEventListener('gaia:open-model-menu', show);
+    }, []);
     // Set when a fresh list lands after opening, so focus moves to the current model once.
     const focusOnLoad = useRef(false);
     // Set when the Fireworks list expands, so focus moves to its first newly visible model.
@@ -421,7 +428,10 @@ export function RunModeChip() {
         setRequestsPending((n) => n + 1);
         setError(null);
         try {
-            await api.downloadModel(model);
+            if (!(await requestDownload(model))) {
+                setPickAfterDownload((p) => (p?.model === model ? null : p));
+                return;
+            }
             await load(true);
         } catch (err) {
             setPickAfterDownload((p) => (p?.model === model ? null : p));
@@ -430,7 +440,7 @@ export function RunModeChip() {
             setDownloading(null);
             setRequestsPending((n) => n - 1);
         }
-    }, [load]);
+    }, [load, requestDownload]);
 
     const startDownload = useCallback((model: string, provider: ProviderInfo, pick: boolean) => {
         setPendingDownload(null);
@@ -687,6 +697,7 @@ export function RunModeChip() {
 
     return (
         <div className="composer-chip-wrap run-mode-chip-wrap">
+            {downloadPrompt}
             <button
                 ref={anchor}
                 type="button"
@@ -892,6 +903,7 @@ export function RunModeChip() {
                                             </span>
                                             <span className="popover-item-body is-inline">
                                                 <span className="popover-item-title is-model">{modelName}</span>
+                                                {provider.remote && <ProviderModelWarning model={m} />}
                                                 {!provider.remote && <SupportTag support={m.support} experimental={!!m.experimental} backendUntested={!!m.backend_untested} />}
                                                 {!provider.remote && m.size_gb ? (
                                                     <span className="popover-item-meta"><bdi dir="ltr">{m.size_gb} GB</bdi></span>
