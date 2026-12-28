@@ -463,6 +463,26 @@ describe("a press belongs to its own turn", () => {
     expect(inputSent(cdp)).toHaveLength(0);
   });
 
+  test.each([
+    { kind: "click" },
+    { kind: "fill", text: "Ada", pressEnter: true },
+    { kind: "press", key: "Enter" },
+  ])("a slow press check refuses $kind before any input", async (action) => {
+    jest.useFakeTimers();
+    try {
+      const { host, wc, cdp } = makeHost();
+      wc.mainFrame.executeJavaScript.mockImplementationOnce(() => new Promise(() => {}));
+      const target = action.kind === "press" ? null : TARGET;
+      const refused = expect(host.agentAct("chat-1", null, action, target, APP)).rejects.toMatchObject({
+        code: "timeout", data: { beforeInput: true },
+      });
+      await Promise.all([refused, jest.advanceTimersByTimeAsync(6000)]);
+      expect(inputSent(cdp)).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test.each(["chat-1", "chat-2"])("background traffic in another tab of %s cannot erase the original order", async (chat) => {
     const { host } = makeHost();
     const first = shop(host, "chat-1");
@@ -1002,6 +1022,32 @@ describe("elements inside frames", () => {
     leaf.origin = "http://localhost:5000";
     await host.agentAct("chat-1", null, { kind: "click" }, target, APP);
     expect(inputSent(cdp)).toHaveLength(3);
+  });
+
+  test.each([
+    ["a srcdoc frame", "about:srcdoc", "http://localhost:5000", { ok: true, origin: "http://localhost:5000" }],
+    ["a blank frame", "about:blank", "http://localhost:5000", { ok: true, origin: "http://localhost:5000" }],
+    ["a sandboxed frame", "http://localhost:5000/frame-0.html", "null", { ok: false, origin: null }],
+  ])("reading %s reports the site it acts as, not the one in its address", async (_what, url, origin, expected) => {
+    const { host, wc } = makeHost();
+    const { leaf } = frameChain(wc);
+    Object.assign(leaf, { url, origin });
+    const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
+    expect(read.frames).toHaveLength(2);
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", url, ...expected });
+  });
+
+  test("a frame that moves to another site while it is read is left out", async () => {
+    const { host, wc } = makeHost();
+    const { leaf } = frameChain(wc);
+    leaf.executeJavaScript.mockImplementation(async () => {
+      leaf.origin = "https://widget.example";
+      return { text: "from the new site" };
+    });
+    const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
+    expect(read.frames[0].ok).toBe(true);
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", ok: false, error: expect.stringMatching(/moved to another site/) });
+    expect(read.frames[1]).not.toHaveProperty("value");
   });
 
   test("a gone frame is element_not_found", () => {

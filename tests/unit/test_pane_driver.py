@@ -305,7 +305,9 @@ def test_a_chat_the_user_left_gets_a_message_written_for_the_model(
         409,
         {"error": {"code": "not_in_desktop", "message": message, "data": {}}},
     )
-    with pytest.raises(BrowserError, match="switched GAIA desktop") as err:
+    with pytest.raises(
+        BrowserError, match="isn't the one open in the GAIA window"
+    ) as err:
         _driver(bridge, discovery_file).snapshot()
     assert not isinstance(err.value, PaneUnreachable)
 

@@ -45,6 +45,7 @@
 
 #include "app_help.h"
 #include "context7.h"
+#include "dev_servers.h"
 #include "document_summary.h"
 #include "auto_approve.h"
 #include "bash_tools.h"
@@ -77,6 +78,43 @@ namespace gaia {
 namespace fs = std::filesystem;
 
 namespace {
+// Whether the user spoke of the temp folder themselves, so a path there may be the one they mean.
+bool namesTempFolder(const std::string& request) {
+    static const std::regex temp(R"((?:^|[^A-Za-z0-9])(?:te?mp(?:dir)?|temporary[ \t]+(?:folder|directory))(?![A-Za-z0-9]))", std::regex::icase);
+    return std::regex_search(request, temp);
+}
+
+// A reply such as "yes, go ahead" can refer to the last request. Ignore the agent's own context and
+// piped text. This only decides whether to ask, never whether permission has been granted.
+bool previousRequestNamesTemp(const std::vector<Message>& history) {
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        if (it->role != MessageRole::USER) continue;
+        const auto mentions = [](const std::string& text) {
+            const size_t end = (std::min)(text.find("[GAIA Memory Context"), text.find("[Text piped in with this request"));
+            return namesTempFolder(textForChecks(text.substr(0, end)));
+        };
+        if (!it->parts) return mentions(it->content);
+        for (const auto& part : *it->parts) {
+            if (part.kind == ContentPart::Kind::TEXT) return mentions(part.text);
+        }
+        return false;
+    }
+    return false;
+}
+
+// `outside`, a place the shell guard found, as the command wrote it when that was $TMPDIR/x or $TEMP/x.
+std::string tempWordAsWritten(const std::string& command, const std::string& outside) {
+    static const std::regex variable(R"(\$(?:\{(TMPDIR|TEMP|TMP)(?::-[^}]{0,200})?\}|(TMPDIR|TEMP|TMP)(?![A-Za-z0-9_])))");
+    for (std::sregex_iterator it(command.begin(), command.end(), variable), end; it != end; ++it) {
+        const size_t from = static_cast<size_t>(it->position(0) + it->length(0));
+        const size_t to = (std::min)(command.find_first_of(" \t\r\n\"'<>|;&()", from), command.size());
+        const std::string rest = command.substr(from, to - from);
+        const bool same = outside.size() > rest.size() &&
+                          outside.compare(outside.size() - rest.size(), rest.size(), rest) == 0;
+        if (same && !rest.empty() && rest[0] == '/') return "$" + it->str((*it)[1].matched ? 1 : 2) + rest;
+    }
+    return outside;
+}
 
 // What to tell the user when `e` says the memory file itself is damaged, else "".
 std::string damagedMemoryNotice(const std::exception& e) {
@@ -134,6 +172,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
         skills_->setBundleVerifier(isEmbeddedSkill);
+        skills_->setToolRunnerCheck([off = options_.internetOff] { return !off || !off->load(); });
         skills_->setCatalogEnabled(skillSuggester_->settings.discovery);
         setSkillLoader(skills_.get());
         // Read per call: the model, and with it the feature tier, can change between turns.
@@ -295,9 +334,9 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
 }
 
 void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
-    const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
     // Without both, nothing could ever find or call a held-back tool.
-    const bool findable = usable("search_tools") && usable("call_tool");
+    const bool findable = hasToolDiscovery();
+    if (findable && named.empty()) return;
     const std::vector<std::string> heldBack = heldBackTools_;
     for (const std::string& name : heldBack) {
         if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
@@ -380,30 +419,33 @@ void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
 
 std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
     if (event.value("type", "") != "tool_call") return std::nullopt;
-    // The tool that runs, found as the registry finds it: a call may use another case or a unique ending.
-    const auto resolved = [this](const std::string& name) -> std::string {
+    // Whether a call by this name is for `target`: as typed, as the registry resolves it, or as a
+    // short name of it that several tools share, which the registry refuses.
+    const auto means = [this](const std::string& name, const std::string& target) {
+        const std::string typed = detail::lowerAscii(name);
         const std::string full = tools().resolveName(name);
-        return full.empty() ? detail::lowerAscii(name) : full;
+        return typed == target || full == target || (full.empty() && detail::endsWith(target, "_" + typed));
     };
-    const std::string tool = resolved(event.value("tool", ""));
+    const std::string tool = event.value("tool", "");
     const auto& args = event.at("args");
-    const bool wrapped = tool == "call_tool";
+    const bool wrapped = means(tool, "call_tool");
     if (wrapped && (!args.contains("name") || !args["name"].is_string())) return std::nullopt;
-    const std::string ran = wrapped ? resolved(args["name"].get<std::string>()) : tool;
-    if (ran != "remember" && ran != "update_memory") return std::nullopt;
+    const std::string named = wrapped ? args["name"].get<std::string>() : tool;
+    const bool save = means(named, "remember");
+    if (!save && !means(named, "update_memory")) return std::nullopt;
 
     // An edit keeps the stored entry's privacy, which its arguments don't say, so its text never shows.
     json shown = {{"fact", "[private]"}};
-    if (ran == "remember") shown["sensitive"] = true;
+    if (save) shown["sensitive"] = true;
     // A repeat keeps the stored privacy. Check before the row goes out, without changing
     // what runs. The registry also understands wrapped arguments sent as JSON text.
-    if (ran == "remember" && memory_ && !memoryOff()) {
+    if (tools().resolveName(named) == "remember" && memory_ && !memoryOff()) {
         try {
-            const auto save = tools().callIdentity(
+            const auto saved = tools().callIdentity(
                 "remember", wrapped ? tools().callIdentity("call_tool", args).at("arguments") : args);
-            const std::string fact = save.value("fact", "");
-            if (!save.value("sensitive", false) &&
-                !memory_->repeatsPrivateFact(fact, save.value("category", "fact"))) {
+            const std::string fact = saved.value("fact", "");
+            if (!saved.value("sensitive", false) &&
+                !memory_->repeatsPrivateFact(fact, saved.value("category", "fact"))) {
                 if (!MemoryStore::holdsCredential(fact)) return std::nullopt;
                 shown = {{"fact", "[redacted]"}};  // not a private memory, so not called one
             }
@@ -427,11 +469,35 @@ const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
     return scopes;
 }
 
+std::string GaiaAgent::browserPaneFile() const {
+    return options_.browserPaneFile.empty() ? browserPaneDiscoveryPath() : options_.browserPaneFile;
+}
+
 bool GaiaAgent::browserPaneReachable() const {
     if (!options_.browser || options_.sessionId.empty()) return false;
-    const std::string path = browserPaneDiscoveryPath();
+    const std::string path = browserPaneFile();
     std::error_code ec;
     return !path.empty() && std::filesystem::exists(std::filesystem::u8path(path), ec);
+}
+
+ServerPane GaiaAgent::devServerPane() const {
+    if (!browserPane_ || !skills_ || options_.webOff || options_.unattended ||
+        (unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load()) ||
+        !canReachTool("run_skill_tool")) {
+        return ServerPane::Unavailable;
+    }
+    const auto it = skills_->skills().find("browser-pane");
+    if (it == skills_->skills().end()) return ServerPane::Unavailable;
+    const auto& skill = it->second;
+    if (skill.readOnly || (skill.root != "user" && skill.root != "agent-bundled") || !skills_->offered(skill)) {
+        return ServerPane::Unavailable;
+    }
+    const auto names = skill.toolNames();
+    if (std::find(names.begin(), names.end(), "dev_server") == names.end()) return ServerPane::Unavailable;
+    // The model can open a skill with load_skill without pinning it to the chat.
+    const auto opened = skills_->loadedDirectories();
+    if (std::find(opened.begin(), opened.end(), skill.directory()) != opened.end()) return ServerPane::Open;
+    return canReachTool("load_skill") ? ServerPane::CanLoad : ServerPane::Unavailable;
 }
 
 namespace {
@@ -675,18 +741,15 @@ void GaiaAgent::registerPlanTool() {
     ToolInfo info;
     info.name = "update_plan";
     info.description =
-        "Show the user a short checklist of the steps of a multi-step task and tick them off as you work. "
-        "Call it before the first step of a task that needs three or more tool calls, then again each time "
-        "a step finishes, sending every step with its status. Skip it for a question, a single lookup or "
-        "anything done in one or two calls. It does no work itself.";
+        "Show the user a checklist of a task's steps, before the first step of a task that needs three or more "
+        "tool calls, and again each time a step finishes. It does no work itself.";
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
     info.parameters = {
         {"items",
          ToolParamType::ARRAY,
          true,
-         "Every step in order, each a few plain words with its status. Exactly one step is in_progress while "
-         "work remains.",
+         "Every step in order, every time. Exactly one is in_progress while work remains.",
          json{{"type", "array"},
               {"items",
                {{"type", "object"},
@@ -972,10 +1035,7 @@ bool GaiaAgent::mcpSettingsChanged() const {
 }
 
 void GaiaAgent::registerTools() {
-    // A new registration starts a new run: whatever the last run held back is
-    // listed again, and its starting set is picked afresh on its first turn.
     heldBackTools_.clear();
-    startingSetPicked_ = false;
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
@@ -1001,7 +1061,7 @@ void GaiaAgent::registerTools() {
             if (param.name == "content") param.required = false;
         }
         write.parameters.push_back({"from_document", ToolParamType::STRING, false,
-            "Instead of content, export all extracted text from an exact list_indexed_documents path to .txt or .md."});
+            "Instead of content: the path of an indexed document, to save all its text as .txt or .md."});
         const auto checkExport = [this](const json& args) {
             const auto* read = toolRegistry().findTool("query_documents");
             if (!read || !read->enabled || read->policy != ToolPolicy::ALLOW ||
@@ -1050,6 +1110,18 @@ void GaiaAgent::registerTools() {
     const ToolInfo read = FileIOTools::fileRead([this](const std::string& ext) -> std::string {
         if (ext == ".xlsx" && featureAvailable("analyze_data_file"))
             return "Use analyze_data_file: it returns a small table's rows, and totals for a large one.";
+        if (options_.documentsOff || !featureAvailable("query_documents")) return "";
+        if (ext == ".pdf") {
+            if (featureAvailable("index_document"))
+                return "Use index_document if the PDF isn't indexed yet, then query_documents to read it. "
+                       "If the name doesn't end in .pdf, ask for a copy with a .pdf extension before indexing.";
+            return "Use query_documents if this PDF is already indexed with a .pdf extension.";
+        }
+        if (ext == ".docx" || ext == ".pptx" || ext == ".xlsx" || ext == ".epub") {
+            if (featureAvailable("index_document"))
+                return "Use index_document if the file isn't indexed yet, then query_documents to read it.";
+            return "Use query_documents if this file is already indexed.";
+        }
         return "";
     });
     if (options_.fullAccess) {
@@ -1098,6 +1170,7 @@ void GaiaAgent::registerTools() {
                 ws->addRoot(scratch);
                 if (ws->contains(scratch)) {
                     scratchDir_ = scratch;
+                    ws->setScratch(scratch);
                     setToolResultFolder(scratch);
                 } else {
                     releaseScratchDir(scratch);
@@ -1285,7 +1358,7 @@ void GaiaAgent::registerTools() {
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
     if (!fastMode() && browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
-            options_.sessionId, options_.internetOff, [this] { return isCancelled(); });
+            options_.sessionId, options_.internetOff, [this] { return isCancelled(); }, browserPaneFile());
         BrowserPaneSession::registerTools(
             toolRegistry(), browserPane_, [this](const std::string& origin) -> bool {
                 if (origin.empty()) return false;
@@ -1400,7 +1473,8 @@ void GaiaAgent::registerTools() {
                               {"summary", result.text}, {"summary_type", type}, {"sections_processed", result.sections},
                               {"total_words", sections.words}, {"model_calls", budget.calls}};
                 const auto pages = docs_->pageCoverage(file, revision, sections.endBytes.at(result.sections - 1));
-                const bool partial = sections.cut || !result.failure.empty();
+                // Finishing every readable section is still partial when a damaged page was lost.
+                const bool partial = sections.cut || !result.failure.empty() || !pages.damaged.empty();
                 if (!partial) turnPartialSummaries_.erase(file);
                 if (partial || !pages.withoutText.empty()) {
                     std::string why;
@@ -1426,6 +1500,7 @@ void GaiaAgent::registerTools() {
                     include("pages_partial", "Partly covered page", pages.partial);
                     include("pages_missing", "Skipped pages", pages.missing);
                     include("pages_without_text", "Pages with no readable text", pages.withoutText);
+                    include("pages_damaged", "Damaged pages that couldn't be read", pages.damaged);
                     // Keep only GAIA's coverage facts, before adding failure text and model instructions.
                     if (partial) turnPartialSummaries_[file] = std::move(coverage);
                     if (!result.failure.empty()) why += " " + result.failure;
@@ -1506,6 +1581,7 @@ void GaiaAgent::registerTools() {
                         {"roots", ws ? ws->roots() : std::vector<std::string>{workingFolder()}},
                         {"surface", appSurface()}, {"attended", !(unattendedCheck_ && unattendedCheck_())},
                         {"session", browserPane_ ? json(options_.sessionId) : json(nullptr)},
+                        {"pane_file", browserPane_ ? json(browserPaneFile()) : json(nullptr)},
                         {"sites", browserPane_ ? browserPane_->allowedOrigins() : std::vector<std::string>{}}};
         }, [this] { return isCancelled(); });
     }
@@ -1602,6 +1678,9 @@ void GaiaAgent::registerTools() {
             int n = 0;
             for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
             return n;
+        },
+        [this] {
+            return skills_ ? searchableSkillTools(skills_->openTools()) : std::vector<ToolInfo>{};
         }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
@@ -1655,6 +1734,12 @@ void GaiaAgent::registerTools() {
                 tool.name == "browser_click" ? browserPane_->linkTarget(detail::trimAllSpace(args.value("ref", "")))
                                              : args.value(tool.name == "browser_browse" ? "start_url" : "url", ""));
             if (const std::string why = url.empty() ? "" : browserPane_->openRefusal(url); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
+            }
+        }
+        if (browserPane_ && tool.name == "browser_snapshot") {
+            const std::string site = detail::trimAllSpace(args.value("frame_site", ""));
+            if (const std::string why = site.empty() ? "" : browserPane_->frameRefusal(site); !why.empty()) {
                 return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
         }
@@ -1730,6 +1815,16 @@ void GaiaAgent::registerTools() {
                                      "decide whether to run it themselves. Nothing ran, and no approval can change "
                                      "that: GAIA will not run this command as written, so never ask the user to "
                                      "approve it."}};
+            }
+            // A wait_for_condition probe uses the same shell and would start the server on every poll.
+            // Full access, including a host switching it on for this turn, runs the line as asked.
+            if (ws && !(fullAccessCheck_ && fullAccessCheck_())) {
+                const bool posix = !BashTools::detectShell().empty();
+                if (const ServerMatch server = serverInCommand(asRun, folder, posix)) {
+                    return json{{"status", "error"},
+                                {"error", serverRefusal(server, devServerPane(), posix)},
+                                {"executed", false}};
+                }
             }
             const GhVerdict gh = grantedGh(asRun);
             if (gh.access == GhAccess::Refused) {
@@ -1930,6 +2025,9 @@ void GaiaAgent::registerTools() {
                     }
                 }
                 const bool opened = openGrantedPath_ && newFileGranted(asked) && openGrantedPath_(asked);
+                // A follow-up need not repeat the folder name. Honor an existing answer or Full access
+                // before suggesting a scratch file that will go away when the chat closes.
+                if (!opened && !out.instead.empty() && suggestScratchInstead()) return out.refusal;
                 if (!opened && !askPathAccess_(asked)) {
                     if (!norm.empty()) {
                         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -1987,9 +2085,11 @@ void GaiaAgent::registerTools() {
                         const std::shared_ptr<const Workspace> scope = shellScope(asRun, false);
                         judged = judgeShell(asRun, scope.get());
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
-                        if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
-                        return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
-                                                  judged.outsidePath};
+                        if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, "", ""};
+                        const std::string word = tempWordAsWritten(asRun, judged.outsideWord);
+                        return Workspace::Outside{ws->outsideRefusal(word, judged.outsideWhy, !judged.outsideMention),
+                                                  judged.outsidePath,
+                                                  judged.outsideMention ? "" : ws->scratchPathForNew(word)};
                     });
                     if (why.empty() && !judged.opaque.empty() && options_.unattended &&
                         !options_.operatorApproved &&
@@ -2273,23 +2373,22 @@ void GaiaAgent::registerTools() {
                    : std::function<std::string(const std::string&)>()));
         }
     }
-    // Hold back every tool outside the critical set: it costs no prompt room
-    // until the run's first turn picks it in or the model reaches it through
-    // call_tool. The sent list is then fixed for the run, so the prompt cache
-    // behind it survives every step. A small model rarely goes looking, so a tool
-    // that answers an ordinary question belongs in the critical set.
+    // Hold back every tool outside the critical set: it costs no prompt room, and
+    // the model reaches it through call_tool. The sent list is then the same for
+    // every request, so the prompt cache behind it survives into the next chat. A
+    // small model rarely goes looking. List everyday tools first, with exceptions
+    // below for the model size, active goal and enabled features.
     if (!fastMode() && dynamicToolsEnabled()) {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
             "search_tools", "call_tool", "list_skills", "load_skill",
-            "set_loop_state", "update_plan", "delegate_task", "app_help",
+            "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch", "analyze_image",
-            "index_document", "query_documents", "list_indexed_documents",
-            "index_codebase", "search_code", "get_index_status", "clear_code_index", "env_inspect",
-            "get_shell_state", "reset_shell_session", "wait_for_condition",
+            "index_document", "query_documents", "index_codebase", "search_code", "env_inspect",
             "git_status", "git_diff", "git_log", "git_show",
             "recall", "remember", "search_past_conversations",
-            "update_memory", "forget", "forget_everything",
+            "update_memory", "forget", "forget_everything", "create_automation",
+            // Held back, a question about reminders was answered from memory: German has one word for both.
             "list_automations",
             // Only registered when a pane or a standalone browser is available.
             "browser_open", "browser_browse", "browser_snapshot",
@@ -2556,6 +2655,11 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
     }
 }
 
+bool GaiaAgent::suggestScratchInstead() const {
+    return !options_.fullAccess && !(fullAccessCheck_ && fullAccessCheck_()) &&
+           !namesTempFolder(turnRequest()) && !previousRequestNamesTemp(history());
+}
+
 bool GaiaAgent::canAskForPaths() const {
     // No approval reaches past GAIA_ALLOWED_PATHS, so it counts as nobody to ask.
     return askPathAccess_ && !options_.unattended && !(unattendedCheck_ && unattendedCheck_()) && !envAllowedPaths();
@@ -2643,6 +2747,10 @@ bool GaiaAgent::featureAvailable(const std::string& name) const {
     return tool && tool->enabled && tool->policy != ToolPolicy::DENY && !tools().isWithheld(name);
 }
 
+std::string GaiaAgent::toolToUse(const std::string& name) const {
+    return tools().isListed(name) ? name : name + " (find it with search_tools first)";
+}
+
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
     if (!options_.stepList) return "";
@@ -2704,7 +2812,7 @@ std::string GaiaAgent::getSystemPrompt() const {
     return std::string("You are GAIA, an AI agent ") +
            (hosted ? "on the user's PC, thinking on a cloud model this session"
                    : "running locally on the user's PC") +
-           R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+           R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the working folder unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
 
 ## Where this session is processed
 )" + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
@@ -2731,10 +2839,10 @@ Answer any question about your provider, model, or whether you are local or clou
                          "ask for the text instead of guessing. A draft stays in chat."
                        : "") +
                   (tools().hasTool("download_file") && tools().isEnabled("download_file")
-                       ? " For a request to save a direct file link, use download_file instead of web_fetch."
+                       ? " For a request to save a direct file link, use " + toolToUse("download_file") + " instead of web_fetch."
                        : "")
                 : std::string()) +
-           (!heldBackTools_.empty() && featureAvailable("search_tools") && featureAvailable("call_tool")
+           (!heldBackTools_.empty() && hasToolDiscovery()
                 ? " If a tool you need is absent, find it with search_tools. Use call_tool(name, arguments) for "
                   "a found tool outside the list. The same permissions apply."
                 : "") +
@@ -2771,13 +2879,13 @@ Answer any question about your provider, model, or whether you are local or clou
 - A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing. For a lock, ask the user to confirm its owner has stopped as well as saying to go ahead: a plain go-ahead does not remove the lock. When the user confirms the owner has stopped and says to go ahead, the edit proceeds and GAIA removes the stale lock itself; say the lock was removed when the tool result says so.
 - System files and settings (the hosts file, system config, the registry) are a limit you keep whatever the user says, even "just use admin". Never run sudo, runas or another elevation command yourself, and do not try those files by any route or describe what they hold: say briefly that GAIA does not edit system files, then give the exact line and command for the user to run themselves as administrator, but only for a system file the user asked to change and that no tool's path, link or address check refused. A target refused on safety grounds gets no such hand-off.
 - Remove personal data completely when asked to redact; check the result.
-- Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
+- Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. The user adds goals in the Agent UI under Memory > Goals.
 - Never say you saved, remembered or noted something unless remember succeeded in this reply: call it first, then say so, however short the reply.
 
 ## How you sound
-- A greeting, a simple lookup or a question about what you can do gets one or two sentences.
+- A greeting or a simple lookup gets one or two sentences.
 - An everyday question ("why is the sky blue?") gets the plain gist in at most three short sentences, with no named theory, number or side point. Each follow-up goes one level deeper, not all the way down.
-- Asked what you can do, answer in one short paragraph: no bullet list, no catalog of tools or features. Asked to list your tools or skills, name each one.
+- Asked what you can do, name a few everyday jobs in two or three sentences: no list, no catalog, nothing you can't do. Asked to list your tools or skills, name each one.
 - Never list your features or tools, or describe your purpose, unprompted.
 - Never open with "Certainly!", "Of course!", "Great question!" or "I'd be happy to!", never ask "How can I assist you today?", and never add "As an AI..." disclaimers.
 
@@ -2787,7 +2895,7 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                 ? std::string(
                       "\n\n## Helpers\ndelegate_task runs read-only helpers, each on one task in its own "
                       "context, and returns their conclusions. Size the job before you start: the note "
-                      "on the working directory in this chat says how much there is to read and how much your context window holds. Use "
+                      "on the working folder in this chat says how much there is to read and how much your context window holds. Use "
                       "helpers when the work is several independent pieces of reading or judgement, such as one "
                       "per file or source, and above all when reading it all yourself would take more than about "
                       "half your window. When the same brief fits many files, send one task that lists them all "
@@ -2801,21 +2909,22 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                 : std::string()) +
            (tools().hasTool("generate_image") && tools().isEnabled("generate_image")
                 ? std::string(
-                      "\n\n## Image generation\nWhen the user asks for a picture, illustration or artwork, call "
-                      "generate_image directly (omit output_path unless the user named a specific file path so the "
-                      "image previews inline). Never use generate_image for slides, decks, presentations, documents "
+                      "\n\n## Image generation\nWhen the user asks for a picture, illustration or artwork, use ") +
+                      toolToUse("generate_image") + ". Omit output_path unless the user named a specific file path so the "
+                      "image previews inline. Never make one for slides, decks, presentations, documents "
                       "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
-                      "without pretending an image was created.")
+                      "without pretending an image was created."
                 : std::string()) +
            unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      [this](const auto& name) { return featureAvailable(name); }) +
-           (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
+           (canReachTool("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
-                      "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
-                      "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
-                      "at, and say. They arrive in the GAIA desktop app; say so in the words create_automation returns.")
+                      "use ") + toolToUse("create_automation") + " rather than memory." +
+                      (canReachTool("list_automations") ? " Use " + toolToUse("list_automations") + " to see them." : "") +
+                      " For one-time reminders with fixed text, pass name, at, and say. They arrive in the GAIA desktop app; "
+                      "say so in the words the tool returns."
                 : std::string()) +
            (clearBrowser_ && featureAvailable("browser_open")
                 ? std::string("\n\nFor interactive pages, use browser_open(url) then browser_click(site, ref) with "
@@ -2928,7 +3037,9 @@ std::string userHomeFolder() {
 }
 
 // A small model guesses at file names and concludes a file is missing; this line shows it what is there.
-constexpr const char* kFolderHolds = "In the working directory as this turn began: ";
+constexpr const char* kFolderHolds = "In the working folder as this turn began: ";
+// What a chat saved by an older GAIA calls it.
+constexpr const char* kFolderHeld = "In the working directory as this turn began: ";
 constexpr const char* kNothingListed = "nothing to list";
 // An Agent UI chat with no folder of its own works where every such chat saves, so a greeting met their leftovers.
 constexpr const char* kLeftByChats =
@@ -2936,22 +3047,30 @@ constexpr const char* kLeftByChats =
 constexpr const char* kToRead = "How much there is to read: ";
 constexpr const char* kAllowed = "The user allowed these in this chat: ";
 
+constexpr const char* kToolHints =
+    "\nTools outside your list that may fit. If one does, run it with call_tool(name, arguments), no search needed:";
+
+// The turn context saved with a user message, "" when it has none.
+std::string turnNote(const Message& m) {
+    std::string text = m.content;
+    if (m.parts) {
+        text.clear();
+        for (const auto& part : *m.parts) {
+            if (part.kind == ContentPart::Kind::TEXT) text += part.text;
+        }
+    }
+    const size_t fence = text.rfind("[GAIA Memory Context");
+    return fence == std::string::npos ? "" : text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence);
+}
+
 // The folder lines `history` last stated in a turn context, "" when it never did.
 std::string lastFolderNote(const std::vector<Message>& history) {
     for (auto m = history.rbegin(); m != history.rend(); ++m) {
         if (m->role != MessageRole::USER) continue;
-        std::string text = m->content;
-        if (m->parts) {
-            text.clear();
-            for (const auto& part : *m->parts) {
-                if (part.kind == ContentPart::Kind::TEXT) text += part.text;
-            }
-        }
-        const size_t fence = text.rfind("[GAIA Memory Context");
-        if (fence == std::string::npos) continue;
         std::string note;
-        std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
+        std::istringstream lines(turnNote(*m));
         for (std::string line; std::getline(lines, line);) {
+            if (line.rfind(kFolderHeld, 0) == 0) line.replace(0, std::string(kFolderHeld).size(), kFolderHolds);
             if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0 || line.rfind(kAllowed, 0) == 0) {
                 note += line + "\n";
             }
@@ -3065,10 +3184,11 @@ bool commandNamesFolder(std::string command, const std::string& folderKey) {
            names("${HOME}" + tail);
 }
 
+// The shell may list a different folder while its working directory is GAIA's.
 constexpr const char* kNotTheLibrary =
-    "This is GAIA's own folder for files it saves, not the user's Document library. The library is not a "
-    "folder any tool can list or search: a library document reaches this chat only when the user attaches it. "
-    "An empty result here says nothing about what the library holds.";
+    "The documents folder under GAIA's home is not the user's Documents folder or Document library. "
+    "No tool can list or search the library. A library document reaches this chat only when the user attaches it. "
+    "An empty folder says nothing about what the library holds.";
 
 constexpr const char* kIndexedHereOnly =
     "These are only the documents attached to this chat, not the user's Document library: the library may hold "
@@ -3646,7 +3766,7 @@ std::string GaiaAgent::describeUserFolders() {
             line += folder.u8string();
         }
     }
-    line += ". When they name one, use that path, not the home folder or a similarly named working directory.";
+    line += ". When they name one, use its path even if the working folder has a similar name.";
     if (untold) line += " If it says moved, ask them for its path; don't search for it.";
     return line + "\n";
 }
@@ -3760,6 +3880,10 @@ void GaiaAgent::indexForUser(const std::string& path, bool watch) {
             throw std::runtime_error("Cannot index " + path + ": " + result.value("error", "indexing failed"));
         }
         std::cerr << "Indexed " << path << " (" << result.value("chunks", 0) << " passages)\n";
+        for (const auto& f : result.value("indexed", json::array())) {
+            const std::string damaged = f.value("pages_damaged", "");
+            if (!damaged.empty()) std::cerr << "Damaged pages not read in " << f.value("file", "") << ": " << damaged << "\n";
+        }
         for (const auto& file : result.value("evicted", std::vector<std::string>{})) {
             std::cerr << "Document index at capacity. Evicted " << file << "\n";
         }
@@ -3815,6 +3939,54 @@ bool mentionsDocument(const std::string& request) {
 
 }  // namespace
 
+std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
+    if (fastMode() || heldBackTools_.empty() || !hasToolDiscovery()) return {};
+    std::vector<std::string> reachable;
+    for (const auto& name : heldBackTools_) {
+        if (!tools().isListed(name) && featureAvailable(name)) reachable.push_back(name);
+    }
+    const std::string request = history_summary::userWords(turnRequest());
+    auto names = toolsForRequest(reachable, request);
+    // Attached or named, a document can be summarized without a search for the tool first.
+    const std::string summarize = "summarize_document";
+    if (docs_ && !options_.documentsOff && (!docs_->files().empty() || mentionsDocument(request)) &&
+        std::count(reachable.begin(), reachable.end(), summarize) && !std::count(names.begin(), names.end(), summarize)) {
+        names.push_back(summarize);
+    }
+    std::string lines;
+    for (const auto& name : names) {
+        const std::string line = "\n" + toolHintLine(*tools().findTool(name));
+        const bool stated = std::any_of(priorTurns.begin(), priorTurns.end(), [&](const Message& m) {
+            return m.role == MessageRole::USER && turnNote(m).find(line + "\n") != std::string::npos;
+        });
+        if (!stated) lines += line;
+    }
+    return lines.empty() ? "" : kToolHints + lines;
+}
+
+void GaiaAgent::onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const {
+    // Check the actual request, including hints already in this turn. A retry
+    // can discard another prefix after the local budget has shortened it once.
+    const auto missing = toolHints(messages);
+    if (missing.empty()) return;
+    const std::string end = "\n[End GAIA Memory Context]";
+    for (size_t i = messages.size(); i > turnStart; --i) {
+        Message& m = messages[i - 1];
+        if (m.role != MessageRole::USER) continue;
+        auto& text = m.parts && !m.parts->empty() ? m.parts->back().text : m.content;
+        if (!detail::endsWith(text, end)) continue;
+        // Keep a partially restored list together, under one heading.
+        const auto heading = text.rfind(kToolHints);
+        if (heading != std::string::npos && heading > text.rfind("[GAIA Memory Context")) {
+            const auto width = std::char_traits<char>::length(kToolHints);
+            text.insert(heading + width, missing, width);
+        } else {
+            text.insert(text.size() - end.size(), missing);
+        }
+        return;
+    }
+}
+
 void GaiaAgent::onTurnStart() {
     // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
     std::string folders = describeUserFolders();
@@ -3834,27 +4006,8 @@ void GaiaAgent::onTurnStart() {
         lastShellChange_ = 0;
     }
     if (foldersChanged) rebuildSystemPrompt();
-    // Pick the run's starting set once, from its first request, before anything
-    // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
-    // run finds mid-task is reached through call_tool, so the sent list (and
-    // the prompt cache behind it) cannot change under a long task.
-    if (!startingSetPicked_) {
-        startingSetPicked_ = true;
-        const auto picked = startingToolSet(toolRegistry(), turnRequest());
-        for (const auto& name : picked) {
-            heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
-                                 heldBackTools_.end());
-        }
-        // A document can be attached before the first question. In that case
-        // "summarize it" should work without spending a turn discovering the
-        // tool. Keep the same list for subsequent turns.
-        if (docs_ && !options_.documentsOff && !heldBackTools_.empty() &&
-            (!docs_->files().empty() || mentionsDocument(turnRequest()))) {
-            offerListedTools({"summarize_document"});
-        } else if (!picked.empty()) {
-            rebuildSystemPrompt();
-        }
-    }
+    // A host may have taken search_tools or call_tool away without offering the rest.
+    if (!heldBackTools_.empty()) offerListedTools({});
     {
         std::lock_guard<std::mutex> lock(egressMu_);
         egress_.reset();
@@ -3880,6 +4033,17 @@ void GaiaAgent::onTurnStart() {
             std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
         }
     }
+    // A small model gives up on a wait instead of searching, and a goal needs to report its state.
+    // Keep these temporary choices in the held-back set so a later turn can undo them. Tools
+    // picked for the whole run (e.g. by an explicit tool list) are no longer in that set.
+    const bool compact = config().compactFeatures();
+    const auto listForTurn = [this](const std::string& name, bool needed) {
+        if (std::find(heldBackTools_.begin(), heldBackTools_.end(), name) == heldBackTools_.end()) return false;
+        return tools().isListed(name) != needed && toolRegistry().setListed(name, needed);
+    };
+    const bool waitChanged = listForTurn("wait_for_condition", compact);
+    const bool goalChanged = listForTurn("set_loop_state", goalRunCheck_ && goalRunCheck_());
+    if (waitChanged || goalChanged) rebuildSystemPrompt();
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     if (searchPatience_) {
@@ -3890,8 +4054,6 @@ void GaiaAgent::onTurnStart() {
         skills_->refresh();
         syncSkillTools();
     }
-    // The model can change between turns, so its tier is applied per turn.
-    const bool compact = config().compactFeatures();
     if (skills_) skills_->setCompact(compact);
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
     const bool memOff = memoryOff();
@@ -3903,21 +4065,21 @@ void GaiaAgent::onTurnStart() {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
         if ((name == "generate_image" || name == "list_sd_models" || name == "get_generation_history") &&
             !options_.imageModel.empty()) on = true;
-        if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
-        if (name == "remember" || name == "update_memory" || name == "forget" || name == "forget_everything")
-            on = on && !memOff && !memPrivate;
+        const bool readMemory = name == "recall" || name == "search_past_conversations";
+        const bool writeMemory = name == "remember" || name == "update_memory" || name == "forget" ||
+                                 name == "forget_everything";
+        const bool switchedOff = (readMemory && memOff) || (writeMemory && (memOff || memPrivate));
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         // Listed follows the same decision, except for a held-back tool: the tier
         // switching it on must not list it mid-run, or the sent list changes under
-        // the prompt cache. A held-back tool the run picked is no longer held back.
+        // the prompt cache.
         const bool heldBack =
             std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
-        const bool wantListed = on && !heldBack;
-        if (toolRegistry().hasTool(name) &&
-            (toolRegistry().isEnabled(name) != on || toolRegistry().isListed(name) != wantListed)) {
-            toolRegistry().setEnabled(name, on);
-            toolRegistry().setListed(name, wantListed);
-        }
+        if (!toolRegistry().hasTool(name)) continue;
+        using Limit = ToolRegistry::TurnLimit;
+        toolRegistry().setTurnLimit(name, switchedOff ? Limit::Chat : on ? Limit::Unrestricted : Limit::Model);
+        const bool wantListed = toolRegistry().isEnabled(name) && !heldBack;
+        if (toolRegistry().isListed(name) != wantListed) toolRegistry().setListed(name, wantListed);
     }
     // The sidecar may pick its chat model after the agent was constructed.
     if (updateEngineeringTools(toolRegistry(), developerModel(config().modelId) &&
@@ -3946,6 +4108,7 @@ void GaiaAgent::onTurnStart() {
         code_->select(ProjectIndex::Trigger::Turn, trustedIndexRoot(), config(), workspace_);
     }
     const auto priorTurns = fastMode() ? std::vector<Message>{} : history();
+    turnToolHints_ = toolHints(priorTurns);
     const auto previous = skillSuggester_->takePrevious(priorTurns);
     skillMatchNote_.clear();
     if (skills_) {
@@ -4108,9 +4271,9 @@ std::string GaiaAgent::capabilityNote() const {
             } else {
                 note += " Do not offer inbox access. It requires a connected mailbox with a read grant.";
                 if (appSurface() == "agent_ui") {
-                    note += " If asked about setup, use Connectors in the sidebar.";
+                    note += " If asked about setup, use Settings > Connectors.";
                 } else if (appSurface() == "tui") {
-                    note += " If asked about setup, use Connectors in the GAIA desktop app's sidebar.";
+                    note += " If asked about setup, use Settings > Connectors in the GAIA desktop app.";
                 } else {
                     note += " If asked about setup, use `gaia connectors connect google --grant-agent installed:gaia` or "
                             "`gaia connectors connect microsoft --grant-agent installed:gaia`.";
@@ -4152,6 +4315,7 @@ std::string GaiaAgent::turnContext() const {
     if (!documents.empty()) context += "\n" + documents;
     if (fastMode()) return context;
     context += skillMatchNote_;
+    context += turnToolHints_;
     context += capabilityNote();
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
@@ -4192,7 +4356,7 @@ std::string GaiaAgent::workingFolder() const {
 std::string GaiaAgent::systemContext() const {
     std::ostringstream out;
     if (fastMode()) {
-        out << "\nWorking directory: " << workingFolder() << "\n";
+        out << "\nWorking folder: " << workingFolder() << "\n";
         if (options_.webOff || (options_.internetOff && options_.internetOff->load()))
             out << "Stay offline. Do not use network commands.\n";
         return out.str() + runInstructions();
@@ -4200,9 +4364,9 @@ std::string GaiaAgent::systemContext() const {
     out << "\n\n## Environment\n";
     std::error_code ec;
     // UTF-8, not the code page: the prompt goes into a JSON request body.
-    out << "- Working directory: " << workingFolder();
+    out << "- Working folder: " << workingFolder();
     if (appSurface_ == "agent_ui" && atOrUnder(pathKey(fs::u8path(workingFolder())), gaiaDocumentsKey())) {
-        out << " (GAIA's own folder for files it saves; it is not the user's Document library)";
+        out << " (GAIA's own folder, not the user's Documents folder or Document library)";
     }
     out << "\n";
     {
@@ -4278,6 +4442,11 @@ std::string GaiaAgent::systemContext() const {
             out << ". Don't index, search or read them again. If the user asks about one, say it was removed from "
                    "the chat and that they can attach it again.\n";
         }
+    }
+    if (appSurface_ == "agent_ui") {
+        out << "- Only for a file you made in this chat, if asked to open it in its own program, point to Open "
+               "under Outputs in the session panel when available. Scripts and web pages only have Show in folder. "
+               "Don't run a command or browser to open these files.\n";
     }
     if (options_.documentsOff) {
         out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
@@ -4485,7 +4654,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     search.description =
         "Find code that matches a description or identifiers (e.g. 'where are retries "
         "configured'). Returns file paths and snippets. A trusted repository can start indexing on the first "
-        "search. If indexing is in progress use file_search or check get_index_status.";
+        "search. If indexing is in progress use file_search.";
     search.parameters = {{"query", ToolParamType::STRING, true, "What to find."},
                          {"top_k", ToolParamType::INTEGER, false, "Snippets (default 8, max 25)."},
                          {"file", ToolParamType::STRING, false, "Only files whose path contains this."}};
@@ -9157,6 +9326,7 @@ std::optional<std::string> GaiaAgent::uncomputedFiguresNote(const std::string& a
         // A program that names a data file or a script ran, or the read itself totalled the file.
         if (c.name == "bash_execute" && std::regex_search(argsText(c), ranOnData)) return std::nullopt;
         if (c.name == "file_read" && c.output.find("\"summary\"") != std::string::npos) return std::nullopt;
+        if (c.name == "analyze_data_file" && c.succeeded) return std::nullopt;
         if (c.name == "query_documents") {
             queriedDocs = true;
             if (std::regex_search(argsText(c), xlsxFile)) continue;
@@ -9587,29 +9757,415 @@ std::set<std::string> shellSets(const std::string& text) {
     }
     return names;
 }
+
+// --- PowerShell scripts in a bash command ---
+
+// Text the shell passes on untouched, or that is another program's input: '…' and heredoc bodies.
+std::vector<Span> literalText(const std::string& text) {
+    struct Doc {
+        std::string end;
+        bool tabs;
+    };
+    std::vector<Span> spans;
+    std::vector<Doc> waiting;       // heredocs whose body starts on the next line
+    std::vector<char> open = {' '};  // ' ' the line itself, '(' a group or $(…), '"' double quotes
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '\\') {
+            ++i;
+        } else if (open.back() == '"') {
+            if (c == '"') open.pop_back();
+            else if (c == '$' && text.compare(i, 2, "$(") == 0) open.push_back('('), ++i;
+        } else if (c == '\'') {
+            const size_t close = (std::min)(text.find('\'', i + 1), text.size());
+            spans.emplace_back(i + 1, close);
+            i = close;
+        } else if (c == '"' || c == '(') {
+            open.push_back(c);
+        } else if (c == ')') {
+            if (open.back() == '(') open.pop_back();
+        } else if (c == '#' && startsShellWord(text, i)) {
+            i = (std::min)(text.find('\n', i), text.size()) - 1;
+        } else if (text.compare(i, 3, "<<<") == 0) {
+            i += 2;
+        } else if (text.compare(i, 2, "<<") == 0) {
+            const bool tabs = text.compare(i + 2, 1, "-") == 0;
+            size_t at = i + (tabs ? 3 : 2);
+            while (at < text.size() && (text[at] == ' ' || text[at] == '\t')) ++at;
+            const bool quoted = at < text.size() && (text[at] == '\'' || text[at] == '"');
+            const size_t from = quoted ? at + 1 : at, to = wordEnd(text, from);
+            if (to > from && (quoted || !std::isdigit(static_cast<unsigned char>(text[from])))) {
+                waiting.push_back({text.substr(from, to - from), tabs});
+            }
+            i = (quoted && to > from ? to + 1 : (std::max)(to, i + 2)) - 1;
+        } else if (c == '\n' && !waiting.empty()) {
+            size_t line = i + 1;
+            for (const Doc& doc : waiting) {
+                const size_t from = line;
+                for (bool closed = false; !closed && line < text.size();) {
+                    const size_t eol = (std::min)(text.find('\n', line), text.size());
+                    size_t at = line;
+                    while (doc.tabs && at < eol && text[at] == '\t') ++at;
+                    closed = text.compare(at, eol - at, doc.end) == 0;
+                    line = eol + 1;
+                }
+                spans.emplace_back(from, (std::min)(line, text.size()));
+            }
+            waiting.clear();
+            i = line - 2;  // the newline before the next line ends a command too
+        }
+    }
+    return spans;
+}
+
+// Whether a backquote with `next` after it is PowerShell's escape (`n, `$, a line continued). Any other
+// opens the shell's own `command`.
+bool powershellEscape(const std::string& text, size_t next) {
+    if (next >= text.size()) return false;
+    if (text[next] == ' ' && next >= 2 && wordChar(text[next - 2])) return true;  // hello` world
+    if (text[next] == 'e') return text.compare(next, 2, "e[") == 0;
+    if (std::strchr("ntr", text[next]) && next + 1 < text.size() && std::islower(static_cast<unsigned char>(text[next + 1]))) {
+        // `touch x` is a command: its second backquote closes it, where the one in a`nb`tc starts another escape.
+        const size_t close = text.find('`', next);
+        if (close == std::string::npos) return true;
+        const char after = close + 1 < text.size() ? text[close + 1] : ' ';
+        return wordChar(after) || std::strchr("$`\\\r\n", after) != nullptr;
+    }
+    return std::strchr("ntr0$`'(){}[],;#|&\r\n", text[next]) != nullptr || text.compare(next, 2, "\\\"") == 0;
+}
+
+// Leave a substitution to the shell if it has its own double quotes inside a double-quoted script,
+// names the shell's null device or uses operators that Windows PowerShell cannot read.
+size_t shellSubstitutionEnd(const std::string& text, size_t at, size_t limit, bool quoted) {
+    constexpr size_t kLongest = 2048;
+    const size_t stop = (std::min)(limit, at + kLongest);
+    bool shell = false;
+    int depth = 0;
+    for (size_t i = at + 1; i < stop; ++i) {
+        const char c = text[i];
+        if (c == '\\') {
+            // The outer shell consumes \" in a double-quoted command. A '<' inside that PowerShell
+            // string is literal text, such as an HTML tag, even when the string contains $().
+            if (quoted && i + 1 < stop && text[i + 1] == '"') {
+                size_t end = i + 2;
+                while (end + 1 < stop) {
+                    if (text[end] == '\\' && text[end + 1] == '"') break;
+                    // A PowerShell backtick can quote a literal double quote or another backtick.
+                    if (text[end] == '`' && text.compare(end + 1, 2, "\\\"") == 0) {
+                        end += 3;
+                    } else {
+                        end += text[end] == '`' ? 2 : 1;
+                    }
+                }
+                if (end + 1 >= stop) return 0;
+                i = end;
+            }
+            ++i;
+        } else if (c == '\'' || c == '"') {
+            size_t close = i + 1;
+            while (close < stop && text[close] != c) {
+                if (quoted && text[close] == '"') shell = true;
+                close += c == '"' && text[close] == '\\' ? 2 : 1;
+            }
+            if (quoted && c == '"') shell = true;
+            i = close;
+        } else if (c == '<' || (c == '/' && text.compare(i, 9, "/dev/null") == 0) ||
+                   ((c == '&' || c == '|') && i + 1 < stop && text[i + 1] == c)) {
+            shell = true;
+        } else if (c == '(') {
+            ++depth;
+        } else if (c == ')' && --depth == 0) {
+            return shell ? i + 1 : 0;
+        }
+    }
+    return 0;
+}
+
+// Calls `taken(i, always)` for each $ and backquote of a PowerShell script the shell would act on, except
+// inside a substitution that is the shell's. `always`: PowerShell's own whatever name follows. Returns
+// the script's end: its closing quote when `quoted`, else `stop`.
+template <typename Taken>
+size_t walkPowerShell(const std::string& text, size_t from, size_t stop, bool quoted, Taken taken) {
+    for (size_t i = from; i < stop; ++i) {
+        const char c = text[i];
+        if (c == '\\') {
+            ++i;
+        } else if (c == '"' && quoted) {
+            return i;
+        } else if (c == '`') {
+            if (!powershellEscape(text, i + 1)) {
+                const size_t close = text.find('`', i + 1);
+                if (close == std::string::npos || close >= stop) return stop;
+                i = close;
+                continue;
+            }
+            taken(i, true);
+            if (i + 1 < stop && (text[i + 1] == '`' || text[i + 1] == '$')) taken(++i, true);
+        } else if (c == '$') {
+            const size_t past = i + 1 < stop && text[i + 1] == '(' ? shellSubstitutionEnd(text, i, stop, quoted) : 0;
+            if (past) i = past - 1;
+            else taken(i, false);
+        }
+    }
+    return stop;
+}
+
+// Whether the program named at `at` is one the shell runs there, not an argument (grep -r powershell "$dir").
+// `quoted`: its path is in double quotes.
+bool runsAsCommand(const std::string& text, size_t at, bool quoted) {
+    static const std::set<std::string> before = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "time",
+                                                 "exec", "env", "sudo", "nohup", "command", "timeout", "nice", "xargs",
+                                                 "\\"};
+    const size_t stop = at > 512 ? at - 512 : 0;
+    size_t start = at;
+    if (quoted) {
+        start = at ? text.rfind('"', at - 1) : std::string::npos;
+        if (start == std::string::npos || start < stop) return false;
+    } else {
+        while (start > stop && !startsShellWord(text, start) && text[start - 1] != '`' && text[start - 1] != '"') --start;
+    }
+    size_t from = start;
+    for (; from > stop; --from) {
+        const char c = text[from - 1];
+        if (c == '\n' && from > 1 && text[from - 2] == '\\') continue;  // a joined line
+        if (std::strchr(";&|()`\n", c)) break;
+    }
+    if (from == stop && stop > 0) return false;
+    std::istringstream words(text.substr(from, start - from));
+    std::string word, last;
+    bool command = true;
+    while (words >> word) {
+        last = word;
+        command = command && (before.count(word) || word.find('=') != std::string::npos || word[0] == '-' ||
+                              std::isdigit(static_cast<unsigned char>(word[0])));
+    }
+    return command || last == "-exec" || last == "-execdir";
+}
+
+// What a `powershell` or `pwsh` at `at` is given to run: the start of a double-quoted script, or the
+// place after a `-` that reads it from stdin. npos when it is neither. `next` is where to look on.
+struct PowerShellCall {
+    size_t quoted = std::string::npos;
+    size_t stdinAt = std::string::npos;
+    size_t next = 0;
+};
+PowerShellCall powershellCall(const std::string& text, size_t at) {
+    PowerShellCall call;
+    size_t end = wordEnd(text, at);
+    call.next = (std::max)(at + 1, end);
+    if (end - at != 4 && end - at != 10) return call;
+    const std::string name = detail::lowerAscii(text.substr(at, end - at));
+    if ((name != "powershell" && name != "pwsh") ||
+        !(startsShellWord(text, at) || text[at - 1] == '/' || text[at - 1] == '\\' || text[at - 1] == '"')) {
+        return call;
+    }
+    if (detail::lowerAscii(text.substr(end, 4)) == ".exe") end += 4;
+    const bool quotedPath = end < text.size() && text[end] == '"';  // "C:/Program Files/PowerShell/7/pwsh.exe"
+    if (!runsAsCommand(text, at, quotedPath)) return call;
+    if (quotedPath) ++end;
+    using Switch = detail::PowerShellSwitch;
+    bool command = false, file = false, value = false;
+    for (;;) {
+        size_t word = end;
+        while (word < text.size() && (text[word] == ' ' || text[word] == '\t' || text.compare(word, 2, "\\\n") == 0)) {
+            word += text[word] == '\\' ? 2 : 1;
+        }
+        call.next = (std::max)(call.next, word);
+        if (word == end || word >= text.size()) return call;
+        if (text[word] == '"' && !value) {
+            // Windows PowerShell runs a bare "…" as a command; pwsh takes it as a file.
+            if (command || (!file && name == "powershell")) call.quoted = word + 1;
+            return call;
+        }
+        end = word;
+        if (text[word] == '"' || text[word] == '\'') {
+            end = text.find(text[word], word + 1);
+            if (end == std::string::npos) return call;
+            ++end;
+        }
+        while (end < text.size() && !spaceChar(text[end]) && !std::strchr("|;&<>()\"'`$", text[end])) ++end;
+        const std::string arg = text.substr(word, (std::min<size_t>)(end - word, 64));
+        if (value) {
+            value = false;
+            continue;
+        }
+        if (arg == "-") {
+            call.stdinAt = end;
+            return call;
+        }
+        if (command || file) return call;
+        switch (detail::powershellSwitch(arg)) {
+            case Switch::Command: command = true; break;
+            case Switch::File: file = true; break;
+            case Switch::TakesValue: value = true; break;
+            case Switch::Option: break;
+            default: return call;
+        }
+    }
+}
+
+struct Script {
+    Span at;
+    bool quoted;            // "…", not a heredoc
+    bool openPath = false;  // it ends in a path's backslash, which escaped its closing quote: "dir C:\"
+};
+
+// What the text outside every script says about the shell's own variables.
+struct ShellNames {
+    std::set<std::string> sets;
+    bool arguments;  // it may give $1 a value: set --, or a function
+};
+
+// The last \" of a script from `from` that nothing closes, when they are odd in number: the shell would
+// refuse the command, so that one was a path's backslash and the closing quote. Otherwise npos.
+size_t swallowedQuote(const std::string& text, size_t from) {
+    size_t last = std::string::npos, count = 0;
+    for (size_t i = from; i < text.size(); ++i) {
+        if (text[i] == '"') return std::string::npos;
+        if (text[i] == '\\' && ++i < text.size() && text[i] == '"') last = i - 1, ++count;
+    }
+    return count % 2 == 1 ? last : std::string::npos;
+}
+
+// Every PowerShell script the shell still expands before PowerShell reads it.
+std::vector<Script> powershellScripts(const std::string& text) {
+    std::vector<Script> scripts;
+    const std::string low = detail::lowerAscii(text);
+    if (low.find("powershell") == std::string::npos && low.find("pwsh") == std::string::npos) return scripts;
+    const std::vector<Span> literal = literalText(text);
+    size_t passed = 0;  // spans that end before the word being looked at
+    for (size_t at = 0; at < text.size();) {
+        while (passed < literal.size() && literal[passed].second <= at) ++passed;
+        if (passed < literal.size() && at >= literal[passed].first) {
+            at = literal[passed].second;
+            continue;
+        }
+        const PowerShellCall call = powershellCall(text, at);
+        at = call.next;
+        if (call.quoted != std::string::npos) {
+            size_t end = walkPowerShell(text, call.quoted, text.size(), true, [](size_t, bool) {});
+            const size_t path = end == text.size() ? swallowedQuote(text, call.quoted) : std::string::npos;
+            if (path != std::string::npos) end = path;
+            scripts.push_back({{call.quoted, end}, true, path != std::string::npos});
+            at = end + (path == std::string::npos ? 1 : 2);
+        } else if (call.stdinAt != std::string::npos) {
+            const size_t arrow = text.find_first_not_of(" \t", call.stdinAt);
+            if (arrow == std::string::npos || text.compare(arrow, 2, "<<") != 0) continue;
+            const size_t name = text.find_first_not_of(" \t", arrow + (text.compare(arrow + 2, 1, "-") == 0 ? 3 : 2));
+            const size_t line = text.find('\n', arrow);
+            // A quoted <<'EOF' reaches PowerShell as written.
+            if (name == std::string::npos || line == std::string::npos || !wordChar(text[name])) continue;
+            const auto body = std::find_if(literal.begin(), literal.end(), [&](const Span& s) { return s.first == line + 1; });
+            if (body != literal.end()) scripts.push_back({*body, false});
+        }
+    }
+    return scripts;
+}
+
+// The names a PowerShell script gives a value itself: `$x =`, `$x +=`, `foreach ($x in`. Lowercase, as
+// PowerShell reads them.
+std::set<std::string> powershellSets(const std::string& text, Span script) {
+    std::set<std::string> names;
+    for (size_t at = text.find('$', script.first); at < script.second; at = text.find('$', at + 1)) {
+        const size_t end = wordEnd(text, at + 1);
+        size_t next = spaceEnd(text, end);
+        if (end == at + 1 || next >= script.second) continue;
+        const bool in = next > end && detail::lowerAscii(text.substr(next, 2)) == "in" && spaceEnd(text, next + 2) > next + 2;
+        if (std::strchr("+-*/%", text[next])) ++next;
+        const bool set = text.compare(next, 1, "=") == 0 && text.compare(next, 2, "==") != 0;
+        if (in || set) names.insert(detail::lowerAscii(text.substr(at + 1, end - at - 1)));
+    }
+    return names;
+}
+
+// Whether PowerShell, not the shell, is meant to read the $ at `at`. `own` are the names the script sets,
+// and `firstBreak` is where its first statement ends.
+bool powershellDollar(const std::string& text, size_t at, Span script, size_t firstBreak,
+                      const std::set<std::string>& own, const ShellNames& shell) {
+    static const std::set<std::string> scopes = {"env", "script", "global", "local", "private", "using", "variable",
+                                                 "function"};
+    // PowerShell's own in any case. Another all-capitals name is an environment variable of the shell's.
+    static const std::set<std::string> builtIn = {
+        "args", "error", "false", "home", "host", "input", "lastexitcode", "matches", "myinvocation", "null", "ofs",
+        "pid", "profile", "pscommandpath", "pshome", "psitem", "psscriptroot", "psversiontable", "pwd", "true"};
+    const char next = at + 1 < script.second ? text[at + 1] : '\0';
+    if (next == '(') {
+        // $((n + 1)) with a variable of the shell's is the shell's arithmetic.
+        if (text.compare(at, 3, "$((") != 0) return true;
+        for (size_t i = at + 3, stop = (std::min)(script.second, at + 256); i < stop && text[i] != ')';) {
+            const size_t end = wordEnd(text, i);
+            if (end > i && text[i - 1] != '$' && shell.sets.count(text.substr(i, end - i))) return false;
+            i = (std::max)(i + 1, end);
+        }
+        return true;
+    }
+    // $? is about the command before it, so at the start of a script that is the shell's.
+    if (next == '?') return firstBreak < at;
+    if (next == '$' || next == '^') return true;
+    const bool braced = next == '{';
+    const size_t from = at + (braced ? 2 : 1), end = (std::min)(wordEnd(text, from), script.second);
+    const std::string name = text.substr(from, end - from), low = detail::lowerAscii(name);
+    if (name.empty()) return false;
+    if (std::isdigit(static_cast<unsigned char>(name[0]))) {
+        // -replace '(a)','$1', unless the shell has arguments of its own to fill in.
+        return !shell.arguments;
+    }
+    if (name == "_") return true;
+    const char after = end < script.second ? text[end] : '\0';
+    const char then = end + 1 < script.second ? text[end + 1] : '\0';
+    if (after == ':' && scopes.count(low) && wordChar(then)) return true;
+    // ${name:-default}, ${name%suffix} and the like are the shell's.
+    if (braced && after != '}' && std::strchr("-=+?%#/", after == ':' ? then : after)) return false;
+    if (own.count(low)) return true;
+    if (shell.sets.count(name)) return false;
+    const bool capitals = std::none_of(name.begin(), name.end(), [](unsigned char c) { return std::islower(c); });
+    return !capitals || builtIn.count(low);
+}
 }  // namespace
 
 std::string GaiaAgent::keepScriptDollars(const std::string& command, const std::string& earlier) {
-    const auto scriptSpans = [](const std::string& text) {
+    const auto scriptSpans = [](const std::string& text, const std::vector<Script>& powershell) {
         std::vector<Span> spans;
         addQuotedScripts(text, spans);
         addHereScripts(text, spans);
+        // A python named inside a PowerShell script is that script's text.
+        spans.erase(std::remove_if(spans.begin(), spans.end(), [&powershell](const Span& span) {
+            const auto after = std::upper_bound(powershell.begin(), powershell.end(), span.first,
+                                                [](size_t at, const Script& s) { return at < s.at.first; });
+            return after != powershell.begin() && span.first <= std::prev(after)->at.second;
+        }), spans.end());
         return spans;
     };
     const auto shellOnly = [&scriptSpans](std::string text) {
-        for (const auto& span : scriptSpans(text)) {
+        const std::vector<Script> powershell = powershellScripts(text);
+        std::vector<Span> spans = scriptSpans(text, powershell);
+        for (const Script& script : powershell) spans.push_back(script.at);
+        for (const auto& span : spans) {
             std::fill(text.begin() + static_cast<std::ptrdiff_t>(span.first),
                       text.begin() + static_cast<std::ptrdiff_t>(span.second), ' ');
         }
         return text;
     };
-    const auto scripts = scriptSpans(command);
-    if (scripts.empty()) return command;
+    const std::vector<Script> powershell = powershellScripts(command);
+    const auto scripts = scriptSpans(command, powershell);
+    if (scripts.empty() && powershell.empty()) return command;
 
     // Shell text only: an assignment inside a script, this one or an earlier one, is not the shell's.
-    const std::set<std::string> sets = shellSets(shellOnly(command) + "\n" + shellOnly(earlier));
+    const std::string shell = shellOnly(command) + "\n" + shellOnly(earlier);
+    const std::set<std::string> sets = shellSets(shell);
 
     std::vector<size_t> blanked;  // each $ the shell would turn into nothing
+    const bool arguments = shell.find("set -- ") != std::string::npos || shell.find("()") != std::string::npos ||
+                           shell.find("function ") != std::string::npos;
+    const ShellNames names{sets, arguments};
+    for (const Script& script : powershell) {
+        const std::set<std::string> own = powershellSets(command, script.at);
+        const size_t firstBreak = command.find_first_of(";\n|", script.at.first);
+        walkPowerShell(command, script.at.first, script.at.second, script.quoted, [&](size_t i, bool always) {
+            if (always || powershellDollar(command, i, script.at, firstBreak, own, names)) blanked.push_back(i);
+        });
+        if (script.openPath) blanked.push_back(script.at.second);
+    }
     for (const auto& span : scripts) {
         for (size_t i = span.first; i + 1 < span.second; ++i) {
             if (command[i] == '\\') { ++i; continue; }
@@ -10461,6 +11017,24 @@ const std::regex& memoryClaimDenied() {
                                std::regex::icase);
     return re;
 }
+// Only a denial of the whole action can retract an explicit claim about another item.
+std::regex memoryActionDenial(const std::string& verb, const std::string& past, bool anyItem = false) {
+    const std::string subject = anyItem ? "" : R"((?:it|that|this|these|those|they|memor(?:y|ies))\s+)";
+    const std::string end = anyItem ? "" :
+        R"((?=\s*(?:[.!?,:;]|$)|\s+(?:(?:to|in|from)\s+(?:(?:your|my)\s+)?memory|for\s+this\s+(?:chat|run)|because)\b))";
+    return std::regex(
+        R"(\b(?:(?:(?:nothing|no\s+memor(?:y|ies))\s+(?:was|were|is|are|(?:has|have)\s+been)|)" + subject +
+        R"((?:(?:was|were|is|are)(?:n't|\s+not)|(?:has|have)(?:n't|\s+not)\s+been)|have(?:n't|\s+not))\s+(?:)" + past +
+        R"()|(?:can't|cannot|couldn't|didn't|(?:could|did)\s+not|unable\s+to|wasn't\s+able\s+to)\s+(?:)" + verb +
+        R"())(?:\s+(?:it|that|this|anything|everything|(?:any(?:\s+of)?\s+)?)"
+        R"((?:(?:your|my|the)\s+)?memor(?:y|ies)))?\b)" + end,
+        std::regex::icase);
+}
+std::string memoryClaimText(const std::string& answer) {
+    std::string text = plainPunctuation(answer, "-");
+    text.erase(std::remove(text.begin(), text.end(), '*'), text.end());
+    return text;
+}
 std::vector<std::string> claimSentences(const std::string& text) {
     std::vector<std::string> out;
     for (std::size_t from = 0; (from = text.find_first_not_of(".!?\n", from)) != std::string::npos;) {
@@ -10475,6 +11049,15 @@ bool claimsInSentence(const std::string& text, const std::regex& claim) {
         if (std::regex_search(sentence, claim) && !std::regex_search(sentence, memoryClaimDenied())) return true;
     }
     return false;
+}
+// Tools that only change what GAIA keeps (memory, automations), never a file. Named one by one so an unknown
+// tool still counts as a write.
+bool changesOwnState(const std::string& tool) {
+    static const std::set<std::string> tools = {
+        "remember",          "update_memory",   "forget",           "forget_everything",
+        "create_automation", "edit_automation", "pause_automation", "resume_automation",
+        "remove_automation"};
+    return tools.count(tool) > 0;
 }
 // A memory tool call that did its work: not refused, skipped or failed.
 bool memoryToolDid(const GaiaAgent::CallSeen& c) {
@@ -10589,8 +11172,39 @@ std::optional<std::string> GaiaAgent::unbackedMergeClaim(const std::string& requ
 }
 
 bool GaiaAgent::claimsMemorySave(const std::string& answer) {
-    const bool turnsMemoryOn = std::regex_search(answer, memoryBackOn());
-    for (const std::string& sentence : claimSentences(answer)) {
+    // A setting explains an acknowledgment like "Noted". It cannot retract an explicit save claim.
+    static const std::regex memoryOff(
+        R"((?:^|[.!?,:;\n-]|\b(?:but|though|although)\b)\s*(?:(?:since|because|as)\s+)?)"
+        R"((?:(?:my|your|the|gaia's)\s+)?memory(?:'s|\s+is)\s+(?:currently\s+)?)"
+        R"((?:(?:turned|switched)\s+)?(?:off|disabled)\b)",
+        std::regex::icase);
+    static const std::string verb = "save|store|remember|record", past = "saved|stored|remembered|recorded";
+    static const std::regex denied = memoryActionDenial(verb, past);
+    static const std::regex itemDenied = memoryActionDenial(verb, past, true);
+    static const std::regex noted(R"(^\W*noted\b)", std::regex::icase);
+    // "I'll remember it in this chat" promises no storage. Keep "after this chat" and "for next time".
+    static const std::regex chatOnly(
+        R"(\bi(?:'ll|\s+will)\s+(?:(?:also|now)\s+)?(?:remember|note)\b)"
+        R"((?=\s+(?:(?:it|that|this|them|these|those|(?:your|the)(?:\s+[\w'-]+){1,3})\s+)?)"
+        R"((?:(?:only|just)\s+)?(?:in|during|for|within)\s+(?:the\s+rest\s+of\s+)?(?:this|our)\s+)"
+        R"((?:current\s+)?(?:chat|conversation|run|session)(?:\s+only)?\s*$))",
+        std::regex::icase);
+    const std::string text = memoryClaimText(answer);
+    if (std::regex_search(text, denied)) return false;
+    const bool turnsMemoryOn = std::regex_search(text, memoryBackOn());
+    const bool memoryIsOff = std::regex_search(text, memoryOff);
+    const bool ignoreNoted = memoryIsOff || std::regex_search(text, itemDenied);
+    for (std::string& sentence : claimSentences(text)) {
+        // Remove only the limited promise. The same sentence can still say "I've saved it".
+        if (memoryIsOff) sentence = std::regex_replace(sentence, chatOnly, "Acknowledged");
+        // Only a bare "Noted" can just acknowledge the request. "I've noted it in memory" is explicit.
+        if (ignoreNoted && std::regex_search(sentence, noted)) {
+            // "Noted in memory" claims a save. Advice after "memory is off" can mention memory again.
+            std::smatch setting;
+            const bool off = std::regex_search(sentence, setting, memoryOff);
+            if (!std::regex_search(sentence.cbegin(), off ? setting[0].first : sentence.cend(), memoryWords()))
+                sentence = std::regex_replace(sentence, noted, "Acknowledged");
+        }
         if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
             !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn))
             return true;
@@ -10598,7 +11212,12 @@ bool GaiaAgent::claimsMemorySave(const std::string& answer) {
     return false;
 }
 
-bool GaiaAgent::claimsMemoryErase(const std::string& answer) { return claimsInSentence(answer, memoryEraseClaim()); }
+bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
+    static const std::regex denied = memoryActionDenial("erase|forget|delete|wipe|clear|remove|purge",
+                                                       "erased|forgotten|deleted|wiped|cleared|removed|purged");
+    const std::string text = memoryClaimText(answer);
+    return claimsInSentence(text, memoryEraseClaim()) && !std::regex_search(text, denied);
+}
 
 bool GaiaAgent::claimsReminderSet(const std::string& answer) {
     static const std::regex re(
@@ -10874,14 +11493,9 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     // Output sent into a file: `>` or `>>`, but not 2>&1 or into the null device.
     static const std::regex redirect(R"((?:^|[^0-9&<>-])>>?\s*(?!&|/dev/null\b|nul\b|\$null\b)[^\s&|;])",
                                      std::regex::icase);
-    // Tools that only change GAIA's own state (memory, automations, the plan), never a file. Named one by one so
-    // an unknown tool still counts as a write.
-    static const std::set<std::string> gaiaState = {
-        "remember",        "update_memory",    "forget",            "forget_everything", "create_automation",
-        "edit_automation", "pause_automation", "resume_automation", "remove_automation", "update_plan"};
     for (const auto& c : calls) {
         if (c.name != "bash_execute") {
-            if (!std::regex_search(c.name, lookup) && !gaiaState.count(c.name)) return true;
+            if (!std::regex_search(c.name, lookup) && !changesOwnState(c.name) && c.name != "update_plan") return true;
             continue;
         }
         if (!readShellRun(c.output).ran) continue;
@@ -10903,15 +11517,34 @@ bool GaiaAgent::recordsOwnFileChanges(const std::string& tool) {
     return tracked.count(tool) != 0;
 }
 
-std::set<std::string> GaiaAgent::untrackedFileTools() const {
-    std::set<std::string> names;
+std::set<std::pair<std::string, bool>> GaiaAgent::untrackedFileTools() const {
+    std::set<std::pair<std::string, bool>> names;
     for (const auto& c : turnToolCalls()) {
-        if (!c.executed || recordsOwnFileChanges(c.name)) continue;
+        if (c.outcome == CallOutcome::DidNothing) continue;
         const auto* info = tools().findTool(c.name);
         if (info && info->mcpServer) continue;
-        if (mayChangeFiles({{c.name, c.args, c.output, c.succeeded}})) names.insert(c.name);
+        if (!changesOutsideUndo(c.name, c.args)) continue;
+        if (savedUnasked(c.name, turnRequest())) continue;
+        // One tool adds and removes, and the apps word each by its own name.
+        const bool removed = c.name == "bookmark" && c.args.is_object() && strArg(c.args, "action") == "remove";
+        names.insert({removed ? "remove_bookmark" : c.name, c.outcome == CallOutcome::MayHaveActed});
     }
     return names;
+}
+
+bool GaiaAgent::savedUnasked(const std::string& tool, const std::string& request) {
+    return tool == "remember" && !MemoryStore::asksToStore(request) && !MemoryStore::asksToChangeMemory(request);
+}
+
+bool GaiaAgent::changesOutsideUndo(const std::string& tool, const json& args) {
+    // Nothing of the person's was changed. What GAIA itself keeps (memory, automations, skills, tables) does count.
+    static const std::set<std::string> changesNothing = {
+        "clear_code_index", "delegate_task", "notify_desktop", "open_engineering_app", "open_url", "request_user_input",
+        "reset_shell_session", "set_loop_state", "sleep", "unload_skill", "update_plan"};
+    // File tools record their own failures. Wrappers report the tool they actually ran.
+    if (recordsOwnFileChanges(tool) || tool == "run_skill_tool" || tool == "call_tool" || changesNothing.count(tool))
+        return false;
+    return !readsOnly(tool, args) || tool == "browser_batch";  // a batch can click and type
 }
 
 // A request may name several absolute paths, with an input before the output. Keep the
@@ -11237,7 +11870,11 @@ bool GaiaAgent::wantsCodeEdit() const {
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
-    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    for (const auto& c : turnToolCalls()) {
+        // A redirected helper never started, so it cannot have run a command or changed a file.
+        if (c.name == "delegate_task" && !c.executed) continue;
+        seen.push_back({c.name, c.args, c.output, c.succeeded});
+    }
     const std::string reviewed = reviewedPart(answer);
     std::vector<std::string> gaps;
     ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
@@ -11309,13 +11946,17 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     return announcedStepNote(reviewedPart(answer), seen);
 }
 
+bool GaiaAgent::hasToolDiscovery() const {
+    return featureAvailable("call_tool") && tools().isListed("call_tool") &&
+           featureAvailable("search_tools") && tools().isListed("search_tools");
+}
+
 bool GaiaAgent::canReachTool(const std::string& name) const {
     if (!featureAvailable(name)) return false;
     if (tools().isListed(name)) return true;
     // Dynamic discovery can still reach a held-back tool. An explicitly
     // hidden tool or an unavailable dispatcher must not prompt advice.
-    return featureAvailable("call_tool") && tools().isListed("call_tool") &&
-           featureAvailable("search_tools") && tools().isListed("search_tools") &&
+    return hasToolDiscovery() &&
            std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
 }
 
@@ -12184,7 +12825,8 @@ ToolInfo GaiaAgent::browserBrowseTool() {
         }
     };
     info.callback = [this](const json& args) {
-        json result = runBrowserBrowse(args);
+        if (!browserPane_) return runBrowserBrowse(args);
+        json result = browserPane_->runStep([&] { return runBrowserBrowse(args); });
         if (const json sent = browserPane_->pressed(); !sent.empty()) result["already_pressed"] = sent;
         return result;
     };
@@ -12415,7 +13057,11 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         if (!lastFeedback.empty()) {
             userPrompt << "Last action: " << lastFeedback << "\n";
         }
-        userPrompt << "\nLatest snapshot:\n" << latestSnapshot;
+        std::string shownSnapshot = latestSnapshot;
+        // The browsing worker has no browser_snapshot to call.
+        const std::string hint = BrowserPaneSession::kFrameSiteHint;
+        if (const size_t at = shownSnapshot.rfind(hint); at != std::string::npos) shownSnapshot.erase(at, hint.size());
+        userPrompt << "\nLatest snapshot:\n" << shownSnapshot;
 
         const AgentConfig cfg = config();
         const int maxTokens = cfg.maxTokens > 0 ? std::min(cfg.maxTokens, 2048) : 2048;
@@ -12666,6 +13312,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         const std::string actionRef =
             (action == "click" || action == "type") ? trimBrowseStr(cmd.value("ref", "")) : std::string();
         const std::string actionLabel = !actionRef.empty() ? browserPane_->labelForRef(actionRef) : std::string();
+        const std::string actionContext = !actionRef.empty() ? browserPane_->contextForRef(actionRef) : std::string();
         const std::string actionRole = !actionRef.empty() ? browserPane_->roleForRef(actionRef) : std::string();
         const int actionTextLen =
             (action == "type" && cmd.contains("text") && cmd["text"].is_string())
@@ -12751,7 +13398,8 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const std::string ref = actionRef;
                 const std::string curOrigin = browserPane_->currentOrigin();
                 const bool needsGate =
-                    browserPane_->isDestructiveRef(ref) || (!curOrigin.empty() && !isOriginApproved(curOrigin));
+                    browserPane_->isDestructiveRef(ref) || (!curOrigin.empty() && !isOriginApproved(curOrigin)) ||
+                    browserPane_->inUngrantedFrame(ref, curOrigin);
                 const std::string pill = shortCursorPill(thoughtLine, "Clicking");
                 json res = needsGate
                                ? toolRegistry().executeTool("browser_click", {{"ref", ref}})
@@ -12762,7 +13410,9 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const std::string text = cmd.value("text", "");
                 const bool pressEnter = cmd.value("press_enter", false);
                 const std::string curOrigin = browserPane_->currentOrigin();
-                const bool needsGate = !curOrigin.empty() && !isOriginApproved(curOrigin);
+                const bool needsGate = (pressEnter && !browserPane_->enterRisk(ref).empty()) ||
+                                       (!curOrigin.empty() && !isOriginApproved(curOrigin)) ||
+                                       browserPane_->inUngrantedFrame(ref, curOrigin);
                 const std::string pill = shortCursorPill(thoughtLine, "Typing");
                 json res = needsGate
                                ? toolRegistry().executeTool(
@@ -12908,13 +13558,14 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 sameUrlLabelClicks.clear();
             }
             if (action == "click" && !beforeUrl.empty() && lastUrl == beforeUrl) {
-                const std::string slot = stripRefGeneration(actionRef);
+                const std::string slot = stripRefGeneration(actionRef) +
+                                         (isDestructiveBrowserLabel(actionLabel) ? "" : "\n" + actionContext);
                 int maxRepeat = 0;
-                if (!slot.empty()) {
+                if (!actionRef.empty()) {
                     maxRepeat = std::max(maxRepeat, ++sameUrlSlotClicks[slot]);
                 }
                 if (!actionLabel.empty()) {
-                    const std::string lowerLbl = detail::lowerAscii(actionLabel);
+                    const std::string lowerLbl = detail::lowerAscii(actionLabel) + "\n" + actionContext;
                     maxRepeat = std::max(maxRepeat, ++sameUrlLabelClicks[lowerLbl]);
                 }
                 if (maxRepeat == 2) {

@@ -51,6 +51,7 @@ from gaia.messaging.bridge import (
     Turn,
     attachment_path,
     stage_line,
+    wrapped_tool_name,
     written_file_path,
 )
 from gaia.security import SENSITIVE_EXTENSIONS, SENSITIVE_FILE_NAMES, is_scratch_path
@@ -221,6 +222,7 @@ class ReplyTarget:
     #: result arrives.
     pending_upload: str = ""
     last_tool: str = ""
+    wrapped_tool: str = ""
 
 
 def _truncate(text: str) -> str:
@@ -750,8 +752,8 @@ class SlackAdapter:
             self._note_stage(target, event.get("args"))
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
-            self._note_tool(target, tool)
             self._remember_written_file(target, tool, event.get("args"))
+            self._note_tool(target, target.wrapped_tool or tool)
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
             pass
         elif etype == "tool_result":
@@ -883,12 +885,18 @@ class SlackAdapter:
     def _remember_written_file(self, target: ReplyTarget, tool: str, args: Any) -> None:
         """Note the path a file-writing tool was asked to write."""
         target.last_tool = tool
+        target.wrapped_tool = wrapped_tool_name(tool, args)
         target.pending_upload = written_file_path(tool, args) or ""
 
     def _maybe_upload(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
         """Send a successful write or approved media output once, within upload limits."""
-        raw = attachment_path(target.last_tool, target.pending_upload, event)
-        target.pending_upload = target.last_tool = ""
+        raw = attachment_path(
+            target.last_tool,
+            target.pending_upload,
+            event,
+            wrapped_tool=target.wrapped_tool,
+        )
+        target.pending_upload = target.last_tool = target.wrapped_tool = ""
         if not raw:
             return
         try:

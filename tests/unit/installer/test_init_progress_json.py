@@ -168,6 +168,19 @@ def test_refuses_a_download_the_model_store_cannot_hold(capsys, tmp_path):
     assert str(tmp_path) in events[0]["message"]
 
 
+def test_refuses_a_download_that_nearly_fills_the_model_store(capsys, tmp_path):
+    client = _client(free_gb=27.4, store=tmp_path)
+    assert not _download(InitCommand(profile="minimal", yes=True), client)
+    text = " ".join(capsys.readouterr().out.split())
+    assert "leaves only 0.1 GB free" in text and "--allow-low-disk" in text
+    client.ensure_model_downloaded.assert_not_called()
+
+    client = _client(free_gb=27.4, store=tmp_path)
+    cmd = InitCommand(profile="minimal", yes=True, allow_low_disk=True)
+    assert _download(cmd, client)
+    assert client.ensure_model_downloaded.call_count == len(MODELS)
+
+
 def test_nothing_to_download_skips_the_disk_check(capsys):
     client = _client(free_gb=0.0)
     client.list_models.return_value = {
@@ -212,12 +225,16 @@ def test_a_failing_system_info_warns_and_still_downloads(
 
 
 def test_check_download_fits_disk():
-    assert check_download_fits_disk(10.0, 10.0).fits
+    assert check_download_fits_disk(10.0, 20.0).fits
     assert check_download_fits_disk(10.0, None).fits
+    assert check_download_fits_disk(0.0, 0.5).fits
+    tight = check_download_fits_disk(37.4, 37.5)
+    assert not tight.fits and "leaves only 0.1 GB free" in tight.reason
     verdict = check_download_fits_disk(30.0, 12.5, "/hub")
     assert not verdict.fits
     assert "30.0 GB" in verdict.reason and "12.5 GB free" in verdict.reason
-    assert "Free up 17.5 GB" in verdict.reason and "/hub" in verdict.reason
+    assert "Free 27.5 GB to keep 10 GB spare" in verdict.reason
+    assert "/hub" in verdict.reason
 
 
 def test_model_store_free_gb_reads_lemonade_system_info():
@@ -351,10 +368,14 @@ def _download_qwen(cmd, client):
 
 
 def test_an_interrupted_pull_resumes_when_the_rest_fits(capsys, tmp_path):
-    # 12 of 21.7 GB is already on disk; 10 GB free holds the other 9.7 GB.
+    # 12 of 21.7 GB is already on disk, so only the other 9.7 GB needs room.
     _interrupted_pull(tmp_path, done_gb=1.0, partial_gb=11.0)
-    client = _qwen_only(_client(free_gb=10.0 * MICRO, store=tmp_path))
-    assert _download_qwen(InitCommand(profile="minimal", yes=True), client)
+    client = _qwen_only(_client(free_gb=20.0, store=tmp_path))
+    with patch(
+        "gaia.llm.model_fit.check_download_fits_disk", wraps=check_download_fits_disk
+    ) as judged:
+        assert _download_qwen(InitCommand(profile="minimal", yes=True), client)
+    assert judged.call_args.args[0] == pytest.approx(9.7 * MICRO)
     client.ensure_model_downloaded.assert_called_once()
     assert "disk" not in capsys.readouterr().out.lower()
 

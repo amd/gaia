@@ -561,6 +561,22 @@ def test_a_server_that_just_stopped_restarts_unasked_only_under_full_access(
     assert ("ensure" in [b["op"] for b in dev_ops(bridge)]) is full_access
 
 
+def test_reuse_does_not_restart_a_server_that_exited_after_the_check(
+    agent, bridge, project
+):
+    spec = spec_named(project, "web", allowed=allow(project))
+    bridge.servers = [server_state(spec)]
+    _shown, asks, run = call(agent, action="start", name="web")
+    assert not asks
+    bridge.servers[0]["status"] = "exited"
+    out = run()
+    assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
+    assert "tabs" not in bridge.ops() and "navigate" not in bridge.ops()
+    assert "not started" in out
+    _shown, asks, _run = call(agent, action="start", name="web")
+    assert asks
+
+
 def test_a_server_that_crashes_reports_its_last_log_lines(agent, bridge):
     def dev(body):
         if body["op"] == "list":
@@ -669,7 +685,7 @@ def test_a_running_static_server_keeps_its_port(agent, bridge, site):
     shown, asks, run = call(agent, action="start", project=str(site))
     assert shown["port"] == 18321
     assert not asks
-    assert "was already running" in run()
+    assert "was already running on port 18321" in run()
     assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
     assert bridge.last("tabs")["body"]["url"] == running.url
 

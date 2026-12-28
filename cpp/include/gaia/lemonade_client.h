@@ -143,6 +143,14 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
     size_t limit;  // the cap that was passed
 };
 
+/// A broken chat stream may include a billable usage event before it breaks.
+/// Keep the counts with the failure. Partial calls must never be returned.
+struct GAIA_API IncompleteChatStream : HttpError {
+    IncompleteChatStream(const std::string& what, const std::string& url, const UsageStats& reported)
+        : HttpError(what, url, 0, "", false, "", TransportFailure::EndedEarly), usage(reported) {}
+    UsageStats usage;
+};
+
 /// HTTP client for the Lemonade inference server.
 ///
 /// Mirrors the subset of Python LemonadeClient used by the C++ Agent:
@@ -456,14 +464,6 @@ private:
     /// POST request; returns response body or throws HttpError.
     std::string httpPost(const std::string& path, const std::string& body,
                          int timeoutSec = 30);
-
-    /// Streaming POST request. Calls receiver for each response body chunk;
-    /// receiver returning false ends the stream normally (i.e. SseParser got
-    /// [DONE]) rather than raising.
-    /// @throws HttpError on connection error or non-2xx status
-    void httpPostStreaming(const std::string& path, const std::string& body,
-                           std::function<bool(const char*, size_t)> receiver,
-                           int timeoutSec);
 
     /// Poll /health until modelName is no longer listed in all_models_loaded.
     void waitUntilModelUnloaded(const std::string& modelName);

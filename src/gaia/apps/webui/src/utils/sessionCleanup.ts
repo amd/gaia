@@ -22,6 +22,7 @@ import type { Session } from '../types';
 import { useChatStore } from '../stores/chatStore';
 import * as api from '../services/api';
 import { log } from './logger';
+import { chatDraftKey, readDraft } from './savedDraft';
 
 /** The title a new chat is created with; "New Task" is what older versions used. */
 const DRAFT_TITLES = new Set(['New chat', 'New Task']);
@@ -78,6 +79,8 @@ export async function cleanupAbandonedDraft(sessionId: string | null): Promise<b
         pendingPrompt: store.pendingPrompt,
     };
     if (!isAbandonedDraft(sessionId, state)) return false;
+    // A refused first message may still be in the box, even with no saved turns.
+    if (readDraft(chatDraftKey(sessionId))) return false;
 
     log.chat.info(`Removing abandoned draft session ${sessionId}`);
     // Mark pending-delete first so the 5s session poll can't resurrect it.

@@ -247,7 +247,8 @@ class TestCancel:
         with patch("gaia.ui.server._index_document", gate):
             job_id = _start(client, folder)["job_id"]
             gate.released.add("a.txt")
-            _wait(client, job_id, lambda j: _states(j)["b.txt"] == "extracting")
+            # A file says "extracting" while it is hashed, before the index sees it.
+            _wait(client, job_id, lambda j: "b.txt" in gate.seen)
 
             resp = client.post(f"/api/documents/index-jobs/{job_id}/cancel")
             assert resp.status_code == 200 and resp.json() == {

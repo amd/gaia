@@ -137,20 +137,59 @@ func TestTooBigModelAsksWithRealNumbersAndCanBeConfirmed(t *testing.T) {
 	h.expect("Qwen3.6-35B-A3B queued")
 }
 
+// #12032: a download that fits but nearly fills the drive went ahead unasked.
+func TestADownloadThatNearlyFillsTheDriveAsksFirst(t *testing.T) {
+	p := coldPlan()
+	p.Disk.FreeGB = f.Float(29.7)
+	api := &f.Fake{P: p, G: discreteGPU()}
+	h := newHarness(t, ModeFirstRun, api)
+	h.expect("This download leaves only 100 MB free on C:. Free 9.9 GB to keep 10 GB spare, or untick Qwen3.6-35B-A3B (saves 23.3 GB).")
+	h.key("enter")
+	h.expect("y continue anyway")
+	if api.Called("run") {
+		t.Fatal("downloaded before the user confirmed")
+	}
+	h.key("y")
+	if !api.Called("run cloud=false ack=true") {
+		t.Fatalf("the confirmed run must acknowledge the low disk: %v", api.CallList())
+	}
+}
+
+func TestDiskWarningStaysQuiet(t *testing.T) {
+	downloading := selection{rows: []rowEntry{{id: "m", name: "M", leftGB: f.Float(5)}}, ticked: map[string]bool{"m": true}}
+	nothing := selection{}
+	for name, c := range map[string]struct {
+		sel  selection
+		disk setupapi.Disk
+		want bool
+	}{
+		"nothing to download":  {nothing, setupapi.Disk{FreeGB: f.Float(1), ReserveGB: 10}, false},
+		"free space unknown":   {downloading, setupapi.Disk{ReserveGB: 10}, false},
+		"exactly the reserve":  {downloading, setupapi.Disk{FreeGB: f.Float(15), ReserveGB: 10}, false},
+		"under the reserve":    {downloading, setupapi.Disk{FreeGB: f.Float(14.9), ReserveGB: 10}, true},
+		"older GAIA, it fits":  {downloading, setupapi.Disk{FreeGB: f.Float(5)}, false},
+		"older GAIA, too full": {downloading, setupapi.Disk{FreeGB: f.Float(4)}, true},
+	} {
+		if got := c.sel.shortfall(c.disk, "C:") != ""; got != c.want {
+			t.Errorf("%s: warned = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestDiskShortfallNamesHowMuchToFreeAndTheModelToDrop(t *testing.T) {
 	p := coldPlan()
-	p.Disk.FreeGB = f.Float(10)
+	p.Disk.FreeGB = f.Float(17)
 	api := &f.Fake{P: p, G: discreteGPU()}
 	h := newHarness(t, ModeFirstRun, api)
 
-	h.expect("Needs 29.6 GB; only 10.0 GB free on C:. Free 19.6 GB or untick Qwen3.6-35B-A3B (saves 23.3 GB).")
+	h.expect("Needs 29.6 GB; only 17.0 GB free on C:. Free 22.6 GB to keep 10 GB spare, or untick Qwen3.6-35B-A3B (saves 23.3 GB).")
 	h.expect("enter continue anyway")
 
 	// Every choice updates the totals.
 	h.focusID(gemma)
 	h.key("space")
-	h.expect("Download 6.3 GB · free on C: 10.0 GB · after 3.7 GB")
-	h.expectNot("Free 19.6 GB")
+	h.expect("Download 6.3 GB · free on C: 17.0 GB · after 10.7 GB")
+	h.expectNot("GB spare")
 	h.focusID(qwen)
 	h.key("space")
 
@@ -166,7 +205,7 @@ func TestShortfallWithNoSingleModelToDropSaysUntickMore(t *testing.T) {
 	p := coldPlan()
 	p.Disk.FreeGB = f.Float(1)
 	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
-	h.expect("Free 28.6 GB, or untick more models.")
+	h.expect("Free 38.6 GB to keep 10 GB spare, or untick more models.")
 }
 
 func TestUnknownFreeSpaceNeverGuesses(t *testing.T) {
