@@ -115,7 +115,14 @@ def test_settings_status_no_network_and_feedback_is_never_returned_or_stored(
     )
 
 
-def test_only_a_known_reproduction_can_be_scheduled(client, monkeypatch):
+@pytest.mark.parametrize(
+    ("problem", "code"),
+    [
+        ("my inbox showed a result twice", "inbox/duplicate"),
+        ("the repair preview helper stays alive when I close it", "preview/cleanup"),
+    ],
+)
+def test_only_a_known_reproduction_can_be_scheduled(client, monkeypatch, problem, code):
     calls = []
 
     def start(self, event, coder, model, *, run_tests):
@@ -123,8 +130,9 @@ def test_only_a_known_reproduction_can_be_scheduled(client, monkeypatch):
         return dict(fix_id=KEY)
 
     monkeypatch.setattr(api.Repairs, "start", start)
-    problem = "private-token-733 my inbox showed a result twice"
+    problem = "private-token-733 " + problem
     scope = client.post(BASE + "/feedback", json={"text": problem}).json()
+    assert scope["code"] == code
     assert (
         client.post(
             BASE + "/repair", json={"code": scope["code"], "allow_code": "yes"}

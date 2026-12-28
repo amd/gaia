@@ -67,6 +67,10 @@ The first run may need time to download dependencies.
    choose **Review scope**. Check the feature and the proposed example.
    If the scope is wrong, dismiss it and name the feature and symptom more
    precisely. You can also select a recent finding before adding feedback.
+   For example, “A repair preview helper stays alive after I close the
+   preview” selects `preview/cleanup`. The proposed test checks that a
+   synthetic helper exits while the main app stays open. It does not need
+   a process ID, file path or the original log.
 2. **Choose what can run.** **Propose a fix** allows the worker to read,
    search and edit public source files in a separate worktree. Checking the
    execution box enables **Fix and test**. The chat confirmation includes

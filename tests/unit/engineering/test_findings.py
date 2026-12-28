@@ -24,6 +24,14 @@ from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
         ("This skill missed a step", "skills/missing"),
         ("Agent response empty", "response/empty"),
         ("developer settings failed", "developer/failed"),
+        ("Developer mode left a repair preview helper running", "preview/cleanup"),
+        ("The repair preview is slow", "preview/slow"),
+        ("My inbox preview is empty", "inbox/empty"),
+        ("The repair preview exposed a private value", "preview/disclosure"),
+        ("La vista previa de la corrección sigue ejecutándose", "preview/cleanup"),
+        ("A prévia da correção continua em execução", "preview/cleanup"),
+        ("Die Korrekturvorschau läuft weiter", "preview/cleanup"),
+        ("معاينة الإصلاح لا تزال تعمل", "preview/cleanup"),
         ("The GAIA_DEVELOPER_MODE error showed my value", "developer/disclosure"),
         ("Developer mode printed the input in an error", "developer/disclosure"),
         ("The developer_coder_model error leaked private text", "coder/disclosure"),
@@ -83,6 +91,19 @@ def test_synthetic_reproductions_keep_the_feature_constraints():
     assert "six messages" in inbox and "five thread IDs" in inbox
     assert "latest request" in inbox and "completed build" in inbox
     assert "five items" in inbox and "informational" in inbox
+
+
+def test_preview_problem_never_sends_the_persons_description_or_process_details():
+    finding = Finding.feedback(
+        "In Developer mode a repair preview helper stays alive after I close it. "
+        "Include a regression test. Please contact SampleTester@private.invalid about pid 99891."
+    )
+    assert finding.code == "preview/cleanup"
+    assert finding.task() == Finding.from_code(finding.code).task()
+    assert "src/gaia/engineering/preview.py" in finding.task()
+    assert "between process samples" in finding.task()
+    assert "SampleTester" not in finding.task()
+    assert "99891" not in finding.task()
 
 
 def test_every_synthetic_task_is_finite_and_has_a_reproduction():

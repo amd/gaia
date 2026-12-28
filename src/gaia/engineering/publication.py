@@ -43,6 +43,7 @@ CHECKS = {
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 _CHANGE = {
+    "cleanup": "stop background work on exit",
     "disclosure": "omit private input from diagnostics",
     "failed": "handle a failed operation",
     "timeout": "handle timeouts",

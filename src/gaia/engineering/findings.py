@@ -66,6 +66,12 @@ AREAS = {
         "the same directory. Simulate a long tool title, an error, then a retry at 390px and 1280px. "
         "Keep status, focus and actions visible.",
     ),
+    "preview": (
+        "Repair preview",
+        "Inspect the preview server in src/gaia/engineering/preview.py. "
+        "Use a disposable profile. Start and stop one preview while a separate "
+        "GAIA session stays open. Keep its data and processes independent.",
+    ),
     "developer": (
         "Developer settings",
         "Inspect src/gaia/developer_mode.py and tests/unit/test_developer_mode.py. "
@@ -89,6 +95,12 @@ AREAS = {
 # The only evidence carried forward from a turn is an allowlisted pair.
 # Vary the reproduction with the failure without attaching any source event.
 REPRODUCTIONS = {
+    "preview/cleanup": (
+        "On Windows a preview helper can lose its parent between process samples. "
+        "When the preview interpreter exits, the helper must exit too, even if "
+        "the host never saw it. Test this while the main app remains alive. "
+        "Do not rely on the main app exiting to release the temporary profile."
+    ),
     "mail-read/failed": (
         "Test a failed read followed by a successful read in the same turn. "
         "Verify the first reports a useful error without repeating private input, "
@@ -100,6 +112,7 @@ REPRODUCTIONS = {
 }
 
 SYMPTOMS = {
+    "cleanup": "Work continued after the user stopped it. Check that only resources owned by that operation are released.",
     "disclosure": "A diagnostic repeated private input. Use a synthetic marker and ensure errors omit the value while retaining recovery instructions.",
     "failed": "A tool reported failure. Exercise an unavailable item followed by a valid item and check recovery.",
     "timeout": "A request timed out. Use a stalled fake and check bounded cancellation and retry.",
@@ -118,6 +131,11 @@ SYMPTOMS = {
 # Keep all five Agent UI locales on this side of the privacy boundary. We do
 # not ask a provider to translate or summarize the person's feedback.
 _AREA_WORDS = (
+    (
+        "preview",
+        r"(?:repair|fix|developer|gaia) preview|preview (?:server|helper|process)|"
+        r"vista previa de la corrección|prévia da correção|korrekturvorschau|معاينة الإصلاح",
+    ),
     (
         "coder",
         r"developer_coder(?:_model)?|coder(?: model| setting| selection)?|repair model|"
@@ -171,12 +189,18 @@ _SYMPTOM_WORDS = (
     (
         "disclosure",
         r"leak\w*|disclos\w*|expos\w*|redact\w*|echo\w*|filtró|vazou|verriet|veröffentlicht|سرّب|كشف|"
-        r"(?:print\w*|reveal\w*|show\w*|display\w*|includ\w*|log\w*)\b.{0,60}"
+        r"(?:print\w*|reveal\w*|show\w*|display\w*|includ\w*|log\w*)\b[^.!?\r\n]{0,60}"
         r"\b(?:input|value|secret|credential\w*|key|personal|private|address)",
     ),
     (
         "unexpected-action",
         r"without (?:asking|permission|approval)|marked as read|sin permiso|sem permissão|ohne erlaubnis|بدون إذن",
+    ),
+    (
+        "cleanup",
+        r"(?:still|keeps?) running|left\b[^.!?\r\n]{0,48}\brunning|stays? alive|"
+        r"orphaned (?:process|helper)|won't stop|doesn't stop|"
+        r"sigue ejecutándose|continua em execução|läuft weiter|لا تزال تعمل",
     ),
     (
         "duplicate",
