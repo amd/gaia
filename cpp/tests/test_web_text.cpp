@@ -18,7 +18,10 @@
 
 #include <gaia/web_tools.h>
 
+#include "html_text.h"
+
 using namespace gaia;
+using gaia::detail::htmlPageText;
 
 namespace {
 
@@ -297,6 +300,41 @@ TEST(WebText, DecodesAPageOfNothingButEntities) {
     EXPECT_EQ(WebTools::htmlToText(repeated("&amp;", 5 * count)), std::string(count, '&'));
     EXPECT_EQ(WebTools::htmlToText(repeated("&#65;", 5 * count)), std::string(count, 'A'));
     EXPECT_EQ(WebTools::htmlToText(repeated("&#", 2 * count)), repeated("&#", 2 * count));
+}
+
+TEST(WebText, ATableRowStaysOnOneLineAndLayoutCellsKeepTheirParagraphs) {
+    EXPECT_EQ(htmlPageText("<table>\n<tr>\n<td>a<br>b</td>\n<td></td>\n<td><b>c</b>d\n</td>\n</tr>\n<tr><td>e<td>f</table>g"),
+              "a b\t\tcd\n\ne\tf\ng");
+    const std::string paragraph(600, 'x');
+    EXPECT_EQ(htmlPageText("<table><tr><td><p>" + paragraph + "</p><p>" + paragraph + "</p></td></tr></table>"),
+              paragraph + "\n\n" + paragraph + "\n\n");
+}
+
+TEST(WebText, BrokenMarkupKeepsThePagesText) {
+    EXPECT_EQ(htmlPageText("if a < b & c > d <b>then</b>"), "if a < b & c > d then");
+    EXPECT_EQ(htmlPageText("<p title='it never closes>text</p>more"), "text\nmore");
+    EXPECT_EQ(htmlPageText("a<!-- never closed <p>text"), "atext");
+    EXPECT_EQ(htmlPageText("a<svg width=1 />b<svg><path>c<p>d"), "abc\nd");
+    EXPECT_EQ(htmlPageText("a<script src='x'/>b</script>c"), "ac");
+    EXPECT_EQ(htmlPageText("a<script src='x'/>b<h:p>c</h:p><![CDATA[1 < 2 &amp;]]>", true), "ab\nc\n1 < 2 &amp;");
+    EXPECT_EQ(htmlPageText("Caf&eacute; &pound;5 &deg;C co&shy;op &bogus; &amp;eacute;"),
+              "Caf\xC3\xA9 \xC2\xA3" "5 \xC2\xB0" "C coop &bogus; &eacute;");
+}
+
+TEST(WebText, PageWorkGrowsInStepWithThePage) {
+    for (const char* unit : {"<", "<a ", "<!--", "<script></scripty", "<svg></svgx", "<template></temp", "<p class=\"",
+                             "<a b='\"", "a='", "<td>", "<td>x<p>", "<table><tr><td>", "<![CDATA[", "&eacute;"}) {
+        for (const bool xhtml : {false, true}) {
+            expectLinear(
+                "htmlPageText on repeated '" + std::string(unit) + "'",
+                [&](size_t bytes) { return repeated(unit, bytes); },
+                [xhtml](const std::string& page) {
+                    volatile size_t sink = htmlPageText(page, xhtml).size();
+                    (void)sink;
+                });
+            if (HasFatalFailure()) return;
+        }
+    }
 }
 
 TEST(WebText, EntityWorkGrowsInStepWithThePage) {
