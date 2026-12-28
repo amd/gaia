@@ -71,6 +71,14 @@ over 200 MB unpacked, 500,000 rows or 2,000,000 cells is refused before it is
 opened (`SpreadsheetReadError`, status `workbook_too_large`), so a hostile file
 can't exhaust memory.
 
+The Word reader includes each referenced header and footer once, even when
+sections share it. This includes first-page and even-page variants that Word
+hides when those layout options are off. Dictation reads only the body.
+An unreadable header or footer gets a warning in the text. Page numbers
+and these warnings alone do not make a scanned document searchable.
+Indexing a Word file cached by
+an older reader refreshes its text in a new session.
+
 Line breaks inside Excel cells become spaces so each row stays on one line.
 In a new session, the first time you index a workbook that an older reader
 cached, the SDK reads it again to refresh the saved text.
