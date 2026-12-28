@@ -438,7 +438,9 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
     std::string msg;
     if (item.kind == kKindReminder) {
         msg = "Reminder '" + item.name + "' (id " + item.id + ") set for " +
-              AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
+              AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ". ";
+        msg += item.say.empty() ? "GAIA will do this then: \"" + item.prompt + "\"." : "It will say: \"" + item.say + "\".";
+        msg += " Repeat that time and that text to the user.";
     } else if (item.kind == kKindTrigger) {
         msg = "Trigger '" + item.name + "' (id " + item.id + "): every " +
               AutomationStore::formatInterval(item.everySeconds) + quiet + " GAIA runs `" + item.check +
@@ -457,6 +459,16 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
     }
     if (app) msg += " It also shows under Scheduled in the Agent UI.";
     return msg + deliveryNote(item, paired, app);
+}
+
+// Check before approval and again when writing, since the target can change.
+void checkReminderOptions(const std::string& quiet, bool editsDays = false) {
+    const bool setsQuiet = !gaia::detail::trim(quiet).empty();
+    if (setsQuiet || editsDays) {
+        const std::string field = setsQuiet ? "quiet" : "days";
+        throw std::invalid_argument("Leave out '" + field + "' for a one-time reminder, or create a repeating "
+                                    "automation with 'every' and 'prompt'.");
+    }
 }
 
 }  // namespace
@@ -498,7 +510,9 @@ std::int64_t AutomationStore::parseInterval(const std::string& text) {
 
 double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
     static const char* kExamples = "like 10m, in 2 hours, 17:30, 5pm, tomorrow 9am or 2026-12-01T09:00";
-    const std::string text = gaia::detail::trim(raw);
+    static const std::regex kDayLast(R"(^(.*\S)\s+(today|tomorrow)$)", std::regex::icase);
+    // "6am tomorrow" is "tomorrow 6am".
+    const std::string text = std::regex_replace(gaia::detail::trim(raw), kDayLast, "$2 $1");
     if (text.empty()) {
         throw std::invalid_argument(std::string("'' is not a time GAIA can read; say it ") + kExamples + ".");
     }
@@ -555,7 +569,7 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
     }
 
     static const std::regex kIsoRe(
-        R"(^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?$)",
+        R"(^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$)",
         std::regex::icase);
     std::smatch iso;
     if (std::regex_match(text, iso, kIsoRe)) {
@@ -599,7 +613,7 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
             if (tz != "Z" && tz != "z") {
                 const int sign = tz[0] == '-' ? -1 : 1;
                 const int tzH = std::stoi(tz.substr(1, 2));
-                const int tzM = std::stoi(tz.substr(4, 2));
+                const int tzM = std::stoi(tz.substr(tz.size() - 2));
                 if (tzH > 23 || tzM > 59) {
                     throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kExamples +
                                                 ".");
@@ -1491,8 +1505,11 @@ std::vector<Automation> AutomationStore::list() const {
     return loadUnlocked(target);
 }
 
-Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) const {
-    const double now = nowEpoch > 0.0 ? nowEpoch : nowSeconds();
+namespace {
+
+// A preview may validate the proposed schedule, but only the approved call
+// can run a trigger check or write a reminder. Recompute relative times then.
+Automation proposedAutomation(const AutomationStore::CreateRequest& req, double now) {
     const std::string name = gaia::detail::trim(req.name);
     const std::string prompt = gaia::detail::trim(req.prompt);
     const std::string say = gaia::detail::trim(req.say);
@@ -1510,7 +1527,8 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
             "Say when: pass 'at' for once (10m, 17:30, 5pm, tomorrow 9am), 'every' to repeat, "
             "or both for a repeat that starts at a set time (every='1d', at='8am').");
     }
-    if (!quiet.empty()) parseQuiet(quiet);
+    if (every.empty()) checkReminderOptions(quiet);
+    if (!quiet.empty()) AutomationStore::parseQuiet(quiet);
 
     Automation item;
     item.name = name;
@@ -1521,18 +1539,19 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
             throw std::invalid_argument("A trigger or alert repeats; pass 'every'.");
         }
         if (prompt.empty() && say.empty()) {
-            throw std::invalid_argument("A reminder needs 'say' or 'prompt'.");
+            throw std::invalid_argument("A reminder needs its message: put what the user will read in 'say'.");
         }
         if (!days.empty()) {
-            throw std::invalid_argument("'days' is for a repeating automation.");
+            throw std::invalid_argument("'days' needs a repeat: add every='1d' to run on those days, or leave out "
+                                        "'days' for a one-time reminder.");
         }
         item.kind = kKindReminder;
         item.prompt = prompt;
         item.say = say;
         item.everySeconds = 0;
-        item.nextAt = parseWhen(at, now);
+        item.nextAt = AutomationStore::parseWhen(at, now);
     } else {
-        const std::int64_t seconds = parseInterval(every);
+        const std::int64_t seconds = AutomationStore::parseInterval(every);
         if (!say.empty()) {
             throw std::invalid_argument("'say' is for a one-time reminder (pass 'at' without 'every').");
         }
@@ -1543,7 +1562,7 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
             throw std::invalid_argument("Use 'check' or 'alert', not both.");
         }
         if (!check.empty()) {
-            validateCheckCommand(check);
+            AutomationStore::validateCheckCommand(check);
             item.kind = kKindTrigger;
         } else {
             item.kind = req.alert ? kKindAlert : kKindSummary;
@@ -1552,14 +1571,22 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
         item.everySeconds = seconds;
         item.check = check;
         item.quiet = quiet;
-        if (!days.empty()) item.days = parseDays(days);
+        if (!days.empty()) item.days = AutomationStore::parseDays(days);
         if (!at.empty()) {
-            item.nextAt = parseWhen(at, now);
+            item.nextAt = AutomationStore::parseWhen(at, now);
         } else {
             item.nextAt = now + static_cast<double>(item.kind == kKindAlert ? 60 : seconds);
         }
-        item.nextAt = onAllowedDay(item.nextAt, seconds, item.days);
+        item.nextAt = AutomationStore::onAllowedDay(item.nextAt, seconds, item.days);
     }
+    return item;
+}
+
+}  // namespace
+
+Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) const {
+    const double now = nowEpoch > 0.0 ? nowEpoch : nowSeconds();
+    Automation item = proposedAutomation(req, now);
 
     // Try the trigger check outside the file lock so broken checks fail on the spot and record a baseline.
     if (!item.check.empty()) {
@@ -1675,6 +1702,7 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
         updated.failures = 0;
         changed = true;
     }
+    if (!updated.repeats()) checkReminderOptions(req.quiet.value_or(""), req.days.has_value());
     if (req.quiet.has_value()) {
         const std::string q = gaia::detail::trim(*req.quiet);
         if (!q.empty()) parseQuiet(q);
@@ -1682,9 +1710,6 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
         changed = true;
     }
     if (req.days.has_value()) {
-        if (!updated.repeats()) {
-            throw std::invalid_argument("'days' is for a repeating automation.");
-        }
         const std::string d = gaia::detail::trim(*req.days);
         updated.days = d.empty() ? "" : parseDays(d);
         changed = true;
@@ -1773,13 +1798,50 @@ json AutomationStore::describe(const Automation& item) {
     return out;
 }
 
+namespace {
+
+AutomationStore::CreateRequest createRequestFromArgs(const json& a) {
+    AutomationStore::CreateRequest req;
+    req.name = a.value("name", std::string());
+    req.at = a.value("at", std::string());
+    req.every = a.value("every", std::string());
+    req.say = a.value("say", std::string());
+    req.prompt = a.value("prompt", std::string());
+    req.alert = a.value("alert", false);
+    req.check = a.value("check", std::string());
+    req.quiet = a.value("quiet", std::string());
+    req.days = a.value("days", std::string());
+    return req;
+}
+
+// Reject unknown fields before approval. An edit must not apply only the parts we recognize.
+json checkedAutomationArgs(const std::vector<ToolParameter>& params, const json& args) {
+    const auto declares = [&params](const std::string& key) {
+        return std::any_of(params.begin(), params.end(), [&key](const auto& p) { return p.name == key; });
+    };
+    if (args.is_object()) {
+        for (const auto& [key, value] : args.items()) {
+            if (!declares(key)) {
+                const char* hint = declares("say") ? "The message the user will read goes in 'say', and instructions for "
+                                                     "GAIA go in 'prompt'."
+                                                   : "Pass only 'ref'.";
+                throw std::invalid_argument("there is no '" + key + "'. " + hint);
+            }
+        }
+    }
+    json checked = ToolRegistry::coerceArgsToSchema(params, args);
+    const std::string invalid = ToolRegistry::validateArgsAgainstSchema(params, checked);
+    if (!invalid.empty()) throw std::invalid_argument(invalid);
+    return checked;
+}
+
+}  // namespace
+
 void AutomationStore::registerTools(ToolRegistry& registry) {
     // A ref that names no automation fails before the user is asked to approve it.
     const auto knownRef = [this](const std::vector<ToolParameter>& params) -> ToolValidateCallback {
         return [this, params](const std::string&, const json& args) -> json {
-            json checked = ToolRegistry::coerceArgsToSchema(params, args);
-            const std::string invalid = ToolRegistry::validateArgsAgainstSchema(params, checked);
-            if (!invalid.empty()) throw std::invalid_argument(invalid);
+            json checked = checkedAutomationArgs(params, args);
             const std::string ref = checked.value("ref", std::string());
             std::vector<Automation> items;
             try {
@@ -1787,7 +1849,11 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             } catch (const std::exception& e) {
                 throw std::invalid_argument(std::string("The automations could not be read: ") + e.what());
             }
-            if (findIndex(items, ref) < 0) throw missingError(ref, items);
+            const int idx = findIndex(items, ref);
+            if (idx < 0) throw missingError(ref, items);
+            if (!items[static_cast<size_t>(idx)].repeats()) {
+                checkReminderOptions(checked.value("quiet", std::string()), checked.contains("days"));
+            }
             return checked;
         };
     };
@@ -1813,44 +1879,31 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo createTool;
     createTool.name = "create_automation";
     createTool.description =
-        "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows under "
-        "Scheduled in the Agent UI. When due, it arrives in the GAIA desktop app, and in Discord if connected. For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
-        "pass 'name', 'at' (like '10m', '5pm', '17:30', 'tomorrow 9am', or ISO datetime), and 'say' (exact message) or "
-        "'prompt'. For repeating automations, pass 'every' (min '5m', e.g. '30m', '6h', '1d') and 'prompt', plus "
-        "optional 'at' (time of day), 'alert'=true (stay silent unless something needs attention), 'check' (read-only "
-        "GitHub/CI command for triggers), 'quiet' ('22:00-07:00'), and 'days' ('mon-fri', 'weekends').";
+        "Set a reminder, or a repeating summary, alert or trigger, that GAIA runs on its own. A one-time reminder "
+        "takes name, at and say. A repeating one takes name, every and prompt.";
     createTool.parameters = {
-        {"name", ToolParamType::STRING, true, "Short name the user recognizes, e.g. 'Call Sam' or 'Morning inbox'."},
+        {"name", ToolParamType::STRING, true, "Short name in the user's words, e.g. 'Call Sam'."},
         {"at", ToolParamType::STRING, false,
-         "When to fire once (or the time of day for a repeating run), e.g. '10m', '5pm', '17:30', 'tomorrow 9am'."},
-        {"every", ToolParamType::STRING, false,
-         "Repeat interval (minimum '5m'), e.g. '30m', '6h', '1d'. Omit for a one-time reminder."},
-        {"say", ToolParamType::STRING, false,
-         "Exact reminder text sent without the model (one-time reminders only)."},
-        {"prompt", ToolParamType::STRING, false,
-         "Self-contained instructions GAIA executes when the automation runs."},
-        {"alert", ToolParamType::BOOLEAN, false,
-         "true for an alert that speaks only when something needs attention (requires 'every' and 'prompt')."},
+         "When, e.g. '10m', '5pm', 'tomorrow 9am' or '2026-12-01T09:00'. With every: the time of day."},
+        {"every", ToolParamType::STRING, false, "Repeat interval, at least '5m', e.g. '6h' or '1d'."},
+        {"say", ToolParamType::STRING, false, "The message the user will read, in their words. One-time reminders only."},
+        {"prompt", ToolParamType::STRING, false, "Self-contained instructions GAIA carries out when it runs."},
+        {"alert", ToolParamType::BOOLEAN, false, "With every: true to stay silent unless something needs attention."},
         {"check", ToolParamType::STRING, false,
-         "Read-only GitHub/CI command for a trigger that wakes GAIA only when its output changes."},
-        {"quiet", ToolParamType::STRING, false, "Quiet hours window like '22:00-07:00' when repeating runs wait."},
-        {"days", ToolParamType::STRING, false,
-         "Days a repeating automation runs on, e.g. 'mon-fri', 'weekdays', 'weekends', 'mon,wed,fri'."},
+         "With every: a read-only GitHub/CI command; GAIA acts only when its output changes."},
+        {"quiet", ToolParamType::STRING, false, "With every: stay silent '22:00-07:00'."},
+        {"days", ToolParamType::STRING, false, "Days a repeat runs, e.g. 'mon-fri' or 'mon,wed'."},
+    };
+    createTool.validateArgs = [params = createTool.parameters](const std::string&, const json& args) -> json {
+        json checked = checkedAutomationArgs(params, args);
+        (void)proposedAutomation(createRequestFromArgs(checked), nowSeconds());
+        return checked;
     };
     createTool.policy = ToolPolicy::CONFIRM;
     createTool.allowAlways = false;
     createTool.callback = [this](const json& a) -> json {
         try {
-            CreateRequest req;
-            req.name = a.value("name", std::string());
-            req.at = a.value("at", std::string());
-            req.every = a.value("every", std::string());
-            req.say = a.value("say", std::string());
-            req.prompt = a.value("prompt", std::string());
-            req.alert = a.value("alert", false);
-            req.check = a.value("check", std::string());
-            req.quiet = a.value("quiet", std::string());
-            req.days = a.value("days", std::string());
+            CreateRequest req = createRequestFromArgs(a);
             req.sessionId = this->chatSession_;
             const double now = nowSeconds();
             const Automation created = this->create(req, now);
@@ -1882,7 +1935,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
         {"say", ToolParamType::STRING, false, "New exact reminder text (one-time reminders only)."},
         {"prompt", ToolParamType::STRING, false, "New self-contained prompt."},
         {"check", ToolParamType::STRING, false, "New read-only check command (triggers only)."},
-        {"quiet", ToolParamType::STRING, false, "New quiet hours like '22:00-07:00', or '' to clear."},
+        {"quiet", ToolParamType::STRING, false, "Repeats: '22:00-07:00', or '' to clear."},
         {"days", ToolParamType::STRING, false, "New days like 'mon-fri', or '' to clear (repeating only)."},
     };
     editTool.policy = ToolPolicy::CONFIRM;
