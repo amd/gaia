@@ -86,6 +86,7 @@ def test_active_turn_written_file_does_not_overwrite_file_snapshots_metadata(env
         {
             "message_id": None,
             "restored_at": None,
+            "untracked": [],
             "started_at": "2026-12-07 10:00:00",
             "finished_at": None,
             "files": [{"path": str(target), "change": "created"}],

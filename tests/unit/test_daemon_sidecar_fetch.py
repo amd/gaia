@@ -505,3 +505,59 @@ def test_an_installer_agent_beside_the_frozen_gaia_is_verified(
     monkeypatch.setattr(fetchmod.sys, "executable", str(install_dir / "gaia.exe"))
 
     assert Path(_fetch_flagship().binary_path) == agent
+
+
+def test_fetch_concurrent_threads_do_not_collide(tmp_path):
+    import threading
+
+    out = tmp_path / "cache"
+    lock_file = _lock(tmp_path, REAL_SHA)
+    errors = []
+
+    def worker():
+        for _ in range(10):
+            try:
+                fetchmod.fetch_binary(
+                    out_dir=out,
+                    platform_key="darwin-arm64",
+                    lock_path=lock_file,
+                    session=_FakeSession(REAL_BYTES),
+                    force=True,
+                )
+            except Exception as exc:  # noqa: BLE001 - capture worker failures
+                errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert (out / "gaia-agent").read_bytes() == REAL_BYTES
+    assert list(out.glob("*.download.*")) == []
+
+
+def test_fetch_cleanup_error_does_not_mask_original_error(tmp_path, monkeypatch):
+    out = tmp_path / "cache"
+    lock_file = _lock(tmp_path, REAL_SHA)
+    original = OSError("disk full")
+
+    def boom(_src, _dst):
+        raise original
+
+    def unlink_boom(self, missing_ok=False):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(fetchmod, "_replace_file", boom)
+    monkeypatch.setattr(Path, "unlink", unlink_boom)
+
+    with pytest.raises(OSError, match="disk full") as exc_info:
+        fetchmod.fetch_binary(
+            out_dir=out,
+            platform_key="darwin-arm64",
+            lock_path=lock_file,
+            session=_FakeSession(REAL_BYTES),
+            force=True,
+        )
+    assert exc_info.value is original

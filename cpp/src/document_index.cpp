@@ -699,8 +699,164 @@ bool parseNumberedEntry(const std::string& entry, const std::string& prefix, con
     return true;
 }
 
-std::string collectTElements(std::string_view xml, bool skipPhonetic, bool skipSlideNumField, bool handleBreaks) {
+// Whether `c` is a letter an equation uses as a name: x, é, α, ℝ, 𝑥. Not an operator or arrow.
+bool equationLetter(char32_t c) {
+    if (c < 0x80) return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z');
+    if (c < 0xC0) return c == 0xAA || c == 0xB5 || c == 0xBA;
+    return (c < 0x2000 && c != 0xD7 && c != 0xF7 && c != 0x3F6) || (c >= 0x2102 && c <= 0x2139) ||
+           (c >= 0x3041 && c <= 0x9FFF) || (c >= 0x1D400 && c <= 0x1D7CB);
+}
+
+// Parentheses around `text`, unless it is a single name, number or group.
+std::string equationGroup(const std::string& text) {
+    const bool number = !text.empty() && text.find_first_not_of("0123456789.") == std::string::npos;
+    bool name = true;
+    for (size_t i = 0; name && i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        const size_t n = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+        char32_t c = n == 1 ? lead : lead & (0xFF >> (n + 1));
+        for (size_t k = 1; k < n && i + k < text.size(); ++k) {
+            c = (c << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+        }
+        name = equationLetter(c);
+        i += n;
+    }
+    if (number || name) return text;
+    int depth = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        depth += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
+        if (depth <= 0) {
+            if (text[i] == ')' && i + 1 == text.size()) return text;
+            break;
+        }
+    }
+    return "(" + text + ")";
+}
+
+struct EquationPart {
+    std::string name;
+    std::string value;                                       // its m:val
+    std::map<std::string, std::string> props;                // the values its properties set
+    std::vector<std::pair<std::string, std::string>> parts;  // each child's name and text
+};
+
+// One finished element as text, with fractions, powers and roots on one line.
+std::string equationPartText(const EquationPart& e) {
+    const auto part = [&](const char* name) {
+        for (const auto& [child, text] : e.parts) {
+            if (child == name) return text;
+        }
+        return std::string();
+    };
+    const auto prop = [&](const char* name, const char* fallback) {
+        const auto found = e.props.find(name);
+        return found == e.props.end() ? std::string(fallback) : found->second;
+    };
+    const auto joined = [&](const std::string& between, bool skipEmpty) {
+        std::string out;
+        bool first = true;
+        for (const auto& [_, text] : e.parts) {
+            if (skipEmpty && text.empty()) continue;
+            if (!first) {
+                if (between.size() > kMaxExtractBytes - out.size())
+                    throw std::runtime_error("Office equation exceeds the extraction limit.");
+                out += between;
+            }
+            if (text.size() > kMaxExtractBytes - out.size())
+                throw std::runtime_error("Office equation exceeds the extraction limit.");
+            out += text;
+            first = false;
+        }
+        return out;
+    };
+    const auto scripts = [&] {
+        const std::string sub = equationGroup(part("sub")), sup = equationGroup(part("sup"));
+        return (sub.empty() ? "" : "_" + sub) + (sup.empty() ? "" : "^" + sup);
+    };
+    if (e.props.count("del")) return joined("", false);  // its bar or sign was deleted, what is left stays
+    const std::string& n = e.name;
+    if (n == "f") return equationGroup(part("num")) + "/" + equationGroup(part("den"));
+    if (n == "sSup" || n == "sSub" || n == "sSubSup") return equationGroup(part("e")) + scripts();
+    if (n == "limLow" || n == "limUpp") return part("e") + (n == "limLow" ? "_" : "^") + equationGroup(part("lim"));
+    if (n == "rad") {
+        const std::string degree = part("deg");
+        return (degree.empty() ? "\xE2\x88\x9A" : "root " + degree + " of ") + "(" + part("e") + ")";
+    }
+    if (n == "nary") return prop("chr", "\xE2\x88\xAB") + scripts() + " " + part("e");
+    if (n == "func") return part("fName") + "(" + part("e") + ")";
+    if (n == "d") return prop("begChr", "(") + joined(prop("sepChr", "|"), true) + prop("endChr", ")");
+    if (n == "m") return "[" + joined("; ", true) + "]";
+    if (n == "mr") return joined(", ", false);
+    if (n == "eqArr" || n == "oMathPara") return joined("\n", true);
+    return joined("", false);
+}
+
+// The text of the equation whose opening tag is `tag`, and in `after` where it ends. nullopt
+// when it is damaged or too long. Mirrors equation_text in src/gaia/rag/docx_math.py.
+std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t& after, OfficeBudget& budget) {
+    constexpr size_t kMaxDepth = 256;  // deeper parts keep their text and lose their layout
+    std::vector<EquationPart> open;
+    size_t tooDeep = 0;
+    size_t pos = 0;
+    do {
+        pos = tag.end;
+        const std::string name(tag.local);
+        if (!tag.closing) {
+            if (name == "t" && !tag.selfClosing) {
+                const size_t close = findMatchingClose(xml, tag.end, "t", pos);
+                if (close == std::string_view::npos || open.empty()) return std::nullopt;
+                std::string value = decodeXmlEntities(xml.substr(tag.end, close - tag.end));
+                budget.parsed(sizeof(std::pair<std::string, std::string>) + value.size());
+                open.back().parts.emplace_back("t", std::move(value));
+                continue;
+            }
+            if (open.size() >= kMaxDepth) {
+                if (!tag.selfClosing) ++tooDeep;
+                continue;
+            }
+            std::string value = extractXmlAttr(tag.attrs, "m:val");
+            budget.parsed(sizeof(EquationPart) + name.size() + value.size());
+            open.push_back({name, std::move(value), {}, {}});
+            if (!tag.selfClosing) continue;
+        } else if (tooDeep > 0) {
+            --tooDeep;
+            continue;
+        } else if (open.empty() || open.back().name != name) {
+            return std::nullopt;
+        }
+        const EquationPart done = std::move(open.back());
+        open.pop_back();
+        if (!open.empty()) {
+            EquationPart& parent = open.back();
+            if (done.name == parent.name + "Pr") {
+                parent.props = done.props;
+                continue;
+            }
+            if (detail::endsWith(parent.name, "Pr")) {
+                parent.props.emplace(done.name, done.value);
+                continue;
+            }
+        }
+        std::string text;
+        try {
+            text = equationPartText(done);
+        } catch (const std::runtime_error&) {
+            return std::nullopt;  // too long on one line, so the caller keeps its characters
+        }
+        budget.parsed(text.size());
+        if (open.empty()) {
+            after = pos;
+            return text;
+        }
+        open.back().parts.emplace_back(done.name, std::move(text));
+    } while (nextXmlTag(xml, pos, tag));
+    return std::nullopt;
+}
+
+std::string collectTElements(std::string_view xml, bool skipPhonetic, bool skipSlideNumField, bool handleBreaks,
+                             OfficeBudget& budget) {
     std::string out;
+    bool equations = true;
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(xml, pos, tag)) {
@@ -726,6 +882,15 @@ std::string collectTElements(std::string_view xml, bool skipPhonetic, bool skipS
         }
         if (handleBreaks && tag.local == "br") {
             out.push_back('\n');
+            continue;
+        }
+        if (equations && (tag.local == "oMath" || tag.local == "oMathPara")) {
+            if (const auto text = equationText(xml, tag, pos, budget)) {
+                out += *text;
+            } else {
+                // Damaged or too long: read its characters as plain text, and don't rescan from every later equation.
+                equations = false;
+            }
             continue;
         }
         if (tag.local == "t" && !tag.selfClosing) {
@@ -754,7 +919,7 @@ std::vector<std::string> parseSharedStrings(std::string_view xml, OfficeBudget& 
         size_t after = pos;
         const size_t closeStart = findMatchingClose(xml, pos, "si", after);
         if (closeStart == std::string_view::npos) break;
-        strings.push_back(collectTElements(xml.substr(pos, closeStart - pos), true, false, false));
+        strings.push_back(collectTElements(xml.substr(pos, closeStart - pos), true, false, false, budget));
         budget.parsed(strings.back().size());
         pos = after;
     }
@@ -947,7 +1112,7 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
 
             std::string value;
             if (cellType == "inlineStr") {
-                value = collectTElements(cellBody, true, false, false);
+                value = collectTElements(cellBody, true, false, false, budget);
             } else if (cellType == "s") {
                 const std::string idxText = detail::trim(extractFirstV(cellBody));
                 size_t idx = 0;
@@ -1212,13 +1377,31 @@ std::string cellOnOneLine(const std::string& text) {
     return out;
 }
 
-std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
+std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField, OfficeBudget& budget) {
     std::vector<std::string> lines;
     XmlTag tag;
     size_t pos = 0;
+    size_t choice = std::string_view::npos;
+    bool copies = true;
     while (nextXmlTag(xml, pos, tag)) {
         pos = tag.end;
         if (tag.closing || tag.selfClosing) continue;
+        if (tag.local == "Choice") {
+            choice = tag.end;
+            continue;
+        }
+        if (tag.local == "Fallback" && choice != std::string_view::npos) {
+            // PowerPoint stores a second copy of a shape that holds an equation, for older versions.
+            const bool copy = xml.substr(choice, tag.start - choice).find(":oMath") != std::string_view::npos;
+            choice = std::string_view::npos;
+            size_t after = pos;
+            if (copies && copy) {
+                // One without a closing tag: read the copies too, and don't rescan from every later one.
+                copies = findMatchingClose(xml, pos, "Fallback", after) != std::string_view::npos;
+                if (copies) pos = after;
+            }
+            continue;
+        }
         if (tag.local == "tbl") {
             size_t afterTbl = pos;
             const size_t closeTbl = findMatchingClose(xml, pos, "tbl", afterTbl);
@@ -1259,7 +1442,8 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
                         const size_t closeP = findMatchingClose(tcBody, pPos, "p", afterP);
                         if (closeP == std::string_view::npos) break;
                         const std::string para =
-                            detail::trim(collectTElements(tcBody.substr(pPos, closeP - pPos), false, skipSlideNumField, true));
+                            detail::trim(collectTElements(tcBody.substr(pPos, closeP - pPos), false, skipSlideNumField,
+                                                          true, budget));
                         if (!para.empty()) cellText += (cellText.empty() ? "" : " ") + para;
                         pPos = afterP;
                     }
@@ -1275,7 +1459,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
             const size_t closeP = findMatchingClose(xml, pos, "p", afterP);
             if (closeP == std::string_view::npos) break;
             const std::string para =
-                detail::trim(collectTElements(xml.substr(pos, closeP - pos), false, skipSlideNumField, true));
+                detail::trim(collectTElements(xml.substr(pos, closeP - pos), false, skipSlideNumField, true, budget));
             if (!para.empty()) lines.push_back(para);
             pos = afterP;
         }
@@ -1333,11 +1517,12 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
                                  ": it is not a valid .pptx presentation.");
     }
 
+    OfficeBudget budget("PowerPoint", fileName);
     std::vector<std::pair<int, std::string>> pages;
     for (size_t i = 0; i < slides.size(); ++i) {
         const int slideNum = static_cast<int>(i + 1);
         const std::string& slideEntry = slides[i];
-        std::string body = extractPptxXmlText(zip.readEntry(slideEntry), false);
+        std::string body = extractPptxXmlText(zip.readEntry(slideEntry), false, budget);
 
         std::string notesEntry;
         const size_t slash = slideEntry.rfind('/');
@@ -1360,11 +1545,12 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
             }
         }
         if (!notesEntry.empty()) {
-            const std::string notes = extractPptxXmlText(zip.readEntry(notesEntry), true);
+            const std::string notes = extractPptxXmlText(zip.readEntry(notesEntry), true, budget);
             if (!notes.empty()) {
                 body += (body.empty() ? "" : "\n\n") + std::string("Speaker Notes:\n") + notes;
             }
         }
+        budget.text(body.size());
         if (!body.empty()) {
             pages.emplace_back(slideNum, "Slide " + std::to_string(slideNum) + "\n" + body);
         }
@@ -1393,98 +1579,6 @@ std::string builtinPdfText(const std::string& path, std::vector<int>* damaged) {
         if (!why.empty() && why.back() == '.') why.pop_back();
         throw std::runtime_error("Can't read PDF " + path + ": " + why + ".");
     }
-}
-
-// Whether `c` is a letter an equation uses as a name: x, é, α, ℝ, 𝑥. Not an operator or arrow.
-bool equationLetter(char32_t c) {
-    if (c < 0x80) return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z');
-    if (c < 0xC0) return c == 0xAA || c == 0xB5 || c == 0xBA;
-    return (c < 0x2000 && c != 0xD7 && c != 0xF7 && c != 0x3F6) || (c >= 0x2102 && c <= 0x2139) ||
-           (c >= 0x3041 && c <= 0x9FFF) || (c >= 0x1D400 && c <= 0x1D7CB);
-}
-
-// Parentheses around `text`, unless it is a single name, number or group.
-std::string equationGroup(const std::string& text) {
-    const bool number = !text.empty() && text.find_first_not_of("0123456789.") == std::string::npos;
-    bool name = true;
-    for (size_t i = 0; name && i < text.size();) {
-        const unsigned char lead = static_cast<unsigned char>(text[i]);
-        const size_t n = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
-        char32_t c = n == 1 ? lead : lead & (0xFF >> (n + 1));
-        for (size_t k = 1; k < n && i + k < text.size(); ++k) {
-            c = (c << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
-        }
-        name = equationLetter(c);
-        i += n;
-    }
-    if (number || name) return text;
-    int depth = 0;
-    for (size_t i = 0; i < text.size(); ++i) {
-        depth += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
-        if (depth <= 0) {
-            if (text[i] == ')' && i + 1 == text.size()) return text;
-            break;
-        }
-    }
-    return "(" + text + ")";
-}
-
-struct EquationPart {
-    std::string name;
-    std::string value;                                       // its m:val
-    std::map<std::string, std::string> props;                // the values its properties set
-    std::vector<std::pair<std::string, std::string>> parts;  // each child's name and text
-};
-
-// One finished element as text, with fractions, powers and roots on one line.
-std::string equationPartText(const EquationPart& e) {
-    const auto part = [&](const char* name) {
-        for (const auto& [child, text] : e.parts) {
-            if (child == name) return text;
-        }
-        return std::string();
-    };
-    const auto prop = [&](const char* name, const char* fallback) {
-        const auto found = e.props.find(name);
-        return found == e.props.end() ? std::string(fallback) : found->second;
-    };
-    const auto joined = [&](const std::string& between, bool skipEmpty) {
-        std::string out;
-        bool first = true;
-        for (const auto& [_, text] : e.parts) {
-            if (skipEmpty && text.empty()) continue;
-            if (!first) {
-                if (between.size() > kMaxExtractBytes - out.size())
-                    throw std::runtime_error("Office equation exceeds the extraction limit.");
-                out += between;
-            }
-            if (text.size() > kMaxExtractBytes - out.size())
-                throw std::runtime_error("Office equation exceeds the extraction limit.");
-            out += text;
-            first = false;
-        }
-        return out;
-    };
-    const auto scripts = [&] {
-        const std::string sub = equationGroup(part("sub")), sup = equationGroup(part("sup"));
-        return (sub.empty() ? "" : "_" + sub) + (sup.empty() ? "" : "^" + sup);
-    };
-    if (e.props.count("del")) return joined("", false);  // its bar or sign was deleted, what is left stays
-    const std::string& n = e.name;
-    if (n == "f") return equationGroup(part("num")) + "/" + equationGroup(part("den"));
-    if (n == "sSup" || n == "sSub" || n == "sSubSup") return equationGroup(part("e")) + scripts();
-    if (n == "limLow" || n == "limUpp") return part("e") + (n == "limLow" ? "_" : "^") + equationGroup(part("lim"));
-    if (n == "rad") {
-        const std::string degree = part("deg");
-        return (degree.empty() ? "\xE2\x88\x9A" : "root " + degree + " of ") + "(" + part("e") + ")";
-    }
-    if (n == "nary") return prop("chr", "\xE2\x88\xAB") + scripts() + " " + part("e");
-    if (n == "func") return part("fName") + "(" + part("e") + ")";
-    if (n == "d") return prop("begChr", "(") + joined(prop("sepChr", "|"), true) + prop("endChr", ")");
-    if (n == "m") return "[" + joined("; ", true) + "]";
-    if (n == "mr") return joined(", ", false);
-    if (n == "eqArr" || n == "oMathPara") return joined("\n", true);
-    return joined("", false);
 }
 
 // The document reader owns namespace scope and validates the XML, including closing tags.

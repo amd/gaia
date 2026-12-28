@@ -72,6 +72,14 @@ struct SidecarOptions {
     bool enableImageEditing = false;
 };
 
+/// A refusal or failure (failed) and the time limit put a notice in "answer".
+/// Only a completed reply can tell Undo which scratch files to leave out of Outputs.
+inline std::string answerForFileChanges(const json& terminal) {
+    if (terminal.value("type", "") != "final" || terminal.value("failed", false) ||
+        terminal.value("time_limit_reached", false)) return {};
+    return terminal.value("answer", "");
+}
+
 /// Serve until stopped. Throws std::runtime_error when the token is missing
 /// or the port can't be bound.
 int runSidecar(const SidecarOptions& options);

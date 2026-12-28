@@ -266,6 +266,8 @@ private:
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
     std::string toolsNotice(const Skill& skill) const;
+    /// Prepend guidance for the tools named in the effective instructions.
+    std::string instructionsFor(const Skill& skill, const std::string& body) const;
     /// Whether this agent can run the tools `skill` ships, through run_skill_tool.
     bool runsToolsOf(const Skill& skill) const;
     /// How to call `name`, when it is a tool of a skill in use; else "".
