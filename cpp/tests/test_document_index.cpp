@@ -430,6 +430,41 @@ TEST(DocumentIndexTest, EvaluationUsesOnlyReturnedPassagesAndCountsCharacters) {
     EXPECT_EQ(result["evaluation"]["confidence"], "low");
 }
 
+TEST(DocumentIndexTest, KeywordSearchInOneLineFindsTheRecordInTheMiddle) {
+    TempDir d;
+    std::string records = "[";
+    for (int i = 0; i < 8000; ++i) {
+        if (i) records += ",";
+        records += "{\"name\":\"customer" + std::to_string(i) + "\"}";
+    }
+    DocumentIndex idx;
+    idx.indexFile(d.write("customers.json", records + "]"));
+    const auto hits = idx.query("customer3777", 1);
+    ASSERT_EQ(hits.size(), 1u);
+    const auto& passage = hits.front().chunk.text;
+    EXPECT_NE(passage.find("\"customer3777\""), std::string::npos);
+    EXPECT_LE(passage.size(), 2100u);
+}
+
+TEST(DocumentIndexTest, LiteralSearchInAOneLineFileReturnsOnlyThePassageWithTheMatch) {
+    TempDir d;
+    std::string text = "[";
+    for (int i = 0; i < 20000; ++i) text += "{\"id\":" + std::to_string(i) + ",\"name\":\"bird\"},";
+    text += "{\"id\":-1}]";
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    idx.indexFile(d.write("export.json", text));
+    const auto found = reg.executeTool("query_documents", {{"query", "\"id\":7777,"}, {"literal", true}});
+    ASSERT_GE(found["results"].size(), 1u) << found;
+    ASSERT_LE(found["results"].size(), 2u) << "only the overlap may repeat a record";
+    for (const auto& hit : found["results"]) {
+        const std::string passage = hit["text"].get<std::string>();
+        EXPECT_NE(passage.find("\"id\":7777,"), std::string::npos);
+        EXPECT_LE(passage.size(), 2100u);
+    }
+}
+
 TEST(DocumentIndexTest, LiteralSearchPreservesOriginalTextAndNeverEmbedsQuery) {
     TempDir d;
     std::vector<std::string> embedded;

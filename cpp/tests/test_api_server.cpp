@@ -328,6 +328,22 @@ TEST(ApiServerTest, ToolRouteDisabledByDefault) {
     EXPECT_TRUE(found) << list->body;
 }
 
+TEST(ApiServerTest, AWithheldToolIsNotFoundEvenWhenAnotherEndsInItsName) {
+    ServerOptions o;
+    o.exposeToolRoutes = true;
+    Harness h(o);
+    std::atomic<int> otherCalls{0};
+    h.agent->toolRegistry().registerTool("mcp_x_echo", "Echo elsewhere", [&otherCalls](const json&) -> json {
+        ++otherCalls;
+        return json{{"echoed", "other"}};
+    });
+    h.agent->toolRegistry().withholdTools({"echo"});
+    auto res = h.client().Post("/v1/tools/echo", R"({"message":"x"})", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 404) << res->body;
+    EXPECT_EQ(otherCalls.load(), 0);
+}
+
 TEST(ApiServerTest, ToolRouteWhenOptedIn) {
     ServerOptions o;
     o.exposeToolRoutes = true;

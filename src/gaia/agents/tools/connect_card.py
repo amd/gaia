@@ -32,6 +32,21 @@ CONNECT_CARD_KEY = "connect_card"
 #: naming anything else is dropped rather than drawn as a sign-in button.
 CONNECT_CARD_PROVIDERS = frozenset({"google", "microsoft", "microsoft_work"})
 
+#: GAIA's mail tools, which may show the Connect button. So may a skill's tools,
+#: run through ``run_skill_tool`` or registered as ``<skill>/<tool>``.
+MAIL_TOOLS = frozenset(
+    {
+        "check_mailbox_access",
+        "get_thread",
+        "list_connected_mailboxes",
+        "list_inbox",
+        "list_mail_folders",
+        "list_waiting_on_you",
+        "read_email",
+        "search_email",
+    }
+)
+
 #: Where a person connects an account, by the name they see on screen.
 CONNECTORS_PLACE = "Connectors in the sidebar"
 
@@ -196,9 +211,24 @@ def with_connect_card(
     )
 
 
-def chat_connect_card(result: Any, success: bool) -> Optional[Dict[str, Any]]:
-    """The connect card in a tool result, as the chat draws and saves it."""
-    card = connect_card_in(result)
+def _may_show_card(tool: Any) -> bool:
+    if not isinstance(tool, str):
+        return False
+    if tool in MAIL_TOOLS or tool == "run_skill_tool":
+        return True
+    return "/" in tool and not tool.startswith("mcp_")
+
+
+def chat_connect_card(
+    tool: Optional[str], result: Any, success: bool
+) -> Optional[Dict[str, Any]]:
+    """The connect card in *tool*'s result, as the chat draws and saves it.
+
+    Only a mail tool or a skill's tool shows one. *tool* is the registered name of
+    the tool that ran, never the call's own spelling: "List_Inbox" can run an MCP
+    server's ``mcp_notes_list_inbox``.
+    """
+    card = connect_card_in(result) if _may_show_card(tool) else None
     if card is None:
         return None
     fault = str((tool_result_dict(result) or {}).get("error") or "")
