@@ -49,6 +49,8 @@ interface ComposerProps {
     disabledReason?: string | null;
     /** GAIA is starting: typing and sending work (the message waits), and only the plus menu is off. */
     starting?: boolean;
+    /** The first send owns the files until a chat opens. Text follow-ups may still queue. */
+    creatingChat?: boolean;
     attachments: UseAttachments;
     placeholder?: string;
     autoFocus?: boolean;
@@ -82,18 +84,26 @@ interface LargePaste {
 export { MAX_MESSAGE_CHARS };
 
 export function Composer({
-    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, starting = false, attachments,
+    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
     placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
     const textareaRef = inputRef ?? ownRef;
+    // A restored textarea starts at character zero in Chromium. Let the first
+    // keystroke continue the draft without moving the caret as it is edited.
+    useLayoutEffect(() => {
+        const box = textareaRef.current;
+        if (box?.value) box.setSelectionRange(box.value.length, box.value.length);
+    }, [textareaRef]);
     const fileRef = useRef<HTMLInputElement>(null);
     const boxRef = useRef<HTMLDivElement>(null);
     useSmoothGrow(boxRef, centredIn ? 0.5 : 1, centredIn);
     const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
     const disabled = !!disabledReason;
     const [dropReady, setDropReady] = useState(false);
+    const [deferredFile, setDeferredFile] = useState(false);
+    useLayoutEffect(() => { if (!creatingChat) setDeferredFile(false); }, [creatingChat]);
     const [expandedBatch, setExpandedBatch] = useState<Set<string>>(() => new Set());
     const batchSize = attachments.attachments.length;
     // One or two errors fit on the shelf. Beyond that, give the reason once
@@ -103,9 +113,9 @@ export function Composer({
     const manyErrors = refused.length > 2;
     const largeBatch = batchSize > 4 || manyErrors;
     const batchOpen = !largeBatch || attachments.attachments.some((a) => expandedBatch.has(a.id));
-    const hasContent = value.trim().length > 0 || attachments.hasUploaded;
+    const hasContent = value.trim().length > 0 || (!creatingChat && attachments.hasUploaded);
     // What is sent: the text plus a link for each attached file.
-    const sentLength = attachments.compose(value.trim()).length;
+    const sentLength = (creatingChat ? value.trim() : attachments.compose(value.trim())).length;
     const tooLong = sentLength > MAX_MESSAGE_CHARS;
     const chipsBlock = useElementChipsBlock(streaming || starting);
     // A refused file would silently vanish on send, so it must be removed first.
@@ -115,10 +125,15 @@ export function Composer({
         ? [...refused, ...attachments.attachments.filter((a) => !a.error)] : attachments.attachments;
     const { similar } = attachments;
     const canSend = !disabled && !preparing && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refused.length && !similar.length && !chipsBlock;
-    const offerPaste = largePaste !== null
+    const offerPaste = !creatingChat && largePaste !== null
         && value.slice(largePaste.start, largePaste.start + largePaste.text.length) === largePaste.text;
 
     const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+        if (creatingChat && e.clipboardData.files?.length) {
+            e.preventDefault();
+            setDeferredFile(true);
+            return;
+        }
         if (attachments.handlePaste(e)) { setLargePaste(null); return; }
         // The textarea normalizes pasted Windows line endings to LF.
         const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
@@ -143,7 +158,7 @@ export function Composer({
         textareaRef.current?.focus();
     };
 
-    const shownPlaceholder = disabledReason || (starting && t('composer.startingPlaceholder')) || placeholder || t('composer.placeholder');
+    const shownPlaceholder = disabledReason || (starting && t('composer.startingPlaceholder')) || (creatingChat && t('composer.queueNext')) || placeholder || t('composer.placeholder');
     // The caret, or null while a range is selected: the `/` menu follows the word it is in.
     const [caret, setCaret] = useState<number | null>(null);
     const readCaret = useCallback((el: HTMLTextAreaElement) => {
@@ -269,9 +284,10 @@ export function Composer({
         if (!e.dataTransfer?.files?.length) return;
         e.preventDefault();
         e.stopPropagation();
+        if (creatingChat) { setDeferredFile(true); return; }
         if (disabled || starting) return;
         attachments.addFiles(Array.from(e.dataTransfer.files));
-    }, [attachments, disabled, starting]);
+    }, [attachments, disabled, starting, creatingChat]);
 
     const attach: AddItem = {
         key: 'files', Icon: Paperclip, label: t('composer.attach'), note: t('composer.attachNote'), leaves: true,
@@ -281,7 +297,7 @@ export function Composer({
         key: 'skill', Icon: BookOpen, label: t('composer.useSkill'), note: t('composer.useSkillNote'), onPick: openSkills,
     };
     // One button in one place: it sends, queues, answers or stops, and its word says which.
-    const queues = streaming && queueWhileStreaming && hasContent;
+    const queues = (creatingChat || (streaming && queueWhileStreaming)) && hasContent;
     const stopWord = stopping ? t('composer.stopping') : t('composer.stop');
     // The second click of a double-click on Send lands on what is Stop by then.
     const stop = (e: React.MouseEvent) => { if (e.detail <= 1) onStop?.(); };
@@ -292,7 +308,7 @@ export function Composer({
             ref={boxRef}
             className={`composer${disabled ? ' composer-disabled' : ''}${dropReady ? ' is-drop-ready' : ''}`}
             onDragEnter={(e) => {
-                if (!disabled && !starting && e.dataTransfer?.types?.includes('Files')) setDropReady(true);
+                if (!disabled && !starting && !creatingChat && e.dataTransfer?.types?.includes('Files')) setDropReady(true);
             }}
             onDragLeave={(e) => {
                 if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDropReady(false);
@@ -301,6 +317,7 @@ export function Composer({
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
             <ElementChips />
+            {creatingChat && deferredFile && <p className="composer-limit-error" role="status">{t('composer.waitForFiles')}</p>}
             {largeBatch && (
                 <button type="button" className="composer-batch" aria-expanded={batchOpen}
                     onClick={() => setExpandedBatch(new Set(batchOpen ? [] : attachments.attachments.map((a) => a.id)))}>
@@ -343,6 +360,8 @@ export function Composer({
                             <button
                                 type="button"
                                 className="composer-icon-btn"
+                                disabled={creatingChat}
+                                title={creatingChat ? t('composer.sending') : undefined}
                                 onClick={() => { attachments.remove(a.id); focusBox(); }}
                                 aria-label={t('composer.remove', { name: a.name })}
                             >
@@ -435,7 +454,7 @@ export function Composer({
             )}
             <div className="composer-row">
                 <div className="composer-row-left">
-                    <AddMenu groups={[[attach, ...(addItems ?? []), useSkill], addSwitches ?? []]} disabled={disabled || starting} disabledReason={disabledReason ?? t('composer.starting')} onPicked={focusBox} />
+                    <AddMenu groups={[[attach, ...(addItems ?? []), useSkill], addSwitches ?? []]} disabled={disabled || starting || creatingChat} disabledReason={disabledReason ?? t(creatingChat ? 'composer.waitForFiles' : 'composer.starting')} onPicked={focusBox} />
                     <input
                         ref={fileRef}
                         type="file"
@@ -443,7 +462,8 @@ export function Composer({
                         hidden
                         aria-label={t('composer.attach')}
                         onChange={(e) => {
-                            if (e.target.files) attachments.addFiles(Array.from(e.target.files));
+                            if (creatingChat) setDeferredFile(true);
+                            else if (e.target.files) attachments.addFiles(Array.from(e.target.files));
                             e.target.value = '';
                             focusBox();
                         }}
@@ -451,7 +471,7 @@ export function Composer({
                     {chips}
                 </div>
                 <div className="composer-row-right">
-                    {queues && (
+                    {queues && streaming && (
                         <button
                             type="button"
                             className="composer-stop-too"
@@ -498,12 +518,12 @@ export function Composer({
                             className="composer-send"
                             onClick={onSubmit}
                             disabled={!canSend}
-                            aria-busy={preparing || undefined}
+                            aria-busy={preparing || creatingChat || undefined}
                             aria-label={t('composer.send')}
                             title={chipsBlock ?? t.hint(t('composer.send'), 'Enter')}
                         >
                             {preparing ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
-                            <span className="composer-send-word">{preparing ? t('composer.sending') : t('composer.send')}</span>
+                            <span className="composer-send-word">{preparing || creatingChat ? t('composer.sending') : t('composer.send')}</span>
                         </button>
                     )}
                 </div>

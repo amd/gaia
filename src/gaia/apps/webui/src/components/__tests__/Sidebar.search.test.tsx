@@ -9,6 +9,7 @@ import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { Session } from '../../types';
 import { splitMatch } from '../../utils/chatSearch';
+import { chatDraftKey, writeSavedDraft } from '../../utils/savedDraft';
 
 vi.mock('../../services/api');
 
@@ -240,6 +241,16 @@ it('also bounds a busy day, with the current chat still visible', () => {
     render(<Sidebar onNewChat={vi.fn()} />);
     expect(list().querySelectorAll('.sb-row')).toHaveLength(31);
     expect(list().querySelector('.sb-row.is-active')).toHaveTextContent('Today 1470');
+});
+
+it('keeps drafts from deep in the archive in reach without mounting every draft', () => {
+    const sessions = Array.from({ length: 1500 }, (_, i) => chat(String(i), 'Archive ' + i, new Date(2025, 0, 1)));
+    useChatStore.setState({ sessions });
+    for (let i = 1400; i < 1500; i++) writeSavedDraft(chatDraftKey(String(i)), 'work in progress');
+    render(<Sidebar onNewChat={vi.fn()} />);
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(60);
+    expect(within(list()).getByText('Archive 1400')).toBeVisible();
+    expect(list().querySelectorAll('.sb-draft')).toHaveLength(30);
 });
 
 it('pages old chats without losing keyboard focus, active work or deep search hits', async () => {

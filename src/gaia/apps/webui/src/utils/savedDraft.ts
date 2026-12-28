@@ -6,10 +6,68 @@ import { log } from './logger';
 /** Text typed but not sent, kept so a restart (an update, a crash) doesn't lose it. */
 
 const PREFIX = 'gaia:draft:';
+// Per renderer, only for nonempty private drafts. Leaving a chat keeps its
+// text in this window. Sending, clearing or deleting it releases the entry.
+const temporary = new Map<string, string>();
+const listeners = new Set<() => void>();
+let keys: Set<string> | null = null;
 
 /** The draft key for a chat's input. */
 export const chatDraftKey = (sessionId: string) => `chat:${sessionId}`;
 export const NEW_CHAT_DRAFT_KEY = 'new-chat';
+
+/** The sidebar only needs keys. Never read the text of every draft to draw it. */
+export function draftKeys(): ReadonlySet<string> {
+    if (keys) return keys;
+    keys = new Set(temporary.keys());
+    try {
+        for (const name of Object.keys(localStorage)) {
+            if (name.startsWith(PREFIX)) keys.add(name.slice(PREFIX.length));
+        }
+    } catch (err) {
+        log.ui.warn('Could not list saved drafts', err);
+    }
+    return keys;
+}
+
+function notifyDraft(key: string, present: boolean) {
+    // No sidebar updates as the user keeps typing.
+    if (!keys || keys.has(key) === present) return;
+    keys = new Set(keys);
+    if (present) keys.add(key);
+    else keys.delete(key);
+    for (const listener of listeners) listener();
+}
+
+function onStorage(event: StorageEvent) {
+    if (event.key !== null && !event.key.startsWith(PREFIX)) return;
+    keys = null;
+    for (const listener of listeners) listener();
+}
+
+export function watchDraftKeys(listener: () => void) {
+    if (!listeners.size) window.addEventListener('storage', onStorage);
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        window.removeEventListener('storage', onStorage);
+        keys = null;
+    };
+}
+
+/** The composer's current text, including edits that must stay off disk. */
+export function readDraft(key: string): string {
+    return temporary.get(key) ?? readSavedDraft(key);
+}
+
+/** Carry the text entered during chat creation with its original storage policy. */
+export function moveNewChatDraft(sessionId: string, privateChat: boolean, refused = ''): void {
+    const followUp = readDraft(NEW_CHAT_DRAFT_KEY);
+    const text = [refused, followUp].filter(Boolean).join('\n\n');
+    if (text && !writeSavedDraft(chatDraftKey(sessionId), text, privateChat || temporary.has(NEW_CHAT_DRAFT_KEY))) return;
+    clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+}
 
 export function readSavedDraft(key: string): string {
     try {
@@ -20,15 +78,25 @@ export function readSavedDraft(key: string): string {
     }
 }
 
-export function writeSavedDraft(key: string, value: string): boolean {
-    try {
-        if (value) localStorage.setItem(PREFIX + key, value);
-        else localStorage.removeItem(PREFIX + key);
+export function writeSavedDraft(key: string, value: string, privateChat = false): boolean {
+    // Switching Private off must not write earlier private edits to disk.
+    // The next draft may autosave once this one is sent or cleared.
+    if (value && temporary.has(key)) {
+        temporary.set(key, value);
         return true;
+    }
+    if (privateChat && value) temporary.set(key, value);
+    if (!value) temporary.delete(key);
+    try {
+        if (value && !privateChat) localStorage.setItem(PREFIX + key, value);
+        else localStorage.removeItem(PREFIX + key);
     } catch (err) {
         log.ui.warn(`Couldn't save the draft for ${key}`, err);
+        if (privateChat && value) notifyDraft(key, true);
         return false;
     }
+    notifyDraft(key, !!value);
+    return true;
 }
 
 export function clearSavedDraft(key: string): void {

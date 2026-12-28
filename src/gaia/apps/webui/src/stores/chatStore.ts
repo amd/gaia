@@ -7,7 +7,7 @@ import { isResearchMessage } from '../utils/research';
 import { nextActivity } from '../utils/runActivity';
 import { create } from 'zustand';
 import * as api from '../services/api';
-import type { ActiveRuns, AwaitingUser, RunActivity, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
+import type { ActiveRuns, UploadedAttachment, AwaitingUser, RunActivity, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
@@ -406,6 +406,8 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
+    /** First sends refused after their composer closed. Only kept in this window. */
+    unsentDrafts: { text: string; privateChat: boolean; files: UploadedAttachment[] }[];
     /** The next new chat starts with the internet on; off keeps even its first turn offline. */
     draftInternet: boolean;
     /**
@@ -872,6 +874,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
+    unsentDrafts: [],
     draftInternet: true,
     research: {},
     draftFolder: null,

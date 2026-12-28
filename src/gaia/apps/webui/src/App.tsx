@@ -5,7 +5,8 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { Sidebar, type ChatListState } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
-import { NewChat } from './components/NewChat';
+import { NewChat, type ChatOrigin } from './components/NewChat';
+import { enqueueFirst } from './utils/messageQueue';
 import { ModelNeededDialog } from './components/ModelNeededDialog';
 import { LogsDialog } from './components/LogsDialog';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
@@ -52,7 +53,7 @@ import { log, logBanner } from './utils/logger';
 import { announceMobileAccess, useMobileAccessRequests } from './utils/mobileAccessEvents';
 import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
-import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, chatDraftKey, moveNewChatDraft, readDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
 import { isDesktopApp, isMacPlatform } from './utils/platform';
 import { NEW_CHAT_TITLE } from './utils/constants';
@@ -239,6 +240,7 @@ function App() {
     const [heldForAgent, setHeldForAgent] = useState(false);
     // A task picked at the end of setup that needs the user to finish typing it.
     const [draftText, setDraftText] = useState('');
+    const consumePrefill = useCallback(() => setDraftText(''), []);
     const [tourRequested, setTourRequested] = useState(false);
     const consumeTourRequest = useCallback(() => setTourRequested(false), []);
     const [newChatFocus, setNewChatFocus] = useState(0);
@@ -632,7 +634,7 @@ function App() {
                 clearChatLink();
                 return;
             }
-            if (readSavedDraft(NEW_CHAT_DRAFT_KEY)) return;
+            if (readDraft(NEW_CHAT_DRAFT_KEY)) return;
             const { sessions } = useChatStore.getState();
             const last = resolveUrlNavTarget(lastSessionTarget(), null, sessions);
             if (last) {
@@ -714,15 +716,21 @@ function App() {
     }, [currentSessionId]);
 
     // A new chat's first message: make the chat, then hand ChatView the text.
-    const startChat = useCallback(async (text: string) => {
+    const startChat = useCallback(async (text: string, origin?: ChatOrigin) => {
+        // Snapshot choices before awaiting a model or session. A later New chat
+        // can already have different folders, documents and privacy settings.
+        const store = useChatStore.getState();
         setCreateError(null);
         setHeldForAgent(false);
         // While GAIA starts the message waits in the chat's queue, which checks the model when it sends.
         if (!mayBeStarting(useChatStore.getState()) && !(await ensureModel('chat'))) {
-            setDraftText(text);
+            // An open composer can put the text back alongside any follow-up.
+            if (!origin) {
+                setDraftText(text);
+                setNewChatSeed((n) => n + 1);
+            }
             return false;
         }
-        let store = useChatStore.getState();
         let session;
         try {
             session = await api.createSession({
@@ -743,37 +751,45 @@ function App() {
             void loadAgents().catch((err) => log.api.warn('Agent list unavailable', err));
         }
         // The chip may still show a guess if startup never reached the backend; the saved default wins.
+        if (origin) origin.sessionId = session.id;
+        let mode = store.draftPermissionMode;
         if (!store.defaultPermissionModeKnown) {
             await loadDefaultPermissionMode()
                 .catch((err) => log.api.warn("Default permission mode unavailable; using the chip's mode", err));
-            store = useChatStore.getState();
+            if (!store.draftPermissionModeChosen) mode = useChatStore.getState().defaultPermissionMode;
         }
-        store.clearDraftDocuments();
-        store.setDraftPrivate(false);
         const offline = !store.draftInternet;
-        store.setDraftInternet(true);
-        // Not a chat opened from elsewhere (the file browser, a connector).
-        store.adoptDraftResearch(session.id, text);
-        store.setDraftFolder(null);
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
         let modeError: unknown = null;
         let internetUnset = false;
         try {
-            await api.setPermissionMode(session.id, store.draftPermissionMode);
+            await api.setPermissionMode(session.id, mode);
             // Off before the first turn, so not even that one goes online.
             internetUnset = true;
             if (offline) await api.setInternet(session.id, false);
         } catch (err) {
             modeError = err;
         }
-        // The message now belongs to the chat: sent below, or waiting in its box.
-        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
-        if (modeError && !session.private) writeSavedDraft(chatDraftKey(session.id), text);
+        // The user may have moved on. Only the original, still-open composer
+        // owns the follow-up, tabs and controls. Honor Send in the original chat.
+        const left = origin && !origin.active;
+        if (origin?.active) moveNewChatDraft(session.id, !!session.private, modeError ? text : '');
+        else if (modeError) writeSavedDraft(chatDraftKey(session.id), text, session.private);
         addSession(session);
+        if (left) {
+            if (!modeError) store.updateQueue(session.id, (q) => enqueueFirst(q, text));
+            else setCreateError(getT()(internetUnset ? 'newChat.internetFailed' : 'newChat.modeFailed', { error: requestErrorParam(modeError) }));
+            return !modeError;
+        }
+        store.clearDraftDocuments();
+        store.setDraftInternet(true);
+        store.adoptDraftResearch(session.id, text);
+        store.setDraftFolder(null);
         // Before the switch, so main moves the screen's tabs instead of showing the chat empty.
         useBrowserPaneStore.getState().claimDraft(session.id);
         setCurrentSession(session.id);
+        if (origin || !readDraft(NEW_CHAT_DRAFT_KEY)) store.setDraftPrivate(false);
         setMessages([]);
         setDraftText('');
         if (modeError) {
@@ -795,9 +811,9 @@ function App() {
             return await startChat(text);
         } catch (err) {
             if (!(err instanceof FlagshipMissing)) throw err;
-            const saved = readSavedDraft(NEW_CHAT_DRAFT_KEY);
+            const saved = readDraft(NEW_CHAT_DRAFT_KEY);
             const held = saved.trimEnd().endsWith(text) ? saved : [saved, text].filter(Boolean).join('\n\n');
-            writeSavedDraft(NEW_CHAT_DRAFT_KEY, held);
+            writeSavedDraft(NEW_CHAT_DRAFT_KEY, held, useChatStore.getState().draftPrivate);
             setDraftText(held);
             setHeldForAgent(true);
             setNewChatSeed((n) => n + 1);
@@ -808,11 +824,23 @@ function App() {
     const newChat = useCallback(() => {
         const store = useChatStore.getState();
         const outgoing = store.currentSessionId;
+        // The caller may be inserting a skill into the same box.
+        let returned: string | undefined;
         // A first message the chat had not sent yet comes back to the new chat's box.
         const unsent = store.pendingPrompt?.sessionId === outgoing ? store.pendingPrompt : null;
         if (unsent) {
+            const key = chatDraftKey(unsent.sessionId);
+            const followUp = readDraft(key);
+            const privateChat = store.sessions.find((s) => s.id === outgoing)?.private;
+            if (followUp || readDraft(NEW_CHAT_DRAFT_KEY)) {
+                // The New chat box is occupied. Keep the unsent message in its own chat.
+                writeSavedDraft(key, [unsent.text, followUp].filter(Boolean).join('\n\n'), privateChat);
+            } else {
+                if (privateChat) store.setDraftPrivate(true);
+                returned = unsent.text;
+                setDraftText(returned);
+            }
             store.setPendingPrompt(null);
-            setDraftText(unsent.text);
         }
         if (outgoing && isAbandonedDraft(outgoing, useChatStore.getState())) void cleanupAbandonedDraft(outgoing);
         store.setShowMemoryDashboard(false);
@@ -828,6 +856,7 @@ function App() {
         setNewChatFocus((n) => n + 1);
         // Clear NewChat local attachments without unmounting a healthy NewChat.
         setNewChatAttachmentsReset((n) => n + 1);
+        return returned;
     }, [setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
@@ -864,14 +893,12 @@ function App() {
     // The prompt waits in the box, so the user sees what goes to the model and sends it.
     // Written to the saved draft, which the new-chat box reads over a suggested prefill.
     const useSkill = useCallback((name: string) => {
-        const store = useChatStore.getState();
-        const unsent = store.pendingPrompt?.sessionId === store.currentSessionId ? store.pendingPrompt?.text : null;
-        newChat();
+        const unsent = newChat();
         const prompt = t.bare('settings.skills.tryPrompt', { name });
-        const base = [readSavedDraft(NEW_CHAT_DRAFT_KEY), unsent].filter(Boolean).join('\n\n');
+        const base = [readDraft(NEW_CHAT_DRAFT_KEY), unsent].filter(Boolean).join('\n\n');
         // A repeat Try with the prompt still in the box must not paste it twice.
         const text = base.trimEnd().endsWith(prompt) ? base : [base, prompt].filter(Boolean).join('\n\n');
-        writeSavedDraft(NEW_CHAT_DRAFT_KEY, text);
+        writeSavedDraft(NEW_CHAT_DRAFT_KEY, text, useChatStore.getState().draftPrivate);
         setDraftText(text);
         // Remount even when the box is already open with this same text.
         setNewChatSeed((n) => n + 1);
@@ -1117,7 +1144,7 @@ function App() {
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus}
+        <NewChat key={newChatSeed} onSend={startChat} initialText={draftText} onPrefillUsed={consumePrefill} focusRequest={newChatFocus}
             clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent}
             tourRequest={tourRequested ? consumeTourRequest : undefined} />
     );

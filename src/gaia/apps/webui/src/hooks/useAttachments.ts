@@ -10,11 +10,12 @@ import { composeWithLinks } from '../utils/attachmentLinks';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { isMediaFile } from '../utils/mediaFiles';
 import { uploadRefusalText } from '../utils/uploadErrors';
-import type { Attachment } from '../types';
+import type { Attachment, UploadedAttachment } from '../types';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 
 // Leave capacity for the chat and status requests during a large drop.
 const PARALLEL_UPLOADS = 4;
+type LocalAttachment = Attachment & { file: File };
 
 /** Files attached to the message being composed, uploaded in selection order. */
 export interface UseAttachments {
@@ -29,6 +30,9 @@ export interface UseAttachments {
     handlePaste: (e: React.ClipboardEvent) => boolean;
     remove: (id: string | string[]) => void;
     clear: () => void;
+    /** Capture only completed links for a failed first send, without retaining the files. */
+    uploadedFiles: () => UploadedAttachment[];
+    restoreUploaded: (files: UploadedAttachment[]) => void;
     /** True when at least one attachment has uploaded. */
     hasUploaded: boolean;
     hasImage: boolean;
@@ -60,7 +64,7 @@ export function useAttachments(): UseAttachments {
     const current = useRef<Attachment[]>([]);
     current.current = attachments;
     const uploads = useRef(new Map<string, AbortController>());
-    const waiting = useRef<Attachment[]>([]);
+    const waiting = useRef<LocalAttachment[]>([]);
     const release = useCallback(() => {
         waiting.current = [];
         for (const controller of uploads.current.values()) controller.abort();
@@ -76,7 +80,7 @@ export function useAttachments(): UseAttachments {
         };
     }, [release]);
 
-    const upload = useCallback(async function run(attachment: Attachment): Promise<void> {
+    const upload = useCallback(async function run(attachment: LocalAttachment): Promise<void> {
         const controller = new AbortController();
         uploads.current.set(attachment.id, controller);
         try {
@@ -110,7 +114,7 @@ export function useAttachments(): UseAttachments {
         }
     }, [t]);
 
-    const schedule = useCallback((items: Attachment[]) => {
+    const schedule = useCallback((items: LocalAttachment[]) => {
         for (const item of items) {
             if (uploads.current.size < PARALLEL_UPLOADS) void upload(item);
             else waiting.current.push(item);
@@ -118,7 +122,7 @@ export function useAttachments(): UseAttachments {
     }, [upload]);
 
     const retryFailed = useCallback(() => {
-        const retries = current.current.filter((a) => a.retryable && a.error)
+        const retries = current.current.filter((a): a is LocalAttachment => !!(a.file && a.retryable && a.error))
             .map((a) => ({ ...a, uploading: true, error: undefined, progress: undefined, retryable: false }));
         if (!retries.length) return;
         const byId = new Map(retries.map((a) => [a.id, a]));
@@ -132,9 +136,10 @@ export function useAttachments(): UseAttachments {
     const enqueue = useCallback((files: File[], confirmed = false) => {
         const key = (file: File) => JSON.stringify([file.webkitRelativePath, file.name, file.size, file.lastModified]);
         // Files still available to retry can become links without a new pick.
-        const picked = new Set(current.current.filter((a) => !a.error || a.retryable).map((a) => a.file));
-        const previous = new Set([...picked].map(key));
-        const added: Attachment[] = [];
+        const retained = current.current.filter((a) => !a.error || a.retryable);
+        const picked = new Set(retained.map((a) => a.file));
+        const previous = new Set(retained.map((a) => a.fileKey));
+        const added: LocalAttachment[] = [];
         const check: File[] = [];
         for (const file of files) {
             if (picked.has(file)) continue;
@@ -146,9 +151,10 @@ export function useAttachments(): UseAttachments {
                 continue;
             }
             const isImage = file.type.startsWith('image/');
-            const attachment: Attachment = {
+            const attachment: LocalAttachment = {
                 id: `attach-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 file,
+                fileKey: key(file),
                 name: file.name || (isImage ? screenshotName() : 'file'),
                 url: isImage ? URL.createObjectURL(file) : '',
                 uploading: true,
@@ -202,6 +208,15 @@ export function useAttachments(): UseAttachments {
         setAttachments([]);
     }, [release]);
 
+    const uploadedFiles = () => attachments.flatMap(({ id, name, fileKey, isImage, isMedia, uploaded, serverUrl }) =>
+        uploaded && serverUrl ? [{ id, name, fileKey, isImage, isMedia, serverUrl }] : []);
+    const restoreUploaded = (files: UploadedAttachment[]) => {
+        if (!files.length) return;
+        const restored = files.map((f) => ({ ...f, url: '', uploading: false, uploaded: true }));
+        current.current = [...current.current, ...restored];
+        setAttachments((prev) => [...prev, ...restored]);
+    };
+
     const compose = useCallback((text: string) => {
         const uploaded = attachments.filter((a): a is Attachment & { serverUrl: string } => a.uploaded && !!a.serverUrl);
         return composeWithLinks(text, uploaded, t('composer.mediaPrompt'));
@@ -216,6 +231,8 @@ export function useAttachments(): UseAttachments {
         handlePaste,
         remove,
         clear,
+        uploadedFiles,
+        restoreUploaded,
         hasUploaded: attachments.some((a) => a.uploaded),
         hasImage: attachments.some((a) => a.uploaded && a.isImage),
         uploading: attachments.some((a) => a.uploading),

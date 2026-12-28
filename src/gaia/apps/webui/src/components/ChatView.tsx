@@ -701,7 +701,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const queueForLeftChat = async () => {
             if (deleteFailure.current !== failureBefore || (hasDeletes() && await flushMessageDelete())) return false;
             const queued = takeDraft();
-            if (fromComposer && !session?.private) clearSavedDraft(chatDraftKey(sessionId));
+            if (fromComposer) clearSavedDraft(chatDraftKey(sessionId));
             setQueue((q) => messageQueue.enqueue(q, queued, 'queued'));
             return true;
         };
@@ -1706,7 +1706,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             if (texts.length) {
                 const draft = [inputNowRef.current.trim(), ...texts].filter(Boolean).join('\n\n');
                 // Preserve the queue until the replacement draft is saved.
-                if (!session?.private && !writeSavedDraft(chatDraftKey(sessionId), draft)) {
+                if (!writeSavedDraft(chatDraftKey(sessionId), draft, session?.private)) {
                     setActionError(t('queue.restoreDraftFailed'));
                     return;
                 }

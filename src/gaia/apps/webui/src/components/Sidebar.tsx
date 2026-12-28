@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import {
     BarChart3, Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, LayoutGrid, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
@@ -22,6 +22,7 @@ import {
 } from '../utils/sessionGrouping';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
+import { NEW_CHAT_DRAFT_KEY, chatDraftKey, draftKeys, watchDraftKeys } from '../utils/savedDraft';
 import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
 import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
@@ -101,9 +102,10 @@ function readShowAutomated(): boolean {
 const resultRowId = (id: string) => `sb-result-${id}`;
 
 /** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
-const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, asks, time, isTwin, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onChangeIcon, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, searchText, snippet }: {
+const SessionRow = memo(function SessionRow({ session, active, hasDraft, phone, moved, focusPin, focusRow, contextOpen, startRename, status, asks, time, isTwin, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onChangeIcon, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, searchText, snippet }: {
     session: Session;
     active: boolean;
+    hasDraft: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
     moved: boolean;
     /** Pinned by keyboard and remounted in its new group: focus its pin button once. */
@@ -251,6 +253,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     {...(active ? undefined : prefetchOnPointer(session.id))}
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
+                    aria-description={hasDraft ? t('row.draft') : undefined}
                     aria-label={[shownTitle, label, isTwin ? time : null, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
                     title={shownTitle}
                 >
@@ -262,8 +265,11 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     <span className="sb-row-text">
                         <span className="sb-row-head">
                             <span className="sb-row-name">
-                                {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
-                                {title}
+                                <span className="sb-row-identity">
+                                    {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
+                                    {hasDraft && <span className="sb-draft" title={t('row.draft')} aria-hidden="true">{t.bare('row.draft')}</span>}
+                                    {title}
+                                </span>
                             </span>
                             {time && !says && <span className="sb-row-time" aria-hidden="true">{time}</span>}
                         </span>
@@ -373,6 +379,8 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
     const currentSessionId = useChatStore((s) => s.currentSessionId);
+    const drafts = useSyncExternalStore(watchDraftKeys, draftKeys);
+    const interrupted = useChatStore((s) => s.unsentDrafts.length > 0);
     const runningSessionIds = useChatStore((s) => s.runningSessionIds);
     const queuedSessionIds = useChatStore((s) => s.queuedSessionIds);
     const awaitingBySession = useChatStore((s) => s.awaitingBySession);
@@ -807,6 +815,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     // A selected destination stays visible when its neighbours are folded away.
     const visibleTools = tools.filter((item) => isCollapsed || showTools || item.on);
     const inChat = !everyday.some((item) => item.on) && !tools.some((item) => item.on);
+    const newChatDraft = (!!currentSessionId || !inChat) && (interrupted || drafts.has(NEW_CHAT_DRAFT_KEY));
     const navItem = ({ key, hue, label, icon: Icon, atWork, on, onClick }: typeof everyday[number]) => (
         <button
             key={key}
@@ -884,9 +893,11 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                             : t.plural('sidebar.matchCount', results.length)
                         : ''}
                 </p>
-                <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}>
+                <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}
+                    aria-description={newChatDraft ? t('row.draft') : undefined}>
                     <SquarePen size={18} className="duo" data-hue="accent" aria-hidden="true" />
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
+                    {!isCollapsed && newChatDraft && <span className="sb-draft" title={t('row.draft')} aria-hidden="true">{t.bare('row.draft')}</span>}
                 </button>
                 {everyday.map(navItem)}
                 {!isCollapsed && (
@@ -918,11 +929,18 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                         const limit = Math.max((q ? searchLimits : historyLimits)[g.label] ?? HISTORY_PAGE,
                             Math.ceil((pick + 1) / HISTORY_PAGE) * HISTORY_PAGE);
                         const next: Session[] = [];
+                        // A chat with a draft stays in reach after leaving it. Bound the
+                        // extra rows even when years of drafts have accumulated.
+                        let extraDrafts = 0;
                         const visible = !paged ? g.sessions : g.sessions.filter((s, i) => {
                             if (i < limit || s.unread || messageQueues[s.id]?.length ||
                                 s.id === currentSessionId || s.id === revealedId ||
                                 s.id === restoreFocusId || s.id === contextSession?.id || s.id === renameTargetId ||
                                 live.running.includes(s.id) || live.queued.includes(s.id)) return true;
+                            if (extraDrafts < HISTORY_PAGE && drafts.has(chatDraftKey(s.id))) {
+                                extraDrafts++;
+                                return true;
+                            }
                             if (next.length < HISTORY_PAGE) next.push(s);
                             return false;
                         });
@@ -942,6 +960,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                                         session={s}
                                         // One row is selected: the page or dialog over the chat, else the chat.
                                         active={s.id === currentSessionId && inChat}
+                                        hasDraft={s.id !== currentSessionId && drafts.has(chatDraftKey(s.id))}
                                         phone={phone}
                                         moved={s.id === movedId}
                                         focusPin={s.id === pinFocusId}

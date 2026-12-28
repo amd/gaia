@@ -34,17 +34,24 @@ import type { AgentProblem, StartScreen } from '../types';
 import { StartEyes } from './StartEyes';
 import './NewChat.css';
 import { useSavedDraft } from '../hooks/useSavedDraft';
-import { NEW_CHAT_DRAFT_KEY, writeSavedDraft } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, readDraft, writeSavedDraft } from '../utils/savedDraft';
 import { ref, type MessageKey } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { visibleName } from './CalendarApproval';
+
+/** Ties a pending creation to the box that requested it, even after navigation. */
+export interface ChatOrigin {
+    readonly active: boolean;
+    sessionId?: string;
+}
 
 interface NewChatProps {
     /**
      * Creates the chat and sends the first message; rejects with the reason it could not.
      * Resolves false when the chat was made but the message was not sent (it says why itself).
      */
-    onSend: (text: string) => Promise<boolean | void>;
+    onSend: (text: string, origin: ChatOrigin) => Promise<boolean | void>;
+    onPrefillUsed?: () => void;
     /** Text to start the message box with, e.g. a task picked at the end of setup. */
     initialText?: string;
     /** Changes each time New chat is chosen, so the box takes focus even when already shown. */
@@ -209,7 +216,7 @@ function SetupFailed({ error }: { error: string }) {
 }
 
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
-export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
+export function NewChat({ onSend, onPrefillUsed, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
     const t = useT();
     const researchMode = useResearchMode(null);
     const starting = useChatStore(mayBeStarting);
@@ -217,7 +224,17 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
     // Moot once chats run in the cloud or a local model has loaded after all.
     const setupError = useChatStore((s) => (s.systemStatus?.model_loaded ? null : s.systemStatus?.setup_error ?? null));
     const remote = useModelStore((s) => !!s.active?.remote);
-    const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, initialText);
+    const draftPrivate = useChatStore((s) => s.draftPrivate);
+    const interrupted = useChatStore((s) => s.unsentDrafts[0]);
+    const hasLibraryFiles = useChatStore((s) => s.draftDocumentIds.length > 0);
+    // An ordinary message can resume in a fresh, empty composer. A private
+    // one is only shown after the user explicitly asks to see it.
+    const [resume] = useState(() => interrupted && !interrupted.privateChat && !interrupted.files.length && !draftPrivate &&
+        !hasLibraryFiles && !initialText && !readDraft(NEW_CHAT_DRAFT_KEY) ? interrupted : null);
+    const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, resume?.text ?? initialText, draftPrivate);
+    useEffect(() => {
+        if (resume) useChatStore.setState((s) => ({ unsentDrafts: s.unsentDrafts.filter((d) => d !== resume) }));
+    }, [resume]);
     const textNowRef = useRef(text);
     textNowRef.current = text;
     const [error, setError] = useState<string | null>(null);
@@ -295,7 +312,8 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
         if (!message) return;
         if (sendingRef.current) {
             // As typed: the attachments still belong to the first message.
-            heldRef.current.push(draft || message);
+            if (!draft) return;
+            heldRef.current.push(draft);
             setText('');
             return;
         }
@@ -305,11 +323,29 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
         setAgentRefused(false);
         // Cleared now, so anything typed while the chat is created is a new message.
         setText('');
+        const putBack = () => {
+            // The first message already includes the upload links. Put back the
+            // words alone so removing a chip also removes the file from the next send.
+            const unsent = [draft, ...heldRef.current.splice(0)].filter(Boolean).join('\n\n');
+            if (live.current) {
+                if (unsent) setText((current) => current ? `${unsent}\n\n${current}` : unsent);
+            } else {
+                // Never mix text from a departed composer into a replacement draft.
+                const item = { text: unsent, privateChat: draftPrivate, files: attachments.uploadedFiles() };
+                useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, item] }));
+            }
+        };
         try {
-            const sent = await onSend(message);
+            const origin: ChatOrigin = { get active() { return live.current; } };
+            const sent = await onSend(message, origin);
+            const sessionId = origin.sessionId ?? (live.current ? useChatStore.getState().currentSessionId : null);
+            if (sent === false && !sessionId) {
+                // A model prompt was cancelled before there was a chat or queue.
+                putBack();
+                return;
+            }
             attachments.clear();
             const held = heldRef.current.splice(0);
-            const sessionId = useChatStore.getState().currentSessionId;
             if (held.length > 0 && sessionId) {
                 // The chat is open now; if its first message never went out, the rest wait for Send again.
                 const add = (items: messageQueue.QueuedMessage[], text: string) => sent === false
@@ -318,19 +354,14 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                 useChatStore.getState().updateQueue(sessionId, (q) => held.reduce(add, q));
             }
         } catch (err) {
-            // Nothing was sent, so every message goes back in the box.
-            const held = heldRef.current.splice(0);
-            const unsent = [draft || message, ...held].join('\n\n');
-            setText(unsent);
-            // Left meanwhile: the next New chat box reads it from the saved draft.
-            if (!live.current) writeSavedDraft(NEW_CHAT_DRAFT_KEY, unsent);
+            putBack();
             if (err instanceof FlagshipMissing) setAgentRefused(true);
             else setError(requestErrorText(err));
         } finally {
             sendingRef.current = false;
             setSending(false);
         }
-    }, [attachments, onSend, t]);
+    }, [attachments, onSend, t, draftPrivate]);
 
     const readingSkillsRef = useRef(false);
     const submit = useCallback(async () => {
@@ -378,9 +409,10 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
     useEffect(() => {
         const el = inputRef.current;
         if (!initialText || !el) return;
+        onPrefillUsed?.();
         el.focus();
         el.setSelectionRange(el.value.length, el.value.length);
-    }, [initialText]);
+    }, [initialText, onPrefillUsed]);
 
     // Sending, not typing, drops the composer to the bottom: the box never moves under the cursor.
     const docked = sending;
@@ -413,12 +445,27 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
 
     const downloading = download?.state === 'starting' || download?.state === 'downloading';
     const activity = sending ? 'sending' : downloading ? 'download' : starting || warming !== null ? 'loading' : 'idle';
-    const draftPrivate = useChatStore((s) => s.draftPrivate);
     const setDraftPrivate = useChatStore((s) => s.setDraftPrivate);
     const folder = useDraftFolder(start?.working_folder, starting || sending);
     const research = useResearchItem(null, sending);
     const internet = useDraftInternetItem(sending);
     const privacy = useDraftPrivateItem(sending);
+    const [reviewing, setReviewing] = useState(false);
+    const occupied = !!text || !!attachments.attachments.length || hasLibraryFiles;
+    const finishRecovery = (restore: boolean) => {
+        if (!interrupted || sending || (restore && occupied)) return;
+        if (restore) {
+            if (interrupted.privateChat) {
+                setDraftPrivate(true);
+                writeSavedDraft(NEW_CHAT_DRAFT_KEY, interrupted.text, true);
+            }
+            attachments.restoreUploaded(interrupted.files);
+            setText(interrupted.text);
+        }
+        setReviewing(false);
+        useChatStore.setState((s) => ({ unsentDrafts: s.unsentDrafts.slice(1) }));
+        inputRef.current?.focus();
+    };
 
     return (
         <main className={`new-chat${docked ? ' is-docked' : ''}`} aria-label={t('newChat.label')} data-tour={tour ?? undefined}
@@ -457,6 +504,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                         value={text}
                         onChange={setText}
                         onSubmit={submit}
+                        creatingChat={sending}
                         attachments={attachments}
                         starting={starting}
                         autoFocus
@@ -476,6 +524,25 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                         status={<><PermissionModeChip sessionId={null} /><RunModeChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
                     />
                 </div>
+                {interrupted && !sending && (
+                    <div className="new-chat-unsent">
+                        <button type="button" aria-expanded={reviewing} onClick={() => setReviewing(!reviewing)}>
+                            <ChevronRight size={14} aria-hidden="true" />{t('newChat.unsent')}
+                            {interrupted.privateChat && <span>{t('composer.private')}</span>}
+                        </button>
+                        {reviewing && <>
+                            <blockquote dir="auto">
+                                {interrupted.text}
+                                {interrupted.files.map((f) => <bdi key={f.id}><FileText size={14} aria-hidden="true" />{f.name}</bdi>)}
+                            </blockquote>
+                            <p>{t(occupied ? 'newChat.unsentOccupied' : 'newChat.unsentHint')}</p>
+                            <div>
+                                <button type="button" className="link-btn" disabled={occupied} onClick={() => finishRecovery(true)}>{t('newChat.restoreDraft')}</button>
+                                <button type="button" className="link-btn" onClick={() => finishRecovery(false)}>{t('newChat.discardDraft')}</button>
+                            </div>
+                        </>}
+                    </div>
+                )}
                 {folder.error && <p className="new-chat-error" role="alert">{folder.error}</p>}
                 {folder.picker}
                 <LibraryDocuments touring={tour !== null} />

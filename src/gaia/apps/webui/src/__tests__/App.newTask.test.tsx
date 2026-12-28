@@ -14,10 +14,11 @@ vi.mock('../services/memoryApi');
 vi.mock('../services/scheduleApi');
 
 import App from '../App';
+import { useModelNeededStore } from '../stores/modelNeededStore';
 import * as api from '../services/api';
 import * as memoryApi from '../services/memoryApi';
 import * as scheduleApi from '../services/scheduleApi';
-import { chatDraftKey, readSavedDraft } from '../utils/savedDraft';
+import { chatDraftKey, clearSavedDraft, readSavedDraft } from '../utils/savedDraft';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
 import type { DefaultPermissionMode, PermissionMode, Session, SetupCheck, StartCard } from '../types';
@@ -101,7 +102,7 @@ beforeEach(() => {
     useChatStore.setState({
         sessions: [], currentSessionId: null, messages: [], agents: [], pendingPrompt: null,
         draftPermissionMode: 'ask', defaultPermissionMode: 'ask', showMemoryDashboard: false, showSchedules: false, settingsSection: null,
-        draftDocumentIds: [], draftPrivate: false, draftInternet: true, research: {}, locale: 'en',
+        draftDocumentIds: [], draftPrivate: false, unsentDrafts: [], draftInternet: true, research: {}, locale: 'en',
     });
 });
 
@@ -431,6 +432,100 @@ describe('a new chat sent several times before it opens', () => {
         expect(useChatStore.getState().sessions).toHaveLength(1);
     });
 
+    it('keeps a late private failure separate until the user restores it into an empty box', async () => {
+        let fail!: () => void;
+        const other = session({ id: 'other', agent_type: 'gaia' });
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(new Error('could not reach server'));
+        }));
+        mocked.listSessions.mockResolvedValue({ sessions: [other], total: 1 });
+        render(<App />);
+        await pickFromAddMenu('Private chat');
+        await sendFirstMessage('earlier private text');
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        await userEvent.click(screen.getByRole('button', { name: other.title }));
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Memory for this chat: Private' }));
+        const box = await typeFirstMessage('separate draft');
+        await act(async () => fail());
+        expect(screen.queryByText('earlier private text')).toBeNull();
+        expect(box).toHaveValue('separate draft');
+        expect(localStorage.getItem('gaia:draft:new-chat')).toBe('separate draft');
+        await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        expect(screen.getByText('earlier private text')).toBeVisible();
+        const restore = screen.getByRole('button', { name: 'Restore draft' });
+        expect(restore).toBeDisabled();
+        fireEvent.change(box, { target: { value: '' } });
+        await userEvent.click(restore);
+        expect(box).toHaveValue('earlier private text');
+        expect(box).toHaveFocus();
+        expect(useChatStore.getState().draftPrivate).toBe(true);
+        expect(localStorage.getItem('gaia:draft:new-chat')).toBeNull();
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+    });
+
+    it('returns submitted and unfinished follow-ups together when a model prompt is cancelled', async () => {
+        const ensure = useModelNeededStore.getState().ensure;
+        let cancel!: () => void;
+        useModelNeededStore.setState({ ensure: () => new Promise((resolve) => { cancel = () => resolve(false); }) });
+        try {
+            render(<App />);
+            const box = await typeFirstMessage('outline');
+            fireEvent.keyDown(box, { key: 'Enter' });
+            await waitFor(() => expect(cancel).toBeDefined());
+            fireEvent.change(box, { target: { value: 'chart' } });
+            fireEvent.keyDown(box, { key: 'Enter' });
+            fireEvent.change(box, { target: { value: 'one more thought' } });
+            await act(async () => cancel());
+            expect(screen.getByLabelText('Message')).toHaveValue('outline\n\nchart\n\none more thought');
+            expect(mocked.createSession).not.toHaveBeenCalled();
+            expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        } finally {
+            useModelNeededStore.setState({ ensure });
+        }
+    });
+
+    it('finishes a slow creation in the original chat without taking a new private draft', async () => {
+        let created!: () => void;
+        const older = session({ id: 'other', agent_type: 'gaia' });
+        const first = session({ id: 'first-start', title: 'New chat', message_count: 0, agent_type: 'gaia' });
+        mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => { created = () => resolve(first); }));
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        render(<App />);
+        const box = await typeFirstMessage('review slides');
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        await userEvent.click(await screen.findByRole('button', { name: older.title }));
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        await pickFromAddMenu('Private chat');
+        const next = await typeFirstMessage('private party plan');
+        await act(async () => created());
+        expect(useChatStore.getState().currentSessionId).toBeNull();
+        expect(useChatStore.getState().draftPrivate).toBe(true);
+        expect(screen.getByLabelText('Message')).toBe(next);
+        expect(next).toHaveValue('private party plan');
+        expect(readSavedDraft(chatDraftKey(first.id))).toBe('');
+        expect(localStorage.getItem('gaia:draft:new-chat')).toBeNull();
+        expect(useChatStore.getState().messageQueues[first.id]?.map((m) => m.text)).toEqual(['review slides']);
+    });
+
+    it('carries a follow-up still being typed into the new chat without sending it', async () => {
+        let created!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => {
+            created = () => resolve(session({ id: 'slow-start', title: 'New chat', message_count: 0 }));
+        }));
+        render(<App />);
+        const box = await typeFirstMessage('outline the deck');
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        fireEvent.change(box, { target: { value: 'add a chart too' } });
+        await act(async () => created());
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+        expect(mocked.sendMessageStream.mock.calls[0][1]).toBe('outline the deck');
+        expect(screen.getByLabelText('Message')).toHaveValue('add a chart too');
+        expect(localStorage.getItem('gaia:draft:new-chat')).toBeNull();
+    });
+
     it('lets the message be sent again, still typed, when the chat could not be created', async () => {
         mocked.createSession.mockRejectedValueOnce(new Error('backend unreachable'));
         render(<App />);
@@ -451,6 +546,31 @@ describe('a new chat sent several times before it opens', () => {
 });
 
 describe('a private new chat', () => {
+    it('keeps an unsent first message in the private chat if permission setup fails', async () => {
+        const fresh = session({ id: 'private-setup', title: 'New task', private: true, message_count: 0 });
+        mocked.createSession.mockResolvedValue(fresh);
+        mocked.setPermissionMode.mockRejectedValue(new Error('backend said no'));
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            render(<App />);
+            await pickFromAddMenu('Private chat');
+            await sendFirstMessage('outline the surprise party');
+            expect(await screen.findByRole('alert')).toHaveTextContent(/permission mode could not be set/);
+            expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+            expect(screen.getByLabelText('Message')).toHaveValue('outline the surprise party');
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('surprise party'));
+            await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+            const row = await within(screen.getByRole('navigation', { name: 'Recent chats' })).findByRole('button', { name: 'New chat' });
+            expect(row).toHaveAccessibleDescription('Draft');
+            expect(mocked.deleteSession).not.toHaveBeenCalled();
+            await userEvent.click(row);
+            expect(screen.getByLabelText('Message')).toHaveValue('outline the surprise party');
+        } finally {
+            writes.mockRestore();
+            clearSavedDraft(chatDraftKey(fresh.id));
+        }
+    });
+
     it('keeps the private chat and its unsent draft when an older list arrives', async () => {
         let showHistory!: () => void;
         mocked.listSessions.mockImplementationOnce(() => new Promise((resolve) => {
@@ -477,6 +597,7 @@ describe('a private new chat', () => {
             expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/private follow-up|still private/));
         } finally {
             writes.mockRestore();
+            clearSavedDraft(chatDraftKey(fresh.id));
         }
     });
 
@@ -798,6 +919,27 @@ describe('New chat right after sending a first message', () => {
     // v0.26.0-rc18: New chat clicked ~20 ms after Enter dropped the prompt.
     // The chat existed but had not sent it yet, so it was cleaned up as an
     // empty draft with the prompt inside, and nothing said so.
+    it('uses a returned private prompt only once, even after leaving and reopening New chat', async () => {
+        const older = session({ id: 'other-chat', title: 'Another chat', agent_type: 'gaia' });
+        const first = session({ id: 'private-chat', title: 'New chat', message_count: 0, private: true, agent_type: 'gaia' });
+        mocked.getMessages.mockImplementation(() => new Promise(() => { /* hold history */ }));
+        mocked.deleteSession.mockResolvedValue({ deleted: true } as never);
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        mocked.createSession.mockResolvedValue(first);
+        render(<App />);
+        await pickFromAddMenu('Private chat');
+        await sendFirstMessage('private text to erase');
+        await waitFor(() => expect(useChatStore.getState().pendingPrompt?.sessionId).toBe(first.id));
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('private text to erase');
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } });
+        await userEvent.click(screen.getByRole('button', { name: 'Memory for this chat: Private' }));
+        await userEvent.click(screen.getByRole('button', { name: older.title }));
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('');
+        expect(localStorage.getItem('gaia:draft:new-chat')).toBeNull();
+    });
+
     it('keeps the unsent message in the new chat box', async () => {
         mocked.getMessages.mockImplementation(() => new Promise(() => { /* history still loading */ }));
         mocked.deleteSession.mockResolvedValue({ deleted: true } as never);

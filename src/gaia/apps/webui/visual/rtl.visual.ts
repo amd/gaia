@@ -97,6 +97,93 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
     await page.evaluate(() => document.fonts.ready);
 }
 
+for (const locale of ['en', 'ar']) {
+    test(`a delayed private send failure leaves the next draft alone (${locale})`, async ({ page }) => {
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => { release = resolve; });
+        let requests = 0;
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/sessions', async (route) => {
+                if (route.request().method() !== 'POST') return route.fallback();
+                requests++;
+                await waiting;
+                await route.fulfill({ status: 503, json: { detail: 'Service unavailable' } });
+            });
+        });
+        const box = page.locator('.composer-input');
+        const privateChip = page.locator('.composer-chip-memory.is-on');
+        const earlier = 'Review my offer letter';
+        const later = 'Plan a day trip';
+        await box.fill(earlier);
+        await page.locator('.composer-chip-memory').first().click();
+        await page.locator('.popover-item[aria-pressed="false"]').click();
+        await expect(privateChip).toBeVisible();
+        await page.locator('.composer-send').click();
+        await expect.poll(() => requests).toBe(1);
+        await page.locator('.sb-row-main').filter({ hasText: SESSIONS[0].title }).first().click();
+        await expect(page.locator('.task-header-private')).toBeVisible();
+        await page.locator('.sb-actions .sb-nav-item').first().click();
+        await expect(page.locator('.new-chat .composer-input')).toBeVisible();
+        if (await privateChip.isVisible()) await privateChip.click();
+        await box.fill(later);
+        release();
+        const recovery = page.locator('.new-chat-unsent');
+        const restore = recovery.locator('.link-btn').first();
+        await expect(recovery).toBeVisible();
+        await expect(page.locator('body')).not.toContainText(earlier);
+        await expect(box).toHaveValue(later);
+        await recovery.locator('button').first().click();
+        await expect(recovery.locator('blockquote')).toHaveText(earlier);
+        await expect(restore).toBeDisabled();
+        await box.fill('');
+        await restore.click();
+        await expect(privateChip).toBeVisible();
+        await expect(box).toHaveValue(earlier);
+        await expect(box).toBeFocused();
+        await expect(recovery).toHaveCount(0);
+        expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(earlier);
+        expect(requests).toBe(1);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`an unsent draft survives Private and a chat switch (${locale})`, async ({ page }) => {
+        let privateChat = false;
+        await open(page, '#' + ANSWER_SESSION, locale, async (p) => {
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/private`, (route) => {
+                privateChat = !privateChat;
+                return route.fulfill({ json: { ...SESSIONS[0], private: privateChat } });
+            });
+        });
+        const draft = page.locator('.composer-input');
+        const saved = () => page.evaluate((id) => localStorage.getItem('gaia:draft:chat:' + id), ANSWER_SESSION);
+        const toggle = page.locator('.task-header-private');
+        await draft.fill('Summarize the meeting');
+        await expect.poll(saved).toBe('Summarize the meeting');
+        await toggle.click();
+        await expect(toggle).toHaveAttribute('data-private', 'true');
+        await expect(draft).toHaveValue('Summarize the meeting');
+        await expect.poll(saved).toBeNull();
+        await draft.fill('Summarize the meeting in Arabic');
+        await page.locator('.sb-actions .sb-nav-item').first().click();
+        const row = page.locator('.sb-row-main').filter({ has: page.locator('.sb-draft') });
+        await expect(row).toHaveCount(1);
+        await expect(row).not.toContainText('Summarize the meeting');
+        await expect(row.locator('.sb-draft')).toBeInViewport({ ratio: 1 });
+        await row.click();
+        await expect(draft).toBeFocused();
+        await page.keyboard.type(' please');
+        await expect(draft).toHaveValue('Summarize the meeting in Arabic please');
+        await toggle.click();
+        await expect(toggle).not.toHaveAttribute('data-private', 'true');
+        await expect(draft).toHaveValue('Summarize the meeting in Arabic please');
+        await expect.poll(saved).toBeNull();
+        await draft.fill('');
+        await draft.fill('An ordinary follow-up');
+        await expect.poll(saved).toBe('An ordinary follow-up');
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 for (const [width, height] of [[790, 415], [1280, 432]]) {
     test(`opening More tools reveals its first actions in a short window (${width}px)`, async ({ page }) => {
         await page.setViewportSize({ width, height });
@@ -14780,7 +14867,10 @@ async function unsteadyRows(page: Page): Promise<string[]> {
             const r = b.getBoundingClientRect();
             if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') !== b) bad.push(`${b.className} can't be pressed`);
         }
-        if (Math.min(box.right, actions.right) - Math.max(box.left, actions.left) > 0.5) bad.push('buttons cover the title');
+        for (const part of li.querySelectorAll('.sb-row-title, .sb-row-icon, .sb-draft')) {
+            const rect = part.getBoundingClientRect();
+            if (Math.min(rect.right, actions.right) - Math.max(rect.left, actions.left) > 0.5) bad.push('buttons cover the title');
+        }
         for (const line of li.querySelectorAll('.sb-row-snippet, .sb-row-status, .sb-row-queue')) {
             for (const b of li.querySelectorAll('.sb-row-actions button')) {
                 const [r, l] = [b.getBoundingClientRect(), line.getBoundingClientRect()];
@@ -14832,6 +14922,8 @@ for (const locale of ['en', 'ar']) {
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
                 await withWorkingChats(p, STEADY_CHATS, [13]);
                 await p.addInitScript(([w]) => {
+                    window.localStorage.setItem('gaia:draft:chat:work-4', 'a private draft');
+                    window.localStorage.setItem('gaia:draft:chat:work-5', 'an Arabic title');
                     window.localStorage.setItem('gaia-chat-sidebar-width', w);
                     window.localStorage.setItem('gaia-chat-message-queues', JSON.stringify({
                         'work-13': [{ id: 1, text: 'one more thing', state: 'queued' }, { id: 2, text: 'and another', state: 'queued' }],
@@ -14840,6 +14932,7 @@ for (const locale of ['en', 'ar']) {
             });
             if (css) await page.addStyleTag({ content: css });
             await expect(page.locator('.sb-row')).toHaveCount(STEADY_CHATS.length);
+            await expect(page.locator('.sb-row .sb-draft')).toHaveCount(2);
             await expect(page.locator('.sb-row.is-active')).toHaveCount(1);
             await expect(page.locator('.sb-row-time')).toHaveCount(7);
             await expect(page.locator('.sb-row-status')).toHaveCount(5);

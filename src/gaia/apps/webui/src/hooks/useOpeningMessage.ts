@@ -6,7 +6,7 @@ import { useChatStore, type PendingPrompt } from '../stores/chatStore';
 import type { Message } from '../types';
 import { log } from '../utils/logger';
 import { enqueueFirst } from '../utils/messageQueue';
-import { chatDraftKey, readSavedDraft, writeSavedDraft } from '../utils/savedDraft';
+import { chatDraftKey, readDraft, writeSavedDraft } from '../utils/savedDraft';
 
 /** A new chat's first message, drawn before it is sent; the sent copy keeps its key, so nothing redraws. */
 const OPENING_MESSAGE_ID = -2;
@@ -30,7 +30,7 @@ interface OpeningOptions {
     send: MutableRefObject<(text: string, options: { opening: true }) => Promise<boolean>>;
     /** Puts a first message the chat didn't send back in its box. */
     keep: (text: string) => void;
-    /** A private chat's box is never saved, so a message refused after it closed can't wait there. */
+    /** Restore a refused first message to a private chat in this window only. */
     isPrivate: boolean | undefined;
 }
 
@@ -86,13 +86,12 @@ export function useOpeningMessage({
                     return;
                 }
                 // Closed meanwhile: it waits in that chat's box and never goes out without Send.
-                if (privateRef.current) {
-                    log.chat.error(`The first message of private chat ${handed.sessionId} was not sent, and the chat was closed`);
-                    return;
-                }
+                const session = useChatStore.getState().sessions.find((s) => s.id === handed.sessionId);
+                if (!session) return; // The chat was deleted while the send was pending.
                 const key = chatDraftKey(handed.sessionId);
-                const current = readSavedDraft(key);
-                if (!writeSavedDraft(key, current.trim() ? `${handed.text}\n\n${current}` : handed.text)) {
+                const current = readDraft(key);
+                const restored = current.trim() ? `${handed.text}\n\n${current}` : handed.text;
+                if (!writeSavedDraft(key, restored, privateRef.current || session.private)) {
                     log.chat.error(`The first message of chat ${handed.sessionId} was not sent and could not be saved as its draft`);
                 }
             };

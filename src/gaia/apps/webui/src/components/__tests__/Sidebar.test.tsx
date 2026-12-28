@@ -12,6 +12,7 @@ import type { Document, Session } from '../../types';
 import * as messageQueue from '../../utils/messageQueue';
 import { INDEX_POLL_MS } from '../../utils/documentLibrary.core';
 import { CHAT_DELETE_UNDO_MS } from '../../utils/undo';
+import { chatDraftKey, clearSavedDraft, NEW_CHAT_DRAFT_KEY, writeSavedDraft } from '../../utils/savedDraft';
 
 vi.mock('../../services/api');
 
@@ -62,6 +63,28 @@ function fakeUndoTimer() {
 }
 
 describe('Sidebar', () => {
+    it('marks unfinished conversations only after leaving them and never reveals the text', () => {
+        const key = chatDraftKey('a');
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const row = screen.getByRole('button', { name: 'Fix the build' });
+        const start = screen.getByRole('button', { name: 'New chat' });
+        act(() => { writeSavedDraft(NEW_CHAT_DRAFT_KEY, 'private notes', true); });
+        expect(start).not.toHaveTextContent('Draft');
+        act(() => useChatStore.setState({ currentSessionId: 'a' }));
+        expect(start).toHaveAccessibleDescription('Draft');
+        act(() => { writeSavedDraft(key, 'change the action'); });
+        expect(row).not.toHaveTextContent('Draft');
+        act(() => useChatStore.setState({ currentSessionId: 'b' }));
+        expect(row).toHaveAccessibleDescription('Draft');
+        expect(row).toHaveTextContent('Draft');
+        expect(document.body).not.toHaveTextContent(/private notes|change the action/);
+        act(() => {
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+            clearSavedDraft(key);
+        });
+        expect(screen.queryByText('Draft')).toBeNull();
+    });
+
     it('groups chats by recency', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         const list = screen.getByRole('navigation', { name: 'Recent chats' });

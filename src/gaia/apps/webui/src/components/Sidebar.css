@@ -281,14 +281,25 @@
     pointer-events: auto;
 }
 
-/* The title gives them room (69px past the row's padding, and an 8px gap; 18px more beside
-   the private mark), since a Latin title in an Arabic row starts on their side. The 100%
-   keeps this cap out of line breaking, so the time stays on its line. */
-.sb-row[data-row-actions]:is(:hover, :focus-within) .sb-row-title {
+/* Keep the original name width for time wrapping. Only its contents shrink
+   around the action strip, so showing buttons never moves the next row. */
+.sb-row-identity {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+}
+.sb-row[data-row-actions]:is(:hover, :focus-within) .sb-row-identity {
     max-width: min(100%, 100cqi - 77px);
 }
-.sb-row[data-row-actions]:is(:hover, :focus-within) .sb-row-icon + .sb-row-title {
-    max-width: min(100%, 100cqi - 95px);
+@container (width < 215px) {
+    .sb-row[data-row-actions]:is(:hover, :focus-within) .sb-draft {
+        max-width: min(100%, 12px);
+        color: transparent;
+        background: var(--accent-dim);
+        overflow: hidden;
+    }
 }
 
 .sb-row-actions.is-editing {
@@ -331,6 +342,34 @@
 .sb-row-icon {
     flex-shrink: 0;
     color: var(--text-muted);
+}
+
+/* A folded paper tab for an unsent draft. Keep the title and status on their own lines. */
+.sb-draft {
+    flex: none;
+    position: relative;
+    padding: 1px 7px 1px 5px;
+    color: var(--accent);
+    font-size: var(--fs-label);
+    line-height: 1.4;
+    border-radius: 3px;
+    background: var(--accent-dim);
+    clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 0 100%);
+}
+.sb-draft::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    border-left: 5px solid var(--accent-light);
+    border-top: 5px solid transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .sb-draft { animation: sb-file-draft var(--duration) var(--ease); }
+}
+@keyframes sb-file-draft {
+    from { transform: translateY(-4px) rotate(-4deg); opacity: 0; }
+    76% { transform: translateY(1px) rotate(1deg); }
 }
 
 .sb-row-title {

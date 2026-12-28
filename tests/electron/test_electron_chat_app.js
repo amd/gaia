@@ -456,7 +456,7 @@ describe('Chat App Integration', () => {
     it('should import required components', () => {
       expect(appContent).toContain('Sidebar');
       expect(appContent).toContain('ChatView');
-      expect(appContent).toContain("import { NewChat } from './components/NewChat'");
+      expect(appContent).toContain("import { NewChat, type ChatOrigin } from './components/NewChat'");
       expect(appContent).toContain("import { SetupScreen } from './components/SetupScreen'");
       expect(appContent).toContain("import { SettingsDialog } from './components/settings/SettingsDialog'");
     });
@@ -700,8 +700,9 @@ describe('Chat App Integration', () => {
       appContent = fs.readFileSync(appPath, 'utf8');
     });
 
-    it('should start a chat from a prompt', () => {
-      expect(appContent).toMatch(/const startChat = useCallback\(async \(text: string\)/);
+    it('starts a chat with the prompt and tracks its originating composer', () => {
+      expect(appContent).toContain('const startChat = useCallback(async (text: string, origin?: ChatOrigin)');
+      expect(appContent).toContain('origin.sessionId = session.id');
     });
 
     it('should pass prompt handler to child components', () => {
@@ -922,7 +923,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should surface a failed chat start as an alert', () => {
-      expect(newChatContent).toContain('await onSend(message)');
+      expect(newChatContent).toContain('await onSend(message, origin)');
       expect(newChatContent).toContain('role="alert"');
     });
 
