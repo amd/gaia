@@ -612,3 +612,17 @@ def test_fetch_cache_hit_repairs_non_executable_binary(tmp_path):
     assert res.cached is True
     assert sess.calls == []
     assert binary.stat().st_mode & exec_bits == exec_bits
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable bits")
+def test_hub_installed_binary_repairs_non_executable_binary(tmp_path):
+    out = tmp_path / "gaia"
+    binary = _hub_install(out)
+    binary.chmod(0o600)
+    exec_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+
+    res = fetchmod._hub_installed_binary(out, "darwin-arm64")
+
+    assert res is not None
+    assert Path(res.binary_path) == binary
+    assert binary.stat().st_mode & exec_bits == exec_bits

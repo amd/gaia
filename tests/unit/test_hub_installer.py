@@ -1277,6 +1277,42 @@ def test_a_failed_swap_puts_the_old_binary_back(tmp_path, monkeypatch):
     assert list(tmp_path.glob(".replaced-*")) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable bits")
+def test_install_binary_artifact_chmods_before_replace(tmp_path, monkeypatch):
+    seen_modes = []
+    real_replace = installer._replace_binary
+    exec_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+
+    def record_replace(new, target):
+        seen_modes.append(new.stat().st_mode)
+        real_replace(new, target)
+
+    monkeypatch.setattr(installer, "_replace_binary", record_replace)
+    target = installer._install_binary_artifact(b"payload", "gaia-agent", tmp_path)
+
+    assert len(seen_modes) == 1
+    assert seen_modes[0] & exec_bits == exec_bits
+    assert target.stat().st_mode & exec_bits == exec_bits
+
+
+def test_install_binary_artifact_chmod_failure_gives_honest_error(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(installer.os, "name", "posix")
+
+    def boom(self, mode):
+        raise PermissionError("operation not permitted")
+
+    monkeypatch.setattr(Path, "chmod", boom)
+
+    with pytest.raises(installer.InstallError, match="Could not make") as exc_info:
+        installer._install_binary_artifact(b"payload", "gaia-agent", tmp_path)
+
+    assert "appears to be running" not in str(exc_info.value)
+    assert "install again" in str(exc_info.value)
+    assert list(tmp_path.glob(".gaia-hub-tmp-*")) == []
+
+
 def test_rollback_binary_kind_raises_clean_error(tmp_path):
     manifest = _binary_manifest()
     install(
