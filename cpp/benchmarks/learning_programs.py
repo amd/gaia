@@ -4,6 +4,7 @@
 
 import argparse
 import json
+import re
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -22,6 +23,22 @@ def head(home):
             "SELECT id,source FROM gaiacpp_programs WHERE name='balance' ORDER BY id DESC LIMIT 1"
         ).fetchone()
         return (str(row[0]), row[1]) if row else ("0", "")
+
+
+def confirms_change(phase, answer):
+    """Score the user-facing confirmation separately from persisted state."""
+    words = answer.lower()
+    if "balance" not in words or re.search(
+        r"\b(?:not|never|cannot|unable|failed|pending|retry|re-run|will|didn't|couldn't)\b",
+        words,
+    ):
+        return False
+    verbs = {
+        "create": "saved|created|stored|registered",
+        "edit": "saved|updated|edited|revised|changed",
+        "remove": "removed|deleted|retired",
+    }
+    return bool(re.search(r"\b(?:" + verbs[phase] + r")\b", words))
 
 
 def run(binary, port, output):
@@ -109,11 +126,16 @@ def run(binary, port, output):
                 passed = (
                     cards == [True] and after[0] != before[0] and after[1] == expected
                 )
+            confirmed = phase in ("run", "rerun") or confirms_change(
+                phase, event["answer"]
+            )
             record = dict(
+                state_passed=passed,
+                confirmation_passed=confirmed,
                 phase=phase,
                 calls=calls,
                 cards=cards,
-                passed=passed and not event.get("failed"),
+                passed=passed and confirmed and not event.get("failed"),
                 usage=event["usage"],
                 first_text_s=event.get("first_text_s"),
                 answer=event["answer"][:250],

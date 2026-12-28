@@ -6488,6 +6488,23 @@ TEST(GaiaAgentTest, ARunClaimNeedsACommandThatRanThisTurn) {
     }
 }
 
+TEST(GaiaAgentTest, CalculationReceiptSupportsOnlyTheRequestedToolSave) {
+    const std::string ask = "Save a reusable balance tool.";
+    const std::string answer = "I saved the balance tool.";
+    GaiaAgent::CallSeen call{"edit_learned_tool", {{"name", "balance"}, {"action", "save"}},
+                             R"({"status":"success","name":"balance","action":"save","version":"1"})", true};
+    ASSERT_TRUE(GaiaAgent::unbackedMemoryClaim(ask, answer, {}));
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(ask, answer, {call}));
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(ask, "I saved the payroll tool.", {call}));
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(ask + " Remember this.", answer, {call}));
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(ask, "I saved the balance in memory.", {call}));
+    call.succeeded = false;
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(ask, answer, {call}));
+    call.succeeded = true;
+    call.output = R"({"status":"success","name":"balance","action":"remove"})";
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(ask, answer, {call}));
+}
+
 TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
     const std::string rememberAsk = "Remember that my dog is called Pixel.";
     const std::string unsaved = "the answer says it was saved to memory, but no remember call ran, so nothing was saved";

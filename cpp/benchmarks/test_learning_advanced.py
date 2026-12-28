@@ -37,6 +37,7 @@ from learning_cases import (
 from learning_dashboard import complete, read
 from learning_lifecycle import WORDING, acceptable_draft, reviewable
 from learning_products import PRODUCTS, correct_artifact
+from learning_programs import confirms_change
 
 
 class AdvancedCases(unittest.TestCase):
@@ -864,6 +865,18 @@ class AdvancedCases(unittest.TestCase):
         self.assertFalse(failed["passed"])
         self.assertEqual(2000, failed["total_tokens"])
         self.assertIn("agent reported a failed turn", failed["errors"])
+
+    def test_program_save_requires_a_confirmation_not_a_promise(self):
+        self.assertTrue(confirms_change("create", "The balance tool is saved."))
+        self.assertTrue(confirms_change("edit", "Updated balance to version 2."))
+        self.assertTrue(confirms_change("remove", "Removed balance."))
+        for text in (
+            "I'll re-run the save so it actually lands.",
+            "The balance tool was not saved.",
+            "The other tool was saved.",
+            "Balance is pending.",
+        ):
+            self.assertFalse(confirms_change("create", text))
 
     def test_pairing_counts_failures_and_rejects_partial_data(self):
         first = dict(

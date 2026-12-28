@@ -10822,6 +10822,32 @@ const std::regex& memoryWords() {
     return re;
 }
 
+// A reviewed calculation has its own journal. Never turn its save receipt
+// into an unrelated personal fact or tell the model to repeat the write.
+bool savedCalculation(const std::string& request, const std::string& answer,
+                      const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex intent(R"(\b(?:save|store)\b[^.?!]{0,80}\b(?:tool|calculation|formula)\b)",
+                                   std::regex::icase);
+    static const std::regex mixed(R"(\b(?:remember|memorize|memorise|memory|preference|also save)\b)",
+                                  std::regex::icase);
+    if (!std::regex_search(request, intent) || std::regex_search(request, mixed) ||
+        std::regex_search(answer, memoryWords())) return false;
+    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+        if (it->name != "edit_learned_tool") continue;
+        if (!it->succeeded || !it->args.contains("name") || !it->args["name"].is_string()) return false;
+        const auto result = parseBoundedJsonOrDiscarded(it->output);
+        const auto name = it->args.at("name").get<std::string>();
+        if (name.empty() || name.size() > 32 ||
+            name.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789") != std::string::npos) return false;
+        const std::regex named("\\b" + name + "\\b", std::regex::icase);
+        return result.contains("status") && result.at("status") == "success" &&
+               result.contains("action") && result.at("action") == "save" &&
+               result.contains("name") && result.at("name") == name &&
+               std::regex_search(request, named) && std::regex_search(answer, named);
+    }
+    return false;
+}
+
 // "Saved." after a file was written this turn is about the file, unless the answer names memory.
 bool savedAFileNotAMemory(const std::string& answer, const std::vector<GaiaAgent::CallSeen>& calls) {
     const bool wroteFile = std::any_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& c) {
@@ -11108,7 +11134,7 @@ std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& req
         return std::string("the answer says memory was erased, but no forget call ran, so nothing was erased");
     }
     if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) && !did({"remember", "update_memory"}) &&
-        !savedAFileNotAMemory(answer, calls)) {
+        !savedAFileNotAMemory(answer, calls) && !savedCalculation(request, answer, calls)) {
         return std::string("the answer says it was saved to memory, but no remember call ran, so nothing was saved");
     }
     return std::nullopt;
@@ -11202,7 +11228,7 @@ std::optional<std::string> GaiaAgent::honourMemoryRequest(const std::string& ans
     if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) &&
         !ran({"remember", "update_memory", "create_automation"}) &&
         std::none_of(seen.begin(), seen.end(), shellMadeAutomation) && offered("remember") &&
-        !savedAFileNotAMemory(answer, seen)) {
+        !savedAFileNotAMemory(answer, seen) && !savedCalculation(request, answer, seen)) {
         const std::string fact = factToKeep(request);
         if (fact.empty()) {
             return std::string("The answer says it was saved to memory, but no remember call ran, so nothing was "
