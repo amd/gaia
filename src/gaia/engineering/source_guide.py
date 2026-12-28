@@ -44,15 +44,22 @@ def _production(path: str) -> bool:
     )
 
 
-def _definition_ranges(repository: Repository, base: str, problem: str) -> str:
-    """Locate named Python functions without copying source into the task."""
-    paths = list(
+def named_sources(problem: str) -> list[str]:
+    """Distinct production paths in the synthetic or explicitly public brief."""
+    return list(
         dict.fromkeys(
             path
-            for path in re.findall(r"\bsrc/gaia/[\w./-]+\.py\b", problem)
+            for path in re.findall(
+                r"\b(?:src/gaia|hub/skills|cpp)/[\w./-]*\.\w+\b", problem
+            )
             if _production(path)
         )
-    )[:4]
+    )
+
+
+def _definition_ranges(repository: Repository, base: str, problem: str) -> str:
+    """Locate named Python functions without copying source into the task."""
+    paths = [path for path in named_sources(problem) if path.endswith(".py")][:4]
     if not paths:
         return ""
     git = ("--git-dir", str(repository.repo))

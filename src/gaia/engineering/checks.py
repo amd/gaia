@@ -46,9 +46,9 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Version 12 fixes singular counts in the approved pull request text.
+# Version 13 verifies that budget refusals omit IDs and preserve counts.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 12
+VERIFICATION_VERSION = 13
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
@@ -85,7 +85,7 @@ def mail_privacy(folder: Path) -> Check:
     code, separator, probe = result.strip().partition(":")
     if (not separator or probe) and mail_hint(code, probe) is not None:
         return MailFailure(
-            "mail_privacy", "assertion", failed=1, finding=code, log_probe=probe
+            "mail_privacy", "assertion", failed=1, finding=code, mail_probe=probe
         )
     return Check("mail_privacy", "failed")
 

@@ -231,7 +231,7 @@ class SelfTests:
                 # Never append exception messages, logs or provider output.
                 problem = problems[finding]
                 if isinstance(problem, checks.MailFailure):
-                    hint = mail_hint(finding.code, problem.log_probe)
+                    hint = mail_hint(finding.code, problem.mail_probe)
                     if hint is None:
                         raise ValueError("Unknown mail probe.")
                     task = f"{hint} {finding.task()}" if hint else finding.task()

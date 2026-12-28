@@ -79,19 +79,37 @@ def test_empty_thread_guides_without_echoing_the_thread_id(monkeypatch, caplog):
     assert "t1" not in caplog.text
 
 
+def test_empty_thread_guidance_survives_short_synthetic_id(monkeypatch, caplog):
+    def call(method, *args, **kwargs):
+        return {"messages": []}
+
+    service = _service(monkeypatch, call)
+    with caplog.at_level(logging.INFO):
+        out = _dispatch(service, "get_thread", {"thread_id": "me"})
+    assert out["success"] is False
+    assert "came back with no messages" in out["error"]
+    assert "thread_id from a listing or search result" in out["error"]
+    assert "[id omitted]" not in json.dumps(out)
+    assert "[id omitted]" not in caplog.text
+
+
 def test_thread_budget_refusal_does_not_echo_the_thread_id(monkeypatch, caplog):
     def call(method, *args, **kwargs):
+        if method == "get_message":
+            return {"id": "seed", "body": "x" * 900}
         return {"messages": [{"body": "x" * 500} for _ in range(3)]}
 
     service = _service(monkeypatch, call)
     service._email_turn_budget_chars = lambda: 1_000
-    service._email_turn_reset_if_stale()
-    service._email_turn_body_chars = 900
+    assert _dispatch(service, "read_email", {"message_id": "seed"})["success"]
     with caplog.at_level(logging.INFO):
         out = _dispatch(service, "get_thread", {"thread_id": "t1"})
+        short_id = _dispatch(service, "get_thread", {"thread_id": "3"})
     assert out["success"] is False
     assert out["turn_budget_exhausted"] is True
+    assert out["budget_remaining_chars"] == 100
     assert "3 messages" in out["error"]
+    assert short_id["error"] == out["error"]
     assert "t1" not in json.dumps(out)
     assert "t1" not in caplog.text
 

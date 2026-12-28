@@ -154,7 +154,9 @@ errors exercise Gmail and Microsoft Graph without contacting a mailbox.
 GAIA checks replies and logs for synthetic IDs, including encoded IDs,
 IDs fetched while listing an inbox and search terms. Unrelated HTTP logs
 must still work. A failed read must leave the budget intact and allow the
-next read. Message and thread suites report failures separately.
+next read. GAIA also compares responses for long and short IDs. Read limits
+and empty threads must explain what happened without revealing an ID or
+erasing counts and instructions. Message and thread suites report failures separately.
 If you choose to fix an HTTP error later, **Findings** keeps the operation
 and failure category.
 GAIA uses the same synthetic example in the repair and the draft PR.

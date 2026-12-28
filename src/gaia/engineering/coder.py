@@ -18,6 +18,7 @@ from gaia.engineering import preflight
 from gaia.engineering.isolation import Revocation, isolated_profile, temporary_directory
 from gaia.engineering.repository import Repository
 from gaia.engineering.service import EngineeringService
+from gaia.engineering.source_guide import named_sources
 from gaia.env import child_env
 from gaia.frozen import is_frozen
 from gaia.llm.local_only import CloudDisabledError, assert_provider_permitted
@@ -150,6 +151,7 @@ def brief(problem: str) -> str:
             "Use the existing GMAIL_API_BASE and GRAPH_API_BASE constants in production. "
             "Mask every Gmail request at its base, including Gmail threads. "
             "Resource restrictions apply to Graph only. "
+            "Leave correct code alone. Never scrub numbers or words from an ID-free budget refusal. "
             "The privacy check rejects literal URLs and account paths even in log filters and comments. "
             if "httpx" in lowered
             else "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
@@ -187,7 +189,9 @@ def brief(problem: str) -> str:
     )
 
 
-def gaia_command(model: str, time_limit_s: int) -> List[str]:
+def gaia_command(
+    model: str, time_limit_s: int, *, multi_file: bool = False
+) -> List[str]:
     path = developer_mode.developer_path(model)
     if not path:
         raise CoderError(
@@ -210,7 +214,9 @@ def gaia_command(model: str, time_limit_s: int) -> List[str]:
         "--effort",
         "low",
         "--max-steps",
-        "36",
+        # Cross-module repairs can exhaust 36 steps after writing the test.
+        # Keep the time limit and the smaller budget for unscoped tasks.
+        "48" if multi_file else "36",
         "--time-limit",
         str(time_limit_s),
     ]
@@ -257,7 +263,12 @@ def coder_command(
             chosen = model or developer_mode.saved_coder_model()
         except ValueError as exc:
             raise CoderError(str(exc)) from exc
-        return gaia_command(chosen, time_limit_s), chosen
+        return (
+            gaia_command(
+                chosen, time_limit_s, multi_file=len(named_sources(prompt)) > 1
+            ),
+            chosen,
+        )
     if coder == CLAUDE_CODE:
         chosen = model or DEFAULT_CLAUDE_MODEL
         return claude_code_command(prompt, chosen), chosen

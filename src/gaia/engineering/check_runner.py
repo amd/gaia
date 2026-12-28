@@ -41,10 +41,10 @@ class Check:
 class MailFailure(Check):
     # Only known codes can leave the disposable test environment.
     finding: str = "mail-read/disclosure"
-    log_probe: str = ""
+    mail_probe: str = ""
 
 
-# A synthetic provider probe can localize a disclosure without sharing any
+# A synthetic mail probe can localize a disclosure without sharing any
 # part of a diagnostic or identifying a provider used in a real conversation.
 _MAIL_LOG_HINTS = {
     "gmail": (
@@ -66,6 +66,21 @@ def mail_hint(code: str, probe: str) -> str | None:
         return None
     if not probe:
         return ""
+    if probe == "empty-thread" and code == "mail-thread/disclosure":
+        return (
+            "The offline empty thread check failed. Compare get_thread for a long ID "
+            "and 'me' with no messages. Compose the same ID-free guidance for both. "
+            "Keep redaction on provider errors."
+        )
+    if probe == "read-limit" and code in (
+        "mail-read/disclosure",
+        "mail-thread/disclosure",
+    ):
+        return (
+            "The offline read-limit check failed. Compare the same budget refusal with "
+            "a long ID and a short ID like '3'. Omit the ID when composing the refusal. "
+            "Replacing substrings in the finished text can erase unrelated counts."
+        )
     if code.endswith("/disclosure"):
         return _MAIL_LOG_HINTS.get(probe)
     return None
@@ -194,6 +209,40 @@ def rejected_reads():
             if (not requests or marker not in requests[-1]
                     or result.get("success") is not False or not result.get("error")):
                 return "instrumentation"
+    return check_local_guidance()
+
+def check_local_guidance():
+    # A broad substring replacement can erase a count or part of a word.
+    # Compare refusals and empty-thread messages for two different IDs.
+    for method, area, used, short in (
+        ("read_email", "mail-read", 1000, "1000"),
+        ("get_thread", "mail-thread", 1000, "1000"),
+        ("get_thread", "mail-thread", 900, "3"),
+        ("get_thread", "mail-thread", 0, "me"),
+    ):
+        marker = uuid.uuid4().hex
+        failure = area + "/disclosure:" + ("read-limit" if used else "empty-thread")
+        errors = []
+        for key in (marker, short):
+            mailbox = mail_service.MailService()
+            mailbox._email_turn_budget_chars = lambda: 1000
+            if used:
+                mailbox._email_call = lambda method, key: {"id": key, "body": "x" * used}
+                first = read(mailbox, "seed")
+                if first.get("success") is not True or mailbox._email_turn_body_chars != used:
+                    return "instrumentation"
+                mailbox._email_call = lambda *args: {"messages": [{"body": "x" * 500}] * 3}
+            else:
+                mailbox._email_call = lambda *args: {"messages": []}
+            result = read(mailbox, key, method)
+            if marker in str(result) or marker in logs.getvalue():
+                return failure
+            if (result.get("success") is not False or bool(result.get("turn_budget_exhausted")) != bool(used)
+                    or not result.get("error") or mailbox._email_turn_body_chars != used):
+                return "instrumentation"
+            errors.append(result["error"])
+        if errors[0] != errors[1]:
+            return failure
     return "passed"
 
 def check_ids(service, is_graph, requests):

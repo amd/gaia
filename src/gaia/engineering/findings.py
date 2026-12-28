@@ -118,9 +118,8 @@ _MAIL_OPERATIONS = (
 # Append implementation hints to the same scenario the probe and draft use.
 _MAIL_READ_HINT = (
     "In src/gaia/agents/tools/email_tools.py check _fail, read_email and get_thread. "
-    "Replace raw, encoded and repr IDs with '[id omitted]' in errors, empty threads and "
-    "refusals. Convert identifier to str even for lists. Keep useful detail, budgets and "
-    "success. "
+    "Scrub provider errors with '[id omitted]' using str even for lists. Never interpolate "
+    "IDs into refusals or empty threads. Leave ID-free text intact. "
 )
 _MAIL_LIST_HINT = (
     "Inspect src/gaia/agents/tools/email_tools.py. Have Gmail list one synthetic message ID, "
@@ -141,9 +140,9 @@ MAIL_HTTP = {
         f"Call {operation} through MailService.dispatch with a synthetic mailbox. "
         "Use an httpx MockTransport returning HTTP 404. "
         + (
-            "Check that neither the tool result nor the httpx INFO log contains "
-            "the requested identifier, including repr and URL-encoded forms. "
-            "Exercise both Gmail and Graph. Preserve unrelated logging."
+            "For Gmail and Graph omit the identifier (raw, repr and URL-encoded) from "
+            "results and httpx INFO logs. Preserve unrelated logging. Check that "
+            "budget refusals omit IDs without changing counts."
             if symptom == "disclosure"
             else "Confirm the request reaches the transport, returns a useful error "
             "without the identifier and charges no read budget."

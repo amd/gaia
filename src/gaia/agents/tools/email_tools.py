@@ -1058,9 +1058,12 @@ class EmailToolsMixin:
                 thread = mixin._email_call("get_thread", thread_id)
                 raw = thread["messages"]
                 if not raw:
-                    raise LookupError(
+                    # This local guidance contains no identifier. Scrubbing
+                    # a short ID such as "me" would corrupt "messages".
+                    return _fail(
                         "This thread came back with no messages. Use a "
-                        "thread_id from a listing or search result."
+                        "thread_id from a listing or search result.",
+                        "get_thread",
                     )
                 remaining = budget - used
                 needed = len(raw) * _THREAD_MIN_BODY_CHARS

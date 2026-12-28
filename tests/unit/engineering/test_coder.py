@@ -138,6 +138,17 @@ def test_the_fix_runs_in_its_own_worktree_at_the_running_commit(repo, tmp_path):
     assert _git(repo, "symbolic-ref", "--short", "HEAD") == "main"
 
 
+def test_multi_file_repairs_have_room_to_finish_within_the_same_time_limit():
+    from gaia.engineering.findings import Finding
+
+    repeated = "Inspect src/gaia/developer_mode.py and src/gaia/developer_mode.py"
+    task = Finding("mail-thread", "disclosure").task()
+    for scope, steps in [(task, "48"), (repeated, "36"), ("short task", "36")]:
+        flags, _ = coder.coder_command(coder.GAIA, coder.brief(scope), None, 180)
+        assert flags[flags.index("--max-steps") + 1] == steps
+        assert flags[flags.index("--time-limit") + 1] == "180"
+
+
 def test_gaia_is_asked_headless_on_deepseek_inside_the_worktree(repo, tmp_path):
     run = FakeCoder()
     result = coder.start_fix(

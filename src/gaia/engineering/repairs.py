@@ -74,7 +74,7 @@ def _correction_reason(record: dict) -> str | None:
         if check["suite"] == "mail_privacy" and check["status"] == "assertion":
             if "finding" in check:
                 code = check["finding"]
-                hint = mail_hint(code, check.get("log_probe", ""))
+                hint = mail_hint(code, check.get("mail_probe", ""))
                 if hint is None:
                     return None
                 # A failed read in a chat can expose a different problem in

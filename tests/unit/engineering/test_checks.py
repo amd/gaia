@@ -95,6 +95,82 @@ def test_rejected_thread_with_no_error_is_a_thread_failure(monkeypatch):
     assert check.status == "assertion" and check.finding == "mail-thread/http-404"
 
 
+def _probe_with_failure(monkeypatch, hook):
+    boundary = "from gaia import mail_service"
+    probe = checks.MAIL_READ_PROBE.replace(boundary, boundary + "\n" + hook)
+    monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
+    result = checks.mail_privacy(Path(__file__).resolve().parents[3])
+    assert isinstance(result, checks.MailFailure)
+    return result
+
+
+@pytest.mark.parametrize(
+    ("method", "used", "fault", "area"),
+    [
+        ("read_email", 1000, "echo", "mail-read"),
+        ("get_thread", 1000, "echo", "mail-thread"),
+        ("get_thread", 900, "echo", "mail-thread"),
+        ("get_thread", 900, "erase", "mail-thread"),
+        ("read_email", 1000, "erase", "mail-read"),
+    ],
+)
+def test_read_refusals_omit_ids_but_keep_unrelated_budget_text(
+    monkeypatch, method, used, fault, area
+):
+    # A repair scrubbed a short identifier from the entire refusal, including
+    # the number of messages and the available budget, even in ID-free text.
+    hook = f"""
+dispatch = mail_service.MailService.dispatch
+def inject(self, method, payload):
+    result = dispatch(self, method, payload)
+    if method == {method!r} and result.get("turn_budget_exhausted") and self._email_turn_body_chars == {used}:
+        args = payload["args"]
+        key = args.get("message_id", args.get("thread_id"))
+        if {fault!r} == "echo":
+            print(key)
+        else:
+            result["error"] = result["error"].replace(key, "[id omitted]")
+    return result
+mail_service.MailService.dispatch = inject
+"""
+    check = _probe_with_failure(monkeypatch, hook)
+    assert check.finding == area + "/disclosure" and check.mail_probe == "read-limit"
+    job = dict(
+        status="failed_checks", attempts=1, finding=check.finding, checks=[vars(check)]
+    )
+    reason = _correction_reason(job)
+    assert "refusal" in reason and "counts" in reason and method in reason
+    for invalid in ("mail-search/disclosure", "inbox/disclosure", area + "/http-404"):
+        assert (
+            _correction_reason(dict(job, checks=[dict(vars(check), finding=invalid)]))
+            is None
+        )
+
+
+def test_empty_thread_guidance_check_is_specific_to_threads(monkeypatch):
+    hook = """
+dispatch = mail_service.MailService.dispatch
+def inject(self, method, payload):
+    result = dispatch(self, method, payload)
+    if method == "get_thread" and payload["args"]["thread_id"] == "me":
+        result["error"] = result["error"].replace("me", "[id omitted]")
+    return result
+mail_service.MailService.dispatch = inject
+"""
+    check = _probe_with_failure(monkeypatch, hook)
+    assert (
+        check.finding == "mail-thread/disclosure" and check.mail_probe == "empty-thread"
+    )
+    job = dict(status="failed_checks", attempts=1, checks=[vars(check)])
+    assert "empty thread" in _correction_reason(job)
+    assert (
+        _correction_reason(
+            dict(job, checks=[dict(vars(check), finding="mail-read/disclosure")])
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize("provider", ["gmail", "graph"])
 def test_only_a_fixed_probe_name_can_guide_a_log_correction(
     tmp_path, monkeypatch, provider
@@ -113,14 +189,14 @@ def test_only_a_fixed_probe_name_can_guide_a_log_correction(
     assert checks.mail_privacy(tmp_path).status == "failed"
     response = f"{code}:{provider}"
     result = checks.mail_privacy(tmp_path)
-    assert result.finding == code and result.log_probe == provider
+    assert result.finding == code and result.mail_probe == provider
     check = dict(vars(result), error="private-marker")
     job = dict(status="failed_checks", attempts=1, finding=code, checks=[check])
     reason = _correction_reason(job)
     assert MAIL_HTTP[code] in reason and "private-marker" not in reason
     assert provider.upper() + "_API_BASE" in reason
     for invalid in ("private-marker", provider + " private-marker", [], None):
-        check["log_probe"] = invalid
+        check["mail_probe"] = invalid
         assert _correction_reason(job) is None
 
 
@@ -165,12 +241,9 @@ def observe(self, request, **kwargs):
     return send(self, request, **kwargs)
 httpx.Client.send = observe
 """
-    boundary = "from gaia import mail_service"
-    probe = checks.MAIL_READ_PROBE.replace(boundary, boundary + "\n" + hook)
-    monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
-    check = checks.mail_privacy(Path(__file__).resolve().parents[3])
-    assert isinstance(check, checks.MailFailure) and check.finding == finding
-    assert check.log_probe == log_probe
+    check = _probe_with_failure(monkeypatch, hook)
+    assert check.finding == finding
+    assert check.mail_probe == log_probe
     reason = _correction_reason(
         dict(status="failed_checks", attempts=1, checks=[vars(check)])
     )

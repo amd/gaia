@@ -135,7 +135,7 @@ def test_http_diagnosis_reaches_the_worker_without_request_details(
         checks,
         "mail_privacy",
         lambda folder: checks.MailFailure(
-            "mail_privacy", "assertion", failed=1, finding=code, log_probe=probe
+            "mail_privacy", "assertion", failed=1, finding=code, mail_probe=probe
         ),
     )
     monkeypatch.setattr(

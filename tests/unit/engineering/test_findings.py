@@ -145,6 +145,8 @@ def test_reported_mail_disclosure_includes_transport_and_log_checks():
     assert "encoded" in task and "Graph" in task
     assert "list_inbox" in task and "search_email" in task
     assert "[id omitted]" in task
+    assert "refusal" in task and "counts" in task
+    assert "never interpolate" in task.lower()
     assert "abc-marker" not in task
 
 
