@@ -179,8 +179,11 @@ export function ChooseProject({ link }: { link: WorkLink }) {
     const { desk, index, navigate, saving, save } = useDesk();
     const t = useT();
     if (!titleOf(link, index)) return <p>{t('work.unavailable')}</p>;
+    const verifying = link.kind === 'document' && index.library !== 'ready';
+    const linked = (p: WorkProject) => p.links.some((l) => linkKey(l) === linkKey(link));
     const choose = async (p: WorkProject) => {
-        if (p.links.some((l) => linkKey(l) === linkKey(link)) ||
+        if (verifying && !linked(p)) return;
+        if (linked(p) ||
             await save((d) => withProject(d, { ...p, links: [...p.links, link], updated: Date.now() }, index))) {
             navigate({ view: 'project', id: p.id }, true);
         }
@@ -188,13 +191,15 @@ export function ChooseProject({ link }: { link: WorkLink }) {
     return <section className="work-sheet">
         <h2>{t('work.add')}</h2>
         <div className="work-main"><SourceInfo link={link} /></div>
-        <button className="work-primary" onClick={() => navigate({ view: 'edit', add: link })}>
+        {verifying && index.library === 'checking' && <p role="status">{t('work.state.checking')}</p>}
+        <button className="work-primary" disabled={saving || verifying} onClick={() => navigate({ view: 'edit', add: link })}>
             <FolderPlus size={16} />{t('work.newProject')}
         </button>
         <WorkList items={desk.projects.filter((p) => !p.archived)} empty={t('work.projectsEmpty')}>
-            {(p) => <button key={p.id} className="work-main work-forward" disabled={saving} onClick={() => void choose(p)}>
+            {(p) => <button key={p.id} className="work-main work-forward"
+                disabled={saving || (verifying && !linked(p))} onClick={() => void choose(p)}>
                 <span className="work-row-text"><bdi>{p.name}</bdi><small><ProjectSummary project={p} /></small></span>
-                {p.links.some((l) => linkKey(l) === linkKey(link)) ? <Check size={16} /> : <Plus size={16} />}
+                {linked(p) ? <Check size={16} /> : <Plus size={16} />}
             </button>}
         </WorkList>
     </section>;

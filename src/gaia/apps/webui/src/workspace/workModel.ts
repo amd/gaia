@@ -307,12 +307,14 @@ export function withProject(desk: WorkDesk, project: WorkProject, index: Sources
     if (!watch) return next;
     if (project.archived) return withWatch(next, target);
     const changed = JSON.stringify(old?.links) !== JSON.stringify(project.links);
-    if (!changed) return next;
+    if (!changed || watch.due !== null) return next;
     // Editing the list of sources never acknowledges an unread change.
     // Carry the last reviewed version by source, even across a reorder.
     const last = previousLinks(watch);
     const seenBySource = new Map(old?.links.map((link, i) => [sourceKey(link), last?.[i]]));
     const seen = project.links.map(link => seenBySource.get(sourceKey(link)) ?? observed(link, index));
-    if (seen.some(value => value === null)) return next;
+    if (seen.some(value => value === null)) {
+        throw new Error('Could not establish a baseline for a new project source');
+    }
     return withWatch(next, target, { ...watch, seen: JSON.stringify(seen) });
 }

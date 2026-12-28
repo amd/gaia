@@ -995,3 +995,52 @@ test('a new project cannot save a missing selection and keeps the name after rem
     expect(app.desk.projects[0].links).toEqual([]);
     expect(app.issues).toEqual([]);
 });
+
+test('adding from a file card waits for verification and keeps earlier project updates unread', async ({ page }) => {
+    const bill = file('today', 'Balance.csv', 'Finance');
+    const chatA = { ...chat(0, 'Team numbers'), message_count: 8 };
+    const project = { id: 'report', name: 'Quarterly review', notes: '', next_step: '', updated: NOW.valueOf(),
+        archived: false, links: [{ kind: 'chat' as const, id: chatA.id, message_id: null }] };
+    const watch = { id: project.id, kind: 'project' as const, note: '', due: null, seen: JSON.stringify(['4/']),
+        paused: false, shelved: false };
+    const app = await desktop(page, { chats: [chatA], docs: [bill], desk: { ...empty(), projects: [project], watches: [watch] } });
+    await page.locator('.day-paper[data-kind=document] .day-turn').click();
+    await page.locator('.day-reverse').getByRole('button', { name: 'Add to project' }).click();
+    const panel = pane(page);
+    const choose = panel.getByRole('button', { name: /Quarterly review/ });
+    await expect(choose).toBeEnabled();
+    const hold = gate();
+    const started = gate();
+    let failing = true;
+    await page.route(u => u.pathname === '/api/documents', async r => {
+        started.release();
+        await hold.wait;
+        if (failing) return r.fulfill({ status: 503, json: { detail: 'unavailable' } });
+        return r.fallback();
+    });
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await started.wait;
+    await expect(choose).toBeDisabled();
+    hold.release();
+    await expect(panel).toContainText('check your library');
+    await expect(choose).toBeDisabled();
+    expect(app.desk.projects[0].links).toHaveLength(1);
+    failing = false;
+    await panel.getByRole('button', { name: 'Try again' }).click();
+    await choose.click();
+    await expect(panel.locator('.work-book')).toBeVisible();
+    await expect(panel).toContainText('Activity changed');
+    expect(JSON.parse(app.desk.watches[0].seen)).toEqual(['4/', [bill.indexed_at, 'complete', bill.file_size].join('/')]);
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    await face(page, project.name).click();
+    await expect(panel.locator('.work-follow .work-main')).toHaveCount(1);
+    await expect(panel.locator('.work-follow')).toContainText(chatA.title);
+    await panel.getByRole('button', { name: 'Mark reviewed', exact: true }).click();
+    await expect(panel.getByRole('button', { name: 'Undo' })).toBeVisible();
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    app.docs[0] = { ...bill, file_size: 2000 };
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await page.locator('.day-paper[data-reason=changed] .day-face').click();
+    await expect(panel.locator('.work-follow .work-main')).toContainText(bill.filename);
+    expect(app.issues).toEqual([]);
+});

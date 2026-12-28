@@ -275,6 +275,19 @@ describe('follow-up state and project lifecycle', () => {
         expect(changedLinks(result.watches[0], after)).toEqual([project.links[0]]);
     });
 
+    it('refuses to extend a change watch without a baseline for each new source', () => {
+        const next = { ...project, links: [...project.links, { kind: 'document' as const, id: 'extra', message_id: null }] };
+        const retry = workSources([chat('alpha')], [file('beta'), file('extra')], [], [project]);
+        const date = { ...wake, due: now + DAY, seen: '' };
+        for (const library of ['checking', 'failed'] as const) {
+            const pending = { ...retry, library };
+            expect(() => withProject(workspace, next, pending)).toThrow(/baseline/);
+            expect(withProject({ ...workspace, watches: [date] }, next, pending).watches).toEqual([date]);
+        }
+        expect(() => withProject(workspace, next, initial)).toThrow(/baseline/);
+        expect(JSON.parse(withProject(workspace, next, retry).watches[0].seen)).toHaveLength(3);
+    });
+
     it('cannot infer a file or project update until the file check finishes', () => {
         const item = follow(initial, { kind: 'document', id: 'beta' });
         const later = workSources([chat('alpha', { message_count: 9 })], [file('beta', { file_size: 650 })], [], [project]);
