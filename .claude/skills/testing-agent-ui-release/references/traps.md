@@ -66,6 +66,13 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   leftover files, and keep 30 GB free.
 - Point `TMP` and `TEMP` at an empty folder. A stray project file in the shared one changes
   what GAIA thinks the project is.
+- **Stop the script when a worktree isn't created.** `git worktree add` can fail on a leftover
+  name. The next `cd` then fails too, and the commit lands in the person's own checkout. End
+  that line with `|| exit 1`, use `git -C <path>`, and check `git rev-parse --show-toplevel`
+  before you apply, commit or push.
+- **List what GAIA left running after each round.** A chat's `nohup python -m http.server`
+  was still serving the folder to the whole network 3.5 hours later. Look for listening
+  ports your test chats opened, record each as a finding, then stop it.
 - Run the terminal app in a hidden console and read its frames. Never open a window on the
   person's screen or play sound.
 
@@ -90,6 +97,9 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 
 ## Model server crashes and re-reads
 
+- **One model proves nothing about the others.** A driver switch that stopped the crash on
+  Gemma in 5 of 5 runs did nothing for Qwen4 or Qwen3.5. Run each candidate on every default
+  model, with an unprotected run in between, before you propose it.
 - **Read the exit code.** `0xC0000005` is a bad memory access, `0xC00000FD` a stack that ran out.
   They need different fixes. `lemond.log` shows neither, so start the same server by hand with
   the same options and ask for the exit code.
