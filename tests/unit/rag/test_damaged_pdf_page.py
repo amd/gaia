@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+from pypdf import PdfReader
 from pypdf.errors import LimitReachedError, PdfStreamError
 
 from gaia.rag.pdf_utils import (
@@ -27,6 +28,8 @@ from gaia.rag.pdf_utils import (
     count_images_in_page,
     damaged_pages_note,
     page_ranges,
+    pdf_parse_limits,
+    take_out_lost_pages,
 )
 from gaia.rag.sdk import RAGSDK, CorruptedPDFError, PDFExtractionError, RAGConfig
 
@@ -370,6 +373,11 @@ def _write_pdf(path, entries, count=None):
         content = f"BT /F1 12 Tf 72 700 Td ({entry}) Tj ET"
         objects[kid] = PAGE.format(kid + 1)
         objects[kid + 1] = f"<< /Length {len(content)} >>\nstream\n{content}\nendstream"
+    return _write_objects(path, objects)
+
+
+def _write_objects(path, objects):
+    """A PDF file made of *objects*, ``{number: body}``; number 1 is the catalog."""
     data = b"%PDF-1.4\n"
     size = max(objects) + 1
     table = ["0000000000 65535 f "] * size
@@ -434,6 +442,30 @@ def test_the_page_count_sizes_a_lost_group_and_drops_a_dangling_entry(tmp_path):
     assert "Pages 1-3 are damaged" in group["damaged_pages_note"]
     assert dangling["num_pages"] == 1
     assert "damaged_pages" not in dangling
+
+
+def test_lost_groups_share_one_limit_for_the_whole_document(tmp_path, monkeypatch):
+    monkeypatch.setattr("gaia.rag.pdf_utils._MAX_LOST_PAGES", 10)
+    content = "BT /F1 12 Tf 72 700 Td (last text) Tj ET"
+    pdf = _write_objects(
+        tmp_path / "r.pdf",
+        {
+            1: "<< /Type /Catalog /Pages 2 0 R >>",
+            2: "<< /Type /Pages /Kids [4 0 R 4 0 R 4 0 R 6 0 R] /Count 25 >>",
+            3: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            4: "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R] /Count 8 >>",
+            6: PAGE.format(7),
+            7: f"<< /Length {len(content)} >>\nstream\n{content}\nendstream",
+        },
+    )
+
+    with pdf_parse_limits():
+        reader = PdfReader(str(pdf))
+        lost = take_out_lost_pages(reader)
+
+        # One page for each listing of the group, and 10 more between them.
+        assert lost == list(range(1, 14))
+        assert len(reader.pages) == 1
 
 
 def test_a_file_with_only_broken_page_entries_fails(tmp_path):

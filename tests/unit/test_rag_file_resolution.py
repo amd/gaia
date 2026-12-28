@@ -479,6 +479,38 @@ class TestDamagedPages:
         assert result["damaged_pages"] == {"q3.pdf": "2-3, 7"}
         assert "q3.pdf: 2-3, 7" in result["instruction"]
 
+    @pytest.mark.parametrize("words", [20000, 6])
+    def test_a_summary_names_them(self, tmp_path, words):
+        path, rag = self._host(tmp_path)
+        rag.file_metadata[path]["full_text"] = "[Page 1]\none two\n[Page 4]\nsix ten"
+        rag.chat.effective_model = None
+        rag.chat.send.return_value = SimpleNamespace(text="Short.", finish_reason="stop")
+
+        result = _tool("summarize_document")(
+            file_path="q3.pdf", max_words_per_section=words
+        )
+
+        assert result["status"] == "success", result
+        assert result["damaged_pages"] == {"q3.pdf": "2-3, 7"}
+        assert "q3.pdf: 2-3, 7" in result["instruction"]
+        assert "Present this as a draft" in result["instruction"]
+
+    def test_a_summary_cut_short_names_them_too(self, tmp_path):
+        path, rag = self._host(tmp_path)
+        rag.file_metadata[path]["full_text"] = "[Page 1]\none two\n[Page 4]\nsix ten"
+        rag.chat.effective_model = None
+        rag.chat.send.side_effect = [
+            SimpleNamespace(text="Short.", finish_reason="stop"),
+            RuntimeError("no answer"),
+        ]
+
+        result = _tool("summarize_document")(
+            file_path="q3.pdf", max_words_per_section=6
+        )
+
+        assert result["status"] == "partial", result
+        assert result["damaged_pages"] == {"q3.pdf": "2-3, 7"}
+
     def test_a_search_of_undamaged_files_says_nothing(self, tmp_path):
         path, rag = self._host(tmp_path)
         rag.file_metadata = {path: {}}

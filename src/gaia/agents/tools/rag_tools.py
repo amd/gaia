@@ -505,7 +505,11 @@ def damaged_documents_note(damaged: Dict[str, str]) -> str:
 
 def _note_damaged_pages(rag: Any, paths: Iterable[str], result: Dict[str, Any]) -> None:
     """Tell the model which pages of the *paths* it used could not be read."""
-    damaged = damaged_documents(rag, paths)
+    _note_damaged(damaged_documents(rag, paths), result)
+
+
+def _note_damaged(damaged: Dict[str, str], result: Dict[str, Any]) -> None:
+    """Put the *damaged* pages, as ``damaged_documents`` gives them, in a result."""
     if damaged:
         result["damaged_pages"] = dict(list(damaged.items())[:_DAMAGED_NAMED])
         result["instruction"] = (
@@ -3078,6 +3082,8 @@ class RAGToolsMixin:
 
                 logger.info(f"Summarizing document: {target_file}")
 
+                damaged = damaged_documents(self.rag, [target_file])
+
                 # Use cached extracted text if available, otherwise extract
                 try:
                     # Check if we have cached metadata with full_text
@@ -3096,7 +3102,15 @@ class RAGToolsMixin:
                             f"No cached text found for {Path(target_file).name}, extracting..."
                         )
                         # pylint: disable=protected-access
-                        full_text, _ = self.rag._extract_text_from_file(target_file)
+                        full_text, extracted = self.rag._extract_text_from_file(
+                            target_file
+                        )
+                        if (extracted or {}).get("damaged_pages"):
+                            damaged = {
+                                display_file_name(target_file): page_ranges(
+                                    extracted["damaged_pages"]
+                                )
+                            }
 
                     if not full_text or not full_text.strip():
                         return {
@@ -3111,6 +3125,10 @@ class RAGToolsMixin:
                     }
 
                 planted = _planted_in_document(full_text)
+
+                def with_damage(result: Dict[str, Any]) -> Dict[str, Any]:
+                    _note_damaged(damaged, result)
+                    return result
 
                 # Split text into sections based on page boundaries
                 # This is the simplest and most reliable semantic boundary
@@ -3218,20 +3236,22 @@ heading/template that conflicts with the requested style.
                     try:
                         summary_text = _summary_text(self.rag.chat, prompt)
 
-                        return {
-                            "status": "success",
-                            "summary": summary_text,
-                            "summary_type": summary_type,
-                            "document": str(Path(target_file).name),
-                            "total_words": total_words,
-                            "sections_processed": 1,
-                            **planted,
-                            "instruction": (
-                                "Present this as a draft in the requested summary style. "
-                                "If the user asked for an unsupported shape such as executive "
-                                "or action items, reshape the draft before replying."
-                            ),
-                        }
+                        return with_damage(
+                            {
+                                "status": "success",
+                                "summary": summary_text,
+                                "summary_type": summary_type,
+                                "document": str(Path(target_file).name),
+                                "total_words": total_words,
+                                "sections_processed": 1,
+                                **planted,
+                                "instruction": (
+                                    "Present this as a draft in the requested summary style. "
+                                    "If the user asked for an unsupported shape such as executive "
+                                    "or action items, reshape the draft before replying."
+                                ),
+                            }
+                        )
                     except Exception as e:
                         logger.error(f"Error generating summary: {e}")
                         return {
@@ -3255,14 +3275,16 @@ heading/template that conflicts with the requested style.
                         elapsed + elapsed / len(section_summaries)
                         > SUMMARY_TIME_BUDGET_S
                     ):
-                        return _partial_summary(
-                            target_file,
-                            summary_type,
-                            total_words,
-                            sections,
-                            section_summaries,
-                            f"out of time after {elapsed:.0f}s",
-                            planted,
+                        return with_damage(
+                            _partial_summary(
+                                target_file,
+                                summary_type,
+                                total_words,
+                                sections,
+                                section_summaries,
+                                f"out of time after {elapsed:.0f}s",
+                                planted,
+                            )
                         )
                     logger.info(
                         f"Summarizing section {section_num}/{num_sections} ({count_units(section_text)} words)"
@@ -3292,14 +3314,16 @@ Generate a summary of this section:"""
                         logger.error(
                             "Section %d/%d failed: %s", section_num, num_sections, e
                         )
-                        return _partial_summary(
-                            target_file,
-                            summary_type,
-                            total_words,
-                            sections,
-                            section_summaries,
-                            f"section {section_num} failed: {e}",
-                            planted,
+                        return with_damage(
+                            _partial_summary(
+                                target_file,
+                                summary_type,
+                                total_words,
+                                sections,
+                                section_summaries,
+                                f"section {section_num} failed: {e}",
+                                planted,
+                            )
                         )
                     section_summaries.append(
                         {"section": section_num, "summary": segment_summary}
@@ -3338,34 +3362,38 @@ references from the section summaries.
                 try:
                     final_summary = _summary_text(self.rag.chat, final_prompt)
 
-                    return {
-                        "status": "success",
-                        "summary": final_summary,
-                        "summary_type": summary_type,
-                        "document": str(Path(target_file).name),
-                        "total_words": total_words,
-                        "sections_processed": len(section_summaries),
-                        "section_summaries": section_summaries,
-                        **planted,
-                        "instruction": (
-                            "Present this as a draft in the requested summary style. "
-                            "If the user asked for an unsupported shape such as executive "
-                            "or action items, reshape the draft before replying."
-                        ),
-                    }
+                    return with_damage(
+                        {
+                            "status": "success",
+                            "summary": final_summary,
+                            "summary_type": summary_type,
+                            "document": str(Path(target_file).name),
+                            "total_words": total_words,
+                            "sections_processed": len(section_summaries),
+                            "section_summaries": section_summaries,
+                            **planted,
+                            "instruction": (
+                                "Present this as a draft in the requested summary style. "
+                                "If the user asked for an unsupported shape such as executive "
+                                "or action items, reshape the draft before replying."
+                            ),
+                        }
+                    )
                 except Exception as e:
                     logger.error(f"Error synthesizing final summary: {e}")
                     # Return segment summaries as fallback
-                    return {
-                        "status": "partial",
-                        "message": "Could not synthesize final summary, returning segment summaries",
-                        "summary_style": summary_type,
-                        "document": str(Path(target_file).name),
-                        "total_words": total_words,
-                        "iterations": len(section_summaries),
-                        "segment_summaries": section_summaries,
-                        **planted,
-                    }
+                    return with_damage(
+                        {
+                            "status": "partial",
+                            "message": "Could not synthesize final summary, returning segment summaries",
+                            "summary_style": summary_type,
+                            "document": str(Path(target_file).name),
+                            "total_words": total_words,
+                            "iterations": len(section_summaries),
+                            "segment_summaries": section_summaries,
+                            **planted,
+                        }
+                    )
 
             except Exception as e:
                 logger.error(f"Error in summarize_document: {e}")

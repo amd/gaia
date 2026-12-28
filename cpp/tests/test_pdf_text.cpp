@@ -449,6 +449,18 @@ TEST(PdfTextTest, MissingContentIsDamageNotABlankPage) {
     EXPECT_EQ(damaged, std::vector<int>{1});
 }
 
+TEST(PdfTextTest, AMissingPartOfThePageContentIsSkipped) {
+    const std::string page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents ";
+    const std::string pdf = buildPdf({"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                                      page + "[null 6 0 R 99 0 R] >>", page + "[99 0 R] >>", kHelvetica,
+                                      stream("BT /F1 12 Tf 72 700 Td (Still here) Tj ET")});
+    std::vector<int> damaged;
+    const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_NE(pages[0].find("Still here"), std::string::npos) << pages[0];
+    EXPECT_EQ(damaged, std::vector<int>{2}) << "a page with none of its content left is damaged";
+}
+
 TEST(PdfTextTest, AFormIsStillReadAfterADamagedPageUsedIt) {
     const std::string page = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 8 0 R >> /XObject << /X1 6 0 R /X2 ";
     const std::string pdf = buildPdf(

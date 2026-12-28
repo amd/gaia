@@ -1302,12 +1302,19 @@ public:
         if (contents.t == Obj::T::Stream) {
             data = doc_.streamData(contents);
         } else if (contents.t == Obj::T::Arr) {
+            bool lost = false, found = false;
             for (const Obj& part : *contents.arr) {
                 const Obj piece = doc_.resolve(part);
+                if (piece.t == Obj::T::Null) {
+                    lost = lost || part.t == Obj::T::Ref;
+                    continue;
+                }
                 if (piece.t != Obj::T::Stream) throw std::runtime_error("part of its content is missing");
                 data += doc_.streamData(piece);
                 data += '\n';
+                found = true;
             }
+            if (lost && !found) throw std::runtime_error("its content is missing");
         }
         State st;
         run(data, resources, st, 0);
