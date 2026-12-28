@@ -11,7 +11,7 @@ import socket
 from importlib.resources import files
 from pathlib import Path
 
-from gaia.engineering.checks import UI, Check, run
+from gaia.engineering.check_runner import UI, Check, run
 from gaia.engineering.store import private_directory, read_json
 
 SCENES = tuple(
@@ -71,6 +71,7 @@ def build_ui(folder: Path, env: dict) -> Check:
 
 def _vitest(ui: Path, tests: list[str], env: dict) -> Check:
     report = Path(env["TMP"]) / "vitest.json"
+    report.unlink(missing_ok=True)
     status, _ = run(
         [
             "node",
@@ -98,13 +99,25 @@ def _vitest(ui: Path, tests: list[str], env: dict) -> Check:
     }
     if not tests or any((ui / test).resolve() not in collected for test in tests):
         return Check("vitest", "no_tests")
+    failures = [
+        result.get("failureMessages", [])
+        for group in data["testResults"]
+        for result in group.get("assertionResults", [])
+        if result.get("status") == "failed"
+    ]
     if (
         status == "failed"
-        and failed > 0
-        and any(
-            result.get("status") == "failed"
-            for group in data["testResults"]
-            for result in group["assertionResults"]
+        and len(failures) == failed > 0
+        and data["numTotalTests"] == passed + failed
+        and all(
+            messages
+            and all(
+                message.startswith(
+                    ("AssertionError:", "TestingLibraryElementError:", "Error: expect(")
+                )
+                for message in messages
+            )
+            for messages in failures
         )
     ):
         return Check("vitest", "assertion", passed, failed)

@@ -14,21 +14,13 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import checks, visual
 from gaia.engineering.candidate import export_tree
+from gaia.engineering.check_runner import CASES, UI_TEST
 from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.isolation import isolated_profile, while_enabled
 from gaia.engineering.repairs import ID, Repairs
 from gaia.engineering.repository import repository_lock
 from gaia.engineering.store import atomic_json, private_directory, read_job
 
-# These names and pointers are maintained by GAIA. An exception message, DOM
-# string, command line, traceback or filename from a test cannot enter the brief.
-CASES = {
-    "developer": "tests/unit/test_developer_mode.py",
-    "inbox": "tests/unit/test_mail_service.py",
-    "mail-read": "tests/unit/agents/tools/test_email_thread_tools.py",
-    "skills": "tests/unit/test_skills_consume.py",
-}
-UI_TEST = "src/components/settings/__tests__/DeveloperSettings.test.tsx"
 SUITES = ("quick", "ui", "all")
 
 

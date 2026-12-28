@@ -13,17 +13,17 @@ import shutil
 import sys
 import tempfile
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 
 from gaia import developer_mode
 from gaia.engineering.candidate import SAFE_PATH, Candidate, current, export_tree
-from gaia.engineering.isolation import current_stop, isolated_profile, while_enabled
+from gaia.engineering.check_runner import CASES, PYTEST_PROBE, UI, UI_TEST, Check, run
+from gaia.engineering.isolation import isolated_profile, while_enabled
 from gaia.engineering.repository import repository_lock
+from gaia.engineering.visual import assessments, before_ui, check_ui
 from gaia.frozen import is_frozen
-from gaia.utils import process_tree
 
-UI = "src/gaia/apps/webui/"
 PYTEST = re.compile(r"tests/unit/(?:[^/]+/)*test_[^/]+\.py")
 VITEST = re.compile(r"src/gaia/apps/webui/src/.*\.(?:test|spec)\.tsx?")
 GTEST = re.compile(r"cpp/tests/test_[^/]+\.cpp")
@@ -31,7 +31,7 @@ GTEST_CASE = re.compile(
     r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)",
     re.MULTILINE,
 )
-VERIFICATION_VERSION = 3
+VERIFICATION_VERSION = 4
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
 DEVELOPER_SETTINGS = "tests/unit/chat/ui/test_server.py::TestDeveloperModeSetting"
@@ -40,40 +40,6 @@ ADJACENT = {
     "src/gaia/agents/base/model_features.py": DEVELOPER_SETTINGS,
     "src/gaia/ui/routers/system.py": DEVELOPER_SETTINGS,
 }
-
-
-@dataclass(frozen=True)
-class Check:
-    suite: str
-    status: str
-    passed: int = 0
-    failed: int = 0
-
-
-def run(cmd, folder, env, timeout=150):
-    """Collect output only in the disposable profile. Return no process text to a model."""
-    out = Path(env["TMP"]) / "stdout.txt"
-    err = out.with_name("stderr.txt")
-    stop = current_stop.get()
-    if stop is not None:
-        stop.require()
-    code, timed_out = process_tree.launch(
-        cmd,
-        cwd=folder,
-        env=env,
-        timeout_s=timeout,
-        stdout_path=out,
-        stderr_path=err,
-        kill_leftovers=True,
-        stop=stop,
-        hide_window=True,
-    )
-    if timed_out:
-        return "timeout", ""
-    with out.open("rb") as stream:
-        stream.seek(max(0, out.stat().st_size - 16384))
-        tail = stream.read().decode("utf-8", errors="replace")
-    return ("passed" if code == 0 else "failed"), tail
 
 
 def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
@@ -98,11 +64,16 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
         if status != "passed" or tail.strip() not in ("async", "plain"):
             return Check("pytest", "unavailable")
         async_plugin = tail.strip() == "async"
+    if not tests:
+        return Check("pytest", "no_tests")
+    report = Path(env["TMP"]) / "outcomes.json"
+    report.unlink(missing_ok=True)
     args = [
         python,
         "-B",
-        "-m",
-        "pytest",
+        "-c",
+        PYTEST_PROBE,
+        str(report),
         "-q",
         "--tb=short",
         "--disable-warnings",
@@ -119,28 +90,24 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
     # supply GAIA_CONFIG_DIR without a higher-priority GAIA_HOME overriding it.
     child.pop("GAIA_HOME", None)
     child.pop("GAIA_DEVELOPER_MODE", None)
-    status, tail = run([*args, "--", *tests], folder, child)
+    status, _ = run([*args, "--", *tests], folder, child)
     if status == "timeout":
         return Check("pytest", status)
-    # An empty selection, skips or collection errors cannot certify a fix.
-    summary = tail.strip().splitlines()[-1] if tail.strip() else ""
-    counts = {
-        name: int(count)
-        for count, name in re.findall(
-            r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)", summary
-        )
-    }
-    passed = counts.pop("passed", 0)
-    failed = sum(counts.values())
-    if not passed or failed or status != "passed":
-        # Distinguish a collected test failing from a broken runner, skip or
-        # import error. Only the former can demonstrate a regression on main.
-        status = (
-            "assertion"
-            if status == "failed" and failed and set(counts) == {"failed"}
-            else "failed"
-        )
-    return Check("pytest", status, passed, failed)
+    if not report.is_file() or report.stat().st_size > 128:
+        return Check("pytest", "failed")
+    counts = json.loads(report.read_text(encoding="utf-8"))
+    if (
+        not isinstance(counts, list)
+        or len(counts) != 3
+        or any(type(n) is not int or n < 0 for n in counts)
+    ):
+        return Check("pytest", "failed")
+    passed, assertions, errors = counts
+    if status == "passed" and passed and not assertions and not errors:
+        return Check("pytest", "passed", passed)
+    if status == "failed" and assertions and not errors:
+        return Check("pytest", "assertion", passed, assertions)
+    return Check("pytest", "failed", passed, assertions + errors)
 
 
 def build_native(
@@ -239,6 +206,7 @@ def native_tests(
     if exe is None:
         return Check("gtest", status)
     report = Path(env["TMP"]) / "native.json"
+    report.unlink(missing_ok=True)
     pattern = ":".join(
         part for s in sorted(suites) for part in (s + ".*", "*/" + s + ".*")
     )
@@ -248,35 +216,37 @@ def native_tests(
         env,
         timeout=300,
     )
-    if status != "passed" or not report.is_file():
+    if status not in ("passed", "failed") or not report.is_file():
         return Check("gtest", "failed" if status == "passed" else status)
     data = json.loads(report.read_text(encoding="utf-8"))
     completed = [
-        (suite["name"].split("/")[-1], test["name"].split("/")[0])
+        (
+            (suite["name"].split("/")[-1], test["name"].split("/")[0]),
+            bool(test.get("failures")),
+        )
         for suite in data["testsuites"]
         for test in suite["testsuite"]
-        if test.get("status") == "RUN"
-        and test.get("result") == "COMPLETED"
-        and not test.get("failures")
+        if test.get("status") == "RUN" and test.get("result") == "COMPLETED"
     ]
     # A new .cpp file omitted from the CMake target must not inherit the
     # passing verdict of other cases registered under the same suite name.
-    if required and not required.issubset(completed):
+    if required and not required.issubset(name for name, _ in completed):
         return Check("gtest", "no_tests")
-    passed = len(completed)
-    return Check(
-        "gtest",
-        (
-            "passed"
-            if passed > 0
-            and passed == data["tests"]
-            and not data["failures"]
-            and not data["disabled"]
-            else "failed"
-        ),
-        passed,
-        data["tests"] - passed,
-    )
+    failures = [name for name, failed in completed if failed]
+    passed = len(completed) - len(failures)
+    if (
+        completed
+        and len(completed) == data["tests"]
+        and len(failures) == data["failures"]
+        and not data["disabled"]
+    ):
+        if status == "passed" and not failures:
+            return Check("gtest", "passed", passed)
+        # The new regression itself must fail on the parent. Neither an
+        # unrelated failure nor a failed build can substitute for it.
+        if status == "failed" and required and failures and set(failures) <= required:
+            return Check("gtest", "assertion", passed, len(failures))
+    return Check("gtest", "failed", passed, data["tests"] - passed)
 
 
 def plan(candidate: Candidate) -> dict:
@@ -450,11 +420,18 @@ def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
             path.write_bytes(source.encode("utf-8"))
         suite = "regression"
         if tests and all(VITEST.fullmatch(name) for name in tests):
-            from gaia.engineering.visual import before_ui
-
             suite = "ui_regression"
             before = before_ui(
                 folder, [name[len(UI) :] for name in tests], env, repo.root / "tools"
+            )
+        elif tests and all(GTEST.fullmatch(name) for name in tests):
+            suite = "native_regression"
+            before = native_tests(
+                folder,
+                tests,
+                env,
+                repo.root / "tools",
+                required=_added_native_cases(candidate.diff),
             )
         else:
             before = python_tests(folder, tests, env)
@@ -493,10 +470,9 @@ def verify(repairs, key: str, revision: str) -> dict:
             try:
                 selected = plan(candidate)
                 regressions = selected["pytest"].copy()
+                native_regressions = selected["gtest"].copy()
                 web_regressions = [UI + name for name in selected["vitest"]]
                 if case := record.get("case"):
-                    from gaia.engineering.self_test import CASES, UI_TEST
-
                     if case == "interface":
                         if not selected["ui"] or UI + UI_TEST in candidate.files:
                             raise ValueError("Preserve the original browser regression")
@@ -537,9 +513,12 @@ def verify(repairs, key: str, revision: str) -> dict:
                                 required=_added_native_cases(candidate.diff),
                             )
                         )
+                        if results[-1].status == "passed":
+                            repairs.require()
+                            results.append(
+                                demonstrate(repo, candidate, native_regressions)
+                            )
                     if selected["ui"]:
-                        from gaia.engineering.visual import assessments, check_ui
-
                         repairs.require()
                         evidence = repairs.root / key / candidate.tree
                         results.extend(

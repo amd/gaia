@@ -153,6 +153,41 @@ def test_failed_build_cannot_reuse_prior_screenshots(tmp_path, monkeypatch):
     assert not visual.assessments(output) and not list(output.iterdir())
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("assert False", "assertion"),
+        ("with pytest.raises(ValueError): pass", "assertion"),
+        ("raise TypeError('test failed')", "failed"),
+        ("import missing_dependency_for_test", "failed"),
+        ("pytest.skip('skipped')", "failed"),
+        ("pytest.xfail('not executed')", "failed"),
+        ("assert True", "passed"),
+    ],
+)
+def test_only_collected_assertions_can_reproduce_a_defect(tmp_path, body, expected):
+    test = tmp_path / "test_flow.py"
+    test.write_text("import pytest\ndef test_flow():\n    " + body + "\n")
+    with checks.isolated_profile() as env:
+        result = checks.python_tests(tmp_path, [test.name], env)
+    assert result.status == expected
+
+
+def test_companion_cannot_hide_an_empty_test_or_fixture_error(tmp_path):
+    tests = [tmp_path / "test_good.py", tmp_path / "test_broken.py"]
+    tests[0].write_text("def test_passing(): assert True\n")
+    with checks.isolated_profile() as env:
+        for body in (
+            "",
+            "def setup_module(): assert False\ndef test_original(): assert False\n",
+        ):
+            tests[1].write_text(body)
+            assert (
+                checks.python_tests(tmp_path, [p.name for p in tests], env).status
+                == "failed"
+            )
+
+
 def test_packaged_host_uses_only_an_explicit_test_interpreter(tmp_path, monkeypatch):
     monkeypatch.setattr(checks.sys, "frozen", True, raising=False)
     monkeypatch.delenv("GAIA_ENGINEERING_PYTHON", raising=False)
@@ -210,7 +245,7 @@ def test_native_regression_must_be_registered_and_complete(tmp_path, monkeypatch
 
     def run(*args, **kwargs):
         (tmp_path / "native.json").write_text(json.dumps(report))
-        return "passed", ""
+        return ("failed" if report["failures"] else "passed"), ""
 
     monkeypatch.setattr(checks, "run", run)
 
@@ -224,13 +259,62 @@ def test_native_regression_must_be_registered_and_complete(tmp_path, monkeypatch
     assert check().status == "no_tests"
     result.update(result="COMPLETED")
     assert check() == checks.Check("gtest", "passed", 1)
+    report.update(tests=2, failures=1)
+    prior = dict(name="Earlier", status="RUN", result="COMPLETED", failures=[{}])
+    report["testsuites"][0]["testsuite"].append(prior)
+    assert check().status == "failed"
+    result["failures"] = prior.pop("failures")
+    assert check() == checks.Check("gtest", "assertion", 1, 1)
+
+
+@pytest.mark.parametrize(
+    "baseline, expected",
+    [
+        ("passed", "not_reproduced"),
+        ("failed", "not_reproduced"),
+        ("no_tests", "no_tests"),
+        ("build_failed", "not_reproduced"),
+        ("assertion", "passed"),
+    ],
+)
+def test_native_baseline_overlays_only_the_added_test(
+    tmp_path, monkeypatch, baseline, expected
+):
+    name = "cpp/tests/test_flow.cpp"
+    source = "cpp/agents/gaiacpp/flow.cpp"
+    candidate = SimpleNamespace(
+        base="a" * 40,
+        tree="b" * 40,
+        diff=f"diff --git a/{name} b/{name}\n@@ -0,0 +1 @@\n+TEST(Fix, NewCheck) {{}}\n",
+    )
+
+    def export(repo, rev, folder):
+        assert rev == candidate.base
+        (folder / source).parent.mkdir(parents=True)
+        (folder / source).write_text("original")
+
+    def git(*args, **kwargs):
+        assert args[-1] == f"{candidate.tree}:{name}"
+        return "TEST(Fix, NewCheck) {}"
+
+    def probe(folder, tests, env, cache, required):
+        assert (folder / source).read_text() == "original"
+        assert (folder / name).read_text() == "TEST(Fix, NewCheck) {}"
+        assert tests == [name] and required == {("Fix", "NewCheck")}
+        return checks.Check("gtest", baseline, failed=int(baseline != "passed"))
+
+    repo = SimpleNamespace(root=tmp_path, repo=tmp_path, git=git)
+    monkeypatch.setattr(checks, "export_tree", export)
+    monkeypatch.setattr(checks, "native_tests", probe)
+    check = checks.demonstrate(repo, candidate, [name])
+    assert (check.suite, check.status) == ("native_regression", expected)
 
 
 def test_vitest_must_collect_each_requested_file_and_fail_an_assertion(
     tmp_path, monkeypatch
 ):
     selected = "src/screen.test.tsx"
-    case = dict(status="failed")
+    case = dict(status="failed", failureMessages=["AssertionError: expected visible"])
     data = dict(
         numPassedTests=0,
         numFailedTests=1,
@@ -247,6 +331,13 @@ def test_vitest_must_collect_each_requested_file_and_fail_an_assertion(
     assert visual._vitest(tmp_path, [selected], env) == checks.Check(
         "vitest", "assertion", 0, 1
     )
+    case["failureMessages"] = ["TypeError: setup is not a function"]
+    assert visual._vitest(tmp_path, [selected], env).status == "failed"
+    case["failureMessages"] = [
+        "AssertionError: expected visible",
+        "TypeError: teardown",
+    ]
+    assert visual._vitest(tmp_path, [selected], env).status == "failed"
     assert (
         visual._vitest(tmp_path, [selected, "src/absent.test.tsx"], env).status
         == "no_tests"

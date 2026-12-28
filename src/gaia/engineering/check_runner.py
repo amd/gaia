@@ -1,0 +1,107 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Host-owned test definitions and process support shared by browser and core tests."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from gaia.engineering.isolation import current_stop
+from gaia.utils import process_tree
+
+UI = "src/gaia/apps/webui/"
+# These names and pointers are maintained by GAIA. An exception message, DOM
+# string, command line, traceback or filename from a test cannot enter the brief.
+CASES = {
+    "developer": "tests/unit/test_developer_mode.py",
+    "inbox": "tests/unit/test_mail_service.py",
+    "mail-read": "tests/unit/agents/tools/test_email_thread_tools.py",
+    "skills": "tests/unit/test_skills_consume.py",
+}
+UI_TEST = "src/components/settings/__tests__/DeveloperSettings.test.tsx"
+
+
+@dataclass(frozen=True)
+class Check:
+    suite: str
+    status: str
+    passed: int = 0
+    failed: int = 0
+
+
+# This runs inside the disposable test interpreter, including when the host
+# is a frozen desktop application. Only counts cross the process boundary.
+# JUnit and terminal summaries both count in-test import and type errors as
+# failures. Distinguish actual assertion failures in the call phase instead.
+PYTEST_PROBE = """
+import json
+import sys
+from pathlib import Path
+import pytest
+
+report = Path(sys.argv.pop(1))
+requested = {Path(p.split('::', 1)[0]).resolve()
+             for p in sys.argv[sys.argv.index('--') + 1:]}
+
+class Outcomes:
+    passed = assertions = errors = 0
+
+    def pytest_collection_finish(self, session):
+        collected = {item.path.resolve() for item in session.items}
+        self.errors += len(requested - collected)
+
+    def pytest_collectreport(self, report):
+        if not report.passed:
+            self.errors += 1
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item, call):
+        outcome = yield
+        result = outcome.get_result()
+        if result.skipped or hasattr(result, 'wasxfail'):
+            self.errors += 1
+        elif result.failed:
+            exc = call.excinfo.value if call.excinfo else None
+            missing = isinstance(exc, pytest.fail.Exception) and str(exc).startswith('DID NOT RAISE')
+            if call.when == 'call' and (isinstance(exc, AssertionError) or missing):
+                self.assertions += 1
+            else:
+                self.errors += 1
+        elif call.when == 'call' and result.passed:
+            self.passed += 1
+
+counts = Outcomes()
+code = pytest.main(sys.argv[1:], plugins=[counts])
+if code not in (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED):
+    counts.errors += 1
+report.write_text(json.dumps([counts.passed, counts.assertions, counts.errors]), encoding='utf-8')
+sys.exit(code)
+"""
+
+
+def run(cmd, folder, env, timeout=150):
+    """Collect output only in the disposable profile. Return no process text to a model."""
+    out = Path(env["TMP"]) / "stdout.txt"
+    err = out.with_name("stderr.txt")
+    stop = current_stop.get()
+    if stop is not None:
+        stop.require()
+    code, timed_out = process_tree.launch(
+        cmd,
+        cwd=folder,
+        env=env,
+        timeout_s=timeout,
+        stdout_path=out,
+        stderr_path=err,
+        kill_leftovers=True,
+        stop=stop,
+        hide_window=True,
+    )
+    if timed_out:
+        return "timeout", ""
+    with out.open("rb") as stream:
+        stream.seek(max(0, out.stat().st_size - 16384))
+        tail = stream.read().decode("utf-8", errors="replace")
+    return ("passed" if code == 0 else "failed"), tail

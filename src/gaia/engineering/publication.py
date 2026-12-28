@@ -31,6 +31,7 @@ CHECKS = {
     "skills",
     "regression",
     "ui_regression",
+    "native_regression",
 }
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -53,7 +54,7 @@ def _description(record: dict) -> tuple[str, str]:
             or check.get("failed") != 0
         ):
             raise ValueError("Invalid verification record")
-        if suite in ("regression", "ui_regression"):
+        if suite in ("regression", "ui_regression", "native_regression"):
             lines.append(f"- Reproduced {passed} failing tests on the original source")
         else:
             lines.append(f"- {suite} passed {passed} checks")
