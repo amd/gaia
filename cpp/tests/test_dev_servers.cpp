@@ -1,11 +1,12 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// bash_execute never sits on a server until its time limit: a line that would wait for one is
-// refused before any card, and the refusal names a way that works in this chat.
+// A command that waits for a server is refused before any card. Full access
+// still runs it, with a server-specific note if it times out.
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -59,6 +60,7 @@ struct Rig {
     bench::MockLlmServer mock;
     std::unique_ptr<GaiaAgent> agent;
     int asked = 0;
+    std::shared_ptr<std::atomic<bool>> internetOff = std::make_shared<std::atomic<bool>>(false);
 
     explicit Rig(bool pane = false, bool fullAccess = false) {
         homeVar.set(home.u8string());
@@ -71,6 +73,7 @@ struct Rig {
         o.workspaceRoots = {work.u8string()};
         o.memoryPath = ":memory:";
         o.fullAccess = fullAccess;
+        o.internetOff = internetOff;
         o.shell = std::make_shared<ShellSession>(work.u8string(), BashTools::detectShell());
         if (pane) {
             put(home / "pane.json", json{{"port", 1}, {"token", "t"}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}.dump());
@@ -85,6 +88,8 @@ struct Rig {
         c.baseUrl = mock.baseUrl();
         c.modelId = "Gemma-4-E4B-it-GGUF";
         c.silentMode = true;
+        c.streaming = false;
+        c.nativeToolCalls = NativeToolCalls::Always;
         agent = std::make_unique<GaiaAgent>(c, o);
         agent->toolRegistry().setConfirmCallback([this, fullAccess](const std::string&, const json&) {
             ++asked;
@@ -129,7 +134,15 @@ TEST(DevServerTest, ReadsTheScriptThePythonCommandRuns) {
     const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_dev_server_script");
     put(dir / "site" / "app.py", "from flask import Flask\napp = Flask(__name__)\nif __name__ == '__main__':\n    app.run()\n");
     put(dir / "site" / "report.py", "print('app.run()')\n");
+    put(dir / "site" / "todo.py", "class TodoApp:\n    def run(self): print('from flask import Flask')\n"
+                                  "app = TodoApp()\napp.run()  # unlike a flask app\n");
+    put(dir / "site" / "build.py", "import sys\nif '--serve' in sys.argv:\n    server.serve_forever()\n");
     const std::string cwd = dir.u8string();
+    EXPECT_FALSE(serverInCommand("python site/todo.py", cwd));
+    EXPECT_FALSE(serverInCommand("python site/build.py", cwd));
+    EXPECT_EQ(serverInPython("from flask_utils import App\napp = App()\napp.run()"), "");
+    EXPECT_EQ(serverInPython("app = TodoApp()\napp.run()"), "");
+    EXPECT_NE(serverInPython("import flask\napp = flask.Flask(__name__)\napp.run()"), "");
     EXPECT_TRUE(serverInCommand("python site/app.py", cwd));
     EXPECT_TRUE(serverInCommand("cd site && python app.py 8000", cwd));
     EXPECT_FALSE(serverInCommand("cd site && python app.py --help", cwd));
@@ -144,6 +157,9 @@ TEST(DevServerTest, NamesTheFolderServed) {
     const auto folder = [&](const std::string& command) { return fs::u8path(serverInCommand(command, base.u8string()).folder); };
     EXPECT_EQ(folder("cd 'a b' && cd site && python -m http.server"), base / "a b" / "site");
     EXPECT_EQ(folder("python -m http.server -d out"), base / "out");
+    EXPECT_EQ(folder("(cd web && npm install) && python -m http.server"), base);
+    EXPECT_EQ(folder("cd project && (cd web) && (python -m http.server)"), base / "project");
+    EXPECT_EQ(folder("(cd web && npm run dev)"), base / "web");
     EXPECT_EQ(folder("npm --prefix web run dev"), base / "web");
     EXPECT_EQ(folder("cd \"$SITE\" && python -m http.server"), fs::path());
 }
@@ -177,28 +193,95 @@ TEST(DevServerTest, RefusesBeforeTheCardAndSaysWhatWorks) {
         EXPECT_NE(error.find("never exits"), std::string::npos) << error;
         EXPECT_NE(error.find("ask the user to run"), std::string::npos) << error;
         EXPECT_EQ(error.find("dev_server"), std::string::npos) << "no pane in this chat: " << error;
-        EXPECT_EQ(error.find("2>&1 &)") != std::string::npos, !noBash()) << error;
+        EXPECT_NE(error.find("127.0.0.1"), std::string::npos) << error;
+        EXPECT_NE(error.find("stop it"), std::string::npos) << error;
+        EXPECT_EQ(error.find("pid=$!") != std::string::npos, !noBash()) << error;
+        if (!noBash()) EXPECT_NE(error.find("return the check's exit status"), std::string::npos) << error;
     }
     if (noBash()) return;
     rig.run("(python -m http.server 8765 >/dev/null 2>&1 &) && sleep 2");
     EXPECT_EQ(rig.asked, 1) << "a background server is asked about like any command";
 }
 
+TEST(DevServerTest, AProbeNeverWaitsOnAServerOrAsksForApproval) {
+    Rig rig;
+    const auto result = rig.agent->toolRegistry().executeTool("wait_for_condition",
+        {{"command", "npm run dev"}, {"working_directory", rig.work.u8string()}, {"timeout", 2}});
+    EXPECT_EQ(rig.asked, 0);
+    EXPECT_FALSE(result.value("executed", true)) << result.dump();
+    EXPECT_NE(result.value("error", "").find("never exits"), std::string::npos) << result.dump();
+}
+
+TEST(DevServerTest, AHostCanSwitchFullAccessOnAndOffBetweenTurns) {
+    Rig rig;
+    rig.agent->setFullAccessCheck([] { return true; });
+    const auto allowed = rig.run("npm run dev");
+    EXPECT_EQ(allowed.value("error", "").find("never exits"), std::string::npos) << allowed.dump();
+    EXPECT_EQ(rig.asked, 1);  // the test's confirmation callback refuses the command
+    rig.agent->setFullAccessCheck([] { return false; });
+    const auto refused = rig.run("npm run dev");
+    EXPECT_NE(refused.value("error", "").find("never exits"), std::string::npos) << refused.dump();
+    EXPECT_EQ(rig.asked, 1);
+}
+
+TEST(DevServerTest, TheAgentSeesTheRemedyOnItsNextStep) {
+    Rig rig;
+    rig.mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+        {"id":"s1","type":"function","function":{"name":"bash_execute","arguments":"{\"command\":\"npm run dev\"}"}}]}}]})");
+    rig.mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"Please run the preview in your terminal."}}]})");
+    const auto result = rig.agent->processQuery("Show the project page.");
+    const auto requests = rig.mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u) << result.dump();
+    const auto refused = json::parse(requests[1])["messages"].back()["content"].get<std::string>();
+    EXPECT_NE(refused.find("never exits"), std::string::npos) << refused;
+    EXPECT_NE(refused.find("127.0.0.1"), std::string::npos) << refused;
+    EXPECT_EQ(rig.asked, 0);
+}
+
+TEST(DevServerTest, PaneAdviceRequiresAnAvailableSkillAndSomeoneToApproveIt) {
+    Rig rig(/*pane=*/true);
+    auto& registry = rig.agent->toolRegistry();
+    const auto noPaneAdvice = [&] {
+        const auto error = rig.run("npm run dev").value("error", "");
+        EXPECT_NE(error.find("own terminal"), std::string::npos) << error;
+        EXPECT_EQ(error.find("dev_server"), std::string::npos) << error;
+    };
+    ASSERT_NE(rig.run("npm run dev").value("error", "").find("browser-pane/dev_server"), std::string::npos);
+    rig.internetOff->store(true);
+    noPaneAdvice();
+    rig.internetOff->store(false);
+    rig.agent->setUnattendedCheck([] { return true; });
+    noPaneAdvice();
+    rig.agent->setUnattendedCheck({});
+    ASSERT_TRUE(registry.setEnabled("run_skill_tool", false));
+    noPaneAdvice();
+    ASSERT_TRUE(registry.setEnabled("run_skill_tool", true));
+    registry.withholdTools({"load_skill"});
+    noPaneAdvice();
+    EXPECT_EQ(rig.asked, 0);
+}
+
 TEST(DevServerTest, NamesThePaneToolWhereThisChatCanCallIt) {
     Rig rig(/*pane=*/true);
-    ASSERT_TRUE(rig.agent->devServerReachable());
     const std::string error = rig.run("cd site && python -m http.server 8765").value("error", "");
     for (const char* part : {"browser-pane/dev_server", "load_skill(\"browser-pane\")", "run_skill_tool(skill=\"browser-pane\"",
                              "\"action\":\"start\""}) {
         EXPECT_NE(error.find(part), std::string::npos) << part << ": " << error;
     }
     EXPECT_NE(error.find(json((rig.work / "site").u8string()).dump()), std::string::npos) << error;
+    EXPECT_LT(error.find("check for .gaia/launch.json"), error.find("run_skill_tool(")) << error;
+    EXPECT_NE(error.find("intended configuration's \"name\""), std::string::npos) << error;
     EXPECT_EQ(rig.asked, 0);
     // The names printed are ones this chat has.
     EXPECT_TRUE(rig.agent->tools().isEnabled("load_skill"));
     EXPECT_TRUE(rig.agent->tools().isEnabled("run_skill_tool"));
     const json opened = rig.agent->toolRegistry().executeTool("load_skill", {{"name", "browser-pane"}});
     EXPECT_NE(opened.dump().find("dev_server"), std::string::npos) << opened.dump();
+    rig.agent->toolRegistry().withholdTools({"load_skill"});
+    const auto alreadyOpen = rig.run("npm run dev").value("error", "");
+    EXPECT_NE(alreadyOpen.find("browser-pane/dev_server"), std::string::npos) << alreadyOpen;
+    EXPECT_NE(alreadyOpen.find(".gaia/launch.json"), std::string::npos) << alreadyOpen;
+    EXPECT_EQ(alreadyOpen.find("load_skill"), std::string::npos) << alreadyOpen;
 }
 
 // Full access runs what it is asked, as on the Python agent; the timeout then says why.
@@ -210,24 +293,52 @@ TEST(DevServerTest, FullAccessRunsItAndTheTimeoutNamesTheServer) {
     const json ran = rig.run("./vite", 1500);
     EXPECT_TRUE(ran.value("timed_out", false)) << ran.dump();
     const std::string note = ran.value("note", "");
-    EXPECT_NE(note.find("starts Vite, a server that never exits"), std::string::npos) << note;
+    EXPECT_TRUE(ran.value("possible_server", false)) << ran.dump();
+    EXPECT_NE(note.find("command includes Vite"), std::string::npos) << note;
+    EXPECT_NE(note.find("If it was waiting"), std::string::npos) << note;
     EXPECT_EQ(note.find("run it again with a larger"), std::string::npos) << note;
+}
+
+TEST(DevServerTest, ATimeoutBeforeTheServerStepDoesNotBlameTheServer) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    Rig rig(/*pane=*/false, /*fullAccess=*/true);
+    // Only the stand-in for the install runs. No package manager or server is needed.
+    put(rig.work / "npm", "#!/bin/sh\nif [ \"$1\" = install ]; then sleep 30; else touch launched; fi\n");
+    fs::permissions(rig.work / "npm", fs::perms::owner_exec, fs::perm_options::add);
+    const auto ran = rig.run("./npm install && ./npm run dev", 1500);
+    ASSERT_TRUE(ran.value("timed_out", false)) << ran.dump();
+    EXPECT_FALSE(fs::exists(rig.work / "launched"));
+    const auto note = ran.value("note", "");
+    EXPECT_NE(note.find("command includes a package dev script"), std::string::npos) << note;
+    EXPECT_NE(note.find("If it was waiting"), std::string::npos) << note;
+    EXPECT_NE(note.find("check which step"), std::string::npos) << note;
+    EXPECT_EQ(note.find("never exits"), std::string::npos) << note;
+    EXPECT_EQ(note.find("run it again"), std::string::npos) << note;
 }
 
 // `node server.js` can't be told from a script that ends, but its output can.
 TEST(DevServerTest, ATimeoutReadsTheOutputOfAServerNobodyCouldName) {
     for (const char* output : {"Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ...", "Server listening on port 3000",
+                               "Started server on port 3000", "Ready at http://localhost:3000",
                                "\n  VITE v5 ready in 300 ms\n\n  Local:   http://localhost:5173/\n", "Server running at http://127.0.0.1:80/"}) {
         EXPECT_TRUE(announcesServer(output)) << output;
     }
     for (const char* output : {"Downloading https://example.com/a.zip", "running tests against http://localhost:3000", "Build started",
+                               "Started import of customers.csv", "Started export 200", "Download started: https://example.com/data",
+                               "Already downloaded http://localhost:3000", "Listening on port unknown",
                                "ready\nhttp://localhost:3000", ""}) {
         EXPECT_FALSE(announcesServer(output)) << output;
     }
     if (noBash()) return;
     Rig rig(/*pane=*/false, /*fullAccess=*/true);
     const std::string server = rig.run("echo 'Listening on port 3000'; sleep 60", 8000).value("note", "");
-    EXPECT_NE(server.find("Its output says a server started"), std::string::npos) << server;
+    EXPECT_NE(server.find("output mentions a local server"), std::string::npos) << server;
+    EXPECT_NE(server.find("If it was waiting"), std::string::npos) << server;
+    EXPECT_NE(server.find("progress"), std::string::npos) << server;
+    EXPECT_EQ(server.find("run it again"), std::string::npos) << server;
+    const auto slow = rig.run("echo 'Started import of customers.csv'; sleep 60", 1500).value("note", "");
+    EXPECT_NE(slow.find("larger timeout_ms"), std::string::npos) << slow;
+    EXPECT_EQ(slow.find("server"), std::string::npos) << slow;
 }
 
 TEST(DevServerTest, AServerLeftInTheBackgroundDoesNotHoldTheCommand) {

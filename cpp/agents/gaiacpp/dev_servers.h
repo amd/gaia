@@ -28,9 +28,11 @@ std::string serverInPython(const std::string& source);
 /// True when the output says something is listening at an address ("Listening on port 3000").
 bool announcesServer(const std::string& output);
 
-/// Why the command was not run, and the way that works. `paneTool`: this chat can call the
-/// browser-pane skill's dev_server.
-std::string serverRefusal(const ServerMatch& server, bool paneTool, bool posix = true);
+/// Whether the browser-pane skill can serve a page in this chat.
+enum class ServerPane { Unavailable, CanLoad, Open };
+
+/// Why the command was not run and how this chat can serve the page.
+std::string serverRefusal(const ServerMatch& server, ServerPane pane, bool posix = true);
 
 /// How to start a server without waiting for it.
 std::string backgroundServerHint(bool posix = true);

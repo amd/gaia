@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <vector>
@@ -126,6 +127,9 @@ struct ShellStep {
     std::vector<std::string> words;  // quotes removed; settings and wrappers kept; an expansion reads as $TEXT
     std::string input;               // the text a here-doc or here-string feeds it
     bool background = false;         // it, or a group around it, ends in `&`
+    std::size_t shell = 0;           // commands inside ( ) share a new shell, numbered in first-use order
+    std::size_t parent = 0;          // it inherits this shell's directory, but not its jobs
+    std::size_t jobOwner = 0;        // the shell that ran the trailing & can wait for the job
 };
 
 /// The commands of `command` as bash reads them. What `sh -c`, `$( )` or a here-doc holds is

@@ -52,11 +52,11 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 - **`gaia serve` reports an agent that stopped on its own.** It ended silently with
   exit code 0, so a supervisor set to restart on failure never did. It now prints the
   agent's exit code or signal and exits 1.
-- **`gaiacpp` no longer hangs on a server it started.** Its shell waited for
-  `python -m http.server`, `npm run dev` and other servers until the time limit, then
-  often tried another port. It now refuses them before asking for approval, and names
-  the way that works: the browser pane's dev server in a desktop chat, otherwise the
-  background. Full access still runs them, and the timeout says why it happened.
+- **`gaiacpp` catches commands that would wait for a server.** In Ask and Auto,
+  GAIA refuses recognized servers such as `python -m http.server` and `npm run dev`
+  before asking for approval. It suggests the browser pane's dev server when
+  available. Full access still runs the command. A timeout can point out a
+  possible server, and `wait_for_condition` stops polling in that case.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.

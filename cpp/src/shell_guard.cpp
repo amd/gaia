@@ -3229,14 +3229,19 @@ std::vector<ShellStep> shellSteps(const std::string& command) {
         return text;
     };
     std::vector<ShellStep> steps;
+    // Allocate a shell number only when a subshell actually runs a command.
+    std::vector<std::size_t> shells{0};
+    std::size_t nextShell = 1;
     std::vector<std::pair<bool, size_t>> groups;  // {opened by `(`, first step of the list around it}
     size_t listStart = 0;                         // first step a `&` here would put in the background
     const auto open = [&](bool paren) {
+        if (paren) shells.push_back(shells.back());
         groups.emplace_back(paren, listStart);
         listStart = steps.size();
     };
     const auto close = [&](bool paren) {
         if (groups.empty() || groups.back().first != paren) return;
+        if (paren) shells.pop_back();
         listStart = groups.back().second;
         groups.pop_back();
     };
@@ -3248,7 +3253,11 @@ std::vector<ShellStep> shellSteps(const std::string& command) {
             } else if (op == ")") {
                 close(true);
             } else if (op == "&") {
-                for (size_t s = listStart; s < steps.size(); ++s) steps[s].background = true;
+                for (size_t s = listStart; s < steps.size(); ++s) {
+                    if (steps[s].background) continue;
+                    steps[s].background = true;
+                    steps[s].jobOwner = shells.back();
+                }
                 listStart = steps.size();
             } else if (op == ";" || op == "\n" || op == ";;") {
                 listStart = steps.size();
@@ -3285,7 +3294,13 @@ std::vector<ShellStep> shellSteps(const std::string& command) {
             ++i;
             if (redir.text == "<<<") step.input = plain(tokens[i].word);
         }
-        if (!step.words.empty()) steps.push_back(std::move(step));
+        if (step.words.empty()) continue;
+        if (shells.size() > 1) {
+            step.parent = shells[shells.size() - 2];
+            if (shells.back() == step.parent) shells.back() = nextShell++;
+        }
+        step.shell = shells.back();
+        steps.push_back(std::move(step));
     }
     return steps;
 }

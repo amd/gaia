@@ -435,12 +435,24 @@ bool GaiaAgent::browserPaneReachable() const {
     return !path.empty() && std::filesystem::exists(std::filesystem::u8path(path), ec);
 }
 
-bool GaiaAgent::devServerReachable() const {
-    if (!browserPane_ || !options_.skills || !skills_) return false;
-    const auto skill = skills_->skills().find("browser-pane");
-    return skill != skills_->skills().end() && skills_->unavailableReason(skill->second).empty() &&
-           tools().hasTool("run_skill_tool") && tools().isEnabled("run_skill_tool") &&
-           !(options_.internetOff && options_.internetOff->load());
+ServerPane GaiaAgent::devServerPane() const {
+    if (!browserPane_ || !skills_ || options_.webOff || options_.unattended ||
+        (unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load()) ||
+        !canReachTool("run_skill_tool")) {
+        return ServerPane::Unavailable;
+    }
+    const auto it = skills_->skills().find("browser-pane");
+    if (it == skills_->skills().end()) return ServerPane::Unavailable;
+    const auto& skill = it->second;
+    if (skill.readOnly || (skill.root != "user" && skill.root != "agent-bundled") || !skills_->offered(skill)) {
+        return ServerPane::Unavailable;
+    }
+    const auto names = skill.toolNames();
+    if (std::find(names.begin(), names.end(), "dev_server") == names.end()) return ServerPane::Unavailable;
+    // The model can open a skill with load_skill without pinning it to the chat.
+    const auto opened = skills_->loadedDirectories();
+    if (std::find(opened.begin(), opened.end(), skill.directory()) != opened.end()) return ServerPane::Open;
+    return canReachTool("load_skill") ? ServerPane::CanLoad : ServerPane::Unavailable;
 }
 
 namespace {
@@ -1740,12 +1752,13 @@ void GaiaAgent::registerTools() {
                                      "that: GAIA will not run this command as written, so never ask the user to "
                                      "approve it."}};
             }
-            // As on the Python agent, full access runs the line as asked.
-            if (ws && tool.name == "bash_execute") {
+            // A wait_for_condition probe uses the same shell and would start the server on every poll.
+            // Full access, including a host switching it on for this turn, runs the line as asked.
+            if (ws && !(fullAccessCheck_ && fullAccessCheck_())) {
                 const bool posix = !BashTools::detectShell().empty();
                 if (const ServerMatch server = serverInCommand(asRun, folder, posix)) {
                     return json{{"status", "error"},
-                                {"error", serverRefusal(server, devServerReachable(), posix)},
+                                {"error", serverRefusal(server, devServerPane(), posix)},
                                 {"executed", false}};
                 }
             }

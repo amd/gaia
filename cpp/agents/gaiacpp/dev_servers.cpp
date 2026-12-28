@@ -11,6 +11,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -120,6 +121,7 @@ std::string serverNamed(const Words& words) {
     const std::string first = args.empty() ? "" : args[0];
     const auto has = [&](const char* w) { return std::find(args.begin(), args.end(), w) != args.end(); };
     if (std::any_of(args.begin(), args.end(), [&](const std::string& a) { return returns.count(a) > 0; })) return "";
+    if ((name == "vite" || name == "gunicorn") && has("-v")) return "";
     if (name == "http.server" || name == "simplehttpserver") return "Python's http.server";
     if (name == "vite" && !has("build") && !has("optimize") && (first.empty() || isFlag(first) || first == "dev" || first == "serve" || first == "preview")) return "Vite";
     if (name == "next" && (first == "dev" || first == "start")) return "Next.js";
@@ -190,7 +192,13 @@ ServerMatch inPython(const Words& words, const std::string& input, const std::st
         const auto size = path.empty() ? 0 : fs::file_size(fs::u8path(path), ec);
         if (path.empty() || ec || size > kMaxScriptBytes) return {};
         std::ifstream in(fs::u8path(path), std::ios::binary);
-        return code(std::string(std::istreambuf_iterator<char>(in), {}));
+        const std::string scriptText(std::istreambuf_iterator<char>(in), {});
+        // A script may serve only under a flag such as --serve. Let the timeout
+        // check its output if the command line chooses what the script does.
+        if (scriptText.find("sys.argv") != std::string::npos || scriptText.find("argparse") != std::string::npos) {
+            return {};
+        }
+        return code(scriptText);
     }
     return code(input);
 }
@@ -246,9 +254,15 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
     std::string line = command;
     // cmd.exe's \ is no escape, and its & runs one command after the other.
     if (!posix) std::replace(line.begin(), line.end(), '\\', '/');
-    std::string folder = cwd;
-    ServerMatch behind;  // a server left in the background, which `wait` would wait for
+    struct Shell {
+        std::string folder;
+        ServerMatch behind;
+        Names serverPids;
+    };
+    std::vector<Shell> shells{{cwd, {}, {}}};
     for (const auto& step : shellSteps(line)) {
+        if (step.shell == shells.size()) shells.push_back({shells.at(step.parent).folder, {}, {}});
+        auto& [folder, behind, serverPids] = shells.at(step.shell);
         const std::string program = step.words[0];
         const bool waits = !step.background || !posix;
         if (program == "cd" || program == "pushd") {
@@ -256,13 +270,32 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
             folder = folderFrom(folder, at < step.words.size() ? step.words[at] : "~");
             continue;
         }
-        if (waits && (program == "wait" || program == "fg") && behind) return behind;
-        if (program == "kill" || program == "pkill" || program == "killall" || program == "taskkill") behind = {};
+        // A targeted wait can be for a different job. Follow $! and saved
+        // server PIDs, and leave ambiguous waits to the normal time limit.
+        if (behind && waits) {
+            if (program == "fg" || (program == "wait" && step.words.size() == 1)) return behind;
+            if (program == "wait") {
+                for (const auto& word : step.words) if (serverPids.count(word)) return behind;
+            }
+            if (const auto eq = program.find('='); eq != std::string::npos && step.words.size() == 1) {
+                const auto variable = "$" + program.substr(0, eq);
+                if (serverPids.count(program.substr(eq + 1))) serverPids.insert(variable);
+                else serverPids.erase(variable);
+            }
+            if (program == "kill" || program == "pkill" || program == "killall" || program == "taskkill") {
+                behind = {};
+                serverPids.clear();
+            }
+        }
         ServerMatch found = inStep(step.words, step.input, folder, posix, depth);
+        // (server) & starts a job in the outer shell. (server &) does not.
+        if (!waits) shells.at(step.jobOwner).serverPids.erase("$!");
         if (!found) continue;
         found.folder = folderFrom(folder, found.folder);
         if (waits) return found;
-        behind = found;
+        auto& owner = shells.at(step.jobOwner);
+        owner.behind = found;
+        owner.serverPids.insert("$!");
     }
     return {};
 }
@@ -312,6 +345,19 @@ PythonCode readPython(const std::string& source) {
     return out;
 }
 
+// A local class can have a run() method too. Require an actual framework
+// import in the code, after removing strings and comments.
+bool importsWebApp(const std::string& code) {
+    std::istringstream words(code);
+    for (std::string word; words >> word;) {
+        if (word != "from" && word != "import") continue;
+        if (!(words >> word)) break;
+        const std::string module = word.substr(0, word.find_first_of(".,;"));
+        if (module == "flask" || module == "quart" || module == "dash" || module == "bottle") return true;
+    }
+    return false;
+}
+
 // The dotted name written up to `end` ("http.server.test"); it starts with a dot after a call.
 std::string dottedName(const std::string& code, size_t end) {
     size_t at = end;
@@ -323,7 +369,7 @@ std::string dottedName(const std::string& code, size_t end) {
 
 std::string serverInPython(const std::string& source) {
     static const std::map<std::string, std::string> calls = {
-        {"app.run", "app.run()"}, {"uvicorn.run", "uvicorn.run()"}, {"waitress.serve", "waitress.serve()"},
+        {"uvicorn.run", "uvicorn.run()"}, {"waitress.serve", "waitress.serve()"},
         {"web.run_app", "aiohttp's run_app()"}, {"aiohttp.web.run_app", "aiohttp's run_app()"},
         {"http.server.test", "Python's http.server"}};
     static const Names waitingCalls = {"subprocess.run", "subprocess.call", "subprocess.check_call",
@@ -332,6 +378,7 @@ std::string serverInPython(const std::string& source) {
     static const Names alongside = {"Thread", "Process", "Timer", "shutdown", "alarm", "create_task", "wait_for"};
     const PythonCode code = readPython(source);
     if (!code.complete) return "";
+    const bool webApp = code.text.find("app.run") != std::string::npos && importsWebApp(code.text);
     std::string found;
     for (size_t at = code.text.find('('); at != std::string::npos; at = code.text.find('(', at + 1)) {
         size_t end = at;
@@ -343,6 +390,8 @@ std::string serverInPython(const std::string& source) {
         if (!found.empty() || name.find('.') == std::string::npos) continue;
         if (last == "serve_forever") {
             found = "serve_forever()";
+        } else if (name == "app.run") {
+            if (webApp) found = "app.run()";
         } else if (const auto call = calls.find(name); call != calls.end()) {
             found = call->second;
         } else if (waitingCalls.count(name)) {
@@ -371,37 +420,38 @@ ServerMatch serverInCommand(const std::string& command, const std::string& cwd, 
 }
 
 bool announcesServer(const std::string& output) {
-    static const char* const says[] = {"listening", "serving", "running on", "running at", "started", "ready", "local:"};
-    static const char* const where[] = {"http://", "https://", "localhost:", "127.0.0.1", "0.0.0.0", "[::", "port "};
+    // A URL can be a download and "port" can be the end of "import".
+    // Require a startup phrase and a local address or numbered port on one line.
+    static const std::regex linePattern(
+        R"(\b(listening\b|serving\b|running (on|at)\b|server (started|ready)\b|started server\b|ready (on|at)\b|local:)[^\r\n]{0,96})"
+        R"((\bport[ \t]{1,8}|\b(localhost|127\.0\.0\.1|0\.0\.0\.0):|\[::1?\]:)[0-9]{1,5}\b)");
     std::istringstream lines(detail::lowerAscii(output));
     for (std::string line; std::getline(lines, line);) {
-        size_t at = std::string::npos;
-        for (const char* s : says) at = std::min(at, line.find(s));
-        if (at == std::string::npos) continue;
-        const std::string rest = line.substr(at, 120);
-        if (std::any_of(std::begin(where), std::end(where), [&](const char* w) { return rest.find(w) != std::string::npos; })) {
-            return true;
-        }
+        if (std::regex_search(line, linePattern)) return true;
     }
     return false;
 }
 
 std::string backgroundServerHint(bool posix) {
-    if (!posix) return "Ask the user to run the server in their own terminal.";
-    return "Start it in the background, so the command returns at once: (COMMAND >/dev/null 2>&1 &). "
-           "Or ask the user to run it in their own terminal.";
+    if (!posix) return "Please ask the user to run the server in their own terminal bound to 127.0.0.1 "
+                       "and stop it when done.";
+    return "Bind it to 127.0.0.1 only. For a quick check, use one shell command to start it in the background "
+           "(save pid=$!), test the page, stop it even if the check fails and return the check's exit status. "
+           "To keep it running, ask the user to run it in their own terminal.";
 }
 
-std::string serverRefusal(const ServerMatch& server, bool paneTool, bool posix) {
+std::string serverRefusal(const ServerMatch& server, ServerPane pane, bool posix) {
     std::string out = "Not run: this starts " + server.what +
-                      ", a server that never exits. bash_execute waits for its command to finish, so it would hang "
-                      "until its time limit. ";
-    if (!paneTool) return out + backgroundServerHint(posix);
+                      ", a server that never exits. Waiting for it would time out even on another port. ";
+    if (pane == ServerPane::Unavailable) return out + backgroundServerHint(posix);
     const nlohmann::json start = {{"action", "start"},
                                   {"project", server.folder.empty() ? "<the folder holding index.html>" : server.folder}};
-    return out + "To show the page in the browser pane, use the browser-pane/dev_server tool: call "
-                 "load_skill(\"browser-pane\") if it isn't open yet, then run_skill_tool(skill=\"browser-pane\", "
-                 "tool=\"dev_server\", arguments=" + start.dump() + "). A folder of HTML files needs no setup.";
+    out += "Use browser-pane/dev_server to show the page. ";
+    if (pane == ServerPane::CanLoad) out += "First call load_skill(\"browser-pane\"). ";
+    return out + "Before starting, check for .gaia/launch.json. If present, add the intended configuration's "
+                 "\"name\" to the arguments. Plain HTML needs no setup. For an app with a dev command, follow the "
+                 "skill's launch instructions and bind to 127.0.0.1. Call run_skill_tool(skill=\"browser-pane\", "
+                 "tool=\"dev_server\", arguments=" + start.dump() + ").";
 }
 
 }  // namespace gaia

@@ -47,6 +47,7 @@ class TurnMarker;
 class SkillSuggester;
 class ProjectContext;
 class ProjectIndex;
+enum class ServerPane;
 
 class GaiaAgent : public Agent {
 public:
@@ -311,8 +312,6 @@ public:
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
-    /// True when this chat can call the browser-pane skill's dev_server: a pane, the skill, and the tool that runs it.
-    bool devServerReachable() const;
 
     /// A memory save's or update's activity event with its text masked, or nullopt to send the original.
     std::optional<json> maskedMemoryCall(const json& event) const;
@@ -776,6 +775,7 @@ private:
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
     bool canReachTool(const std::string& name) const;
+    ServerPane devServerPane() const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
