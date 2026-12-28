@@ -919,8 +919,10 @@ constexpr SectionEntry kSections[] = {
      "**Settings \342\206\222 Advanced \342\206\222 Developer mode \342\206\222 Self-repair** lets you describe a problem,\n"
          "review a synthetic example and ask GAIA to fix it in a separate copy of its source.\n"
          "Developer mode starts off. With it enabled, you can run **Self-test** or open a\n"
-         "verified repair in a temporary preview. Review the exact patch and public Git\n"
-         "identity before deciding whether to publish a draft pull request.\n"
+         "verified repair in a temporary preview. The preview includes a sample inbox\n"
+         "so you can try mail tasks without connecting an account. Review the exact\n"
+         "patch and public Git identity before deciding whether to publish a draft\n"
+         "pull request.\n"
          "\n"
          "Try *\342\200\234Fix that search problem in GAIA.\342\200\235* after a failed search.\n"
          "Setup, privacy and testing",

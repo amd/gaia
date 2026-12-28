@@ -2845,7 +2845,7 @@ const messages: Messages = {
     'settings.repair.submission': 'مراجعة مسودة طلب السحب',
     'settings.repair.runNotice': 'السماح بتشغيل الشفرة والاختبارات المُنشأة بصلاحيات حسابك. قد يشمل الإصلاح الجديد إعادة محاولة واحدة.',
     'settings.repair.verify': 'تشغيل الاختبارات',
-    'settings.repair.previewNotice': 'شغّل هذا الإصدار بصلاحيات حسابك في ملف محلي جديد لمدة تصل إلى 30 دقيقة. استخدم بيانات تجريبية.',
+    'settings.repair.previewNotice': 'شغّل هذا الإصدار بصلاحيات حسابك في ملف محلي جديد لمدة تصل إلى 30 دقيقة. يتضمن صندوق بريد تجريبيًا. استخدم بيانات اختبار فقط.',
     'settings.repair.startPreview': 'بدء المعاينة',
     'settings.repair.previewBanner': 'معاينة الإصلاح',
     'settings.repair.previewError': 'فشلت المعاينة. أوقفها وتحقّق من أدوات البناء المحلية.',
@@ -2853,7 +2853,7 @@ const messages: Messages = {
     'settings.repair.link': 'الحصول على رابط لمرة واحدة',
     'settings.repair.stop': 'إيقاف المعاينة',
     'settings.repair.activePreview': 'عرض المعاينة النشطة',
-    'settings.repair.previewLocal': 'ملف محلي منفصل · استخدم بيانات تجريبية',
+    'settings.repair.previewLocal': 'ملف محلي منفصل · بريد تجريبي',
     'settings.repair.reload': 'إعادة التحميل',
 
     'settings.developer.modeTitle': "وضع المطوّر",

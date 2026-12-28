@@ -2847,7 +2847,7 @@ export const enMessages = {
     'settings.repair.submission': 'Review draft PR',
     'settings.repair.runNotice': 'Allow generated code and tests to run with your account permissions. A new fix may include one retry.',
     'settings.repair.verify': 'Run tests',
-    'settings.repair.previewNotice': 'Run this version with your account permissions in a fresh local profile for up to 30 minutes. Use sample data.',
+    'settings.repair.previewNotice': 'Run this version under your OS account in a fresh local profile for up to 30 minutes. It includes a sample inbox. Use test data only.',
     'settings.repair.startPreview': 'Start preview',
     'settings.repair.previewBanner': 'Repair preview',
     'settings.repair.previewError': 'Preview failed. Stop it and check local build tools.',
@@ -2855,7 +2855,7 @@ export const enMessages = {
     'settings.repair.link': 'Get one-time link',
     'settings.repair.stop': 'Stop preview',
     'settings.repair.activePreview': 'View active preview',
-    'settings.repair.previewLocal': 'Separate local profile · Use sample data',
+    'settings.repair.previewLocal': 'Separate local profile · Sample inbox',
     'settings.repair.reload': 'Reload',
 
     'settings.developer.modeTitle': "Developer mode",

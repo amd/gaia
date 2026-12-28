@@ -2801,7 +2801,7 @@ const messages: Messages = {
     'settings.repair.submission': 'Revisar borrador de PR',
     'settings.repair.runNotice': 'Permite ejecutar el código y las pruebas generadas con tus permisos. Una nueva corrección puede incluir un reintento.',
     'settings.repair.verify': 'Ejecutar pruebas',
-    'settings.repair.previewNotice': 'Ejecuta esta versión con tus permisos en un perfil local nuevo por hasta 30 minutos. Usa datos de ejemplo.',
+    'settings.repair.previewNotice': 'Prueba esta versión con los permisos de tu sistema en un perfil local nuevo por hasta 30 minutos. Incluye una bandeja de ejemplo. Usa solo datos de prueba.',
     'settings.repair.startPreview': 'Iniciar vista previa',
     'settings.repair.previewBanner': 'Vista previa de la corrección',
     'settings.repair.previewError': 'Falló la vista previa. Detenla y revisa las herramientas de compilación locales.',
@@ -2809,7 +2809,7 @@ const messages: Messages = {
     'settings.repair.link': 'Obtener enlace de un solo uso',
     'settings.repair.stop': 'Detener vista previa',
     'settings.repair.activePreview': 'Ver vista previa activa',
-    'settings.repair.previewLocal': 'Perfil local independiente · Usa datos de ejemplo',
+    'settings.repair.previewLocal': 'Perfil local independiente · Bandeja de ejemplo',
     'settings.repair.reload': 'Volver a cargar',
 
     'settings.developer.modeTitle': 'Modo desarrollador',

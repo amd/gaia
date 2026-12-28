@@ -109,6 +109,67 @@ def test_edited_skill_shadows_embedded_copy_only_in_preview(tmp_path, monkeypatc
     assert not copy.exists()
 
 
+@pytest.mark.parametrize("cloud_model", [False, True])
+def test_disposable_profile_disables_the_os_credential_store(monkeypatch, cloud_model):
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "private.backend")
+    with preview.isolated_profile(cloud_model=cloud_model) as env:
+        assert env["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import keyring; print(type(keyring.get_keyring()).__module__)",
+            ],
+            cwd=env["HOME"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+        assert result.stdout.strip() == "keyring.backends.null"
+
+
+def test_sample_mail_is_readable_without_credentials_and_contains_distinct_threads(
+    monkeypatch,
+):
+    monkeypatch.setenv("GAIA_EVAL_MAILBOX", "private-mailbox")
+    monkeypatch.setattr(preview.developer_mode, "interpreter", lambda: sys.executable)
+    source = Path(__file__).resolve().parents[3]
+    with preview.isolated_profile() as env:
+        python = preview._preview_python(source, env)
+        sample = preview._sample_mailbox(Path(env["HOME"]))
+        assert sample.parent == Path(env["HOME"])
+        env["GAIA_EVAL_MAILBOX"] = str(sample)
+        code = """
+from gaia.mail_service import MailService
+service = MailService()
+assert service.dispatch("mailbox_readable", {}) == {"readable": True}
+def call(method, **args):
+    response = service.dispatch(method, {"turn": 1, "surface": "ui", "args": args})
+    assert response["success"]
+    return response["messages"]
+messages = call("list_inbox", limit=20)
+assert len(messages) == 6
+assert len({m["thread_id"] for m in messages}) == 5
+threads = [m["thread_id"] for m in messages if "Cedar reservation" in m["subject"]]
+assert len(threads) == 3 and len(set(threads)) == 2
+thread = next(t for t in threads if threads.count(t) == 2)
+assert len(call("get_thread", thread_id=thread)) == 2
+"""
+        result = subprocess.run(
+            [python, "-I", "-B", "-c", code],
+            cwd=env["HOME"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=40,
+        )
+        assert result.returncode == 0, result.stderr
+    assert not sample.exists()
+
+
 def test_only_verified_current_tree_can_start(source):
     repairs, _ = source
     view = preview.Preview(lambda path: "unused")
@@ -132,6 +193,7 @@ def test_private_preview_grants_cleanup_and_revoke(source, monkeypatch, reason):
     stopped = threading.Event()
     crashed = threading.Event()
     monkeypatch.setenv("GAIA_PRIVATE_ACCOUNT", "private-0404")
+    monkeypatch.setenv("GAIA_EVAL_MAILBOX", "private-0404")
     monkeypatch.setenv("FIREWORKS_API_KEY", "private-0404")
     monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
     monkeypatch.setattr(preview, "_preview_python", lambda *_: "python")
@@ -171,6 +233,8 @@ def test_private_preview_grants_cleanup_and_revoke(source, monkeypatch, reason):
         assert env["GAIA_DEVELOPER_MODE"] == "0"
         assert env["GAIA_ALLOWED_PATHS"] == env["GAIA_WORKING_DIR"] == str(saved["cwd"])
         home = Path(env["HOME"])
+        assert Path(env["GAIA_EVAL_MAILBOX"]).parent == home
+        assert Path(env["GAIA_EVAL_MAILBOX"]).is_file()
         assert Path(env["GAIA_UI_TOKEN_FILE"]).is_relative_to(home)
         assert Path(env["GAIA_HOME"]).is_relative_to(home)
         assert "local_ai_only" in Path(env["GAIA_POLICY_FILE"]).read_text()
@@ -193,6 +257,32 @@ def test_private_preview_grants_cleanup_and_revoke(source, monkeypatch, reason):
     repairs.active.set()
     with pytest.raises(ValueError):
         view.open(repairs, KEY)
+
+
+def test_shutdown_waits_for_cleanup_and_warns_on_overrun(source, monkeypatch, caplog):
+    repairs, _ = source
+    view = preview.Preview(lambda path: "unused")
+    waiting, release = threading.Event(), threading.Event()
+
+    def cleanup(*args):
+        waiting.set()
+        release.wait(5)
+
+    monkeypatch.setattr(view, "_serve", cleanup)
+    monkeypatch.setattr(preview, "SHUTDOWN_TIMEOUT", 0.01)
+    view.start(repairs, KEY, REVISION)
+    try:
+        assert waiting.wait(3)
+        view.stop()
+        assert not caplog.records
+        view.stop(wait=True)
+        assert "Preview cleanup exceeded" in caplog.text
+        assert view.status()["status"] == "stopping"
+    finally:
+        release.set()
+        monkeypatch.setattr(preview, "SHUTDOWN_TIMEOUT", 5)
+        view.stop(wait=True)
+    assert view.status() is None
 
 
 def test_preview_build_failure_never_starts_another_agent(source, monkeypatch):

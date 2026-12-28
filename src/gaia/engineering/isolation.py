@@ -127,6 +127,8 @@ def isolated_profile(*, cloud_model=False):
             PYTHONUTF8="1",
             PYTHONDONTWRITEBYTECODE="1",
             PYTHONNOUSERSITE="1",
+            # The OS credential vault can outlive HOME and APPDATA.
+            PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
             PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
             GIT_TERMINAL_PROMPT="0",
         )

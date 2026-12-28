@@ -2801,7 +2801,7 @@ const messages: Messages = {
     'settings.repair.submission': 'Revisar rascunho de PR',
     'settings.repair.runNotice': 'Permitir a execução de código e testes gerados com suas permissões. Uma nova correção pode incluir uma segunda tentativa.',
     'settings.repair.verify': 'Executar testes',
-    'settings.repair.previewNotice': 'Execute esta versão com suas permissões em um novo perfil local por até 30 minutos. Use dados de exemplo.',
+    'settings.repair.previewNotice': 'Execute esta versão com suas permissões em um novo perfil local por até 30 minutos. Inclui uma caixa de entrada de exemplo. Use apenas dados de teste.',
     'settings.repair.startPreview': 'Iniciar prévia',
     'settings.repair.previewBanner': 'Prévia da correção',
     'settings.repair.previewError': 'Falha na prévia. Encerre-a e verifique as ferramentas locais de compilação.',
@@ -2809,7 +2809,7 @@ const messages: Messages = {
     'settings.repair.link': 'Obter link de uso único',
     'settings.repair.stop': 'Encerrar prévia',
     'settings.repair.activePreview': 'Ver prévia ativa',
-    'settings.repair.previewLocal': 'Perfil local separado · Use dados de exemplo',
+    'settings.repair.previewLocal': 'Perfil local separado · Caixa de entrada de exemplo',
     'settings.repair.reload': 'Recarregar',
 
     'settings.developer.modeTitle': 'Modo desenvolvedor',

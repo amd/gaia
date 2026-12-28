@@ -2547,7 +2547,7 @@ const messages: Messages = {
     'settings.repair.submission': 'PR-Entwurf prüfen',
     'settings.repair.runNotice': 'Generierten Code und Tests mit deinen Kontorechten ausführen. Eine neue Korrektur kann einen zweiten Versuch beinhalten.',
     'settings.repair.verify': 'Tests ausführen',
-    'settings.repair.previewNotice': 'Diese Version mit deinen Kontorechten bis zu 30 Minuten in einem neuen lokalen Profil ausführen. Nutze Beispieldaten.',
+    'settings.repair.previewNotice': 'Diese Version läuft mit deinen Benutzerrechten bis zu 30 Minuten in einem neuen lokalen Profil mit Beispielpostfach. Verwende nur Testdaten.',
     'settings.repair.startPreview': 'Vorschau starten',
     'settings.repair.previewBanner': 'Korrekturvorschau',
     'settings.repair.previewError': 'Vorschau fehlgeschlagen. Beende sie und prüfe die lokalen Build-Werkzeuge.',
@@ -2555,7 +2555,7 @@ const messages: Messages = {
     'settings.repair.link': 'Einmallink erstellen',
     'settings.repair.stop': 'Vorschau beenden',
     'settings.repair.activePreview': 'Aktive Vorschau anzeigen',
-    'settings.repair.previewLocal': 'Eigenes lokales Profil · Beispieldaten verwenden',
+    'settings.repair.previewLocal': 'Eigenes lokales Profil · Beispielpostfach',
     'settings.repair.reload': 'Neu laden',
 
     'settings.developer.modeTitle': 'Entwicklermodus',

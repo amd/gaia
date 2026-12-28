@@ -483,7 +483,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › The app itself › Let GAIA test a fix",
-        "**Settings → Advanced → Developer mode → Self-repair** lets you describe a problem,\nreview a synthetic example and ask GAIA to fix it in a separate copy of its source.\nDeveloper mode starts off. With it enabled, you can run **Self-test** or open a\nverified repair in a temporary preview. Review the exact patch and public Git\nidentity before deciding whether to publish a draft pull request.\n\nTry *“Fix that search problem in GAIA.”* after a failed search.\nSetup, privacy and testing",
+        "**Settings → Advanced → Developer mode → Self-repair** lets you describe a problem,\nreview a synthetic example and ask GAIA to fix it in a separate copy of its source.\nDeveloper mode starts off. With it enabled, you can run **Self-test** or open a\nverified repair in a temporary preview. The preview includes a sample inbox\nso you can try mail tasks without connecting an account. Review the exact\npatch and public Git identity before deciding whether to publish a draft\npull request.\n\nTry *“Fix that search problem in GAIA.”* after a failed search.\nSetup, privacy and testing",
     ),
     (
         "agent_ui",

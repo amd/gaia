@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import logging
+import mailbox
 import os
 import re
 import shutil
@@ -11,6 +13,10 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import format_datetime
 from pathlib import Path
 
 import httpx
@@ -24,6 +30,7 @@ from gaia.utils import process_tree
 
 MAX_LIFETIME = 30 * 60
 START_TIMEOUT = 90
+SHUTDOWN_TIMEOUT = 60
 # Native mail, media and skill helpers use python -I, which ignores PYTHONPATH.
 # Bind a short-lived interpreter to this export. The selected installation
 # supplies dependencies, with the preview source ahead of the installed GAIA.
@@ -124,6 +131,50 @@ def _preview_agent(folder, env, paths, cache=None):
     return Path(shutil.copy2(native, target))
 
 
+def _sample_mailbox(home: Path) -> Path:
+    """Exercise the existing offline mail backend with no connected account.
+
+    One thread has an update, and a second one shares its subject. A triage
+    fix must retain both conversations, the latest request and the urgent item.
+    """
+    path = home / "sample.mbox"
+    path.touch(exist_ok=False)
+    messages = (
+        (
+            "mobile",
+            "Access outage",
+            "Our team cannot sign in. Please share an update before our meeting in 30 minutes.",
+        ),
+        ("venue", "Cedar reservation", "Please pick a room for the workshop."),
+        ("build", "Dune release", "Your build succeeded. No action needed."),
+        ("fair", "Festival notice", "Welcome to our weekly community newsletter."),
+        (
+            "update",
+            "Re: Cedar reservation",
+            "The green room is confirmed. No need to pick a room. Please confirm attendance.",
+        ),
+        ("library", "Cedar reservation", "Your library loan was extended by a week."),
+    )
+    now = datetime.now(timezone.utc)
+    with closing(mailbox.mbox(str(path), create=False)) as box:
+        for i, (name, subject, body) in enumerate(messages):
+            message = EmailMessage()
+            sender = "venue" if name == "update" else name
+            message["From"] = f"{sender}@example.org"
+            message["To"] = "reader@example.org"
+            message["Subject"] = subject
+            message["Date"] = format_datetime(
+                now - timedelta(minutes=len(messages) - i)
+            )
+            message["Message-ID"] = f"<{name}@example.org>"
+            if name == "update":
+                message["References"] = "<venue@example.org>"
+            message["X-Gmail-Labels"] = "Inbox,Unread"
+            message.set_content(body)
+            box.add(message)
+    return path
+
+
 def _start_server(folder, env, port, native):
     python = _preview_python(folder, env)
     root = folder / "src"
@@ -136,6 +187,7 @@ def _start_server(folder, env, port, native):
         GAIA_ALLOWED_PATHS=str(work),
         GAIA_APP_PID=str(os.getpid()),
         GAIA_GAIACPP_PATH=str(native),
+        GAIA_EVAL_MAILBOX=str(_sample_mailbox(Path(env["HOME"]))),
         GAIA_UI_TOKEN_FILE=str(Path(env["HOME"]) / "preview-token"),
         GAIA_DEVELOPER_MODE="0",
     )
@@ -198,7 +250,14 @@ class Preview:
             else:
                 self._state = None
         if wait and thread:
-            thread.join(timeout=12)
+            # The server and disposable profile go first. Removing a full
+            # source export plus node_modules can take much longer on Windows.
+            # Only application shutdown waits here. Stop in the UI is async.
+            thread.join(timeout=SHUTDOWN_TIMEOUT)
+            if thread.is_alive():
+                logging.getLogger(__name__).warning(
+                    "Preview cleanup exceeded the shutdown budget"
+                )
 
     def open(self, repairs, key):
         repairs.require()
