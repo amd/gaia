@@ -10467,12 +10467,11 @@ std::regex memoryActionDenial(const std::string& verb, const std::string& past, 
     const std::string end = anyItem ? "" :
         R"((?=\s*(?:[.!?,:;]|$)|\s+(?:(?:to|in|from)\s+(?:(?:your|my)\s+)?memory|for\s+this\s+(?:chat|run)|because)\b))";
     return std::regex(
-        R"((?:^|[.!?,:;\n])\s*(?:(?:since|because|as)\s+)?(?:(?:my|your|the|gaia's)\s+)?memory(?:'s|\s+is)\s+)"
-        R"((?:currently\s+)?(?:(?:turned|switched)\s+)?(?:off|disabled)\b)"
-        R"(|\b(?:(?:(?:nothing|no\s+memor(?:y|ies))\s+(?:was|were|is|are|(?:has|have)\s+been)|)" + subject +
+        R"(\b(?:(?:(?:nothing|no\s+memor(?:y|ies))\s+(?:was|were|is|are|(?:has|have)\s+been)|)" + subject +
         R"((?:(?:was|were|is|are)(?:n't|\s+not)|(?:has|have)(?:n't|\s+not)\s+been)|have(?:n't|\s+not))\s+(?:)" + past +
         R"()|(?:can't|cannot|couldn't|didn't|(?:could|did)\s+not|unable\s+to|wasn't\s+able\s+to)\s+(?:)" + verb +
-        R"())(?:\s+(?:it|that|this|anything|everything|(?:(?:your|my|the)\s+)?memor(?:y|ies)))?\b)" + end,
+        R"())(?:\s+(?:it|that|this|anything|everything|(?:any(?:\s+of)?\s+)?)"
+        R"((?:(?:your|my|the)\s+)?memor(?:y|ies)))?\b)" + end,
         std::regex::icase);
 }
 std::string memoryClaimText(const std::string& answer) {
@@ -10617,12 +10616,18 @@ std::optional<std::string> GaiaAgent::unbackedMergeClaim(const std::string& requ
 }
 
 bool GaiaAgent::claimsMemorySave(const std::string& answer) {
+    // Memory being off explains a missing save, but does not retract an erase claim.
+    static const std::regex memoryOff(
+        R"((?:^|[.!?,:;\n-]|\b(?:but|though|although)\b)\s*(?:(?:since|because|as)\s+)?)"
+        R"((?:(?:my|your|the|gaia's)\s+)?memory(?:'s|\s+is)\s+(?:currently\s+)?)"
+        R"((?:(?:turned|switched)\s+)?(?:off|disabled)\b)",
+        std::regex::icase);
     static const std::string verb = "save|store|remember|record", past = "saved|stored|remembered|recorded";
     static const std::regex denied = memoryActionDenial(verb, past);
     static const std::regex itemDenied = memoryActionDenial(verb, past, true);
     static const std::regex noted(R"(^\W*noted\b)", std::regex::icase);
     const std::string text = memoryClaimText(answer);
-    if (std::regex_search(text, denied)) return false;
+    if (std::regex_search(text, memoryOff) || std::regex_search(text, denied)) return false;
     const bool turnsMemoryOn = std::regex_search(text, memoryBackOn());
     const bool ignoreNoted = std::regex_search(text, itemDenied);
     for (std::string& sentence : claimSentences(text)) {

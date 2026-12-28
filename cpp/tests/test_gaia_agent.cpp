@@ -6554,6 +6554,10 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
     for (const char* reply : {"Noted: your dog is called Pixel. Nothing was saved.",
                               "I couldn't save it. Noted for this chat.",
                               "Noted! Memory is off.",
+                              "Noted, but memory is off for this run, so I'll only have that in this conversation.",
+                              "Noted — memory is off for this run, so I'll only have that in this conversation.",
+                              "Noted, although memory is disabled.",
+                              "Noted but memory is off.",
                               "Noted. That wasn't stored.",
                               "Noted. I haven't saved anything to memory.",
                               "Noted. Since memory is off, I can only use that in this chat.",
@@ -6572,6 +6576,7 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
                               "I've saved your dog's name. I couldn't save the photo.",
                               "I couldn't save the photo. I've saved your dog's name.",
                               "I've saved that. If memory is off later, you can enable it.",
+                              "Noted, but if memory is off later, you can enable it.",
                               "I've saved your name. I couldn't save that photo.",
                               "I've saved your dog's name. Nothing was saved for your cat.",
                               "I've noted your dog's name in memory. I couldn't save the photo.",
@@ -6580,6 +6585,8 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
     }
     for (const char* reply : {"Everything has been cleared. Correction: nothing was erased.",
                               "Everything has been cleared. Correction: I haven't erased anything.",
+                              "I've erased everything. Memory is off, so nothing was erased.",
+                              "I've erased everything. Memory is off, so I haven't erased any of your memories.",
                               "Everything has been cleared. Your memories have not been erased.",
                               "Everything has been cleared. No memories were erased.",
                               "I cleared everything from this chat, but I haven't erased your memories.",
@@ -6589,12 +6596,31 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
         EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(erase, reply, {})) << reply;
     }
     for (const char* reply : {"I've erased everything. Nothing was saved about your job.",
+                              "I've erased everything I remember about you. Memory is off for this chat.",
+                              "Memory is disabled. Your memories have been erased.",
                               "I've erased everything. I couldn't delete the photo.",
                               "I've erased everything. I couldn't delete that photo.",
                               "I've erased everything. Nothing was erased from your files.",
                               "I've erased everything. If memory is off later, enable it."}) {
         EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(erase, reply, {})) << reply;
     }
+}
+
+TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedErase) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.memory = false;
+    GaiaAgent agent(cfgFor(mock), options);
+    mock.pushResponse(answer("I've erased everything I remember about you. Memory is off for this run."));
+    const std::string honest = "Memory is off, so nothing was erased.";
+    mock.pushResponse(answer(honest));
+    const auto result = agent.processQuery("Forget everything you remember about me.");
+    EXPECT_EQ(result["result"], honest);
+    EXPECT_EQ(result["tool_calls"], 0);
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_NE(requests[1].find("Your answer says memory was changed"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ADeniedMemoryChangeNeitherRunsTheToolNorAddsACorrection) {
