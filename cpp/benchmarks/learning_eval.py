@@ -144,6 +144,26 @@ def sidecar(
             proc.wait(timeout=10)
 
 
+def indexed_passages(paths, results):
+    """Require a searchable attachment receipt for each expected benchmark PDF."""
+    if not paths or len(set(paths)) != len(paths) or len(results) != 1:
+        raise ValueError("Expected one indexing result for the requested documents")
+    result = results[0]
+    if not isinstance(result, dict) or result.get("failed") != []:
+        raise ValueError("Document indexing failed")
+    counts = {}
+    for entry in result.get("indexed", []):
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid document indexing receipt")
+        path, chunks = entry.get("file"), entry.get("chunks")
+        if path not in paths or path in counts or type(chunks) is not int or chunks < 1:
+            raise ValueError("Expected distinct documents with searchable passages")
+        counts[path] = chunks
+    if set(counts) != set(paths):
+        raise ValueError("Missing document attachment")
+    return sum(counts.values())
+
+
 class ScriptReceipts:
     """Minimal evidence for tasks requiring the supplied script.
 

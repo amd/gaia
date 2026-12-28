@@ -19,7 +19,7 @@ from pathlib import Path
 # The worker starts with python -I, never import from the project under test.
 sys.path.insert(0, "/bench")
 from learning_bridge import LocalModel  # noqa: E402
-from learning_eval import ScriptReceipts, query, sidecar  # noqa: E402
+from learning_eval import ScriptReceipts, indexed_passages, query, sidecar  # noqa: E402
 from learning_transforms import MODEL, cost  # noqa: E402
 
 ALLOWED = [
@@ -46,7 +46,9 @@ def permissions(surface):
     if surface == "read":
         return reads
     if surface == "documents":
-        return reads + ["list_indexed_documents", "query_documents"]
+        # The sidecar invokes index_document when attaching paths. Removing
+        # it leaves the query tool available but the chat index empty.
+        return reads + ["index_document", "list_indexed_documents", "query_documents"]
     if surface == "write":
         return reads + ["file_edit", "file_write"]
     if surface == "compute":
@@ -94,6 +96,16 @@ def main():
             ) as agent:
                 start = time.perf_counter()
                 scripts = ScriptReceipts()
+                receipts = []
+
+                def observe(event):
+                    scripts(event)
+                    if (
+                        event.get("tool") == "index_documents"
+                        and event["type"] == "tool_result"
+                    ):
+                        receipts.append(event.get("data"))
+
                 event = query(
                     agent,
                     Path("/project"),
@@ -102,10 +114,12 @@ def main():
                     documents=docs,
                     max_steps=job["steps"],
                     on_confirmation=allow,
-                    on_tool_event=scripts,
+                    on_tool_event=observe,
                     collect_metered_failures=True,
                 )
                 row = cost(event, time.perf_counter() - start)
+                if surface == "documents":
+                    row["indexed_passages"] = indexed_passages(docs, receipts)
                 row.update(
                     startup=start - begin,
                     decisions=approvals,

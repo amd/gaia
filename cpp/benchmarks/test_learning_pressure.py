@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from learning_archive import FILES, batches, conversations, digest_message, reply
 from learning_endurance import MARKER
-from learning_eval import ScriptReceipts
+from learning_eval import ScriptReceipts, indexed_passages
 from learning_everyday import EverydayCase
 from learning_evidence import checkpoints
 from learning_interference import BOUNDARIES, CASES, regular, variation
@@ -375,6 +375,27 @@ class Pressure(unittest.TestCase):
         self.assertEqual(69, sum(w is not None for _, _, _, w in steps))
         self.assertEqual([w for p, t, _, w in steps if t == "previous"], [["unittest"]])
         self.assertTrue(all(set(w) <= RULES.keys() for _, _, _, w in steps if w))
+
+    def test_document_trials_require_every_expected_attachment_to_be_searchable(self):
+        paths = ["/project/fee.pdf", "/project/terms.pdf"]
+        a, b = [dict(file=path, chunks=i) for i, path in enumerate(paths, 1)]
+        good = dict(indexed=[b, a], failed=[])
+        self.assertEqual(indexed_passages(paths, [good]), 3)
+        for results in (
+            [],
+            [None],
+            [good, good],
+            [dict(good, failed=[{}])],
+            [dict(good, indexed=[a])],
+            [dict(good, indexed=[a, a])],
+            [dict(good, indexed=[a, dict(b, chunks=0)])],
+            [dict(good, indexed=[a, dict(b, chunks=True)])],
+            [dict(good, indexed=[a, dict(b, file="/other.pdf")])],
+        ):
+            with self.assertRaises(ValueError):
+                indexed_passages(paths, results)
+        with self.assertRaises(ValueError):
+            indexed_passages([], [dict(failed=[], indexed=[])])
 
     def test_supplying_the_right_number_is_not_proof_of_running_a_script(self):
         ledger = ScriptReceipts()

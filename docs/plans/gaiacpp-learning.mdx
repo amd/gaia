@@ -605,6 +605,27 @@ seconds versus 61.4 initially. Three isolated trials with varying cache and
 host load establish feasibility. They do not establish an amortized benefit
 over direct calculation or a reason to generate tools on every request.
 
+### What about everyday AI PC tasks?
+
+**On all 30 public everyday tasks both copies got the same 26 right.**
+With learning on, calls rose from 92 to 95, tokens fell from 631,075 to
+609,980, and wall time fell from 26.4 to 23.6 minutes. Median time to
+the first model token fell from 6.40 to 6.18 seconds. Median time to
+visible text fell from 39.50 to 33.38 seconds. Only three requests got
+a correct answer with all three costs lower. On the 26 common successes,
+model tokens rose 4.2%. No use of a learned shortcut was recorded on
+these requests, so the timing difference is inconclusive.
+
+We ran the [public v0.9.0 tasks](https://github.com/amd/ai-pc-evals/releases/tag/v0.9.0)
+and 113 input files on Qwen4 with native build `034f21e89056`.
+We reviewed answers and changed files before unmasking the two copies.
+These are local judgments. The original four failures remain in the
+report. The harness blocked indexing on three PDFs. It now enables
+`index_document` alongside the search tools and checks for a positive
+passage count per file. In the fourth case both answers declared the
+labor workbook's 502,000-job gap expected. The numbers were correct but
+the data did not justify ruling out error.
+
 ### Qwen4 on 324 matched inputs
 
 The larger live study covered 108 workflows with three sets of new
