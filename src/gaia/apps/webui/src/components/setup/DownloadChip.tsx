@@ -19,6 +19,7 @@ export function DownloadChip({ placement = 'sidebar' }: { placement?: 'sidebar' 
     const raw = useSetupDownloads((s) => s.status);
     const started = useSetupDownloads((s) => s.started);
     const queue = useSetupDownloads((s) => s.queue);
+    const asking = useSetupDownloads((s) => s.asking);
     const status = scopedStatus(raw, started);
     const refresh = useSetupDownloads((s) => s.refresh);
     const openSettings = useChatStore((s) => s.openSettings);
@@ -28,6 +29,23 @@ export function DownloadChip({ placement = 'sidebar' }: { placement?: 'sidebar' 
     const background = useChatStore((s) => s.systemStatus?.download_progress ?? null);
 
     useEffect(() => { void refresh(); }, [refresh]);
+
+    if (asking) {
+        const label = t('download.chipConfirm');
+        return (
+            <div className={`download-chip-row is-${placement}`}>
+                <button
+                    type="button"
+                    className={`download-chip is-${placement}`}
+                    onClick={() => openSettings('model', 'local')}
+                    title={t('download.chipAria')}
+                >
+                    <AlertCircle size={13} aria-hidden="true" />
+                    <span>{label}</span>
+                </button>
+            </div>
+        );
+    }
 
     const models = (status?.models ?? []).filter((m) => m.state !== 'skipped');
     const setupMoving = isMoving(status) || queue.length > 0;

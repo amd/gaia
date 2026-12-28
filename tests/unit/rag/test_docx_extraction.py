@@ -25,6 +25,7 @@ import pytest
 docx = pytest.importorskip("docx")
 
 from docx import Document  # noqa: E402
+from docx.opc.constants import RELATIONSHIP_TYPE as RT  # noqa: E402
 from docx.opc.packuri import PackURI  # noqa: E402
 from docx.opc.part import Part  # noqa: E402
 from docx.oxml import parse_xml  # noqa: E402
@@ -211,6 +212,139 @@ def _add_notes(doc, kind: str, *texts: str, part_name=None, ids=None) -> None:
 
 def _note_ref(kind: str, note_id: int | str):
     return parse_xml(f'<w:r {nsdecls("w")}><w:{kind}Reference w:id="{note_id}"/></w:r>')
+
+
+@pytest.mark.parametrize("number", ["1", "Page 1 of 3", "1 / 3"])
+def test_page_numbers_and_broken_headers_do_not_make_a_scan_readable(tmp_path, number):
+    doc = Document()
+    doc.add_paragraph().add_run()._r.append(parse_xml(f'<w:drawing {nsdecls("w")}/>'))
+    doc.sections[0].footer.paragraphs[0].text = number
+    path = tmp_path / "scan.docx"
+    doc.save(path)
+    assert extract_docx_text(str(path)) == ""
+
+    doc.sections[0].header.paragraphs[0].text = "Invoice INV-487"
+    doc.save(path)
+    assert extract_docx_text(str(path)) == f"Header: Invoice INV-487\nFooter: {number}"
+    doc.part.drop_rel(doc.sections[0]._sectPr.headerReference_lst[0].rId)
+    doc.save(path)
+    assert extract_docx_text(str(path)) == ""
+
+
+def test_headers_and_footers_follow_section_references_once(tmp_path):
+    doc = Document()
+    section = doc.sections[0]
+    section.header.paragraphs[0].text = "Invoice GAIA11880"
+    section.first_page_header.paragraphs[0].text = "Cover"
+    section.even_page_header.paragraphs[0].text = "Even"
+    section.footer.paragraphs[0].text = "Private Copy"
+    section.first_page_footer.paragraphs[0].text = "Cover copy"
+    table = section.even_page_footer.add_table(1, 2, docx.shared.Inches(4))
+    table.cell(0, 0).text, table.cell(0, 1).text = "Page", "Two"
+    _add_notes(doc, "footnote", "Terms")
+    doc.add_paragraph("Body")._p.append(_note_ref("footnote", 1))
+    doc.add_section()
+    doc.add_paragraph("Linked")
+    last = doc.add_section()
+    last.footer.is_linked_to_previous = False
+    last.footer.paragraphs[0].text = "Appendix"
+    path = tmp_path / "sections.docx"
+    doc.save(path)
+
+    assert extract_docx_text(str(path)).splitlines() == [
+        "Header: Invoice GAIA11880",
+        "Header: Cover",
+        "Header: Even",
+        "Body",
+        "Footnote: Terms",
+        "Linked",
+        "Footer: Private Copy",
+        "Footer: Cover copy",
+        "Footer: Page | Two",
+        "Footer: Appendix",
+    ]
+
+
+@pytest.mark.parametrize("wrapper", ["sdt", "customXml", "nested"])
+def test_wrapped_section_break_keeps_header_and_footer(tmp_path, wrapper):
+    doc = Document()
+    doc.sections[0].header.paragraphs[0].text = "Invoice R-471"
+    doc.sections[0].footer.paragraphs[0].text = "Private"
+    doc.add_paragraph("Body")
+    doc.add_section()
+    paragraph = doc.paragraphs[-1]._p
+    doc.add_paragraph("Linked")
+
+    if wrapper in ("sdt", "nested"):
+        control = parse_xml(f"<w:sdt {nsdecls('w')}><w:sdtContent/></w:sdt>")
+        paragraph.addprevious(control)
+        control[0].append(paragraph)
+    if wrapper in ("customXml", "nested"):
+        custom = parse_xml(f'<w:customXml {nsdecls("w")} w:element="section"/>')
+        paragraph.addprevious(custom)
+        custom.append(paragraph)
+
+    path = tmp_path / "wrapped.docx"
+    doc.save(path)
+    assert extract_docx_text(str(path)) == (
+        "Header: Invoice R-471\nBody\nLinked\nFooter: Private"
+    )
+
+
+def test_header_aliases_and_unreferenced_parts(tmp_path):
+    doc = Document()
+    header = doc.sections[0].header
+    header.paragraphs[0].text = "Letterhead"
+    header.part.partname = PackURI("/pages/letter.xml")
+    doc.part.rels.add_relationship(RT.HEADER, header.part, "alias")
+    doc.part.rels.add_relationship(RT.HEADER, "../pages/letter.xml", "ext", True)
+    doc.add_paragraph("Body")
+    section = doc.add_section()
+    section.header.is_linked_to_previous = False
+    section.header.paragraphs[0].text = "Obsolete"
+    section._sectPr.headerReference_lst[0].rId = "alias"
+    section._sectPr.insert(
+        0,
+        parse_xml(f'<w:headerReference {nsdecls("w", "r")} w:type="even" r:id="ext"/>'),
+    )
+    path = tmp_path / "aliases.docx"
+    doc.save(path)
+
+    assert extract_docx_text(str(path)) == (
+        "Header: Letterhead\nHeader: [not readable: the file's header part is missing]\n"
+        "Body"
+    )
+
+
+@pytest.mark.parametrize("damage", ["missing", "malformed", "wrong root", "crc"])
+def test_unreadable_header_keeps_body_notes_and_footer(tmp_path, damage):
+    doc = Document()
+    doc.sections[0].header.paragraphs[0].text = "Letterhead"
+    doc.sections[0].footer.paragraphs[0].text = "Private"
+    _add_notes(doc, "endnote", "Source")
+    doc.add_paragraph("Body")._p.append(_note_ref("endnote", 1))
+    path = tmp_path / "damaged.docx"
+    doc.save(path)
+    with zipfile.ZipFile(path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    header = "word/header1.xml"
+    if damage == "missing":
+        del parts[header]
+    elif damage == "malformed":
+        parts[header] = b"<broken>"
+    elif damage == "wrong root":
+        parts[header] = parts["word/footer1.xml"]
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    if damage == "crc":
+        path.write_bytes(path.read_bytes().replace(b"Letterhead", b"LetterHEAD"))
+
+    reason = "missing" if damage == "missing" else "damaged"
+    assert extract_docx_text(str(path)) == (
+        f"Header: [not readable: the file's header part is {reason}]\n"
+        "Body\nEndnote: Source\nFooter: Private"
+    )
 
 
 def _note_picture(parts, damage):
