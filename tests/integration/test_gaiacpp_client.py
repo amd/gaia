@@ -3583,20 +3583,21 @@ def test_native_engineering_keeps_a_self_repair_out_of_personal_files(
 
 
 @pytest.mark.parametrize(
-    "action,arguments,wrapped",
+    "action,arguments,first_step",
     [
-        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, False),
-        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, True),
-        ("start_gaia_self_test", {"suite": "quick", "repair": True}, False),
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, None),
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, "call_tool"),
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, "file_read"),
+        ("start_gaia_self_test", {"suite": "quick", "repair": True}, None),
         (
             "share_engineering_context",
             {"backend": "codex", "summary": "Inbox duplicates", "context": "Inbox"},
-            False,
+            None,
         ),
     ],
 )
 def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
-    pc, service_python, tmp_path, model_script, action, arguments, wrapped
+    pc, service_python, tmp_path, model_script, action, arguments, first_step
 ):
     from gaia import developer_mode
 
@@ -3629,7 +3630,8 @@ def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
         ],
         "then": "Stopped.",
     }
-    if wrapped:
+    prompt = "try the previous issue"
+    if first_step == "call_tool":
         # A routing error is not a refusal. Block unrelated work but let
         # the direct call ask the user once.
         rule["tool_sequence"][:0] = [
@@ -3639,12 +3641,20 @@ def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
             },
             {"name": "file_read", "arguments": {"path": "sample.txt"}},
         ]
+    elif first_step == "file_read":
+        # The documented skill request must be recognized before the first
+        # tool, even when the repair call is in a separate, later step.
+        prompt = "Fix duplicate threads in GAIA’s inbox-triage skill."
+        rule["when"] = "duplicate threads in"
+        rule["tool_sequence"].insert(
+            0, {"name": "file_read", "arguments": {"path": "sample.txt"}}
+        )
     with Session(
         on_confirmation=lambda event: asked.append(event) or "deny", **common
     ) as agent:
         try:
             model_script.write_text(json.dumps([rule]), encoding="utf-8")
-            denied = agent.ask("try the previous issue", timeout=90)
+            denied = agent.ask(prompt, timeout=90)
         finally:
             model_script.write_bytes(original)
         assert [event["action"] for event in asked] == [action]
@@ -3654,8 +3664,11 @@ def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
     assert denied.ok and normal.ok
     results = [e for e in denied.events if e["type"] == "tool_result"]
     assert "file_read" in [e["tool"] for e in results]
-    if wrapped:
+    if first_step == "call_tool":
         assert "call it directly" in str(results[0]["data"])
+    elif first_step == "file_read":
+        assert results[0]["tool"] == "file_read"
+        assert "inbox-skill/duplicate" in asked[0]["summary"]
     assert "Carry on with the task" not in str(results)
     assert marker not in str(results)
     assert not (work / "unwanted.txt").exists()

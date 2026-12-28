@@ -436,6 +436,28 @@ TEST(EngineeringTools, RepairRequestsAcceptPronounInGaia) {
     EXPECT_FALSE(requestsGaiaRepair("fix that without GAIA"));
 }
 
+TEST(EngineeringTools, RepairRequestsAcceptNamedInboxTriageSkill) {
+    EXPECT_TRUE(requestsGaiaRepair("Fix duplicate threads in GAIA's inbox-triage skill."));
+    EXPECT_TRUE(requestsGaiaRepair("Please fix duplicate replies in the inbox triage skill"));
+    EXPECT_TRUE(requestsGaiaRepair("Fix the inbox-triage skill"));
+    EXPECT_TRUE(requestsGaiaRepair("Repair the previous example in GAIA's inbox-triage skill"));
+    EXPECT_TRUE(requestsGaiaRepair("Improve GAIA's inbox triage skill"));
+    EXPECT_TRUE(requestsGaiaRepair("Fix duplicate threads in GAIA\xe2\x80\x99s inbox-triage skill."));
+    EXPECT_TRUE(requestsGaiaRepair("I saw two copies. Please fix duplicate threads in GAIA's inbox-triage skill."));
+    EXPECT_TRUE(requestsGaiaRepair("Fix duplicate threads in hub/skills/inbox-triage/SKILL.md"));
+    EXPECT_TRUE(requestsGaiaRepair("Fix the skill inbox-triage"));
+    EXPECT_FALSE(requestsGaiaRepair("Don\xe2\x80\x99t debug the inbox-triage skill."));
+    EXPECT_FALSE(requestsGaiaRepair("Explain how to fix duplicate threads in the inbox triage skill."));
+    EXPECT_FALSE(requestsGaiaRepair("Fix my project using GAIA's inbox-triage skill"));
+    EXPECT_FALSE(requestsGaiaRepair("Fix my project in GAIA"));
+    EXPECT_FALSE(requestsGaiaRepair("How can I fix duplicate threads in GAIA's inbox-triage skill?"));
+    EXPECT_FALSE(requestsGaiaRepair("Do not fix duplicate threads in the inbox triage skill"));
+    EXPECT_FALSE(requestsGaiaRepair("Fix this without editing the inbox-triage skill"));
+    EXPECT_FALSE(requestsGaiaRepair("Do not improve GAIA's inbox-triage skill"));
+    EXPECT_FALSE(requestsGaiaRepair("Don't patch GAIA's inbox-triage skill"));
+    EXPECT_FALSE(requestsGaiaRepair("use the inbox-triage skill"));
+}
+
 TEST(EngineeringTools, RepairRequestsAcceptShortFeatureDescriptors) {
     EXPECT_TRUE(requestsGaiaRepair("Fix that search problem in GAIA."));
     EXPECT_TRUE(requestsGaiaRepair("Please fix the inbox sorting bug in GAIA"));

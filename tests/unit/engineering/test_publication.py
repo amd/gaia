@@ -46,6 +46,19 @@ def test_skill_only_request_rejects_other_source_before_running_tests(
         publication.preview(managed.repairs, managed.key)
 
 
+def test_skill_edit_without_tests_requests_a_regression_not_a_scope_change(
+    managed, monkeypatch
+):
+    record = managed.repairs.get(managed.key)
+    managed.repairs.save(record, finding="inbox-skill/duplicate", attempts=1)
+    patch = SimpleNamespace(files=("hub/skills/inbox-triage/SKILL.md",), diff="")
+    monkeypatch.setattr(checks, "current", lambda *args: patch)
+    outcome = checks.verify(managed.repairs, managed.key, record["revision"])
+    assert outcome["status"] == "failed_checks"
+    assert outcome["checks"][0]["status"] == "no_tests"
+    assert "no runnable" in _correction_reason(outcome)
+
+
 def test_skill_scope_is_rechecked_before_looking_up_the_publisher(managed, monkeypatch):
     # A changed category on a local record cannot mislabel a code change
     # as a skill-only fix, even if a previous verification appears valid.

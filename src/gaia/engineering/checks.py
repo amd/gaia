@@ -624,8 +624,12 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
                 started(record)
             try:
                 skill_only = record.get("finding", "").startswith("inbox-skill/")
-                if skill_only and not inbox_skill_change(
-                    candidate.files, patch=candidate.diff
+                # Let plan() request the missing regression when only the
+                # approved Markdown changed. No unrelated files were edited.
+                if (
+                    skill_only
+                    and candidate.files != (INBOX_SKILL,)
+                    and not inbox_skill_change(candidate.files, patch=candidate.diff)
                 ):
                     raise _WrongScope
                 selected = plan(candidate)

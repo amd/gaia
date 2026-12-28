@@ -127,12 +127,16 @@ void compactRepairResult(const std::string& tool, const json& args, json& result
     result["next_start_line"] = first + 1 + std::count(source.begin(), source.end(), '\n');
 }
 
+// Use the same name for tool routing and for narrowing the approval.
+static constexpr auto kInboxSkill =
+    R"(\b(?:inbox[- ]triage\s+skill|skill\s+inbox[- ]triage|(?:hub/)?skills/inbox-triage)\b)";
+
 // Route explicit requests about GAIA itself away from the person's general
 // shell, inbox and file tools. Ordinary coding tasks keep their usual tools.
 bool requestsGaiaRepair(const std::string& text) {
     if (text.size() > 8192) return false;
     static const std::regex discussion(
-        R"(\b(?:how (?:do|can|could|should|would)|(?:don't|do not|never)\s+(?:fix|repair|edit|modify)|no changes|without editing)\b)");
+        R"(\b(?:how (?:to|do|can|could|should|would)|(?:don't|do not|never)\s+(?:fix|repair|debug|edit|modify|improve|patch)|no changes|without editing)\b)");
     // A short feature description may only sit inside the optional defect
     // clause, so it can never precede a bare GAIA or yourself, and it may not
     // swallow a negation such as "without".
@@ -140,8 +144,19 @@ bool requestsGaiaRepair(const std::string& text) {
     // Keep it short so a person's own project named alongside GAIA stays ordinary.
     static const std::regex request(
         R"(\b(?:fix|repair|improve|debug|patch)\s+(?:(?:(?:this|the|that|a|an)\s+)?(?:(?:(?!(?:without|not|no|never|don't|doesn't|cannot|can't)\b)[a-z0-9][a-z0-9'-]{0,23}\s+){0,3}(?:bug|issue|problem|error|crash|defect)\s+(?:in|with|on)\s+)?(?:gaia(?:'s)?|yourself)|(?:it|this|that)\s+in\s+gaia(?:'s)?)\b)");
-    const auto lowered = detail::lowerAscii(text);
-    return std::regex_search(lowered, request) && !std::regex_search(lowered, discussion);
+    // A request may follow a description of the issue. Bound the phrase and
+    // require "in" before the skill so "using GAIA's skill" stays ordinary.
+    static const std::regex skillRequest(std::string(
+        R"(\b(?:fix|repair|improve|debug|patch)\s+)"
+        R"((?:(?:(?!(?:without|not|no|never|don't|doesn't|cannot|can't)\b)[a-z0-9][a-z0-9'-]{0,23}\s+){1,4}in\s+)?)"
+        R"((?:the\s+)?(?:gaia(?:'s)?\s+)?)") + kInboxSkill);
+    auto lowered = detail::lowerAscii(text);
+    for (auto pos = lowered.find("\xe2\x80\x99"); pos != std::string::npos;
+         pos = lowered.find("\xe2\x80\x99", pos + 1)) {
+        lowered.replace(pos, 3, "'");
+    }
+    return (std::regex_search(lowered, request) || std::regex_search(lowered, skillRequest)) &&
+           !std::regex_search(lowered, discussion);
 }
 
 bool developerModel(std::string model) {
@@ -283,8 +298,7 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
                 if (!session->latest.empty()) params["previous"] = session->latest;
                 // The model can drop an explicit skill constraint while summarizing
                 // the symptom. Preserve only the constraint, never the original text.
-                static const std::regex inboxSkill(
-                    R"(\b(?:inbox[- ]triage skill|skill inbox[- ]triage|skills/inbox-triage)\b)");
+                static const std::regex inboxSkill(kInboxSkill);
                 if (currentRequest && std::regex_search(detail::lowerAscii(currentRequest()), inboxSkill))
                     params["inbox_skill"] = true;
             }

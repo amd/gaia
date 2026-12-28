@@ -435,7 +435,7 @@ class Finding:
         # in the UI or native agent. No prior tool can broaden a skill edit.
         area = None
         if inbox_skill or re.search(
-            r"\b(?:inbox[- ]triage skill|skill inbox[- ]triage|skills/inbox-triage)\b",
+            r"\b(?:inbox[- ]triage\s+skill|skill\s+inbox[- ]triage|(?:hub/)?skills/inbox-triage)\b",
             lowered,
         ):
             area = "inbox-skill"
