@@ -221,19 +221,6 @@ std::string safeScriptName(const json& args) {
     return std::regex_match(path, local) && !MemoryStore::holdsCredential(path) ? path : "";
 }
 
-std::string codingTask(const std::string& query) {
-    if (query.size() > 4096) return {};
-    static const std::regex code(R"(\.(py|cpp|c|go|ts|js|rs|h|java|cs|rb)\b|\b(?:repo|code|codebase|package|library|implementation|module|function|bug|method|regression|class|tests?|refactor|algorithm|compiler|endpoint|kernel)\b)");
-    static const std::regex review(R"(\b(review|find|identify|audit|diagnose|spot)\b)");
-    static const std::regex fix(R"(\b(fix|repair|debug|correct|resolve|fails|broken|wrong|crash|regression)\b)");
-    static const std::regex feature(R"(\b(add|extend|implement|support|introduce|build|refactor|optimi[sz]e|write|speed up)\b)");
-    if (!std::regex_search(query, code)) return {};
-    if (std::regex_search(query, fix)) return "code-fix";
-    if (std::regex_search(query, review)) return "code-review";
-    if (std::regex_search(query, feature)) return "code-feature";
-    return {};
-}
-
 enum Tactic {
     Parallel = 1, ExactEdit = 2, Boundaries = 4, Missing = 8,
     StableOrder = 16, LinearScan = 32, Contracts = 64, Recheck = 128
@@ -258,13 +245,30 @@ int codePattern(const json& args) {
     return flags;
 }
 
-std::string guidance(int tactics) {
+std::string guidance(int tactics, const std::string& kind) {
     std::string s;
-    if (tactics & Parallel) s += " Read independent sources together.";
-    if (tactics & Contracts) s += " Compare the implementation with the public contract and tests.";
-    if (tactics & ExactEdit) s += " Use a small exact patch against current code.";
-    if (tactics & Recheck) s += " Verify the changed behavior and an unchanged case.";
+    if (tactics & Parallel) s += " Read independent files together.";
+    if (tactics & Contracts) s += " Check the contract and tests.";
+    if (kind == "code-tests" && (tactics & ExactEdit))
+        s += " In tests, target public behavior.";
+    else if (kind != "code-review" && (tactics & ExactEdit))
+        s += " For edits, prefer small patches.";
+    if (tactics & Recheck) s += " Verify both changed and unchanged cases.";
     return s;
+}
+
+// A test-writing request can teach a patching habit only when all the
+// recorded edits actually went to test files. Unknown destinations abstain.
+bool testPath(const json& args) {
+    if (!args.contains("path") || !args["path"].is_string()) return false;
+    auto path = lower(args["path"].get<std::string>());
+    if (path.size() > 1024) return false;
+    std::replace(path.begin(), path.end(), '\\', '/');
+    if (path.rfind("../", 0) == 0 || path.find("/../") != path.npos) return false;
+    const auto leaf = path.substr(path.find_last_of('/') + 1);
+    static const std::regex named(R"((?:^test_|(?:_test|\.test|\.spec)\.))");
+    return std::regex_search(leaf, named) || path.rfind("tests/", 0) == 0 ||
+           path.find("/tests/") != path.npos;
 }
 
 std::string specificHint(int tactics, const std::string& source) {
@@ -422,7 +426,8 @@ void GaiaAgent::beginRoutine() {
             const bool inspect = UserPractice::inspecting(question);
             if (t.signals.empty()) {
                 const auto choices = memory_->userSignals(t.scope, epoch, UserPractice::reviewStored);
-                t.preferences = UserPractice::context(question, choices, inspect);
+                t.signals = UserPractice::withdraw(question, choices);
+                if (t.signals.empty()) t.preferences = UserPractice::context(question, choices, inspect);
                 if (inspect) t.event = "inspected";
             }
         }
@@ -476,7 +481,7 @@ void GaiaAgent::beginRoutine() {
             if (featureAvailable("run_script") && featureAvailable("bash_execute") && featureAvailable("file_read") &&
                 (tools().isListed("run_script") || (featureAvailable("call_tool") && featureAvailable("search_tools"))))
                 t.key = scriptSources(question);
-            t.kind = t.key.empty() ? codingTask(prefix) : "project-script";
+            t.kind = t.key.empty() ? UserPractice::codingTask(question) : "project-script";
             if (!t.key.empty()) t.event = "candidate";
             if (t.key.empty()) t.reads = positiveReads(question);
             if (t.kind.empty() && !t.reads.empty() && !promptTurn_.active.id)
@@ -547,7 +552,7 @@ std::string GaiaAgent::routineContext() const {
     if (t.offer) return "\nThis data operation recurs. First call build_transform to automate it in Lua. "
                         "Use global input for this JSON, never include data values. Then independently answer the user.";
     if (t.kind.rfind("code-", 0) == 0 && t.event == "matched") {
-        auto advice = guidance(t.prior.state.value("tactics", 0));
+        auto advice = guidance(t.prior.state.value("tactics", 0), t.kind);
         if (!advice.empty()) return t.preferences + "\nPrior coding practice, if applicable." + advice;
     }
     return t.preferences;
@@ -1078,7 +1083,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         }
     } else {
         int reads = 0, flags = 0, writes = 0;
-        bool ok = complete, prepared = false;
+        bool ok = complete, prepared = false, attemptedEdit = false;
         const bool coding = t.kind.rfind("code-", 0) == 0;
         std::set<std::string> seen, failedTests, passingTests;
         for (const auto& call : calls) {
@@ -1097,6 +1102,14 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                     } else if (!call.ok()) ok = false;
                     continue;
                 }
+            }
+            // A denied operation says nothing about the method. Likewise
+            // an unknown test layout cannot establish what was changed.
+            const bool edit = call.name == "file_edit" || call.name == "file_write";
+            if (coding && !call.executed && (call.name == "file_read" || edit)) return;
+            if (call.executed && edit) {
+                if (t.kind == "code-review" || (t.kind == "code-tests" && !testPath(call.args))) return;
+                attemptedEdit = true;
             }
             if (!call.executed || !call.ok()) ok = false;
             if (call.name == "file_read" && call.args.contains("path") && call.args["path"].is_string()) {
@@ -1132,14 +1145,19 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
             state["named"] = named;
             if (!t.prior.examples.empty()) {
                 state["retired"] = false;
-                state["plan"] = coding ? trimmed(guidance(state.at("tactics").get<int>())) :
+                state["plan"] = coding ? trimmed(guidance(state.at("tactics").get<int>(), t.kind)) :
                     "Check each requested file against the current question.";
                 failures = 0;
                 ++revision;
                 t.event = "relearned";
             }
         } else if (!success) {
-            if (!revision || (!prepared && !t.advised && !coding)) return;
+            // No attempt means no evidence against this method. In
+            // particular, an explanation or a clarification is not a
+            // failed edit. A review must actually inspect the source.
+            const bool tried = coding ? (t.kind == "code-review" ? reads > 0 : attemptedEdit)
+                                      : (prepared || t.advised);
+            if (!revision || !tried) return;
             ++failures;
             t.event = "miss";
         } else if (fresh) {
@@ -1155,7 +1173,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                 t.event = revision ? "edited" : "created";
                 ++revision;
                 example = true;
-                state["plan"] = coding ? trimmed(guidance(flags | prior)) :
+                state["plan"] = coding ? trimmed(guidance(flags | prior, t.kind)) :
                     "Open only the current requested files together and check the answer against them.";
             } else {
                 t.event = "reused";

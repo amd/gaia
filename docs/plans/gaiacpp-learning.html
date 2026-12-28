@@ -688,6 +688,45 @@ draw();
 <p>We trained four different rules with identical wording. Each project got four practice chats, two new inputs in separate processes, one changed request and one replacement. The matched runs used 24 Windows and 128 Linux projects per build. We then deleted and recreated 32 Windows and 128 Linux directories. All 160 kept the shortcut before removal and used the responder after replacement. These are real native decisions with a scripted responder. The responder supplies the new rule on demand. This measures avoiding the wrong shortcut. It cannot tell us whether a live model would know the replacement rule.</p>
 <p>Neither filesystem reissued an ID during the deletion test. Reuse of an ID on a filesystem without a dependable creation time can still cause a mix-up. Replacing just the contents of a folder keeps its identity. If the agreement changes, correct Gaia or remove the old skill. Earlier lessons saved by path alone need to be learned again. Messages in an open conversation remain visible to that conversation.</p>
 </details></article>
+<article class="box pad space" id="change-mind">
+<p class="kicker">Changing your mind · 576 chats in 192 projects</p>
+<h3>Can Gaia remember a correction without losing another preference?</h3>
+<p class="takeaway"><b>It can in this replay.</b> Correct reminders and intentional silence rose from 66.3% to 100%. Previously, a two-sentence correction could leave an old choice in place. Undo could then remove the last choice Gaia actually saved, even one about an entirely different tool.</p>
+<div class="path" aria-label="How one preference changes in a project">
+<div><h3>Set a default</h3><p>“Always use unittest here.” Gaia remembers a Python test preference for this project.</p></div><span aria-hidden="true">→</span>
+<div><h3>Change it</h3><p>“Stop using unittest. We use pytest here.” Gaia records one change. A separate package choice stays in place.</p></div><span aria-hidden="true">→</span>
+<div><h3>Withdraw it</h3><p>“Don’t assume I prefer pytest.” Gaia stops recommending a default. Both tools are still available.</p></div><span aria-hidden="true">→</span>
+<div><h3>Undo</h3><p>“Undo my last preference.” The previous pytest choice returns, even in a new chat after a restart.</p></div>
+</div>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Check in the replay</th><th>Before</th><th>Revised</th><th>Change in accuracy</th></tr></thead><tbody>
+<tr><td>Original choice, other tool and unrelated public records</td><td>1,728 / 1,728</td><td>1,728 / 1,728</td><td>Unchanged</td></tr>
+<tr><td>Changed default after interruptions, exceptions and restarts</td><td class="loss">320 / 960</td><td class="gain">960 / 960</td><td class="gain">+66.7 points</td></tr>
+<tr><td>Undo the change and check both choices</td><td>272 / 384</td><td class="gain">384 / 384</td><td class="gain">+29.2 points</td></tr>
+<tr><td>Withdraw an assumption, restart and recheck the other tool</td><td class="loss">80 / 576</td><td class="gain">576 / 576</td><td class="gain">+86.1 points</td></tr>
+<tr><td>Undo the withdrawal and check both choices</td><td>272 / 384</td><td class="gain">384 / 384</td><td class="gain">+29.2 points</td></tr>
+<tr><td><b>All decisions</b></td><td>2,672 / 4,032</td><td class="gain"><b>4,032 / 4,032</b></td><td class="gain"><b>+33.7 points</b></td></tr>
+</tbody></table></div>
+<details><summary>How much did it grow, and what can still go wrong?</summary>
+<p>Each build saved 5,376 turns using 576 native processes. The maximum system message stayed at 15,987 bytes. Total message bytes across all calls rose 0.02%. The temporary profile grew from 12.63 to 13.15 MB (+4.1%). Storing missing corrections costs some disk space even when it barely changes what the model reads.</p>
+<p>We changed Python test runners and JavaScript package managers in both directions. We repeated twelve switch phrases, twelve exceptions and six withdrawal phrases across projects. The histories included up to 15 prior replies and 15,820 records from NYC 311 and flight data. A scripted responder let us check the new note beside the current question separately from older messages. This measures memory selection. It does not tell us whether a model will follow a note when old messages disagree.</p>
+<p>Gaia recognizes a limited set of intentions. An unfamiliar instruction can still go unrecorded. We caught a rule that also suppressed “Never assume test first” and “Assume no background knowledge”. After narrowing it to named tools, all 1,350 checks in eleven earlier scenarios passed again. Removing an assumption is reversible. Explicitly resetting a category clears its older choices.</p></details>
+</article>
+<article class="box pad space" id="coding-advice">
+<p class="kicker">Confusing similar jobs · 197 requests to the native agent</p>
+<h3>Can a request to explain a bug erase a good coding habit?</h3>
+<p class="takeaway"><b>It used to.</b> Gaia treated some requests for an explanation as failed edits. After just eight unrelated requests it had retired three coding methods. The revised version still had all four after 1,200 interruptions.</p>
+<p>Consider “Review the parser and report the bugs” and “Fix the parser and add tests”. The first calls for findings. The second calls for an edit. “Write tests without changing the parser” gets its own method. “Explain how I could test it” needs no reminder about editing files.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>What help should Gaia offer?</th><th>Correct before</th><th>Correct now</th><th>Change in accuracy</th></tr></thead><tbody>
+<tr><td>Write tests only</td><td class="loss">0 / 21</td><td class="gain">21 / 21</td><td class="gain">+100 points</td></tr>
+<tr><td>Review code</td><td>12 / 19</td><td class="gain">19 / 19</td><td class="gain">+36.8 points</td></tr>
+<tr><td>Fix or extend the program</td><td>43 / 57</td><td class="gain">57 / 57</td><td class="gain">+24.6 points</td></tr>
+<tr><td>No coding advice</td><td>64 / 100</td><td class="gain">100 / 100</td><td class="gain">+36 points</td></tr>
+<tr><td><b>All requests</b></td><td>119 / 197 (60.4%)</td><td class="gain"><b>197 / 197 (100%)</b></td><td class="gain"><b>+39.6 points</b></td></tr>
+</tbody></table></div>
+<details><summary>What did we measure, and did the prompt grow?</summary>
+<p>A scripted tutor demonstrated each kind of work twice. We restarted the native agent with independent copies of that history for 84 public prompts and 113 contrast cases, including cases used to refine the rules. We inspected the first message sent to the responder. The production category groups bug fixes and features. These are checks of advice selection. They do not grade generated code or predict the success rate on new tasks.</p>
+<p>The longest coding reminder shrank from 181 to 134 bytes. Together they shrank from 19,441 to 12,295 bytes (−36.8%). The system message stayed at 16,043 bytes. No prompt included the marker in the old example, and no tool ran early. In a separate continuous replay, the 100 requests needing no coding advice ran twelve times against one memory. We checked all four methods before and after. The earlier build offered three correctly at the start and none at the end. The revised build offered four both times. An unanswered question or a blocked operation no longer counts as a failed edit.</p></details>
+</article>
 <article class="box pad space" id="whole-file">
 <p class="kicker">Learning when to read · 30 controlled requests</p>
 <h3>Does Gaia recognize the same job in different words?</h3>

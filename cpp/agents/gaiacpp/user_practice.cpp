@@ -176,11 +176,158 @@ std::set<std::string> topics(const std::string& q, const std::string& prose, boo
     return result;
 }
 
+const char* toolSlot(const std::string& name) {
+    if (name == "pytest" || name == "unittest") return "runner";
+    return name == "uv" ? "install" : "package";
+}
+
+// A correction with two tools is a single preference change. Match the
+// complete instruction so a hypothetical or narrower use cannot silently
+// turn into a default for the entire project.
+std::string replacement(const std::string& q) {
+    static const std::string tool = "(pytest|unittest|npm|pnpm|yarn|uv)";
+    static const std::string scope =
+        "(?: here| (?:in|for) this (?:workspace|project|repo|repository)| from now on| going forward)";
+    static const std::string intro = "^(?:(?:actually|please|correction)[,: ]{1,3})?";
+    static const std::regex migrated(intro +
+        "(?:we|i)(?:'ve| have)? (?:switched|moved|migrated) (?:from " + tool + " )?to " + tool + scope + "?$");
+    static const std::regex change(intro +
+        "(?:switch|move|migrate) (?:from " + tool + " )?to " + tool + scope + "$");
+    static const std::regex replace(intro +
+        "(?:don't use|do not use|stop using|(?:i|we) no longer use) " + tool +
+        "(?: anymore| any more| here)?(?:[.;,] | (?:and|but) )(?:please )?"
+        "(?:use|always use|we use|default to|switch to) " + tool + "(?: instead| now)?" + scope + "?$");
+    static const std::regex defaultTool(intro + tool + " is (?:my|our|the) default(?: now)?" + scope + "?$");
+    static const std::regex contrast(intro + "(?:always )?use " + tool + scope + "{1,2},? not " + tool + "$");
+    std::smatch m;
+    if (std::regex_match(q, m, defaultTool)) return m[1].str();
+    const bool reversed = std::regex_match(q, m, contrast);
+    if (!reversed && !std::regex_match(q, m, migrated) &&
+        !std::regex_match(q, m, change) && !std::regex_match(q, m, replace)) return {};
+    const auto old = m[reversed ? 2 : 1].str();
+    const auto next = m[reversed ? 1 : 2].str();
+    if (!old.empty() && (old == next || std::string(toolSlot(old)) != toolSlot(next))) return {};
+    return next;
+}
+
+bool toolAssumption(const std::string& q) {
+    // The word "assume" alone can describe an audience or test order.
+    if (!contains(q, {"assume ", "assuming ", "assumption "})) return false;
+    static const std::regex tool(R"(\b(?:pytest|unittest|npm|pnpm|yarn|uv)\b)");
+    return std::regex_search(q, tool);
+}
+
+std::string withdrawnDefault(const std::string& q) {
+    static const std::regex withdraw(
+        R"(^(?:please )?(?:never|do not|don't) assume (?:that )?(?:i|we) (?:prefer|use) )"
+        R"((pytest|unittest|npm|pnpm|yarn|uv)(?: here| in this (?:project|workspace|repo|repository))?)"
+        R"((?: anymore| any more| from now on| going forward)?$)");
+    std::smatch m;
+    return std::regex_match(q, m, withdraw) ? m[1].str() : "";
+}
+
+std::vector<UserSignal> activeChoices(const std::vector<UserSignal>& history) {
+    // Replay this bounded history from oldest to newest. An explicit
+    // preference survives weak votes. Withdrawing X hides it, without
+    // deleting its source (undo), banning X, or reviving an older default.
+    struct Selection {
+        const UserSignal* active = nullptr;
+        const UserSignal* vote = nullptr;
+    };
+    std::map<std::string, Selection> latest;
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        const auto& s = *it;
+        if (s.slot == "all" && s.choice == "reset") {
+            latest.clear();
+            continue;
+        }
+        auto& item = latest[s.slot];
+        if (s.choice == "reset") {
+            item = {};
+        } else if (s.choice.rfind("withdraw-", 0) == 0) {
+            if (!item.active || s.choice.substr(9) == item.active->choice) item = {};
+        } else if (s.direct) {
+            item = {&s, nullptr};
+        } else if (!item.active || !item.active->direct) {
+            const auto* vote = item.vote;
+            if (vote && vote->session == s.session && vote->choice == s.choice) continue;
+            item.active = vote && vote->session != s.session && vote->choice == s.choice ? &s : nullptr;
+            item.vote = &s;
+        }
+    }
+    // Keep the most recent advice first when the reminder is full.
+    std::vector<UserSignal> choices;
+    for (const auto& s : history) {
+        const auto it = latest.find(s.slot);
+        if (it != latest.end() && it->second.active == &s) choices.push_back(s);
+    }
+    return choices;
+}
+
 const Rule* ruleFor(const UserSignal& item) {
     for (const auto& r : rules) if (item.slot == r.slot && item.choice == r.value) return &r;
     return nullptr;
 }
 }  // namespace
+
+// Select a previous method only when the user is asking for that type
+// of work. This classification never authorizes a tool or an edit.
+std::string UserPractice::codingTask(const std::string& request) {
+    if (request.empty() || request.size() > 4096) return {};
+    const auto q = normal(request);
+    static const std::regex textTask(
+        R"(^(?:please )?(?:translate|quote|copy|repeat|proofread|extract|summari[sz]e|explain|describe|list|locate|run|execute|invoke|)"
+        R"((?:write|draft|prepare) (?:a |an |the )?(?:blog|article|post|readme|description|guide|email|report))\b|)"
+        R"(\b(?:how (?:can|could|do|would|should) (?:i|we)|how to|explain how|tell me how|an explanation only|explain what a)\b)");
+    if (std::regex_search(q, textTask)) return {};
+    const bool testing = asksForTests(q);
+    static const std::regex software(
+        R"(\.(?:pyw?|[jt]sx?|mjs|cjs|cc|cpp|c|go|rs|h|hpp|java|cs|rb|kt|swift)\b|\b(?:source code|codebase|)"
+        R"(unit tests?|test suite|regression tests?|test coverage|test file|compiler|implementations?|)"
+        R"(api|repo|repository|modules?|functions?|software|refactor|off-by-one|bugs?|code review|)"
+        R"(code changes?|(?:fix|review|write|refactor|inspect) (?:the |this |my |our )?(?:code|patch)|)"
+        R"((?:fix|repair|refactor|extend) (?:the |this |our )?(?:\w+ ){0,2}library)\b)");
+    if (!testing && !std::regex_search(q, software)) return {};
+
+    // "Review it, don't add tests" is a review. A test in the reply
+    // and a test added to the project are different assignments.
+    static const std::regex readOnly(
+        R"(\b(?:do not|don't|never|without) (?:edit|touch|modify|change|write|fix|editing|changing|modifying|touching))"
+        R"((?: (?:the |any )?(?:files?|code|source|project|repo|anything(?! (?:under|in|outside|except|other than)\b)|it)\b|(?=[,.!]|$))|)"
+        R"(\b(?:no (?:code |file )?(?:changes|edits)|read[- ]only|findings only|in (?:the |your )?(?:reply|chat|answer) only|)"
+        R"(leave (?:the )?(?:source code|files) (?:alone|untouched))\b)");
+    static const std::regex prohibited(
+        R"(\b(?:don't|do not|never|avoid|without|refrain from) [^.!?,;\n]{1,512})");
+    const auto prose = proseOnly(q);
+    const auto positive = std::regex_replace(prose, prohibited, " ");
+    static const std::regex inspect(
+        R"(\b(?:review|audit|diagnose|spot|inspect|(?:find|identify) (?:the |any |a )?(?:bugs?|errors?|issues?|regressions?)|)"
+        R"(report (?:your )?findings|explain (?:what's|what is) wrong|(?:check|look) .{1,80} for (?:errors|bugs|regressions))\b)");
+    const bool review = std::regex_search(positive, inspect);
+    if (std::regex_search(q, readOnly)) return review ? "code-review" : "";
+
+    // A user may ask for a feature AND tests. Do not absorb the feature
+    // into a test description. Ignore nouns such as "a future rewrite".
+    static const std::regex addTests(
+        R"(\bcover [^.!?,;\n]{1,90} (?:in|with) (?:a |an )?(?:new )?(?:unit )?tests?\b|)"
+        R"(\b(?:add|write|create|implement|extend|update|expand|strengthen) (?:an? |the |some )?)"
+        R"((?:(?!(?:and|or|plus|with|then|no|not)\b)[\w-]+ ){0,2}(?:tests?|test (?:suite|cases?|coverage)|coverage|assertions?)\b)");
+    static const std::regex change(
+        R"((?:^|[.!?,:]\s+|\b(?:please|then|also|and|first|can you|could you) +))"
+        R"((?:refactor|rewrite|optimi[sz]e|implement|introduce|add|extend|fix|repair|resolve|patch|correct|update|change|modify|build)\b)");
+    const auto rest = std::regex_replace(positive, addTests, " ");
+    const bool writingTests = rest != positive;
+    const bool production = std::regex_search(rest, change);
+    if (writingTests && !production) return "code-tests";
+    if (review && !production) return "code-review";
+    static const std::regex faults(
+        R"(\b(?:fix|repair|debug|resolve|fails?|broken|wrong|crashes?|regression|bugs?|bug reports?|stopped working)\b)");
+    static const std::regex feature(
+        R"(\b(?:refactor|rewrite|optimi[sz]e|speed up|implement|introduce|support|build|add|extend|write|faster|too slow)\b)");
+    if (std::regex_search(positive, faults)) return "code-fix";
+    if (production || std::regex_search(positive, feature) || asksForTests(positive)) return "code-feature";
+    return {};
+}
 
 bool UserPractice::inspecting(const std::string& request) {
     if (request.size() > 150) return false;
@@ -198,6 +345,9 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
     if (request.find('?') != request.npos ||
         contains(request, {"\xe2\x80\x9c", "\xe2\x80\x9d", "\xe2\x80\x98"})) return {};
     std::string q = normal(request);
+    if (toolAssumption(q)) return {};
+    const auto next = replacement(q);
+    if (!next.empty()) return {{toolSlot(next), next, true, {}}};
     if (q == "undo my last preference" || q == "undo the last preference") return {{"undo", "", true, {}}};
     if (q == "reset learned preferences" || q == "forget my learned preferences")
         return {{"all", "reset", true, {}}};
@@ -314,7 +464,7 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
         std::map<std::string, std::set<std::string>> choices;
         for (std::sregex_iterator it(q.begin(), q.end(), runner), end; it != end; ++it) {
             const auto v = (*it)[1].str();
-            const auto slot = v == "pytest" || v == "unittest" ? "runner" : v == "uv" ? "install" : "package";
+            const auto slot = toolSlot(v);
             choices[slot].insert(negative ? "no-" + v : v);
         }
         for (const auto& item : choices) if (item.second.size() == 1) add(item.first, *item.second.begin());
@@ -353,12 +503,34 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
     return accepted(result);
 }
 
+// "Don't assume I prefer X" withdraws that assumption. Keep a
+// different current choice and its undo history.
+std::vector<UserSignal> UserPractice::withdraw(const std::string& request,
+                                              const std::vector<UserSignal>& history) {
+    if (request.size() > 512 || request.find('?') != request.npos) return {};
+    const auto name = withdrawnDefault(normal(request));
+    if (name.empty()) return {};
+    for (const auto& signal : activeChoices(history)) {
+        if (signal.choice == name) return {{signal.slot, "withdraw-" + name, true, {}}};
+    }
+    return {};
+}
+
 bool UserPractice::reviewStored(UserSignal& saved, const std::string& source) {
     if (saved.choice == "reset") return true;
     // A previous build could read "I prefer not to use X" as a vote for X.
     // Recheck only possibly affected sources. Never create a new preference,
     // promote a weak vote, or put the original text in a prompt.
     const auto q = normal(source);
+    // Older builds recorded a withdrawn assumption as a prohibition.
+    // Convert it in memory only when both its source and tool match.
+    if (toolAssumption(q)) {
+        const auto name = withdrawnDefault(q);
+        if (name.empty() || source.find('?') != source.npos || !saved.direct || saved.slot != toolSlot(name) ||
+            (saved.choice != "withdraw-" + name && saved.choice != "no-" + name && saved.choice != name)) return false;
+        saved.choice = "withdraw-" + name;
+        return true;
+    }
     if (!contains(q, {"not ", "no ", "never ", "n't ", "without ", "avoid ", "stop ",
                       "\xe2\x80\x9c", "\xe2\x80\x9d", "\xe2\x80\x98"})) return true;
     for (const auto& choice : extract(source)) {
@@ -380,6 +552,7 @@ bool UserPractice::reviewStored(UserSignal& saved, const std::string& source) {
 std::string UserPractice::context(const std::string& request, const std::vector<UserSignal>& history, bool inspect) {
     if ((!inspect && history.empty()) || request.size() > 4096) return {};
     const auto q = normal(request);
+    if (toolAssumption(q)) return {};
     // Text being copied, translated or used as a title is data. The
     // technologies it names cannot decide how to perform this task.
     if (!inspect && contains(q, {"use the sentence ", "use the word ", "use the phrase ",
@@ -462,37 +635,9 @@ std::string UserPractice::context(const std::string& request, const std::vector<
     static const std::regex noExample(
         R"(\b(?:without|no|omit|skip|leave out|don't (?:include|add|show)|do not (?:include|add|show)) )"
         R"((?:any |the |an? )?(?:(?:diagrams?|visuals?|flowcharts?) (?:or|and) )?(?:worked )?examples?\b)");
-    std::set<std::string> explicitSlots;
-    std::set<std::string> reset;
-    for (const auto& s : history) {
-        if (s.slot == "all" && s.choice == "reset") break;
-        if (s.choice == "reset") reset.insert(s.slot);
-        else if (s.direct && !reset.count(s.slot)) explicitSlots.insert(s.slot);
-    }
-    std::set<std::string> resolved;
-    std::map<std::string, UserSignal> pending;
     std::string context;
     bool pytest = false, order = false;
-    for (const auto& signal : history) {
-        if (signal.slot == "all" && signal.choice == "reset") break;
-        if (resolved.count(signal.slot)) continue;
-        if (signal.choice == "reset") {
-            resolved.insert(signal.slot);
-            continue;
-        }
-        if (!signal.direct) {
-            // An explicit standing instruction outranks repeated incidental
-            // requests until the user corrects or resets that instruction.
-            if (explicitSlots.count(signal.slot)) continue;
-            auto [it, first] = pending.emplace(signal.slot, signal);
-            if (first || it->second.session == signal.session) continue;
-            if (signal.choice != it->second.choice) {
-                // Two conflicting one-offs do not establish a preference.
-                it->second.choice.clear();
-                continue;
-            }
-        }
-        resolved.insert(signal.slot);
+    for (const auto& signal : activeChoices(history)) {
         const auto* rule = ruleFor(signal);
         const bool runnerQuery = recall && signal.slot == "runner" && contains(q, {"test runner", "python runner"}) &&
                                  !task.count("js");

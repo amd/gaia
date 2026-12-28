@@ -1,0 +1,151 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Tests for selecting coding workflows and replaying a user's corrections."""
+
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import learning_dialogue as dialogue
+import learning_intent as intent
+from learning_eval import query
+
+
+class CodingPractice(unittest.TestCase):
+    def test_reference_tests_are_separate_from_implementation_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            for group in intent.KINDS:
+                for variant in (0, 1):
+                    question, actions, _ = intent.example(project, group, variant)
+                    names = [tool for tool, _ in actions]
+                    self.assertEqual(names[:2], ["file_read", "file_read"])
+                    self.assertNotIn(intent.DECOY, question)
+                    self.assertIn(
+                        intent.DECOY, (project / "README.md").read_text(encoding="utf8")
+                    )
+                    if group == "review":
+                        self.assertEqual(len(actions), 2)
+                        continue
+                    self.assertEqual(names[2:], ["file_edit"])
+                    change = actions[-1][1]
+                    self.assertEqual(
+                        change["path"].startswith("test_"), group == "tests"
+                    )
+                    self.assertEqual(
+                        (project / change["path"])
+                        .read_text(encoding="utf8")
+                        .count(change["old_string"]),
+                        1,
+                    )
+                    self.assertNotEqual(change["new_string"], change["old_string"])
+
+    def test_requests_are_distinct_and_the_script_has_no_shell_permission(self):
+        cases = [
+            q
+            for group in (intent.CONTRASTS, intent.EXTRA, intent.REFINEMENTS)
+            for requests in group.values()
+            for q in requests
+        ]
+        self.assertEqual(len(cases), len(set(cases)))
+        self.assertEqual(set(intent.TOOLS), {"file_edit", "file_read"})
+        self.assertEqual(intent.category("code-review"), "review")
+        self.assertEqual(intent.category("code-tests"), "tests")
+        self.assertEqual(intent.category("code-fix"), "production")
+        self.assertEqual(intent.category("code-feature"), "production")
+        self.assertEqual(intent.category("read-1"), "none")
+
+    def test_kind_comes_from_reference_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "knowledgework" / "coding"
+            folder.mkdir(parents=True)
+            tasks = {"a": {"kind": "test_writing"}, "b": {"kind": "feature"}}
+            (folder / "spec.json").write_text(
+                json.dumps({"tasks": tasks}), encoding="utf8"
+            )
+            with patch(
+                "learning_intent.public_requests",
+                return_value=({"a": "one", "b": "two"}, {"doc": "three"}),
+            ):
+                cases = [
+                    (name, want)
+                    for group, name, _, want in intent.cases(Path(tmp))
+                    if group == "public"
+                ]
+            self.assertEqual(
+                cases, [("a", "tests"), ("b", "production"), ("doc", "none")]
+            )
+
+
+class Dialogue(unittest.TestCase):
+    def test_same_conversation_resends_only_the_supplied_history(self):
+        history = [
+            dict(role="user", content="Always use pytest here."),
+            dict(role="assistant", content="OK"),
+        ]
+        reply = io.BytesIO(b'data: {"type":"final","answer":"OK"}\n')
+        with patch("learning_eval.urlopen", return_value=reply) as opened:
+            query(
+                ("http://127.0.0.1:1", "fake"),
+                Path("."),
+                "Use unittest.",
+                context=history,
+                session="same",
+            )
+        body = json.loads(opened.call_args.args[0].data)
+        self.assertEqual(body["session_id"], "same")
+        self.assertEqual(body["context"], history)
+        self.assertEqual(body["query"], "Use unittest.")
+
+    def test_a_ban_is_an_error_when_the_user_only_removes_a_default(self):
+        for key in ("no-pnpm", "no-npm", "no-unittest", "avoid-pytest"):
+            note = "Question" + dialogue.RULES[key]
+            view = dialogue.report([dict(role="user", content=note)], "Question")
+            self.assertEqual(view["actual"], [key])
+        self.assertEqual(len(dialogue.CHANGES) % len(dialogue.WITHDRAWALS), 0)
+
+    def test_only_a_reminder_beside_the_latest_question_counts(self):
+        text = dialogue.RULES["pytest"]
+        messages = [
+            dict(role="assistant", content=text + dialogue.MARKER),
+            dict(role="user", content=text),
+        ]
+        row = dialogue.report(messages, text)
+        self.assertEqual(row["actual"], [])
+        self.assertEqual(row["prior_replies"], 1)
+        self.assertFalse(row["leaked"])
+        messages[-1]["content"] += "\\n" + dialogue.RULES["unittest"] + dialogue.MARKER
+        row = dialogue.report(messages, text)
+        self.assertEqual(row["actual"], ["unittest"])
+        self.assertTrue(row["leaked"])
+        with self.assertRaises(ValueError):
+            dialogue.report(messages, "different")
+        with self.assertRaises(ValueError):
+            dialogue.report(messages[:1], text)
+
+    def test_every_change_is_exercised_in_both_directions_with_an_unrelated_default(
+        self,
+    ):
+        self.assertEqual(len(dialogue.CHANGES), len(dialogue.LIMITS))
+        for style in range(len(dialogue.CHANGES)):
+            directions = set()
+            for index in range(style * 4, style * 4 + 4):
+                a, b, c, ask, other = dialogue.settings(index)
+                self.assertEqual(len({a, b, c}), 3)
+                self.assertNotEqual(ask, other)
+                self.assertIn(b, dialogue.CHANGES[style].format(old=a, new=b))
+                self.assertIn(a, dialogue.LIMITS[style].format(old=a, new=b))
+                directions.add((a, b))
+            self.assertEqual(
+                directions,
+                {
+                    ("pytest", "unittest"),
+                    ("unittest", "pytest"),
+                    ("pnpm", "npm"),
+                    ("npm", "pnpm"),
+                },
+            )

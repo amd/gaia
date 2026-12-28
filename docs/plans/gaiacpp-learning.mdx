@@ -501,6 +501,20 @@ these project lessons. A continued chat can still contain the previous
 conversation. Project lessons from earlier builds of this draft that
 only recorded the path have to be learned again.
 
+### What if I change my mind?
+
+**A lasting switch replaces one default. An exception applies to the current job. Withdrawing a preference leaves the choice open.** For example, “Stop using unittest. We use pytest here” changes the Python runner. “Use unittest for this file only” takes priority for the current job. “Don't assume I prefer pytest anymore” withdraws the active suggestion. It creates no ban. “Undo my last preference” can restore the choice across a restart. The other project's choices and the JavaScript package manager are independent.
+
+`UserPractice` recognizes supported requests and reads a bounded history of choices from SQLite, the database on disk. It processes them from oldest to newest within each category. An explicit choice wins over incidental use. A withdrawal hides a matching default without deleting the previous entry. A different active default survives. Old records that mistook a withdrawal for a ban are reinterpreted from their original message when the two match. An explicit reset still removes history. Only relevant, recent advice fits into the reminder beside the current question. The model may see earlier turns when a chat is reopened.
+
+A controlled replay saved 5,376 turns in 576 chats across 192 projects. It used 15,820 public records and up to 15 earlier replies. Correct reminders and deliberate silence rose from 2,672 to 4,032 out of 4,032 checks. The largest system message stayed at 15,987 bytes. Total request size rose 0.02% and test profile storage rose 4.1%. These are repeated tests of twelve switches and six withdrawals with scripted answers. They do not guarantee understanding of arbitrary instructions.
+
+### Can asking a question accidentally retire a coding skill?
+
+**Gaia now checks what the user asked for and what it actually tried.** Consider a project that has a parser and a folder of tests. Reviewing the parser, writing tests for it and fixing it are different jobs. A review needs evidence of reading. A test-writing skill needs edits to recognizable test files. A fix and a new feature have separate histories. A request for an explanation or a blocked edit supplies no evidence that a coding method failed.
+
+The earlier version retired three methods after eight unrelated requests. The revised one still offered all four after 1,200. Across 197 isolated requests it selected the expected kind of reminder or stayed silent 197 times, up from 119. Total coding advice shrank 36.8% and the system message stayed at 16,043 bytes. We grouped fixes and features for this score. The 84 public prompts and 113 contrast cases include examples used to improve the rules. A script answered the model calls, so these numbers measure selection, not code quality.
+
 ### Can Gaia use a file habit when the wording changes?
 
 After two sessions such as “Read April.md and May.md. Compare them.”,
@@ -539,6 +553,8 @@ paired trials and records the executable digest.
 | --- | --- |
 | How large can a profile get? | `learning_endurance.py BINARY --sizes 0 1000 100000 250000 1000000 --output scale.jsonl` uses an instrumented responder. Add `--port PORT` for real inference on the same kinds of prepared histories. Leave several GB free. |
 | What happens when all old tasks resemble this one? | `learning_endurance.py BINARY --sizes 100000 --cycles 2 --busy 16 --output busy.jsonl` puts every earlier attempt under the same workflow. The new requests start fresh chats in separate processes with a scripted responder. |
+| When does a coding reminder belong? | Run `learning_intent.py BINARY --source AI_PC_EVALS --noise-rounds 12 --output coding-intent.jsonl`. This inspects the first request on 197 inputs and checks four learned methods before and after 1,200 unrelated requests. |
+| Do corrections survive an old conversation, a new session and undo? | Run `learning_dialogue.py BINARY --data PUBLIC_DATA --depth 7 --rounds 4 --withdrawals --output dialogue.jsonl` with data from `learning_public_data.py`. Each of 192 projects starts three native processes. Only the note added to the current message counts. |
 | Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |
 | What if 14 preferences compete? | Run `learning_lifetime.py BINARY --rounds 14 --workspaces 8 --cycles 1 --restart 17 --crowded initial --output first.jsonl`. Repeat separately with `--crowded alternate`. Use one round for `--commands` or `--public-requests REPOSITORY` in place of `--crowded initial`. |
 | Can new work displace every tested tool? | `learning_library.py BINARY --noise 600 --projects 16 --output library.jsonl` tests ten different programs on fresh inputs before and after 600 one-off jobs. |

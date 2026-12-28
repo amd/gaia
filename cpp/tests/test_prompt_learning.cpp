@@ -669,6 +669,118 @@ struct LiveAgent {
     json firstModelBody() const { return json::parse(mock.receivedBodies().back()); }
 };
 
+TEST(LearningRoutine, SelectsWorkByIntentInsteadOfBorrowingTheNearestCodingWord) {
+    for (const auto* text : {
+             "How can I fix the bug in parser.py?", "Write unit tests in your reply. Do not edit files.",
+             "Do not add tests to the module.", "Review the dress code.", "Fix our postal code.", "Find a library with study rooms.",
+             "Run suite.py and report the result.", "Find the old copy of settings.ts.",
+             "Write an article about a bug in sample.py.", "Translate 'Fix a bug in main.py'.",
+             "Review the geometry test.", "Write a paragraph about the scientific method."})
+        EXPECT_TRUE(UserPractice::codingTask(text).empty()) << text;
+    for (const auto* text : {
+             "Review parser.py. Do not add tests.", "Review the proposed fix in api.cpp.", "Find the bug in search.ts and report findings only.",
+             "Review the patch for regressions.", "Diagnose the failing test suite."})
+        EXPECT_EQ(UserPractice::codingTask(text), "code-review") << text;
+    for (const auto* text : {
+             "Add test coverage to the parser module.", "Write unit tests that catch the regression.",
+             "Add a test for search.py. Do not change the implementation.",
+             "Write tests for search.rs that survive a rewrite of the function."})
+        EXPECT_EQ(UserPractice::codingTask(text), "code-tests") << text;
+    for (const auto* text : {
+             "Update parser.py and add tests.", "Review parser.py and implement caching.",
+             "Add retries and tests to parser.py.", "Add a unit test and then fix the bug in search.py.",
+             "Fix the parser in utils.py and write tests.",
+             "Implement an API and add tests. Don't change the header.",
+             "Make the module faster without changing what it returns."}) {
+        const auto kind = UserPractice::codingTask(text);
+        EXPECT_TRUE(kind == "code-fix" || kind == "code-feature") << text;
+    }
+    EXPECT_TRUE(UserPractice::codingTask("Fix the bug " + std::string(4096, 'x')).empty());
+}
+
+TEST(LearningRoutine, OnlyEditsToTestsTeachTheTestWritingSkill) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    const std::string task = "Write regression tests for the search module.";
+    for (int i = 0; i < 6; ++i) {
+        const auto id = "example-" + std::to_string(i);
+        const std::string file = i < 2 ? "search.py" : i == 2 ? "test_search.py" :
+                                 i == 3 ? "search_test.go" : i == 4 ? "ParserTest.java" : "ParserTests.cs";
+        std::ofstream(file) << "before\n";
+        auto agent = x.agent(id);
+        agent->setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        x.mock.pushResponse(requestTool("file_read", {{"path", file}}));
+        x.mock.pushResponse(requestTool("file_edit", {{"path", file}, {"old_string", "before"},
+                                                      {"new_string", "after"}}));
+        x.mock.pushResponse(answer("Completed."));
+        const auto reply = agent->processQuery(task);
+        ASSERT_EQ(reply.at("status"), "success");
+        std::string changed;
+        std::ifstream(file) >> changed;
+        ASSERT_EQ(changed, "after");
+        agent->rememberTurn(id, task, reply.at("result"), {{"steps", 3}, {"tokens", 120}, {"elapsed", 2.1}});
+        const auto event = agent->routineStats().value("event", "");
+        EXPECT_EQ(event, i < 2 ? "" : i == 2 ? "observed" : i == 3 ? "created" : "matched") << i;
+    }
+    // The ordinary folder listing can name current files. Remove this
+    // example before checking that a lesson never supplies an old path.
+    ASSERT_TRUE(fs::remove(x.folder / "search_test.go"));
+    int session = 0;
+    for (const auto* q : {"Fix the bug in search.py.", "Review the search function.",
+                          "Review the dress code.", "Fix a postal code.",
+                          "Write unit tests in your reply. Do not edit files.",
+                          "Review parser.py. Do not add tests.", "Add retries and tests to parser.py.",
+                          "Write unit tests for prices.py.", "Write tests for stock.py.",
+                          "Write regression tests for invoices.py."}) {
+        const auto id = "probe-" + std::to_string(++session);
+        auto agent = x.agent(id);
+        x.mock.pushResponse(answer("Checked."));
+        const auto reply = agent->processQuery(q);
+        ASSERT_EQ(reply.at("status"), "success");
+        const auto body = x.firstModelBody().dump();
+        EXPECT_EQ(body.find("Prior coding practice") != std::string::npos, session >= 8);
+        EXPECT_EQ(body.find("In tests, target public behavior.") != std::string::npos, session >= 8);
+        EXPECT_EQ(body.find("search_test.go"), std::string::npos);
+        agent->rememberTurn(id, q, reply.at("result"), {{"steps", 1}, {"tokens", 110}, {"elapsed", 1.2}});
+    }
+}
+
+TEST(LearningRoutine, AReviewCannotBeDemotedByBlockedReads) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    std::ofstream("README.md") << "Project conventions: tests should check the public interface.";
+    for (int i = 0; i < 5; ++i) {
+        const auto id = "review-" + std::to_string(i);
+        const auto q = "Review the implementation in component" + std::to_string(i) + ".py.";
+        const auto src = "component" + std::to_string(i) + ".py";
+        std::ofstream(src) << "def sample():\n    return " << i << "\n";
+        auto agent = x.agent(id);
+        int blocked = 0;
+        const bool deny = i == 2 || i == 3;
+        if (deny) {
+            agent->toolRegistry().setSettingsCheck([&](const ToolInfo& tool, const json&) -> std::optional<json> {
+                if (tool.name != "file_read") return std::nullopt;
+                ++blocked;
+                return json{{"error", "Reading is disabled for this request."}, {"executed", false}};
+            });
+        } else {
+            x.mock.pushResponse(requestTool("file_read", {{"path", "README.md"}}));
+        }
+        x.mock.pushResponse(requestTool("file_read", {{"path", src}}));
+        x.mock.pushResponse(answer(deny ? "I couldn't read the source." : "No issues found."));
+        const auto before = x.mock.receivedBodies().size();
+        const auto reply = agent->processQuery(q);
+        ASSERT_EQ(reply.at("status"), "success");
+        EXPECT_EQ(blocked, deny ? 1 : 0);
+        const auto first = x.mock.receivedBodies().at(before);
+        EXPECT_EQ(first.find("Prior coding practice") != std::string::npos, i >= 2);
+        agent->rememberTurn(id, q, reply.at("result"), {{"steps", 3}, {"tokens", 120}, {"elapsed", 1.4}});
+        const auto event = agent->routineStats().value("event", "");
+        EXPECT_NE(event, "miss");
+        EXPECT_NE(event, "retired");
+    }
+}
+
 TEST(LearningRoutine, DetectsExtraTextOnAnAttemptedJsonResponseWithoutForcingAnAnswer) {
     const std::string request = "Read sheet.csv. Return a JSON object in your answer.";
     const std::string block = "```json\n{\"value\":42}\n```";
@@ -777,6 +889,105 @@ TEST(LearningRoutine, AStalledDesktopRequiresFreshAgreementBeforeReusingATestedT
     ask(11, "reused");
     ask(12, "audit_deferred", true);
     ask(13, "withdrawn", true);
+}
+
+TEST(LearningRoutine, AChangeOfDefaultReplacesOneChoiceEvenWhenSaidInTwoSentences) {
+    for (const auto* text : {
+             "Don't use unittest anymore. Use pytest from now on.",
+             "Stop using unittest. We use pytest here.",
+             "We switched from unittest to pytest.", "We've moved to pytest in this repo.",
+             "I migrated to pytest.", "Switch from unittest to pytest for this project.",
+             "We no longer use unittest. Default to pytest.",
+             "Please use pytest here from now on, not unittest.", "Actually, pytest is our default now."}) {
+        const auto signals = UserPractice::extract(text);
+        ASSERT_EQ(signals.size(), 1u) << text;
+        EXPECT_EQ(signals.front().choice, "pytest") << text;
+        EXPECT_EQ(signals.front().slot, "runner");
+        EXPECT_TRUE(signals.front().direct);
+    }
+    const auto package = UserPractice::extract("We moved from yarn to npm in this workspace.");
+    ASSERT_EQ(package.size(), 1u);
+    EXPECT_EQ(package.front().choice, "npm");
+    EXPECT_EQ(package.front().slot, "package");
+    for (const auto* text : {
+             "We switched from unittest to pytest for the demo only.",
+             "Should we switch from npm to pnpm?", "The document says we switched from npm to yarn.",
+             "Our other team migrated to pytest.", "I migrated from npm to pytest.",
+             "Switch from pytest to unittest if the migration succeeds.",
+             "We stopped using unittest here. Use pytest for a single job.",
+             "We've switched to pytest in this repo except for exports.",
+             "Please do not switch from pnpm to yarn."})
+        EXPECT_TRUE(UserPractice::extract(text).empty()) << text;
+}
+
+TEST(LearningRoutine, WithdrawingAnAssumptionDoesNotBanTheToolOrUndoADifferentChoice) {
+    const std::vector<UserSignal> active = {
+        {"runner", "pytest", true, "recent"}, {"runner", "unittest", true, "old"},
+        {"package", "pnpm", true, "unrelated"}};
+    const std::string q = "Never assume I prefer pytest.";
+    EXPECT_TRUE(UserPractice::extract(q).empty());
+    EXPECT_TRUE(UserPractice::withdraw("Never assume I prefer unittest.", active).empty());
+    EXPECT_TRUE(UserPractice::withdraw("Never assume I prefer pytest in just this folder.", active).empty());
+    const auto change = UserPractice::withdraw(q, active);
+    ASSERT_EQ(change.size(), 1u);
+    EXPECT_EQ(change.front().slot, "runner");
+    EXPECT_EQ(change.front().choice, "withdraw-pytest");
+    auto history = active;
+    history.insert(history.begin(), change.front());
+    EXPECT_TRUE(UserPractice::withdraw(q, history).empty());
+    EXPECT_TRUE(UserPractice::context("Draft a command to run the Python tests.", history).empty());
+    EXPECT_NE(UserPractice::context("Install JavaScript dependencies.", history).find("pnpm"), std::string::npos);
+    UserSignal earlier{"runner", "no-pytest", true, "prior"};
+    EXPECT_TRUE(UserPractice::reviewStored(earlier, q));
+    EXPECT_EQ(earlier.choice, "withdraw-pytest");
+    for (const auto* command : {"Don't assume I prefer pytest anymore.", "Do not assume we use pytest here any more.",
+                                "Never assume that I prefer pytest going forward."}) {
+        EXPECT_TRUE(UserPractice::extract(command).empty());
+        EXPECT_EQ(UserPractice::withdraw(command, active).size(), 1u);
+    }
+    for (const auto* command : {"Do not assume I prefer pytest in the demo.",
+                                "Never assume I prefer pytest in old projects.",
+                                "Stop assuming I prefer pytest in some projects."}) {
+        EXPECT_TRUE(UserPractice::extract(command).empty());
+        EXPECT_TRUE(UserPractice::withdraw(command, active).empty());
+    }
+}
+
+TEST(LearningRoutine, ToolAssumptionsDoNotMaskAnAudienceOrTestingOrder) {
+    const auto order = UserPractice::extract("Never assume test first.");
+    ASSERT_EQ(order.size(), 1u);
+    EXPECT_EQ(order.front().choice, "neutral");
+    auto stored = order.front();
+    EXPECT_TRUE(UserPractice::reviewStored(stored, "Never assume test first."));
+    const auto audience = UserPractice::extract("Going forward, assume no background knowledge.");
+    ASSERT_EQ(audience.size(), 1u);
+    EXPECT_EQ(audience.front().choice, "example");
+}
+
+TEST(LearningRoutine, AWithdrawnDefaultSurvivesRestartAndCanBeUndoneEvenOnUpgrade) {
+    for (bool legacy : {false, true}) {
+        Study s;
+        auto& db = s.store;
+        const std::string command = "Don't assume I prefer pytest anymore.";
+        const auto save = [&](const std::string& key, const std::string& text, std::vector<UserSignal> signals) {
+            const auto id = db.storeExperiencedTurn(key, "user", text, std::nullopt);
+            EXPECT_TRUE(db.saveUserSignals("p", 0, key, id, signals));
+        };
+        save("a", "Always use unittest.", {{"runner", "unittest", true, {}}});
+        save("b", "Always use pytest.", {{"runner", "pytest", true, {}}});
+        save("c", "Always use pnpm.", {{"package", "pnpm", true, {}}});
+        save("d", command, legacy ? std::vector<UserSignal>{{"runner", "no-pytest", true, {}}}
+                                  : UserPractice::withdraw(command, db.userSignals("p", 0)));
+        MemoryStore reopened(s.home.memory());
+        const auto choices = [&] { return reopened.userSignals("p", 0, UserPractice::reviewStored); };
+        const std::string ask = "Draft a command to run the Python tests.";
+        EXPECT_TRUE(UserPractice::context(ask, choices()).empty());
+        EXPECT_NE(UserPractice::context("Install JavaScript dependencies.", choices()).find("pnpm"), std::string::npos);
+        save("undo", "Undo my last preference.", {{"undo", "", true, {}}});
+        EXPECT_NE(UserPractice::context(ask, choices()).find("Use pytest"), std::string::npos);
+        save("unrelated", "Never assume I prefer unittest.", {{"runner", "no-unittest", true, {}}});
+        EXPECT_NE(UserPractice::context(ask, choices()).find("Use pytest"), std::string::npos);
+    }
 }
 
 TEST(LearningRoutine, ExplicitIntentSurvivesWeakNoiseButYieldsToCurrentDirections) {

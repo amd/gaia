@@ -283,6 +283,7 @@ def query(
     on_confirmation=None,
     collect_metered_failures=False,
     on_tool_event=None,
+    context=None,
 ):
     url, token = connection
     payload = {
@@ -291,7 +292,7 @@ def query(
         "run_id": secrets.token_hex(8),
         "allowed_paths": [str(folder)],
         "working_directory": str(folder),
-        "context": [],
+        "context": context or [],
         "max_steps": max_steps,
     }
     if documents:
