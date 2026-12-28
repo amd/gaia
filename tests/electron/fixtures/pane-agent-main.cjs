@@ -97,7 +97,15 @@ app.whenReady().then(async () => {
     );
   });
   // Headings and buttons side by side, a numbered choice, and a quantity far below more boxes than the list holds.
-  const flatPort = await listen((_req, res) => {
+  const flatPort = await listen((req, res) => {
+    const table = (who, at) => `<table>${Array.from({ length: 12 }, (_, i) => `<tr><td>${who} order ${i + 1}, paid in full by card</td><td>${i + 1 === at ? "<button>Refund</button>" : ""}</td></tr>`).join("")}</table>`;
+    if (req.url === "/unsure") return res.setHeader("Content-Type", "text/html").end(
+      `<!doctype html><title>Unsure</title><div><button>Delete</button> File A <button>Delete</button> File B</div>
+       <form><input type="checkbox"> Tea<br><input type="checkbox"> Coffee</form><div>Milk <input type="radio"> Sugar <input type="radio"></div>
+       <h3>Icon</h3><svg width="9" height="9"><rect width="9" height="9"/></svg><button>Go</button><h3>Plain</h3><button>Go</button>
+       ${["Lamp", "Chair"].map((it) => `<div><h4>${it}</h4><p>${"Made to last. ".repeat(12)}</p><div><b>$5</b> <button>Add</button></div></div>`).join("")}
+       ${table("Ann", 9)}${table("Bob", 4)}`
+    );
     const boxes = Array.from({ length: 150 }, (_, i) => `<p><input aria-label="Box ${i}"></p>`).join("");
     res.setHeader("Content-Type", "text/html").end(
       `<!doctype html><title>Flat</title><h3>Exercise one</h3><p>Sum</p><button>Solution</button><h3>Exercise two</h3><p>Sort</p><button>Solution</button>
@@ -218,6 +226,8 @@ app.whenReady().then(async () => {
   store.last = (await turn(["browser_click", { ref: add(store.end, 200) }])).said.join();
   store.cart = await pane.getHost().shownTab().view.webContents.executeJavaScript("cart.textContent");
   const flat = { page: (await turn(["browser_open", { url: `http://127.0.0.1:${flatPort}/` }])).said.join() };
+  flat.unsure = (await turn(["browser_open", { url: `http://127.0.0.1:${flatPort}/unsure` }])).said.join();
+  await turn(["browser_open", { url: `http://127.0.0.1:${flatPort}/` }]);
   flat.end = (await turn(["browser_scroll", { pages: 9 }], ["browser_scroll", { pages: 9 }])).said.at(-1);
   for (let i = 0; i < 4; i++) {
     const [, more] = /(g\d+e\d+)\W+button\W+More\W/.exec(flat.end) || [];

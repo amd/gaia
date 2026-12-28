@@ -245,26 +245,50 @@ constexpr const char* kSnapshotJs = R"JS(
   // What a page is known by must not change with where it is scrolled to.
   const known = found.slice(0, 10 * maxElements).map(({ el, name }) =>
     name + '\t' + (el.type === 'password' ? '' : clean(String(el.value ?? ''))) + (el.checked || el.getAttribute('aria-checked') === 'true' ? 'x' : ''));
-  // The words around one of several same-named controls, up to where the next one begins.
-  const contextOf = (item) => {
-    if (item.same.length < 2) return '';
-    let card = item.el;
-    for (let up = card.parentElement; up && up !== document.body; up = up.parentElement) {
-      if (item.same.some((other) => other !== item && up.contains(other.el))) break;
+  // What tells one of several same-named controls from the rest, or '' when nothing on the page surely does.
+  const ROW = 'tr,li,article,[role=row],[role=listitem]';
+  const contextOf = ({ el, role, name, same }) => {
+    if (same.length < 2) return '';
+    let card = el;
+    let near = '';
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (same.some((other) => other.el !== el && up.contains(other.el))) break;
       card = up;
+      const around = squash(up.innerText);
+      const isRow = up.matches(ROW);
+      if (around.length > maxNameChars && !(isRow && !near)) {
+        // Too much to show whole: its last heading before the control, and the words closest to it.
+        const heading = Array.from(up.querySelectorAll('h1,h2,h3,h4,h5,h6'))
+          .filter((h) => visible(h) && el.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_PRECEDING).pop();
+        const title = heading ? squash(heading.innerText) : '';
+        return clean(near.includes(title) ? near : title + ' ' + near);
+      }
+      if (around.toLowerCase() !== name.toLowerCase()) near = clean(around);
+      if (isRow) break;
     }
-    const around = squash(card.innerText);
-    if (around.toLowerCase() !== item.name.toLowerCase()) return around.slice(0, maxNameChars);
-    // Nothing wraps the item, so it is named by what comes before it, back to its heading or the last such control.
+    if (near) return near;
+    const textOf = (node) => node.nodeType === Node.TEXT_NODE ? node.data :
+      node.nodeType === Node.ELEMENT_NODE && visible(node) ? node.innerText || '' : '';
+    if (role === 'checkbox' || role === 'radio') {
+      // Its words follow it, unless some stand before it on the same line: then they could be either's.
+      let prev = card.previousSibling;
+      while (prev && prev.nodeName !== 'BR' && !textOf(prev).trim()) prev = prev.previousSibling;
+      if (prev && prev.nodeName !== 'BR') return '';
+      let after = '';
+      for (let node = card.nextSibling; node && node.nodeName !== 'BR'; node = node.nextSibling) {
+        if (node.nodeType === Node.ELEMENT_NODE && (node.matches(SELECTOR) || node.querySelector(SELECTOR))) break;
+        after += ' ' + textOf(node);
+      }
+      return clean(after);
+    }
+    // Nothing wraps the item, so only a heading above it says which one it is.
     let before = '';
     for (let node = card.previousSibling; node; node = node.previousSibling) {
-      if (item.same.some((other) => node.contains(other.el))) break;
-      if (node.nodeType === Node.TEXT_NODE) before = node.data + ' ' + before;
-      if (node.nodeType !== Node.ELEMENT_NODE || !visible(node)) continue;
-      before = node.innerText + ' ' + before;
-      if (/^H[1-6]$/.test(node.tagName)) return squash(before).slice(0, maxNameChars);
+      if (same.some((other) => node.contains(other.el))) break;
+      before = textOf(node) + ' ' + before;
+      if (/^H[1-6]$/.test(node.nodeName) && visible(node)) return clean(before);
     }
-    return squash(before).slice(-maxNameChars);
+    return '';
   };
   const elements = [];
   for (const item of found) {

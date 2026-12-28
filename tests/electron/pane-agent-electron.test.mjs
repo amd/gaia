@@ -117,3 +117,14 @@ test("a page with no box around each item still names its buttons and reads ever
   assert.match(flat.page, /option\W+Three/);
   assert.equal(flat.quantity, "4", "a number that changes far down the page is a change");
 });
+
+test("a repeated control is named by its own row, heading or label, and never by its neighbour's", async () => {
+  const listed = (await ran()).flat.unsure.split("Page text:")[0].replace(/\\+/g, "");
+  const named = (kind) => Array.from(listed.matchAll(new RegExp(`\\] ${kind}( in "[^"]*")?n?`, "g")), ([, near]) => near || "");
+  assert.deepEqual(named('button "Delete"'), ["", ""]);
+  assert.deepEqual(named("checkbox"), [' in "Tea"', ' in "Coffee"']);
+  assert.deepEqual(named("radio"), ["", ""]);
+  assert.deepEqual(named('button "Go"'), [' in "Icon"', ' in "Plain"']);
+  assert.deepEqual(named('button "Add"'), [' in "Lamp $5 Add"', ' in "Chair $5 Add"']);
+  assert.deepEqual(named('button "Refund"'), [' in "Ann order 9, paid in full by card Refund"', ' in "Bob order 4, paid in full by card Refund"']);
+});
