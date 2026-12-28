@@ -327,3 +327,26 @@ def test_relay_query_puts_the_scope_in_the_body(tmp_path):
 
     assert proxy.bodies[0]["allowed_paths"] == [str(tmp_path)]
     assert Path(proxy.bodies[0]["allowed_paths"][0]).is_absolute()
+
+
+@pytest.mark.parametrize("supports", [True, False])
+def test_the_turn_names_this_windows_browser(monkeypatch, supports):
+    # One agent serves every GAIA window, so its own environment can't say which.
+    monkeypatch.setenv("GAIA_BROWSER_PANE_DISCOVERY", "/tmp/dev app/browser-pane.json")
+    monkeypatch.setattr(
+        _Proxy, "capabilities", lambda _self: {"browser_pane_file": supports}
+    )
+    body = _dispatch(monkeypatch, "2.27", ["/tmp/workspace"])
+    if supports:
+        assert body["browser_pane_file"] == "/tmp/dev app/browser-pane.json"
+    else:
+        assert "browser_pane_file" not in body
+
+
+def test_a_backend_outside_the_desktop_app_names_no_browser(monkeypatch):
+    monkeypatch.delenv("GAIA_BROWSER_PANE_DISCOVERY", raising=False)
+    monkeypatch.setattr(
+        _Proxy, "capabilities", lambda _self: {"browser_pane_file": True}
+    )
+    body = _dispatch(monkeypatch, "2.27", ["/tmp/workspace"])
+    assert "browser_pane_file" not in body
