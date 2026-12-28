@@ -120,24 +120,19 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <body>
 <header class="container top">
 <div class="brand"><svg viewBox="0 0 36 28" aria-hidden="true"><rect x="1" y="3" width="34" height="22" rx="11" fill="#103337"/><path d="M11 11v6m14-6v6" stroke="#80e4bd" stroke-width="4.5" stroke-linecap="round"/></svg>gaiacpp <b>Learning evaluation</b></div>
-<nav aria-label="Report"><a href="#results">Results</a><a href="#latency">First token</a><a href="#architecture">Architecture</a><a href="#toolLifecycle">Tools</a><a href="#edits">Prompt edits</a><a href="#cases">Cases</a><a href="#methods">Methods</a></nav>
+<nav aria-label="Report"><a href="#results">Qwen4 results</a><a href="#architecture">Architecture</a><a href="#toolLifecycle">Tools</a><a href="#edits">Prompt edits</a><a href="#archive">Earlier studies</a><a href="#methods">Methods</a></nav>
 </header>
 <main class="container">
 <div id="fatal" role="alert" hidden></div>
 <noscript>Enable JavaScript to explore this self-contained report. The benchmark files and all calculations are local.</noscript>
 <section id="results" class="hero">
-<p class="kicker"><i></i><span id="date">Live model evaluation</span></p>
+<p class="kicker"><i></i>Qwen4 35B A3B &nbsp; / &nbsp; Live local evaluation</p>
 <h1>Gaia learns how to do recurring work</h1>
-<p class="dek" id="headline"></p>
-<div class="box space"><div class="charthead"><h3>Executive summary · three historical Qwen3.6 studies</h3>
-<p class="small">New history → with experience. <b class="good">Green improves</b> · <b class="bad">Red regresses</b> · Gray is flat. Success uses percentage points (pp). Costs use relative change.</p></div>
-<div id="executive" class="scroll" tabindex="0" aria-label="Combined results"></div>
-<p class="small pad" id="portfolio"></p></div>
-<div class="note"><strong>Where to start</strong><p>Pilot recurring file and document lookups. Gaia can learn which sources to open together and check their current contents. Keep human review for multi-source calculations and decisions that depend on exceptions. <a href="#architecture">See how it works</a> · <a href="#losses">Review the ten losses</a></p></div>
+<p class="dek">Qwen4 solved 8 of 8 recurring requests with practice, up from 6 of 8. Users saw the first words sooner on six requests. Model startup took longer, and the sample is small.</p>
 <article class="box pad space" id="latency">
-<p class="kicker">New evidence · Qwen4 35B A3B · eight matched requests</p>
-<h3>The first visible answer arrived sooner despite a slower first token</h3>
-<p class="takeaway">With practice, Gaia answered all eight requests correctly, up from six. The first visible answer arrived 2.95 seconds sooner at the median. The model took 0.59 seconds longer to emit its first token. A tool call or private reasoning can precede the first words a user sees.</p>
+<p class="kicker">Executive summary · Qwen4 pilot · eight matched requests</p>
+<h3>Faster visible answers, slower first model token</h3>
+<p class="takeaway">The median wait for visible text fell by 2.95 seconds. The model took 0.59 seconds longer to emit its first token. A tool call or private reasoning can precede the first words a user sees.</p>
 <div class="scroll"><table><thead><tr><th>Measure</th><th>Fresh</th><th>Experienced</th><th>Change</th></tr></thead><tbody id="latencyBody"></tbody></table></div>
 <p class="small space">Four tasks covered record cleanup, file collisions, changing facts and dependent reads. Both recovered answers involved changing facts. All 16 attempts streamed text. The model timer starts with the first metered inference. Visible text and completion start when the client sends the request. These are service timings before screen rendering.</p>
 <details><summary>Eight individual pairs · first visible text arrived sooner on six</summary>
@@ -145,6 +140,134 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <details><summary>What the cache and practice cost</summary><div class="text"><p>First requests averaged 4,552 → 4,730 input tokens, including prepared evidence and instructions. Cache reuse fell from 95.4% to 91.0%. Across all steps, uncached tokens fell only 1.0%. Reusing work saved more total tokens than fresh computation. The two practice turns took 36.4 seconds. Including practice, elapsed time was about 120 seconds versus 128 seconds.</p>
 <p>Local Qwen4 GGUF, one 16K slot, seeds 88051 and 88052, alternating order. The pilot predates the new calculation tools. The sample is too small to generalize to other tasks or cloud models. Historical runs lack first-token measurements.</p></div></details>
 </article>
+<div class="note"><strong>What this supports</strong><p>Test repeatable, read-only tasks first. Treat multi-source calculations and exception handling cautiously. <a href="#architecture">Explore the design</a> · <a href="#toolLifecycle">See Qwen4 maintain a tool</a></p></div>
+</section>
+<section id="architecture" class="section">
+<div class="arch">
+<p class="kicker">Architecture</p>
+<h2>Where the agent learns</h2>
+<p class="sub">Gaia remembers a way to work. The language model still answers each new question. The software around it decides which earlier lessons apply, gathers current information and measures the result.</p>
+<h3 class="space">A monthly report, from the first request to the third</h3>
+<p class="takeaway">Imagine asking for the total in two named sales files. In two separate chats, Gaia opens both files and records which steps worked and what they cost. On a similar request next month, it can open both current files before asking the model to answer. That saves a round of planning while letting the total change.</p>
+<h3>What sets this approach apart</h3>
+<p class="sub">One local learning loop connects memory, tool use and reversible instruction changes. It can change the order of work, spot repeated effort during a chat and improve how helpers share evidence. No model retraining is required. The comparison below separates the contribution of actions from the contribution of wording.</p>
+<details><summary>Inside the architecture · from a request to a rollback</summary><div class="text">
+<p><b>1 · Match.</b> The native background process checks opt-in and eligibility. In the local memory.db database, simple hints match a folder and topic. Two turns in one chat can count. Prompt revisions have stricter boundaries. They match independent chats in the same account, folder, model, instructions and workflow.</p>
+<p><b>2 · Try.</b> Two comparable, successful chats with measured costs can earn a trial. Gaia fixes the instruction for the chat so the model can reuse the unchanged beginning of its input. It takes file names from the current request. Normal tool permissions still apply.</p>
+<p><b>3 · Observe.</b> Gaia records compact signals such as repeated reads, missing evidence from a helper, model steps and token use. It can ask for better evidence during the task. Raw helper replies stay out of the saved instruction.</p>
+<p><b>4 · Reconsider.</b> Corrections, failed evidence checks or repeated cost increases on comparable work can restore a previous valid version or the default. An older chat cannot reactivate a retired instruction. Rollback changes future behavior. It cannot undo completed work or detect every plausible wrong answer.</p>
+</div></details><p class="sub">The diagram traces how information moves within a chat, between helpers and across restarts.</p>
+<figure class="diagram" tabindex="0">
+<svg viewBox="0 0 1100 322" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="archTitle archDesc">
+<title id="archTitle">Three learning loops in gaiacpp</title>
+<desc id="archDesc">A request selects a pinned instruction. The parent gets evidence from tools and helpers. Their feedback changes the next step. Measured traces flow into memory and into later sessions.</desc>
+<defs>
+<marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#91e1c8"/></marker>
+</defs>
+<g fill="none" stroke="#91e1c8" stroke-width="2.2" marker-end="url(#tip)">
+<path d="M186 160H232"/><path d="M421 160H467"/>
+<path d="M642 135H667V59H701"/><path d="M701 91H685V151H642"/>
+<path d="M642 176H685V238H701"/><path d="M701 267H667V194H642"/>
+<path d="M554 115V16H1009V113"/><path d="M1009 207V304H325V207"/>
+</g>
+<g fill="#20484b" stroke="#508781">
+<rect x="1" y="115" width="185" height="92" rx="13"/><rect x="232" y="115" width="189" height="92" rx="13"/>
+<rect x="701" y="36" width="190" height="80" rx="13"/><rect x="701" y="209" width="190" height="80" rx="13"/>
+</g>
+<rect x="467" y="115" width="175" height="92" rx="13" fill="#d9f4e9"/>
+<rect x="921" y="115" width="176" height="92" rx="13" fill="#83e0bd"/>
+<g fill="white" text-anchor="middle" font-size="18" font-weight="650">
+<text x="94" y="154">New request</text><text x="326" y="154">Session prompt</text>
+<text x="554" y="154" fill="#103337">Parent agent</text><text x="796" y="69">Read tools</text>
+<text x="796" y="242">Helpers</text><text x="1009" y="154" fill="#103337">memory.db</text>
+</g>
+<g fill="#c7e6df" font-size="15" text-anchor="middle">
+<text x="94" y="180">Privacy and scope</text><text x="327" y="180">Pin one version</text>
+<text x="554" y="180" fill="#24464a">Choose next step</text><text x="796" y="93">Coverage and gaps</text>
+<text x="796" y="266">Evidence and repairs</text><text x="1009" y="180" fill="#103337">Trials and revisions</text>
+<text x="408" y="285" fill="#a8f2d8">Next session</text><text x="583" y="45" fill="#a8f2d8" text-anchor="start">Measure turn</text>
+</g>
+</svg>
+</figure>
+<div class="grid3">
+<div><b>Within one agent</b><p>A repeated read or skill load can trigger a reminder to use the evidence already in the conversation. Distinct passages accumulate across queries. With every passage of one source in hand, Gaia can repeat a requested gap label such as “NOT STATED” in the tool result. A skill with one simple format rule can trigger one correction. The next eligible chat can get a reminder that clears after a clean answer.</p></div>
+<div><b>Between agents</b><p>The parent checks helper evidence and asks for stronger citations after gaps. A verified handoff clears that extra request. After verified practice, one explicit batch can start before the first parent inference. An assigned helper can use up to 1,536 tokens for its first reply after a short, verified read. For requests for a few fields, the parent can use up to 1,024 tokens per helper after a clean batch. A lower user limit wins. Follow-ups regain the normal allowance. If a parent rereads a file that a helper quoted in full, Gaia compares the contents. A match can trigger a reminder in a later chat. Only the outcome enters learning memory.</p></div>
+<div><b>Across sessions</b><p>Two comparable chats can earn a trial. Each new request supplies its own arguments. For an explicit request to load a plain installed skill, the planner can fetch its current approved instructions before inference. The journal stores evidence flags, costs and revision history. Skill text stays out of the journal.</p></div>
+</div>
+</div>
+<article class="box pad space" id="toolLifecycle">
+<h3>Can Gaia write its own tools?</h3>
+<p class="takeaway">Yes, for small integer calculations. Gaia can propose code, test it on two different examples and ask a person to approve it. Future chats can run, revise or remove that calculation. A general script runner would carry more risk. This interpreter has no file, network or shell access.</p>
+<div class="grid3">
+<div><b>01 · Create</b><p>For inventory reconciliation, Gaia writes <code>start received + sent -</code>. This adds receipts to opening stock and subtracts shipments. A review shows the code and both examples.</p></div>
+<div><b>02 · Run and edit</b><p>The current version takes fresh inputs. For 3,081 + 69 − 34 it returns 3,116. To deduct damaged goods, Gaia can propose a revised formula and run two new checks.</p></div>
+<div><b>03 · Retire</b><p>Removing a tool disables execution. The journal keeps prior source for a reviewed restoration. An old approval cannot overwrite a newer revision. Erasing memory deletes the history. Deleting a reviewer chat or pruning its turns also clears later revisions of that tool.</p></div>
+</div>
+<h3 class="space">Live tool maintenance · Qwen4</h3>
+<p class="takeaway">Gaia completed all five requested operations across five fresh processes. It calculated 3,116 units, revised the program to deduct damaged units and then returned 4,768 on a new input. On the latest build the first save used one tool call and took 31.8 seconds, down from seven calls and 169.2 seconds. These are individual trials. This test does not establish savings over doing the arithmetic directly.</p>
+<p class="small space">Original → latest. Across the five operations, calls fell from 15 to 9, steps from 18 to 14, tokens from 89,620 to 63,128 (−29.6%) and elapsed time from 283.1 to 206.2 seconds (−27.2%). Editing and removal took longer. The Calls column includes repeated checks. An unavailable stage is marked with a dash.</p>
+<div class="scroll" id="programRuns"></div>
+<details><summary>Every request and the misleading confirmation</summary>
+<p class="text">On the second attempt, the save receipt reduced the number of tool calls from seven to one. Creation still took 254.5 seconds. The calculation was saved, yet the assistant said it needed to save again. The checker now recognizes a successful, named calculation save separately from a request to remember a personal fact. The benchmark scores the journal and the message separately.</p>
+<div class="scroll" id="programLog"></div></details>
+<script type="application/json" id="programData">[{"name":"Original","rows":[["Create",7,6,34836,134.67569280001044,169.2305313,true,true],["Run",2,3,13245,18.016426499991212,18.2753963,true,true],["Edit",4,5,23821,58.05026770000404,61.4101668,true,true],["Rerun",1,2,9023,25.428472399988095,25.6580068,true,true],["Remove",1,2,8695,7.379694599992945,8.5262667,true,true]]},{"name":"Save receipt","rows":[["Create",1,3,16337,70.39989639999112,254.4982103,false,true],["Run",2,3,13201,13.200660000002244,13.651098,true,true],["Edit",3,4,18580,35.24275309999939,40.5148398,true,true],["Rerun",2,3,13339,20.342682400005287,20.582938,true,true],["Remove",1,2,8674,6.854862100008177,8.0477135,true,true]]},{"name":"Answer check","rows":[["Create",1,2,8972,26.653448500001105,31.7745228,true,true],["Run",2,3,13242,17.865071099993656,18.3438174,true,true],["Edit",3,4,18807,70.54482819999976,100.894466,true,true],["Rerun",1,2,8906,21.392071299997042,21.7277794,true,true],["Remove",2,3,13201,16.10747160000028,33.4529953,true,true]]}]</script>
+<p class="small pad">A simulated reviewer approved only the specified synthetic calculation, revision and removal. The benchmark supplied the version and requested each operation. The model chose the code and examples. This does not establish that Gaia independently spots every opportunity to create a tool. Builds and tests overlapped these trials. Cache state and model sampling varied. Wall times are diagnostic.</p>
+<details><summary>How we tried to break it</summary><div class="text">
+<p>The Windows build passed 242 focused native tests. The benchmark suite passed 111 Python tests and 472 subtests. Tests covered mismatched approvals, duplicate examples, unsupported instructions, extreme integers, stale writers, session deletion, external memory erasure and repeated prompt reuse. Two four-worker scripted runs each exercised 96 chats, including one rolling upgrade and a deliberately injected failure.</p>
+<p>The tests exposed a gap when another client cleared memory before the authoring chat had a saved message. The store now invalidates the calculation journal when the memory erase counter changes. A regression test exercises both an insert and an update from a second database connection.</p>
+</div></details>
+<details><summary>Limits, permissions and prompt growth</summary><div class="text"><p>Learning is off by default. Only supported Qwen4, DeepSeek and selected cloud models qualify. Each new request rechecks the model. The first release supports up to eight named inputs and 32 operations on integers bounded to ±1 billion. Two fixed tool interfaces serve the catalogue. No tool body is appended to the system prompt.</p>
+<p>Gaia pins one workflow note per chat. The text is capped at 256 bytes plus a short heading. Reviewed rewrites are capped at 180 bytes. Other memory, tool descriptions and current evidence still consume tokens. Test examples can miss a wrong formula. Restoring a calculation requires review, while prompt revisions support automatic rollback.</p></div></details>
+</article>
+<div id="traceCounts" class="grid3 space"></div>
+<details class="box space"><summary>Which ideas came from other agents?</summary>
+<div class="text">
+<p><a href="https://hermesagent.com/docs/user-guide/features/memory">Hermes</a> keeps a stable memory snapshot for a chat and <a href="https://hermesagent.com/docs/user-guide/features/skills">loads skills on demand</a>. Gaia pins the learned instruction, loads the currently approved skill and delivers short-lived feedback with the evidence.</p>
+<p><a href="https://docs.langchain.com/oss/python/concepts/memory">LangGraph</a> separates a conversation from long-term memory. Here each chat has one saved choice and each workflow has a revision history. The journal checks the active revision again before accepting a result from another process.</p>
+<p><a href="https://www.anthropic.com/research/effective-context-engineering-for-ai-agents">Anthropic’s context engineering guide</a> describes helpers with their own context. <a href="https://arxiv.org/abs/2303.11366">Reflexion</a> uses feedback from earlier attempts. Gaia records whether helpers backed their claims with evidence, what needed repair and what the work cost. The benchmarks compare modes of Gaia only.</p>
+</div></details>
+</section>
+
+<section class="section" id="edits">
+<p class="kicker">03 &nbsp; / &nbsp; Prompt introspection</p>
+<h2>What can Gaia change?</h2><p class="takeaway">Gaia can inspect and propose edits to a short workflow instruction. A person reviews the wording, and Gaia can retire a revision when warning signs appear. The rest of the system prompt stays protected.</p>
+<details class="box space"><summary>Try it across three chats</summary><div class="text">
+<p>Learning is experimental and off by default. Start the native gaiacpp sidecar with <code>--learning</code> or set <code>GAIA_LEARNING=1</code> before daemon startup. Use a supported full-tier Qwen4, DeepSeek or approved cloud model, enabled memory and skills, and a regular attended chat. Workflow learning pauses in fast mode or when project instructions are active. For this example use a folder without project instructions.</p>
+<p>For automatic preparation, use a model that supports native tool calling. Text-only protocols can reuse the instruction but leave dispatch to the model. In two separate chats in the same working folder, ask Gaia to read the same two named files and report current values. Change the input between chats. In a third chat ask again. If the observations qualified, the trace shows fresh file reads before the first model call.</p>
+<p>Ask Gaia to inspect its learned <code>reads</code> instruction and compare current and parent costs. Once the instruction earns acceptance, ask for a shorter version or a replacement in your own words. Invalid proposals are checked before a review card appears. A single decision applies only to the displayed change. A new session picks up an approved revision.</p>
+<p>To undo an edit, ask Gaia to inspect and roll back that workflow. To reject a bad result, say “That answer was wrong.” immediately in the same chat. Turning learning off stops further collection and use. The system prompt written by the operator is preserved.</p>
+</div></details>
+<p class="sub">Gaia can inspect its built-in workflow guidance and version history. Only a short, scoped instruction at the end of the system message is editable. Identity, permissions, safety rules, operator instructions and private memory are protected.</p>
+<div class="box pad loose">
+<div class="path">
+<div><h3>Baseline</h3><p>Two comparable, metered chats provide evidence.</p></div><span aria-hidden="true">→</span>
+<div><h3>Trial</h3><p>A bounded instruction and read strategy enter evaluation.</p></div><span aria-hidden="true">→</span>
+<div><h3>Accepted</h3><p>Measured benefit earns a reusable version.</p></div><span aria-hidden="true">→</span>
+<div><h3>Reviewed edit</h3><p>The user sees the exact wording before a new trial.</p></div>
+</div>
+<div class="review"><h3>↶ Rollback restores the previous valid version</h3>
+<p class="sub">One failed or unverified workflow, a direct correction to the prior answer, or two comparable cost regressions can retire a revision. Three comparable trials without sufficient improvement also end a trial.</p></div>
+</div>
+<div class="box space">
+<div class="charthead"><h3 id="lifeTitle">A live revision history</h3><p class="small">Separate native processes used changing synthetic files and one disposable memory database. Only the test harness supplied the approval decisions.</p></div>
+<div class="scroll" id="liveSteps"></div>
+<p class="space small" id="cardProof"></p>
+<details><summary>What inspection and approval expose</summary><div class="text">
+<p><code>inspect_learning_prompt</code> shows the built-in workflow excerpt, selected instruction, version history and measured costs. The trace summary compares the current and parent versions on similar work. It includes duplicate reads, helper repairs, token use and latency, with no conversation text. <code>edit_learning_prompt</code> can propose shortening, rewriting or rolling back the inspected revision. Matching version and approval card are required.</p>
+<p>The live test proposed “Report each value with its source. Mark missing fields explicitly.” A free-form rewrite is limited to two short sentences, 180 ASCII characters, and evidence or presentation vocabulary. A denial leaves the prior wording in place.</p>
+<p>Session pins keep the system prefix stable. The parent remains available when a child is retired. Source deletion and privacy changes override the pin. A user correction applies only to the immediately preceding user turn in that same session and scope.</p>
+</div></details>
+</div>
+</section>
+
+<section id="archive" class="section">
+<p class="kicker" id="date"></p><h2>Historical appendix · Qwen3.6</h2>
+<p class="takeaway">The following studies explain earlier design decisions. This model is no longer eligible for learning. These results are excluded from every Qwen4 total.</p>
+<p class="dek" id="headline"></p>
+<div class="box space"><div class="charthead"><h3>Three historical Qwen3.6 studies</h3>
+<p class="small">New history → with experience. <b class="good">Green improves</b> · <b class="bad">Red regresses</b> · Gray is flat. Success uses percentage points (pp). Costs use relative change.</p></div>
+<div id="executive" class="scroll" tabindex="0" aria-label="Combined results"></div>
+<p class="small pad" id="portfolio"></p></div>
 <h3 class="loose">Explore one historical study</h3>
 <p id="lede" class="dek" aria-live="polite"></p>
 <p class="small space" id="followJump" hidden>The first study exposed problems in skill use and delegation. <a href="#followup">See the updated build on fresh tasks ↓</a></p>
@@ -347,124 +470,6 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <details><summary>Trace the retirement and the next trial</summary>
 <div class="scroll" id="recoveryTimeline"></div>
 <p class="small pad">Each row pairs two new processes with identical input and separate persistent histories. The selected revision comes from memory before the request. The signals column includes any publication or retirement after the turn. Old answers fail the test.</p></details>
-</div>
-</section>
-
-<section id="architecture" class="section">
-<div class="arch">
-<p class="kicker">02 &nbsp; / &nbsp; Architecture</p>
-<h2>Where the agent learns</h2>
-<p class="sub">Gaia remembers a way to work. The language model still answers each new question. The software around it decides which earlier lessons apply, gathers current information and measures the result.</p>
-<h3 class="space">A monthly report, from the first request to the third</h3>
-<p class="takeaway">Imagine asking for the total in two named sales files. In two separate chats, Gaia opens both files and records which steps worked and what they cost. On a similar request next month, it can open both current files before asking the model to answer. That saves a round of planning while letting the total change.</p>
-<h3>What sets this approach apart</h3>
-<p class="sub">One local learning loop connects memory, tool use and reversible instruction changes. It can change the order of work, spot repeated effort during a chat and improve how helpers share evidence. No model retraining is required. The comparison below separates the contribution of actions from the contribution of wording.</p>
-<details><summary>Inside the architecture · from a request to a rollback</summary><div class="text">
-<p><b>1 · Match.</b> The native background process checks opt-in and eligibility. In the local memory.db database, simple hints match a folder and topic. Two turns in one chat can count. Prompt revisions have stricter boundaries. They match independent chats in the same account, folder, model, instructions and workflow.</p>
-<p><b>2 · Try.</b> Two comparable, successful chats with measured costs can earn a trial. Gaia fixes the instruction for the chat so the model can reuse the unchanged beginning of its input. It takes file names from the current request. Normal tool permissions still apply.</p>
-<p><b>3 · Observe.</b> Gaia records compact signals such as repeated reads, missing evidence from a helper, model steps and token use. It can ask for better evidence during the task. Raw helper replies stay out of the saved instruction.</p>
-<p><b>4 · Reconsider.</b> Corrections, failed evidence checks or repeated cost increases on comparable work can restore a previous valid version or the default. An older chat cannot reactivate a retired instruction. Rollback changes future behavior. It cannot undo completed work or detect every plausible wrong answer.</p>
-</div></details><p class="sub">The diagram traces how information moves within a chat, between helpers and across restarts.</p>
-<figure class="diagram" tabindex="0">
-<svg viewBox="0 0 1100 322" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="archTitle archDesc">
-<title id="archTitle">Three learning loops in gaiacpp</title>
-<desc id="archDesc">A request selects a pinned instruction. The parent gets evidence from tools and helpers. Their feedback changes the next step. Measured traces flow into memory and into later sessions.</desc>
-<defs>
-<marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#91e1c8"/></marker>
-</defs>
-<g fill="none" stroke="#91e1c8" stroke-width="2.2" marker-end="url(#tip)">
-<path d="M186 160H232"/><path d="M421 160H467"/>
-<path d="M642 135H667V59H701"/><path d="M701 91H685V151H642"/>
-<path d="M642 176H685V238H701"/><path d="M701 267H667V194H642"/>
-<path d="M554 115V16H1009V113"/><path d="M1009 207V304H325V207"/>
-</g>
-<g fill="#20484b" stroke="#508781">
-<rect x="1" y="115" width="185" height="92" rx="13"/><rect x="232" y="115" width="189" height="92" rx="13"/>
-<rect x="701" y="36" width="190" height="80" rx="13"/><rect x="701" y="209" width="190" height="80" rx="13"/>
-</g>
-<rect x="467" y="115" width="175" height="92" rx="13" fill="#d9f4e9"/>
-<rect x="921" y="115" width="176" height="92" rx="13" fill="#83e0bd"/>
-<g fill="white" text-anchor="middle" font-size="18" font-weight="650">
-<text x="94" y="154">New request</text><text x="326" y="154">Session prompt</text>
-<text x="554" y="154" fill="#103337">Parent agent</text><text x="796" y="69">Read tools</text>
-<text x="796" y="242">Helpers</text><text x="1009" y="154" fill="#103337">memory.db</text>
-</g>
-<g fill="#c7e6df" font-size="15" text-anchor="middle">
-<text x="94" y="180">Privacy and scope</text><text x="327" y="180">Pin one version</text>
-<text x="554" y="180" fill="#24464a">Choose next step</text><text x="796" y="93">Coverage and gaps</text>
-<text x="796" y="266">Evidence and repairs</text><text x="1009" y="180" fill="#103337">Trials and revisions</text>
-<text x="408" y="285" fill="#a8f2d8">Next session</text><text x="583" y="45" fill="#a8f2d8" text-anchor="start">Measure turn</text>
-</g>
-</svg>
-</figure>
-<div class="grid3">
-<div><b>Within one agent</b><p>A repeated read or skill load can trigger a reminder to use the evidence already in the conversation. Distinct passages accumulate across queries. With every passage of one source in hand, Gaia can repeat a requested gap label such as “NOT STATED” in the tool result. A skill with one simple format rule can trigger one correction. The next eligible chat can get a reminder that clears after a clean answer.</p></div>
-<div><b>Between agents</b><p>The parent checks helper evidence and asks for stronger citations after gaps. A verified handoff clears that extra request. After verified practice, one explicit batch can start before the first parent inference. An assigned helper can use up to 1,536 tokens for its first reply after a short, verified read. For requests for a few fields, the parent can use up to 1,024 tokens per helper after a clean batch. A lower user limit wins. Follow-ups regain the normal allowance. If a parent rereads a file that a helper quoted in full, Gaia compares the contents. A match can trigger a reminder in a later chat. Only the outcome enters learning memory.</p></div>
-<div><b>Across sessions</b><p>Two comparable chats can earn a trial. Each new request supplies its own arguments. For an explicit request to load a plain installed skill, the planner can fetch its current approved instructions before inference. The journal stores evidence flags, costs and revision history. Skill text stays out of the journal.</p></div>
-</div>
-</div>
-<article class="box pad space" id="toolLifecycle">
-<h3>Can Gaia write its own tools?</h3>
-<p class="takeaway">Yes, for small integer calculations. Gaia can propose code, test it on two different examples and ask a person to approve it. Future chats can run, revise or remove that calculation. A general script runner would carry more risk. This interpreter has no file, network or shell access.</p>
-<div class="grid3">
-<div><b>01 · Create</b><p>For inventory reconciliation, Gaia writes <code>start received + sent -</code>. This adds receipts to opening stock and subtracts shipments. A review shows the code and both examples.</p></div>
-<div><b>02 · Run and edit</b><p>The current version takes fresh inputs. For 3,081 + 69 − 34 it returns 3,116. To deduct damaged goods, Gaia can propose a revised formula and run two new checks.</p></div>
-<div><b>03 · Retire</b><p>Removing a tool disables execution. The journal keeps prior source for a reviewed restoration. An old approval cannot overwrite a newer revision. Erasing memory deletes the history. Deleting a reviewer chat or pruning its turns also clears later revisions of that tool.</p></div>
-</div>
-<h3 class="space">Live tool maintenance · Qwen4</h3>
-<p class="takeaway">Gaia completed all five requested operations across five fresh processes. It calculated 3,116 units, revised the program to deduct damaged units and then returned 4,768 on a new input. On the latest build the first save used one tool call and took 31.8 seconds, down from seven calls and 169.2 seconds. These are individual trials. This test does not establish savings over doing the arithmetic directly.</p>
-<p class="small space">Original → latest. Across the five operations, calls fell from 15 to 9, steps from 18 to 14, tokens from 89,620 to 63,128 (−29.6%) and elapsed time from 283.1 to 206.2 seconds (−27.2%). Editing and removal took longer. The Calls column includes repeated checks. An unavailable stage is marked with a dash.</p>
-<div class="scroll" id="programRuns"></div>
-<details><summary>Every request and the misleading confirmation</summary>
-<p class="text">On the second attempt, the save receipt reduced the number of tool calls from seven to one. Creation still took 254.5 seconds. The calculation was saved, yet the assistant said it needed to save again. The checker now recognizes a successful, named calculation save separately from a request to remember a personal fact. The benchmark scores the journal and the message separately.</p>
-<div class="scroll" id="programLog"></div></details>
-<script type="application/json" id="programData">[{"name":"Original","rows":[["Create",7,6,34836,134.67569280001044,169.2305313,true,true],["Run",2,3,13245,18.016426499991212,18.2753963,true,true],["Edit",4,5,23821,58.05026770000404,61.4101668,true,true],["Rerun",1,2,9023,25.428472399988095,25.6580068,true,true],["Remove",1,2,8695,7.379694599992945,8.5262667,true,true]]},{"name":"Save receipt","rows":[["Create",1,3,16337,70.39989639999112,254.4982103,false,true],["Run",2,3,13201,13.200660000002244,13.651098,true,true],["Edit",3,4,18580,35.24275309999939,40.5148398,true,true],["Rerun",2,3,13339,20.342682400005287,20.582938,true,true],["Remove",1,2,8674,6.854862100008177,8.0477135,true,true]]},{"name":"Answer check","rows":[["Create",1,2,8972,26.653448500001105,31.7745228,true,true],["Run",2,3,13242,17.865071099993656,18.3438174,true,true],["Edit",3,4,18807,70.54482819999976,100.894466,true,true],["Rerun",1,2,8906,21.392071299997042,21.7277794,true,true],["Remove",2,3,13201,16.10747160000028,33.4529953,true,true]]}]</script>
-<p class="small pad">A simulated reviewer approved only the specified synthetic calculation, revision and removal. The benchmark supplied the version and requested each operation. The model chose the code and examples. This does not establish that Gaia independently spots every opportunity to create a tool. Builds and tests overlapped these trials. Cache state and model sampling varied. Wall times are diagnostic.</p>
-<details><summary>How we tried to break it</summary><div class="text">
-<p>The Windows build passed 242 focused native tests. The benchmark suite passed 111 Python tests and 472 subtests. Tests covered mismatched approvals, duplicate examples, unsupported instructions, extreme integers, stale writers, session deletion, external memory erasure and repeated prompt reuse. Two four-worker scripted runs each exercised 96 chats, including one rolling upgrade and a deliberately injected failure.</p>
-<p>The tests exposed a gap when another client cleared memory before the authoring chat had a saved message. The store now invalidates the calculation journal when the memory erase counter changes. A regression test exercises both an insert and an update from a second database connection.</p>
-</div></details>
-<details><summary>Limits, permissions and prompt growth</summary><div class="text"><p>Learning is off by default. Only supported Qwen4, DeepSeek and selected cloud models qualify. Each new request rechecks the model. The first release supports up to eight named inputs and 32 operations on integers bounded to ±1 billion. Two fixed tool interfaces serve the catalogue. No tool body is appended to the system prompt.</p>
-<p>Gaia pins one workflow note per chat. The text is capped at 256 bytes plus a short heading. Reviewed rewrites are capped at 180 bytes. Other memory, tool descriptions and current evidence still consume tokens. Test examples can miss a wrong formula. Restoring a calculation requires review, while prompt revisions support automatic rollback.</p></div></details>
-</article>
-<div id="traceCounts" class="grid3 space"></div>
-<details class="box space"><summary>Which ideas came from other agents?</summary>
-<div class="text">
-<p><a href="https://hermesagent.com/docs/user-guide/features/memory">Hermes</a> keeps a stable memory snapshot for a chat and <a href="https://hermesagent.com/docs/user-guide/features/skills">loads skills on demand</a>. Gaia pins the learned instruction, loads the currently approved skill and delivers short-lived feedback with the evidence.</p>
-<p><a href="https://docs.langchain.com/oss/python/concepts/memory">LangGraph</a> separates a conversation from long-term memory. Here each chat has one saved choice and each workflow has a revision history. The journal checks the active revision again before accepting a result from another process.</p>
-<p><a href="https://www.anthropic.com/research/effective-context-engineering-for-ai-agents">Anthropic’s context engineering guide</a> describes helpers with their own context. <a href="https://arxiv.org/abs/2303.11366">Reflexion</a> uses feedback from earlier attempts. Gaia records whether helpers backed their claims with evidence, what needed repair and what the work cost. The benchmarks compare modes of Gaia only.</p>
-</div></details>
-</section>
-
-<section class="section" id="edits">
-<p class="kicker">03 &nbsp; / &nbsp; Prompt introspection</p>
-<h2>What can Gaia change?</h2><p class="takeaway">Gaia can inspect and propose edits to a short workflow instruction. A person reviews the wording, and Gaia can retire a revision when warning signs appear. The rest of the system prompt stays protected.</p>
-<details class="box space"><summary>Try it across three chats</summary><div class="text">
-<p>Learning is experimental and off by default. Start the native gaiacpp sidecar with <code>--learning</code> or set <code>GAIA_LEARNING=1</code> before daemon startup. Use a supported full-tier Qwen4, DeepSeek or approved cloud model, enabled memory and skills, and a regular attended chat. Workflow learning pauses in fast mode or when project instructions are active. For this example use a folder without project instructions.</p>
-<p>For automatic preparation, use a model that supports native tool calling. Text-only protocols can reuse the instruction but leave dispatch to the model. In two separate chats in the same working folder, ask Gaia to read the same two named files and report current values. Change the input between chats. In a third chat ask again. If the observations qualified, the trace shows fresh file reads before the first model call.</p>
-<p>Ask Gaia to inspect its learned <code>reads</code> instruction and compare current and parent costs. Once the instruction earns acceptance, ask for a shorter version or a replacement in your own words. Invalid proposals are checked before a review card appears. A single decision applies only to the displayed change. A new session picks up an approved revision.</p>
-<p>To undo an edit, ask Gaia to inspect and roll back that workflow. To reject a bad result, say “That answer was wrong.” immediately in the same chat. Turning learning off stops further collection and use. The system prompt written by the operator is preserved.</p>
-</div></details>
-<p class="sub">Gaia can inspect its built-in workflow guidance and version history. Only a short, scoped instruction at the end of the system message is editable. Identity, permissions, safety rules, operator instructions and private memory are protected.</p>
-<div class="box pad loose">
-<div class="path">
-<div><h3>Baseline</h3><p>Two comparable, metered chats provide evidence.</p></div><span aria-hidden="true">→</span>
-<div><h3>Trial</h3><p>A bounded instruction and read strategy enter evaluation.</p></div><span aria-hidden="true">→</span>
-<div><h3>Accepted</h3><p>Measured benefit earns a reusable version.</p></div><span aria-hidden="true">→</span>
-<div><h3>Reviewed edit</h3><p>The user sees the exact wording before a new trial.</p></div>
-</div>
-<div class="review"><h3>↶ Rollback restores the previous valid version</h3>
-<p class="sub">One failed or unverified workflow, a direct correction to the prior answer, or two comparable cost regressions can retire a revision. Three comparable trials without sufficient improvement also end a trial.</p></div>
-</div>
-<div class="box space">
-<div class="charthead"><h3 id="lifeTitle">A live revision history</h3><p class="small">Separate native processes used changing synthetic files and one disposable memory database. Only the test harness supplied the approval decisions.</p></div>
-<div class="scroll" id="liveSteps"></div>
-<p class="space small" id="cardProof"></p>
-<details><summary>What inspection and approval expose</summary><div class="text">
-<p><code>inspect_learning_prompt</code> shows the built-in workflow excerpt, selected instruction, version history and measured costs. The trace summary compares the current and parent versions on similar work. It includes duplicate reads, helper repairs, token use and latency, with no conversation text. <code>edit_learning_prompt</code> can propose shortening, rewriting or rolling back the inspected revision. Matching version and approval card are required.</p>
-<p>The live test proposed “Report each value with its source. Mark missing fields explicitly.” A free-form rewrite is limited to two short sentences, 180 ASCII characters, and evidence or presentation vocabulary. A denial leaves the prior wording in place.</p>
-<p>Session pins keep the system prefix stable. The parent remains available when a child is retired. Source deletion and privacy changes override the pin. A user correction applies only to the immediately preceding user turn in that same session and scope.</p>
-</div></details>
 </div>
 </section>
 
