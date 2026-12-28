@@ -404,6 +404,18 @@ TEST(EngineeringTools, ExplicitRepairRequestsUseTheManagedHost) {
     EXPECT_FALSE(requestsGaiaRepair("Show my inbox and list issues"));
 }
 
+TEST(EngineeringTools, RepairRequestsAcceptPronounInGaia) {
+    EXPECT_TRUE(requestsGaiaRepair("Please fix that in GAIA's inbox-triage skill and test it."));
+    EXPECT_TRUE(requestsGaiaRepair("Fix it in GAIA"));
+    EXPECT_TRUE(requestsGaiaRepair("Repair this in GAIA."));
+    EXPECT_FALSE(requestsGaiaRepair("How can I fix it in GAIA?"));
+    EXPECT_FALSE(requestsGaiaRepair("Do not fix that in GAIA"));
+    EXPECT_FALSE(requestsGaiaRepair("Fix it in my project using GAIA"));
+    EXPECT_FALSE(requestsGaiaRepair("Fix my project in GAIA"));
+    EXPECT_FALSE(requestsGaiaRepair("fix in GAIA"));
+    EXPECT_FALSE(requestsGaiaRepair("fix that without GAIA"));
+}
+
 TEST(EngineeringTools, RepairRequestsAcceptShortFeatureDescriptors) {
     EXPECT_TRUE(requestsGaiaRepair("Fix that search problem in GAIA."));
     EXPECT_TRUE(requestsGaiaRepair("Please fix the inbox sorting bug in GAIA"));

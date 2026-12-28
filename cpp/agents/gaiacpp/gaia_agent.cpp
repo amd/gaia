@@ -2727,7 +2727,8 @@ std::string GaiaAgent::getSystemPrompt() const {
 )" + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
            (tools().isEnabled("engineering_status")
                 ? "\nFor requests to fix GAIA itself, use start_gaia_fix directly when the symptom is clear. "
-                  "Do not inspect local files, run commands, sleep or poll repeatedly. Once a repair starts, "
+                  "Do not inspect local files, run commands, sleep or poll repeatedly. If declined, stop immediately. "
+                  "Do not try another tool or ask again. Once a repair starts, "
                   "report the fix ID promptly. Use gaia_fix_status on follow-up before claiming completion and "
                   "direct the user to Advanced settings for review. Use start_gaia_self_test for requested "
                   "self-tests and check engineering_status for their outcomes. Never repeat a private trace "
@@ -2883,6 +2884,11 @@ Lead with the result. Name files you actually created or changed this turn. Omit
            (memory_ && !memoryOff() ? "\n" + memoryPrompt(*memory_) : std::string());
 }
 
+// Checking status alone does not turn a normal chat into a repair.
+static bool engineeringAction(const std::string& name) {
+    return engineeringTool(name) && name != "engineering_status" && name != "gaia_fix_status";
+}
+
 std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& args) const {
     auto refuse = [](const std::string& why) {
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
@@ -2894,10 +2900,30 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         (!args.contains("name") || args.at("name") != "inbox-triage")) {
         return refuse("Only inbox-triage is available in this comparison.");
     }
-    if (tools().isEnabled("start_gaia_fix") && requestsGaiaRepair(turnRequest()) &&
-        !engineeringTool(tool.name) && tool.name != "update_plan" && tool.name != "request_user_input") {
-        return refuse("Use start_gaia_fix for this GAIA repair. The host supplies a separate worktree and "
-                      "a synthetic task. Do not inspect the user's computer or publish from chat.");
+    if (developerTurn_ == DeveloperTurn::Declined) {
+        return refuse("The Developer action was declined. Stop here. Do not ask again or use another tool.");
+    }
+    if (tools().isEnabled("start_gaia_fix") && !engineeringTool(tool.name) &&
+        tool.name != "update_plan" && tool.name != "request_user_input") {
+        // A model can batch a personal file read ahead of its first repair
+        // call, even if the user's wording alone was ambiguous.
+        bool managed = developerTurn_ == DeveloperTurn::Managed;
+        if (!managed) {
+            for (const auto& [name, params] : stepCallsLeft()) {
+                auto next = tools().resolveName(name);
+                if (next == "call_tool" && params.contains("name") && params["name"].is_string()) {
+                    next = tools().resolveName(params["name"].get_ref<const std::string&>());
+                }
+                if (engineeringAction(next)) {
+                    managed = true;
+                    break;
+                }
+            }
+        }
+        if (managed) {
+            return refuse("Use start_gaia_fix for this GAIA repair. The host supplies a separate worktree and "
+                          "a synthetic task. Do not inspect the user's computer or publish from chat.");
+        }
     }
     if ((tool.name == "search_documentation" || tool.mcpServer == "context7") &&
         (options_.webOff || (options_.internetOff && options_.internetOff->load())))
@@ -3615,7 +3641,10 @@ void GaiaAgent::onTurnEnd() {
         // onTurnEnd runs in a scope guard, including while a turn is unwinding.
         try {
             EngineeringTurn turn;
-            if (!isCancelled() && !memoryPrivate() && tools().isEnabled("engineering_status")) {
+            // A refusal or a model retrying a declined repair is not a
+            // new daily-use failure and must not trigger a proposal.
+            if (developerTurn_ == DeveloperTurn::Ordinary && !isCancelled() && !memoryPrivate() &&
+                tools().isEnabled("engineering_status")) {
                 for (const auto& call : turnToolCalls()) {
                     if (!call.executed) continue;
                     const auto error = detail::lowerAscii(call.error);
@@ -3643,6 +3672,11 @@ void GaiaAgent::onTurnEnd() {
 }
 
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
+    // Once the host has been asked to act, keep this turn in the managed
+    // worktree even for a follow-up such as "fix that" in any language.
+    if (developerTurn_ != DeveloperTurn::Declined && engineeringAction(call.name) && tools().isEnabled(call.name)) {
+        developerTurn_ = call.executed ? DeveloperTurn::Managed : DeveloperTurn::Declined;
+    }
     if (call.name == "bash_execute") {
         std::optional<ShellCheck> check;
         std::set<fs::path> missing;
@@ -3890,6 +3924,7 @@ bool mentionsDocument(const std::string& request) {
 }  // namespace
 
 void GaiaAgent::onTurnStart() {
+    developerTurn_ = DeveloperTurn::Ordinary;
     // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
     std::string folders = options_.omitLocalContext() ? "" : describeUserFolders();
     bool foldersChanged = false;
@@ -3998,6 +4033,9 @@ void GaiaAgent::onTurnStart() {
                                !(options_.internetOff && options_.internetOff->load()) &&
                                !(unattendedCheck_ && unattendedCheck_()))) {
         rebuildSystemPrompt();
+    }
+    if (tools().isEnabled("start_gaia_fix") && requestsGaiaRepair(turnRequest())) {
+        developerTurn_ = DeveloperTurn::Managed;
     }
     // Learning follows the chat's memory switch and the model's tier, both of which can change between turns.
     const bool learn = learningAllowed();
@@ -4207,12 +4245,12 @@ std::string GaiaAgent::capabilityNote() const {
 
 std::string GaiaAgent::turnContext() const {
     if (options_.omitLocalContext()) return {};
-    if (tools().isEnabled("start_gaia_fix") && requestsGaiaRepair(turnRequest())) {
+    if (developerTurn_ == DeveloperTurn::Managed) {
         return "For a GAIA repair call start_gaia_fix with just the feature and symptom. "
                "If the user explicitly asks for a handoff to Codex or Claude, use share_engineering_context "
                "for that app instead. If unclear, use request_user_input. "
                "Never inspect a local folder, contact a mailbox, use the shell or repeat private content. "
-               "The host handles verification. Report the fix ID when started and let the user continue.";
+               "The host handles verification. If declined, stop. Otherwise report the fix ID when started.";
     }
     // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();

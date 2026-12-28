@@ -3553,6 +3553,7 @@ def test_native_engineering_self_tests_require_permission_in_full_access(
     [
         ("Fix this bug in GAIA. See the scripted repair file.", True),
         ("Fix that search problem in GAIA. See the scripted repair file.", True),
+        ("Fix that in GAIA's inbox-triage skill. See the scripted repair file.", True),
         ("Fix my project using GAIA. Read the scripted repair file.", False),
         ("GAIA, fix this bug in my project. Read the scripted repair file.", False),
     ],
@@ -3579,6 +3580,131 @@ def test_native_engineering_keeps_a_self_repair_out_of_personal_files(
     assert ("synthetic-sensitive-4272" not in str(results)) is blocked
     if blocked:
         assert "start_gaia_fix" in str(results)
+
+
+@pytest.mark.parametrize(
+    "action,arguments",
+    [
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}),
+        ("start_gaia_self_test", {"suite": "quick", "repair": True}),
+        (
+            "share_engineering_context",
+            {"backend": "codex", "summary": "Inbox duplicates", "context": "Inbox"},
+        ),
+    ],
+)
+def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
+    pc, service_python, tmp_path, model_script, action, arguments
+):
+    from gaia import developer_mode
+
+    work, common = pc
+    marker = "synthetic-private-4826"
+    (work / "sample.txt").write_text(marker)
+    root = tmp_path / "engineering"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--full-access", "--no-memory"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_HOME=str(root),
+        GAIA_ENGINEERING_PYTHON=service_python,
+        GAIA_DYNAMIC_TOOLS="1",
+    )
+    asked = []
+    # Even if the wording is ambiguous, a declined action must end the
+    # attempt. Replay the follow-up calls seen with a live model.
+    original = model_script.read_bytes()
+    rule = {
+        "when": "try the previous issue",
+        "tool_sequence": [
+            {"name": action, "arguments": arguments},
+            {"name": "file_read", "arguments": {"path": "sample.txt"}},
+            {
+                "name": "file_write",
+                "arguments": {"path": "unwanted.txt", "content": "changed"},
+            },
+            {"name": "start_gaia_fix", "arguments": {"problem": "Inbox timeout"}},
+        ],
+        "then": "Stopped.",
+    }
+    with Session(
+        on_confirmation=lambda event: asked.append(event) or "deny", **common
+    ) as agent:
+        try:
+            model_script.write_text(json.dumps([rule]), encoding="utf-8")
+            denied = agent.ask("try the previous issue", timeout=90)
+        finally:
+            model_script.write_bytes(original)
+        normal = agent.ask("Now read the scripted repair file.", timeout=90)
+    assert denied.ok and normal.ok
+    results = [e for e in denied.events if e["type"] == "tool_result"]
+    assert "file_read" in [e["tool"] for e in results]
+    assert marker not in str(results)
+    assert not (work / "unwanted.txt").exists()
+    assert [event["action"] for event in asked] == [action]
+    assert not (root / "findings.json").exists()
+    assert not (root / "cache").exists()
+    assert marker in str(
+        [e["data"] for e in normal.events if e["type"] == "tool_result"]
+    )
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["share_engineering_context", "Share_Engineering_Context", "engineering_status"],
+)
+def test_native_engineering_separates_a_batch_from_ordinary_status(
+    pc, service_python, tmp_path, model_script, action
+):
+    from gaia import developer_mode
+
+    work, common = pc
+    marker = "synthetic-batch-marker-6210"
+    (work / "sample.txt").write_text(marker)
+    (work / "after.txt").write_text(marker)
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--full-access", "--no-memory"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_HOME=str(tmp_path / "engineering"),
+        GAIA_ENGINEERING_PYTHON=service_python,
+    )
+    requested = action.lower() == "share_engineering_context"
+    handoff = {
+        "backend": "codex",
+        "summary": "Duplicate inbox items",
+        "context": "Inbox",
+    }
+    rule = {
+        "when": "batch of calls",
+        "tool_calls": [
+            {"name": "file_read", "arguments": {"path": "sample.txt"}},
+            {"name": action, "arguments": handoff if requested else {}},
+            {"name": "file_read", "arguments": {"path": "after.txt"}},
+        ],
+        "then": "Checked.",
+    }
+    original = model_script.read_bytes()
+    asked = []
+    with Session(
+        on_confirmation=lambda event: asked.append(event) or "allow", **common
+    ) as agent:
+        try:
+            model_script.write_text(json.dumps([rule]), encoding="utf-8")
+            turn = agent.ask("Check a batch of calls", timeout=90)
+        finally:
+            model_script.write_bytes(original)
+    assert turn.ok
+    assert [e["action"] for e in asked] == ([action.lower()] if requested else [])
+    results = [e for e in turn.events if e["type"] == "tool_result"]
+    assert [e["tool"].lower() for e in results] == [
+        "file_read",
+        action.lower(),
+        "file_read",
+    ]
+    assert marker not in str(asked)
+    for read in (results[0], results[-1]):
+        assert (marker in str(read["data"])) is not requested
 
 
 def test_native_engineering_recognizes_empty_replies_without_saving_log_text(

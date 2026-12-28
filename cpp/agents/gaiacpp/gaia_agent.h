@@ -995,6 +995,8 @@ private:
     ToolInfo withFileAnswers(ToolInfo confined, ToolCallback direct);
     std::function<bool()> goalRunCheck_;
     std::function<void()> clearScratchpad_;
+    enum class DeveloperTurn { Ordinary, Managed, Declined };
+    DeveloperTurn developerTurn_ = DeveloperTurn::Ordinary;
     std::function<void()> clearEngineering_;
     std::function<void(const struct EngineeringTurn&)> observeEngineering_;
     std::function<void()> clearBrowser_;

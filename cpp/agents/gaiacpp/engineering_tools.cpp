@@ -136,8 +136,10 @@ bool requestsGaiaRepair(const std::string& text) {
     // A short feature description may only sit inside the optional defect
     // clause, so it can never precede a bare GAIA or yourself, and it may not
     // swallow a negation such as "without".
+    // A pronoun followed by "in GAIA" is an explicit request about GAIA itself.
+    // Keep it short so a person's own project named alongside GAIA stays ordinary.
     static const std::regex request(
-        R"(\b(?:fix|repair|improve|debug|patch)\s+(?:(?:this|the|that|a|an)\s+)?(?:(?:(?!(?:without|not|no|never|don't|doesn't|cannot|can't)\b)[a-z0-9][a-z0-9'-]{0,23}\s+){0,3}(?:bug|issue|problem|error|crash|defect)\s+(?:in|with|on)\s+)?(?:gaia(?:'s)?|yourself)\b)");
+        R"(\b(?:fix|repair|improve|debug|patch)\s+(?:(?:(?:this|the|that|a|an)\s+)?(?:(?:(?!(?:without|not|no|never|don't|doesn't|cannot|can't)\b)[a-z0-9][a-z0-9'-]{0,23}\s+){0,3}(?:bug|issue|problem|error|crash|defect)\s+(?:in|with|on)\s+)?(?:gaia(?:'s)?|yourself)|(?:it|this|that)\s+in\s+gaia(?:'s)?)\b)");
     const auto lowered = detail::lowerAscii(text);
     return std::regex_search(lowered, request) && !std::regex_search(lowered, discussion);
 }
