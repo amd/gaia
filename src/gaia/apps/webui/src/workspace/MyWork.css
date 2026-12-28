@@ -686,7 +686,7 @@
     margin: 2px 5px 10px;
 }
 .work-grid-return {
-    display: var(--work-grid-button, none);
+    display: grid;
     place-items: center;
     margin-block-start: 3px;
     width: 36px;
@@ -696,32 +696,38 @@
 }
 .work-grid-return:hover { background: var(--bg-hover); }
 .work-numbers {
+    --work-tile-count: 3;
+    --work-full-grid: repeat(auto-fill, minmax(max(50px, 5ch), 1fr));
     flex: 1;
     min-width: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(max(50px, 5ch), 1fr));
+    grid-template-columns: var(--work-full-grid);
     gap: 5px;
     padding: 3px;
 }
 .work-grid-return + .work-numbers {
-    grid-auto-flow: var(--work-number-flow, row);
-    grid-template-columns: var(--work-columns, repeat(auto-fill, minmax(max(50px, 5ch), 1fr)));
+    grid-auto-flow: column;
+    grid-template-columns: none;
     /* Show complete numbers on either side. Half of "10" can look like "0". */
-    grid-auto-columns: max(5ch, calc((100% + 5px) / var(--tile-count, 3) - 5px));
+    grid-auto-columns: max(5ch, calc((100% + 5px) / var(--work-tile-count) - 5px));
     overflow-x: auto;
     overscroll-behavior-inline: contain;
     scrollbar-width: thin;
     scroll-snap-type: inline mandatory;
 }
 .work-grid-return + .work-numbers button { scroll-snap-align: center; }
-@container (width >= 400px) { .work-numbers { --tile-count: 5; } }
-@container (width >= 555px) { .work-numbers { --tile-count: 7; } }
-@container (width >= 720px) { .work-numbers { --tile-count: 9; } }
-@container (width < 680px) {
-    .work-picker { --work-grid-button: grid; --work-number-flow: column; --work-columns: none; }
-}
-@media (height < 740px) {
-    .work-picker { --work-grid-button: grid; --work-number-flow: column; --work-columns: none; }
+@container (width >= 400px) { .work-numbers { --work-tile-count: 5; } }
+@container (width >= 555px) { .work-numbers { --work-tile-count: 7; } }
+@container (width >= 720px) { .work-numbers { --work-tile-count: 9; } }
+/* Keep the full sheet open when there's room for both it and the file. */
+@media (height >= 740px) {
+    @container (width >= 680px) {
+        .work-grid-return { display: none; }
+        .work-grid-return + .work-numbers {
+            grid-auto-flow: row;
+            grid-template-columns: var(--work-full-grid);
+        }
+    }
 }
 .work-numbers button {
     position: relative;
