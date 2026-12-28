@@ -38,8 +38,8 @@ export function PermissionsSettings() {
     const [confirming, setConfirming] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    // With Auto as the default, Auto alone is not extra access.
-    const extra = rows?.filter((r) => r.grants.length > 0 || r.mode !== 'auto' || defaultMode !== 'auto') ?? [];
+    // Auto alone is extra access only when new chats start in Ask.
+    const extra = rows?.filter((r) => r.grants.length > 0 || r.mode !== 'auto' || defaultMode === 'ask') ?? [];
 
     const load = useCallback(async () => {
         setError(null);

@@ -114,9 +114,9 @@ describe('PermissionsSettings', () => {
         await waitFor(() => expect(mockedApi.setPermissionMode).toHaveBeenCalledWith('chat-3', 'ask'));
     });
 
-    it('leaves out chats that only use the default Auto', async () => {
+    it.each(['auto', 'full_access'] as const)('leaves out plain Auto chats when new chats start in %s', async (default_mode) => {
         mockedApi.listAllPermissions.mockResolvedValue({
-            default_mode: 'auto',
+            default_mode,
             sessions: [
                 { session_id: 'plain-auto', mode: 'auto', grants: [] },
                 { session_id: 'auto-with-grant', mode: 'auto', grants: ROWS[0].grants },
