@@ -25,6 +25,7 @@
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/connect_card.h"
+#include "../agents/gaiacpp/desktop_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/standalone_browser.h"
 #include "../agents/gaiacpp/task_checks.h"
@@ -34,6 +35,7 @@
 #include "support/mock_mcp_tools_server.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/media_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
@@ -8749,14 +8751,254 @@ TEST(GaiaAgentTest, DynamicToolsOfferTheSummaryToolForAttachedOrNamedDocuments) 
         }
         agent.applyLaunchConfig({"summarize_document"});
         agent.processQuery(request);
-        const auto tools = toolNamesIn(json::parse(mock.receivedBodies().back()));
+        const auto sent = json::parse(mock.receivedBodies().back());
+        const auto tools = toolNamesIn(sent);
         EXPECT_TRUE(has(tools, "query_documents"));
         EXPECT_FALSE(has(tools, "summarize_document")) << "switched off at launch";
+        EXPECT_EQ(sent["messages"].back().dump().find("- summarize_document("), std::string::npos);
     }
     for (const auto& [request, offered] : std::map<std::string, bool>{{"What is book.epub about?", true}, {"Hello.", false}}) {
         GaiaAgent agent(cfg, optionsFor(w));
         agent.processQuery(request);
-        EXPECT_EQ(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "summarize_document"), offered) << request;
+        const auto sent = json::parse(mock.receivedBodies().back());
+        EXPECT_FALSE(has(toolNamesIn(sent), "summarize_document")) << request;
+        EXPECT_EQ(sent["messages"].back()["content"].get<std::string>().find("\n- summarize_document(") != std::string::npos,
+                  offered) << request;
+    }
+}
+
+TEST(GaiaAgentTest, AnAttachedDocumentChangesSystemContextButNotTheToolList) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    const auto file = w.path / "book.txt";
+    std::ofstream(file) << "This book is about bicycles.";
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Done."), 2);
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent plain(cfg, optionsFor(w));
+    plain.processQuery("What is it about?");
+    const auto before = json::parse(mock.receivedBodies().back());
+    GaiaAgent attached(cfg, optionsFor(w));
+    ASSERT_NE(attached.documents(), nullptr);
+    ASSERT_EQ(attached.documents()->indexFile(file.string()), 1u);
+    attached.rebuildSystemPrompt();
+    attached.processQuery("What is it about?");
+    const auto after = json::parse(mock.receivedBodies().back());
+    EXPECT_EQ(before.at("tools"), after.at("tools"));
+    EXPECT_EQ(before["messages"][0].dump().find("Indexed documents"), std::string::npos);
+    EXPECT_NE(after["messages"][0].dump().find("book.txt (1 passage)"), std::string::npos);
+    EXPECT_EQ(before["messages"].back().dump().find("- summarize_document("), std::string::npos);
+    EXPECT_NE(after["messages"].back().dump().find("- summarize_document("), std::string::npos);
+}
+
+// A local model reads its prompt again from the first byte that differs from the chat before.
+TEST(GaiaAgentTest, FirstRequestWordingAloneKeepsTheToolsAndSystemMessage) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    // A headless runner may offer neither clipboard tool.
+    const auto desktop = systemDesktop();
+    const char* clipboard = desktop.read ? "read_clipboard" : (desktop.write ? "write_clipboard" : "");
+    // What is asked, and the held-back tool named beside it.
+    const std::vector<std::pair<std::string, std::string>> requests = {
+        {"Hello.", ""},
+        {"Write a birthday message for my mom, she loves gardening", ""},
+        {"Summarize the files in my Documents folder", "summarize_document"},
+        {"List the files here", "list_files"},
+        {"take a screenshot", "take_screenshot"},
+        {"make a spreadsheet", "summarize_document"},
+        {"What is on my clipboard?", clipboard},
+    };
+    struct Case {
+        std::string name, tier;
+        NativeToolCalls native;
+    };
+    for (const auto& c : std::vector<Case>{{"full", "full", NativeToolCalls::Always},
+                                           {"compact", "compact", NativeToolCalls::Always},
+                                           {"JSON text protocol", "full", NativeToolCalls::Never}}) {
+        json first;
+        for (const auto& [request, named] : requests) {
+            SCOPED_TRACE(c.name + ": " + request);
+            bench::MockLlmServer mock;
+            mock.pushResponse(answer(R"({"answer": "Done."})"));
+            auto cfg = cfgFor(mock);
+            cfg.nativeToolCalls = c.native;
+            cfg.featureTier = c.tier;
+            auto options = optionsFor(w);
+            options.screenshots = true;
+            options.desktop = true;
+            GaiaAgent agent(cfg, options);
+            agent.processQuery(request);
+            ASSERT_FALSE(mock.receivedBodies().empty());
+            const json sent = json::parse(mock.receivedBodies().front());
+            if (first.is_null()) first = sent;
+            EXPECT_EQ(sent.value("tools", json()).dump(), first.value("tools", json()).dump());
+            EXPECT_EQ(sent["messages"][0].dump(), first["messages"][0].dump());
+            const auto message = sent["messages"].back()["content"].get<std::string>();
+            EXPECT_EQ(message.find("call_tool(name, arguments)") != std::string::npos, !named.empty()) << message;
+            if (!named.empty()) {
+                EXPECT_NE(message.find("\n- " + named + "("), std::string::npos) << message;
+            }
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AToolNamedBesideTheMessageRunsEitherWayWithTheSameChecks) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.featureTier = "full";
+    auto options = optionsFor(w);
+    options.screenshots = true;
+    GaiaAgent agent(cfg, options);
+    int cards = 0;
+    agent.setToolConfirmCallback([&](const std::string& tool, const json&) {
+        EXPECT_EQ(tool, "take_screenshot");
+        ++cards;
+        return ToolConfirmResult::DENY;
+    });
+    const auto* screenshot = agent.tools().findTool("take_screenshot");
+    ASSERT_NE(screenshot, nullptr);
+    ASSERT_EQ(screenshot->policy, ToolPolicy::CONFIRM);
+
+    mock.pushResponse(answer("Hi."));
+    agent.processQuery("Hello.");
+    const auto first = json::parse(mock.receivedBodies().back());
+    // Named on a later turn too. The model may call it by its own name, though it isn't listed.
+    mock.pushResponse(toolCallResponse("take_screenshot", json::object(), "c1"));
+    mock.pushResponse(answer("You declined."));
+    agent.processQuery("Take a screenshot.");
+    EXPECT_EQ(cards, 1);
+    const auto direct = json::parse(mock.receivedBodies().back());
+    EXPECT_NE(direct["messages"].back().dump().find("declined by the user"), std::string::npos) << direct["messages"].back();
+    EXPECT_NE(direct["messages"].dump().find("- take_screenshot("), std::string::npos);
+    EXPECT_EQ(direct["tools"], first["tools"]);
+    EXPECT_EQ(direct["messages"][0], first["messages"][0]);
+
+    mock.pushResponse(toolCallResponse("call_tool", {{"name", "take_screenshot"}, {"arguments", json::object()}}, "c2"));
+    mock.pushResponse(answer("You declined."));
+    agent.processQuery("Please take a screenshot again.");
+    EXPECT_EQ(cards, 2);
+    const auto wrapped = json::parse(mock.receivedBodies().back());
+    EXPECT_NE(wrapped["messages"].back().dump().find("declined by the user"), std::string::npos) << wrapped["messages"].back();
+    EXPECT_EQ(wrapped["tools"], first["tools"]);
+    // Still in the chat from the turn before, so not said again.
+    const auto all = wrapped["messages"].dump();
+    EXPECT_EQ(all.find("- take_screenshot("), all.rfind("- take_screenshot("));
+}
+
+TEST(GaiaAgentTest, AToolHintReturnsWhenTheTurnThatNamedItIsDropped) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    for (const bool serverRefusal : {false, true}) {
+        SCOPED_TRACE(serverRefusal ? "server refusal" : "local budget");
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Done."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.featureTier = "full";
+        cfg.usersServer = true;
+        cfg.contextSize = 65536;
+        cfg.historyCompaction = serverRefusal;
+        auto options = optionsFor(w);
+        options.screenshots = true;
+        GaiaAgent agent(cfg, options);
+        agent.processQuery("List the files here");
+        auto prior = agent.history();
+        ASSERT_FALSE(prior.empty());
+        ASSERT_NE(prior.front().content.find("- list_files("), std::string::npos);
+        prior.front().content.insert(0, "Old question. ");
+        if (serverRefusal) {
+            mock.pushResponse(R"({"object":"error","code":400,"message":"Maximum context length is 65536 tokens"})", 400);
+        } else {
+            prior.front().content.insert(0, std::string(400000, 'x'));
+        }
+        agent.setHistory(prior);
+        mock.pushResponse(answer("Done."));
+        agent.processQuery("List the files and take a screenshot");
+        ASSERT_EQ(mock.requestCount(), serverRefusal ? 3 : 2);
+        if (serverRefusal) {
+            const auto initial = json::parse(mock.receivedBodies()[1]);
+            EXPECT_NE(initial["messages"].dump().find("- list_files("), std::string::npos);
+            EXPECT_EQ(initial["messages"].back().dump().find("- list_files("), std::string::npos);
+        }
+        const auto sent = json::parse(mock.receivedBodies().back());
+        EXPECT_EQ(sent["messages"].dump().find("Old question."), std::string::npos);
+        const auto user = sent["messages"].back()["content"].get<std::string>();
+        EXPECT_NE(user.find("- list_files("), std::string::npos);
+        EXPECT_EQ(user.find("- list_files("), user.rfind("- list_files("));
+        EXPECT_LT(user.find("- list_files("), user.find("[End GAIA Memory Context]"));
+        EXPECT_NE(user.find("- take_screenshot("), std::string::npos);
+        EXPECT_EQ(user.find("call_tool(name, arguments)"), user.rfind("call_tool(name, arguments)"));
+        if (serverRefusal) {
+            // The app resends every turn. The accepted question must match the
+            // saved cut, so the server won't see the oversized prefix again.
+            auto kept = agent.history();
+            ASSERT_EQ(kept.size(), 2u);
+            kept.front().content = history_summary::withoutSummary(kept.front().content);
+            prior.insert(prior.end(), kept.begin(), kept.end());
+            agent.setHistory(std::move(prior));
+            mock.pushResponse(answer("Done."));
+            agent.processQuery("Thank you.");
+            EXPECT_EQ(agent.messagesRemovedLastTurn(), 2u);
+            const auto resent = json::parse(mock.receivedBodies().back());
+            EXPECT_EQ(resent["messages"].dump().find("Old question."), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AToolAlreadyListedByTheHostNeedsNoWrapperHint) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, optionsFor(w));
+    ASSERT_TRUE(agent.toolRegistry().setListed("list_files", true));
+    agent.processQuery("List the files here");
+    const auto sent = json::parse(mock.receivedBodies().back());
+    EXPECT_TRUE(has(toolNamesIn(sent), "list_files"));
+    EXPECT_TRUE(has(toolNamesIn(sent), "call_tool"));
+    EXPECT_EQ(sent["messages"].back().dump().find("- list_files("), std::string::npos);
+}
+
+TEST(GaiaAgentTest, WithoutEitherDiscoveryToolEveryHeldBackToolIsListed) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    for (const std::string wrapper : {"call_tool", "search_tools"}) {
+        for (const std::string state : {"removed", "hidden", "disabled"}) {
+            SCOPED_TRACE(wrapper + " " + state);
+            json first;
+            bench::MockLlmServer mock;
+            mock.pushResponses(answer("Hi."), 2);
+            auto cfg = cfgFor(mock);
+            cfg.nativeToolCalls = NativeToolCalls::Always;
+            cfg.featureTier = "full";
+            for (const std::string request : {"Hello.", "List the files here"}) {
+                GaiaAgent agent(cfg, optionsFor(w));
+                auto& registry = agent.toolRegistry();
+                if (state == "removed") registry.withholdTools({wrapper});
+                if (state == "hidden") ASSERT_TRUE(registry.setListed(wrapper, false));
+                if (state == "disabled") ASSERT_TRUE(registry.setEnabled(wrapper, false));
+                agent.processQuery(request);
+                const auto sent = json::parse(mock.receivedBodies().back());
+                EXPECT_FALSE(has(toolNamesIn(sent), wrapper));
+                EXPECT_TRUE(has(toolNamesIn(sent), "list_files")) << request;
+                EXPECT_EQ(sent["messages"].back().dump().find("call_tool"), std::string::npos);
+                EXPECT_EQ(sent["messages"][0].dump().find("If a tool you need is absent"), std::string::npos);
+                if (first.is_null()) first = sent;
+                EXPECT_EQ(sent["tools"], first["tools"]);
+            }
+        }
     }
 }
 
@@ -13303,8 +13545,16 @@ TEST(GaiaAgentTest, ForgetEverythingOffersOnlyTheUndoAvailableInThisChat) {
         const auto bodies = mock.receivedBodies();
         ASSERT_EQ(bodies.size(), 2u);
         ASSERT_NE(bodies[1].find("Erased everything GAIA remembered"), std::string::npos);
-        EXPECT_EQ(tools.isListed("undo_skill_changes"), mode == "listed");
-        const bool reachable = mode == "listed" || mode == "on-demand";
+        // With either discovery tool missing, the agent offers the remaining tools directly.
+        const bool listed = mode == "listed" || mode == "no-dispatch" || mode == "no-search";
+        EXPECT_EQ(tools.isListed("undo_skill_changes"), listed);
+        for (const auto& body : bodies) {
+            const auto advertised = advertisedToolNames(body);
+            EXPECT_EQ(advertised.count("undo_skill_changes") != 0, listed);
+            if (mode == "no-dispatch") EXPECT_EQ(advertised.count("call_tool"), 0u);
+            if (mode == "no-search") EXPECT_EQ(advertised.count("search_tools"), 0u);
+        }
+        const bool reachable = listed || mode == "on-demand";
         EXPECT_EQ(bodies[1].find("To undo learned changes to a skill") != std::string::npos, reachable);
         EXPECT_EQ(bodies[1].find("gaia skill deltas"), std::string::npos);
     }

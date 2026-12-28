@@ -437,6 +437,7 @@ protected:
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
@@ -774,6 +775,7 @@ private:
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
+    bool hasToolDiscovery() const;
     bool canReachTool(const std::string& name) const;
     ServerPane devServerPane() const;
     bool canCheckGitHub() const;
@@ -878,12 +880,12 @@ private:
     std::vector<GuardedRefusal> guardedRefusals_;
     std::vector<PendingGuardRemoval> pendingGuardRemovals_;  // locks to remove once their edit succeeds
     long turnCount_ = 0;
-    // Tools held back from the sent list for this run's starting set. Picked on
-    // the first turn from the request's words; setListed is restored when the
-    // run resets (registerTools). The per-turn tier gate reads this list so
-    // switching a held-back tool on never lists it mid-run.
+    // Tools held back from the sent list. The settings decide it, never a request.
+    // The per-turn tier gate reads this list so switching a held-back tool on
+    // never lists it mid-run.
     std::vector<std::string> heldBackTools_;
-    bool startingSetPicked_ = false;
+    std::string turnToolHints_;  // the held-back tools that fit this turn's request, for turnContext()
+    std::string toolHints(const std::vector<Message>& priorTurns) const;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;
