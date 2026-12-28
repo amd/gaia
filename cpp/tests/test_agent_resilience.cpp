@@ -3707,6 +3707,8 @@ TEST(AgentStreaming, StopDuringADamagedReplyRetryPreventsTheResend) {
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["status"], "cancelled");
     EXPECT_EQ(mock.requestCount(), 1);
+    ASSERT_EQ(warnings.size(), 2u) << json(warnings).dump();
+    EXPECT_EQ(warnings.back(), "Cancelled by user");
 }
 
 TEST(AgentStreaming, AHeadlessPartialAnswerKeepsTheFullRetryLimit) {
@@ -3719,11 +3721,15 @@ TEST(AgentStreaming, AHeadlessPartialAnswerKeepsTheFullRetryLimit) {
     std::vector<std::string> warnings;
     agent.setOutputHandler(std::make_unique<WarningsConsole>(&warnings, [&] { agent.requestCancel(); }));
     agent.initForTest();
-    EXPECT_EQ(agent.processQuery("go")["status"], "cancelled");
-    ASSERT_EQ(warnings.size(), 1u);
+    const json result = agent.processQuery("go");
+    EXPECT_EQ(result["status"], "cancelled") << result.dump();
+    EXPECT_EQ(result["llm_retries"], 1);
+    EXPECT_EQ(mock.requestCount(), 1);
+    // Cancelling on the retry warning produces a separate stop notice before any resend.
+    ASSERT_EQ(warnings.size(), 2u) << json(warnings).dump();
     EXPECT_NE(warnings.front().find("cut off before it was finished"), std::string::npos) << warnings.front();
     EXPECT_NE(warnings.front().find("retry 1/6"), std::string::npos) << warnings.front();
-    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(warnings.back(), "Stopped early");
 }
 
 TEST(AgentResilience, StopAfterAnUnavailableBackendPreventsTheReload) {
