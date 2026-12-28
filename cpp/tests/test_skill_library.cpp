@@ -326,6 +326,94 @@ TEST(SkillLibraryTest, LoadSkillToolReturnsInstructions) {
     EXPECT_EQ(listed["skills"].size(), 2u);
 }
 
+TEST(SkillLibraryTest, OpenSkillNamesCallableToolsOutsideTheStartingList) {
+    TempTree t;
+    t.raw("user", "reminders",
+          "---\nname: reminders\ndescription: Reminders.\nmetadata:\n  gaia:\n    tools_required:\n"
+          "      - list_automations\n---\n\n"
+          "Use `create_automation`, then pause_automation. Do not repeat `create_automation`.\n");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    int calls = 0;
+    for (const auto* name : {"call_tool", "search_tools", "list_automations", "create_automation", "pause_automation"}) {
+        reg.registerTool(name, "Test tool.", [&](const json&) {
+            ++calls;
+            return json{};
+        });
+    }
+    for (const auto* name : {"list_automations", "create_automation", "pause_automation"}) {
+        ASSERT_TRUE(reg.setListed(name, false));
+    }
+    const auto open = [&] {
+        return reg.executeTool("load_skill", json{{"name", "reminders"}}).at("instructions").get<std::string>();
+    };
+    const auto check = [](const std::string& text) {
+        const auto notice = text.find("create_automation, list_automations, pause_automation.");
+        const auto body = text.find("Use `create_automation`");
+        ASSERT_NE(notice, std::string::npos) << text;
+        ASSERT_NE(body, std::string::npos);
+        EXPECT_LT(notice, body);
+        EXPECT_LT(text.find("search_tools"), body);
+        EXPECT_LT(text.find("call_tool(name, arguments)"), body);
+    };
+    check(open());
+    ASSERT_TRUE(lib.loadSkill("reminders"));
+    check(lib.renderPrompt());
+    EXPECT_FALSE(reg.isListed("create_automation"));
+    EXPECT_EQ(calls, 0);
+
+    // When creation is in the first request, only the remaining tools need directions.
+    ASSERT_TRUE(reg.setListed("create_automation", true));
+    const auto updated = open();
+    EXPECT_EQ(updated.find("create_automation, list_automations"), std::string::npos);
+    EXPECT_NE(updated.find("list_automations, pause_automation."), std::string::npos);
+    ASSERT_TRUE(reg.setListed("call_tool", false));
+    EXPECT_EQ(open().find("call_tool"), std::string::npos);
+    ASSERT_TRUE(reg.setListed("call_tool", true));
+    ASSERT_TRUE(reg.setEnabled("search_tools", false));
+    EXPECT_EQ(lib.renderPrompt().find("call_tool"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, DirectionsUseEffectiveTextAndOnlyReachableToolNames) {
+    TempTree t;
+    t.skill("user", "notes", "Notes.", "Use `old_tool`.");
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setBodyResolver([](const Skill&) {
+        return ResolvedSkill{"Please remember other_tool_suffix. Use `new_tool`, off_tool, denied_tool or blocked_tool.",
+                             {}, {"test"}};
+    });
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto stub = [](const json&) { return json{}; };
+    reg.registerTool("call_tool", "Call.", stub);
+    reg.registerTool("search_tools", "Search.", stub);
+    for (const auto* name : {"old_tool", "remember", "other_tool", "new_tool", "off_tool", "blocked_tool"}) {
+        reg.registerTool(name, "Test tool.", stub);
+        ASSERT_TRUE(reg.setListed(name, false));
+    }
+    reg.registerTool("denied_tool", "Denied.", stub, {}, false, ToolPolicy::DENY);
+    ASSERT_TRUE(reg.setListed("denied_tool", false));
+    ASSERT_TRUE(reg.setEnabled("off_tool", false));
+    reg.withholdTools({"blocked_tool"});
+
+    const auto check = [](const std::string& text) {
+        const auto start = text.find("available through call_tool");
+        const auto body = text.find("Please remember");
+        ASSERT_NE(start, std::string::npos) << text;
+        ASSERT_NE(body, std::string::npos);
+        ASSERT_LT(start, body);
+        const auto notice = text.substr(start, body - start);
+        EXPECT_NE(notice.find("new_tool"), std::string::npos);
+        for (const auto* name : {"old_tool", "remember", "other_tool", "off_tool", "denied_tool", "blocked_tool"}) {
+            EXPECT_EQ(notice.find(name), std::string::npos) << name;
+        }
+    };
+    check(reg.executeTool("load_skill", json{{"name", "notes"}}).at("instructions").get<std::string>());
+    ASSERT_TRUE(lib.loadSkill("notes"));
+    check(lib.renderPrompt());
+}
+
 TEST(SkillLibraryTest, LoadSkillRefusesASkillTheAgentCantRun) {
     TempTree t;
     t.raw("user", "image-gen",
@@ -1531,6 +1619,29 @@ TEST(SkillMatchingTest, TheBudgetIncludesTheEffectiveBodiesAlreadyLoaded) {
     ASSERT_TRUE(lib.loadSkill("one"));
     EXPECT_FALSE(lib.loadMatched("two", 8192, false));
     EXPECT_TRUE(lib.loadMatched("two", 65536, false));
+}
+
+TEST(SkillMatchingTest, CountDirectionsForNewAndAlreadyLoadedSkills) {
+    // Both bodies fit in the 1000-token budget until one needs the directions.
+    for (const bool alreadyLoaded : {false, true}) {
+        TempTree t;
+        const std::string plain(1740, 'a');
+        const auto guided = "Use `pause_automation`. " + plain;
+        t.skill("pack", "one", "Review", alreadyLoaded ? guided : plain);
+        t.skill("pack", "two", "Write", alreadyLoaded ? plain : guided);
+        ToolRegistry reg;
+        SkillLibrary lib({t.root("agent-bundled", "pack")});
+        lib.setBundleVerifier([](const Skill&) { return true; });
+        lib.registerTools(reg);
+        for (const auto* name : {"call_tool", "search_tools", "pause_automation"}) {
+            reg.registerTool(name, "Test tool.", [](const json&) { return json{}; });
+        }
+        ASSERT_TRUE(reg.setListed("pause_automation", false));
+        ASSERT_TRUE(lib.loadSkill("one"));
+        EXPECT_FALSE(lib.loadMatched("two", 8192, false));
+        ASSERT_TRUE(reg.setListed("pause_automation", true));
+        EXPECT_TRUE(lib.loadMatched("two", 8192, false));
+    }
 }
 
 TEST(SkillMatchingTest, ValidatesThresholdsEvenWhenAnEmbedderIsNotRunning) {

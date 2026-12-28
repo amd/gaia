@@ -810,6 +810,46 @@ std::string SkillLibrary::cannotOffer(const Skill& skill) const {
     return "it needs " + names + ", and this agent has none of them";
 }
 
+std::string SkillLibrary::instructionsFor(const Skill& skill, const std::string& body) const {
+    std::string notice = toolsNotice(skill);
+    const auto available = [this](const std::string& name, bool listed) {
+        const auto* tool = registry_ ? registry_->findTool(name) : nullptr;
+        return tool && tool->listed == listed && tool->enabled && tool->policy != ToolPolicy::DENY &&
+               !registry_->isWithheld(name);
+    };
+    if (available("call_tool", true) && available("search_tools", true)) {
+        std::set<std::string> held;
+        const auto consider = [&](const std::string& name) {
+            if (available(name, false)) held.insert(name);
+        };
+        for (const auto& name : skill.gaia.toolsRequired) consider(name);
+        for (const auto& tool : skill.gaia.tools) consider(tool.name);
+
+        // A skill can mention an optional tool without requiring it on every agent.
+        // Scan once for exact names. Common words like "remember" need backticks.
+        const auto identifier = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; };
+        for (size_t i = 0; i < body.size();) {
+            if (!identifier(body[i])) {
+                ++i;
+                continue;
+            }
+            const size_t start = i;
+            while (i < body.size() && identifier(body[i])) ++i;
+            const std::string word = body.substr(start, i - start);
+            const bool quoted = start > 0 && body[start - 1] == '`' && i < body.size() && body[i] == '`';
+            if (quoted || word.find('_') != std::string::npos) consider(word);
+        }
+        if (!held.empty()) {
+            if (!notice.empty()) notice += "\n\n";
+            notice += "Additional tools available through call_tool include ";
+            notice += detail::join(std::vector<std::string>(held.begin(), held.end()), ", ");
+            notice += ". Check parameters with search_tools, then use call_tool(name, arguments). "
+                      "Use the tool instead of a shell command. Normal approvals still apply.";
+        }
+    }
+    return notice.empty() ? body : notice + "\n\n" + body;
+}
+
 std::string SkillLibrary::renderPrompt() const {
     return renderPromptWithStatus(nullptr);
 }
@@ -831,7 +871,7 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
     }
     for (const auto& [name, skill] : loaded_) {
         const bool active = !deferred_.count(name);
-        const auto body = active ? learnedBody(skill, nullptr) : std::string{};
+        const auto body = active ? instructionsFor(skill, learnedBody(skill, nullptr)) : std::string{};
         if (status) {
             (*status)["loaded"].push_back({{"name", name}, {"description", skill.description},
                                           {"security_tier", skill.securityTier()},
@@ -844,8 +884,6 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
-        const std::string notice = toolsNotice(skill);
-        if (!notice.empty()) out << notice << "\n\n";
         out << body << "\n";
     }
     if (status) {
@@ -1504,12 +1542,11 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             deferred_.erase(name);
         }
         // Ahead of the instructions, so "call X first" is not read as an order to follow.
-        const std::string notice = toolsNotice(s);
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},
                     {"tier", tier},
-                    {"instructions", notice.empty() ? s.body : notice + "\n\n" + s.body}};
+                    {"instructions", instructionsFor(s, s.body)}};
         if (learned) out["learned_changes"] = learned;
         return out;
     };
@@ -1891,11 +1928,14 @@ bool SkillLibrary::loadMatched(const std::string& name, int contextSize, bool fu
     const auto& skill = *candidate;
     const auto programs = grantedPrograms(skill);
     const int budget = std::clamp(contextSize / 20, 1000, 6000);
-    const auto cost = estimateTokens(learnedBody(skill, nullptr));
+    const auto promptCost = [this](const Skill& s) {
+        return estimateTokens(instructionsFor(s, learnedBody(s, nullptr)));
+    };
+    const auto cost = promptCost(skill);
     std::lock_guard<std::mutex> lock(loadedMutex_);
     if (unloaded_.count(name) || loaded_.count(name) || opened_.count(skill.directory())) return false;
     size_t used = 0;
-    for (const auto& [other, current] : loaded_) used += estimateTokens(learnedBody(current, nullptr));
+    for (const auto& [other, current] : loaded_) used += promptCost(current);
     if (used + cost > static_cast<size_t>(budget)) {
         std::cerr << "gaia: leaving " << name << " as a suggestion: " << cost << " tokens, " << used
                   << " in use, skill budget " << budget << " of " << contextSize << ".\n";
