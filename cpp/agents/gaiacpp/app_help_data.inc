@@ -2028,7 +2028,13 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Outputs",
-     "**Outputs** lists results from the chat, newest first. Each file has one row.\n"
+     "When GAIA saves a presentation, spreadsheet, PDF or Word document, look under\n"
+         "the answer. Choose **Open** to use the current file or the folder icon to find\n"
+         "it on disk. If you see a file count, select it to unfold the rest. **Esc**\n"
+         "folds the list back up. If another app may have saved a replacement, GAIA\n"
+         "asks you to choose **Open current file** before it opens that copy.\n"
+         "\n"
+         "**Outputs** lists results from the chat, newest first. Each file has one row.\n"
          "If a file changed in a folder while a command ran, GAIA may have seen the\n"
          "change without knowing which app saved it. A note on that row says another\n"
          "app may have saved the file. **Undo** leaves it in place. You can show it\n"

@@ -1071,6 +1071,59 @@ test('a project editor shows a conflicting revision and keeps unsaved edits unti
     expect(app.issues).toEqual([]);
 });
 
+for (const locale of ['en', 'ar']) {
+    test('a saved report stays within reach with the session panel closed (' + locale + ')', async ({ page }) => {
+        const title = 'Spring benefit';
+        const draft = 'Double-check the shift count.';
+        const app = await desktop(page, {
+            locale, theme: locale === 'ar' ? 'dark' : 'light', chats: [chat(0, title)], draft: [ANSWER_SESSION, draft],
+        });
+        const base = '/api/sessions/' + ANSWER_SESSION;
+        const paths = [
+            'C:/Finance/Board/Final/Briefing.pptx', 'C:/Team/Board/Final/Briefing.pptx',
+            'C:/Team/' + 'Volunteer hours by department '.repeat(5) + '.xlsx',
+        ];
+        const files = paths.map(path => ({ path, name: path.split('/').pop()!, openable: true }));
+        const messages = [
+            { ...MESSAGES.messages[0], content: 'Prepare both decks and a copy of the attendance workbook.' },
+            { ...MESSAGES.messages[1], content: 'The two decks share the figures in the workbook.',
+                library_notices: [], agent_steps: [], turn_summary: { pages: [], documents: [], files, sites: [], cost: { kind: 'local' } } },
+        ];
+        await page.route(u => u.pathname === base + '/messages', r => r.fulfill({ json: { messages, total: messages.length } }));
+        await page.route(u => u.pathname === base + '/outputs', r => r.fulfill({ json: {
+            session_id: ANSWER_SESSION, items: files.map((f, i) => ({
+                ...f, id: String(i), kind: 'export', message_id: 2, state: 'present', revealable: true,
+            })),
+        } }));
+        const opened: unknown[] = [];
+        await page.route(u => u.pathname === '/api/files/open', r => {
+            opened.push(r.request().postDataJSON());
+            return r.fulfill({ json: { status: 'ok' } });
+        });
+        await page.locator('.sb-row-main').filter({ hasText: title }).click();
+        const stack = page.locator('.saved-files');
+        const count = stack.locator('.saved-sheet-count');
+        const cards = stack.locator('.saved-sheet-open');
+        await expect(cards).toHaveCount(1);
+        await expect(cards.first()).toContainText('Finance / Board / Final');
+        await expect(page.locator('.session-panel')).toHaveCount(0);
+        await count.press('Enter');
+        await expect(cards).toHaveCount(3);
+        await expect(cards.nth(1)).toContainText('Team / Board / Final');
+        for (const width of [1152, 390, 320]) {
+            await page.setViewportSize({ width, height: 800 });
+            expect(await stack.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        }
+        await cards.nth(1).press('Enter');
+        await expect.poll(() => opened).toEqual([{ path: paths[1], session_id: ANSWER_SESSION, launch: true }]);
+        await cards.nth(1).press('Escape');
+        await expect(count).toBeFocused();
+        await expect(cards).toHaveCount(1);
+        await expect(page.locator('.composer-input:visible').first()).toHaveValue(draft);
+        expect(app.issues).toEqual([]);
+    });
+}
+
 test('an engineer checks a diff then jumps to its answer in a long chat with a draft', async ({ page }) => {
     const messages = Array.from({ length: 210 }, (_, i) => ({
         ...MESSAGES.messages[i % 2], id: i + 1,

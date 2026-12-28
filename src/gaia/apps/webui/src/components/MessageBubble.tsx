@@ -51,6 +51,7 @@ import { LiveEyes, MoodEyes } from './StepGlyph';
 import type { Message, AgentStep, RenderCardData, SkillInfo } from '../types';
 import { TurnChanges } from './TurnChanges';
 import { DocumentCards } from './artifact-pane/DocumentCards';
+import { SavedFiles } from '../workspace/SavedFiles';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
@@ -671,6 +672,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <RenderCard key={i} render={card.render} data={card.data} />
                     ))}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} message={message.id} latest={latest} />}
+                    {message.role === 'assistant' && !isStreaming && writtenFiles.length > 0 && (
+                        <SavedFiles key={message.session_id + ':' + message.id} session={message.session_id} files={writtenFiles} />
+                    )}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
                         <div className="msg-drop-confirm" role="alertdialog" aria-labelledby={`${userBodyId}-drop`}>
