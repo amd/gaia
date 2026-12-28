@@ -20,6 +20,10 @@ from gaia.ui.event_narration import derive_narration, step_reason
 # A row has room for a few words; the rest never leaves the server.
 _MAX_TEXT = 200
 
+AUTO_CHECK_PHASE = "auto_check"
+# Ends Auto's "Checking whether this needs your OK…": the step under way is the call again.
+AUTO_CHECKED_PHASE = "auto_checked"
+
 # Status phases that say nothing about the step under way.
 _NOT_A_STEP = frozenset(
     {"queued", "resumed", "waiting", "reconnecting", COMMAND_OUTPUT_PHASE}
@@ -95,6 +99,12 @@ class RunActivity:
 
     def _observe_status(self, event: Dict[str, Any]) -> None:
         phase = event.get("phase")
+        if phase == AUTO_CHECKED_PHASE:
+            if self.step is not None:
+                self.step.pop("status", None)
+                if self.step["kind"] == "status":
+                    self.step = None
+            return
         message = _short(event.get("message") or "")
         if (
             not phase

@@ -286,9 +286,6 @@ TEST(BrowserPanePhase1Test, ScriptsIncludeHrefShadowDomAndNoiseTrimming) {
     EXPECT_NE(snapJs.find("mailto:"), std::string::npos);
     EXPECT_NE(snapJs.find("180"), std::string::npos);
 
-    // Repetitive identical-label button cap.
-    EXPECT_NE(snapJs.find("buttonLabelCounts"), std::string::npos);
-
     // A dropdown says what is chosen, so a choice that worked doesn't read as one that didn't.
     EXPECT_NE(snapJs.find("el.selectedOptions"), std::string::npos);
 
@@ -407,7 +404,7 @@ TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
     EXPECT_EQ(gaia::compactBrowserSnapshots(msgs), 0u);
 }
 
-TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAndBatch) {
+TEST(BrowserPanePhase1Test, HrefUnifiedGrantDestructiveGuardScrollAndBatch) {
     const std::string token = "phase1-token-456";
     std::mutex reqMu;
     std::vector<std::pair<std::string, gaia::json>> calls;
@@ -469,7 +466,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e3"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e4"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e5"}, {"role", "button"}, {"name", "Upvote"}},
-                             {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
+                             {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}, {"context", "Article Delta"}},
                              {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"leads", true}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
                              {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}},
@@ -520,13 +517,13 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_EQ(confirmCalls, 1);
     EXPECT_TRUE(store->isAlwaysAllowed("browser_site:site:https://example.com"));
 
-    // Verify href rendering + empty chrome skipped + duplicate Upvote capped at 3.
+    // Verify href rendering + empty chrome skipped + every same-named button listed.
     const std::string snap = openRes.value("snapshot", "");
     EXPECT_NE(snap.find("[g1e1] link \"Article Alpha\" -> https://example.com/post/1"), std::string::npos);
     EXPECT_EQ(snap.find("[g1e2]"), std::string::npos);
     EXPECT_NE(snap.find("[g1e3] button \"Upvote\""), std::string::npos);
     EXPECT_NE(snap.find("[g1e5] button \"Upvote\""), std::string::npos);
-    EXPECT_EQ(snap.find("[g1e6]"), std::string::npos);
+    EXPECT_NE(snap.find("[g1e6] button \"Upvote\" in \"Article Delta\""), std::string::npos);
 
     // Non-destructive click & type auto-approved by unified browser_site grant (confirmCalls stays 1).
     auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});
@@ -3747,6 +3744,7 @@ struct RefusalRig {
     std::string button;                               // also on the page, as g1e4
     gaia::json control;                               // also on the page, as g1e9
     bool alwaysAllow = false;                         // the user picks "Always allow" on every card that offers it
+    std::string buttonContext;                        // the words around it
     std::atomic<int> acts{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     gaia::json readReply = gaia::json::object();      // added to the reply for reading the page
@@ -3812,7 +3810,7 @@ struct RefusalRig {
                 {"elements", gaia::json::array({link("g1e1", "Admin", "http://localhost:8765/"),
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
-            if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}});
+            if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}, {"context", buttonContext}});
             if (control.is_object()) {
                 gaia::json el = control;
                 el["ref"] = "g1e9";
@@ -3922,6 +3920,7 @@ TEST(BrowserPaneRefusalTest, AddressThePaneWouldRefuseIsNeverPutToTheUser) {
     refused("browser_open", {{"url", "http://127.0.0.1:8765/"}}, "Use another port");
     refused("browser_open", {{"url", "localhost:8765"}}, "Use another port");
     refused("browser_open", {{"url", "file:///C:/site/index.html"}}, "Serve the folder");
+    EXPECT_EQ(rig.run("browser_open", {{"url", "file:///C:/site/index.html"}}).value("error", "").find("file://"), std::string::npos);
     refused("browser_open", {{"url", "ftp://example.com/"}}, "http");
     refused("browser_browse", {{"goal", "read it"}, {"start_url", "http://localhost:8765/"}}, "Use another port");
     refused("browser_wait_for_login", {{"url", "http://localhost:8765/"}}, "Use another port");
@@ -4122,6 +4121,17 @@ TEST(BrowserPaneRiskyActionTest, EnterAsksOnAPageItCouldOrderOn) {
     }
 }
 
+TEST(BrowserPaneActOnceTest, DifferentProductsInTheSamePlaceAreNotARepeat) {
+    RefusalRig rig;
+    rig.button = "Add to cart";
+    for (int i = 1; i <= 4; ++i) {
+        rig.buttonContext = "Product " + std::to_string(i);
+        rig.run("browser_snapshot", gaia::json::object());
+        EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e4"}}).value("status", ""), "ok") << i;
+    }
+    EXPECT_EQ(rig.acts, 4);
+}
+
 TEST(BrowserPaneActOnceTest, AClickAnUnsavedPageHeldUpIsStillReportedAsDone) {
     RefusalRig rig;
     ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
@@ -4168,6 +4178,20 @@ TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {
     std::string last;
     for (int i = 1; i <= 3; ++i) {
         rig.pageText = "12:00:0" + std::to_string(i);
+        last = rig.run("browser_click", {{"ref", "g1e4"}}).value("status", "");
+    }
+    EXPECT_EQ(last, "error");
+    EXPECT_EQ(rig.acts, 2);
+}
+
+TEST(BrowserPaneActOnceTest, AStockCountBesideTheButtonDoesNotAllowAThirdOrder) {
+    RefusalRig rig;
+    rig.button = "Buy now";
+    rig.buttonContext = "Lamp, 9 left";
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    std::string last;
+    for (int i = 1; i <= 3; ++i) {
+        rig.buttonContext = "Lamp, " + std::to_string(9 - i) + " left";
         last = rig.run("browser_click", {{"ref", "g1e4"}}).value("status", "");
     }
     EXPECT_EQ(last, "error");
