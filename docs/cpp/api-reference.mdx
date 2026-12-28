@@ -24,6 +24,8 @@ GAIA retries connection failures, unreadable replies and HTTP 408, 409, 425, 429
 
 A damaged stream can be retried if no answer text or file draft has appeared. GAIA discards unfinished calls. If the retries run out after a tool succeeded this turn, GAIA can ask once for a closing answer with tools disabled. An unattended run can also retry a cut-off answer because nobody has seen the text.
 
+If a streaming request ends with `stop` or `tool_calls` but no text or usable calls, GAIA retries immediately up to `min(llmRetries, 2)` times, even when the server returns a single JSON body. An unfinished empty reply gets the usual waits. For a non-streaming request or a reply left empty after removing `<think>` blocks, the agent asks once more and stops with `stop_reason: "empty"` on a second empty answer.
+
 The return value on LLM failure:
 ```json
 {

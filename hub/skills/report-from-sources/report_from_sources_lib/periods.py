@@ -621,11 +621,13 @@ def select_periods(
         ], []
     by_label = {p.label: p for p in ordered}
     picked, missing = [], []
+    years_only = all(item.freq == "A" for item in spec.items)
     for item in spec.items:
         if item.label in by_label:
             picked.append(by_label[item.label])
-        elif item.freq == "A":
-            # "2025" against a quarterly axis means the periods inside 2025.
+        elif years_only:
+            # "2025" can select the quarters in that year. An explicit list
+            # such as "2025Q1, 2025" asks for the actual total as well.
             inside = [p for p in ordered if p.year == item.year and p.freq != "A"]
             picked.extend(inside)
             if not inside:

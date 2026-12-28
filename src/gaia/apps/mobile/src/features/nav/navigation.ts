@@ -26,7 +26,12 @@ export function openNewChat(router: Navigator): void {
 
 export function activeChatId(pathname: string): string | null {
     const match = /^\/chat\/([^/]+)\/?$/.exec(pathname);
-    return match ? decodeURIComponent(match[1]) : null;
+    if (!match) return null;
+    try {
+        return decodeURIComponent(match[1]);
+    } catch {
+        return null; // Malformed percent-encoding names no chat.
+    }
 }
 
 /** The running chats as the drawer's dots read them; one blocked on a prompt is also awaiting. */
