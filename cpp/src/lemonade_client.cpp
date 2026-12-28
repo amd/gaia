@@ -35,6 +35,24 @@ namespace {
 // A load goes ahead without the hardware facts after this long, when none are kept.
 constexpr double kLoadHardwareWaitSec = 4.0;
 
+// Proxies can send a sign-in page with HTTP 200 and even the original content type.
+bool startsWithHtml(const std::string& body) {
+    const size_t start = body.find_first_not_of(" \t\r\n", body.rfind("\xEF\xBB\xBF", 0) == 0 ? 3 : 0);
+    if (start == std::string::npos || body[start] != '<') return false;
+    const auto prefix = detail::lowerAscii(body.substr(start, 16));
+    return prefix.rfind("<!doctype html", 0) == 0 || prefix.rfind("<html", 0) == 0 ||
+           prefix.rfind("<head", 0) == 0 || prefix.rfind("<body", 0) == 0;
+}
+
+void rejectWebPage(const HttpResponse& response, const std::string& body, const std::string& url) {
+    const auto type = response.header("Content-Type");
+    if (detail::lowerAscii(detail::trim(type.substr(0, type.find(';')))) == "text/html" || startsWithHtml(body)) {
+        throw HttpError("The model server at " + url + " returned a web page instead of a model reply. "
+                        "Check the model server's base URL and whether a proxy requires sign-in.",
+                        url, response.status);
+    }
+}
+
 const json* findObject(const json& parent, const char* key) {
     if (!parent.is_object()) return nullptr;
     const auto it = parent.find(key);
@@ -921,7 +939,7 @@ json LemonadeClient::pullModel(const std::string& modelName, const std::string& 
     const std::string url = displayUrl() + "/pull";
     const std::string again = " Run the same command again to continue it.";
     try {
-        httpPostStreaming("/pull", body.dump(), receive, timeoutSec);
+        http_.postStreaming("/pull", body.dump(), receive, {}, timeoutSec);
     } catch (const HttpError&) {
         if (abortCheck_ && abortCheck_()) stopped = true;
         else throw;
@@ -1245,29 +1263,20 @@ std::string LemonadeClient::chatCompletions(const json& requestBody, int timeout
         return body.dump(-1, ' ', false, json::error_handler_t::replace);
     };
     const auto payload = baseUrl_ == kClaudeEndpoint ? encode(claudeRequest(requestBody)) : encode(requestBody);
-    std::string responseBody =
-        http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec).body;
+    auto response = http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec);
+    rejectWebPage(response, response.body, displayUrl() + "/chat/completions");
 
     // Lemonade returns HTTP 200 even for server-side errors -- check the body
     // before returning so all callers get a proper exception instead of a
     // malformed response.
-    throwIfErrorBody(responseBody, /*chat=*/true);
+    throwIfErrorBody(response.body, /*chat=*/true);
 
-    return responseBody;
+    return std::move(response.body);
 }
 
 // ---------------------------------------------------------------------------
 // Streaming inference
 // ---------------------------------------------------------------------------
-
-void LemonadeClient::httpPostStreaming(const std::string& path, const std::string& body,
-                                       std::function<bool(const char*, size_t)> receiver,
-                                       int timeoutSec) {
-    http_.postStreaming(
-        path, body,
-        [&receiver](const char* data, size_t len) { return receiver(data, len); },
-        {}, timeoutSec);
-}
 
 std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       StreamCallback onToken,
@@ -1288,7 +1297,8 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     // Without this a streamed reply carries no token counts at all.
     if (!body.contains("stream_options")) body["stream_options"] = {{"include_usage", true}};
 
-    SseParser parser(onToken);
+    SseParser parser(std::move(onToken));
+    parser.setStopOnMalformed(true);
     if (reasoningCallback_) parser.setReasoningCallback(reasoningCallback_);
     if (toolCallCallback_) parser.setToolCallCallback(toolCallCallback_);
     std::string rawBytes;
@@ -1302,7 +1312,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     bool tooLarge = false;
     bool flooded = false;
 
-    httpPostStreaming(
+    const auto response = http_.postStreaming(
         "/chat/completions",
         body.dump(-1, ' ', false, json::error_handler_t::replace),
         [&](const char* data, size_t len) -> bool {
@@ -1312,6 +1322,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                 return false;
             }
             rawBytes.append(data, len);
+            if (rawBytes.size() - len < 64 && startsWithHtml(rawBytes)) return false;
             const bool more = parser.feed(data, len);
             if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
                 flooded = true;
@@ -1327,13 +1338,14 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             }
             return more;
         },
-        silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
+        {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
     );
 
     if (abortCheck_ && abortCheck_() && !parser.done()) {
         throw std::runtime_error("Stream stopped: the request was cancelled.");
     }
     const std::string url = displayUrl() + "/chat/completions";
+    rejectWebPage(response, rawBytes, url);
     if (stalled) {
         throw HttpError("POST " + url + " streaming failed: the model server sent no new output for " +
                             std::to_string(patience.count()) +
@@ -1371,14 +1383,13 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
         }
         throwServerError(event, /*chat=*/true);
     }
+    const auto incomplete = [&](const std::string& problem) {
+        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, parser.reportedUsage());
+    };
     if (parser.malformedEventCount() > 0) {
-        throw std::runtime_error(
-            std::to_string(parser.malformedEventCount()) +
-            " streamed event(s) from " + displayUrl() +
-            "/chat/completions were not valid chat-completion JSON, so part of the "
-            "response was lost. First bad event: " + parser.firstMalformedEvent() +
-            "\n  Check that the server speaks the OpenAI streaming format, or "
-            "disable streaming (AgentConfig::streaming = false).");
+        throw incomplete(std::to_string(parser.malformedEventCount()) +
+                         " streamed event(s) were not valid chat-completion JSON, so some content was lost. "
+                         "Check that the server speaks the OpenAI streaming format.");
     }
 
     // A server that ignored "stream": true may answer with a plain JSON body.
@@ -1392,17 +1403,14 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     // is worse than failing. Deliberately fires for the tool-less overload
     // too: a truncated stream is a failed request whoever asked for it.
     if (parser.hasToolCalls() && !parser.done()) {
-        throw std::runtime_error(
-            "Stream ended before [DONE] while assembling tool_calls — the "
-            "arguments are incomplete and must not be executed. Check the "
-            "server connection and retry.");
+        throw incomplete("the stream ended before [DONE] while assembling "
+                         "tool_calls. No calls were run. Check the server connection and retry.");
     }
     // A proxy whose upstream died can still end the response cleanly.
     if ((parser.hasTokens() || parser.hasReasoning()) && !parser.finished()) {
-        throw HttpError("POST " + url + " streaming failed: the reply ended with no finish_reason and no [DONE], "
-                            "so the rest of it never arrived. Check the log of the model server, or of any "
-                            "proxy in front of it, then send the message again.",
-                        url, 0, "", false, "", TransportFailure::EndedEarly);
+        throw incomplete("the reply ended with no finish_reason and no [DONE], "
+                         "so the rest of it never arrived. Check the log of the model server, or of any "
+                         "proxy in front of it, then send the message again.");
     }
     outToolCalls = parser.toolCalls();
     return rawBytes;

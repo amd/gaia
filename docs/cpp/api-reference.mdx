@@ -64,9 +64,11 @@ from the tool registry plus a `tool_choice`, the response-format template is lef
 out of the system prompt entirely, and the model replies with
 `choices[0].message.tool_calls`. Results go back as spec-correct `role: tool`
 messages carrying `tool_call_id`, so the model sees a well-formed tool exchange.
-Parallel calls — several `tool_calls` in one response — all execute, each with its
-own reply. Streaming works too: `tool_calls` deltas are reassembled across SSE
-chunks.
+Several calls can share a response. Each gets its own result. If any call lacks
+a function name, the agent runs none of the batch and asks for a corrected call
+without adding the invalid batch to history. After three malformed replies in a
+row, it stops asking for tools. Streamed calls are reassembled across SSE
+chunks and require `[DONE]` before they can run.
 
 ### Prompt-JSON fallback
 
@@ -962,8 +964,11 @@ limit, and takes its `timeoutSec` as the longest wait for new output: answer or
 reasoning text, a piece of a tool call, or a token count higher than any before it. Keep-alive
 comments, empty events and token counts that repeat or go back don't count, and a stream that keeps producing is never cut off.
 Its `silenceSec` (0: `timeoutSec`) is the longest wait for any byte at all, keep-alives included.
-A reply that stops with neither a `finish_reason` nor `[DONE]` throws `HttpError`
-with `TransportFailure::EndedEarly`: it was cut off, not finished.
+The streaming client throws `HttpError` with `TransportFailure::EndedEarly` for
+a malformed event, a tool call missing `[DONE]`, or text that stops with neither
+a `finish_reason` nor `[DONE]`. It uses `SseParser::setStopOnMalformed(true)`
+to keep later events from reaching callbacks. Both chat methods reject an HTML
+page with `HttpError`, even if the server returned HTTP 200.
 
 ### VectorIndex
 

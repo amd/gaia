@@ -1222,6 +1222,27 @@ TEST(LemonadeClientReplyEnd, AReplyThatEndsWithoutTheServerSayingItIsFinishedIsA
     }
 }
 
+TEST(LemonadeClientReplyEnd, AWebPageIsRejectedWithoutQuotingIt) {
+    PiecewiseServer server("Text/HTML; charset=UTF-8", [](int step) -> std::optional<Piece> {
+        if (step == 0) return Piece{0, "<form>private sign-in details</form>"};
+        return std::nullopt;
+    });
+    LemonadeClient client(server.baseUrl());
+    for (bool streaming : {false, true}) {
+        SCOPED_TRACE(streaming);
+        try {
+            if (streaming) client.chatCompletionsStreaming(kRequest, [](const std::string&) { ADD_FAILURE(); }, 5);
+            else client.chatCompletions(kRequest, 5);
+            FAIL() << "accepted a web page as a reply";
+        } catch (const HttpError& e) {
+            EXPECT_EQ(e.status(), 200);
+            EXPECT_NE(std::string(e.what()).find("web page"), std::string::npos) << e.what();
+            EXPECT_EQ(std::string(e.what()).find("private"), std::string::npos);
+            EXPECT_TRUE(e.body().empty());
+        }
+    }
+}
+
 TEST(LemonadeClientReplyEnd, AFinishReasonOrDoneAloneIsAWholeReply) {
     const std::string finish = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
     const std::string last = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
@@ -1243,7 +1264,7 @@ TEST(LemonadeClientReplyEnd, AFinishReasonOrDoneAloneIsAWholeReply) {
 }
 
 TEST(LemonadeClientReplyEnd, APlainJsonReplyToAStreamedRequestIsReturnedAsItCame) {
-    const std::string body = R"({"choices":[{"message":{"role":"assistant","content":"hi"}}]})";
+    const std::string body = R"({"choices":[{"message":{"role":"assistant","content":"<html>hi</html>"}}]})";
     bench::MockLlmServer mock;
     mock.pushResponse(body);
     LemonadeClient client(mock.baseUrl());
