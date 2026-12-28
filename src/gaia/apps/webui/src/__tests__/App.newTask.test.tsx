@@ -728,6 +728,33 @@ describe('a new chat sent several times before it opens', () => {
         }
     });
 
+    it.each([
+        ['ask', false, 'full_access', true],
+        ['full_access', true, 'ask', false],
+    ] as const)('restores a %s draft (internet %s) under newer choices, never looser', async (mode, internet, newerMode, newerInternet) => {
+        const kept = keepInterrupted({ text: 'Review the plan', privateChat: false, files: [], choices: {
+            draftPermissionMode: mode, draftPermissionModeChosen: true, draftInternet: internet,
+            draftFolder: '/home/me/local', draftDocumentIds: [], researchOn: true,
+        } });
+        useChatStore.setState({
+            unsentDrafts: [kept], draftPermissionMode: newerMode, draftPermissionModeChosen: true,
+            draftInternet: newerInternet, draftFolder: '/home/me/newer',
+        });
+        render(<App />);
+        try {
+            await userEvent.click(await screen.findByRole('button', { name: /An earlier message was not sent/ }));
+            await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+            expect(screen.getByLabelText('Message')).toHaveValue(kept.text);
+            const merged = { draftPermissionMode: 'ask', draftInternet: false, draftFolder: '/home/me/newer' };
+            expect(useChatStore.getState()).toMatchObject(merged);
+            expect(researchOn(useChatStore.getState(), null)).toBe(true);
+            // A restart brings back what the screen showed.
+            expect(interruptedDrafts().find((item) => item.text === kept.text)?.choices).toMatchObject(merged);
+        } finally {
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+        }
+    });
+
     it('waits for an unrelated page selection to be removed before recovery', async () => {
         let fail!: () => void;
         mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
@@ -1407,6 +1434,77 @@ describe('a private new chat', () => {
         expect(await screen.findByRole('button', { name: 'Turn off private chat' })).toHaveAttribute('data-private', 'true');
         // The next new chat starts non-private again.
         expect(useChatStore.getState().draftPrivate).toBe(false);
+    });
+
+    it('sends a first message after you leave before its chat opens, without saving it in the queue', async () => {
+        let created!: () => void;
+        const older = session({ id: 'older', agent_type: 'gaia' });
+        const first = session({ id: 'private-left', title: 'Party', private: true, message_count: 0, agent_type: 'gaia' });
+        mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => { created = () => resolve(first); }));
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            render(<App />);
+            await pickFromAddMenu('Private chat');
+            await sendFirstMessage('plan the surprise party');
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+            await userEvent.click(await screen.findByRole('button', { name: older.title }));
+            await act(async () => created());
+            await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+            expect(mocked.sendMessageStream.mock.calls[0].slice(0, 2)).toEqual([first.id, 'plan the surprise party']);
+            expect(writes).toHaveBeenCalledWith('gaia-chat-message-queues', '{}');
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('surprise party'));
+        } finally {
+            writes.mockRestore();
+        }
+    });
+
+    it('sends a follow-up entered with Enter when the reply ends, without saving it in the queue', async () => {
+        let created!: () => void;
+        const first = session({ id: 'private-follow-up', title: 'Party', private: true, message_count: 0, agent_type: 'gaia' });
+        mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => { created = () => resolve(first); }));
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            render(<App />);
+            await pickFromAddMenu('Private chat');
+            await sendFirstMessage('plan the surprise party');
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+            await userEvent.type(screen.getByLabelText('Message'), 'and a secret cake{Enter}');
+            await act(async () => created());
+            await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+            await userEvent.type(screen.getByLabelText('Message'), 'then secret music{Enter}');
+            expect(useChatStore.getState().messageQueues[first.id]?.map((m) => m.text)).toEqual(['and a secret cake', 'then secret music']);
+            expect(screen.getByText(/^Waiting only in this window\./)).toBeVisible();
+            const reply = mocked.sendMessageStream.mock.calls[0][2];
+            await act(async () => reply.onDone({ type: 'done', message_id: 7, content: 'Planned.' } as never));
+            await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledTimes(2));
+            expect(mocked.sendMessageStream.mock.calls[1].slice(0, 2)).toEqual([first.id, 'and a secret cake']);
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/surprise party|secret/));
+        } finally {
+            writes.mockRestore();
+        }
+    });
+
+    it('takes waiting messages off disk when their chat turns private, and saves them again after', () => {
+        const chat = session({ id: 'turned-private' });
+        const store = useChatStore.getState();
+        const saved = () => localStorage.getItem('gaia-chat-message-queues');
+        store.setSessions([chat]);
+        store.updateQueue(chat.id, () => [{ id: 1, text: 'still waiting', state: 'queued' }]);
+        expect(saved()).toContain('still waiting');
+        store.updateSessionInList(chat.id, { private: true });
+        expect(saved()).toBe('{}');
+        expect(useChatStore.getState().messageQueues[chat.id]).toHaveLength(1);
+        store.updateSessionInList(chat.id, { private: false });
+        expect(saved()).toContain('still waiting');
+        // The list can be the first to say so, as after a restart.
+        store.setSessions([{ ...chat, private: true }]);
+        expect(saved()).toBe('{}');
+        // Gone from a later list, it still isn't saved.
+        store.setSessions([]);
+        store.updateQueue(chat.id, (q) => [...q, { id: 2, text: 'one more', state: 'queued' }]);
+        expect(saved()).toBe('{}');
+        store.updateQueue(chat.id, () => []);
     });
 
     it('is not private unless the toggle is on', async () => {

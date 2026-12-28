@@ -417,6 +417,7 @@ const messages: Messages = {
     'composer.queueTitle': 'Einreihen, um sie nach dieser Antwort zu senden (Eingabe)',
     'queue.count': '{n} in der Warteschlange',
     'queue.afterReply': 'Nach dieser Antwort',
+    'queue.windowOnly': 'Wartet nur in diesem Fenster. Was beim Schließen noch nicht gesendet ist, geht verloren.',
     'queue.listAria': 'Nachrichten, die auf das Senden warten',
     'queue.sending': 'Wird der laufenden Antwort hinzugefügt…',
     'queue.delivered': 'Der laufenden Antwort hinzugefügt. GAIA liest sie beim nächsten Schritt.',

@@ -154,10 +154,22 @@ const QUEUES_KEY = 'gaia-chat-message-queues';
 const QUEUES_RETURNING_KEY = 'gaia-chat-queues-returning-to-draft';
 // If saving Stop fails, don't put that chat's sendable queue back on disk.
 const memoryOnlyQueues = new Set<string>();
+// Remembered, so a private chat missing from a later list still isn't saved.
+const privateChats = new Set<string>();
 
-function writeQueues(queues: Record<string, QueuedMessage[]>): void {
-    const saved = Object.fromEntries(Object.entries(queues).filter(([id]) => !memoryOnlyQueues.has(id)));
+/** Save the queues of all but private chats, whose messages wait in this window only. */
+function writeQueues(queues: Record<string, QueuedMessage[]>, sessions: Session[]): void {
+    for (const s of sessions) {
+        if (s.private) privateChats.add(s.id);
+        else privateChats.delete(s.id);
+    }
+    const saved = Object.fromEntries(Object.entries(queues).filter(([id]) => !memoryOnlyQueues.has(id) && !privateChats.has(id)));
     writePref(QUEUES_KEY, JSON.stringify(saved));
+}
+
+/** A waiting queue comes off disk when its chat turns private, and is saved again when that ends. */
+function savePrivacy(queues: Record<string, QueuedMessage[]>, sessions: Session[]): void {
+    if (sessions.some((s) => queues[s.id] && !!s.private !== privateChats.has(s.id))) writeQueues(queues, sessions);
 }
 
 function readQueuesReturningToDraft(): string[] {
@@ -202,16 +214,24 @@ export function draftChoices(): DraftChoices {
     };
 }
 
-/** Restore the original request and its restrictions in one store update. */
+/** Strictest first. */
+const MODE_ORDER: PermissionMode[] = ['ask', 'auto', 'workspace', 'full_access'];
+
+/** Restore the original request and its restrictions in one store update, under any choices made since. */
 export function restoreDraftChoices(choices: DraftChoices, privateChat: boolean) {
-    const { researchOn: enabled, ...options } = choices;
     useChatStore.setState((s) => {
-        const research = { ...s.research };
-        if (enabled) research[NEW_CHAT_RESEARCH] = true;
-        else delete research[NEW_CHAT_RESEARCH];
+        // Only a mode the user picked may be looser than the current one, and never than a newer pick.
+        const keep = choices.draftPermissionModeChosen && !s.draftPermissionModeChosen;
+        const mode = keep || MODE_ORDER.indexOf(choices.draftPermissionMode) < MODE_ORDER.indexOf(s.draftPermissionMode)
+            ? choices.draftPermissionMode : s.draftPermissionMode;
         return {
-            ...options, research, draftPrivate: privateChat || s.draftPrivate,
-            draftPermissionMode: options.draftPermissionModeChosen ? options.draftPermissionMode : s.defaultPermissionMode,
+            draftPermissionMode: mode,
+            draftPermissionModeChosen: s.draftPermissionModeChosen || choices.draftPermissionModeChosen || mode !== s.defaultPermissionMode,
+            draftFolder: s.draftFolder ?? choices.draftFolder,
+            draftDocumentIds: s.draftDocumentIds.length ? s.draftDocumentIds : choices.draftDocumentIds,
+            draftInternet: s.draftInternet && choices.draftInternet,
+            draftPrivate: privateChat || s.draftPrivate,
+            research: choices.researchOn ? { ...s.research, [NEW_CHAT_RESEARCH]: true } : s.research,
         };
     });
 }
@@ -625,7 +645,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             const messageQueues = { ...state.messageQueues };
             if (after.length) messageQueues[sessionId] = after;
             else delete messageQueues[sessionId];
-            writeQueues(messageQueues);
+            writeQueues(messageQueues, state.sessions);
             return { messageQueues };
         }),
     queueHolds: {},
@@ -647,7 +667,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const saved = writePref(QUEUES_RETURNING_KEY, JSON.stringify(queuesReturningToDraft));
         if (returning && !saved) {
             memoryOnlyQueues.add(sessionId);
-            writeQueues(state.messageQueues);
+            writeQueues(state.messageQueues, state.sessions);
         } else {
             memoryOnlyQueues.delete(sessionId);
         }
@@ -655,11 +675,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return saved;
     },
     setSessions: (sessions) =>
-        set((state) => ({
+        set((state) => {
+            savePrivacy(state.messageQueues, sessions);
             // Filter out any sessions that are pending backend deletion so poll
             // results don't resurrect sessions the user already deleted.
-            sessions: sessions.filter((s) => !state.pendingDeleteIds.includes(s.id)),
-        })),
+            return { sessions: sessions.filter((s) => !state.pendingDeleteIds.includes(s.id)) };
+        }),
     // Opening a chat leaves Memory and closes Scheduled tasks.
     setCurrentSession: (id) => set(id
         ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false }
@@ -678,7 +699,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (state.messageQueues[id]) {
                 const messageQueues = { ...state.messageQueues };
                 delete messageQueues[id];
-                writeQueues(messageQueues);
+                writeQueues(messageQueues, state.sessions);
                 next.messageQueues = messageQueues;
             }
             if (state.queueHolds[id]) {
@@ -710,9 +731,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (Object.keys(patch).length) set(patch);
     },
     updateSessionInList: (id, updates) =>
-        set((state) => ({
-            sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...updates } : s)),
-        })),
+        set((state) => {
+            const sessions = state.sessions.map((s) => (s.id === id ? { ...s, ...updates } : s));
+            savePrivacy(state.messageQueues, sessions);
+            return { sessions };
+        }),
     addPendingDelete: (id) =>
         set((state) => ({
             pendingDeleteIds: [...state.pendingDeleteIds, id],

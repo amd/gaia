@@ -2200,6 +2200,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         replying={isStreaming}
                         busyRetry={!!queueHold}
                         starting={!gaiaReady}
+                        windowOnly={session?.private}
                     />
                     <Composer
                         value={input}

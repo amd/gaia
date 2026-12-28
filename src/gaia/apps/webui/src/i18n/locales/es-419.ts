@@ -418,6 +418,7 @@ const messages: Messages = {
     'composer.queueTitle': 'Ponerlo en cola para enviarlo cuando termine esta respuesta (Enter)',
     'queue.count': '{n} en cola',
     'queue.afterReply': 'Después de esta respuesta',
+    'queue.windowOnly': 'En espera solo en esta ventana. Lo que no se haya enviado al cerrarla se pierde.',
     'queue.listAria': 'Mensajes esperando para enviarse',
     'queue.sending': 'Agregando a la respuesta en curso…',
     'queue.delivered': 'Agregado a la respuesta en curso. GAIA lo lee en su siguiente paso.',

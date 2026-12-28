@@ -435,6 +435,7 @@ const messages: Messages = {
     // Messages typed while GAIA answers, above the composer
     'queue.count': 'في الانتظار ({n})',
     'queue.afterReply': 'بعد هذا الرد',
+    'queue.windowOnly': 'في الانتظار في هذه النافذة فقط. ما لم يُرسَل عند إغلاقها يضيع.',
     'queue.listAria': 'رسائل تنتظر الإرسال',
     'queue.sending': 'جارٍ إضافتها إلى الرد الجاري…',
     'queue.delivered': 'أُضيفت إلى الرد الجاري. يقرؤها GAIA في خطوته التالية.',

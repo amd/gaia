@@ -190,7 +190,8 @@ The message box works from the moment it appears, in a new chat or an open one.
 Press Enter while GAIA is still starting and the message waits above the box,
 marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes
 it back into the box and **Remove** drops it. It is still there if the window
-reloads or GAIA restarts while it waits. If GAIA can't start, the message stays
+reloads or GAIA restarts while it waits, except in a private chat,
+where closing or reloading the window loses it. If GAIA can't start, the message stays
 and the bar at the top says why. The **+** menu turns on once GAIA is ready.
 
 </Accordion>
@@ -217,7 +218,8 @@ chats before the reply finishes.
 
 Each chat keeps its own queue. Switch to another chat and the queued messages
 still go out when their chat's reply ends, and the chat list shows how many are
-waiting. They survive a reload of the app too. A message that can't be sent
+waiting. They survive a reload of the app too, except in a
+private chat. A message that can't be sent
 stays in the queue marked **Not sent**, with the reason and **Send again**, and
 the messages after it wait so the order holds. Deleting a chat deletes its
 queued messages when the delete commits; they stay queued through the
@@ -450,9 +452,13 @@ You can switch **Private** on or off without losing the text in the message box.
 Once you make a draft private, GAIA keeps it in this window only. You can
 switch chats and come back to it. Closing or reloading the window loses that
 unsent draft, even if you turned **Private** back off. Send or clear it to
-start a new draft with the current setting. Messages you already queued still
-follow the queue rules above. If you left before a private
+start a new draft with the current setting. If you left before a private
 chat could open, a failed message stays hidden until you choose to review it.
+
+Messages waiting in a private chat's queue still go out on their own, but they
+aren't saved. A note under them says they wait only in this window: close or
+reload it, and any that haven't been sent are lost. Turn **Private** off and
+GAIA saves the ones still waiting.
 
 <Accordion title="What the eye shows, and keeping the first message private">
 
