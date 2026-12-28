@@ -321,7 +321,7 @@ func (m Model) Outcome() (kind, detail string) {
 // them can still forward their ticks and status reads.
 func IsMsg(msg tea.Msg) bool {
 	switch msg.(type) {
-	case loadedMsg, appliedMsg, startedMsg, statusMsg, tickMsg, gpuMsg, cancelledMsg, removedMsg, redownloadMsg:
+	case loadedMsg, appliedMsg, startedMsg, statusMsg, tickMsg, gpuMsg, cancelledMsg, removedMsg, redownloadMsg, computerUseLoaded:
 		return true
 	}
 	return false
@@ -462,8 +462,16 @@ func (m Model) statusCmd() tea.Cmd {
 
 // Update applies one message.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+	if loaded, ok := msg.(computerUseLoaded); ok {
+		if m.cu.loading && loaded.step == m.opts.ComputerUse {
+			loaded.state.changed = m.cu.changed
+			m.cu = loaded.state
+			return m.startComputerUseCheck(nil)
+		}
+		return m, nil
+	}
 	m, cmd := m.update(msg)
-	return m.loadComputerUse(), cmd
+	return m.startComputerUseCheck(cmd)
 }
 
 func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
@@ -750,11 +758,18 @@ func (m Model) save() (Model, tea.Cmd) {
 	}, m.tickCmd())
 }
 
-// applyChoices saves the chat model, the model that reads images, then which
-// of setup's models to skip, against the plan those choices produced.
+// applyChoices saves a changed search download first so the chat choice
+// sees its actual memory cost, then saves vision and any remaining skips.
 func applyChoices(api setupapi.API, plan setupapi.Plan, sel selection, ackChat bool) appliedMsg {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*callTimeout)
 	defer cancel()
+	if r, changed := sel.searchChange(); changed && !sel.cloud {
+		p, err := api.Skip(ctx, r.id, !sel.ticked[r.id])
+		if err != nil {
+			return appliedMsg{plan: plan, err: err}
+		}
+		plan = p
+	}
 	if !sel.cloud && sel.chat != "" && !sameID(sel.chat, plan.ChatModel.ID) {
 		p, ack, err := api.ChooseChat(ctx, sel.chat, ackChat)
 		if err != nil || ack != nil {
@@ -801,6 +816,11 @@ func applyChoices(api setupapi.API, plan setupapi.Plan, sel selection, ackChat b
 
 func (m Model) applied(msg appliedMsg) (Model, tea.Cmd) {
 	m.busy = ""
+	if msg.err != nil || msg.ack != nil {
+		// A preceding skip or chat choice may already be saved. Keep the
+		// user's edits, but compare their next submission to that saved plan.
+		m = m.withPlan(msg.plan, true)
+	}
 	if msg.err != nil {
 		m.note = "Could not save your choices: " + msg.err.Error()
 		return m, nil
@@ -824,6 +844,11 @@ func (m Model) applied(msg appliedMsg) (Model, tea.Cmd) {
 		m.sel.chat = chat
 	}
 	m.sel.applyVision()
+	// The server may have revised the estimate after a change to search.
+	if r, ok := m.sel.noFit(m.ackedFit); ok {
+		m.ask, m.askRow = askNoFit, r
+		return m, nil
+	}
 	if m.opts.Mode == ModeFirstRun && m.gpuStepShown() && !m.gpuDone {
 		m.scr = scrGPU
 		return m, nil

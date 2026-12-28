@@ -100,6 +100,84 @@ func finish(t *testing.T, h *harness) FinishedMsg {
 	return FinishedMsg{}
 }
 
+func TestComputerUseChecksTheCallerOnceOutsideReadyRedraws(t *testing.T) {
+	_, step, _ := personAtThisPC(t, computeruse.Off)
+	probes := 0
+	computeruse.Ancestors = func() ([]computeruse.Process, error) {
+		probes++
+		return nil, nil
+	}
+	m := New(nil, Options{Mode: ModeFirstRun, ComputerUse: step})
+	m.scr, m.sel.chat = scrReady, fullChatModel
+	m, check := m.startComputerUseCheck(nil)
+	if check == nil || probes != 0 {
+		t.Fatalf("expected a deferred check, got %d probes", probes)
+	}
+	if _, retry := m.startComputerUseCheck(nil); retry != nil {
+		t.Fatal("a second check was scheduled while the first was pending")
+	}
+	if _, open := m.computerUseOfferLines(80); open {
+		t.Fatal("the prompt opened before the eligibility check")
+	}
+	result := check()
+	if !IsMsg(result) {
+		t.Fatal("first-run setup would drop the eligibility check before Ready could display it")
+	}
+	m, _ = m.Update(result)
+	for i := 0; i < 100; i++ {
+		if _, open := m.computerUseOfferLines(70 + i%3); !open {
+			t.Fatal("a checked offer disappeared")
+		}
+	}
+	if probes != 1 {
+		t.Fatalf("checked the process tree %d times during redraws", probes)
+	}
+}
+
+func TestEligibilityRecheckedWhenTheModelChangesDuringSetup(t *testing.T) {
+	_, step, _ := personAtThisPC(t, computeruse.Off)
+	computeruse.KeysCanBeInjected = func() bool { return true }
+	for _, pending := range []bool{false, true} {
+		m := New(nil, Options{Mode: ModeFirstRun, ComputerUse: step})
+		m.scr, m.sel.chat = scrReady, compactChatModel
+		m, check := m.startComputerUseCheck(nil)
+		first := check()
+		if !pending {
+			m, _ = m.Update(first)
+		}
+		m.sel.chat = fullChatModel
+		m, check = m.startComputerUseCheck(nil)
+		if pending {
+			m, check = m.Update(first)
+		}
+		if _, open := m.computerUseOffer(); open || check == nil {
+			t.Fatalf("pending=%v: no fresh check after model change", pending)
+		}
+		m, _ = m.Update(check())
+		if line, open := m.computerUseOffer(); open || !strings.Contains(line, "control API") {
+			t.Fatalf("pending=%v: unexpected offer %q", pending, line)
+		}
+	}
+}
+
+func TestSavedAccessSkipsProbeAndRevokedAccessRequiresConfirmation(t *testing.T) {
+	store, step, switches := personAtThisPC(t, computeruse.Apps)
+	probes := 0
+	computeruse.Ancestors = func() ([]computeruse.Process, error) {
+		probes++
+		return nil, nil
+	}
+	m := NewComputerUse(*step, fullChatModel, Motion{})
+	if probes != 0 {
+		t.Fatalf("already enabled, checked caller %d times", probes)
+	}
+	store.level = computeruse.Off
+	m = m.openComputerUse().chooseComputerUse(computeruse.System)
+	if m.cu.asking != computeruse.System || store.level != computeruse.Off || len(store.saves) != 0 || len(*switches) != 0 {
+		t.Fatal("turning off access in another session must invalidate the cached permission")
+	}
+}
+
 func TestSkippingTheStepLeavesComputerUseOff(t *testing.T) {
 	h, store, switches := computerUseStepRig(t, computeruse.Off, nil)
 	h.expect("Optional: GAIA can change this PC's settings for you (computer use). It is off.")
@@ -185,8 +263,7 @@ func TestTheStepIsUnavailableWhereAProgramCouldType(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h, store, switches := computerUseStepRig(t, computeruse.Off, nil)
-			block()
+			h, store, switches := computerUseStepRig(t, computeruse.Off, func(*ComputerUseStep) { block() })
 			h.expect("Optional: computer use is off and can't be turned on here.")
 			h.expect("can turn computer use on")
 			h.expectNot("c computer use")
@@ -412,7 +489,8 @@ func TestAFirstLaunchOffersTheStepOnlyWhereItCouldBeTurnedOn(t *testing.T) {
 			if c.prep != nil {
 				c.prep(step)
 			}
-			show, note := OfferComputerUse(*step, c.model)
+			panel, note := OfferComputerUse(*step, c.model, Motion{})
+			show := panel != nil
 			if show != c.show {
 				t.Errorf("show = %v, want %v", show, c.show)
 			}

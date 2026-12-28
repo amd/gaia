@@ -20,7 +20,7 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Show, turn on or turn off GAIA's control of this PC",
     )
     actions = parser.add_subparsers(
-        dest="computer_use_action", help="Computer-use action to perform"
+        dest="computer_use_action", required=True, help="Computer-use action to perform"
     )
     actions.add_parser(
         "status", help="Show whether computer use is on, and at what level"
@@ -50,7 +50,7 @@ def handle(args) -> int:
     from gaia.computer.providers import supported
     from gaia.computer.store import saved_store
 
-    action = getattr(args, "computer_use_action", None) or "status"
+    action = args.computer_use_action
     store = saved_store()
     gate = Gate(store)
 

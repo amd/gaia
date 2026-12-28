@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -277,6 +278,110 @@ def test_a_server_whose_owner_exited_is_stopped(running_server):
     record(gone.pid, 1.0)
     _stop_embedded()
     assert kills == [_SERVER_PID]
+
+
+@pytest.mark.parametrize("status,started", [("zombie", 500.0), ("dead", None)])
+def test_daemon_stop_can_finish_after_an_unreaped_owner_exits(
+    running_server, monkeypatch, status, started
+):
+    """On Linux an exited daemon can still have its pid and creation time."""
+    from types import SimpleNamespace
+
+    import psutil
+
+    from gaia.daemon import instance
+
+    owner = os.getpid() + 1
+    proc = SimpleNamespace(create_time=lambda: 500.0, status=lambda: status)
+    monkeypatch.setattr(instance, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: pid == owner)
+    monkeypatch.setattr(psutil, "Process", lambda pid: proc)
+    record, kills = running_server
+    record(owner, started)
+
+    assert daemon_client.wait_until_gone(SimpleNamespace(pid=owner), timeout=0)
+    _stop_left_running()
+    assert kills == [_SERVER_PID]
+
+
+@pytest.fixture
+def uncollected_owner():
+    """An exited daemon its parent never collected: a zombie on Linux and macOS,
+    as in a container with no init process. Returns (pid, start time)."""
+    import psutil
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.readline()"],
+        stdin=subprocess.PIPE,
+    )
+    try:
+        started = psutil.Process(proc.pid).create_time()
+        proc.stdin.close()
+        # Not wait() or poll(): either would collect it.
+        deadline = time.monotonic() + 30
+        while singleton.pid_alive(proc.pid):
+            assert time.monotonic() < deadline, "the stand-in daemon did not exit"
+            time.sleep(0.05)
+        yield proc.pid, started
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=30)
+
+
+@pytest.mark.parametrize("stop", _STOP_PATHS, ids=lambda f: f.__name__)
+def test_a_server_whose_exited_owner_was_never_collected_is_stopped(
+    running_server, uncollected_owner, stop
+):
+    record, kills = running_server
+    record(*uncollected_owner)
+    stop()
+    assert kills == [_SERVER_PID]
+
+
+@pytest.mark.parametrize("started_known", [True, False])
+def test_a_daemon_reported_stopped_is_never_a_live_owner(
+    owner_process, monkeypatch, started_known
+):
+    """`gaia daemon stop` says "stopped" on pid_alive's word."""
+    import psutil
+
+    pid = owner_process.pid
+    started = psutil.Process(pid).create_time() if started_known else None
+    assert singleton.owner_alive(pid, started) is True
+    monkeypatch.setattr(singleton, "pid_alive", lambda _pid: False)
+    assert singleton.owner_alive(pid, started) is False
+
+
+def test_daemon_stop_finishes_the_server_of_an_uncollected_daemon(
+    running_server, uncollected_owner, monkeypatch, capsys
+):
+    """It once said "stopped", then "still running", about the same daemon."""
+    from types import SimpleNamespace
+
+    from gaia import cli
+
+    pid, started = uncollected_owner
+    record, kills = running_server
+    record(pid, started)
+    inst = SimpleNamespace(pid=pid)
+    # Alive for the first look, exited once it has been asked to stop.
+    looks = iter([True])
+    real_pid_alive = singleton.pid_alive
+    monkeypatch.setattr("gaia.daemon.instance.read_instance", lambda *a: inst)
+    monkeypatch.setattr("gaia.daemon.instance.remove_instance", lambda **k: None)
+    monkeypatch.setattr(
+        "gaia.daemon.instance.pid_alive",
+        lambda p: next(looks, None) or real_pid_alive(p),
+    )
+    monkeypatch.setattr(daemon_client, "request_shutdown", lambda _inst: True)
+
+    cli._handle_daemon_stop()
+
+    out = capsys.readouterr().out
+    assert kills == [_SERVER_PID]
+    assert f"GAIA daemon stopped (pid {pid})" in out
+    assert "GAIA's Lemonade Server stopped" in out
+    assert "still running" not in out
 
 
 def test_daemon_stop_with_only_gaia_daemon_home_set_touches_nothing(

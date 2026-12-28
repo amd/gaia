@@ -4,6 +4,7 @@
 package computeruse
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/amd/gaia/tui/internal/client"
 )
 
 const (
@@ -103,13 +106,26 @@ func msysStarter(pid uint32) (uint32, error) {
 	if !found {
 		return 0, nil
 	}
-	ps := exec.Command(filepath.Join(folder, "ps.exe"), "-el")
-	ps.WaitDelay = 20 * time.Second
-	table, err := ps.Output()
+	pathPS := filepath.Join(folder, "ps.exe")
+	table, err := listProcesses(5*time.Second, pathPS, "-el")
 	if err != nil {
-		return 0, fmt.Errorf("a shell has no parent, and %s did not say why: %w", ps.Path, err)
+		return 0, fmt.Errorf("a shell has no parent, and %s did not say why: %w", pathPS, err)
 	}
 	return msysParent(string(table), pid)
+}
+
+// CommandContext stops a stuck ps itself. WaitDelay bounds any pipes still
+// open after exit, for example when a child inherited the output handle.
+func listProcesses(timeout time.Duration, program string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ps := exec.CommandContext(ctx, program, args...)
+	ps.WaitDelay = time.Second
+	table, err := client.OutputInJob(ps)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return table, err
 }
 
 // describe is one process of the table, with its command line when that decides what it is.

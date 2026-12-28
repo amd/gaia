@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Both agents share one memory, so the Memory page is the same whichever is
- * selected. Only goals stay with the Python agent, which runs them.
+ * Native memory and goals remain available when a backend upgrades from the
+ * legacy agent name. The reported capabilities determine which tools to show.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,7 +59,7 @@ async function open() {
     await screen.findByText('Sister Odalys lives in Trondheim');
 }
 
-describe('Memory page with gaiacpp selected', () => {
+describe('Memory page on gaiacpp', () => {
     it('shows the one shared memory with no line about separate memories', async () => {
         await open();
 
@@ -79,14 +79,15 @@ describe('Memory page with gaiacpp selected', () => {
 
         fireEvent.click(screen.getByRole('tab', { name: /Profile setup/ }));
         expect(screen.getByRole('button', { name: /Start Scan/i })).toBeInTheDocument();
-        expect(screen.queryByText(/isn't available while Fast and light/)).not.toBeInTheDocument();
+        expect(document.querySelector('.mem-store-only')).toBeNull();
 
         fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
         expect(await screen.findByRole('button', { name: 'Maintenance actions' })).toBeInTheDocument();
-        expect(screen.queryByText(/aren't available while Fast and light/)).not.toBeInTheDocument();
+        expect(document.querySelector('.mem-store-only')).toBeNull();
 
         fireEvent.click(screen.getByRole('tab', { name: /Goals/ }));
-        expect(screen.queryByText("Goals work on Full-featured's memory and aren't available while Fast and light is your agent.")).not.toBeInTheDocument();
+        expect(document.querySelector('.mem-goals-tab')).toBeVisible();
+        expect(document.querySelector('.mem-store-only')).toBeNull();
         expect(screen.getByRole('button', { name: /New goal/i })).toBeInTheDocument();
         expect(mockedApi.listGoals).toHaveBeenCalled();
         expect(mockedApi.getGoalStats).toHaveBeenCalled();
@@ -105,17 +106,18 @@ describe('Memory page with gaiacpp selected', () => {
     });
 });
 
-describe('Memory page with the Python agent selected', () => {
+describe('Memory page with the legacy agent name', () => {
     it('runs goals too', async () => {
         mockedApi.getMemoryStore.mockResolvedValue(PYTHON_MEMORY_STORE);
         await open();
 
         expect(mockedApi.listGoals).toHaveBeenCalled();
         fireEvent.click(screen.getByRole('tab', { name: /Goals/ }));
-        expect(screen.queryByText(/aren't available while Fast and light/)).not.toBeInTheDocument();
+        expect(document.querySelector('.mem-goals-tab')).toBeVisible();
+        expect(document.querySelector('.mem-store-only')).toBeNull();
     });
 
-    it('keeps the same memories after the agent changes in Settings', async () => {
+    it('keeps the same memories if a backend starts reporting the native name', async () => {
         mockedApi.getMemoryStore.mockResolvedValue(PYTHON_MEMORY_STORE);
         await open();
 

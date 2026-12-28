@@ -56,6 +56,10 @@ EXACT_TEXT_ARG = "_exact_text"
 #: read when the prompt is built: ``{"text", "hidden_lines"}`` or ``{"unreadable"}``.
 SCRIPT_ARG = "_script"
 
+#: Prompt argument GAIA adds to a skill call that only saves new files in the
+#: chat's folders: their resolved paths. Never taken from the model.
+NEW_FILES_ARG = "_new_files"
+
 SHELL_TOOLS = frozenset({"run_shell_command", "wait_for_condition"})
 
 _FILE_WRITE_TOOLS = frozenset(
@@ -447,6 +451,7 @@ __all__ = [
     "EXECUTE",
     "EXACT_TEXT_ARG",
     "NEEDS_PERSON_ARG",
+    "NEW_FILES_ARG",
     "READ",
     "RERUN_QUESTION_ARG",
     "RISK_NOTE_ARG",

@@ -27,6 +27,9 @@ import (
 // Lemonade on loopback would otherwise be taken for GAIA's server and its
 // requests followed to the real one.
 func TestMain(m *testing.M) {
+	if os.Getenv("GAIA_TEST_SKILL_LINK_CLI") == "1" {
+		os.Exit(skillLinkCLI(os.Args[1:]))
+	}
 	home, err := os.MkdirTemp("", "gaia-chat-test-")
 	if err != nil {
 		panic(err)

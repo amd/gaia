@@ -111,7 +111,7 @@ def test_disable_saves_off_without_asking(monkeypatch):
 
 def test_status_reads_the_saved_level(capsys):
     FakeStore.level = Level.SYSTEM
-    assert computer_use_cli.handle(_args(None)) == 0
+    assert computer_use_cli.handle(_args("status")) == 0
     out = capsys.readouterr().out
     assert "Computer use: system" in out and "Action log:" in out
     assert FakeStore.saved == []
@@ -121,6 +121,10 @@ def test_the_cli_parses_both_commands():
     from gaia.cli import SOURCE_ONLY_COMMANDS, build_parser
 
     parser = build_parser()
+    with pytest.raises(SystemExit) as missing:
+        parser.parse_args(["computer-use"])
+    assert missing.value.code == 2
+    assert parser.parse_args(["computer-use", "status"]).computer_use_action == "status"
     args = parser.parse_args(["computer-use", "enable", "--level", "apps"])
     assert (args.action, args.computer_use_action, args.level) == (
         "computer-use",

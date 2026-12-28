@@ -32,45 +32,63 @@ var (
 // offerComputerUseOnce opens the step when this first launch picked its model
 // at the gate and no launch of this home has shown it. Where a person cannot
 // turn it on here, chat's first frame says why and the launch goes on.
-func (m FlagshipModel) offerComputerUseOnce() (FlagshipModel, bool) {
+func (m FlagshipModel) offerComputerUseOnce() (FlagshipModel, tea.Cmd) {
 	if m.computerUseAsked || m.chat != nil || m.pending == nil || m.pending.ID != catalog.FlagshipID ||
 		m.startupKind != chat.StartupPicked {
-		return m, false
+		return m, nil
 	}
 	m.computerUseAsked = true
 	step := computerUseStep()
 	if step == nil {
-		return m, false
+		return m, nil
 	}
 	seen, err := computerUseOfferSeen()
 	if err != nil {
 		m.say("Skipped the computer-use option: " + err.Error() + ". /computer-use shows it.")
-		return m, false
+		return m, nil
 	}
 	if seen {
-		return m, false
-	}
-	show, note := offerComputerUse(*step, m.startupModel)
-	if !show {
-		if note != "" {
-			m.say(note)
-		}
-		return m, false
-	}
-	if err := markComputerUseOfferSeen(); err != nil {
-		m.say("GAIA couldn't save that you've seen the computer-use option, so it will show again next start: " +
-			err.Error() + ". Check that ~/.gaia/config.json is writable.")
+		return m, nil
 	}
 	motion := modelsetup.Motion{}
 	if m.pfOpts.Motion != nil {
 		motion = *m.pfOpts.Motion
 	}
-	panel := modelsetup.NewComputerUse(*step, m.startupModel, motion)
+	model := m.startupModel
+	m.computerUseCheck = step
+	return m, func() tea.Msg {
+		panel, note := offerComputerUse(*step, model, motion)
+		return checkedComputerUse{step, panel, note}
+	}
+}
+
+type checkedComputerUse struct {
+	step  *modelsetup.ComputerUseStep
+	panel *modelsetup.Model
+	note  string
+}
+
+func (m FlagshipModel) finishComputerUseCheck(result checkedComputerUse) (tea.Model, tea.Cmd) {
+	if m.computerUseCheck == nil || m.computerUseCheck != result.step || !m.gateIsFor(catalog.FlagshipID) {
+		return m, nil
+	}
+	m.computerUseCheck = nil
+	if result.panel == nil {
+		if result.note != "" {
+			m.say(result.note)
+		}
+		return m.proceedFromGate()
+	}
+	if err := markComputerUseOfferSeen(); err != nil {
+		m.say("GAIA couldn't save that you've seen the computer-use option, so it will show again next start: " +
+			err.Error() + ". Check that ~/.gaia/config.json is writable.")
+	}
+	panel := *result.panel
 	if m.width > 0 && m.height > 0 {
 		panel, _ = panel.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 	}
 	m.computerUse = &panel
-	return m, true
+	return m, nil
 }
 
 // updateComputerUse routes a message while the step is on screen. The gate is

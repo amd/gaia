@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Why Lemonade could not be used, as the gaiapy status event reports it."""
+"""Why Lemonade could not be used, as the checkout reference status event reports it."""
 
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ from gaia.llm.lemonade_client import (
     LemonadeUnresponsiveError,
 )
 
-stdio = pytest.importorskip("gaiapy.stdio")
+stdio = pytest.importorskip("gaia_reference.stdio")
 
 URL = "http://127.0.0.1:13305/api/v1"
 WIRE = json.loads(

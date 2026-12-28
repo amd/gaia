@@ -41,7 +41,7 @@ func TestMain(m *testing.M) {
 		return errors.New("test: no Lemonade")
 	})
 	// Nor read this PC's saved computer-use level; the tests of the offer set their own.
-	offerComputerUse = func(modelsetup.ComputerUseStep, string) (bool, string) { return false, "" }
+	computerUseStep = func() *modelsetup.ComputerUseStep { return nil }
 	code := m.Run()
 	control.CloseLog()
 	os.RemoveAll(dir)

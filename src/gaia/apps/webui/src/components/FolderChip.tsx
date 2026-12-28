@@ -74,22 +74,28 @@ export function useDraftFolder(folder: WorkingFolder | undefined, disabled?: boo
     };
 }
 
-/** The folder a chat started in, beside the plus menu in its composer; opens the panel where it can be changed. */
+/** The folders the user gave a chat, beside the plus menu in its composer; opens the panel where they can be changed. */
 export function SessionFolderChip({ sessionId, onOpen }: { sessionId: string; onOpen: () => void }) {
+    const t = useT();
     const { env } = useSessionEnvironment(sessionId);
-    const folder = env?.folders.find((f) => f.source === 'working_folder');
+    const added = env?.folders.filter((f) => f.source === 'added' && f.kind === 'folder') ?? [];
+    const working = env?.folders.filter((f) => f.source === 'working_folder') ?? [];
+    const [folder, ...others] = [...added, ...working];
     if (!folder) return null;
     const name = baseName(folder.path);
+    const describe = (f: typeof folder) =>
+        t(f.source === 'added' ? 'folderChip.picked' : 'folderChip.worksIn', { path: f.path });
     return (
         <button
             type="button"
             className="composer-chip folder-chip"
-            title={`GAIA works in ${folder.path}`}
-            aria-label={`Working folder ${name}, show the chat's folders`}
+            title={[folder, ...others].map(describe).join('\n')}
+            aria-label={t('folderChip.show', { name: [folder, ...others].map((f) => baseName(f.path)).join(', ') })}
             onClick={onOpen}
         >
             <Folder size={13} aria-hidden="true" />
             <span className="composer-chip-label" dir="auto">{name}</span>
+            {others.length > 0 && <bdi dir="ltr">+{others.length}</bdi>}
         </button>
     );
 }

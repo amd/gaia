@@ -166,3 +166,56 @@ def test_a_process_that_is_gone_is_an_error():
     done.wait()
     with pytest.raises(psutil.NoSuchProcess):
         end_with_me(done.pid)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job object lifetime")
+def test_exited_process_with_an_open_handle_cannot_join_the_job():
+    from gaia.utils.end_with_me import _assign
+
+    with subprocess.Popen([sys.executable, "-c", ""]) as done:
+        done.wait(timeout=15)
+        with pytest.raises(psutil.NoSuchProcess) as exc:
+            _assign(done.pid)
+        assert exc.value.pid == done.pid
+
+
+@pytest.mark.parametrize("wait", [258, 0xFFFFFFFF])  # WAIT_TIMEOUT, WAIT_FAILED
+def test_windows_job_assignment_keeps_the_original_error_for_a_live_process(
+    monkeypatch, wait
+):
+    import ctypes
+    from unittest.mock import Mock
+
+    import gaia.utils.end_with_me as guard
+
+    kernel = Mock()
+    kernel.OpenProcess.return_value = 123
+    kernel.AssignProcessToJobObject.return_value = False
+    kernel.WaitForSingleObject.return_value = wait
+    monkeypatch.setattr(guard, "_job", lambda: (kernel, 456))
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    denied = PermissionError("cannot assign this process")
+    win_error = Mock(return_value=denied)
+    monkeypatch.setattr(ctypes, "WinError", win_error, raising=False)
+    with pytest.raises(PermissionError) as exc:
+        guard._assign(789)
+    assert exc.value is denied
+    win_error.assert_called_once_with(5)
+    kernel.WaitForSingleObject.assert_called_once_with(123, 0)
+    kernel.CloseHandle.assert_called_once_with(123)
+
+
+def test_windows_child_exiting_during_enumeration_does_not_drop_its_siblings(
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    import gaia.utils.end_with_me as guard
+
+    server = Mock()
+    server.children.return_value = [Mock(pid=21), Mock(pid=22)]
+    monkeypatch.setattr(guard.psutil, "Process", lambda pid: server)
+    assign = Mock(side_effect=[None, psutil.NoSuchProcess(21), None])
+    monkeypatch.setattr(guard, "_assign", assign)
+    guard._join_job(20)
+    assert [call.args[0] for call in assign.call_args_list] == [20, 21, 22]

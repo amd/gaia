@@ -35,6 +35,7 @@ from .._chat_helpers import (
     _set_provisional_title,
     _spawn_background,
     _sse,
+    eval_provider_problem,
     model_context_messages,
     refuse_unstreamed_sidecar_chat,
     stuck_producer,
@@ -132,14 +133,15 @@ async def send_message(
     session = db.get_session(request.session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    request.agent_type = flagship_only(
-        http_request, request.agent_type, session.get("agent_type") or "chat"
-    )
+    stored = session.get("agent_type") or "chat"
+    request.agent_type = flagship_only(http_request, request.agent_type, stored)
+    if problem := eval_provider_problem(request.agent_type or stored):
+        raise HTTPException(status_code=400, detail=problem)
     from .computer_use import apply_pending_restart
 
     await apply_pending_restart()
     if not request.stream:
-        refuse_unstreamed_sidecar_chat(request.agent_type)
+        refuse_unstreamed_sidecar_chat(request.agent_type, stored=stored)
     if request.replace_from is not None:
         replaced = db.get_message_record(request.session_id, request.replace_from)
         if replaced is None or replaced["role"] != "user":
@@ -514,12 +516,24 @@ async def _answer_tool_prompt(request: ToolConfirmRequest, http_request: Request
                     "once or denied."
                 ),
             )
-        if not pending_tool or grant_scope(pending_tool, pending_args) is None:
+        call_scope = grant_scope(pending_tool, pending_args) if pending_tool else None
+        if call_scope is None:
             raise HTTPException(
                 status_code=409,
                 detail=(
                     "This call has no scope narrow enough to allow always; "
                     "answer it with allow once or deny."
+                ),
+            )
+        from gaia.ui.sidecar.native_tools import is_chat_only_scope
+
+        if request.everywhere and is_chat_only_scope(call_scope.key):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This answer is kept for this chat only: it opens a folder "
+                    "outside the chat's own, or a connector's tool that can do "
+                    "something different next time."
                 ),
             )
     everywhere = always and request.everywhere
@@ -638,10 +652,7 @@ async def _confirm_relayed_tool(
     if everywhere and is_chat_only_scope(scope):
         raise HTTPException(
             status_code=409,
-            detail=(
-                "This answer opens a folder outside the chat's own, so it can be "
-                "allowed for this chat but not kept for every chat."
-            ),
+            detail="You can allow this action for this chat only.",
         )
     undo_id = None
     # A saved grant never answers a warned card, so this chat's agent needs it too.
@@ -788,7 +799,9 @@ def _permissions_view(session_id: str) -> dict:
         from gaia.agents.base import workspace_sandbox
 
         view["workspace_folders"] = list(perms.workspace_roots)
-        view["commands_ask"] = workspace_sandbox.unavailable_code()
+        view["commands_ask"] = (
+            perms.workspace_commands_ask or workspace_sandbox.unavailable_code()
+        )
     return view
 
 
@@ -797,13 +810,14 @@ def _require_workspace_ready(db: ChatDatabase, session_id: str) -> List[str]:
 
     Raises:
         HTTPException: 409 for a chat with no folders, or one whose agent runs
-            as its own program and can't take the mode (too old, or the
-            native agent).
+            as its own program and cannot take the mode.
     """
     session = db.get_session(session_id) or {}
     if session_environment.relayed(session):
         try:
-            refusal = session_environment.workspace_refusal(session.get("agent_type"))
+            refusal = session_environment.workspace_refusal(
+                session.get("agent_type"), session_id=session_id
+            )
         except session_environment.EnvironmentChangeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if refusal is not None:
@@ -837,7 +851,7 @@ async def list_permissions():
     """Every chat not in ask, or with "always allow" grants, for Settings.
 
     ``default_mode`` is the mode a new chat starts in (``full_access``, else
-    ``auto_mode``, in config).
+    ``ask_mode``, in config, else auto).
     ``saved`` lists the grants kept for every chat; an unreadable file is a 500
     that names it, never an empty list.
     """
@@ -908,11 +922,12 @@ async def remove_saved_grants(key: Optional[str] = None):
     response_model_exclude_unset=True,
 )
 async def set_default_permission_mode(body: PermissionModeRequest):
-    """Set the mode new chats start in: ``full_access`` and ``auto_mode`` in
+    """Set the mode new chats start in: ``full_access`` and ``ask_mode`` in
     ``~/.gaia/config.json``.
 
     ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
-    has no Auto and starts in ask. Chats already open keep the mode they have.
+    has no Auto and starts in accept edits, or in ask with ``ask_mode``. Chats
+    already open keep the mode they have.
     A paired phone can't change it: it would apply to every future chat on the
     PC, the TUI's included.
     """
@@ -935,7 +950,7 @@ async def set_default_permission_mode(body: PermissionModeRequest):
             GaiaConfig.save_keys,
             {
                 "full_access": body.mode == session_permissions.MODE_FULL_ACCESS,
-                "auto_mode": body.mode == session_permissions.MODE_AUTO,
+                "ask_mode": body.mode == session_permissions.MODE_ASK,
             },
         )
     except (GaiaConfigError, OSError) as exc:

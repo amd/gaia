@@ -159,40 +159,34 @@ export function ModelServerPanel() {
             {info.embedding_note && <p className="settings-hint"><bdi>{info.embedding_note}</bdi></p>}
             {info.system_info_error && <p className="settings-hint"><bdi>{info.system_info_error}</bdi></p>}
 
-            <div className="settings-field model-server-backend">
-                <span className="settings-label">{t('settings.server.backend')}</span>
-                {available.length === 0 && !preferred ? (
+            {choices.length > 0 && (
+                <div className="settings-field model-server-backend">
+                    <span className="settings-label">{t('settings.server.backend')}</span>
+                    <RadioGroup className="segmented" aria-label={t('settings.server.backendShort')}>
+                        {choices.map((name) => (
+                            <button
+                                key={name}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected === name}
+                                className={selected === name ? 'is-active' : ''}
+                                disabled={saving !== null}
+                                onClick={() => { if (name !== selected) void choose(name); }}
+                            >
+                                {saving === name ? <Loader2 size={12} className="spin" /> : null}
+                                {backendLabel(name)}
+                                <UntestedBackendTag show={untested.has(name)} />
+                            </button>
+                        ))}
+                    </RadioGroup>
                     <span className="settings-hint">
-                        {t('settings.server.noBackends')}
+                        {t(info.experimental_backends ? 'settings.server.backendHintExperimental' : 'settings.server.backendHint')}
+                        {installable.length > 0 && ` ${t('settings.server.installable', { names: installable.join(', ') })}`}
                     </span>
-                ) : (
-                    <>
-                        <RadioGroup className="segmented" aria-label={t('settings.server.backendShort')}>
-                            {choices.map((name) => (
-                                <button
-                                    key={name}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={selected === name}
-                                    className={selected === name ? 'is-active' : ''}
-                                    disabled={saving !== null}
-                                    onClick={() => { if (name !== selected) void choose(name); }}
-                                >
-                                    {saving === name ? <Loader2 size={12} className="spin" /> : null}
-                                    {backendLabel(name)}
-                                    <UntestedBackendTag show={untested.has(name)} />
-                                </button>
-                            ))}
-                        </RadioGroup>
-                        <span className="settings-hint">
-                            {t(info.experimental_backends ? 'settings.server.backendHintExperimental' : 'settings.server.backendHint')}
-                            {installable.length > 0 && ` ${t('settings.server.installable', { names: installable.join(', ') })}`}
-                        </span>
-                    </>
-                )}
-                {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
-                {notice && !notice.ok && <ErrorNotice message={notice.text} />}
-            </div>
+                </div>
+            )}
+            {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
+            {notice && !notice.ok && <ErrorNotice message={notice.text} />}
 
             <ExperimentalBackendsSwitch enabled={!!info.experimental_backends} onChanged={setInfo} disabled={saving !== null} />
 

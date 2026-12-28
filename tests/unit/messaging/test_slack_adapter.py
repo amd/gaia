@@ -305,6 +305,59 @@ def _click(action_id=ad.ACTION_ALLOW, user=ALLOWED, team=TEAM, value="c1"):
     }
 
 
+@pytest.mark.parametrize("outcome", ["posted", "failed", "closed"])
+def test_click_while_slack_is_returning_the_message_timestamp(
+    adapter, monkeypatch, outcome
+):
+    """Slack can deliver button clicks before chat.postMessage returns."""
+    a, web, channel = adapter
+    post = web.chat_postMessage
+
+    def click_before_return(**kwargs):
+        response = post(**kwargs)
+        a._handle_interactive(_click(user=STRANGER, action_id=ad.ACTION_DENY))
+        a._handle_interactive(_click())
+        a._handle_interactive(_click(action_id=ad.ACTION_DENY))
+        assert not channel.decisions
+        if outcome == "failed":
+            raise OSError("Slack did not acknowledge the post")
+        if outcome == "closed":
+            a.close()
+        return response
+
+    monkeypatch.setattr(web, "chat_postMessage", click_before_return)
+    _pending(a)
+    a._handle_interactive(_click(action_id=ad.ACTION_DENY))
+    a._expire_confirmation("c1")
+    expected = {
+        "posted": [(DECISION_ALLOW, "c1")],
+        "failed": [(DECISION_DENY, "c1")],
+        "closed": [],
+    }
+    assert channel.decisions == expected[outcome]
+    if outcome == "posted":
+        assert [update["ts"] for update in web.updated] == [web.posted[-1]["ts"]]
+    else:
+        assert not web.updated
+
+
+def test_repeated_prompt_id_preserves_the_original_buttons(adapter):
+    a, web, channel = adapter
+    _pending(a)
+    _pending(a)
+    a._handle_interactive(_click())
+    assert len(web.posted) == 1
+    assert channel.decisions == [(DECISION_ALLOW, "c1")]
+    assert web.updated[-1]["ts"] == web.posted[0]["ts"]
+
+
+def test_prompt_without_an_id_is_denied_without_showing_buttons(adapter):
+    a, web, channel = adapter
+    _pending(a, confirm_id="")
+    assert channel.decisions == [(DECISION_DENY, None)]
+    assert not web.posted
+
+
 def test_an_allowlisted_member_can_approve(adapter):
     a, web, channel = adapter
     _pending(a)
@@ -675,8 +728,9 @@ def _wrote(a, path, *, success=True, tool="write_file", target=None):
     result carries only a summary (see test_slack_event_contract.py)."""
     target = target or ReplyTarget(channel="D1", thread_ts="1.0")
     turn = Turn(text="", context=target)
+    field = "path" if tool in ("file_write", "file_edit") else "file_path"
     a._on_agent_event(
-        {"type": "tool_call", "tool": tool, "args": {"file_path": str(path)}}, turn
+        {"type": "tool_call", "tool": tool, "args": {field: str(path)}}, turn
     )
     a._on_agent_event(
         {"type": "tool_result", "tool": tool, "data": {"success": success}}, turn

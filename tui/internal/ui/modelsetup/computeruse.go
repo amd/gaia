@@ -31,8 +31,12 @@ type ComputerUseStep struct {
 // computerUse is the step's state.
 type computerUse struct {
 	loaded bool
-	level  computeruse.Level
-	cursor int
+	// The offer is informational. Saving a higher level always checks again.
+	loading       bool
+	originChecked bool
+	origin        string
+	level         computeruse.Level
+	cursor        int
 	// asking is the level explained and awaiting the typed confirmation.
 	asking computeruse.Level
 	typed  string
@@ -60,19 +64,18 @@ func NewComputerUse(step ComputerUseStep, chatModel string, motion Motion) Model
 	return m.loadComputerUse()
 }
 
-// OfferComputerUse says what a first launch does about the step for chatModel:
-// show it, or only say note (why it can't be turned on here), or neither.
-// It is not shown where it is already on, or could not be turned on anyway.
-func OfferComputerUse(step ComputerUseStep, chatModel string) (show bool, note string) {
-	m := NewComputerUse(step, chatModel, Motion{})
+// OfferComputerUse prepares the step on a Bubble Tea command. The caller
+// displays this very model, so checking the process tree happens just once.
+func OfferComputerUse(step ComputerUseStep, chatModel string, motion Motion) (*Model, string) {
+	m := NewComputerUse(step, chatModel, motion)
 	if m.cu.level != computeruse.Off {
-		return false, ""
+		return nil, ""
 	}
 	line, open := m.computerUseOffer()
 	if !open {
-		return false, line
+		return nil, line
 	}
-	return true, ""
+	return &m, ""
 }
 
 // offersComputerUse reports whether this mode has the step.
@@ -153,29 +156,56 @@ func (m Model) computerUseOffer() (line string, open bool) {
 	if _, why := computeruse.Unavailable(m.computerUseChatModel(), step.Native); why != "" || computeruse.Simulated() {
 		return "", false
 	}
-	if why := computeruse.NotByAPerson(); why != "" {
+	if !m.cu.originChecked {
+		return "", false
+	}
+	if why := m.cu.origin; why != "" {
 		return "Optional: computer use is off and can't be turned on here. " + why, false
 	}
 	return "Optional: GAIA can change this PC's settings for you (computer use). It is off. " +
 		"Press c to choose a level, or enter to leave it off.", true
 }
 
-// loadComputerUse reads the saved level once the Ready screen is reached.
-func (m Model) loadComputerUse() Model {
-	if m.opts.ComputerUse == nil || m.cu.loaded || m.scr != m.computerUseHome() || !m.offersComputerUse() {
-		return m
+type computerUseLoaded struct {
+	step  *ComputerUseStep
+	state computerUse
+}
+
+// Once Ready, read the saved level and check the caller outside the UI loop.
+func (m Model) startComputerUseCheck(cmd tea.Cmd) (Model, tea.Cmd) {
+	if m.opts.ComputerUse == nil || m.cu.loading || m.scr != m.computerUseHome() || !m.offersComputerUse() {
+		return m, cmd
 	}
-	m.cu.loaded = true
-	m.cu.level = computeruse.Off
+	// A compact model can finish setup before the user chooses a larger one.
+	// Reading the level alone does not establish who started the terminal.
+	if m.cu.loaded && (m.cu.originChecked || !m.needsComputerUseCheck()) {
+		return m, cmd
+	}
+	m.cu.loading = true
+	return m, tea.Batch(cmd, func() tea.Msg {
+		return computerUseLoaded{step: m.opts.ComputerUse, state: m.loadComputerUse().cu}
+	})
+}
+
+func (m Model) needsComputerUseCheck() bool {
+	why, _ := computeruse.Unavailable(m.computerUseChatModel(), m.opts.ComputerUse.Native)
+	return m.cu.level == computeruse.Off && why == computeruse.Available && !computeruse.Simulated()
+}
+
+// Called on a command, never during rendering. Store failures are treated as
+// off here, just as in the check performed by the agent.
+func (m Model) loadComputerUse() Model {
+	m.cu = computerUse{loaded: true, level: computeruse.Off}
 	if !computeruse.Supported() {
 		return m
 	}
-	level, err := computeruse.Saved().Load()
-	if err != nil {
-		// Unreadable is off, as the agent's own check reads it.
-		return m
+	if level, err := computeruse.Saved().Load(); err == nil {
+		m.cu.level = level
 	}
-	m.cu.level = level
+	if m.needsComputerUseCheck() {
+		m.cu.origin = computeruse.NotByAPerson()
+		m.cu.originChecked = true
+	}
 	return m
 }
 
@@ -233,6 +263,14 @@ func (m Model) computerUseKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 func (m Model) chooseComputerUse(wanted computeruse.Level) Model {
 	step := m.opts.ComputerUse
 	m.cu.note, m.cu.failed = "", false
+	// Another session might have turned access off since Ready. A stale
+	// display is never authority to save a higher level without confirmation.
+	store := computeruse.Saved()
+	if level, err := store.Load(); err == nil {
+		m.cu.level = level
+	} else if wanted != computeruse.Off {
+		m.cu.level = computeruse.Off
+	}
 	if m.cu.level.Allows(wanted) {
 		if wanted == m.cu.level {
 			m.cu.note = "Computer use is already " + computeruse.Text[wanted].Name + "."
@@ -240,9 +278,9 @@ func (m Model) chooseComputerUse(wanted computeruse.Level) Model {
 		}
 		var err error
 		if wanted == computeruse.Off {
-			err = computeruse.TurnOff(computeruse.Saved(), step.SetSwitch)
+			err = computeruse.TurnOff(store, step.SetSwitch)
 		} else {
-			err = computeruse.Saved().Save(wanted)
+			err = store.Save(wanted)
 		}
 		var switchErr *computeruse.SwitchError
 		if err != nil && !errors.As(err, &switchErr) {

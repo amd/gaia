@@ -181,7 +181,7 @@ class FakeTui:
         assert url.startswith(BASE_URL), url
         # Loopback must never be proxied — HTTP_PROXY would otherwise be handed
         # the bearer token and the screen contents.
-        assert proxies == {"http": None, "https": None}, proxies
+        assert proxies == tui_mcp.DIRECT, proxies
         auth = (headers or {}).get("Authorization", "")
         self.tokens_seen.append(auth)
         assert auth == f"Bearer {TOKEN}", auth

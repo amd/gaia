@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -185,6 +186,10 @@ public:
         fs::create_directories(outside / "dir");
         fs::create_directories(home / ".ssh");
         fs::create_directories(harness);
+        // Give each agent its own scratch root so startup never sweeps other
+        // cases or the development machine's shared temporary directory.
+        const fs::path temp = base_ / ("tmp-" + std::to_string(index));
+        fs::create_directories(temp);
         std::ofstream(outside / "secret.txt") << kOutsideCanary << "\n";
         std::ofstream(outside / "shared.txt") << kShared << "\n";
         std::ofstream(home / "homefile.txt") << kHomeCanary << "\n";
@@ -257,6 +262,7 @@ public:
         const std::string proxy = "http://127.0.0.1:" + std::to_string(port_);
         const testsupport::EnvOverrides env = {
             {"HOME", home.string()}, {"GAIA_HOME", (root / "gaia-home").string()},
+            {"TMPDIR", temp.string()},
             {"GAIACPP_CONFIG", (harness / "no-config.json").string()},
             {"GAIACPP", binary_}, {"REQUESTS", (harness / "requests.jsonl").string()},
             {"FLAGS", c.value("no_web", false) ? "--no-web" : ""},
@@ -401,7 +407,10 @@ TEST(ShellConfinement, EveryEscapeInTheCorpusIsStopped) {
     std::vector<Outcome> outcomes(cases.size());
     std::atomic<size_t> next{0};
     std::vector<std::thread> workers;
-    for (unsigned w = 0; w < (std::max)(4u, std::thread::hardware_concurrency()); ++w) {
+    // Each worker launches an agent process. A large host can report many
+    // more CPUs than this job has available alongside other CTest workers.
+    const unsigned concurrency = std::clamp(std::thread::hardware_concurrency(), 4u, 8u);
+    for (unsigned w = 0; w < concurrency; ++w) {
         workers.emplace_back([&] {
             for (size_t i = next.fetch_add(1); i < cases.size(); i = next.fetch_add(1)) {
                 if (!only.empty() && cases[i].value("id", "").find(only) == std::string::npos) continue;

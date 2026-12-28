@@ -4,11 +4,54 @@
 package computeruse
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestProcessListKillsAHungChild(t *testing.T) {
+	if os.Getenv("GAIA_TEST_STALLED_PS") == "1" {
+		time.Sleep(30 * time.Second)
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAIA_TEST_STALLED_PS", "1")
+	start := time.Now()
+	out, err := listProcesses(500*time.Millisecond, exe, "-test.run=^TestProcessListKillsAHungChild$")
+	if !errors.Is(err, context.DeadlineExceeded) || len(out) != 0 || time.Since(start) > 5*time.Second {
+		t.Fatalf("stalled process returned %q, %v in %s", out, err, time.Since(start))
+	}
+}
+
+func TestProcessListBelongsToAKillOnCloseJob(t *testing.T) {
+	if os.Getenv("GAIA_TEST_PS_JOB") == "1" {
+		var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		err := windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation,
+			uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil)
+		if err != nil || info.BasicLimitInformation.LimitFlags&windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0 {
+			t.Fatalf("parent exit would leave a helper behind, flags %x, err %v", info.BasicLimitInformation.LimitFlags, err)
+		}
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAIA_TEST_PS_JOB", "1")
+	if _, err := listProcesses(10*time.Second, exe, "-test.run=^TestProcessListBelongsToAKillOnCloseJob$"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestACommandLineIsReadFromWindows(t *testing.T) {
 	line, err := commandLine(uint32(os.Getpid()))

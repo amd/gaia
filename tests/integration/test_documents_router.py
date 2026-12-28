@@ -11,6 +11,7 @@ count rather than running real RAG indexing, so they run fast and do not
 depend on Lemonade or any LLM backend.
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -20,6 +21,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.llm.lemonade_manager import LemonadeManager
+from gaia.ui._chat_helpers import (
+    INDEX_PROGRESS,
+    ModelServerIndexError,
+    UnreadableDocumentError,
+    _chat_upload_paths,
+    _relayed_documents,
+    _resolve_rag_paths,
+)
 from gaia.ui.routers.documents import MAX_DOCUMENT_UPLOAD_SIZE
 from gaia.ui.server import create_app
 from gaia.ui.utils import document_copies_dir
@@ -39,8 +49,10 @@ def app(isolated_gaia_home):
 
 
 @pytest.fixture
-def client(app):
+def client(app, monkeypatch):
     """Create test client for the app; the context keeps its background jobs alive."""
+    # Each app's startup check would hold the lock a later real index needs.
+    monkeypatch.setattr(LemonadeManager, "ensure_ready", lambda *a, **k: False)
     with TestClient(app) as c:
         yield c
 
@@ -58,6 +70,18 @@ def _index_folder(client, payload):
             return r
         time.sleep(0.05)
     raise AssertionError(f"folder job {job_id} did not finish: {r.text}")
+
+
+def _settled(client, doc):
+    """The document's row once it is no longer being read."""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        rows = client.get("/api/documents").json()["documents"]
+        row = next(d for d in rows if d["id"] == doc["id"])
+        if row["indexing_status"] not in ("pending", "indexing"):
+            return row
+        time.sleep(0.05)
+    raise AssertionError(f"still being read: {row}")
 
 
 @pytest.fixture
@@ -114,6 +138,160 @@ def test_upload_blob_happy_path(client, mock_index_document, managed_docs_sandbo
     mock_index_document.assert_awaited_once()
     called_arg = mock_index_document.await_args.args[0]
     assert Path(called_arg) == filepath
+
+
+def _drop_book(client, name="book.pdf"):
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": (name, b"%PDF- a long book", "application/pdf")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _settled_row(client, doc_id):
+    async def finish():
+        task = client.app.state.indexing_tasks.get(doc_id)
+        if task:
+            await asyncio.wait_for(task, 5)
+
+    client.portal.call(finish)
+    docs = client.get("/api/documents").json()["documents"]
+    assert [d["id"] for d in docs] == [doc_id]
+    return docs[0]
+
+
+@pytest.mark.parametrize("by_path", [False, True], ids=["drop", "path"])
+def test_document_visible_during_indexing(
+    client, by_path, managed_docs_sandbox, home_tmp_dir
+):
+    done = asyncio.Event()
+    indexed = []
+    progress = {"phase": "reading", "done": 37, "total": 229}
+
+    async def index(path, display_name, progress_key=None):
+        indexed.append(path)
+        assert display_name == "book.pdf"
+        if progress_key:
+            INDEX_PROGRESS[progress_key] = progress
+            try:
+                await done.wait()
+            finally:
+                INDEX_PROGRESS.pop(progress_key, None)
+        return 42
+
+    with patch("gaia.ui.server._index_document", index):
+        if by_path:
+            original = home_tmp_dir / "book.pdf"
+            original.write_bytes(b"%PDF- a long book")
+            doc = client.post(
+                "/api/documents/upload-path", json={"filepath": str(original)}
+            ).json()
+        else:
+            doc = _drop_book(client)
+        doc_id = doc["id"]
+        assert doc["indexing_status"] == "indexing"
+        assert doc["chunk_count"] == 0
+        # A reopened window loads a fresh list, independent of the POST response.
+        rows = client.get("/api/documents").json()["documents"]
+        assert [(d["id"], d["indexing_status"]) for d in rows] == [(doc_id, "indexing")]
+        status = client.get(f"/api/documents/{doc_id}/status").json()
+        assert status["is_active"] and status["progress"] == progress
+        assert client.get("/api/system/work-in-progress").json()["indexing"] == [
+            {"document_id": doc_id, "filename": "book.pdf"}
+        ]
+        assert _drop_book(client, "again.pdf")["id"] == doc_id
+        assert len(indexed) == 1
+        client.portal.call(done.set)
+        row = _settled_row(client, doc_id)
+        assert row["indexing_status"] == "complete" and row["chunk_count"] == 42
+        assert not client.get(f"/api/documents/{doc_id}/status").json()["is_active"]
+        assert _drop_book(client)["id"] == doc_id
+        assert len(indexed) == 1
+        assert Path(row["filepath"]).is_file()
+        assert indexed[0].exists() is (not by_path)
+        assert client.delete(f"/api/documents/{doc_id}").status_code == 200
+        assert Path(row["filepath"]).is_file() is by_path
+        assert not list(managed_docs_sandbox.iterdir())
+
+
+def test_a_drop_can_be_cancelled_and_dropped_again(client, managed_docs_sandbox):
+    async def index(path, display_name, progress_key=None):
+        if progress_key:
+            await asyncio.Event().wait()
+        return 1
+
+    with patch("gaia.ui.server._index_document", index):
+        doc = _drop_book(client)
+        doc_id = doc["id"]
+        db = client.app.state.db
+        sid = db.create_session(title="Reading")["id"]
+        attached = client.post(
+            f"/api/sessions/{sid}/documents", json={"document_id": doc_id}
+        )
+        assert attached.status_code == 200
+
+        def assert_chat_paths(expected):
+            ids = db.get_session(sid)["document_ids"]
+            assert ids == [doc_id]
+            rag, library = _resolve_rag_paths(db, ids)
+            assert rag == expected and not library
+            uploads = _chat_upload_paths(db, sid, [])
+            assert _relayed_documents(rag, uploads) == expected
+            env = client.get(f"/api/sessions/{sid}/environment").json()
+            assert [
+                f["path"] for f in env["folders"] if f["source"] == "document"
+            ] == expected
+            assert not any(f["source"] == "working_folder" for f in env["folders"])
+
+        assert_chat_paths([])
+        assert client.post(f"/api/documents/{doc_id}/cancel").status_code == 200
+        assert _settled_row(client, doc_id)["indexing_status"] == "cancelled"
+        assert_chat_paths([])
+    with patch("gaia.ui.server._index_document", AsyncMock(return_value=29)) as retry:
+        again = _drop_book(client)
+        assert again["id"] == doc_id
+        row = _settled_row(client, doc_id)
+        assert row["indexing_status"] == "complete" and row["chunk_count"] == 29
+        retry.assert_awaited_once()
+        assert_chat_paths([doc["filepath"]])
+    assert list(managed_docs_sandbox.iterdir()) == [Path(doc["filepath"])]
+
+
+@pytest.mark.parametrize(
+    "failure,kind",
+    [
+        (UnreadableDocumentError("Invalid PDF", "corrupted"), "corrupted"),
+        (
+            ModelServerIndexError("internal error", "model_server_down"),
+            "model_server_down",
+        ),
+        (0, None),
+    ],
+)
+def test_a_drop_keeps_a_failed_row_for_retry(
+    client, managed_docs_sandbox, failure, kind
+):
+    with patch("gaia.ui.server._index_document", AsyncMock(side_effect=[failure])):
+        doc = _drop_book(client)
+        doc_id = doc["id"]
+        failed = _settled_row(client, doc_id)
+        assert failed["indexing_status"] == "failed"
+        assert failed["error_kind"] == kind
+        assert failed["last_error"] and "internal error" not in failed["last_error"]
+        assert Path(doc["filepath"]).is_file()
+    with patch("gaia.ui.server._index_document", AsyncMock(return_value=19)):
+        if kind == "model_server_down":
+            # The client retries this row when the server comes back.
+            assert client.post(f"/api/documents/{doc_id}/reindex").status_code == 200
+        else:
+            again = _drop_book(client)
+            assert again["id"] == doc_id
+            assert not again["last_error"] and not again["error_kind"]
+        row = _settled_row(client, doc_id)
+        assert row["indexing_status"] == "complete" and row["chunk_count"] == 19
+        assert not row["last_error"] and not row["error_kind"]
+    assert list(managed_docs_sandbox.iterdir()) == [Path(doc["filepath"])]
 
 
 def test_upload_blob_sanitizes_illegal_filename_chars(
@@ -350,8 +528,10 @@ def test_upload_blob_oversized_returns_413(
     mock_index_document.assert_not_called()
 
 
-def test_upload_blob_indexing_failure_cleans_up_file(client, managed_docs_sandbox):
-    """If _index_document raises, the final file must be unlinked."""
+def test_upload_blob_indexing_failure_leaves_a_retryable_row(
+    client, managed_docs_sandbox
+):
+    """A failed file stays listed with its reason; removing the row removes the copy."""
     with patch(
         "gaia.ui.server._index_document",
         new=AsyncMock(side_effect=RuntimeError("RAG exploded")),
@@ -360,27 +540,27 @@ def test_upload_blob_indexing_failure_cleans_up_file(client, managed_docs_sandbo
             "/api/documents/upload",
             files={"file": ("doomed.txt", b"will fail", "text/plain")},
         )
-    assert response.status_code == 500
+    assert response.status_code == 200, response.text
+    row = _settled(client, response.json())
+    assert row["indexing_status"] == "failed"
+    assert row["last_error"] == "RAG exploded"
+    assert [p.name for p in managed_docs_sandbox.iterdir()] == ["doomed.txt"]
 
-    # File should NOT be left on disk
-    leftover = list(managed_docs_sandbox.iterdir())
-    assert leftover == [], f"Orphaned files after indexing failure: {leftover}"
+    assert client.delete(f"/api/documents/{row['id']}").status_code == 200
+    assert list(managed_docs_sandbox.iterdir()) == []
 
 
-def test_upload_blob_truncated_pdf_is_a_user_error_with_its_kind(
-    client, managed_docs_sandbox
-):
-    """A dropped damaged PDF is the file's fault: 4xx with the kind, not a 500."""
+def test_upload_blob_truncated_pdf_keeps_its_kind(client, managed_docs_sandbox):
+    """A dropped damaged PDF is the file's fault, and its row says so."""
     response = client.post(
         "/api/documents/upload",
         files={"file": ("broken.pdf", b"%PDF-1.4\n1 0 obj\n<<", "application/pdf")},
     )
 
-    assert response.status_code == 422, response.text
-    detail = response.json()["detail"]
-    assert detail["status"] == "corrupted"
-    assert "broken" in detail["message"]
-    assert list(managed_docs_sandbox.iterdir()) == []
+    assert response.status_code == 200, response.text
+    row = _settled(client, response.json())
+    assert (row["indexing_status"], row["error_kind"]) == ("failed", "corrupted")
+    assert "broken" in row["last_error"]
 
 
 # ── Delete endpoint cleanup ──────────────────────────────────────────────────
@@ -556,10 +736,10 @@ def test_upload_corrupt_pdf_error_names_original_file(client, managed_docs_sandb
         files={"file": ("broken.pdf", _CORRUPT_PDF, "application/pdf")},
     )
 
-    assert r.status_code == 422, r.text
-    detail = r.json()["detail"]
-    assert detail["status"] == "corrupted"
-    _assert_names_user_file(detail["message"])
+    assert r.status_code == 200, r.text
+    row = _settled(client, r.json())
+    assert (row["indexing_status"], row["error_kind"]) == ("failed", "corrupted")
+    _assert_names_user_file(row["last_error"])
 
 
 def test_upload_path_corrupt_pdf_error_names_original_file(client, home_tmp_dir):
@@ -571,7 +751,7 @@ def test_upload_path_corrupt_pdf_error_names_original_file(client, home_tmp_dir)
     r = client.post("/api/documents/upload-path", json={"filepath": str(pdf)})
 
     assert r.status_code == 200, r.text
-    body = r.json()
+    body = _settled(client, r.json())
     assert body["indexing_status"] == "failed"
     _assert_names_user_file(body["last_error"])
     _assert_names_user_file(db.get_document(body["id"])["last_error"])

@@ -86,6 +86,21 @@ func TestPlanChecklistMarksEachStep(t *testing.T) {
 	}
 }
 
+// A stage that names no tool is ticked when the agent moves on, not when some call succeeds.
+func TestPlanStageWithoutAToolWaitsForTheAgent(t *testing.T) {
+	m, now := frameChat(t, 100, 30)
+	startTurn(m, *now, "Build a 3D solar system page")
+	stages := []event.PlanStep{{Description: "Build the 3D scene"}, {Description: "Check it runs"}}
+	at(t, m, now, time.Second, planEvent(0, stages...), call("load_skill", `{"name":"web-page"}`), result("load_skill", `{"status":"success"}`))
+	if got := m.plan.planState(0); got != "running" {
+		t.Fatalf("after a skill loaded, the first stage is %q, want running", got)
+	}
+	at(t, m, now, time.Second, planEvent(1, stages...))
+	if got := m.plan.planState(0) + "," + m.plan.planState(1); got != "done,running" {
+		t.Fatalf("after the agent moved on: %s", got)
+	}
+}
+
 func TestPlanChangeReplacesTheList(t *testing.T) {
 	m, now := frameChat(t, 100, 30)
 	startTurn(m, *now, "Do the thing")

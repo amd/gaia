@@ -43,9 +43,13 @@ func firstLaunchPick(t *testing.T, show bool, note string) (FlagshipModel, *offe
 		rig.seen, rig.marks = true, rig.marks+1
 		return nil
 	}
-	offerComputerUse = func(_ modelsetup.ComputerUseStep, model string) (bool, string) {
+	offerComputerUse = func(step modelsetup.ComputerUseStep, model string, motion modelsetup.Motion) (*modelsetup.Model, string) {
 		rig.asked = append(rig.asked, model)
-		return show, note
+		if !show {
+			return nil, note
+		}
+		panel := modelsetup.NewComputerUse(step, model, motion)
+		return &panel, ""
 	}
 	// The step reads the saved level when it opens: never this PC's.
 	oldSaved, oldSupported := computeruse.Saved, computeruse.Supported
@@ -67,8 +71,39 @@ func firstLaunchPick(t *testing.T, show bool, note string) (FlagshipModel, *offe
 
 func proceed(t *testing.T, m FlagshipModel) FlagshipModel {
 	t.Helper()
-	next, _ := m.Update(preflight.ProceedMsg{AgentID: catalog.FlagshipID})
+	next, cmd := m.Update(preflight.ProceedMsg{AgentID: catalog.FlagshipID})
+	if n := next.(FlagshipModel); n.computerUseCheck != nil {
+		next, _ = n.Update(cmd())
+	}
 	return next.(FlagshipModel)
+}
+
+func TestPendingComputerUseCheckDoesNotHoldTheGateOrReopenAfterSkip(t *testing.T) {
+	m, rig := firstLaunchPick(t, true, "")
+	proceed := preflight.ProceedMsg{AgentID: catalog.FlagshipID}
+	next, check := m.Update(proceed)
+	m = next.(FlagshipModel)
+	if check == nil || len(rig.asked) != 0 || rig.marks != 0 || m.computerUse != nil {
+		t.Fatal("the check ran on the UI thread or was marked seen before display")
+	}
+	for i := 0; i < 20; i++ {
+		_ = m.View()
+	}
+	next, duplicate := m.Update(proceed)
+	m = next.(FlagshipModel)
+	if duplicate != nil || m.computerUseCheck == nil || len(rig.asked) != 0 {
+		t.Fatal("a second proceed started another check")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(FlagshipModel)
+	if m.preflight != nil || m.computerUseCheck != nil {
+		t.Fatal("enter did not skip the pending offer")
+	}
+	next, _ = m.Update(check())
+	m = next.(FlagshipModel)
+	if m.computerUse != nil || len(rig.asked) != 1 || rig.marks != 0 {
+		t.Fatal("a late result opened or marked the skipped offer")
+	}
 }
 
 func TestAFirstLaunchThatPickedItsModelShowsTheComputerUseStepBeforeChat(t *testing.T) {
@@ -155,7 +190,7 @@ func TestAPickAtAnAgentSwitchGateDoesNotShowTheComputerUseStep(t *testing.T) {
 	m, rig := firstLaunchPick(t, true, "")
 	live, _ := liveChatModel(t, catalog.FlagshipID)
 	m.chat = live.chat
-	if _, shown := m.offerComputerUseOnce(); shown || rig.marks != 0 {
+	if _, check := m.offerComputerUseOnce(); check != nil || rig.marks != 0 {
 		t.Fatal("a gate over a running chat showed the first-launch step")
 	}
 }
@@ -196,8 +231,8 @@ func TestWithTheControlAPITheLaunchSaysWhyAndDoesNotWait(t *testing.T) {
 func TestAConfigThatCannotBeReadSkipsTheStepAndSaysSo(t *testing.T) {
 	m, rig := firstLaunchPick(t, true, "")
 	computerUseOfferSeen = func() (bool, error) { return false, errors.New("cannot read config.json: denied") }
-	next, shown := m.offerComputerUseOnce()
-	if shown || rig.marks != 0 || len(rig.asked) != 0 {
+	next, check := m.offerComputerUseOnce()
+	if check != nil || rig.marks != 0 || len(rig.asked) != 0 {
 		t.Fatal("the step showed without knowing whether it had been shown")
 	}
 	if !strings.Contains(next.launchNotice, "cannot read config.json: denied") {

@@ -21,6 +21,7 @@
 #include <httplib.h>
 
 #include <gaia/lemonade_client.h>
+#include <gaia/tool_access.h>
 
 #include "../agents/gaiacpp/delegation.h"
 #include "../agents/gaiacpp/gaia_agent.h"
@@ -459,6 +460,59 @@ TEST(ConversationSlot, OneSlotOrAnotherRecipeSendsNoSlot) {
     }
 }
 
+TEST(ConversationSlot, WithOneSlotTheStageCheckNeverPushesTheChatOut) {
+    for (const int slots : {1, 3}) {
+        Workdir w;
+        RoutedServer server([](const json& body) {
+            return RoutedServer::Reply{answer(body.contains("tools") ? "walrus" : R"({"stages": null})")};
+        });
+        server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                         R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel )" +
+                         std::to_string(slots) + R"("}}]})");
+        GaiaAgent::Options options = optionsFor(w);
+        options.stepList = true;
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), options);
+        for (const char* q : {"Reply with only the word walrus", "Reply with only the word otter"}) {
+            agent.processQuery(q, 4);
+        }
+        int checks = 0;
+        for (const auto& b : server.bodies()) {
+            if (has(text(b), "Decide if the user's request is a multi-step task")) ++checks;
+        }
+        // Before the first reply there is no chat to push out.
+        EXPECT_EQ(checks, slots == 1 ? 1 : 2) << slots << " slot(s)";
+    }
+}
+
+TEST(StageCheck, ALongPasteIsReadOnlyAtItsEndsWhereTheRequestStands) {
+    const std::string request = "Compare the two shops, write a table to report.md and check it.";
+    std::string paste;
+    for (int i = 0; i < 4000; ++i) paste += "Größe 🌿 الريحان " + std::to_string(i) + "\n";
+    for (const std::string& message : {request + "\n\n" + paste, paste + "\n" + request}) {
+        Workdir w;
+        RoutedServer server([&](const json& body) {
+            if (body.contains("tools")) return RoutedServer::Reply{answer("walrus")};
+            return RoutedServer::Reply{answer(has(text(body), request)
+                                                  ? R"({"stages": ["Compare the shops", "Write the table", "Check it"]})"
+                                                  : R"({"stages": null})")};
+        });
+        GaiaAgent::Options options = optionsFor(w);
+        options.stepList = true;
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), options);
+        agent.processQuery(message, 4);
+
+        size_t check = 0;
+        bool planned = false;
+        for (const auto& b : server.bodies()) {
+            if (has(text(b), "Decide if the user's request is a multi-step task")) check = text(b).size();
+            else if (has(text(b), "Write the table")) planned = true;
+        }
+        EXPECT_GT(check, 0u);
+        EXPECT_LT(check, 20000u) << "the whole paste was sent";
+        EXPECT_TRUE(planned);
+    }
+}
+
 TEST(ConversationSlot, ABareLlamaServerOrAnotherEndpointSendsNoSlot) {
     Workdir w;
     RoutedServer server([](const json&) { return RoutedServer::Reply{answer("hi")}; });
@@ -773,6 +827,8 @@ TEST(HelperAgentTest, ItIsBuiltWithReadToolsOnly) {
     std::vector<std::string> expected = HelperAgent::toolNames();
     std::sort(expected.begin(), expected.end());
     EXPECT_EQ(names, expected);
+    // The undo line never lists delegate_task, so a helper that can change something must be recorded first.
+    for (const auto& name : names) EXPECT_TRUE(readsOnly(name)) << name;
     for (const char* absent : {"delegate_task", "file_write", "file_edit", "bash_execute", "web_fetch", "remember"}) {
         EXPECT_FALSE(helper.tools().hasTool(absent)) << absent;
     }
@@ -1534,7 +1590,10 @@ TEST(DelegateTask, TheParentDelegatesThenAnswersFromTheConclusions) {
 
     int helperLines = 0, helperTools = 0;
     for (const auto& s : steps) {
-        if (s.value("kind", "") == "helper") ++helperLines;
+        if (s.value("kind", "") == "helper") {
+            ++helperLines;
+            EXPECT_EQ(s.value("conclusion_chars", size_t{0}), s.value("conclusion", "").size()) << s.dump();
+        }
         if (s.value("kind", "") == "tool" && s.contains("helper")) ++helperTools;
     }
     EXPECT_EQ(helperLines, 2);
