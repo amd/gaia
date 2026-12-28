@@ -215,12 +215,21 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Getting started \342\200\272 First-time setup \342\200\272 Ready",
      "GAIA says hello and offers a few first jobs that suit the model you chose.\n"
-         "Pick one, or press **Start chatting**.",
+         "Choose **Quick tour** to try the message box with a sample question. You can also pick a job or go straight to **Start chatting**. For a local setup, expand **Model details** to see what GAIA installed.",
      "",
      ""},
     {"agent_ui",
      "Getting started \342\200\272 First-time setup",
      "Something went wrong\? Open **Logs and report** beside the steps on any setup screen, or see Setup in detail.",
+     "",
+     ""},
+    {"agent_ui",
+     "Getting started \342\200\272 Your first chat",
+     "Select **Quick tour** in **New chat** whenever you want a refresher. The four\n"
+         "steps cover writing a request, attaching files, checking where messages go\n"
+         "and finding tools. **Try an example** puts a weekend trip in an empty message\n"
+         "box for you to edit. The tour sends nothing and leaves your settings alone.\n"
+         "Press `Esc` to leave the tour and keep your draft.",
      "",
      ""},
     {"agent_ui",
@@ -263,7 +272,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Find your way around",
-     "- **Left:** the sidebar, with **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents**, **Skills** and your chats.\n"
+     "- The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers if you leave it open.\n"
          "- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n"
          "- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n"
          "- **Bottom left:** where answers run, notifications, phone access and **Settings**.\n"
@@ -651,6 +660,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Ask and get answers \342\200\272 Try the message box",
+     "Choose **Quick tour** when setup finishes or in **New chat**. You can try a sample message, see how to add files and find the model and memory controls before sending anything.\n"
+         "\n"
+         "Choose **Try an example** and change the destination or the number of days. \302\267 Your first chat",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Start from a suggestion",
      "A new chat offers three starters, this PC's tasks first: ask about your documents, summarize something, work on code in your folder, or pick up where you left off.\n"
          "\n"
@@ -954,24 +970,25 @@ constexpr SectionEntry kSections[] = {
          "  folders in the session panel. **Internet off for this chat** filters online\n"
          "  tools. Scripts can still use the network. Choose **Turn on** above the box\n"
          "  to remove the filter.\n"
-         "- **Attached files** fold into a count once five or more finish uploading.\n"
-         "  Click the count to check or remove files. Failed uploads stay visible.\n"
+         "- **Attached files** fold into a count when you add five or more. Open it to see each file and remove any you don\342\200\231t want.\n"
+         "  You can keep typing during uploads. Failed files stay visible, even with the list closed. Remove them individually or choose **Remove failed uploads**. GAIA keeps the rest and waits for you to press **Send**.\n"
+         "  If a later selection matches a file's name, size and date, choose **Attach anyway** to keep both or **Skip** to keep only the first.\n"
          "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
          "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
          "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
-         "- **Under the box**, from the start: the permission mode, where chat runs and on\n"
-         "  which model (**Local** or **Cloud**), **Customize** for the run modes,\n"
-         "  and, once the chat has answered, **Context**: how full the model's\n"
-         "  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n"
-         "  narrow window puts them on two lines. A new chat also says there whether it will\n"
-         "  be remembered (**Memory \302\267 On**). Click it to choose **Private\n"
-         "  chat**, or, when memory is off, to open the setting.\n"
-         "- **Research:** in the **+** menu. While it is on,",
+         "- **Under the box** you can choose the permission mode, where chat runs and\n"
+         "  which model answers. **Advanced** opens run modes, features, keyboard\n"
+         "  shortcuts or the model server and logs. After the first reply, **Context**",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
-     "  each message in that chat is researched: GAIA searches the web, reads the\n"
+     "  shows how full the model's view of the chat is. A priced cloud model adds\n"
+         "  what the chat has cost. A new chat also says whether it will\n"
+         "  be remembered (**Memory \302\267 On**). Click it to choose **Private\n"
+         "  chat**, or, when memory is off, to open the setting.\n"
+         "- **Research:** in the **+** menu. While it is on,\n"
+         "  each message in that chat is researched: GAIA searches the web, reads the\n"
          "  sources and writes a report that cites each page it read. Turned on before a\n"
          "  new chat's first message, it stays on in the chat that starts; other chats\n"
          "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n"
@@ -2165,14 +2182,14 @@ constexpr SectionEntry kSections[] = {
      "settings.privacy"},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats",
-     "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to search chats by title or by anything said in them.\n"
+     "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to find a chat by its title or by anything said in it.\n"
          "While the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
-     "- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,\n"
-         "  **Documents** and **Skills**, then your chats. Memory opens as a page;\n"
+     "- Leave **More tools** open to keep its shortcuts handy. GAIA remembers the choice on this device.\n"
+         "  The collapsed sidebar still shows the tools as icons. Memory opens as a page.\n"
          "  Scheduled and Documents open as dialogs over your chat; Connectors and\n"
          "  Skills open their tabs in Settings.\n"
          "  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n"
@@ -2227,7 +2244,7 @@ constexpr SectionEntry kSections[] = {
      "settings.general"},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Search chats",
-     "- Large groups from before yesterday show their total and the first 30 chats.\n"
+     "- Large groups show their total and start with 30 chats each, even in **Today** and **Pinned**. **Needs you** always shows every chat.\n"
          "  Choose **Show 30 more** to keep browsing. Search covers the whole list even\n"
          "  when you haven't opened the rest. Large search results also appear in batches.\n"
          "  The arrow keys reveal the next matches as you go. Your current chat, unread chats and chats\n"
@@ -2342,7 +2359,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose where GAIA runs \342\200\272 Run mode settings and the terminal UI",
-     "The top of **Settings \342\206\222 Models \342\206\222 Model provider** (**Customize** beside the chip, or **Customize\342\200\246** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n"
+     "The top of **Settings \342\206\222 Models \342\206\222 Model provider** (**Advanced \342\206\222 Customize run modes** beside the chip, or **Customize\342\200\246** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n"
          "\n"
          "The mode follows the model. If you pick a gateway or cloud model under **Settings \342\206\222 Models \342\206\222 Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see the TUI guide. Local only blocks the gateway and Cloud entirely.",
      "",
@@ -2686,12 +2703,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 See your usage over time",
-     "**Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.",
+     "**More tools \342\206\222 Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 See your usage over time \342\200\272 What the Usage panel shows",
-     "**Usage** in the sidebar shows what the models on this PC and in the cloud\n"
+     "**More tools \342\206\222 Usage** in the sidebar shows what the models on this PC and in the cloud\n"
          "have answered over the last 7, 30 or 90 days. It stays on this PC.\n"
          "\n"
          "- **Answers**, **Tokens** and the tokens **Run on this PC** at the top.\n"
@@ -3099,7 +3116,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Skills",
-     "A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings \342\206\222 Abilities \342\206\222 Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n"
+     "A skill is a set of instructions GAIA picks up when a request needs it. Open **More tools \342\206\222 Skills** in the sidebar (**Settings \342\206\222 Abilities \342\206\222 Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n"
          "\n"
          "Some skills include Python tools. Opening a skill shows its instructions.\n"
          "GAIA asks before a call that changes or sends something, and shows what it will\n"
@@ -3122,7 +3139,7 @@ constexpr SectionEntry kSections[] = {
      "settings.skills"},
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors",
-     "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **Connectors** in the sidebar (**Settings \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
+     "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **More tools \342\206\222 Connectors** in the sidebar (**Settings \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
          "\n"
          "For mail and calendar, the chat card offers **Connect Google** and **Connect Microsoft Personal**. You can manage **Microsoft Work or School** in **Settings \342\206\222 Connectors**, but chat can\342\200\231t use that account\342\200\231s mail or calendar. A work or school account alone won\342\200\231t show **Triage my inbox** in a new chat.\n"
          "\n"
@@ -3179,7 +3196,7 @@ constexpr SectionEntry kSections[] = {
      "settings.memory"},
     {"agent_ui",
      "Connect and extend \342\200\272 Scheduled tasks",
-     "Run a prompt on a recurring schedule, such as \"every morning at 9, summarize my inbox\". Click **Scheduled** in the sidebar, describe when it runs in plain words, and check the preview before you create it. **Edit** on a schedule's card changes when it runs or what it does, and **Past runs** on the card lists earlier answers.\n"
+     "Run a prompt on a recurring schedule, such as \"every morning at 9, summarize my inbox\". Click **More tools \342\206\222 Scheduled** in the sidebar, describe when it runs in plain words, and check the preview before you create it. **Edit** on a schedule's card changes when it runs or what it does, and **Past runs** on the card lists earlier answers.\n"
          "\n"
          "Reminders, summaries and alerts that GAIA sets up when you ask in chat show in the same list, marked with a small robot icon and their kind. Pause or delete them there; to change one, ask GAIA in chat.",
      "",
@@ -3888,7 +3905,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The menu has eight groups. A group's page shows its main settings, and rows below them open the rest, one click away: **Models \342\206\222 Model provider**, for example. **Back to Models** returns to the row you came from.\n"
          "\n"
-         "On a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **Connectors** in the sidebar, goes straight to it.\n"
+         "On a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **More tools \342\206\222 Connectors** in the sidebar, goes straight to it.\n"
          "\n"
          "To use GAIA from your phone, see the Phone App guide.",
      "",

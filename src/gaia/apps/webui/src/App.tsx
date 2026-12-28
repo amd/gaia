@@ -239,6 +239,8 @@ function App() {
     const [heldForAgent, setHeldForAgent] = useState(false);
     // A task picked at the end of setup that needs the user to finish typing it.
     const [draftText, setDraftText] = useState('');
+    const [tourRequested, setTourRequested] = useState(false);
+    const consumeTourRequest = useCallback(() => setTourRequested(false), []);
     const [newChatFocus, setNewChatFocus] = useState(0);
     const [newChatAttachmentsReset, setNewChatAttachmentsReset] = useState(0);
     const [newChatSeed, setNewChatSeed] = useState(0);
@@ -1088,7 +1090,16 @@ function App() {
         return (
             <div className="app">
                 <SetupScreen
-                    onReady={(first) => { runSetupAgain(false); finishSetup(first); }}
+                    onReady={(first, tour) => {
+                        runSetupAgain(false);
+                        if (tour) {
+                            // A saved chat or a deep link can resolve while setup is open.
+                            // Go to the composer and retire that pending navigation.
+                            newChat();
+                            setTourRequested(true);
+                        }
+                        finishSetup(first);
+                    }}
                     onClose={close}
                 />
                 <ModelNeededDialog />
@@ -1106,7 +1117,9 @@ function App() {
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
+        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus}
+            clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent}
+            tourRequest={tourRequested ? consumeTourRequest : undefined} />
     );
 
     return (

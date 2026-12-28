@@ -97,6 +97,97 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
     await page.evaluate(() => document.fonts.ready);
 }
 
+for (const [width, height] of [[790, 415], [1280, 432]]) {
+    test(`opening More tools reveals its first actions in a short window (${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await open(page, '', 'en');
+        const toggle = page.locator('.sb-tools-toggle');
+        await toggle.click();
+        await expect(toggle).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.sb [data-destination="usage"]')).toBeInViewport({ ratio: 1 });
+        await toggle.click();
+        await expect(page.locator('.sb-actions .sb-nav-item').first()).toBeInViewport({ ratio: 1 });
+    });
+}
+
+test('quick tour from setup wins over a previously open chat', async ({ page }) => {
+    const ready = scene('ready');
+    await page.addInitScript((id) => localStorage.setItem('gaia:last-session', id), ANSWER_SESSION);
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+        await withSetup(p, ready.answers);
+        await p.route('**/api/providers/select', (route) => route.fulfill({
+            json: { provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma-4-E4B-it-GGUF · local', remote: false, is_default: true },
+        }));
+    });
+    await ready.reach(page);
+    await page.getByRole('button', { name: 'Quick tour' }).click();
+    await expect(page.locator('.quick-tour')).toBeVisible();
+    await expect(page.locator('.new-chat .composer-input')).toHaveValue('');
+    expect(await page.evaluate(() => location.hash)).toBe('');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.composer-input')).toBeFocused();
+});
+
+for (const locale of ['en', 'de', 'es-419', 'pt-BR', 'ar']) {
+    test(`quick tour keeps the draft and controls reachable (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        const box = page.locator('.new-chat .composer-input');
+        await page.locator('.tour-open').click();
+        const tour = page.locator('.quick-tour');
+        await tour.locator('.link-btn').click();
+        const draft = await box.inputValue();
+        expect(draft.length).toBeGreaterThan(10);
+        for (const stop of ['files', 'privacy', 'tools']) {
+            await expect(page.locator('.new-chat')).toHaveAttribute('data-tour', stop);
+            expect(await audit(page)).toEqual([]);
+            await tour.locator('.tour-next').click();
+        }
+        await expect(box).toBeFocused();
+        await expect(box).toHaveValue(draft);
+        await page.locator('.run-mode-customize').click();
+        const options = page.locator('.composer-options');
+        await expect(options.locator('button')).toHaveCount(4);
+        await expect(options).toHaveClass(/popover-below/);
+        expect(await audit(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.run-mode-customize')).toBeFocused();
+        await page.locator('.sb-tools-toggle').click();
+        await expect(page.locator('.sb [data-destination="skills"]')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`Advanced opens the shortcuts and returns to the same draft (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        const draft = page.locator('.composer-input');
+        await draft.fill('Keep this text');
+        const advanced = page.locator('.run-mode-customize');
+        await advanced.click();
+        await page.locator('.composer-options button').nth(2).click();
+        const shortcuts = page.locator('details[data-settings-target="shortcuts"]');
+        await expect(shortcuts).toHaveAttribute('open', '');
+        await expect(shortcuts.locator('summary')).toBeInViewport();
+        await page.keyboard.press('Escape');
+        await expect(advanced).toBeFocused();
+        await expect(draft).toHaveValue('Keep this text');
+    });
+}
+
+for (const [width, height] of [[360, 510], [820, 424], [1024, 640]]) {
+    test(`quick tour leaves room for the greeting at ${width}x${height}`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await open(page, '', 'en', undefined, 'dark');
+        await page.locator('.tour-open').click();
+        await expect(page.locator('.tour-next')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.start-eyes')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.composer-input')).toBeInViewport({ ratio: 1 });
+        // The phone's closed sidebar lives off screen. Check the visible controls.
+        await expect(page.locator('.tour-close')).toBeInViewport({ ratio: 1 });
+        expect((await audit(page)).filter((p) => width > 480 || /tour-|new-chat|composer|scrolls sideways/.test(p))).toEqual([]);
+    });
+}
+
 /** Every rule break on the page, as readable lines. */
 // A cut text's fade follows a scroll timeline, which picks up new text on the next frame.
 const nextFrames = (page: Page) =>
@@ -615,6 +706,36 @@ for (const [title, locale] of [
             : Math.abs(time!.x - rowBox!.x);
         expect(atStart).toBeLessThan(1);
         await found.screenshot({ path: info.outputPath(`recording-found-${locale}.png`) });
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`a batch with the last file refused stays usable in a narrow window (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 680 });
+        await open(page, '', locale);
+        await page.route('**/api/files/upload', (route) => route.request().postData()?.includes('last.xyz')
+            ? route.fulfill({ status: 400, json: { detail: 'File type .xyz is not supported.' } })
+            : route.fulfill({ json: { filename: 'ok.pdf', original_name: 'ok.pdf', url: '/api/files/uploads/ok.pdf', size: 4, is_image: false } }));
+        const draft = page.locator('.composer-input');
+        await draft.fill('Compare the terms of these contracts.');
+        await page.locator('.composer input[type=file]').first().setInputFiles(
+            Array.from({ length: 24 }, (_, i) => ({
+                name: i === 23 ? 'last.xyz' : `contract-${i}.pdf`, mimeType: 'application/octet-stream', buffer: Buffer.from('data'),
+            })));
+        const batch = page.locator('.composer-batch');
+        const removeFailed = page.locator('.composer-remove-failed');
+        await expect(batch).toHaveAttribute('aria-expanded', 'false');
+        await expect(removeFailed).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.composer-attachment.has-error')).toBeInViewport({ ratio: 1 });
+        const send = page.locator('.composer-send');
+        await expect(send).toBeDisabled();
+        await removeFailed.click();
+        await expect(send).toBeEnabled();
+        await batch.click();
+        await expect(page.locator('.composer-attachment')).toHaveCount(23);
+        await expect(send).toBeInViewport({ ratio: 1 });
+        await expect(draft).toHaveValue('Compare the terms of these contracts.');
+        expect(await composerOverlaps(page)).toEqual([]);
     });
 }
 
@@ -3884,6 +4005,7 @@ for (const locale of ['ar', 'en'] as const) {
 for (const [locale, theme] of [['en', 'light'], ['ar', 'light'], ['en', 'dark']] as const) {
     test(`usage panel (${locale}, ${theme})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        await page.locator('.sb-tools-toggle').click();
         await page.getByRole('button', { name: locale === 'ar' ? /الاستخدام/ : /^Usage$/ }).first().click();
         const panel = page.locator('.usage-page');
         await expect(panel.locator('.usage-kpi')).toHaveCount(4);
@@ -3915,6 +4037,7 @@ for (const [locale, theme, width] of [['en', 'light', 1440], ['en', 'dark', 1440
             totals: { ...USAGE_REPORT.totals, cloud: { ...none, usd: 0, unpriced: 0 } }, models: USAGE_REPORT.models.filter((m) => m.local),
         } })), theme);
         if (width < 768) await page.locator('.sidebar-toggle').click();
+        await page.locator('.sb-tools-toggle').click();
         await page.locator('.sb-nav-item').filter({ hasText: locale === 'ar' ? 'الاستخدام' : locale === 'de' ? 'Nutzung' : 'Usage' }).click();
         const panel = page.locator('.usage-page');
         await expect(panel.locator('.usage-kpi')).toHaveCount(3);
@@ -3935,6 +4058,7 @@ test('usage panel at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, `#${ANSWER_SESSION}`, 'en');
     await page.getByRole('button', { name: /Open sidebar/ }).click();
+    await page.locator('.sb-tools-toggle').click();
     await page.locator('.sb').getByRole('button', { name: /^Usage$/ }).click();
     const panel = page.locator('.usage-page');
     await expect(panel.locator('.usage-kpi')).toHaveCount(4);
@@ -3995,6 +4119,7 @@ for (const locale of ['en', 'de', 'ar'] as const) {
 test('usage panel in a small window keeps chart labels readable and amounts inside their cards', async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 600 });
     await open(page, `#${ANSWER_SESSION}`, 'en');
+    await page.locator('.sb-tools-toggle').click();
     await page.locator('.sb').getByRole('button', { name: /^Usage$/ }).click();
     const panel = page.locator('.usage-page');
     await expect(panel.locator('.usage-kpi')).toHaveCount(4);
@@ -6870,6 +6995,22 @@ test.describe('arrivals ease in (en)', () => {
 /** The composer's run-mode chip (its neighbour is the customize button). */
 const modeChip = (page: Page) => page.locator('.run-mode-chip-wrap .composer-chip').first();
 
+for (const [width, height] of [[360, 510], [390, 720], [790, 600], [1024, 640]]) {
+    test(`wrapped model and advanced menus stay inside the window at ${width}px`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await open(page, '', 'en');
+        for (const [trigger, menu] of [
+            [modeChip(page), page.locator('.run-mode-menu')],
+            [page.locator('.run-mode-customize'), page.locator('.composer-options')],
+        ]) {
+            await trigger.click();
+            await expect(menu).toBeInViewport({ ratio: 1 });
+            await page.keyboard.press('Escape');
+            await expect(trigger).toBeFocused();
+        }
+    });
+}
+
 /** Cloud in use on GLM, with the model page's providers and lists behind the menu. */
 async function withCloudInUse(page: Page, fireworks: Record<string, unknown> = {}): Promise<void> {
     await withModelPage(page, MODEL_LIST, null, undefined, fireworks);
@@ -6939,8 +7080,13 @@ for (const locale of ['en', 'ar']) {
     test(`the run-mode menu fits a phone (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 780 });
         await open(page, '', locale, (p) => withCloudInUse(p));
-        // The customize button gives way on a phone; the menu's last item is the way in.
-        await expect(page.locator('.run-mode-customize')).toBeHidden();
+        const advanced = page.locator('.run-mode-customize');
+        await expect(advanced).toBeInViewport({ ratio: 1 });
+        await advanced.click();
+        await expect(page.locator('.composer-options .popover-item')).toHaveCount(4);
+        await expect(page.locator('.composer-options')).toBeInViewport({ ratio: 1 });
+        await page.keyboard.press('Escape');
+        await expect(advanced).toBeFocused();
         // A settled screenshot misses the frame where the animation used to cancel the sideways shift.
         const pause = await page.addStyleTag({ content: `
             .run-mode-menu {
@@ -8103,6 +8249,7 @@ for (const locale of ['ar', 'en']) {
     test.describe(`scheduled tasks (${locale})`, () => {
         const openSchedules = async (page: Page, schedules?: unknown[], theme: 'light' | 'dark' = 'light') => {
             await open(page, '', locale, (p) => withSchedules(p, schedules), theme);
+            await page.locator('.sb-tools-toggle').click();
             await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-modal')).toBeVisible();
         };
@@ -8120,6 +8267,7 @@ for (const locale of ['ar', 'en']) {
                 await withSchedules(p, undefined);
                 await withAutomations(p, AUTOMATIONS.slice(0, 2));
             });
+            await page.locator('.sb-tools-toggle').click();
             await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-card.automation')).toHaveCount(2);
             await page.locator('.schedule-card.automation').first().scrollIntoViewIfNeeded();
@@ -8152,6 +8300,7 @@ for (const locale of ['ar', 'en']) {
                 await page.setViewportSize({ width, height: 844 });
                 await open(page, '', locale, (p) => withSchedules(p));
                 if (width < 600) await page.getByRole('button', { name: locale === 'ar' ? /فتح الشريط الجانبي/ : 'Open sidebar' }).click();
+                await page.locator('.sb-tools-toggle').click();
                 await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
                 await expect(page.locator('.schedule-modal')).toBeVisible();
                 await page.locator('.schedule-card').first().getByRole('button', { name: locale === 'ar' ? /تشغيل الآن/ : /Run now/ }).click();
@@ -8330,6 +8479,7 @@ test.describe('clamped English in Arabic ends with its own "…"', () => {
 
     test('a schedule prompt', async ({ page }) => {
         await open(page, '', 'ar', (p) => withSchedules(p, [{ ...SCHEDULE_ROW, id: 's9', name: 'qa-far-future', prompt: LONG_ENGLISH }]));
+        await page.locator('.sb-tools-toggle').click();
         await page.locator('.sb').getByRole('button', { name: /المجدولة/ }).click();
         await expect(page.locator('.schedule-card-prompt')).toBeVisible();
         await shot(page, 'clamped-schedule-ar');
@@ -11075,6 +11225,7 @@ for (const locale of ['ar', 'en']) {
                 return route.fulfill({ json: { schedules: rows, total: rows.length } });
             });
         });
+        await page.locator('.sb-tools-toggle').click();
         await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
         await expect(page.locator('.schedule-modal')).toBeVisible();
         await page.keyboard.press('Escape');
@@ -11431,7 +11582,7 @@ for (const [shown, missing, prep] of [
 
 /** Composer controls that sit on top of one another, as readable lines. */
 async function composerOverlaps(page: Page): Promise<string[]> {
-    return page.locator('.composer-status > *, .composer-status .run-mode-customize').evaluateAll((els) => {
+    return page.locator('.composer-status > *').evaluateAll((els) => {
         const boxes = els
             .map((el) => ({ name: el.className.split(' ').pop() ?? '', box: el.getBoundingClientRect(), el }))
             .filter(({ box }) => box.width > 0)
@@ -12018,6 +12169,7 @@ for (const locale of ['ar', 'en']) {
                 repaired = true;
                 return route.fulfill({ json: { kept_at: `${home}memory.damaged-20261221-131500.db`, memories: 48 } });
             });
+            await page.locator('.sb-tools-toggle').click();
             await page.locator('.sb').getByRole('button', { name: /Usage|الاستخدام/ }).first().click();
             await expect(page.locator('.memory-dashboard-page')).toHaveCount(0);
             await page.locator('.sb').getByRole('button', { name: /Memory/ }).first().click();
@@ -14497,7 +14649,8 @@ for (const locale of ['en', 'ar'] as const) {
         await page.setViewportSize({ width: 390, height: 844 });
         await open(page, '', locale, (p) => withConnectors(p));
         await page.locator('.sidebar-toggle').click();
-        await page.locator('.sb .sb-nav-item').nth(4).click();
+        await page.locator('.sb-tools-toggle').click();
+        await page.locator('.sb [data-destination="connectors"]').click();
         const paused = page.locator('.connector-status.disabled').first();
         await expect(paused).toBeVisible();
         expect(await paused.evaluate((el) => getComputedStyle(el).backgroundColor), 'the pill stretched').toBe('rgba(0, 0, 0, 0)');
@@ -14670,7 +14823,8 @@ for (const locale of ['en', 'ar'] as const) {
         await shot(page, `working-document-${locale}`);
         expect(await audit(page)).toEqual([]);
         await page.keyboard.press('Escape');
-        await page.locator('.sb-nav-item').nth(3).click();
+        await page.locator('.sb-tools-toggle').click();
+        await page.locator('.sb [data-destination="schedules"]').click();
         const card = page.locator('.schedule-card').first();
         await expect(card.locator('.schedule-card-header .status-eyes')).toHaveAttribute('data-eyes', 'tool');
         await expect(page.locator('.schedule-card .status-eyes')).toHaveCount(1);

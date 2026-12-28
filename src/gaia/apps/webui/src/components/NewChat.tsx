@@ -1,8 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronRight, FileText, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { BookOpen, ChevronRight, FileText, X } from 'lucide-react';
 import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
@@ -16,6 +16,7 @@ import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchIt
 import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { TryChips } from './TryChips';
+import { QuickTour, type TourStop } from './QuickTour';
 import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
@@ -54,6 +55,8 @@ interface NewChatProps {
     agentMissing?: boolean;
     /** The box opens holding a first message the missing agent refused elsewhere (Personalize, setup, files). */
     agentRefused?: boolean;
+    /** Supplied once when the user asks for the tour at the end of setup. */
+    tourRequest?: () => void;
 }
 
 /** How often the start screen is asked for again while the assistant is unavailable. */
@@ -105,8 +108,9 @@ function AssistantUnavailable({ detail, onRetry }: { detail: string; onRetry: ()
 /** Hold every indexed library document for the chat about to be created. */
 function attachWholeLibrary() {
     const { documents, draftDocumentIds, addDraftDocuments } = useChatStore.getState();
+    const held = new Set(draftDocumentIds);
     addDraftDocuments(documents
-        .filter((d) => d.indexing_status === 'complete' && !draftDocumentIds.includes(d.id))
+        .filter((d) => d.indexing_status === 'complete' && !held.has(d.id))
         .map((d) => d.id));
 }
 
@@ -117,17 +121,18 @@ export const DOCS_SHOWN = 5;
  * A chat searches only the documents attached to it: show what this one will
  * get, and offer the rest of the library.
  */
-function LibraryDocuments() {
+const LibraryDocuments = memo(function LibraryDocuments({ touring }: { touring: boolean }) {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
     const documents = useChatStore((s) => s.documents);
     const draftIds = useChatStore((s) => s.draftDocumentIds);
     const removeDraftDocument = useChatStore((s) => s.removeDraftDocument);
     const setShowDocLibrary = useChatStore((s) => s.setShowDocLibrary);
-    const attached = documents.filter((d) => draftIds.includes(d.id));
-    const offered = documents.filter((d) => d.indexing_status === 'complete' && !draftIds.includes(d.id));
-    if (!attached.length && !offered.length) return null;
-    const n = offered.length;
+    const held = new Set(draftIds);
+    const attached = documents.filter((d) => held.has(d.id));
+    // Keep selected files visible. Defer the unrelated library offer during a tour.
+    const n = touring ? 0 : documents.filter((d) => d.indexing_status === 'complete' && !held.has(d.id)).length;
+    if (!attached.length && !n) return null;
     const hidden = attached.length - DOCS_SHOWN;
     const shown = expanded || hidden <= 0 ? attached : attached.slice(0, DOCS_SHOWN);
     return (
@@ -185,7 +190,7 @@ function LibraryDocuments() {
             )}
         </div>
     );
-}
+});
 
 /** First-run setup failed: say so before the first message fails with the same error. */
 function SetupFailed({ error }: { error: string }) {
@@ -204,7 +209,7 @@ function SetupFailed({ error }: { error: string }) {
 }
 
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
-export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false }: NewChatProps) {
+export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
     const t = useT();
     const researchMode = useResearchMode(null);
     const starting = useChatStore(mayBeStarting);
@@ -226,6 +231,15 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
     // A message sent while the chosen agent can't start: it stays in the box.
     const [keptForAgent, setKeptForAgent] = useState(false);
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
+    const [tour, setTour] = useState<TourStop | null>(tourRequest ? 'prompt' : null);
+    // Setup opens New chat and the tour in one action. Only a later request
+    // to start a new chat should dismiss that tour.
+    const seenFocus = useRef(tourRequest ? focusRequest : 0);
+    useEffect(() => { tourRequest?.(); }, [tourRequest]);
+    const changeTour = (step: TourStop | null) => {
+        setTour(step);
+        if (!step) inputRef.current?.focus();
+    };
     const innerRef = useRef<HTMLDivElement | null>(null);
     const composerRef = useRef<HTMLDivElement | null>(null);
     const attachments = useAttachments();
@@ -348,7 +362,11 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
     }, [agentProblem, attachments, send, text, t]);
 
     useEffect(() => {
-        if (focusRequest) inputRef.current?.focus();
+        if (focusRequest !== seenFocus.current) {
+            seenFocus.current = focusRequest;
+            setTour(null);
+            inputRef.current?.focus();
+        }
     }, [focusRequest]);
 
     const clearAttachments = attachments.clear;
@@ -403,7 +421,13 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
     const privacy = useDraftPrivateItem(sending);
 
     return (
-        <main className={`new-chat${docked ? ' is-docked' : ''}`} aria-label={t('newChat.label')}>
+        <main className={`new-chat${docked ? ' is-docked' : ''}`} aria-label={t('newChat.label')} data-tour={tour ?? undefined}
+            onKeyDown={(event) => {
+                if (tour && event.key === 'Escape' && !event.defaultPrevented) {
+                    event.stopPropagation();
+                    changeTour(null);
+                }
+            }}>
             <NpuBackdrop
                 activity={activity}
                 progress={(download?.percent ?? 0) / 100}
@@ -413,6 +437,12 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                 composerRef={composerRef}
             />
             <div className="new-chat-actions">
+                {!docked && (
+                    <button className="tour-open" type="button" aria-expanded={tour !== null} aria-label={t('tour.title')}
+                        title={t('tour.title')} onClick={() => changeTour(tour ? null : 'prompt')}>
+                        <BookOpen size={15} aria-hidden="true" /><span>{t('tour.title')}</span>
+                    </button>
+                )}
                 <BrowserPaneToggle />
             </div>
             <div className="new-chat-inner" ref={innerRef}>
@@ -448,14 +478,22 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                 </div>
                 {folder.error && <p className="new-chat-error" role="alert">{folder.error}</p>}
                 {folder.picker}
-                <LibraryDocuments />
+                <LibraryDocuments touring={tour !== null} />
                 {warming !== null && !starting && warming.seconds >= WARM_UP_SHOWN_AFTER_S && (
                     <p className="new-chat-warmup" role="status">{warmUpLine(warming, t)}</p>
                 )}
                 {error && <p className="new-chat-error" role="alert">{error}</p>}
                 {agentRefused && agentMissing && <p className="new-chat-error" role="alert">{t('agentNotice.sendRefused')}</p>}
                 {/* Held unseen until the start screen answers, so examples don't flash up before this PC's tasks and nothing jumps. */}
-                <TryChips cards={start?.cards} pending={!start && !startError && !startSlow} onPick={fillPrompt} disabled={sending} />
+                {tour && !docked ? (
+                    <QuickTour stop={tour} onStep={changeTour} onExample={text || attachments.attachments.length ? undefined : () => {
+                        setText(t.bare('tour.prompt.example'));
+                        changeTour('files');
+                        inputRef.current?.focus();
+                    }} />
+                ) : (
+                    <TryChips cards={start?.cards} pending={!start && !startError && !startSlow} onPick={fillPrompt} disabled={sending} />
+                )}
                 {!agentProblem && startError && <AssistantUnavailable detail={startError} onRetry={() => loadStart()} />}
             </div>
         </main>

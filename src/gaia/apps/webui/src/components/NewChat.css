@@ -4,12 +4,14 @@
 .new-chat {
     position: relative;
     display: flex;
-    align-items: center;
+    /* When the keyboard, banners or a tall draft use the room, start at the
+       reachable edge instead of centring content above the scroll origin. */
+    align-items: safe center;
     justify-content: center;
     flex: 1;
     min-height: 0;
-    padding: 24px 16px 18vh;
-    position: relative;
+    padding: 48px 16px clamp(12px, 43vh - 206px, 18vh);
+    overflow-y: auto;
 }
 
 /* Same spot as the chat header's buttons. */
@@ -22,6 +24,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    z-index: 1;
 }
 
 /* Sending drops the composer to the bottom, where the chat will continue. */
@@ -116,6 +119,20 @@
 .new-chat-greeting .i18n-gloss.i18n-gloss {
     display: block;
     font-size: 0.55em;
+}
+
+/* Keep the eyes at their original size on a shallow window. */
+@media (max-height: 590px) {
+    .new-chat-greeting {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        font-size: 21px;
+        margin-bottom: 8px;
+    }
+    .new-chat-greeting .start-eyes { flex: none; min-width: 44px; margin-block-end: 0; }
+    .new-chat[data-tour] { padding-bottom: 6px; }
 }
 
 .new-chat-folder {

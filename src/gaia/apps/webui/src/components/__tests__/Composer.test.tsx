@@ -36,6 +36,56 @@ beforeEach(() => {
 });
 
 describe('Composer file shelf', () => {
+    it.each([['Attach anyway', 2], ['Skip', 1]] as const)('asks about a possible repeat from a later pick (%s)', async (choice, count) => {
+        mockedApi.uploadFile.mockResolvedValue({ url: '/api/files/uploads/plan.txt' } as Awaited<ReturnType<typeof api.uploadFile>>);
+        const onSubmit = vi.fn();
+        render(<Harness initial="Compare these" onSubmit={onSubmit} />);
+        const fileInput = document.querySelector('input[type="file"]')!;
+        for (const text of ['East', 'West']) {
+            const files = [new File([text], 'plan.txt', { lastModified: 500 })];
+            fireEvent.change(fileInput, { target: { files } });
+        }
+        expect(screen.getByText('Possible repeats (1)')).toBeVisible();
+        expect(mockedApi.uploadFile).toHaveBeenCalledTimes(1);
+        const box = screen.getByRole('textbox', { name: 'Message' });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        expect(onSubmit).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: choice }));
+        expect(box).toHaveFocus();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+        expect(mockedApi.uploadFile).toHaveBeenCalledTimes(count);
+        expect(screen.getAllByRole('listitem')).toHaveLength(count);
+        expect(screen.queryByText('Possible repeats (1)')).toBeNull();
+    });
+
+    it('surfaces late failures in a collapsed batch and removes only those files on request', async () => {
+        mockedApi.uploadFile.mockImplementation(async (file) => {
+            if (file.name.endsWith('.bad')) throw new Error('Unreadable file');
+            return { filename: file.name, original_name: file.name, url: '/api/files/uploads/' + file.name,
+                size: 1, content_type: 'text/plain', is_image: false };
+        });
+        const onSubmit = vi.fn();
+        render(<Harness initial="Compare all receipts" onSubmit={onSubmit} />);
+        const files = Array.from({ length: 24 }, (_, i) => new File(['x'], `receipt-${i}.${i < 22 ? 'txt' : 'bad'}`));
+        fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files } });
+        const remove = await screen.findByRole('button', { name: 'Remove failed uploads (2)' });
+        expect(screen.getByRole('button', { name: /24 files/ })).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getAllByRole('listitem')).toHaveLength(2);
+        expect(screen.getByText('receipt-23.bad')).toBeVisible();
+        const input = screen.getByRole('textbox', { name: 'Message' });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onSubmit).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+        fireEvent.click(remove);
+        expect(input).toHaveFocus();
+        expect(input).toHaveValue('Compare all receipts');
+        expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+        expect(screen.queryByText('receipt-23.bad')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /22 files/ }));
+        expect(screen.getAllByRole('listitem')).toHaveLength(22);
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
     it('does not accept a file drop when the composer is unavailable', () => {
         const { container } = render(<Harness disabledReason="Starting" />);
         fireEvent.drop(container.querySelector('.composer')!, { dataTransfer: { files: [new File(['x'], 'a.txt')] } });
@@ -240,7 +290,7 @@ describe('Composer', () => {
 
         fireEvent.change(input, { target: { files: [file] } });
 
-        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file);
+        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file, expect.any(AbortSignal));
         const list = screen.getByRole('list', { name: 'Attached files' });
         expect(list).toHaveTextContent('data.csv');
         expect(list).toHaveTextContent('Uploading…');
@@ -299,7 +349,7 @@ describe('Composer paste', () => {
 
         expect(paste([{ kind: 'file', file }])).toBe(false);
 
-        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file);
+        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file, expect.any(AbortSignal));
         expect(screen.getByRole('list', { name: 'Attached files' })).toHaveTextContent('notes.txt');
         await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
     });
@@ -308,7 +358,7 @@ describe('Composer paste', () => {
         render(<Harness />);
         const file = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' });
         paste([{ kind: 'file', file }]);
-        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file);
+        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file, expect.any(AbortSignal));
         expect(screen.getByRole('list', { name: 'Attached files' })).toHaveTextContent('report.pdf');
     });
 
@@ -317,7 +367,7 @@ describe('Composer paste', () => {
         const file = new File(['a,b'], 'data.csv', { type: '' });
         expect(paste([{ kind: 'string', type: 'text/plain' }, { kind: 'file', file }])).toBe(false);
         expect(mockedApi.uploadFile).toHaveBeenCalledOnce();
-        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file);
+        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file, expect.any(AbortSignal));
     });
 
     it('leaves a plain-text paste to the browser', () => {
@@ -389,7 +439,7 @@ describe('Composer paste', () => {
         const { container } = render(<Harness />);
         const file = new File(['png'], '', { type: 'image/png' });
         expect(paste([{ kind: 'file', file }])).toBe(false);
-        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file);
+        expect(mockedApi.uploadFile).toHaveBeenCalledWith(file, expect.any(AbortSignal));
         expect(container.querySelector('img.composer-attachment-thumb')).toHaveAttribute('src', 'blob:preview');
         expect(screen.getByRole('list', { name: 'Attached files' })).toHaveTextContent(/screenshot-.*\.png/);
     });

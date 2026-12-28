@@ -32,6 +32,7 @@ const SESSIONS = [
 
 beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem('gaia.sidebar.tools');
     // Only Date is faked, so RTL's async helpers keep real timers.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 8, 29, 12));
@@ -80,6 +81,7 @@ describe('Sidebar', () => {
 
     it('Connectors opens the connectors settings pane', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'More tools' }));
         fireEvent.click(screen.getByRole('button', { name: 'Connectors' }));
         expect(useChatStore.getState().settingsSection).toBe('connectors');
     });
@@ -145,10 +147,22 @@ describe('Sidebar', () => {
         expect(onNewChat).toHaveBeenCalledOnce();
     });
 
-    it('Skills opens the skills settings, beside Memory and Scheduled tasks', () => {
+    it('remembers the expanded tools and keeps the everyday actions available either way', () => {
+        const first = render(<Sidebar onNewChat={vi.fn()} />);
+        const tools = () => screen.getByRole('button', { name: 'More tools' });
+        expect(screen.getByRole('button', { name: 'Documents' })).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull();
+        fireEvent.click(tools());
+        first.unmount();
         render(<Sidebar onNewChat={vi.fn()} />);
+        expect(tools()).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByRole('button', { name: 'Scheduled' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Memory' })).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: /Skills/ }));
         expect(useChatStore.getState().settingsSection).toBe('skills');
+        fireEvent.click(tools());
+        expect(screen.getByRole('button', { name: 'Skills' })).toHaveAttribute('aria-current', 'page');
+        expect(screen.queryByRole('button', { name: 'Scheduled' })).toBeNull();
     });
 
     it('opens a chat', () => {

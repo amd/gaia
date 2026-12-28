@@ -56,6 +56,8 @@
     white-space: nowrap;
 }
 .composer-batch span { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; }
+.composer-batch svg, .composer-batch::after { flex: none; }
+.composer-remove-failed.link-btn { align-self: flex-start; font-size: var(--fs-ui); text-align: start; }
 .composer-batch::after { content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; rotate: 45deg; }
 .composer-batch[aria-expanded="true"]::after { rotate: 225deg; }
 @media (prefers-reduced-motion: no-preference) {
@@ -153,6 +155,7 @@
 
 .composer-limit-error {
     margin: 4px 0 0;
+    overflow-wrap: anywhere;
     color: var(--danger);
     font-size: 12px;
 }
@@ -223,13 +226,11 @@
 
 .composer-status .composer-chip-label { flex-shrink: 0; max-width: 100%; }
 
-@container composer-status (max-width: 800px) {
-    .run-mode-customize-word { display: none; }
-}
+.composer-options { width: min(268px, 100vw - 32px); min-width: 0; }
+.composer-options .popover-item { align-items: center; gap: 10px; padding-block: 10px; }
+.composer-options svg { flex: none; color: var(--text-secondary); }
 
-/* The model menu ends in Customize too, so a phone keeps only that one. */
 @container composer-status (max-width: 540px) {
-    .composer-chip.run-mode-customize { display: none; }
     .composer-meters { margin-inline-start: 0; }
 }
 
@@ -375,11 +376,20 @@
     text-decoration: underline;
 }
 
+.composer-similar-names {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    max-height: 4em;
+    color: var(--text-primary);
+}
+
 .composer-attachment {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: 260px;
+    max-width: min(100%, 260px);
     padding-block: 3px;
     padding-inline: 8px 4px;
     border-radius: var(--radius-md);

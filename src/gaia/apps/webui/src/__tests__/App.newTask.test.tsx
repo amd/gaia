@@ -780,6 +780,7 @@ describe('sidebar destinations', () => {
     it('opens Scheduled tasks over the chat, and Documents in its place', async () => {
         vi.mocked(scheduleApi).listSchedules.mockResolvedValue({ schedules: [], total: 0 });
         render(<App />);
+        await userEvent.click(await screen.findByRole('button', { name: 'More tools' }));
         await userEvent.click(await screen.findByRole('button', { name: 'Scheduled' }));
 
         expect(await screen.findByRole('dialog', { name: 'Scheduled' })).toBeInTheDocument();

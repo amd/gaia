@@ -94,10 +94,10 @@ export function Composer({
     const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
     const disabled = !!disabledReason;
     const [dropReady, setDropReady] = useState(false);
-    const [expandedBatch, setExpandedBatch] = useState<string[]>([]);
+    const [expandedBatch, setExpandedBatch] = useState<Set<string>>(() => new Set());
     const batchSize = attachments.attachments.length;
-    const batchOpen = batchSize <= 4 || attachments.attachments.some((a) => expandedBatch.includes(a.id)) || attachments.uploading ||
-        attachments.attachments.some((file) => !!file.error);
+    const largeBatch = batchSize > 4;
+    const batchOpen = !largeBatch || attachments.attachments.some((a) => expandedBatch.has(a.id));
     const hasContent = value.trim().length > 0 || attachments.hasUploaded;
     // What is sent: the text plus a link for each attached file.
     const sentLength = attachments.compose(value.trim()).length;
@@ -105,8 +105,12 @@ export function Composer({
     const chipsBlock = useElementChipsBlock(streaming || starting);
     // A refused file would silently vanish on send, so it must be removed first.
     const refused = attachments.attachments.filter((a) => a.error);
-    const refusedNames = refused.map((a) => a.name).join(', ');
-    const canSend = !disabled && !preparing && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refusedNames && !chipsBlock;
+    // A failed file stays in reach even if it's the last of a hundred. Preserve
+    // selection order in the message and within each part of the shelf.
+    const visibleFiles = !batchOpen ? refused : largeBatch && refused.length
+        ? [...refused, ...attachments.attachments.filter((a) => !a.error)] : attachments.attachments;
+    const { similar } = attachments;
+    const canSend = !disabled && !preparing && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refused.length && !similar.length && !chipsBlock;
     const offerPaste = largePaste !== null
         && value.slice(largePaste.start, largePaste.start + largePaste.text.length) === largePaste.text;
 
@@ -293,20 +297,24 @@ export function Composer({
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
             <ElementChips />
-            {batchSize > 4 && !attachments.uploading && !refused.length && (
+            {largeBatch && (
                 <button type="button" className="composer-batch" aria-expanded={batchOpen}
-                    onClick={() => setExpandedBatch(batchOpen ? [] : attachments.attachments.map((a) => a.id))}>
+                    onClick={() => setExpandedBatch(new Set(batchOpen ? [] : attachments.attachments.map((a) => a.id)))}>
                     <Paperclip size={14} aria-hidden="true" />
                     {t.plural('chg.files', batchSize)}
-                    <span dir="auto">{middleTruncate(attachments.attachments[0].name)}</span>
+                    {attachments.uploading ? (
+                        <span>{t('composer.uploading')} <bdi dir="ltr">{attachments.attachments.filter((a) => !a.uploading).length} / {batchSize}</bdi></span>
+                    ) : (
+                        <span dir="auto">{middleTruncate(attachments.attachments[0].name)}</span>
+                    )}
                 </button>
             )}
-            {batchSize > 0 && batchOpen && (
+            {visibleFiles.length > 0 && (
                 <ul className="composer-attachments" aria-label={t('composer.attached')}>
-                    {attachments.attachments.map((a) => {
+                    {visibleFiles.map((a) => {
                         const Icon = attachmentIcon(a);
                         return (
-                        <li key={a.id} title={a.isImage && a.url ? a.name : undefined} className={`composer-attachment${a.error ? ' has-error' : ''}${a.isMedia ? ' is-media' : ''}${a.isImage && a.url ? ' is-image' : ''}`}>
+                        <li key={a.id} title={a.isImage && a.url ? a.name : undefined} className={`composer-attachment${a.error ? ' has-error' : ''}${a.isMedia ? ' is-media' : ''}${a.isImage && a.url && !a.error ? ' is-image' : ''}`}>
                             {a.isImage && a.url
                                 ? <img src={a.url} alt="" className="composer-attachment-thumb" />
                                 : <Icon size={14} aria-hidden="true" />}
@@ -332,6 +340,16 @@ export function Composer({
                         );
                     })}
                 </ul>
+            )}
+            {similar.length > 0 && (
+                <div className="composer-paste-offer composer-similar">
+                    <span role="status">{t('composer.similar', { n: similar.length })}</span>
+                    <span className="composer-similar-names">{similar.map((file, i) => (
+                        <bdi key={i} dir="ltr" title={file.name}>{middleTruncate(file.name)}</bdi>
+                    ))}</span>
+                    <button type="button" onClick={() => { attachments.resolveSimilar(true); focusBox(); }}>{t('composer.include')}</button>
+                    <button type="button" onClick={() => { attachments.resolveSimilar(false); focusBox(); }}>{t('composer.skip')}</button>
+                </div>
             )}
             {offerPaste && (
                 <div className="composer-paste-offer">
@@ -383,8 +401,13 @@ export function Composer({
                     {' '}{t('composer.tooLongHint')}
                 </p>
             )}
-            {refusedNames && hasContent && (
-                <p className="composer-limit-error" role="alert">{t.plural('composer.removeRefused', refused.length, { names: refusedNames })}</p>
+            {largeBatch && refused.length > 0 ? (
+                <button type="button" className="composer-remove-failed link-btn" onClick={() => {
+                    attachments.remove(refused.map((a) => a.id));
+                    focusBox();
+                }}>{t('composer.removeFailed', { n: refused.length })}</button>
+            ) : refused.length > 0 && hasContent && (
+                <p className="composer-limit-error" role="alert">{t.plural('composer.removeRefused', refused.length, { names: refused.map((a) => middleTruncate(a.name)).join(', ') })}</p>
             )}
             <div className="composer-row">
                 <div className="composer-row-left">

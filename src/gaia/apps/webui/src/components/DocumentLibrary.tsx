@@ -982,7 +982,7 @@ export function DocumentLibrary() {
     const groups = [
         { key: 'here', title: currentSession ? t('docs.group.here') : t('docs.group.next'), docs: hereDocs },
         { key: 'other', title: hereDocs.length > 0 ? t('docs.group.other') : t('docs.group.all'), docs: otherDocs },
-    ].map((group) => {
+    ].filter((group) => group.docs.length > 0).map((group) => {
         const matching = group.docs.filter(matchesFilter);
         const limit = limits[group.key] ?? LIBRARY_PAGE;
         // Keep failed and in-progress files reachable while the library updates.
@@ -999,7 +999,7 @@ export function DocumentLibrary() {
             return false;
         });
         return { ...group, docs: visible, total: matching.length, more, firstHidden, nextLimit };
-    }).filter((g) => g.total > 0);
+    });
 
     return (
         <div ref={dialogRef} className="modal-overlay" onClick={() => setShowDocLibrary(false)} role="dialog" aria-modal="true" aria-label={t('docs.title')}>
@@ -1203,7 +1203,7 @@ export function DocumentLibrary() {
                             />
                         </div>
                     )}
-                    {filterText && shownDocs.length > 0 && groups.length === 0 && (
+                    {filterText && shownDocs.length > 0 && groups.every((group) => group.total === 0) && (
                         <p className="doc-filter-empty">{t('docs.filterNone', { text: filter.trim() })}</p>
                     )}
 
@@ -1226,7 +1226,7 @@ export function DocumentLibrary() {
                             </div>
                         )}
                         {groups.map((group) => (
-                            <section key={group.key} className="library-group" aria-label={group.title}>
+                            <section key={group.key} className="library-group" hidden={group.total === 0} aria-label={group.title}>
                                 <h4 className="library-group-title">{group.title}{group.total > LIBRARY_PAGE && <> · <bdi dir="ltr">{group.total}</bdi></>}</h4>
                                 {group.docs.map((doc) => (
                                     <div key={doc.id} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>

@@ -4,6 +4,13 @@
 /** Small screen prints for known starters. No prompt parsing or image requests. */
 function subject(topic: string) {
     switch (topic) {
+        case 'privacy':
+            return <>
+                <path d="M113 43V30a20 20 0 0 1 40 0v13" fill="none" stroke="currentColor" strokeWidth="8" />
+                <rect x="96" y="38" width="74" height="46" rx="7" />
+                <path d="M128 62a8 8 0 1 1 10 0l2 11h-14Z" fill="var(--print-sun)" />
+                <path d="M102 44h60" stroke="var(--print-ivory)" strokeWidth="3" opacity=".45" />
+            </>;
         case 'research-report':
             return <>
                 <path d="M12 83 75 32l42 46M46 57l29-25 19 19-20-8-6 10-3-8Z" fill="var(--print-ivory)" />

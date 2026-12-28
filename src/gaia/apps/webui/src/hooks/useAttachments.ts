@@ -13,13 +13,19 @@ import { uploadRefusalText } from '../utils/uploadErrors';
 import type { Attachment } from '../types';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 
-/** Files attached to the message being composed, uploaded as soon as they are added. */
+// Leave capacity for the chat and status requests during a large drop.
+const PARALLEL_UPLOADS = 4;
+
+/** Files attached to the message being composed, uploaded in selection order. */
 export interface UseAttachments {
     attachments: Attachment[];
     addFiles: (files: File[]) => void;
+    /** A later pick with matching metadata might be a different file. */
+    similar: File[];
+    resolveSimilar: (include: boolean) => void;
     /** Takes pasted files of any type; returns true when it consumed the paste. */
     handlePaste: (e: React.ClipboardEvent) => boolean;
-    remove: (id: string) => void;
+    remove: (id: string | string[]) => void;
     clear: () => void;
     /** True when at least one attachment has uploaded. */
     hasUploaded: boolean;
@@ -44,26 +50,38 @@ function screenshotName(): string {
 export function useAttachments(): UseAttachments {
     const t = useT();
     const [attachments, setAttachments] = useState<Attachment[]>([]);
+    const [similar, setSimilar] = useState<File[]>([]);
     const mounted = useRef(true);
     const current = useRef<Attachment[]>([]);
     current.current = attachments;
     const uploads = useRef(new Map<string, AbortController>());
+    const waiting = useRef<Attachment[]>([]);
+    const release = useCallback(() => {
+        waiting.current = [];
+        for (const controller of uploads.current.values()) controller.abort();
+        uploads.current.clear();
+        for (const item of current.current) if (item.url) URL.revokeObjectURL(item.url);
+        current.current = [];
+    }, []);
     useEffect(() => {
         mounted.current = true;
-        return () => { mounted.current = false; };
-    }, []);
+        return () => {
+            mounted.current = false;
+            release();
+        };
+    }, [release]);
 
-    const upload = useCallback(async (attachment: Attachment) => {
+    const upload = useCallback(async function run(attachment: Attachment): Promise<void> {
         const controller = new AbortController();
         uploads.current.set(attachment.id, controller);
         try {
             const result = attachment.isMedia
                 ? await api.uploadMedia(attachment.file, (progress) => {
-                    if (!mounted.current) return;
+                    if (!mounted.current || controller.signal.aborted) return;
                     setAttachments((prev) => prev.map((a) => (a.id === attachment.id ? { ...a, progress } : a)));
                 }, controller.signal)
-                : await api.uploadFile(attachment.file);
-            if (!mounted.current) return;
+                : await api.uploadFile(attachment.file, controller.signal);
+            if (!mounted.current || controller.signal.aborted) return;
             setAttachments((prev) => prev.map((a) =>
                 a.id === attachment.id ? { ...a, uploading: false, uploaded: true, serverUrl: result.url } : a,
             ));
@@ -76,16 +94,29 @@ export function useAttachments(): UseAttachments {
                 a.id === attachment.id ? { ...a, uploading: false, error: message } : a,
             ));
         } finally {
-            uploads.current.delete(attachment.id);
+            // A cleared batch must never release a slot belonging to the next draft.
+            if (uploads.current.delete(attachment.id)) {
+                const next = waiting.current.shift();
+                if (next) void run(next);
+            }
         }
     }, [t]);
 
-    const addFiles = useCallback((files: File[]) => {
-        const taken = [...current.current];
+    const enqueue = useCallback((files: File[], confirmed = false) => {
+        const key = (file: File) => JSON.stringify([file.webkitRelativePath, file.name, file.size, file.lastModified]);
+        const picked = new Set(current.current.filter((a) => !a.error).map((a) => a.file));
+        const previous = new Set([...picked].map(key));
+        const added: Attachment[] = [];
+        const check: File[] = [];
         for (const file of files) {
-            // The same file picked twice is one chip; a refused one may be retried.
-            if (taken.some((a) => !a.error && a.file.name === file.name && a.file.size === file.size
-                && a.file.lastModified === file.lastModified)) continue;
+            if (picked.has(file)) continue;
+            picked.add(file);
+            // Never discard a distinct file in a single drop. Across picks the
+            // browser gives us fresh File objects, so ask about apparent repeats.
+            if (!confirmed && previous.has(key(file))) {
+                check.push(file);
+                continue;
+            }
             const isImage = file.type.startsWith('image/');
             const attachment: Attachment = {
                 id: `attach-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -97,11 +128,23 @@ export function useAttachments(): UseAttachments {
                 isImage,
                 isMedia: isMediaFile(file.name),
             };
-            taken.push(attachment);
-            setAttachments((prev) => [...prev, attachment]);
-            void upload(attachment);
+            added.push(attachment);
+        }
+        if (check.length) setSimilar((prev) => [...new Set([...prev, ...check])]);
+        if (!added.length) return;
+        current.current = [...current.current, ...added];
+        setAttachments((prev) => [...prev, ...added]);
+        for (const attachment of added) {
+            if (uploads.current.size < PARALLEL_UPLOADS) void upload(attachment);
+            else waiting.current.push(attachment);
         }
     }, [upload]);
+
+    const addFiles = useCallback((files: File[]) => enqueue(files), [enqueue]);
+    const resolveSimilar = (include: boolean) => {
+        if (include) enqueue(similar, true);
+        setSimilar([]);
+    };
 
     const handlePaste = useCallback((e: React.ClipboardEvent): boolean => {
         // Files win over text: apps often put the file's name on the clipboard beside it.
@@ -115,21 +158,24 @@ export function useAttachments(): UseAttachments {
         return true;
     }, [addFiles]);
 
-    const remove = useCallback((id: string) => {
-        uploads.current.get(id)?.abort();
-        setAttachments((prev) => {
-            const gone = prev.find((a) => a.id === id);
-            if (gone?.url) URL.revokeObjectURL(gone.url);
-            return prev.filter((a) => a.id !== id);
-        });
+    const remove = useCallback((id: string | string[]) => {
+        const ids = new Set(Array.isArray(id) ? id : [id]);
+        const keep = (a: Attachment) => !ids.has(a.id);
+        waiting.current = waiting.current.filter(keep);
+        for (const item of current.current) {
+            if (keep(item)) continue;
+            uploads.current.get(item.id)?.abort();
+            if (item.url) URL.revokeObjectURL(item.url);
+        }
+        current.current = current.current.filter(keep);
+        setAttachments((prev) => prev.filter(keep));
     }, []);
 
     const clear = useCallback(() => {
-        setAttachments((prev) => {
-            prev.forEach((a) => { if (a.url) URL.revokeObjectURL(a.url); });
-            return [];
-        });
-    }, []);
+        release();
+        setSimilar([]);
+        setAttachments([]);
+    }, [release]);
 
     const compose = useCallback((text: string) => {
         const uploaded = attachments.filter((a): a is Attachment & { serverUrl: string } => a.uploaded && !!a.serverUrl);
@@ -139,6 +185,8 @@ export function useAttachments(): UseAttachments {
     return {
         attachments,
         addFiles,
+        similar,
+        resolveSimilar,
         handlePaste,
         remove,
         clear,

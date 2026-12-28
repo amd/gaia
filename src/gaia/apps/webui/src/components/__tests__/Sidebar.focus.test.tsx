@@ -59,6 +59,19 @@ describe('Sidebar keyboard focus', () => {
     });
 });
 
+it.each([0, 1])('keeps an older chat visible when pinned beyond the first page (click detail %i)', async (detail) => {
+    const sessions = Array.from({ length: 42 }, (_, i) => ({
+        ...chat(String(i), 'Notes ' + i), updated_at: new Date(Date.UTC(2025, 2, 31 - i)).toISOString(), pinned: i !== 41,
+    }));
+    useChatStore.setState({ sessions });
+    render(<Sidebar onNewChat={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText('Pin Notes 41'), { detail });
+    const moved = await screen.findByLabelText('Unpin Notes 41');
+    // A pointer user's action buttons stay dim until they hover the row.
+    expect(moved.closest('.sb-row')).toBeVisible();
+    if (detail === 0) expect(moved).toHaveFocus();
+});
+
 it('keeps a deep unpinned chat visible after focus returns to it', async () => {
     const sessions = Array.from({ length: 42 }, (_, i) => ({
         ...chat(String(i), 'Notes ' + i), updated_at: '2024-01-01T00:00:00Z', pinned: i === 41,

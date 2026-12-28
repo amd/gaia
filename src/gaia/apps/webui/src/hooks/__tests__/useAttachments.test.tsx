@@ -77,6 +77,83 @@ describe('useAttachments the same file twice', () => {
         act(() => result.current.addFiles([new File(['two!'], 'notes.txt', { lastModified: 2 })]));
         expect(result.current.attachments).toHaveLength(2);
     });
+
+    it('preserves distinct files with identical metadata from a single drop', async () => {
+        vi.mocked(api.uploadFile).mockResolvedValue({ url: '/files/x' } as Awaited<ReturnType<typeof api.uploadFile>>);
+        const { result } = renderHook(() => useAttachments());
+        const files = ['East', 'West'].map((text) => new File([text], 'plan.txt', { lastModified: 1000 }));
+        await act(async () => result.current.addFiles([...files, files[0]]));
+        expect(result.current.attachments.map((a) => a.file)).toEqual(files);
+        expect(result.current.similar).toEqual([]);
+        expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    });
+
+    it('drops unconfirmed files with the rest of a cleared draft', async () => {
+        vi.mocked(api.uploadFile).mockResolvedValue({ url: '/files/x' } as Awaited<ReturnType<typeof api.uploadFile>>);
+        const { result } = renderHook(() => useAttachments());
+        const files = ['East', 'West'].map((text) => new File([text], 'plan.txt', { lastModified: 1000 }));
+        await act(async () => result.current.addFiles([files[0]]));
+        act(() => result.current.addFiles([files[1]]));
+        expect(result.current.similar).toEqual([files[1]]);
+        act(() => result.current.clear());
+        expect(result.current.similar).toEqual([]);
+        expect(api.uploadFile).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('useAttachments large selections', () => {
+    function holdUploads() {
+        type Uploaded = Awaited<ReturnType<typeof api.uploadFile>>;
+        const finish = new Map<string, () => void>();
+        vi.mocked(api.uploadFile).mockImplementation((file, signal) => new Promise<Uploaded>((resolve, reject) => {
+            finish.set(file.name, () => resolve({ url: '/uploads/' + file.name } as Uploaded));
+            signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+        }));
+        return finish;
+    }
+    const files = Array.from({ length: 100 }, (_, i) => new File(['x'], `receipt-${i}.txt`));
+
+    it('limits in-flight uploads across drops, skips a removed file and composes in selection order', async () => {
+        const finish = holdUploads();
+        const { result } = renderHook(() => useAttachments());
+        act(() => {
+            result.current.addFiles(files.slice(0, 5));
+            result.current.addFiles(files.slice(4, 7));
+        });
+        expect(result.current.attachments).toHaveLength(7);
+        expect(api.uploadFile).toHaveBeenCalledTimes(4);
+        await act(async () => {
+            result.current.remove(result.current.attachments[4].id);
+            finish.get(files[3].name)!();
+        });
+        expect([...finish.keys()]).toEqual([0, 1, 2, 3, 5].map((i) => files[i].name));
+        await act(async () => result.current.remove(result.current.attachments[2].id));
+        expect(vi.mocked(api.uploadFile).mock.calls[2][1]?.aborted).toBe(true);
+        expect(finish.has(files[6].name)).toBe(true);
+        await act(async () => { for (const done of [...finish.values()].reverse()) done(); });
+        expect(result.current.uploading).toBe(false);
+        const message = result.current.compose('Read');
+        expect(message).toMatch(/receipt-0.*receipt-1.*receipt-3.*receipt-5.*receipt-6/s);
+        expect(message).not.toMatch(/receipt-[24]/);
+    });
+
+    it('discards the queue on clear and aborts the next batch on unmount', async () => {
+        holdUploads();
+        const { result, unmount } = renderHook(() => useAttachments());
+        act(() => result.current.addFiles(files));
+        expect(result.current.attachments).toHaveLength(100);
+        expect(api.uploadFile).toHaveBeenCalledTimes(4);
+        await act(async () => {
+            result.current.clear();
+            result.current.addFiles(files.slice(50));
+        });
+        expect(result.current.attachments).toHaveLength(50);
+        expect(api.uploadFile).toHaveBeenCalledTimes(8);
+        expect(vi.mocked(api.uploadFile).mock.calls.slice(0, 4).every(([, s]) => s?.aborted)).toBe(true);
+        await act(async () => unmount());
+        expect(api.uploadFile).toHaveBeenCalledTimes(8);
+        expect(vi.mocked(api.uploadFile).mock.calls.every(([, s]) => s?.aborted)).toBe(true);
+    });
 });
 
 describe('useAttachments old Office files', () => {

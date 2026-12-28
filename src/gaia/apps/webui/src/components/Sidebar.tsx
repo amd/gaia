@@ -1,9 +1,9 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, LayoutGrid, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
@@ -67,16 +67,26 @@ const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
     Older: 'sidebar.group.older',
 };
 
-/** Groups whose icons stay quiet until pointed at. */
 const HISTORY_PAGE = 30;
+/** Groups whose icons stay quiet until pointed at. */
 const OLD_GROUPS = new Set<ListGroup['label']>(['Previous 7 days', 'Previous 30 days', 'Older']);
 
+const SHOW_TOOLS_KEY = 'gaia.sidebar.tools';
 const SHOW_AUTOMATED_KEY = 'gaia-show-automated-runs';
 const SEARCH_DEBOUNCE_MS = 200;
 const NO_HITS = new Map<string, SessionSearchResult>();
 
 function Highlight({ parts }: { parts: MatchParts }) {
     return <>{markStrayDirection(parts.before)}<mark className="sb-hit">{markStrayDirection(parts.match)}</mark>{markStrayDirection(parts.after)}</>;
+}
+
+function readShowTools(): boolean {
+    try {
+        return localStorage.getItem(SHOW_TOOLS_KEY) === '1';
+    } catch (err) {
+        log.system.warn('Could not read the sidebar tools preference.', err);
+        return false;
+    }
 }
 
 function readShowAutomated(): boolean {
@@ -200,6 +210,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
             ref={rowRef}
             className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}${arrival === 'with-title' ? ' is-arriving' : ''}`}
             data-status={dot ?? undefined}
+            data-row-actions={phone ? undefined : 'inline'}
             onContextMenu={!phone && !editing ? (e) => {
                 e.preventDefault();
                 const rect = rowRef.current?.getBoundingClientRect();
@@ -413,6 +424,27 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     const [iconPicker, setIconPicker] = useState<{ sessionId: string; anchor: HTMLElement } | null>(null);
     const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
     const [showAutomated, setShowAutomated] = useState(readShowAutomated);
+    const [showTools, setShowTools] = useState(readShowTools);
+    const changedTools = useRef<HTMLButtonElement | null>(null);
+    useLayoutEffect(() => {
+        // Only follow an explicit toggle. A restored preference must not scroll
+        // New chat off the top when a small window opens.
+        const button = changedTools.current;
+        changedTools.current = null;
+        const nav = button?.parentElement;
+        if (!button || !nav) return;
+        // Leave a gutter for the focus ring and fractional row heights.
+        nav.scrollTop = showTools ? button.offsetTop - 4 : 0;
+    }, [showTools]);
+    function toggleTools(button: HTMLButtonElement) {
+        changedTools.current = button;
+        setShowTools(!showTools);
+        try {
+            localStorage.setItem(SHOW_TOOLS_KEY, showTools ? '0' : '1');
+        } catch (err) {
+            log.system.warn('Could not remember the sidebar tools preference.', err);
+        }
+    }
 
     useEffect(() => {
         if (renameTargetId) setRenameTargetId(null);
@@ -540,7 +572,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
         return () => window.removeEventListener('focus', onFocus);
     }, [currentSessionId, currentUnread, markRead]);
 
-    // Keep the last unpinned or restored row visible after its focus effect clears.
+    // Keep the last moved or restored row visible after its focus effect clears.
     const [revealedId, setRevealedId] = useState<string | null>(null);
     const [historyLimits, setHistoryLimits] = useState<Partial<Record<ListGroup['label'], number>>>({});
     // Follow a pinned chat across groups on the phone.
@@ -630,7 +662,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
         closeOnMobile();
     }, [setCurrentSession, setMessages, closeOnMobile]);
     const pinRow = useCallback((id: string, pinned: boolean, follow?: boolean, byKeyboard?: boolean) => {
-        if (!pinned) setRevealedId(id);
+        setRevealedId(id);
         if (follow) setMovedId(id);
         if (byKeyboard) setPinFocusId(id);
         void pin(id, pinned);
@@ -762,14 +794,37 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
 
     const readingDocs = useChatStore((s) => s.documents.some((d) => isIndexing(d.indexing_status)));
 
-    const nav = [
+    const everyday = [
+        { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, atWork: readingDocs ? t('docs.indexingLabel') : undefined, on: showDocuments, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
         { key: 'memory', hue: 'violet', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
+    ];
+    const tools = [
         { key: 'usage', hue: 'teal', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
         { key: 'schedules', hue: 'sky', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
         { key: 'connectors', hue: 'moss', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
-        { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, atWork: readingDocs ? t('docs.indexingLabel') : undefined, on: showDocuments, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
         { key: 'skills', hue: 'rose', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
+    // A selected destination stays visible when its neighbours are folded away.
+    const visibleTools = tools.filter((item) => isCollapsed || showTools || item.on);
+    const inChat = !everyday.some((item) => item.on) && !tools.some((item) => item.on);
+    const navItem = ({ key, hue, label, icon: Icon, atWork, on, onClick }: typeof everyday[number]) => (
+        <button
+            key={key}
+            type="button"
+            className={`sb-nav-item${on ? ' is-active' : ''}`}
+            data-destination={key}
+            onClick={onClick}
+            aria-current={on ? 'page' : undefined}
+            aria-label={atWork ? t.hint(label, atWork) : label}
+            title={atWork ? t.hint(label, atWork) : isCollapsed ? label : undefined}
+        >
+            {atWork && isCollapsed
+                ? <StatusEyes act="read" />
+                : <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />}
+            {!isCollapsed && <span className="sb-nav-label">{label}</span>}
+            {atWork && !isCollapsed && <StatusEyes act="read" />}
+        </button>
+    );
 
     return (
         <aside
@@ -833,23 +888,15 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                     <SquarePen size={18} className="duo" data-hue="accent" aria-hidden="true" />
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
                 </button>
-                {nav.map(({ key, hue, label, icon: Icon, atWork, on, onClick }) => (
-                    <button
-                        key={key}
-                        type="button"
-                        className={`sb-nav-item${on ? ' is-active' : ''}`}
-                        onClick={onClick}
-                        aria-current={on ? 'page' : undefined}
-                        aria-label={atWork ? t.hint(label, atWork) : label}
-                        title={atWork ? t.hint(label, atWork) : isCollapsed ? label : undefined}
-                    >
-                        {atWork && isCollapsed
-                            ? <StatusEyes act="read" />
-                            : <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />}
-                        {!isCollapsed && <span className="sb-nav-label">{label}</span>}
-                        {atWork && !isCollapsed && <StatusEyes act="read" />}
+                {everyday.map(navItem)}
+                {!isCollapsed && (
+                    <button type="button" className="sb-nav-item sb-tools-toggle" aria-expanded={showTools} onClick={(event) => toggleTools(event.currentTarget)}>
+                        <LayoutGrid size={18} aria-hidden="true" />
+                        <span className="sb-nav-label">{t('sidebar.moreTools')}</span>
+                        <ChevronDown size={14} aria-hidden="true" />
                     </button>
-                ))}
+                )}
+                {visibleTools.map(navItem)}
             </div>
 
             {isCollapsed && (
@@ -866,7 +913,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                     {groups.map((g) => {
                         // A broad query can match the entire archive. Arrow keys still
                         // traverse every hit, revealing the next page as they reach it.
-                        const paged = (!!q || OLD_GROUPS.has(g.label)) && g.sessions.length > HISTORY_PAGE;
+                        const paged = g.label !== 'Needs you' && g.sessions.length > HISTORY_PAGE;
                         const pick = paged && picked ? g.sessions.indexOf(picked) : -1;
                         const limit = Math.max((q ? searchLimits : historyLimits)[g.label] ?? HISTORY_PAGE,
                             Math.ceil((pick + 1) / HISTORY_PAGE) * HISTORY_PAGE);
@@ -894,7 +941,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                                         key={s.id}
                                         session={s}
                                         // One row is selected: the page or dialog over the chat, else the chat.
-                                        active={s.id === currentSessionId && !nav.some((n) => n.on)}
+                                        active={s.id === currentSessionId && inChat}
                                         phone={phone}
                                         moved={s.id === movedId}
                                         focusPin={s.id === pinFocusId}

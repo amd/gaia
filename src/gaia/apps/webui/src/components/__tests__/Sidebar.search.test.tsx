@@ -234,6 +234,14 @@ describe('splitMatch', () => {
     });
 });
 
+it('also bounds a busy day, with the current chat still visible', () => {
+    const sessions = Array.from({ length: 1500 }, (_, i) => chat(String(i), 'Today ' + i, new Date()));
+    useChatStore.setState({ sessions, currentSessionId: '1470' });
+    render(<Sidebar onNewChat={vi.fn()} />);
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(31);
+    expect(list().querySelector('.sb-row.is-active')).toHaveTextContent('Today 1470');
+});
+
 it('pages old chats without losing keyboard focus, active work or deep search hits', async () => {
     const sessions = Array.from({ length: 400 }, (_, i) => chat(String(i), 'Archive ' + i, new Date(2025, 0, 1)));
     Object.assign(sessions[390], { unread: true });

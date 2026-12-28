@@ -932,7 +932,7 @@ export async function getFileStatus(paths: string[]): Promise<{
 }
 
 /** Upload a file (image/document) to the server. */
-export async function uploadFile(file: File): Promise<{
+export async function uploadFile(file: File, signal?: AbortSignal): Promise<{
     filename: string;
     original_name: string;
     url: string;
@@ -951,6 +951,7 @@ export async function uploadFile(file: File): Promise<{
         method: 'POST',
         headers: UI_HEADER,
         body: formData,
+        signal,
     });
 
     if (!res.ok) {

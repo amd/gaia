@@ -128,12 +128,17 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › First-time setup › Ready",
-        "GAIA says hello and offers a few first jobs that suit the model you chose.\nPick one, or press **Start chatting**.",
+        "GAIA says hello and offers a few first jobs that suit the model you chose.\nChoose **Quick tour** to try the message box with a sample question. You can also pick a job or go straight to **Start chatting**. For a local setup, expand **Model details** to see what GAIA installed.",
     ),
     (
         "agent_ui",
         "Getting started › First-time setup",
         "Something went wrong? Open **Logs and report** beside the steps on any setup screen, or see Setup in detail.",
+    ),
+    (
+        "agent_ui",
+        "Getting started › Your first chat",
+        "Select **Quick tour** in **New chat** whenever you want a refresher. The four\nsteps cover writing a request, attaching files, checking where messages go\nand finding tools. **Try an example** puts a weekend trip in an empty message\nbox for you to edit. The tour sends nothing and leaves your settings alone.\nPress `Esc` to leave the tour and keep your draft.",
     ),
     (
         "agent_ui",
@@ -168,7 +173,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Find your way around",
-        "- **Left:** the sidebar, with **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents**, **Skills** and your chats.\n- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n- **Bottom left:** where answers run, notifications, phone access and **Settings**.\n- In the desktop app, the terminal button in the chat header opens a terminal.\n- Press `Ctrl+/` (`⌘/` on macOS) to see every keyboard shortcut.",
+        "- The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers if you leave it open.\n- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n- **Bottom left:** where answers run, notifications, phone access and **Settings**.\n- In the desktop app, the terminal button in the chat header opens a terminal.\n- Press `Ctrl+/` (`⌘/` on macOS) to see every keyboard shortcut.",
     ),
     (
         "agent_ui",
@@ -299,6 +304,11 @@ SECTIONS = (
         "agent_ui",
         "What you can do › Ask and get answers › Ask anything",
         'Type a question in plain language. GAIA plans the steps, uses the tools it needs, and answers.\n\n**Try:** *"Packing list for a beach weekend."* · The message box',
+    ),
+    (
+        "agent_ui",
+        "What you can do › Ask and get answers › Try the message box",
+        "Choose **Quick tour** when setup finishes or in **New chat**. You can try a sample message, see how to add files and find the model and memory controls before sending anything.\n\nChoose **Try an example** and change the destination or the number of days. · Your first chat",
     ),
     (
         "agent_ui",
@@ -508,12 +518,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › The message box › What each control in the message box does",
-        "- **+** opens a menu: **Attach files** (or drag them in), **Add a folder** in a\n  new chat or **This chat's folders** in an open one, **Use a skill**,\n  **Research**, **Internet off for this chat** and **Private chat**. The arrow\n  keys move through it, Enter picks and Escape closes it. Whatever is on shows\n  as a chip beside **+**; click the chip to turn it off. The folder you gave the\n  chat shows there too (**+1** means there is one more), and opens the chat's\n  folders in the session panel. **Internet off for this chat** filters online\n  tools. Scripts can still use the network. Choose **Turn on** above the box\n  to remove the filter.\n- **Attached files** fold into a count once five or more finish uploading.\n  Click the count to check or remove files. Failed uploads stay visible.\n- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n  answering, **Answer** when it asked you something, or **Stop** when the box is\n  empty. While you type during a reply, **Stop** stays beside **Queue**.\n- **Under the box**, from the start: the permission mode, where chat runs and on\n  which model (**Local** or **Cloud**), **Customize** for the run modes,\n  and, once the chat has answered, **Context**: how full the model's\n  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n  narrow window puts them on two lines. A new chat also says there whether it will\n  be remembered (**Memory · On**). Click it to choose **Private\n  chat**, or, when memory is off, to open the setting.\n- **Research:** in the **+** menu. While it is on,",
+        "- **+** opens a menu: **Attach files** (or drag them in), **Add a folder** in a\n  new chat or **This chat's folders** in an open one, **Use a skill**,\n  **Research**, **Internet off for this chat** and **Private chat**. The arrow\n  keys move through it, Enter picks and Escape closes it. Whatever is on shows\n  as a chip beside **+**; click the chip to turn it off. The folder you gave the\n  chat shows there too (**+1** means there is one more), and opens the chat's\n  folders in the session panel. **Internet off for this chat** filters online\n  tools. Scripts can still use the network. Choose **Turn on** above the box\n  to remove the filter.\n- **Attached files** fold into a count when you add five or more. Open it to see each file and remove any you don’t want.\n  You can keep typing during uploads. Failed files stay visible, even with the list closed. Remove them individually or choose **Remove failed uploads**. GAIA keeps the rest and waits for you to press **Send**.\n  If a later selection matches a file's name, size and date, choose **Attach anyway** to keep both or **Skip** to keep only the first.\n- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n  answering, **Answer** when it asked you something, or **Stop** when the box is\n  empty. While you type during a reply, **Stop** stays beside **Queue**.\n- **Under the box** you can choose the permission mode, where chat runs and\n  which model answers. **Advanced** opens run modes, features, keyboard\n  shortcuts or the model server and logs. After the first reply, **Context**",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › The message box › What each control in the message box does",
-        "  each message in that chat is researched: GAIA searches the web, reads the\n  sources and writes a report that cites each page it read. Turned on before a\n  new chat's first message, it stays on in the chat that starts; other chats\n  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n\n`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
+        "  shows how full the model's view of the chat is. A priced cloud model adds\n  what the chat has cost. A new chat also says whether it will\n  be remembered (**Memory · On**). Click it to choose **Private\n  chat**, or, when memory is off, to open the setting.\n- **Research:** in the **+** menu. While it is on,\n  each message in that chat is researched: GAIA searches the web, reads the\n  sources and writes a report that cites each page it read. Turned on before a\n  new chat's first message, it stays on in the chat that starts; other chats\n  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n\n`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
     ),
     (
         "agent_ui",
@@ -933,12 +943,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats",
-        "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to search chats by title or by anything said in them.\nWhile the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
+        "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to find a chat by its title or by anything said in it.\nWhile the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
     ),
     (
         "agent_ui",
         "Documents, files and history › Your chats › The sidebar",
-        "- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,\n  **Documents** and **Skills**, then your chats. Memory opens as a page;\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A mark and a word on each chat say how it stands: **Working**,\n  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n  its ring and word until you open it, then goes back to a plain line; a failed\n  one keeps its ring until your next message. A working chat shows GAIA's eyes and\n  says its step and how long it has run\n  (every state). Chats with the same title show when each was last used,\n  so you can tell them apart. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same",
+        "- Leave **More tools** open to keep its shortcuts handy. GAIA remembers the choice on this device.\n  The collapsed sidebar still shows the tools as icons. Memory opens as a page.\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A mark and a word on each chat say how it stands: **Working**,\n  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n  its ring and word until you open it, then goes back to a plain line; a failed\n  one keeps its ring until your next message. A working chat shows GAIA's eyes and\n  says its step and how long it has run\n  (every state). Chats with the same title show when each was last used,\n  so you can tell them apart. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same",
     ),
     (
         "agent_ui",
@@ -958,7 +968,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › Search chats",
-        "- Large groups from before yesterday show their total and the first 30 chats.\n  Choose **Show 30 more** to keep browsing. Search covers the whole list even\n  when you haven't opened the rest. Large search results also appear in batches.\n  The arrow keys reveal the next matches as you go. Your current chat, unread chats and chats\n  still working or queued stay visible.\n- **Search chats** (`Ctrl+K`, `⌘K` on macOS): finds a chat by its title or by\n  anything said in it, ignoring case and accents, so `resume` also finds `Résumé`. A chat that\n  matched inside a message shows the line around the match. Use the arrow keys\n  and `Enter` to open a result, `Escape` to clear. Private chats are searched\n  too; the search runs on your PC and nothing is sent anywhere.",
+        "- Large groups show their total and start with 30 chats each, even in **Today** and **Pinned**. **Needs you** always shows every chat.\n  Choose **Show 30 more** to keep browsing. Search covers the whole list even\n  when you haven't opened the rest. Large search results also appear in batches.\n  The arrow keys reveal the next matches as you go. Your current chat, unread chats and chats\n  still working or queued stay visible.\n- **Search chats** (`Ctrl+K`, `⌘K` on macOS): finds a chat by its title or by\n  anything said in it, ignoring case and accents, so `resume` also finds `Résumé`. A chat that\n  matched inside a message shows the line around the match. Use the arrow keys\n  and `Enter` to open a result, `Escape` to clear. Private chats are searched\n  too; the search runs on your PC and nothing is sent anywhere.",
     ),
     (
         "agent_ui",
@@ -1018,7 +1028,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Choose where GAIA runs › Run mode settings and the terminal UI",
-        "The top of **Settings → Models → Model provider** (**Customize** beside the chip, or **Customize…** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n\nThe mode follows the model. If you pick a gateway or cloud model under **Settings → Models → Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see the TUI guide. Local only blocks the gateway and Cloud entirely.",
+        "The top of **Settings → Models → Model provider** (**Advanced → Customize run modes** beside the chip, or **Customize…** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n\nThe mode follows the model. If you pick a gateway or cloud model under **Settings → Models → Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see the TUI guide. Local only blocks the gateway and Cloud entirely.",
     ),
     (
         "agent_ui",
@@ -1153,12 +1163,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › See your usage over time",
-        "**Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.",
+        "**More tools → Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.",
     ),
     (
         "agent_ui",
         "Models, control and privacy › See your usage over time › What the Usage panel shows",
-        "**Usage** in the sidebar shows what the models on this PC and in the cloud\nhave answered over the last 7, 30 or 90 days. It stays on this PC.\n\n- **Answers**, **Tokens** and the tokens **Run on this PC** at the top.\n- **Cloud spend**, once the period has paid cloud work, priced the same way as\n  the monthly total. Until then the page shows no\n  dollar figures, unless you choose to price local work.\n- **Tokens per day**, split between this PC and the cloud.\n- **Where answer time went**: the average answer's seconds spent loading the\n  model, in the model, running tools, and in GAIA itself. Time spent waiting\n  for your approval isn't counted.\n- **Writing speed by day** for each model on this PC. Each day's figure is the\n  median over answers with prompts of a similar size, since writing slows as a\n  chat grows, and answers too short to time are left out. A day more than 15% slower than the two weeks before it is\n  marked **Slower**, which can point to a busy or hot PC.\n- A table of each model: where it runs, its answers, tokens, speed, wait for\n  the first word, and, when the page shows prices, its cost or saving.",
+        "**More tools → Usage** in the sidebar shows what the models on this PC and in the cloud\nhave answered over the last 7, 30 or 90 days. It stays on this PC.\n\n- **Answers**, **Tokens** and the tokens **Run on this PC** at the top.\n- **Cloud spend**, once the period has paid cloud work, priced the same way as\n  the monthly total. Until then the page shows no\n  dollar figures, unless you choose to price local work.\n- **Tokens per day**, split between this PC and the cloud.\n- **Where answer time went**: the average answer's seconds spent loading the\n  model, in the model, running tools, and in GAIA itself. Time spent waiting\n  for your approval isn't counted.\n- **Writing speed by day** for each model on this PC. Each day's figure is the\n  median over answers with prompts of a similar size, since writing slows as a\n  chat grows, and answers too short to time are left out. A day more than 15% slower than the two weeks before it is\n  marked **Slower**, which can point to a busy or hot PC.\n- A table of each model: where it runs, its answers, tokens, speed, wait for\n  the first word, and, when the page shows prices, its cost or saving.",
     ),
     (
         "agent_ui",
@@ -1303,7 +1313,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Skills",
-        "A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings → Abilities → Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n\nSome skills include Python tools. Opening a skill shows its instructions.\nGAIA asks before a call that changes or sends something, and shows what it will\ndo, such as the whole email. For a skill you installed yourself it asks before\nevery Python call. Only approve code you trust. It runs with your account's access to files and\nthe network. See Python skill tools\nfor details about installation and trust.",
+        "A skill is a set of instructions GAIA picks up when a request needs it. Open **More tools → Skills** in the sidebar (**Settings → Abilities → Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n\nSome skills include Python tools. Opening a skill shows its instructions.\nGAIA asks before a call that changes or sends something, and shows what it will\ndo, such as the whole email. For a skill you installed yourself it asks before\nevery Python call. Only approve code you trust. It runs with your account's access to files and\nthe network. See Python skill tools\nfor details about installation and trust.",
     ),
     (
         "agent_ui",
@@ -1313,7 +1323,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Connectors",
-        "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nFor mail and calendar, the chat card offers **Connect Google** and **Connect Microsoft Personal**. You can manage **Microsoft Work or School** in **Settings → Connectors**, but chat can’t use that account’s mail or calendar. A work or school account alone won’t show **Triage my inbox** in a new chat.\n\nWhat you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nFor Google, the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See Connectors for each service's setup.",
+        "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **More tools → Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nFor mail and calendar, the chat card offers **Connect Google** and **Connect Microsoft Personal**. You can manage **Microsoft Work or School** in **Settings → Connectors**, but chat can’t use that account’s mail or calendar. A work or school account alone won’t show **Triage my inbox** in a new chat.\n\nWhat you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nFor Google, the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See Connectors for each service's setup.",
     ),
     (
         "agent_ui",
@@ -1358,7 +1368,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Scheduled tasks",
-        'Run a prompt on a recurring schedule, such as "every morning at 9, summarize my inbox". Click **Scheduled** in the sidebar, describe when it runs in plain words, and check the preview before you create it. **Edit** on a schedule\'s card changes when it runs or what it does, and **Past runs** on the card lists earlier answers.\n\nReminders, summaries and alerts that GAIA sets up when you ask in chat show in the same list, marked with a small robot icon and their kind. Pause or delete them there; to change one, ask GAIA in chat.',
+        'Run a prompt on a recurring schedule, such as "every morning at 9, summarize my inbox". Click **More tools → Scheduled** in the sidebar, describe when it runs in plain words, and check the preview before you create it. **Edit** on a schedule\'s card changes when it runs or what it does, and **Past runs** on the card lists earlier answers.\n\nReminders, summaries and alerts that GAIA sets up when you ask in chat show in the same list, marked with a small robot icon and their kind. Pause or delete them there; to change one, ask GAIA in chat.',
     ),
     (
         "agent_ui",
@@ -1633,7 +1643,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting",
-        'Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the menu: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.\n\nThe menu has eight groups. A group\'s page shows its main settings, and rows below them open the rest, one click away: **Models → Model provider**, for example. **Back to Models** returns to the row you came from.\n\nOn a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **Connectors** in the sidebar, goes straight to it.\n\nTo use GAIA from your phone, see the Phone App guide.',
+        'Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the menu: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.\n\nThe menu has eight groups. A group\'s page shows its main settings, and rows below them open the rest, one click away: **Models → Model provider**, for example. **Back to Models** returns to the row you came from.\n\nOn a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **More tools → Connectors** in the sidebar, goes straight to it.\n\nTo use GAIA from your phone, see the Phone App guide.',
     ),
     (
         "agent_ui",

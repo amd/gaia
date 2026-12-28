@@ -119,10 +119,25 @@
 }
 
 .sb-actions {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 2px;
     padding: 4px 8px 8px;
+    /* Leave a usable chat list on a short display even with every tool open. */
+    max-height: max(120px, 100% - 230px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.sb-actions > * { flex: none; }
+.sb-tools-toggle[aria-expanded="true"] > svg:last-child { rotate: 180deg; }
+@media (prefers-reduced-motion: no-preference) {
+    .sb-tools-toggle > svg:last-child { transition: rotate var(--duration) var(--ease); }
+    .sb-tools-toggle[aria-expanded="true"] ~ .sb-nav-item { animation: sb-reveal var(--duration) var(--ease); }
+}
+@keyframes sb-reveal {
+    from { opacity: 0; translate: 0 -5px; }
 }
 
 .sb-nav-item {
@@ -269,10 +284,10 @@
 /* The title gives them room (69px past the row's padding, and an 8px gap; 18px more beside
    the private mark), since a Latin title in an Arabic row starts on their side. The 100%
    keeps this cap out of line breaking, so the time stays on its line. */
-.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-title {
+.sb-row[data-row-actions]:is(:hover, :focus-within) .sb-row-title {
     max-width: min(100%, 100cqi - 77px);
 }
-.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-icon + .sb-row-title {
+.sb-row[data-row-actions]:is(:hover, :focus-within) .sb-row-icon + .sb-row-title {
     max-width: min(100%, 100cqi - 95px);
 }
 
@@ -796,18 +811,20 @@ html[dir='rtl'] .sb-row-menu-id {
 }
 
 /* With a place to name, it takes the icon and the dot beside it, and the model name the whole line below. */
-.sb-location:has(.sb-location-place) {
+/* Use a state class here. A relational selector targeting svg makes Chromium
+   recalculate icons throughout the app when the composer changes. */
+.sb-location.has-place {
     display: grid;
     grid-template-columns: auto auto 1fr;
     gap: 1px 5px;
     align-content: center;
 }
 
-.sb-location:has(.sb-location-place) .sb-location-text { display: contents; }
+.sb-location.has-place .sb-location-text { display: contents; }
 
-.sb-location:has(.sb-location-place) .sb-location-name { grid-area: 2 / 1 / auto / -1; }
+.sb-location.has-place .sb-location-name { grid-area: 2 / 1 / auto / -1; }
 
-.sb-location:has(.sb-location-place) > svg { width: 11px; height: 11px; }
+.sb-location.has-place > svg { width: 11px; height: 11px; }
 
 /* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {

@@ -40,6 +40,50 @@ const libraryDoc = (id: string, filename: string): Document => ({
     indexed_at: '', last_accessed_at: null, sessions_using: 0, indexing_status: 'complete',
 });
 
+describe('quick tour', () => {
+    it('starts with the setup handoff and closes only on a later New chat request', () => {
+        const onSend = vi.fn();
+        const { rerender } = render(<NewChat onSend={onSend} tourRequest={vi.fn()} focusRequest={3} />);
+        rerender(<NewChat onSend={onSend} focusRequest={3} />);
+        expect(screen.getByRole('region', { name: 'Quick tour' })).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        expect(screen.getByRole('button', { name: 'Next' })).toHaveFocus();
+        rerender(<NewChat onSend={onSend} focusRequest={4} />);
+        expect(screen.queryByRole('region', { name: 'Quick tour' })).toBeNull();
+    });
+
+    it('can be replayed, keeps a draft and never sends it', async () => {
+        const onSend = vi.fn();
+        const request = vi.fn();
+        render(<NewChat onSend={onSend} tourRequest={request} />);
+        const input = screen.getByLabelText('Message');
+        expect(request).toHaveBeenCalledOnce();
+        fireEvent.click(await screen.findByRole('button', { name: 'Try an example' }));
+        const example = (input as HTMLTextAreaElement).value;
+        expect(example).toContain('packing checklist');
+        expect(screen.getByText('Bring a file')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        expect(screen.queryByRole('button', { name: 'Try an example' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Close tour' }));
+        expect(input).toHaveFocus();
+        fireEvent.click(screen.getByRole('button', { name: 'Quick tour' }));
+        for (let i = 0; i < 3; ++i) fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+        expect(input).toHaveValue(example);
+        expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('leaves an existing message untouched on Escape', () => {
+        render(<NewChat onSend={vi.fn()} initialText="My own idea" />);
+        fireEvent.click(screen.getByRole('button', { name: 'Quick tour' }));
+        expect(screen.queryByRole('button', { name: 'Try an example' })).toBeNull();
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Next' }), { key: 'Escape' });
+        expect(screen.queryByRole('region', { name: 'Quick tour' })).toBeNull();
+        expect(screen.getByLabelText('Message')).toHaveValue('My own idea');
+    });
+});
+
 describe('NewChat and the document library', () => {
     const docs = [libraryDoc('d1', 'report.pdf'), libraryDoc('d2', 'notes.md')];
 
