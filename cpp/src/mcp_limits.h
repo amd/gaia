@@ -1,15 +1,32 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// Internal: the time limits of an MCP call. Not part of the public API.
+// Internal limits for MCP names and calls. Not part of the public API.
 
 #pragma once
 
+#include <cctype>
 #include <chrono>
 #include <stdexcept>
 #include <string>
 
 namespace gaia::detail {
+
+inline constexpr size_t kMaxMcpFunctionName = 64;
+inline constexpr size_t kMcpNameHead = kMaxMcpFunctionName - 9;  // room for the hash suffix
+
+inline std::string normalizeMcpName(std::string name) {
+    for (char& c : name) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte >= 0x80 || (!std::isalnum(byte) && c != '_' && c != '-')) c = '_';
+    }
+    return name;
+}
+
+/// The part of a tool name guaranteed to survive normalization and shortening.
+inline std::string mcpPrefix(const std::string& server) {
+    return normalizeMcpName(("mcp_" + server + "_").substr(0, kMcpNameHead));
+}
 
 /// Keep the server diagnostic for MCP clients. GAIA's own helpers need the
 /// actual deadline without guessing from elapsed time or parsing that text.

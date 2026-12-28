@@ -1828,6 +1828,7 @@ int runMcp(const Cli& cli) {
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig, std::nullopt);
     applyLaunchConfig(agent, cli, settings);
+    agent.reportMcpWarnings(&std::cerr);
     writeStepLog(agent, cli);
     gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
     std::istream in(&input);

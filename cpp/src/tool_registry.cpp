@@ -121,6 +121,7 @@ void ToolRegistry::registerTool(ToolInfo info) {
                                  "names the file a draft is for. Set draftArgument too.");
     }
     std::string name = info.name;
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     tools_.emplace(std::move(name), std::move(info));
 }
 
@@ -200,6 +201,7 @@ bool ToolRegistry::hasTool(const std::string& name) const {
 
 bool ToolRegistry::removeTool(const std::string& name) {
     preApproved_.erase(name);
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     return tools_.erase(name) > 0;
 }
 
@@ -309,16 +311,24 @@ const std::map<std::string, ToolInfo>& ToolRegistry::allTools() const {
     return tools_;
 }
 
+void ToolRegistry::visitCatalog(const std::function<void(const ToolInfo&)>& visitor) const {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    for (const auto& [name, tool] : tools_) visitor(tool);
+}
+
 size_t ToolRegistry::size() const {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     return tools_.size();
 }
 
 void ToolRegistry::clear() {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     tools_.clear();
     preApproved_.clear();
 }
 
 bool ToolRegistry::setEnabled(const std::string& name, bool enabled) {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     auto it = tools_.find(name);
     if (it == tools_.end()) return false;
     it->second.enabled = enabled;
@@ -339,6 +349,7 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
 }
 
 bool ToolRegistry::setListed(const std::string& name, bool listed) {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     auto it = tools_.find(name);
     if (it == tools_.end()) return false;
     it->second.listed = listed;
@@ -351,6 +362,7 @@ bool ToolRegistry::isListed(const std::string& name) const {
 }
 
 bool ToolRegistry::setListedDescription(const std::string& name, const std::string& text) {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     auto it = tools_.find(name);
     if (it == tools_.end()) return false;
     it->second.listedDescription = text;

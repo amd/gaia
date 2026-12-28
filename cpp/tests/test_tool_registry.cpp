@@ -6,6 +6,7 @@
 #include <gaia/security.h>
 
 #include <filesystem>
+#include <future>
 #include <string>
 
 using namespace gaia;
@@ -214,6 +215,33 @@ TEST_F(ToolRegistryTest, AllTools) {
     const auto& all = registry.allTools();
     EXPECT_EQ(all.size(), 1u);
     EXPECT_TRUE(all.count("echo") > 0);
+}
+
+TEST_F(ToolRegistryTest, CatalogReadersCanFollowRegistrationAndRemoval) {
+    registerEchoTool();
+    std::promise<void> started;
+    auto ready = started.get_future();
+    auto reader = std::async(std::launch::async, [&] {
+        bool intact = true;
+        started.set_value();
+        for (int i = 0; i < 500; ++i) {
+            int seen = 0;
+            registry.visitCatalog([&](const ToolInfo& tool) {
+                ++seen;
+                if (tool.name != "echo" || tool.description != "Echo back the input") intact = false;
+                if (!tool.listedDescription.empty() && tool.listedDescription != "Echo") intact = false;
+            });
+            if (seen > 1) intact = false;
+        }
+        return intact;
+    });
+    ready.wait();
+    for (int i = 0; i < 500; ++i) {
+        registry.setListedDescription("echo", "Echo");
+        registry.removeTool("echo");
+        registerEchoTool();
+    }
+    EXPECT_TRUE(reader.get());
 }
 
 TEST_F(ToolRegistryTest, RegisterWithToolInfo) {

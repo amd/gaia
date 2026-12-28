@@ -2039,9 +2039,10 @@ private:
             {
                 std::lock_guard<std::mutex> lock(s->agentMu);
                 if (!s->agent) return sendDetail(res, 404, "Session " + sid + " has no agent yet");
-                for (const auto& [name, info] : s->agent->tools().allTools()) {
-                    tools.push_back({{"name", name}, {"description", info.description}, {"category", toolCategory(info)}});
-                }
+                // agentMu keeps the agent alive. Its turn can still finish starting a connector.
+                s->agent->tools().visitCatalog([&](const ToolInfo& info) {
+                    tools.push_back({{"name", info.name}, {"description", info.description}, {"category", toolCategory(info)}});
+                });
             }
             sendJson(res, 200, {{"session_id", sid}, {"tools", tools}});
         });

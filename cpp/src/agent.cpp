@@ -23,6 +23,7 @@
 #include "document_sources.h"
 #include "gaia/utf8.h"
 #include "lemonade_error.h"
+#include "mcp_limits.h"
 #include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
@@ -4061,21 +4062,31 @@ std::map<std::string, std::string> Agent::finishMcpServers(std::optional<std::ch
     std::map<std::string, std::shared_ptr<StartingMcpServer>> answered;
     {
         std::unique_lock<std::mutex> lock(startingMcpMu_);
-        const auto wanted = [&](const std::string& name) { return only.empty() || only.count(name) > 0; };
+        std::vector<std::string> ready;
         const auto allDone = [&] {
-            return std::all_of(startingMcp_.begin(), startingMcp_.end(),
-                               [&](const auto& s) { return s.second->done || !wanted(s.first); });
+            ready.clear();
+            std::vector<std::string> pending;
+            bool done = true;
+            for (const auto& [name, server] : startingMcp_) {
+                // a.b and a_b share a prefix. Even a/b_c and a_b/c name the same tool.
+                // Keep the earlier server's claim until it answers, without holding up unrelated tools.
+                const auto prefix = detail::mcpPrefix(name);
+                const auto overlaps = [&](const std::string& earlier) {
+                    const size_t n = std::min(earlier.size(), prefix.size());
+                    return earlier.compare(0, n, prefix, 0, n) == 0;
+                };
+                if (server->done && !std::any_of(pending.begin(), pending.end(), overlaps)) {
+                    ready.push_back(name);
+                } else {
+                    pending.push_back(prefix);
+                    if (only.empty() || only.count(name)) done = false;
+                }
+            }
+            return done;
         };
         if (wait) mcpAnswered_.wait_for(lock, *wait, allDone);
         else mcpAnswered_.wait(lock, allDone);
-        for (auto it = startingMcp_.begin(); it != startingMcp_.end();) {
-            if (!it->second->done) {
-                ++it;
-                continue;
-            }
-            answered.insert(*it);
-            it = startingMcp_.erase(it);
-        }
+        for (const auto& name : ready) answered.insert(startingMcp_.extract(name));
     }
     std::map<std::string, std::string> failed;
     for (const auto& [name, server] : answered) {
@@ -5653,10 +5664,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  std::to_string(room) + " a " + std::to_string(window) +
                                  "-token context window leaves beside the reply, even after older tool results were "
                                  "cleared. It is sent anyway, so the model may refuse it or miss part of it. ";
-        // Every chat carries a connector's tools, so a new chat would not help.
+        // Only suggest disabling a connector when that alone would make the request fit.
         const auto [server, chars] = largestMcpServer(cfg.useNativeToolCalls());
         const long serverTokens = std::lround(chars * kGuessedOverheadPerByte);
-        if (serverTokens > room / 10) {
+        if (serverTokens > room / 10 && left - serverTokens <= room) {
             params["server"] = server;
             params["serverTokens"] = std::to_string(serverTokens);
             console_->printKeyedWarning(size + "The tools of the MCP server " + server + " take about " +

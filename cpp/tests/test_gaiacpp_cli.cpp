@@ -949,6 +949,29 @@ TEST_F(GaiacppCli, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
     EXPECT_NE(bodies[2].find("/features"), std::string::npos) << "the refusal says where to turn it back on";
 }
 
+TEST_F(GaiacppCli, McpReportsMalformedToolsOnStderrWithoutAChatTurn) {
+    bench::MockMcpToolsServer server({});
+    server.setToolList(json::array({{{"name", "broken"}, {"inputSchema", "wrong"}},
+                                    {{"name", "read_sample"}, {"inputSchema", {{"type", "object"}}}}}));
+    const fs::path config = dir_ / "mcp.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", server.config()}}}}.dump();
+    const fs::path script = dir_ / "request.jsonl";
+    std::ofstream(script) << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}}.dump() << "\n";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --no-memory --no-skills --no-web "
+                                  "--mcp-config \"" + config.string() + "\" < \"" + script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("MCP server city"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("broken (its inputSchema is not an object)"), std::string::npos) << r.stderr_output;
+    const auto reply = json::parse(r.stdout_output);
+    std::set<std::string> listed;
+    for (const auto& tool : reply.at("result").at("tools")) listed.insert(tool.at("name").get<std::string>());
+    EXPECT_TRUE(listed.count("mcp_city_read_sample"));
+    EXPECT_FALSE(listed.count("mcp_city_broken"));
+}
+
 TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
     const fs::path script = dir_ / "mcp.jsonl";
     {

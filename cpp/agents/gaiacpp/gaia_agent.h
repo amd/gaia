@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <functional>
+#include <iosfwd>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -402,6 +403,9 @@ public:
     /// Names the file that servers started outside connectUserMcpServers() came from, for the
     /// notice when one fails after launch.
     void setMcpServersPath(const std::string& path) { mcpServersPath_ = path; }
+
+    /// Show pending connector warnings once. A tools-only host has no chat turn and logs to stderr.
+    void reportMcpWarnings(std::ostream* log = nullptr);
 
     /// Waits for each server still starting whose tools one of `globs` may name, when it names
     /// none yet: a list of tools to allow or withhold is checked against the real names.
@@ -834,7 +838,7 @@ private:
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
-    void enforceMcpToolLimit();
+    bool enforceMcpToolLimit();  // true if the combined set was refused
     void snapshotMissingOutputs(const std::string& folder);
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;

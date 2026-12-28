@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -187,8 +188,12 @@ public:
     /// Why `name` is switched off, "" when it isn't.
     std::string offNotice(const std::string& name) const;
 
-    /// Get all registered tools (ordered by name).
+    /// Get all registered tools in name order on the thread that owns the registry.
     const std::map<std::string, ToolInfo>& allTools() const;
+
+    /// Read tool metadata while the owner may be adding or removing tools.
+    /// The visitor runs under the catalog lock. Don't reenter the registry or keep references.
+    void visitCatalog(const std::function<void(const ToolInfo&)>& visitor) const;
 
     /// Get the number of registered tools.
     size_t size() const;
@@ -325,6 +330,8 @@ private:
     std::map<std::string, std::string> toolChildEnv_;
     std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;
+    // Only catalog visitors and mutations need this lock. Keep the registry copyable.
+    std::shared_ptr<std::mutex> catalogMu_ = std::make_shared<std::mutex>();
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;

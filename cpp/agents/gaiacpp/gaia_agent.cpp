@@ -3,6 +3,7 @@
 
 #include "gaia_agent.h"
 #include "document_history.h"
+#include "mcp_limits.h"
 #include "tool_limits.h"
 
 #include <cctype>
@@ -102,10 +103,7 @@ std::string memoryPrompt(MemoryStore& store) {
 
 // Whether `glob` could match a tool of `server`, whose tools aren't known yet.
 bool mayNameToolsOf(const std::string& glob, const std::string& server) {
-    std::string prefix = "mcp_" + server + "_";
-    for (char& c : prefix) {
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-') c = '_';
-    }
+    const std::string prefix = detail::mcpPrefix(server);
     const std::string fixed = glob.substr(0, glob.find_first_of("*?["));
     const size_t n = std::min(fixed.size(), prefix.size());
     return fixed.compare(0, n, prefix, 0, n) == 0;
@@ -987,6 +985,21 @@ void GaiaAgent::noteMcpFailures(const std::map<std::string, std::string>& failed
                         {"configPath", mcpServersPath_}};
 }
 
+void GaiaAgent::reportMcpWarnings(std::ostream* log) {
+    const auto warn = [&](const std::string& text, const std::string& key, const json& params) {
+        if (log) *log << "gaiacpp: warning: " << text << '\n';
+        else console().printKeyedWarning(text, key, params);
+    };
+    for (const auto& [server, skipped] : std::exchange(mcpToolsSkipped_, {})) {
+        warn(mcpToolsSkippedText(server, skipped), "chat.mcpToolsSkipped",
+             {{"server", server}, {"tools", skippedToolList(skipped)}});
+    }
+    if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
+        warn(mcpNotice_, mcpNoticeKey_, mcpNoticeParams_);
+        mcpNoticeShown_ = mcpNotice_;
+    }
+}
+
 void GaiaAgent::takeInStartedMcpServers() {
     const bool wereStarting = !startingMcpServers().empty();
     if (!wereStarting && lateMcpTools_.empty()) return;
@@ -1015,6 +1028,11 @@ std::string GaiaAgent::takeInMcpServersFor(const std::string& query) {
         return std::any_of(left.begin(), left.end(), [&](const auto& s) { return named.count(s) > 0; });
     };
     while (!isCancelled() && waiting()) failed.merge(finishMcpServers(std::chrono::milliseconds(100), named));
+    // A tool found here can run through call_tool on this very turn.
+    noteMcpFailures(failed);
+    const bool overLimit = enforceMcpToolLimit();
+    reportMcpWarnings();
+    if (overLimit) return mcpNotice_;
     for (const auto& [name, tool] : toolRegistry().allTools()) {
         if (!known.count(name)) lateMcpTools_.push_back(name);
     }
@@ -1024,7 +1042,6 @@ std::string GaiaAgent::takeInMcpServersFor(const std::string& query) {
             heldBackTools_.push_back(name);
         }
     }
-    noteMcpFailures(failed);
     std::string note;
     for (const auto& [id, why] : failed) note += (note.empty() ? "" : " ") + id + " could not start: " + why;
     if (const auto left = startingMcpServers(); !left.empty()) {
@@ -1052,8 +1069,8 @@ void GaiaAgent::awaitMcpServersNamedBy(const std::vector<std::string>& globs) {
 
 // Count the tools left after launch policy. As in the reference agent, an
 // over-budget set is refused together, independent of server discovery order.
-void GaiaAgent::enforceMcpToolLimit() {
-    if (!options_.mcpToolLimit) return;
+bool GaiaAgent::enforceMcpToolLimit() {
+    if (!options_.mcpToolLimit) return false;
     std::map<std::string, size_t> counts;
     size_t total = 0;
     for (const auto& [name, tool] : toolRegistry().allTools()) {
@@ -1061,7 +1078,7 @@ void GaiaAgent::enforceMcpToolLimit() {
         ++counts[*tool.mcpServer];
         ++total;
     }
-    if (total <= options_.mcpToolLimit) return;
+    if (total <= options_.mcpToolLimit) return false;
     std::vector<std::string> servers;
     for (const auto& [server, count] : counts) servers.push_back(server + " (" + std::to_string(count) + ")");
     const auto names = joinNames(servers);
@@ -1083,7 +1100,13 @@ void GaiaAgent::enforceMcpToolLimit() {
                              "get_mcp_prompt", "search_documentation"}) {
         toolRegistry().removeTool(name);
     }
+    heldBackTools_.erase(std::remove_if(heldBackTools_.begin(), heldBackTools_.end(),
+                                        [&](const auto& name) { return !toolRegistry().hasTool(name); }),
+                         heldBackTools_.end());
+    lateMcpTools_.clear();
+    overBudgetTools_.clear();
     rebuildSystemPrompt();
+    return true;
 }
 
 namespace {
@@ -4094,18 +4117,11 @@ void GaiaAgent::onTurnStart() {
         }
     }
     fitConnectorTools();
-    for (const auto& [server, skipped] : std::exchange(mcpToolsSkipped_, {})) {
-        console().printKeyedWarning(mcpToolsSkippedText(server, skipped), "chat.mcpToolsSkipped",
-                                    {{"server", server}, {"tools", skippedToolList(skipped)}});
-    }
+    reportMcpWarnings();
     {
         std::lock_guard<std::mutex> lock(egressMu_);
         egress_.reset();
         egressNoted_ = 0;
-    }
-    if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
-        console().printKeyedWarning(mcpNotice_, mcpNoticeKey_, mcpNoticeParams_);
-        mcpNoticeShown_ = mcpNotice_;
     }
     turnEraseCount_.reset();
     // The prompt names this folder, and another GAIA process on the project may have removed it.

@@ -11133,16 +11133,55 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_EQ(ij["model"]["ctx_size"], 65536) << ij.dump();
 }
 
-// Every chat starts its own copy of each MCP server, so a chat left alone gives its copy back.
-TEST_F(GaiacppSidecar, AnUnusedChatStopsItsMcpServersAndStartsThemOnTheNextCall) {
-    const fs::path log = root_ / "mcp.log";
+json scriptServer(const json& args) {
 #ifdef _WIN32
     const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, true);
 #else
     const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, false);
 #endif
+    return {{"command", command}, {"args", args}};
+}
+
+TEST_F(GaiacppSidecar, DesktopCanReadToolsWhileSearchAddsALateConnector) {
+    const fs::path gate = root_ / "hold";
+    std::ofstream(gate) << "wait";
+    const auto tracker = scriptServer({(root_ / "mcp.log").string(), gate.string()});
+    std::ofstream(root_ / "home" / "mcp_servers.json") << json{{"mcpServers", {{"tracker", tracker}}}}.dump();
+    mock().pushResponse(toolReply("search_tools", {{"query", "tracker script"}}));
+    mock().pushResponse(answerReply("found"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("search", "find the tracker script", {{"session_id", "chat-search"}}));
+    ASSERT_TRUE(t.waitType("tool_call")) << t.describe();
+
+    const auto catalog = [&] {
+        auto res = send("GET", "/v1/gaia/sessions/chat-search/tools", bearer());
+        if (!res || res->status != 200) {
+            ADD_FAILURE() << "Could not read the tool list during a search";
+            return std::set<std::string>{};
+        }
+        const json listed = json::parse(res->body);
+        const auto names = toolNames(listed);
+        EXPECT_EQ(names.size(), listed["tools"].size());
+        EXPECT_TRUE(names.count("search_tools"));
+        return names;
+    };
+    EXPECT_FALSE(catalog().count("mcp_tracker_get_script"));
+    // Windows can briefly refuse removal while the server checks the file.
+    ASSERT_TRUE(waitUntil([&] {
+        std::error_code ec;
+        fs::remove(gate, ec);
+        return !ec;
+    }, seconds(10)));
+    ASSERT_TRUE(waitUntil([&] { return catalog().count("mcp_tracker_get_script"); }, seconds(20))) << t.describe();
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    expectSingleTerminal(t.events(), "final");
+}
+
+// Every chat starts its own copy of each MCP server, so a chat left alone gives its copy back.
+TEST_F(GaiacppSidecar, AnUnusedChatStopsItsMcpServersAndStartsThemOnTheNextCall) {
+    const fs::path log = root_ / "mcp.log";
     std::ofstream(root_ / "home" / "mcp_servers.json")
-        << json{{"mcpServers", {{"h", {{"command", command}, {"args", {log.string()}}}}}}}.dump();
+        << json{{"mcpServers", {{"h", scriptServer({log.string()})}}}}.dump();
     const auto count = [&](const std::string& prefix) {
         std::istringstream in(readFile(log));
         int n = 0;

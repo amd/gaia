@@ -104,7 +104,7 @@ protected:
             "the hold file to be removed");
     }
 
-    std::unique_ptr<GaiaAgent> agent() {
+    std::unique_ptr<GaiaAgent> agent(size_t toolLimit = 0) {
         AgentConfig c;
         c.baseUrl = mock_.baseUrl();
         c.modelId = "Gemma-4-E4B-it-GGUF";
@@ -112,6 +112,7 @@ protected:
         c.streaming = false;
         c.maxSteps = 6;
         GaiaAgent::Options o;
+        o.mcpToolLimit = toolLimit;
         o.skills = false;
         o.webTools = false;
         o.workspaceRoots = {(dir_ / "work").u8string()};
@@ -225,6 +226,53 @@ TEST_F(McpStartupTest, TheFirstRequestStartsTheSameWhicheverServerAnswersFirst) 
         EXPECT_NE(starts.back().find("mcp_a_get_script"), std::string::npos);
     }
     EXPECT_EQ(starts[0], starts[1]);
+}
+
+TEST_F(McpStartupTest, CollidingToolNamesKeepTheirOwnerInEitherArrivalOrder) {
+    for (const std::string slow : {"a.b", "a_b"}) {
+        SCOPED_TRACE(slow);
+        server("a.b", slow == "a.b");
+        server("a_b", slow == "a_b");
+        server("other", false);
+        auto a = agent();
+        ASSERT_TRUE(a->startMcpServers({{"a.b", servers_["a.b"]}, {"a_b", servers_["a_b"]}}).empty());
+        // Pause only after the fast handshake has completed, before either server's tools are taken in.
+        ASSERT_TRUE(testsupport::waitUntil([&] { return !a->pauseMcpServers().empty(); }, "the fast server to answer"));
+        ASSERT_TRUE(a->startMcpServers({{"other", servers_["other"]}}).empty());
+        ASSERT_TRUE(a->finishMcpServers(std::nullopt, {"other"}).empty());
+        EXPECT_TRUE(a->tools().hasTool("mcp_other_get_script"));
+        EXPECT_EQ(a->tools().hasTool("mcp_a_b_get_script"), slow == "a_b");
+
+        release(slow);
+        // Waiting just for a_b still respects a.b's earlier claim on the same name.
+        ASSERT_TRUE(a->finishMcpServers(std::nullopt, {"a_b"}).empty());
+        EXPECT_TRUE(a->startingMcpServers().empty());
+        const auto* tool = a->tools().findTool("mcp_a_b_get_script");
+        ASSERT_NE(tool, nullptr);
+        EXPECT_EQ(tool->mcpServer, "a.b");
+    }
+}
+
+TEST_F(McpStartupTest, SearchCannotExposeAToolOverTheCombinedLimit) {
+    server("first", false);
+    server("tracker", true);
+    auto a = agent(1);
+    ASSERT_TRUE(a->startMcpServers({{"first", servers_["first"]}, {"tracker", servers_["tracker"]}}).empty());
+    ASSERT_TRUE(a->finishMcpServers(std::nullopt, {"first"}).empty());
+    a->applyLaunchConfig({});
+    ASSERT_TRUE(a->tools().hasTool("mcp_first_get_script"));
+    release("tracker");
+    const json found = a->toolRegistry().executeTool("search_tools", {{"query", "tracker script"}});
+    EXPECT_NE(found.value("mcp_servers", "").find("2 tools, over the limit of 1"), std::string::npos) << found;
+    EXPECT_EQ(found.dump().find("mcp_tracker_get_script"), std::string::npos);
+    EXPECT_FALSE(a->tools().hasTool("mcp_tracker_get_script"));
+    EXPECT_FALSE(a->tools().hasTool("mcp_first_get_script"));
+    const auto call = a->toolRegistry().executeTool(
+        "call_tool", {{"name", "mcp_tracker_get_script"}, {"arguments", json::object()}});
+    EXPECT_TRUE(call.contains("error")) << call;
+    EXPECT_EQ(warnings_->keys, std::vector<std::string>{"chat.mcpOverLimit"});
+    EXPECT_EQ(sentStart(ask(*a)).find("mcp_tracker_get_script"), std::string::npos);
+    EXPECT_EQ(warnings_->keys.size(), 1u);
 }
 
 TEST_F(McpStartupTest, ASearchThatNamesAStartingServerWaitsForItWithoutChangingTheSentList) {

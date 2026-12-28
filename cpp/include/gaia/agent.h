@@ -187,7 +187,8 @@ public:
 
     /// Register the tools of the started servers that have answered, in name order,
     /// waiting up to `wait` (unset: as connectMcpServers()) for those in `only` (empty: all).
-    /// A server still starting after that keeps starting; call this again to take it in.
+    /// Servers whose tool names could overlap wait for earlier ones in name order.
+    /// Call again to collect servers still pending after the wait.
     /// Not thread-safe, like connectMcpServer().
     /// @return Why each server that failed is not connected, by name.
     std::map<std::string, std::string> finishMcpServers(std::optional<std::chrono::milliseconds> wait,

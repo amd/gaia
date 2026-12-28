@@ -157,10 +157,10 @@ TEST_P(ConnectorBudgetTest, ALargerWindowListsMore) {
     server("big", manyTools(3000, "t"));
     start(32768);
     sentStart();
-    const size_t small = listed("big");
+    const size_t listedAt32K = listed("big");
     start(131072);
     sentStart();
-    EXPECT_GT(listed("big"), 2 * small);
+    EXPECT_GT(listed("big"), 2 * listedAt32K);
 }
 
 TEST_P(ConnectorBudgetTest, AToolPastTheShareAsksAndRunsAsAListedOneDoes) {
@@ -228,4 +228,20 @@ TEST_P(ConnectorBudgetTest, ARequestThatStillDoesNotFitNamesTheConnector) {
     ASSERT_EQ(warnings_->keys, std::vector<std::string>{"chat.contextOverCapConnector"});
     EXPECT_NE(warnings_->said[0].find("MCP server big take about"), std::string::npos) << warnings_->said[0];
     EXPECT_EQ(warnings_->said[0].find("start a new chat"), std::string::npos);
+}
+
+TEST_P(ConnectorBudgetTest, AnOversizedMessageStillDoesNotFitWithoutTheConnector) {
+    server("weather", manyTools(100, "forecast", 200));
+    start();
+    mock_.pushResponse(answer("ok"));
+    agent_->processQuery(std::string(140000, 'x'));
+
+    // The listed tools take over a tenth of the window, but the message alone exceeds it.
+    size_t chars = 0;
+    for (const auto& [name, tool] : agent_->tools().allTools()) {
+        if (tool.mcpServer == "weather" && tool.listed) chars += ToolRegistry::listedChars(tool, GetParam());
+    }
+    ASSERT_GT(chars / 4, 32768u / 10);
+    ASSERT_EQ(warnings_->keys, std::vector<std::string>{"chat.contextOverCap"});
+    EXPECT_EQ(warnings_->said[0].find("weather"), std::string::npos) << warnings_->said[0];
 }
