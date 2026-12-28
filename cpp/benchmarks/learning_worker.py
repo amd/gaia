@@ -18,7 +18,13 @@ from pathlib import Path
 
 # The worker starts with python -I, never import from the project under test.
 sys.path.insert(0, "/bench")
-from learning_bridge import LocalModel, active_window  # noqa: E402
+from learning_bridge import (  # noqa: E402
+    LocalModel,
+    RequestSizes,
+    active_window,
+    profile_sizes,
+    step_totals,
+)
 from learning_eval import ScriptReceipts, indexed_passages, query, sidecar  # noqa: E402
 from learning_transforms import MODEL, cost  # noqa: E402
 
@@ -82,6 +88,8 @@ def main():
 
     with HTTPServer(("127.0.0.1", 0), LocalModel) as proxy:
         server = f"http://127.0.0.1:{proxy.server_port}/v1"
+        sizes = RequestSizes()
+        proxy.observe = sizes
         thread = threading.Thread(target=proxy.serve_forever, daemon=True)
         thread.start()
         begin = time.perf_counter()
@@ -132,10 +140,18 @@ def main():
                 )
                 # Store tool names and step numbers without arguments or file contents.
                 row["trace"] = [
-                    dict(name=t["name"], step=i, error=bool(t.get("error")))
+                    dict(
+                        name=t["name"],
+                        step=i,
+                        seconds=t.get("seconds"),
+                        error=bool(t["error"]) if "error" in t else None,
+                    )
                     for i, step in enumerate(event["performance"]["conversation"])
                     for t in step["content"]["tools"]
                 ]
+            row["request_sizes"] = sizes.report()
+            row["profile_bytes"] = profile_sizes(Path("/state"))
+            row["limits"] = step_totals(Path("/state/stderr.log"))
             Path("/bench/receipt").write_text(json.dumps(row), encoding="utf8")
         finally:
             proxy.shutdown()

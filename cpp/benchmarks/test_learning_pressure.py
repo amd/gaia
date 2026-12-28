@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from learning_archive import FILES, batches, conversations, digest_message, reply
-from learning_endurance import MARKER
+from learning_endurance import MARKER, storage
 from learning_eval import ScriptReceipts, indexed_passages
 from learning_everyday import EverydayCase
 from learning_evidence import checkpoints
@@ -38,7 +38,6 @@ from learning_lifetime import (
     public_scenario,
     scenario,
     signals,
-    storage,
     transfer_scenario,
     workspace,
 )
@@ -299,6 +298,11 @@ class Pressure(unittest.TestCase):
             if db.execute(
                 "SELECT 1 FROM pragma_module_list WHERE name='dbstat'"
             ).fetchone():
+                self.assertGreaterEqual(stats["conversation_bytes"], 120000)
+                self.assertLess(
+                    stats["conversation_bytes"] + sum(detail.values()),
+                    stats["allocated_bytes"],
+                )
                 self.assertEqual(set(detail), {"gaiacpp_prompt_sessions"})
                 self.assertEqual(
                     detail["gaiacpp_prompt_sessions"],
@@ -306,6 +310,7 @@ class Pressure(unittest.TestCase):
                 )
             else:
                 self.assertIsNone(detail)
+                self.assertIsNone(stats["conversation_bytes"])
 
     def test_library_churn_has_distinct_tasks_and_repeats_projects(self):
         from learning_library import contacts

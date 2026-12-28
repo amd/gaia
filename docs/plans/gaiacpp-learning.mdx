@@ -595,6 +595,12 @@ assigned before the test. The four repetitions per issue are related.
 The next experiment asks whether Gaia can pick up the same habits from
 real edits.
 
+Repeating the same checks after correcting sorting advice gave 3,063 of
+3,063 on the mixed requests and 2,744 of 2,744 on the single-topic tests.
+Estimated reminder cost for the mixed requests went from 44,813 to 44,849
+tokens (+0.08%). These are previously seen tests. The different pandas
+issues still exposed nine missing reminders.
+
 ### What changes when I keep the same chat open?
 
 **A follow-up must stand on its own to trigger a code check.** Suppose
@@ -803,6 +809,45 @@ only recorded the path have to be learned again.
 We inserted up to two million messages, one million workflow records and 510 unrelated routines into isolated profiles. That was about 523 million tokens of stored text, estimated from a sample. The largest database occupied 3.76 GB. Across five sizes the longest system message stayed at 16,271 bytes and the longest set of messages was 16,848 bytes. All 80 reminder checks and five database checks passed. An empty profile took 81 ms at the median for local processing. The largest took 103 ms. Both took 105 ms to start.
 
 This is a storage and retrieval test with scripted replies. It does not establish a limit on disk use, how long a long conversation will take, or whether a model will obey a correct reminder. The live Qwen4 experiment with 28,610 saved chats tests that last question separately.
+
+### Which part takes up disk space?
+
+**The saved conversation table and its indexes took 3.12 GB at one million
+sessions. Learning used between 146 MB and 417 MB.** The higher figure
+includes a deliberately failed prompt trial in every chat, all in one
+workflow. All 64 agenda requests still read their file. Across both
+profiles, all 192 checks passed in fresh processes. We used a scripted
+responder, with 16 additional file reads per history size in the second run.
+
+| Prior chats | Ordinary database | Learning within it | With repeated failures | Learning within it |
+|---:|---:|---:|---:|---:|
+| 1,000 | 3.56 MB | 0.45 MB | 3.85 MB | 0.73 MB |
+| 100,000 | 371.88 MB | 14.01 MB | 398.98 MB | 41.14 MB |
+| 1,000,000 | 3,759.00 MB | 145.64 MB | 4,029.84 MB | 417.05 MB |
+
+The measurements count allocated SQLite pages for each table and its
+indexes after timing. One MB is one million bytes. Other tables include the
+full-text search index. These are two simulated histories, both with
+learning enabled. They have identical prior messages, with one workflow
+record per chat. One quarter use the real project identifier. The rest use
+short names for 67 other folders. The space per entry depends on those
+lengths. A build without SQLite page statistics reports the breakdown as
+unavailable. The overall database size remains measurable.
+
+For the first profile the median local turn changed from 80 to 83 ms between
+empty and full. For the second it was 93 ms in both cases. The maximum
+system message stayed at 16,271 bytes across all eight databases. Each
+database passed its integrity check. The runner measures the local part of
+a turn. Use the live trials for time to first token.
+
+Run the following from the repository root on a Linux host with a built
+native agent. The largest temporary profile occupies roughly 4 GB. Use
+separate, fresh output paths.
+
+```bash
+python3 cpp/benchmarks/learning_endurance.py build/gaiacpp --sizes 0 1000 100000 1000000 --output ordinary.jsonl
+python3 cpp/benchmarks/learning_endurance.py build/gaiacpp --sizes 0 1000 100000 1000000 --busy 16 --output concentrated.jsonl
+```
 
 ### What happens when two chats disagree?
 
@@ -1210,6 +1255,38 @@ no action. Model calls changed from 15 to 10, tokens from 151,256 to 87,461
 and time from 223 to 89 seconds. Visible text arrived 5.23 seconds later
 at the median. Cache usage differed. The report excludes these repeats
 from the main totals.
+
+### Did Qwen4 improve on public coding tasks?
+
+**The first full run found a regression.** Both copies passed the code checks
+on 23 of 29 bundled projects. With no agent error allowed, the score fell from
+20 to 18. Requiring a positive completion status and passing code instead gave
+16 and 17. Neither copy reported success with failing checks. These projects
+come from the [coding supplement](https://github.com/amd/ai-pc-evals/blob/v0.9.0/README.md),
+separate from the 65 core tasks. Each copy started with the same files.
+One kept history across projects. The order alternated, with up to 30 steps.
+
+Two working fixes, a C++ threshold and a TypeScript undo stack, ended with
+a truncated reply. A TypeScript event bus missed one new check. The
+experienced copy recovered a Python normalization task on which the fresh
+copy ran out of room. Only five experienced turns recorded advice.
+A reminder on a failed run is evidence that it was present, not proof of cause.
+
+Calls increased 3.6%, total tokens 6.6% and elapsed time 10.4%. Excluding cached
+input, token use fell 4.7%. On the 17 successes in common the experienced copy
+took 9.1% longer. The median first model token rose from 1.62 to 6.79 seconds
+and first visible text from 107.10 to 117.53 seconds. On 17 of 29 projects
+the experienced copy started generating sooner. One more observation above
+six seconds moved the median into the slower group.
+
+That runner allowed the reply to request the whole 16,384-token window.
+The new runner passes the actual window to both agents so Gaia reserves room
+for input. We also count the opening, largest and total serialized message
+bytes and distinct system messages. That separates opening cost from repeated
+tool output. Byte counts are not token counts. A truncated reply and a
+terminal limit error can refer to the same turn. The report keeps each
+measurement separate.
+
 
 ### Qwen4 on 324 matched inputs
 

@@ -17,7 +17,16 @@ from unittest.mock import patch
 
 import learning_followup as followup
 import learning_report as report
-from learning_bridge import MODEL, WINDOW_ENV, LocalModel, launch, with_window
+from learning_bridge import (
+    MODEL,
+    WINDOW_ENV,
+    LocalModel,
+    RequestSizes,
+    launch,
+    profile_sizes,
+    step_totals,
+    with_window,
+)
 from learning_eval import check_model, query, sidecar_args
 from learning_suite import fixture, fixture_digest, grade, run_turn, schedule, snapshot
 
@@ -37,6 +46,56 @@ class Evaluation(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, "model server changed"):
                         check_model("http://127.0.0.1:1/v1", "model")
+
+    def test_measure_actual_requests_without_logging_prompts(self):
+        usage = RequestSizes()
+        self.assertEqual(usage.report(), {"requests": 0})
+        first = [
+            dict(role="system", content="élève"),
+            dict(role="user", content="unlogged value"),
+        ]
+        second = first + [dict(role="tool", content="réponse")]
+        for messages in (first, second, [dict(role="system", content="test")]):
+            usage(messages)
+        fields = usage.report()
+        self.assertEqual(fields["requests"], 3)
+        self.assertEqual(fields["first_system_bytes"], len("élève".encode()))
+        self.assertEqual(fields["peak_system_bytes"], fields["first_system_bytes"])
+        self.assertEqual(fields["system_versions"], 2)
+        self.assertGreater(fields["peak_message_bytes"], fields["first_message_bytes"])
+        self.assertGreater(fields["all_message_bytes"], fields["peak_message_bytes"])
+        self.assertNotIn("unlogged value", repr(vars(usage)))
+        with self.assertRaisesRegex(ValueError, "text-only"):
+            usage([dict(role="system", content=["plain"])])
+
+    def test_profile_bytes_are_separate_from_chat_logs_and_other_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            self.assertEqual(sum(profile_sizes(home).values()), 0)
+            (home / "memory.db").write_bytes(b"abc")
+            (home / "memory.db-wal").write_bytes(b"xyz")
+            (home / "stderr.log").write_bytes(b"diagnostic")
+            self.assertEqual(profile_sizes(home), {"memory.db": 3, "memory.db-wal": 3})
+            (home / "memory.db").unlink()
+            (home / "memory.db").mkdir()
+            with self.assertRaisesRegex(ValueError, "regular"):
+                profile_sizes(home)
+
+    def test_length_stops_and_logged_failures_can_be_the_same_call(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "stderr.log"
+            log.write_text(
+                'step abc {"kind":"llm","finish_reason":"length","data":"unlogged text"}\n'
+                'step abc {"kind":"llm_error","failure":"the reply reached its token limit"}\n'
+                'step abc {"kind":"llm","finish_reason":"stop"}\n'
+                'step abc {"kind":"tool","finish_reason":"length"}\n'
+                "step stream ended abru",
+                encoding="utf8",
+            )
+            self.assertEqual(
+                step_totals(log),
+                dict(model_records=2, length_stops=1, limit_errors=1, malformed=1),
+            )
 
     def test_active_window_survives_the_offline_bridge(self):
         with (

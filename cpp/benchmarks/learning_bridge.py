@@ -11,6 +11,7 @@ and Windows with WSL, including WSL without host loopback mirroring.
 
 import argparse
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -41,6 +42,86 @@ def with_window(command, window):
         f"{WINDOW_ENV}={window or ''}",
         *command[start:],
     ]
+
+
+class RequestSizes:
+    """Measure each model request without logging text or tool arguments."""
+
+    def __init__(self):
+        self.calls = []
+        self._systems = set()
+
+    def __call__(self, messages):
+        # Measure the actual message text in UTF-8. Serialized message size
+        # includes roles, tool calls and observations, not tool definitions
+        # or the HTTP envelope. This is distinct from server token counts.
+        instructions = [m.get("content") for m in messages if m.get("role") == "system"]
+        if any(not isinstance(text, str) for text in instructions):
+            raise ValueError("Expected text-only system messages")
+        digest = hashlib.sha256(
+            json.dumps(instructions, ensure_ascii=False).encode()
+        ).hexdigest()
+        self._systems.add(digest)
+        self.calls.append(
+            (
+                sum(len(text.encode()) for text in instructions),
+                len(
+                    json.dumps(
+                        messages, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+                ),
+            )
+        )
+
+    def report(self):
+        if not self.calls:
+            return dict(requests=0)
+        return dict(
+            requests=len(self.calls),
+            first_system_bytes=self.calls[0][0],
+            peak_system_bytes=max(s for s, _ in self.calls),
+            system_versions=len(self._systems),
+            first_message_bytes=self.calls[0][1],
+            peak_message_bytes=max(m for _, m in self.calls),
+            all_message_bytes=sum(m for _, m in self.calls),
+        )
+
+
+def profile_sizes(home):
+    """Count files in this trial only, after the sidecar closes."""
+    sizes = {}
+    for name in ("memory.db", "memory.db-wal"):
+        path = home / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Expected a regular benchmark database")
+        sizes[name] = path.stat().st_size if path.exists() else 0
+    return sizes
+
+
+def step_totals(path):
+    """Count truncations for this process. Never copy the log or its text."""
+    totals = dict(model_records=0, length_stops=0, limit_errors=0, malformed=0)
+    with path.open("rb") as stream:
+        for line in stream:
+            if not line.startswith(b"step "):
+                continue
+            _, _, record = line.partition(b" ")
+            _, _, record = record.partition(b" ")
+            try:
+                step = json.loads(record)
+            except (ValueError, RecursionError):
+                totals["malformed"] += 1
+                continue
+            if not isinstance(step, dict):
+                totals["malformed"] += 1
+            elif step.get("kind") == "llm":
+                totals["model_records"] += 1
+                totals["length_stops"] += int(step.get("finish_reason") == "length")
+            elif step.get("kind") == "llm_error":
+                totals["limit_errors"] += int(
+                    step.get("failure") == "the reply reached its token limit"
+                )
+    return totals
 
 
 class LocalModel(BaseHTTPRequestHandler):

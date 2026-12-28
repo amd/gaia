@@ -20,7 +20,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from learning_archive import conversations, digest_message, fingerprints, reply
-from learning_endurance import MARKER, READ, RUNNER, WORK, payload, serving
+from learning_endurance import MARKER, READ, RUNNER, WORK, payload, serving, storage
 from learning_eval import query, sidecar
 from learning_transforms import MODEL
 
@@ -920,46 +920,6 @@ def correction_scenario(round_no, width, alternate=False):
         yield project, f"preserve-{i}", "Add tests to the export feature in billing.py.", [
             "pytest"
         ]
-
-
-def storage(db):
-    """Attribute live SQLite pages, including indexes, after the last restart.
-
-    A SQLite build without dbstat still reports row counts and total pages.
-    Null means the per-table measurement was unavailable, never zero bytes.
-    """
-    pages = db.execute("PRAGMA page_count").fetchone()[0]
-    free = db.execute("PRAGMA freelist_count").fetchone()[0]
-    size = db.execute("PRAGMA page_size").fetchone()[0]
-    names = {
-        name
-        for name, in db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'gaiacpp_*'"
-        )
-    }
-    pins = empty = 0
-    if "gaiacpp_prompt_sessions" in names:
-        pins, empty = db.execute(
-            "SELECT count(*),count(CASE WHEN profile='' AND version=0 THEN 1 END) "
-            "FROM gaiacpp_prompt_sessions"
-        ).fetchone()
-    by_table = None
-    if db.execute("SELECT 1 FROM pragma_module_list WHERE name='dbstat'").fetchone():
-        by_table = dict(
-            db.execute(
-                "SELECT s.tbl_name,sum(b.pgsize) FROM dbstat b JOIN sqlite_master s "
-                "ON b.name=s.name WHERE s.tbl_name GLOB 'gaiacpp_*' GROUP BY s.tbl_name"
-            )
-        )
-        for name in names:
-            by_table.setdefault(name, 0)
-    return dict(
-        allocated_bytes=pages * size,
-        spare_bytes=free * size,
-        pins=pins,
-        empty_pins=empty,
-        learning_bytes_by_table=by_table,
-    )
 
 
 @contextmanager

@@ -135,6 +135,47 @@ def payload(i, cycles):
     )
 
 
+def storage(db):
+    """Attribute live SQLite pages, including indexes, after the last restart.
+
+    A SQLite build without dbstat still reports row counts and total pages.
+    Null means the per-table measurement was unavailable, never zero bytes.
+    """
+    pages = db.execute("PRAGMA page_count").fetchone()[0]
+    free = db.execute("PRAGMA freelist_count").fetchone()[0]
+    size = db.execute("PRAGMA page_size").fetchone()[0]
+    names = {
+        name
+        for name, in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'gaiacpp_*'"
+        )
+    }
+    pins = empty = 0
+    if "gaiacpp_prompt_sessions" in names:
+        pins, empty = db.execute(
+            "SELECT count(*),count(CASE WHEN profile='' AND version=0 THEN 1 END) "
+            "FROM gaiacpp_prompt_sessions"
+        ).fetchone()
+    by_table = chat_bytes = None
+    if db.execute("SELECT 1 FROM pragma_module_list WHERE name='dbstat'").fetchone():
+        tables = dict(
+            db.execute(
+                "SELECT s.tbl_name,sum(b.pgsize) FROM dbstat b JOIN sqlite_master s "
+                "ON b.name=s.name WHERE s.tbl_name GLOB 'gaiacpp_*' OR s.tbl_name='conversations' GROUP BY s.tbl_name"
+            )
+        )
+        chat_bytes = tables.pop("conversations", 0)
+        by_table = {name: tables.get(name, 0) for name in names}
+    return dict(
+        allocated_bytes=pages * size,
+        spare_bytes=free * size,
+        conversation_bytes=chat_bytes,
+        pins=pins,
+        empty_pins=empty,
+        learning_bytes_by_table=by_table,
+    )
+
+
 def inflate(home, sessions, cycles, *, busy=False):
     """Create ordinary old chats plus distractors in 67 projects and the hot scope.
 
@@ -415,13 +456,17 @@ def run(args):
                 for case in CASES:
                     turn(home, *case, **fields)
                 with closing(sqlite3.connect(home / "memory.db")) as db:
+                    # Keep page accounting off the timed path. In particular,
+                    # do not pre-warm the lookup by scanning the whole profile.
                     status = db.execute("PRAGMA quick_check").fetchone()[0]
+                    allocation = storage(db)
                     if status != "ok":
                         raise RuntimeError(status)
                 save(
                     "verified",
                     **fields,
                     integrity=status,
+                    storage=allocation,
                     bytes_after=(home / "memory.db").stat().st_size,
                 )
         save("complete")
