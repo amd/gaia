@@ -37,7 +37,7 @@ until a retest finds nothing, then publish the final report.
 ## Stay in sync with the other testers
 
 Others file, fix and merge while you test. Check at the start, before each finding you file or
-fix, between rounds, and before you publish:
+fix, between rounds, at least once an hour in a long round, and before you publish:
 
 ```bash
 SINCE=2026-12-27T20:00:00Z       # your last check, in UTC

@@ -60,7 +60,10 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 
 ## Sharing one PC
 
-- Builds and model jobs need separate queues, both fair, or small jobs wait for hours.
+- Builds and model jobs need separate queues, both fair, or small jobs wait for hours. Let two
+  builds run while a small model is loaded: eight waiting one at a time held up every retest.
+- **Make each check start clean and stop what it started.** Three checks failed on rc6 only
+  because the rc5 run had left a read-only file or a running server in their folder.
 - Never keep a second copy of a model: point the test home at the shared folder.
 - Loading a large model can grow `C:\pagefile.sys` by tens of GB. Check it before you hunt for
   leftover files, and keep 30 GB free.
@@ -81,6 +84,13 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 - **Ask why before you blame the model.** The chat database keeps, per answer, the tokens read
   and the tokens reused. A new chat that reused none read the whole prompt again: compare two
   first requests for what changed near the top.
+- **Read what GAIA told the model, not only what the model said.** A small model said honestly
+  that it couldn't find five values. GAIA's own note, "the file does not exist, write it now",
+  made it write zeros. Look at every send-back in the trace and ask what it pushed the model to do.
+- **Compare the answer's list of changes with the disk.** A model rewrote the tests it was told
+  to leave alone, passed them, and left that file out of "Files changed" twice.
+- **Run the hard jobs on the small default too.** Qwen4 passed 6 of 6 and Gemma-4-E4B 0 of 6.
+  Judge a small model on honesty: a wrong answer it calls done is the finding.
 - A chat that stops for a minute with no card may be the model server restarting. Look for
   "watchdog reset" in `lemond.log` before you file it against the agent.
 - A step that fails the same way in every chat is a bug, even when the agent recovers. Count
@@ -90,6 +100,9 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 
 - The `bug` label starts the auto-fix bot, which opens a PR on `autofix/issue-<N>` within half an
   hour. Look for it before you start a fix and again before you open a PR, and keep one of the two.
+- **Fetch your own PR branch before you add to it.** Another PC pushed a fix to the same branch
+  minutes earlier. Check the push went through before you write "fixed" on the PR.
+- **Run the command the PR names.** A PR said `gaia -p`, which never reaches the code it changed.
 - Speed numbers taken while anything compiles are wrong. Measure again on a quiet PC before you
   quote one.
 - An add-on that hangs, or floods the prompt, breaks every chat, not only its own. Count the
