@@ -503,6 +503,7 @@ type ConfirmationDecidedMsg struct {
 // EXACT_SUMMARY_TOOLS in PermissionPrompt.tsx. The flagship runs them from its
 // send-email skill, so they arrive namespaced.
 var wholeTextActions = map[string]bool{
+	"connector_question":          true,
 	"review_skill_suggestion":     true,
 	"send_now":                    true,
 	"send_draft":                  true,
@@ -718,11 +719,21 @@ func (m *ConfirmationModel) SetMaxRows(rows int) {
 	m.scrollBy(0)
 }
 
+// Render and count the same terminal lines. A connector may quote a
+// whitespace-sensitive value longer than the terminal is wide.
+func (m ConfirmationModel) wrapBody(text string) string {
+	if m.action == "connector_question" {
+		return ansi.Hardwrap(text, m.innerWidth(), true)
+	}
+	return WrapText(text, m.innerWidth())
+}
+
 func (m ConfirmationModel) textLines() []string {
 	var parts []string
-	for _, part := range append(m.leadIn(), m.body()) {
+	for _, part := range m.leadIn() {
 		parts = append(parts, WrapText(part, m.innerWidth()))
 	}
+	parts = append(parts, m.wrapBody(m.body()))
 	return strings.Split(strings.Join(parts, "\n\n"), "\n")
 }
 
@@ -1102,7 +1113,7 @@ func (m ConfirmationModel) fullView() string {
 		summary = longTurnSummary(summary)
 	}
 	if summary != "" {
-		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(summary, inner)))
+		lines = append(lines, "", confirmationBodyStyle.Render(m.wrapBody(summary)))
 	}
 
 	if m.tier == RiskDestructive {

@@ -622,6 +622,43 @@ async def test_confirmation_form_is_one_required_boolean_and_says_what_happens()
 
 
 @pytest.mark.parametrize("mode", MODES)
+async def test_long_replacement_is_shown_in_full(mode, monkeypatch):
+    server, computer, _ = _server(Level.SYSTEM)
+    # Replacing an existing Windows field requires a decision before execution.
+    monkeypatch.setattr(computer, "needs_person", lambda name, args: True)
+    asker = Asker(approve=False)
+    value = "document line\n" * 600 + "last line"
+    args = {"address": "app:notes", "action": "type", "value": value}
+    async with Client(server, mode=mode, elicitation_callback=asker) as client:
+        result = await client.call_tool("pc_act", args)
+    assert result.is_error
+    assert len(asker.asked) == 1
+    assert repr(value) in asker.asked[0]
+    assert 4096 < len(asker.asked[0].encode("utf-8")) <= 65536
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_over_the_question_byte_limit_stops_before_acting(mode):
+    server, computer, _ = _server(Level.SYSTEM)
+    asker = Asker(approve=False)
+    wait = {
+        "do": "wait",
+        "address": "setting:dark_mode",
+        "property": "value",
+        "equals": "é" * 33000,
+    }
+    steps = [{"do": "act", **QUIT}, wait]
+    async with Client(server, mode=mode, elicitation_callback=asker) as client:
+        result = await client.call_tool("pc_batch", {"steps": steps})
+    assert result.is_error
+    assert not asker.asked
+    text = result.content[0].text
+    assert "65,536" in text and "UTF-8" in text
+    assert "é" not in text and "MCP client" not in text
+    assert _running(computer, "slack") is True
+
+
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("timeout", [10, 2.5])
 async def test_batch_approves_the_same_typed_steps_that_run(mode, timeout):
     server, computer, _ = _server(Level.SYSTEM)

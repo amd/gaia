@@ -103,6 +103,9 @@ _TRUST_NOTE = (
     "Approval over MCP is answered by the connected app, so it is only as "
     "trustworthy as that app."
 )
+# Keep the full UTF-8 question within gaiacpp's kMaxMcpElicitationMessageBytes.
+_MAX_QUESTION_BYTES = 64 * 1024
+
 _RISK_WHY = {
     Risk.UNRESTORABLE: "What it replaces cannot be put back automatically.",
     Risk.CONSEQUENTIAL: (
@@ -435,6 +438,12 @@ class ComputerMCPServer(MCPServer):
         Returns an ``InputRequiredResult`` while a 2026-07-28 connection's
         answer is still to come, so the client asks its user and retries.
         """
+        if len(question.encode("utf-8")) > _MAX_QUESTION_BYTES:
+            raise ToolError(
+                f"{name} was not run. The full approval question exceeds "
+                f"{_MAX_QUESTION_BYTES:,} UTF-8 bytes. Shorten the request or "
+                "use fewer steps. No changes were made."
+            )
         unconnected = "this call did not come from a connected client"
         if context is None:
             raise _refusal(name, unconnected)
