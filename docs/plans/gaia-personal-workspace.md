@@ -2,7 +2,7 @@
 
 **Desktop Agent UI · Design and acceptance plan**
 
-This redesign builds on [the everyday interaction changes in #11594](https://github.com/amd/gaia/pull/11594). It has a separate review so the earlier composer, navigation and browser work can ship independently.
+This redesign builds on [the everyday interaction changes in #11594](https://github.com/amd/gaia/pull/11594). Those composer, navigation and browser changes [landed in main](https://github.com/amd/gaia/commit/d69682f8ee023f2c9b81a4f263dc8fcc4e6b2a07). The personal workspace has a [separate review in #12043](https://github.com/amd/gaia/pull/12043).
 
 A person returning after three months should be able to recognize a piece of work, understand what happened, and take the next step without remembering the chat title. Keep the existing eyes, greeting, dot field, warm neutral surfaces and editable composer. Let the work change.
 
@@ -69,7 +69,7 @@ Exercise each journey with a distinct dataset. Test inconvenient variants too, i
 
 ## Review against the app
 
-[Review the implementation and captured screens](https://github.com/kovtcharov/gaia/pull/115).
+[Review the implementation and captured screens](https://github.com/amd/gaia/pull/12043).
 
 1. **Restore the order you chose.** Bring the ski weekend to the front. Dismiss the climbing trip, then use Undo. Skiing should still be first. Drag with the pointer or use Alt and the arrow keys. Escape cancels the move. If a new result replaces a card mid-drag, releasing must leave the new hand alone.
 2. **Find a receipt from last spring.** Type “Alpenglow” in My work. In a test library of 4,200 sessions with 100,800 messages, the same May.pdf name appeared in 1,600 public file records. GAIA surfaced the matching folder and the conversation mentioning a signed receipt. All 55 matching private or evaluation sessions stayed out of results.
@@ -77,5 +77,6 @@ Exercise each journey with a distinct dataset. Test inconvenient variants too, i
 4. **Decide what to follow.** A saved follow-up compares recorded activity or brings work back on a date. For an external check, review a scheduled task. Personal suggestions use local rules and feedback. Real service actions still use GAIA’s existing permissions.
 5. **See why it came back.** After invoice work on two earlier Fridays, the next Friday can offer one invoice card. Turn it over with “2 chats” to find Mayfair on October 9 and Stone Mill on October 2. Open either conversation or start an editable draft. The suggestion steps aside once an invoice conversation shows activity today.
 6. **Keep writing when a chat needs you.** Close the sidebar and browse More ideas. A waiting request adds “See request” to the heading. Choose it to bring the original card back. Permission is still decided inside that chat. An answer in another window removes the shortcut and leaves your typing alone.
+7. **Keep a full library quick to reopen.** In a local test, reading 21 pages of 200 chats took a median of 2.24 seconds before indexing by last update and 0.26 seconds after. Five runs of each returned the same order, message counts and 1,600 file links. This measures SQLite work on one computer. Loading the full window takes additional time.
 
 The production interface ran in Chrome on Windows with fictional records. The search example used the My work routes and a temporary SQLite database. The desktop shell, a live model and a physical low-resource laptop still need separate checks.
