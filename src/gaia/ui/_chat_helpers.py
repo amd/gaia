@@ -4306,7 +4306,17 @@ def _dispatch_sidecar_query(
             if proxy.capabilities().get("browser_pane_file") is not True:
                 browser_pane_file = None
         except SidecarError as exc:
-            sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": (
+                        f"Couldn't ask the {profile.display_name} agent whether it "
+                        "can use this window's browser, so this turn was stopped: "
+                        f"{plain_error(exc)}. Send the message again; if it keeps "
+                        "failing, restart the agent from its card."
+                    ),
+                }
+            )
             return
 
     from gaia.ui.sidecar.profiles import workspace_supported
