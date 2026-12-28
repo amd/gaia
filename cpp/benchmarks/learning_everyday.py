@@ -1,7 +1,7 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Independent, blinded local evaluation on public AI PC everyday and developer tasks.
+"""Independent, blinded local evaluation on public AI PC tasks.
 
 Use the release folder and learning_bridge.py. Only the public prompts and
 the declared corpus files enter disposable project trees. No official keys
@@ -11,6 +11,7 @@ or graders. Only reviewed measurements can be packed into the report.
 import argparse
 import hashlib
 import json
+import os
 import secrets
 import tempfile
 import time
@@ -132,7 +133,17 @@ def observations(project, files, deliverables):
                 if raw is None or len(raw) > 16384
                 else raw.decode("utf8", errors="replace")
             )
-    return changed, artifacts
+    # Only collect names. A file created outside the expected deliverables
+    # is part of the review even if every required answer is otherwise correct.
+    for folder, dirs, names in os.walk(project, followlinks=False):
+        base = Path(folder)
+        for name in names + [d for d in dirs if (base / d).is_symlink()]:
+            key = (base / name).relative_to(project).as_posix()
+            if key not in files and key not in deliverables:
+                changed.append(key)
+                if len(changed) > 4096:
+                    raise ValueError("Too many changed paths for review")
+    return sorted(changed), artifacts
 
 
 class EverydayCase:
@@ -149,7 +160,15 @@ class EverydayCase:
 
 
 def run(args):
-    if args.suite == "developer":
+    if args.suite == "office":
+        from learning_office import OfficeCase
+        from learning_office import tasks as office_tasks
+
+        tasks = office_tasks(args.source)
+        case_type = OfficeCase
+        archive = args.packet.with_suffix(".files")
+        archive.mkdir()
+    elif args.suite == "developer":
         from learning_developer import DeveloperCase
         from learning_developer import tasks as developer_tasks
 
@@ -208,8 +227,11 @@ def run(args):
                             tools=args.tools,
                             steps=args.steps,
                         )
-                        changed, artifacts = case.observe(project)
                         tag = secrets.token_hex(10)
+                        if args.suite == "office":
+                            changed, artifacts = case.observe(project, archive / tag)
+                        else:
+                            changed, artifacts = case.observe(project)
                         review.append(
                             dict(
                                 tag=tag,
@@ -276,7 +298,7 @@ if __name__ == "__main__":
     parser.add_argument("--packet", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=18)
     parser.add_argument(
-        "--suite", choices=("everyday", "developer"), default="everyday"
+        "--suite", choices=("everyday", "developer", "office"), default="everyday"
     )
     parser.add_argument("--fixtures", type=Path)
     parser.add_argument("--tools")

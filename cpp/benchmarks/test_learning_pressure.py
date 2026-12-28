@@ -17,6 +17,18 @@ from learning_public_data import digest, get
 
 
 class Pressure(unittest.TestCase):
+    def test_library_churn_has_distinct_tasks_and_repeats_projects(self):
+        from learning_library import contacts
+
+        work = list(contacts(600, 16))
+        self.assertEqual(len(work), 600)
+        self.assertEqual(len(set(q for _, q, _, _ in work)), 600)
+        self.assertEqual({i for i, _, _, _ in work}, set(range(16)))
+        for i, (_, question, values, answer) in enumerate(work):
+            title, ref, *_ = list(CASES.values())[i % len(CASES)]
+            self.assertTrue(question.endswith(title))
+            self.assertEqual(ref(values), answer)
+
     def test_canary_distinguishes_current_answer_and_prior_chat(self):
         def sent(suffix):
             return signals([dict(role="assistant", content=MARKER + suffix)], 17)
@@ -133,6 +145,47 @@ class CheckpointReceipts(unittest.TestCase):
                 checkpoints(rows)
 
 
+class OfficeReview(unittest.TestCase):
+    def test_inputs_have_to_match_and_unused_files_never_enter_archive(self):
+        from learning_office import OfficeCase, fingerprint
+
+        name = "kw-09-incident-logs"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixtures = root / "fixtures"
+            original = fixtures / name / "A.txt"
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"Public attachment")
+            args = type("Args", (), dict(fixtures=fixtures))
+            item = dict(path="A.txt", url="review", sha256="incorrect")
+            data = dict(
+                id=name,
+                prompt="Analyze {workdir}",
+                inputs=[item],
+                deliverables=[dict(path="d/table.xlsx"), "missing"],
+            )
+            (root / "bad").mkdir()
+            with self.assertRaisesRegex(ValueError, "pin"):
+                OfficeCase(args, name, data, root / "bad")
+            item["sha256"] = fingerprint(original)
+            case = OfficeCase(args, name, data, root)
+            work = root / "project"
+            case.stage(work)
+            self.assertEqual(case.prompt, "Analyze /project")
+            (work / "A.txt").unlink()
+            (work / "d").mkdir()
+            (work / "d/table.xlsx").write_bytes(b"document")
+            (work / "other").write_bytes(b"extra")
+            archive = root / "archive"
+            changed, outputs = case.observe(work, archive)
+            self.assertEqual(set(changed), {"A.txt", "d/table.xlsx", "other"})
+            self.assertIsNone(changed["A.txt"])
+            self.assertIsNone(outputs["missing"])
+            self.assertEqual((archive / "d/table.xlsx").read_bytes(), b"document")
+            self.assertFalse((archive / "other").exists())
+            self.assertTrue(original.exists())
+
+
 class DeveloperReview(unittest.TestCase):
     def test_patches_cover_additions_edits_removals_and_unrelated_changes(self):
         from learning_developer import TASKS, observe, snapshot
@@ -208,6 +261,17 @@ class EverydayReview(unittest.TestCase):
                 observations(root, src, ["nested/b.txt"]),
                 (["nested/b.txt"], {"nested/b.txt": "edited"}),
             )
+            extra = root / "nested/extra.txt"
+            extra.write_text("unrequested file")
+            self.assertEqual(
+                observations(root, src, ["nested/b.txt"])[0],
+                ["nested/b.txt", "nested/extra.txt"],
+            )
+            self.assertEqual(
+                observations(root, src, ["nested/b.txt", "nested/extra.txt"])[0],
+                ["nested/b.txt"],
+            )
+            extra.unlink()
             (root / "nested/b.txt").unlink()
             self.assertEqual(
                 observations(root, src, ["nested/b.txt"]),

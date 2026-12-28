@@ -123,6 +123,17 @@ later revisions that relied on it. A memory wipe invalidates pending writes.
 Concurrent sessions must still refer to the current version before saving.
 The automatic library keeps up to 512 routine histories, at most eight
 recent usage snapshots per history and up to twelve training dependencies.
+A burst of unrelated tasks used to remove older tools even when the new
+tasks each had only one example. Now up to 384 recently used histories
+with a revision and a retained example take priority. At least 128 places
+remain available for new tasks. When fewer histories qualify, new tasks
+can use the extra places. A full library can still age out an older skill.
+
+After 600 unrelated requests the previous policy lost all ten tested
+programs. With this change all ten still worked on their next example.
+They also survived 1,024 one-off requests within a single project and
+3,072 spread across 128 projects. A scripted responder let us check that
+none of these next examples needed a model call.
 A compact reference lets feedback in an older chat reach the same revision
 after snapshots expire. Chat history itself still uses space. Emptying
 a library and deleting all conversations have different consequences.
@@ -246,7 +257,8 @@ In a replay of 12,199 saved chats across 64 folders, the native agent
 used 330 separate processes and passed all 6,999 checks of which advice
 should appear. A change of mind in one folder stayed in that folder.
 The largest system message stayed at 16,015 bytes. SQLite grew to 71.9 MB,
-of which 49.2 MB was chat text. There were 128 preference records at the
+of which 49.2 MB was chat text. The Qwen4 tokenizer counted 12,204,081
+tokens in that scripted text. There were 128 preference records at the
 end. The script played the model so we could inspect the exact instructions
 it received. A real model can still misunderstand good advice.
 
@@ -272,6 +284,7 @@ paired trials and records the executable digest.
 | How large can a profile get? | `learning_endurance.py BINARY --sizes 0 1000 100000 250000 1000000 --output scale.jsonl` uses an instrumented responder. Add `--port PORT` for real inference on the same kinds of prepared histories. Leave several GB free. |
 | What happens when all old tasks resemble this one? | `learning_endurance.py BINARY --sizes 100000 --cycles 2 --busy 16 --output busy.jsonl` puts every earlier attempt under the same workflow. The new requests start fresh chats in separate processes with a scripted responder. |
 | Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |
+| Can new work displace every tested tool? | `learning_library.py BINARY --noise 600 --projects 16 --output library.jsonl` tests ten different programs on fresh inputs before and after 600 one-off jobs. |
 | Can frequent corrections overwhelm old choices? | Add `--mixed --rounds 200 --workspaces 64 --restart 37 --cycles 48` to `learning_lifetime.py BINARY --output heavy.jsonl` for the 12,199-chat replay. |
 | Will a busy project pull in unrelated habits? | `learning_lifetime.py BINARY --rounds 8 --workspaces 4 --restart 17 --output lifetime.jsonl` saves all 251 chats through the sidecar with a scripted responder. Use 128 rounds, 32 workspaces, a restart every 31 chats and `--cycles 48` for a longer test. |
 | Will an overfitted tool be withdrawn? | `learning_interference.py BINARY --output shift.jsonl` interleaves ten deliberately misleading sets of examples, nine processes and 80 graded checks. A scripted teacher supplies the bad programs and possible repairs. Add `--port PORT` to give Qwen4 all four stages after the controlled setup, including code repair. Use `--boundaries` to run four additional threshold and label challenges separately. |
@@ -299,6 +312,16 @@ different `Path` objects. Incomplete or duplicate reviews fail. A correct
 answer cannot rescue an agent failure. This is a local assessment, separate
 from the official AI PC Evals scoring process. The driver gives each task
 a clean copy at the same workspace path to test both reuse and interference.
+
+For document work, use `--suite office --fixtures INPUTS --limit-to TASK_ID ...`.
+Use the benchmark's public input tree for each selected task under
+`INPUTS/TASK_ID/`. Include only declared inputs. Check the source release
+and build its fixtures before running. The driver verifies downloaded
+files against their published hashes. It saves the requested deliverables
+in a private directory next to the review packet, keyed by an opaque
+review ID. Keep them out of version control. Inspect outputs in isolation,
+without running any embedded code. Review the list of changed paths too,
+especially when a task asks Gaia to leave the original files untouched.
 
 The service project uses [NYC 311](https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9)
 for February 1, 2025. The first 4,000 rows in key order include missing

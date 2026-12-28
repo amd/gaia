@@ -1727,8 +1727,24 @@ bool MemoryStore::saveRoutine(const std::string& scope, const std::string& key, 
     if (count.bindAll(scope, key).step() && count.columnInt(0) > 12)
         db_->prepare("DELETE FROM gaiacpp_routines WHERE scope=? AND task=?").bindAll(scope, key).execute();
     if (!expected) {
-        db_->execute("DELETE FROM gaiacpp_routines WHERE (scope,task) IN (SELECT scope,task FROM gaiacpp_routines "
-                     "WHERE task<>'preference' GROUP BY scope,task ORDER BY MAX(id) DESC LIMIT -1 OFFSET 512)");
+        // A stream of unrelated one-off requests must not evict every
+        // practiced skill. Keep the 384 most recently used revisions with
+        // training evidence. The remaining 128+ places turn over by recency,
+        // so new work can still earn a second example even in a full library.
+        // Remove an entire history together, including dependent links.
+        db_->execute(R"SQL(
+            WITH heads AS (
+                SELECT scope,task,MAX(id) AS latest,MAX(revision)>0 AND MAX(example)>0 AS trained
+                FROM gaiacpp_routines WHERE task<>'preference' GROUP BY scope,task
+            ), practiced AS (
+                SELECT latest FROM heads WHERE trained ORDER BY latest DESC LIMIT 384
+            )
+            DELETE FROM gaiacpp_routines WHERE (scope,task) IN (
+                SELECT scope,task FROM heads
+                ORDER BY latest IN (SELECT latest FROM practiced) DESC,latest DESC
+                LIMIT -1 OFFSET 512
+            )
+        )SQL");
     }
     tx.commit();
     return true;

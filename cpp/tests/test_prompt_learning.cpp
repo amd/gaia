@@ -874,6 +874,36 @@ TEST(LearningRoutine, RankingUsesDistinctNamesAndOnlyAnExactUserRequestRemovesOn
     EXPECT_TRUE(fs::exists(x.folder / "north.txt"));
 }
 
+TEST(LearningRoutine, NewObservationsCannotCrowdOutEverySkillOrFreezeTheLibrary) {
+    Study s;
+    auto& db = s.store;
+    auto save = [&](int i, bool practiced, std::int64_t previous = 0) {
+        const auto key = "rule" + std::to_string(i);
+        const auto session = key + (previous ? "-again" : "");
+        const auto request = db.storeExperiencedTurn(session, "user", "a question", std::nullopt);
+        const auto answer = db.storeExperiencedTurn(session, "assistant", "an answer", std::nullopt);
+        return db.saveRoutine("project", key, previous, session, request, answer, 0,
+                              {{"revision", practiced ? 1 : 0}, {"kind","transform"}}, true);
+    };
+    for (int i = 0; i < 385; ++i) ASSERT_TRUE(save(i, true));
+    const auto oldest = db.routine("project", "rule0", 0);
+    ASSERT_GT(oldest.id, 0);
+    ASSERT_TRUE(save(0, true, oldest.id));
+    for (int i = 385; i < 514; ++i) ASSERT_TRUE(save(i, false));
+    EXPECT_GT(db.routine("project", "rule0", 0).id, oldest.id);
+    EXPECT_FALSE(db.routine("project", "rule1", 0).id);
+    EXPECT_GT(db.routine("project", "rule2", 0).id, 0);
+    EXPECT_FALSE(db.routine("project", "rule385", 0).id);
+    const auto first = db.routine("project", "rule386", 0);
+    ASSERT_GT(first.id, 0);
+    ASSERT_TRUE(save(386, true, first.id));
+    ASSERT_TRUE(save(514, false));
+    EXPECT_GT(db.routine("project", "rule386", 0).id, first.id);
+    EXPECT_GT(db.routine("project", "rule514", 0).id, 0);
+    EXPECT_FALSE(db.routine("project", "rule2", 0).id);
+    EXPECT_FALSE(db.routine("unrelated", "rule386", 0).id);
+}
+
 TEST(LearningRoutine, WorkspaceOptOutOutlivesEvictionAndSkillUpdatesAreCompareAndSwap) {
     Study s;
     auto& db = s.store;
@@ -1101,6 +1131,11 @@ TEST(LearningRoutine, RemembersOnlyTestedScriptsForTheSameSourcesAndWithdrawsFai
     EXPECT_TRUE(sees("Calculate totals from \"weather.csv\"."));
     EXPECT_FALSE(sees("Calculate totals from \"June weather.csv\"."));
     EXPECT_FALSE(sees("Calculate totals from 'June weather.csv'."));
+    EXPECT_FALSE(sees("Calculate totals from:\"June weather.csv\"."));
+    EXPECT_FALSE(sees("Calculate totals from:\"June weather.csv."));
+    EXPECT_FALSE(sees("Calculate totals from weather.csv.bak."));
+    EXPECT_TRUE(sees("Calculate today's totals from weather.csv."));
+    EXPECT_TRUE(sees("Calculate totals from:\"weather.csv\"."));
     EXPECT_FALSE(sees("Calculate totals from `monthly files/weather.csv`."));
     EXPECT_FALSE(sees("Calculate totals from a different file named sales.csv."));
     EXPECT_FALSE(sees("Compute totals from weather.csv without scripts."));

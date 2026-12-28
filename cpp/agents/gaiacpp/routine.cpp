@@ -166,14 +166,26 @@ std::string scriptSources(const std::string& request) {
     if (!std::regex_search(intent, operation) || std::regex_search(intent, excluded)) return {};
     // The supported filename grammar has no spaces. Never treat just
     // the last word of a quoted path as the entire source name.
-    static const std::regex quoted(R"((?:^|[ \t,(])([\x22\x27\x60])([^\x22\x27\x60]+)\1)");
-    for (std::sregex_iterator it(intent.begin(), intent.end(), quoted), end; it != end; ++it) {
-        const auto path = (*it)[2].str();
-        if (path.find_first_of(" \t") != path.npos && std::regex_search(path, extension)) return {};
+    for (size_t start = 0; (start = intent.find_first_of("\"'\x60", start)) != intent.npos;) {
+        const auto letter = [](char c) { return c >= 'a' && c <= 'z'; };
+        if (intent[start] == '\'' && start && start + 1 < intent.size() &&
+            letter(intent[start - 1]) && letter(intent[start + 1])) {
+            ++start;  // a contraction or possessive in the question
+            continue;
+        }
+        const auto end = intent.find(intent[start], start + 1);
+        if (end == intent.npos) return {};
+        const auto path = intent.substr(start + 1, end - start - 1);
+        if (std::regex_search(path, extension) &&
+            (path.find_first_of(" \t\r\n") != path.npos || !std::regex_match(path, source))) return {};
+        start = end + 1;
     }
     std::set<std::string> names;
     int matched = 0;
     for (std::sregex_iterator it(request.begin(), request.end(), source), end; it != end; ++it) {
+        const auto endOfName = (*it)[1].second;
+        if (endOfName != request.end() && *endOfName == '.' && endOfName + 1 != request.end() &&
+            std::string(" \t\r\n").find(*(endOfName + 1)) == std::string::npos) return {};
         auto filename = (*it)[1].str();
 #ifdef _WIN32
         filename = lower(filename);

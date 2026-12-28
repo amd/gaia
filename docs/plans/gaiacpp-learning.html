@@ -205,7 +205,7 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 'use strict';
 const byId=id=>document.getElementById(id);
 const data=JSON.parse(byId('q4evidence').textContent);
-const titles={combined:'Across distinct studies',advanced:'Advanced workflows',everyday:'AI PC everyday · local review',developer:'AI PC developer · local review',coding:'AI PC coding projects',repos:'Repository changes',projects:'Public data projects',scriptMemory:'Memory with the same project scripts',tools:'Learning to write tools',suite:'Ten task families',prior:'First 85 workflows',toolPilot:'Writing tools · initial test',latency:'First-token retest',early:'Earlier latency run'};
+const titles={combined:'Across distinct studies',advanced:'Advanced workflows',everyday:'AI PC everyday · local review',developer:'AI PC developer · local review',office:'AI PC documents and data · local review',coding:'AI PC coding projects',repos:'Repository changes',projects:'Public data projects',scriptMemory:'Memory with the same project scripts',tools:'Learning to write tools',suite:'Ten task families',prior:'First 85 workflows',toolPilot:'Writing tools · initial test',latency:'First-token retest',early:'Earlier latency run'};
 // Each main study contributes its fresh and experienced arm once. The
 // script-only comparison, intermediate checkpoints, earlier builds and
 // targeted reruns all reuse work and are intentionally outside this sum.
@@ -312,7 +312,7 @@ function draw(){
   note=study.practice.length+' practice turns cost '+fmt(extra('total_tokens'))+' tokens and '+fmt(extra('wall')/60,1)+' minutes. Counting them once, token use changed '+change(s.tokens[0],s.tokens[1]+extra('total_tokens'))+' and finish time changed '+change(s.wall[0],s.wall[1]+extra('wall'))+'. ';
  }else note='Learning took place during the measured work. ';
  if(s.prefix[1]!=null)note+='Largest recorded learned system prompt addition was '+fmt(s.prefix[1])+' bytes. Separate user reminders and tool outputs also count toward input tokens.';
- if(['everyday','developer'].includes(select.value))note='Public AI PC inputs. An independent local review compared answers with the input files before revealing which copy had experience. These results are separate from automatically checked comparisons and have no official score. '+note;
+ if(['everyday','developer','office'].includes(select.value))note='Public AI PC inputs. An independent local review compared answers with the input files before revealing which copy had experience. These results are separate from automatically checked comparisons and have no official score. '+note;
  if(select.value==='scriptMemory')note='Both copies started with the exact same scripts. Only one had earlier lessons. '+note;
  if(select.value==='combined')note='The total covers '+mainKeys.length+' studies. Each input counts once within its study. Their tasks, machine load and native builds differ, so this describes the measured workload. The earlier pilots, separate controls and repeat checks do not count again. '+note;
  byId('q4read').textContent=note;
@@ -441,6 +441,20 @@ draw();
 </div>
 <p class="small">These checks inspect the advice sent to a scripted responder, including occasions when silence is expected. They do not measure whether a model follows that advice. Unfamiliar phrasing, conflicting requests and different languages still need testing.</p>
 </article>
+<article class="box pad space" id="crowding">
+<p class="kicker">Skill retention · controlled before and after test</p>
+<h3>Can a busy week wipe out the tools you rely on?</h3>
+<p class="takeaway">It could. After 600 unrelated requests, Gaia had thrown away every tested tool. We changed how it makes room. <b>All ten now survive the same workload</b> and answer a new example without another call to the model.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>After 600 one-off tasks in 16 projects</th><th>Newest first</th><th>Keep practiced skills</th><th>Change</th></tr></thead><tbody>
+<tr><td>Skills still working</td><td>0 / 10</td><td>10 / 10</td><td><b class="gain">+100 points</b></td></tr>
+<tr><td>Calls to answer ten new requests</td><td>10</td><td>0</td><td><b class="gain">100% fewer</b></td></tr>
+<tr><td>Unproven ideas still waiting for evidence</td><td>512</td><td>502</td><td>10 fewer</td></tr>
+<tr><td>Total stored workflows</td><td>512</td><td>512</td><td>Unchanged</td></tr>
+</tbody></table></div>
+<p><b>How Gaia makes room.</b> Imagine a developer who has tested a useful report generator, then starts hundreds of unrelated jobs. Each new job can suggest a skill. Up to 384 recently used methods with training evidence get priority. At least 128 places remain open for newer work to earn a second example. As more methods qualify, older ones can still expire.</p>
+<p><b>Two harder repeats.</b> In one project, all ten tools survived 1,024 different requests. Spread across 128 projects, all ten survived 3,072 requests. In each case the ten follow-up answers were correct without a model call, and the library held 512 histories.</p>
+<p class="small">Both 600-task runs used 660 saved conversations and a scripted responder. Before adding distractions, we checked all ten tools on a fresh example. After the distractions we restarted the agent and changed every input again. Every answer was correct in both versions. The old version needed the responder to do the work again. Neither version stores a shortcut to an old answer.</p>
+</article>
 <article class="box pad space" id="heavy-use">
 <p class="kicker">12,199 saved chats · 64 projects · 330 separate processes</p>
 <h3>After thousands of corrections, what gets mixed up?</h3>
@@ -452,7 +466,7 @@ draw();
 <tr><td>151–200</td><td>1,750 / 1,750</td><td>138 ms</td><td>229 ms</td><td>16,015</td><td>17,153</td></tr>
 <tr><td>Last vs first</td><td>100% both</td><td><b class="loss">1.7% slower</b></td><td><b class="gain">6.7% faster</b></td><td>Unchanged</td><td>Unchanged</td></tr>
 </tbody></table></div>
-<p><b>What grew?</b> SQLite reached 71.9 MB, including 49.2 MB of text across 24,398 messages. At the final restart Gaia held 128 preference records. The largest count at a restart was 136. A saved conversation still takes up space, even when Gaia has learned nothing new from it.</p>
+<p><b>What grew?</b> SQLite reached 71.9 MB, including 49.2 MB of text across 24,398 messages. Reconstructing the 24,398 saved messages gave the same byte count. The Qwen4 tokenizer counted <b>12,204,081 tokens</b> in those messages, excluding chat formatting. Gaia held 128 preference records at the last checkpoint. The largest count at a restart was 136. A saved conversation still takes up space, even when Gaia has learned nothing new from it.</p>
 <p><b>What did we try?</b> Switch from Yarn to npm, work on Python and JavaScript in the same folder, ask for a one-day exception, reset a preference, request a report with two simultaneous requirements and revisit the previous project after working in another. Each new assistant reply had its own marker. The test looked for any old marker in later requests.</p>
 <p class="small">We replayed 200 rounds of one workload, including 5,200 teaching turns. They exercise the same decision rules repeatedly. The timings measure the wait until the first model request in scored chats. Process startup is separate. This run on a shared PC passed the database integrity check. Other workloads and wording can expose different errors.</p>
 </article>
