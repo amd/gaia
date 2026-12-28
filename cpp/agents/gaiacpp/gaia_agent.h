@@ -42,6 +42,7 @@
 namespace gaia {
 
 namespace document_history { struct Replay; }
+struct EngineeringSession;
 
 class TurnMarker;
 class SkillSuggester;
@@ -67,6 +68,7 @@ public:
         std::string scratchpadDbPath;
         WebRequestLimits webLimits;
         std::shared_ptr<WebRequestSchedule> webSchedule;
+        std::shared_ptr<EngineeringSession> engineering;
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
         // A turn the unattended check says nobody watches gets SearchPatience::kDefault instead.

@@ -1556,7 +1556,7 @@ void GaiaAgent::registerTools() {
         clearEngineering_ = registerEngineeringTools(toolRegistry(), [this, available]() -> std::string {
             if (!available()) return {};
             return engineeringModelId(config().modelId, config().baseUrl);
-        }, {}, &observeEngineering_);
+        }, {}, &observeEngineering_, options_.engineering);
     }
     if (!fastMode() && options_.desktop && !options_.unattended) registerDesktopTools(toolRegistry(), systemDesktop());
     {
@@ -2283,9 +2283,6 @@ void GaiaAgent::registerTools() {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
             "search_tools", "call_tool", "list_skills", "load_skill",
-            // Only registered in Developer mode. A managed repair must not
-            // need a general-purpose tool to discover its approval path.
-            "start_gaia_fix", "gaia_fix_status", "start_gaia_self_test", "engineering_status",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch", "analyze_image",
             "index_document", "query_documents", "list_indexed_documents",
@@ -2310,7 +2307,10 @@ void GaiaAgent::registerTools() {
         // still fixed for the run, and a server the user configured is the
         // point of configuring it.
         for (const auto& [name, tool] : toolRegistry().allTools()) {
-            if (!tool.enabled || !tool.listed || kCritical.count(name)) continue;
+            // A managed repair or explicit handoff must not need general
+            // tools to discover its approval and clarification paths.
+            if (!tool.enabled || !tool.listed || kCritical.count(name) || engineeringTool(name) ||
+                (name == "request_user_input" && tools().isEnabled("start_gaia_fix"))) continue;
             if (clearBrowser_ && name == "browser_click") continue;
             if (name == "list_inbox" && hasInboxReadGrant()) continue;
             if (options_.documentsOff && kDocumentsOff.count(name)) continue;
@@ -2888,9 +2888,7 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         return refuse("Use a relative source path in this worktree. Only file tools are available.");
     }
     if (tools().isEnabled("start_gaia_fix") && requestsGaiaRepair(turnRequest()) &&
-        tool.name != "start_gaia_fix" && tool.name != "gaia_fix_status" &&
-        tool.name != "start_gaia_self_test" && tool.name != "engineering_status" &&
-        tool.name != "update_plan" && tool.name != "ask_user_question") {
+        !engineeringTool(tool.name) && tool.name != "update_plan" && tool.name != "request_user_input") {
         return refuse("Use start_gaia_fix for this GAIA repair. The host supplies a separate worktree and "
                       "a synthetic task. Do not inspect the user's computer or publish from chat.");
     }
@@ -4186,7 +4184,9 @@ std::string GaiaAgent::capabilityNote() const {
 std::string GaiaAgent::turnContext() const {
     if (options_.repairWorktree) return {};
     if (tools().isEnabled("start_gaia_fix") && requestsGaiaRepair(turnRequest())) {
-        return "If the user requests a GAIA repair, call start_gaia_fix with just the feature and symptom. "
+        return "For a GAIA repair call start_gaia_fix with just the feature and symptom. "
+               "If the user explicitly asks for a handoff to Codex or Claude, use share_engineering_context "
+               "for that app instead. If unclear, use request_user_input. "
                "Never inspect a local folder, contact a mailbox, use the shell or repeat private content. "
                "The host handles verification. Report the fix ID when started and let the user continue.";
     }

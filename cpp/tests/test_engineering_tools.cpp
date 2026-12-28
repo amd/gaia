@@ -73,6 +73,45 @@ protected:
     }
 };
 
+TEST_F(PythonServiceTest, EngineeringHelperAndLastCategoryBelongToTheChat) {
+    testsupport::EnvGuard mode("GAIA_DEVELOPER_MODE"), python("GAIA_ENGINEERING_PYTHON");
+    mode.set("1");
+    python.set(MCP_HOSTILE_SERVER_BIN);
+    const auto model = [] { return "fireworks.deepseek-v4p1-flash-1214"; };
+    auto chat = std::make_shared<EngineeringSession>();
+    std::weak_ptr<PythonService> original;
+    {
+        ToolRegistry first;
+        EngineeringObserver observe;
+        registerEngineeringTools(first, model, {}, &observe, chat);
+        ASSERT_TRUE(chat->host && observe);
+        original = chat->host;
+        EXPECT_EQ(call(*chat->host, {{"reply", {{"started", true}}}}), json({{"started", true}}));
+        EngineeringTurn turn;
+        turn.record("list_inbox", true, 1, false);
+        observe(turn);
+    }
+    // Destruction and reconstruction of the registry is what changing
+    // folders does. Neither a new process nor a new chat has this state.
+    ASSERT_FALSE(original.expired());
+    ToolRegistry rebuilt, unrelated;
+    const auto clear = registerEngineeringTools(rebuilt, model, {}, nullptr, chat);
+    ASSERT_TRUE(clear);
+    ASSERT_EQ(chat->host, original.lock());
+    EXPECT_TRUE(chat->host->running());
+    EXPECT_EQ(chat->latest, "inbox/feedback");
+    EXPECT_EQ(call(*chat->host, {{"reply", {{"status", "verified"}}}}), json({{"status", "verified"}}));
+    auto another = std::make_shared<EngineeringSession>();
+    registerEngineeringTools(unrelated, model, {}, nullptr, another);
+    ASSERT_TRUE(another->host);
+    EXPECT_NE(chat->host, another->host);
+    EXPECT_FALSE(another->host->running());
+    EXPECT_TRUE(another->latest.empty());
+    clear();
+    EXPECT_FALSE(chat->host->running());
+    EXPECT_TRUE(chat->latest.empty());
+}
+
 TEST_F(PythonServiceTest, AMissingInterpreterIsAStartupFailure) {
     PythonService host("gaia-test-absent-interpreter-49231", "unused");
     try {

@@ -153,11 +153,18 @@ std::string engineeringModelId(const std::string& model, const std::string& base
     return model;
 }
 
+static constexpr const char* kEngineeringTools[] = {
+    "share_engineering_context", "append_engineering_context", "engineering_status", "approve_engineering_code",
+    "open_engineering_app", "revoke_engineering_context", "start_gaia_fix", "gaia_fix_status", "start_gaia_self_test"
+};
+
+bool engineeringTool(const std::string& name) {
+    return std::find(std::begin(kEngineeringTools), std::end(kEngineeringTools), name) != std::end(kEngineeringTools);
+}
+
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled) {
     bool changed = false;
-    for (const char* name : {"share_engineering_context", "append_engineering_context", "engineering_status",
-                             "approve_engineering_code", "open_engineering_app", "revoke_engineering_context",
-                             "start_gaia_fix", "gaia_fix_status", "start_gaia_self_test"}) {
+    for (const char* name : kEngineeringTools) {
         if (registry.hasTool(name) && registry.isEnabled(name) != enabled) {
             registry.setEnabled(name, enabled);
             changed = true;
@@ -201,25 +208,26 @@ void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, b
 }
 
 std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
-                              EngineeringRequest request, EngineeringObserver* observe) {
+                              EngineeringRequest request, EngineeringObserver* observe,
+                              std::shared_ptr<EngineeringSession> session) {
     const bool enabledForModel = developerModel(currentModel());
-    std::function<void()> clear;
+    if (!session) session = std::make_shared<EngineeringSession>();
     if (!request) {
         const auto python = getEnvVar("GAIA_ENGINEERING_PYTHON");
         if (getEnvVar("GAIA_DEVELOPER_MODE") != "1" || !std::filesystem::u8path(python).is_absolute()) return {};
-        auto host = std::make_shared<PythonService>(python, "gaia.engineering.native");
-        request = [host](const std::string& method, const json& params) { return host->request(method, params); };
-        clear = [host] { host->clear(); };
+        if (!session->host) session->host = std::make_shared<PythonService>(python, "gaia.engineering.native");
+        request = [host = session->host](const std::string& method, const json& params) {
+            return host->request(method, params);
+        };
     }
-    auto latest = std::make_shared<std::string>();
     if (observe) {
-        *observe = [currentModel, request, latest](const EngineeringTurn& turn) {
+        *observe = [currentModel, request, session](const EngineeringTurn& turn) {
             const auto model = currentModel();
             if (!developerModel(model)) {
-                latest->clear();
+                session->latest.clear();
                 return;
             }
-            *latest = turn.latest;
+            session->latest = turn.latest;
             if (turn.failures.empty()) return;  // No I/O on successful, responsive turns.
             json codes = json::array();
             for (const auto& [area, symptom] : turn.failures) codes.push_back(area + "/" + symptom);
@@ -235,11 +243,12 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
         tool.atomic = true;
         tool.policy = ask ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
         tool.allowAlways = false;
-        auto call = [currentModel, name, request, latest](const std::string& method, const json& args) {
+        auto call = [currentModel, name, request, session](const std::string& method, const json& args) {
             const auto model = currentModel();
             if (!developerModel(model)) throw std::runtime_error("Developer mode requires DeepSeek on Fireworks in an interactive chat");
             json params = {{"name", name}, {"model", model}, {"args", args}};
-            if (method == "prepare" && name == "start_gaia_fix" && !latest->empty()) params["previous"] = *latest;
+            if (method == "prepare" && name == "start_gaia_fix" && !session->latest.empty())
+                params["previous"] = session->latest;
             return request(method, params);
         };
         if (ask) {
@@ -279,9 +288,9 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
     add("start_gaia_self_test", "Ask to run synthetic tests on a clean GAIA source export. Check engineering_status for the outcome.",
         {{"suite", text, true, "quick for settings, skills and fake mail, ui for browser checks, or all."},
          {"repair", ToolParamType::BOOLEAN, false, "Only when asked to fix the first reproduced fault too."}});
-    return [clear, latest] {
-        latest->clear();
-        if (clear) clear();
+    return [session] {
+        session->latest.clear();
+        if (session->host) session->host->clear();
     };
 }
 }  // namespace gaia

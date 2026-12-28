@@ -5,6 +5,7 @@
 
 #include <gaia/tool_registry.h>
 #include <map>
+#include <memory>
 
 namespace gaia {
 
@@ -16,6 +17,13 @@ ToolInfo repairFileSearch();
 void makeRepairPathsRelative(json& result, const std::string& root);
 void compactRepairResult(const std::string& tool, const json& args, json& result);
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled);
+bool engineeringTool(const std::string& name);
+// A chat can rebuild its agent when folders or MCP settings change. Keep
+// the helper, scoped job IDs and last category with that chat until cleared.
+struct EngineeringSession {
+    std::shared_ptr<class PythonService> host;
+    std::string latest;
+};
 // Reduces a turn to fixed categories in process. No tool inputs or outputs cross this boundary.
 struct EngineeringTurn {
     void record(const std::string& tool, bool ok, double elapsed, bool timeout, bool missingFile = false);
@@ -25,5 +33,6 @@ struct EngineeringTurn {
 using EngineeringObserver = std::function<void(const EngineeringTurn&)>;
 using EngineeringRequest = std::function<json(const std::string&, const json&)>;
 std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
-                              EngineeringRequest request = {}, EngineeringObserver* observe = nullptr);
+                              EngineeringRequest request = {}, EngineeringObserver* observe = nullptr,
+                              std::shared_ptr<EngineeringSession> session = {});
 }  // namespace gaia
