@@ -441,18 +441,23 @@ bool announcesServer(const std::string& output) {
     return false;
 }
 
-std::string backgroundServerHint(bool posix) {
+std::string backgroundServerHint(const ServerMatch& server, bool posix) {
     if (!posix) return "Please ask the user to run the server in their own terminal bound to 127.0.0.1 "
                        "and stop it when done.";
-    return "Bind it to 127.0.0.1 only. For a quick check, use one shell command to start it in the background "
-           "(save pid=$!), test the page, stop it even if the check fails and return the check's exit status. "
+    // http.server listens on every interface unless told not to.
+    const std::string start = server.what == "Python's http.server"
+                                  ? "python -m http.server PORT --bind 127.0.0.1"
+                                  : "COMMAND --host 127.0.0.1";
+    return "For a quick check, start it, test it and stop it in one command: " + start +
+           " >/dev/null 2>&1 & pid=$!; sleep 2; CHECK; status=$?; kill $pid; (exit $status) . " +
+           (start[0] == 'C' ? "If the server has no --host, use its own option for listening on 127.0.0.1 only. " : "") +
            "To keep it running, ask the user to run it in their own terminal.";
 }
 
 std::string serverRefusal(const ServerMatch& server, ServerPane pane, bool posix) {
     std::string out = "Not run: this starts " + server.what +
                       ", a server that never exits. Waiting for it would time out even on another port. ";
-    if (pane == ServerPane::Unavailable) return out + backgroundServerHint(posix);
+    if (pane == ServerPane::Unavailable) return out + backgroundServerHint(server, posix);
     const nlohmann::json start = {{"action", "start"},
                                   {"project", server.folder.empty() ? "<the folder holding index.html>" : server.folder}};
     out += "Use browser-pane/dev_server to show the page. ";

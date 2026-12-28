@@ -35,6 +35,6 @@ enum class ServerPane { Unavailable, CanLoad, Open };
 std::string serverRefusal(const ServerMatch& server, ServerPane pane, bool posix = true);
 
 /// How to start a server without waiting for it.
-std::string backgroundServerHint(bool posix = true);
+std::string backgroundServerHint(const ServerMatch& server, bool posix = true);
 
 }  // namespace gaia

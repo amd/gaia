@@ -427,7 +427,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
                 out["possible_server"] = true;
                 note += server ? " The command includes " + server.what + "." : " Its output mentions a local server.";
                 note += " If it was waiting for a server to exit, a longer timeout_ms won't help. " +
-                        backgroundServerHint(posix) +
+                        backgroundServerHint(server, posix) +
                         " For work that should finish, check which step was running and its progress before allowing more time.";
             } else if (!result.outputCut()) {
                 note += kRetryLonger;

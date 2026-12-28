@@ -171,7 +171,7 @@ TEST(DevServerTest, ReadsALineAsCmdDoes) {
     EXPECT_TRUE(serverInCommand("npm run dev & echo done", "", /*posix=*/false));
     EXPECT_TRUE(serverInCommand("C:\\Python312\\python.exe -m http.server", "", /*posix=*/false));
     EXPECT_FALSE(serverInCommand("start /b npm run dev >nul 2>&1", "", /*posix=*/false));
-    EXPECT_EQ(backgroundServerHint(/*posix=*/false).find("/dev/null"), std::string::npos);
+    EXPECT_EQ(backgroundServerHint({}, /*posix=*/false).find("/dev/null"), std::string::npos);
 }
 
 TEST(DevServerTest, StepsSayWhatTheShellWaitsFor) {
@@ -209,12 +209,32 @@ TEST(DevServerTest, RefusesBeforeTheCardAndSaysWhatWorks) {
         EXPECT_EQ(error.find("dev_server"), std::string::npos) << "no pane in this chat: " << error;
         EXPECT_NE(error.find("127.0.0.1"), std::string::npos) << error;
         EXPECT_NE(error.find("stop it"), std::string::npos) << error;
+        const bool python = std::string(command).rfind("python", 0) == 0;
+        const std::string bound = python ? "http.server PORT --bind 127.0.0.1 >/dev/null 2>&1 & pid=$!"
+                                         : "COMMAND --host 127.0.0.1 >/dev/null 2>&1 & pid=$!";
+        EXPECT_EQ(error.find(bound) != std::string::npos, !noBash()) << error;
         EXPECT_EQ(error.find("pid=$!") != std::string::npos, !noBash()) << error;
-        if (!noBash()) EXPECT_NE(error.find("return the check's exit status"), std::string::npos) << error;
+        if (!noBash()) EXPECT_NE(error.find("status=$?; kill $pid; (exit $status)"), std::string::npos) << error;
     }
     if (noBash()) return;
     rig.run("(python -m http.server 8765 >/dev/null 2>&1 &) && sleep 2");
     EXPECT_EQ(rig.asked, 1) << "a background server is asked about like any command";
+}
+
+// The command the refusal prints runs as printed: not refused, and nothing is left behind.
+TEST(DevServerTest, TheSuggestedCommandEndsWithTheServerStopped) {
+    std::string line = backgroundServerHint(serverInCommand("python -m http.server", ""));
+    const size_t from = line.find("python -m"), to = line.find("(exit $status)");
+    ASSERT_NE(from, std::string::npos) << line;
+    ASSERT_NE(to, std::string::npos) << line;
+    line = line.substr(from, to + 14 - from);
+    EXPECT_FALSE(serverInCommand(line, "")) << line;
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    Rig rig(/*pane=*/false, /*fullAccess=*/true);
+    line.replace(0, line.find(" >/dev/null"), "sleep 45");
+    line.replace(line.find("CHECK"), 5, "false");
+    const json ran = rig.run(line + "; echo \"status $?\"; wait $pid 2>/dev/null; echo gone", 40000);
+    EXPECT_EQ(ran.value("stdout", ""), "status 1\ngone\n") << line << ran.dump();
 }
 
 TEST(DevServerTest, AProbeNeverWaitsOnAServerOrAsksForApproval) {
