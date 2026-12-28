@@ -11912,6 +11912,8 @@ TEST(GaiaAgentShellExpansion, PowerShellCommandsWorkTheFirstTimeThroughBash) {
     EXPECT_EQ(run("powershell -NoProfile -Command \"$env:OS\""), "Windows_NT\n");
     EXPECT_EQ(run("powershell -NoProfile -Command \"Write-Output \\\"n=$(1+1)\\\"\""), "n=2\n");
     EXPECT_EQ(run("name=abc; powershell -NoProfile -Command \"Write-Output $name\""), "abc\n");
+    const std::string quoted = "powershell -NoProfile -Command \"Write-Output $(\\\"$env:OS && ok || /dev/null\\\")\"";
+    EXPECT_EQ(run(quoted), "Windows_NT && ok || /dev/null\n");
 }
 #endif
 
@@ -15922,12 +15924,30 @@ TEST(GaiaAgentScratchDir, CommandsCanDescribeTempPathsWithoutOpeningThem) {
     for (const auto* text : {"cat > Dockerfile <<'EOF'\nFROM alpine\nRUN mkdir /tmp/cache\nEOF",
                              "git commit -m \"clear /tmp/cache\"",
                              "git commit -m \"/tmp/cache cleanup\"",
-                             "git commit --message=\"/tmp/cache cleanup\""}) {
+                             "git commit --message=\"/tmp/cache cleanup\"",
+                             "git grep /tmp/cache",
+                             "git grep -n /tmp/cache",
+                             "git grep -e /tmp/cache"}) {
         EXPECT_TRUE(judgeShellCommand(text, cwd, {}, &ws).outsideWord.empty()) << text;
         const auto raw = ws.judgeCommand(text, true, cwd);
         EXPECT_TRUE(raw.instead.empty()) << text;
         EXPECT_EQ(raw.refusal.find("Refused: use "), std::string::npos) << text;
         if (!fs::exists("/tmp")) EXPECT_TRUE(raw.refusal.empty()) << text;
+    }
+    // A drive that really has a top-level tmp folder keeps the same check for it. On a
+    // drive without one, the scratch suggestion must not turn prose into a file operand.
+    Workspace before({w.path.u8string()});
+    for (const auto* text : {"gh issue comment 5 --body \"clear /tmp/cache\"",
+                             "docker exec app ls /tmp/cache",
+                             "ssh host \"ls /tmp/logs\""}) {
+        const auto plain = judgeShellCommand(text, cwd, {}, &before);
+        const auto withScratch = judgeShellCommand(text, cwd, {}, &ws);
+        EXPECT_EQ(withScratch.outsideWord, plain.outsideWord) << text;
+        EXPECT_EQ(withScratch.opaque, plain.opaque) << text;
+        if (!plain.outsideWord.empty()) EXPECT_TRUE(withScratch.outsideMention) << text;
+        const auto raw = ws.judgeCommand(text, true, cwd);
+        EXPECT_TRUE(raw.instead.empty()) << text;
+        EXPECT_EQ(raw.refusal.find("Refused: use "), std::string::npos) << text;
     }
     const std::string name = "/tmp/" + w.path.filename().u8string() + ".txt";
 #ifdef _WIN32
@@ -15935,6 +15955,11 @@ TEST(GaiaAgentScratchDir, CommandsCanDescribeTempPathsWithoutOpeningThem) {
     EXPECT_EQ(judgeShellCommand("cat " + name, cwd, {}, &ws).outsideWord, name);
     EXPECT_EQ(judgeShellCommand("git commit -m note -- " + name, cwd, {}, &ws).outsideWord, name);
     EXPECT_EQ(judgeShellCommand("git commit -F " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git grep -f " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git grep text -- " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git grep -n text -- " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git grep -e text -- " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("docker exec app echo ready > " + name, cwd, {}, &ws).outsideWord, name);
     if (fs::exists("/tmp")) {
         EXPECT_EQ(ws.judgeCommand("cat " + name, true, cwd).instead, ws.scratchPathFor(name));
     }

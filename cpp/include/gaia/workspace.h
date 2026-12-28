@@ -160,8 +160,10 @@ public:
         std::string real;      // every link followed; "" when that can't be worked out
     };
 
+    enum class PathUse { File, PossibleMention };
+
     /// Where `path` leads for a shell standing in `cwd` ("" = the working directory).
-    Place locate(const std::string& path, const std::string& cwd) const;
+    Place locate(const std::string& path, const std::string& cwd, PathUse use = PathUse::File) const;
 
     /// False when the tree under `dir` holds a link that leads outside the roots,
     /// or is too large to tell: a command that follows links would leave through it.
@@ -175,7 +177,8 @@ public:
     std::string sharedFileRefusal(const std::string& path) const;
 
     /// The refusal for a place a shell command names, with `why` added. Public for the shell guard.
-    std::string outsideRefusal(const std::string& word, const std::string& why = "") const;
+    std::string outsideRefusal(const std::string& word, const std::string& why = "",
+                               bool suggestScratch = true) const;
 
     /// Why nothing can run here, when GAIA_ALLOWED_PATHS left this workspace no folder; "" when it has one.
     std::string noFolderRefusal() const;

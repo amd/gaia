@@ -2030,8 +2030,9 @@ void GaiaAgent::registerTools() {
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, "", ""};
                         const std::string word = tempWordAsWritten(asRun, judged.outsideWord);
-                        return Workspace::Outside{ws->outsideRefusal(word, judged.outsideWhy),
-                                                  judged.outsidePath, ws->scratchPathForNew(word)};
+                        return Workspace::Outside{ws->outsideRefusal(word, judged.outsideWhy, !judged.outsideMention),
+                                                  judged.outsidePath,
+                                                  judged.outsideMention ? "" : ws->scratchPathForNew(word)};
                     });
                     if (why.empty() && !judged.opaque.empty() && options_.unattended &&
                         !options_.operatorApproved &&

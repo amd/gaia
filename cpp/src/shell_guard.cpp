@@ -949,6 +949,8 @@ bool isCertutilHashfile(const std::string& baseName, const std::vector<Field>& f
 }
 
 class Judge {
+    using PathUse = Workspace::PathUse;
+
 public:
     Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out,
           std::vector<ShellScriptInvocation>* invocations)
@@ -1002,11 +1004,13 @@ private:
     void network(const std::string& program) {
         if (out_.network.empty()) out_.network = program;
     }
-    void outside(const std::string& word, const std::string& real, const std::string& why = "") {
+    void outside(const std::string& word, const std::string& real, const std::string& why = "",
+                 PathUse use = PathUse::File) {
         if (!out_.outsideWord.empty()) return;
         out_.outsideWord = word;
         out_.outsidePath = real;
         out_.outsideWhy = why;
+        out_.outsideMention = use == PathUse::PossibleMention;
     }
 
     // --- variables --------------------------------------------------------
@@ -1335,11 +1339,12 @@ private:
         return true;
     }
 
-    void place(const std::string& path, const std::string& base, const std::string& word, bool onePlace, bool write) {
-        const Workspace::Place where = ws_->locate(path, base);
+    void place(const std::string& path, const std::string& base, const std::string& word, bool onePlace, bool write,
+               PathUse use = PathUse::File) {
+        const Workspace::Place where = ws_->locate(path, base, use);
         // A folder that may only be read (a loaded skill's) is outside to any program but a pure reader.
         if (!where.allowed || ((write || changing_ || !reader_) && !where.system && ws_->readOnlyAt(where.real))) {
-            outside(word, onePlace ? where.real : "");
+            outside(word, onePlace ? where.real : "", "", use);
             return;
         }
         // A file put where programs are looked up becomes the program a later, checked command runs.
@@ -1435,7 +1440,7 @@ private:
     }
 
     // A word a program treats as a file or folder.
-    void path(const Field& field, const State& st, bool write = false) {
+    void path(const Field& field, const State& st, bool write = false, PathUse use = PathUse::File) {
         if (write || alters_) {
             auto& list = makes_ ? out_.writes.made : out_.writes.paths;
             for (auto& place : placesOf(field, st)) list.push_back(std::move(place));
@@ -1476,7 +1481,7 @@ private:
         const std::vector<std::string> bases = absolute ? std::vector<std::string>{""} : st.folders;
         for (const auto& base : bases) {
             if (!field.wildcard) {
-                place(text, base, text, true, write);
+                place(text, base, text, true, write, use);
                 continue;
             }
             // The folder the wildcard is read from, then everything it matches now. That folder is one
@@ -1656,20 +1661,20 @@ private:
             const std::string t = fields[i].text();
             if (isOption(fields[i])) {
                 const size_t eq = t.find('=');
-                if (eq != std::string::npos && eq + 1 < t.size()) pathIfLikely(t.substr(eq + 1), st);
+                if (eq != std::string::npos && eq + 1 < t.size()) pathIfLikely(t.substr(eq + 1), st, PathUse::PossibleMention);
                 continue;
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) {
-                pathsInCode(t, st);
+                pathsInCode(t, st, PathUse::PossibleMention);
             } else if (fields[i].wildcard) {
                 path(fields[i], st);
             } else {
-                pathIfLikely(t, st);
+                pathIfLikely(t, st, PathUse::PossibleMention);
             }
         }
     }
 
-    void pathIfLikely(const std::string& t, const State& st) {
+    void pathIfLikely(const std::string& t, const State& st, PathUse use = PathUse::File) {
         if (t.size() < 2 || t.find("://") != std::string::npos) return;
         const bool climbs = t == ".." || t.rfind("../", 0) == 0 || t.find("/../") != std::string::npos ||
                             (t.size() > 3 && t.compare(t.size() - 3, 3, "/..") == 0);
@@ -1680,12 +1685,12 @@ private:
                 if (home.unknown || home.values.empty()) return;
                 f.pattern = escaped(home.values[0] + t.substr(1));
             }
-            path(f, st);
+            path(f, st, false, use);
         }
     }
 
     // Path-shaped text inside a script given on the command line.
-    void pathsInCode(const std::string& code, const State& st) {
+    void pathsInCode(const std::string& code, const State& st, PathUse use = PathUse::File) {
         static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,[]{}+:";
         size_t checked = 0;
         for (size_t start = code.find_first_not_of(kBreaks); start != std::string::npos && checked < 256;) {
@@ -1701,7 +1706,7 @@ private:
             if (token.size() < 2 || token.size() > 1024) continue;
             if (!(token[0] == '/' || token.rfind("~/", 0) == 0 || climbs)) continue;
             ++checked;
-            pathIfLikely(token, st);
+            pathIfLikely(token, st, use);
         }
     }
 
@@ -2480,6 +2485,26 @@ private:
                 ++first;
             } else {
                 break;
+            }
+        }
+        // In git grep, a pattern is text. Only skip known switches and patterns.
+        // A pattern file (-f), an unfamiliar option or -- leaves the rest to the file checks.
+        if (sub == "grep") {
+            static const Names flags = {"-n", "--line-number", "-i", "--ignore-case", "-F", "--fixed-strings",
+                                        "-E", "--extended-regexp", "-l", "--files-with-matches", "-w", "--word-regexp"};
+            bool explicitPattern = false;
+            while (first < fields.size() && !fields[first].unknown && !fields[first].wildcard) {
+                const std::string word = fields[first].text();
+                if (flags.count(word)) {
+                    ++first;
+                } else if (word == "-e" && first + 1 < fields.size() && !fields[first + 1].unknown &&
+                           !fields[first + 1].wildcard) {
+                    explicitPattern = true;
+                    first += 2;
+                } else {
+                    if (!explicitPattern && !isOption(fields[first])) ++first;
+                    break;
+                }
             }
         }
         operands(fields, first, st, false);

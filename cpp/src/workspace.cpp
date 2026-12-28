@@ -1214,11 +1214,11 @@ std::string Workspace::refusal(const std::string& path, bool suggestScratch) con
            (own.empty() ? "" : "For a temporary file of your own, use " + own + ". ") + remedy;
 }
 
-std::string Workspace::outsideRefusal(const std::string& word, const std::string& why) const {
-    return refusal(word) + (why.empty() ? "" : " " + why);
+std::string Workspace::outsideRefusal(const std::string& word, const std::string& why, bool suggestScratch) const {
+    return refusal(word, suggestScratch) + (why.empty() ? "" : " " + why);
 }
 
-Workspace::Place Workspace::locate(const std::string& path, const std::string& cwd) const {
+Workspace::Place Workspace::locate(const std::string& path, const std::string& cwd, PathUse use) const {
     const std::vector<std::string> roots = this->roots();
     const std::string expanded = homeInShell(path);
     if (outsideNetworkPath(expanded, roots)) return {};
@@ -1231,9 +1231,10 @@ Workspace::Place Workspace::locate(const std::string& path, const std::string& c
     const std::string abs = spelled(fs::u8path(place.real));
     if (std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(abs, r); })) {
         place.allowed = true;
-    } else if (inSystemDir(abs) || (absolute && looksLikePattern(abs) && scratchPathFor(path).empty())) {
-        // Git Bash knows /tmp even if that name is missing at the drive root. Check it here, on a
-        // parsed path, so a heredoc or a commit message mentioning /tmp never suggests scratch.
+    } else if (inSystemDir(abs) ||
+               (absolute && looksLikePattern(abs) && (use == PathUse::PossibleMention || scratchPathFor(path).empty()))) {
+        // Git Bash knows /tmp even if it is absent at the drive root. Apply that extra check to
+        // files the shell uses. A word in a message or remote command can refer to another machine.
         place.allowed = place.system = true;
     }
     return place;
@@ -1430,7 +1431,14 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             bool cmdRelative = false;
             if (!pathStart(command, i, i > 0 ? command[i - 1] : '\0', cmdRelative)) continue;
             const size_t end = (std::min)(command.find_first_of(kEnds, i), command.size());
-            pathWords.emplace_back(i, command.substr(i, end - i));
+            // A PowerShell string embedded in a Bash argument can end in /dev/null\".
+            // The backslash quotes the double quote. Keep the device name for the usual check.
+            size_t wordEnd = end;
+            if (end < command.size() && command[end] == '"' && command.compare(i, 5, "/dev/") == 0 &&
+                command[end - 1] == '\\' && command[end - 2] != '\\') {
+                --wordEnd;
+            }
+            pathWords.emplace_back(i, command.substr(i, wordEnd - i));
             i = end;  // the character that ended this word may open the next
         }
     } else {
@@ -1623,8 +1631,11 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         const std::string instead = scratchPathForNew(token);
         // The raw scan also sees prose in commit messages and heredocs. Preserve the usual
         // folder check, but only redirect a temporary file the shell would actually open.
-        if (!instead.empty() && posixShell && judgeShellCommand(command, cwd, {}, this).outsideWord != token) {
-            return Outside{refusal(token, /*suggestScratch=*/false), ask, ""};
+        if (!instead.empty() && posixShell) {
+            const auto judged = judgeShellCommand(command, cwd, {}, this);
+            if (judged.outsideMention || judged.outsideWord != token) {
+                return Outside{refusal(token, /*suggestScratch=*/false), ask, ""};
+            }
         }
         return Outside{refusal(token), ask, instead};
     }
