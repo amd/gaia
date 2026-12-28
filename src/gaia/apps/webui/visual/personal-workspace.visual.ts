@@ -1274,12 +1274,17 @@ test('only a change to a matched chat invalidates its search excerpt and jump ta
     expect(app.issues).toEqual([]);
 });
 
-for (const scope of ['all', 'chats', 'reconnect', 'long question', 'long answer']) {
+for (const scope of ['all', 'chats', 'reconnect', 'long question', 'long answer', 'folded code']) {
     test('My work search (' + scope + ') opens the exact exchange in a long chat without losing the draft', async ({ page }) => {
         const messageId = scope === 'all' || scope === 'long question' ? 5 : 6;
         const phrase = 'Reserve a van for the Baker trip';
         const filler = 'Room availability, budget and transport details for the rest of the group.\n\n'.repeat(80);
-        const content = scope.startsWith('long') ? filler + phrase + '\n\n' + filler : phrase;
+        let content = scope.startsWith('long') ? filler + phrase + '\n\n' + filler : phrase;
+        if (scope === 'folded code') {
+            const lines = 'print(0)\n'.repeat(60);
+            const fence = '```python\n' + lines;
+            content = fence + '```\n\n' + fence + '# ' + 'x'.repeat(250) + ' ' + phrase + '\n' + lines + '```';
+        }
         const messages = Array.from({ length: 210 }, (_, i) => ({
             ...MESSAGES.messages[i % 2], id: i + 1,
             content: i + 1 === messageId ? content : 'Travel plans ' + (i + 1),
@@ -1312,10 +1317,18 @@ for (const scope of ['all', 'chats', 'reconnect', 'long question', 'long answer'
             const range = mark?.values().next().value as Range | undefined;
             if (!range) return null;
             const box = range.getBoundingClientRect();
+            const clip = range.startContainer.parentElement?.closest('pre')?.getBoundingClientRect();
+            if (clip && (box.left < clip.left || box.right > clip.right || box.bottom > clip.bottom)) return null;
             return box.top > 0 && box.bottom < window.innerHeight - 130 ? range.toString() : null;
         })).toBe('Baker');
         await expect(page.locator('.composer-input').first()).toHaveValue(draft);
         await expect(target).toBeInViewport();
+        if (scope === 'folded code') {
+            const blocks = target.locator('.code-expand-toggle');
+            await expect(blocks).toHaveCount(2);
+            await expect(blocks.first()).toHaveAttribute('aria-expanded', 'false');
+            await expect(blocks.last()).toHaveAttribute('aria-expanded', 'true');
+        }
         if (scope === 'long answer') {
             // An offscreen message can change height by several screens as
             // the transcript lays out. The line must stay after the cue fades.

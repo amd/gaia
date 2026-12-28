@@ -11,18 +11,56 @@ const highlightName = 'gaia-found';
  * source may include markdown that isn't rendered as text. In that case
  * the turn itself remains the destination. */
 export function findInMessage(row: HTMLElement, phrase: string): Range | undefined {
-    const body = row.querySelector('.msg-body');
+    // Only the rendered message. The activity timeline can contain its own markdown.
+    const body = row.querySelector('.msg-body > .md-content, .msg-body > .msg-collapsible > .md-content');
     if (!phrase || !body) return;
     const nodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     for (let count = 0; count < 3000; count++) {
         const node = nodes.nextNode() as Text | null;
         if (!node) break;
         const at = node.data.indexOf(phrase);
-        if (at < 0 || !node.parentElement?.closest('.md-content')) continue;
+        if (at < 0 || node.parentElement?.closest('button, .code-header, [aria-hidden="true"]')) continue;
         const range = document.createRange();
         range.setStart(node, at);
         range.setEnd(node, at + phrase.length);
         return range;
+    }
+}
+
+/** Reveal only the folded content that contains the search hit. Re-read
+ * the range after expansion because React can replace its text node. */
+function revealMatch(answer: HTMLElement, match: string) {
+    if (answer.dataset.role === 'user') {
+        // A long pasted question initially renders only its head and tail.
+        const more = answer.querySelector<HTMLButtonElement>('.msg-body > button.msg-expand-toggle[aria-expanded="false"]');
+        if (more) flushSync(() => more.click());
+    }
+    const range = findInMessage(answer, match);
+    const block = range?.startContainer.parentElement?.closest('.code-block.is-collapsed');
+    const more = block?.querySelector<HTMLButtonElement>('button.code-expand-toggle[aria-expanded="false"]');
+    if (!more) return range;
+    flushSync(() => more.click());
+    return findInMessage(answer, match);
+}
+
+function revealColumn(range: Range, rect: DOMRect, mark: Highlight) {
+    const box = range.startContainer.parentElement?.closest('pre, .md-table-wrap');
+    if (!box) return;
+    const fit = (line: DOMRect) => {
+        if (box.scrollWidth <= box.clientWidth) return;
+        const bounds = box.getBoundingClientRect();
+        if (line.left < bounds.left || line.right > bounds.right) {
+            box.scrollBy({ left: line.left - bounds.left - box.clientWidth / 4, behavior: 'instant' });
+        }
+    };
+    fit(rect);
+    // The first code block can load the monospace font. Check its final
+    // width once, provided the user hasn't moved on or scrolled it by hand.
+    if (document.fonts?.status === 'loading') {
+        const left = box.scrollLeft;
+        void document.fonts.ready.then(() => {
+            if (CSS.highlights.get(highlightName) === mark && box.scrollLeft === left) fit(range.getBoundingClientRect());
+        });
     }
 }
 
@@ -36,11 +74,6 @@ export function useJumpToMessage(
     return useCallback((messageId: number, match?: string): boolean => {
         const answer = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
         if (!answer) return false;
-        if (match && answer.dataset.role === 'user') {
-            // A long pasted question initially renders only its head and tail.
-            const expand = answer.querySelector<HTMLButtonElement>('.msg-body button.msg-expand-toggle[aria-expanded="false"]');
-            if (expand) flushSync(() => expand.click());
-        }
         const asked = answer.previousElementSibling as HTMLElement | null;
         const list = scrollRef.current;
         const view = list?.getBoundingClientRect();
@@ -56,13 +89,14 @@ export function useJumpToMessage(
         nearBottomRef.current = false;
         clear.current?.();
         const range = match && typeof Highlight !== 'undefined' && globalThis.CSS?.highlights
-            ? findInMessage(answer, match) : undefined;
+            ? revealMatch(answer, match) : undefined;
         // Offscreen turns can still be 320px placeholders. Let Chrome size
         // just this turn before measuring the phrase, so scroll anchoring
         // doesn't apply a second correction when a long reply appears.
         if (range) answer.classList.add('msg-search-hit');
         const rect = range?.getBoundingClientRect();
         const mark = rect?.height && range ? new Highlight(range) : undefined;
+        if (mark && range && rect) revealColumn(range, rect, mark);
         if (mark && rect && list && view && room && rect.bottom - target.getBoundingClientRect().top > room * .8) {
             // A turn may itself be many screens long.
             list.scrollBy({ top: rect.top - view.top - room / 3, behavior: 'instant' });

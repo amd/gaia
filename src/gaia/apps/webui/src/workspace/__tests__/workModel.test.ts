@@ -19,6 +19,20 @@ import {
 } from '../workModel';
 
 describe('search destinations', () => {
+    it('skips tool notes, language labels and copy buttons inside the message', () => {
+        const row = document.createElement('div');
+        row.innerHTML = `<div class="msg-body">
+            <section><div class="md-content">Copy</div></section>
+            <div class="md-content">
+                <div class="code-header"><span>python</span><button>Copy</button></div>
+                <button>Copy</button><span aria-hidden="true">Copy</span>
+                <p>Copy the result.</p>
+            </div>
+        </div>`;
+        expect(findInMessage(row, 'Copy')?.startContainer.parentElement?.tagName).toBe('P');
+        expect(findInMessage(row, 'python')).toBeUndefined();
+    });
+
     it('marks the exact spelling in the message, excluding controls and other turns', () => {
         const row = document.createElement('div');
         row.innerHTML = '<button>Baker</button><div class="msg-body"><p>山</p><div class="md-content"><em>🏔 山の旅</em></div></div>';

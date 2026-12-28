@@ -677,7 +677,7 @@
 
 ::highlight(gaia-found) {
     color: var(--text-primary);
-    background-color: color-mix(in srgb, var(--accent) 43%, transparent);
+    background-color: color-mix(in srgb, var(--accent) 25%, var(--accent-fill));
     text-decoration: underline var(--accent) 2px;
 }
 
