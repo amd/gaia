@@ -602,7 +602,13 @@ json GaiaAgent::delegateTasks(const json& args) {
         } else {
             return refusal(where + " must be {\"task\": \"...\"} with the brief as text.");
         }
-        if (detail::trim(t.text).empty()) return refusal(where + " has no text. Say what the helper should find.");
+        const std::string brief = detail::trim(t.text);
+        if (brief.empty()) return refusal(where + " has no text. Say what the helper should find.");
+        // One short word and no file ("noop") gives a helper nothing to do, and it still costs a full run.
+        if (t.paths.empty() && brief.size() < 20 && brief.find_first_of(" \t\r\n") == std::string::npos) {
+            return refusal(where + " (\"" + brief +
+                           "\") is not a brief. Say what the helper should find, or carry on without a helper.");
+        }
         tasks.push_back(std::move(t));
     }
 

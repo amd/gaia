@@ -198,7 +198,8 @@ GaiaAgent::Options optionsFor(const Workdir& w) {
 
 json tasksFor(const std::vector<std::string>& briefs) {
     json list = json::array();
-    for (const auto& b : briefs) list.push_back({{"task", b}});
+    // A one-word brief with no file is refused, so the short ones used here become "look <word>".
+    for (const auto& b : briefs) list.push_back({{"task", b.find(' ') == std::string::npos ? "look " + b : b}});
     return {{"tasks", list}};
 }
 
@@ -1030,6 +1031,9 @@ TEST(DelegateTask, BadArgumentsAreRefusedBeforeAnythingRuns) {
 
     EXPECT_EQ(delegate(agent, {{"tasks", json::array()}}).value("status", ""), "error");
     EXPECT_EQ(delegate(agent, {{"tasks", json::array({{{"task", "   "}}})}}).value("status", ""), "error");
+    r = delegate(agent, {{"tasks", json::array({{{"task", "noop"}, {"paths", json::array()}}})}});
+    EXPECT_EQ(r.value("status", ""), "error") << "one word and no file is nothing to do";
+    EXPECT_TRUE(has(r.value("error", ""), "not a brief")) << r.dump();
     EXPECT_EQ(delegate(agent, {{"tasks", json::array({{{"brief", "x"}}})}}).value("status", ""), "error");
     EXPECT_EQ(delegate(agent, {{"tasks", json::array({{{"task", "x"}, {"paths", "a.txt"}}})}}).value("status", ""),
               "error");
@@ -1270,7 +1274,7 @@ TEST(DelegateTask, AHelperNeverAsksForApprovalAndGetsNoneOfTheParentsGrants) {
         if (!has(t, "call_file_write")) return RoutedServer::Reply{call("file_write", {{"path", "out.txt"}, {"content", "x"}})};
         if (!has(t, "call_bash_execute")) return RoutedServer::Reply{call("bash_execute", {{"command", "echo hi > out2.txt"}})};
         if (!has(t, "call_delegate_task")) {
-            return RoutedServer::Reply{call("delegate_task", {{"tasks", json::array({{{"task", "deeper"}}})}})};
+            return RoutedServer::Reply{call("delegate_task", {{"tasks", json::array({{{"task", "look deeper"}}})}})};
         }
         return RoutedServer::Reply{answer("I could not write, run or delegate.")};
     });
