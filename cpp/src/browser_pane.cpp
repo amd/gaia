@@ -609,8 +609,8 @@ std::string browserPaneDiscoveryPath() {
     return (std::filesystem::u8path(home) / "run" / "browser-pane.json").u8string();
 }
 
-std::optional<BrowserPaneDiscovery> discoverBrowserPane() {
-    const std::string path = browserPaneDiscoveryPath();
+std::optional<BrowserPaneDiscovery> discoverBrowserPane(const std::string& named) {
+    const std::string path = named.empty() ? browserPaneDiscoveryPath() : named;
     if (path.empty()) return std::nullopt;
     std::ifstream in(std::filesystem::u8path(path));
     if (!in) return std::nullopt;
@@ -1164,8 +1164,9 @@ const char* BrowserPaneSession::findScript() { return kFindJs; }
 
 BrowserPaneSession::BrowserPaneSession(std::string sessionId,
                                        std::shared_ptr<std::atomic<bool>> internetOff,
-                                       std::function<bool()> cancelCheck)
+                                       std::function<bool()> cancelCheck, std::string discoveryPath)
     : sessionId_(std::move(sessionId)),
+      discoveryPath_(std::move(discoveryPath)),
       internetOff_(std::move(internetOff)),
       cancelCheck_(std::move(cancelCheck)) {}
 
@@ -1202,7 +1203,7 @@ void BrowserPaneSession::checkInternetPolicy(const std::string& url) const {
 
 json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec,
                                     bool cancellable) const {
-    const auto disc = discoverBrowserPane();
+    const auto disc = discoverBrowserPane(discoveryPath_);
     if (!disc) {
         throw std::runtime_error(
             "GAIA desktop's browser pane is not reachable. Make sure GAIA desktop is open and showing this chat.");
@@ -2607,7 +2608,7 @@ std::string BrowserPaneSession::windowRefusal() const {
 std::string BrowserPaneSession::activeTabSummary() const noexcept {
     try {
         if (sessionId_.empty()) return "";
-        if (!discoverBrowserPane()) return "";
+        if (!discoverBrowserPane(discoveryPath_)) return "";
         json reply = postBridge("tabs", {{"sessionId", sessionId_}, {"op", "list"}}, 2, 1);
         if (!reply.contains("tabs") || !reply["tabs"].is_array()) return "";
         const std::string activeId =

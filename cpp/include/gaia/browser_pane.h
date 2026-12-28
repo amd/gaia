@@ -34,8 +34,9 @@ struct BrowserPaneDiscovery {
 GAIA_API std::string browserPaneDiscoveryPath();
 
 /// Read the running desktop app's browser-pane bridge info, or nullopt when absent or dead PID.
+/// `path` names one window's discovery file; empty reads browserPaneDiscoveryPath().
 /// Throws std::runtime_error on malformed JSON or unsupported protocol version.
-GAIA_API std::optional<BrowserPaneDiscovery> discoverBrowserPane();
+GAIA_API std::optional<BrowserPaneDiscovery> discoverBrowserPane(const std::string& path = "");
 
 /// Normalize a user/model URL for the browser pane.
 /// Prepends http:// for loopback host:port, https:// for bare public hostnames.
@@ -69,7 +70,8 @@ public:
 
     explicit BrowserPaneSession(std::string sessionId,
                                 std::shared_ptr<std::atomic<bool>> internetOff = nullptr,
-                                std::function<bool()> cancelCheck = nullptr);
+                                std::function<bool()> cancelCheck = nullptr,
+                                std::string discoveryPath = "");
 
     /// Injected JS scripts (exposed for testing and inspection).
     static const char* snapshotScript();
@@ -235,6 +237,7 @@ private:
     std::string findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const;
 
     std::string sessionId_;
+    std::string discoveryPath_;  // this chat's window; empty = the default
     std::shared_ptr<std::atomic<bool>> internetOff_;
     std::function<bool()> cancelCheck_;
     std::function<bool(const std::string& origin)> isOriginAlwaysAllowed_;

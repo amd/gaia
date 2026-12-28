@@ -473,9 +473,13 @@ const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
     return scopes;
 }
 
+std::string GaiaAgent::browserPaneFile() const {
+    return options_.browserPaneFile.empty() ? browserPaneDiscoveryPath() : options_.browserPaneFile;
+}
+
 bool GaiaAgent::browserPaneReachable() const {
     if (!options_.browser || options_.sessionId.empty()) return false;
-    const std::string path = browserPaneDiscoveryPath();
+    const std::string path = browserPaneFile();
     std::error_code ec;
     return !path.empty() && std::filesystem::exists(std::filesystem::u8path(path), ec);
 }
@@ -1360,7 +1364,7 @@ void GaiaAgent::registerTools() {
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
     if (!fastMode() && browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
-            options_.sessionId, options_.internetOff, [this] { return isCancelled(); });
+            options_.sessionId, options_.internetOff, [this] { return isCancelled(); }, browserPaneFile());
         BrowserPaneSession::registerTools(
             toolRegistry(), browserPane_, [this](const std::string& origin) -> bool {
                 if (origin.empty()) return false;
@@ -1583,6 +1587,7 @@ void GaiaAgent::registerTools() {
                         {"roots", ws ? ws->roots() : std::vector<std::string>{workingFolder()}},
                         {"surface", appSurface()}, {"attended", !(unattendedCheck_ && unattendedCheck_())},
                         {"session", browserPane_ ? json(options_.sessionId) : json(nullptr)},
+                        {"pane_file", browserPane_ ? json(browserPaneFile()) : json(nullptr)},
                         {"sites", browserPane_ ? browserPane_->allowedOrigins() : std::vector<std::string>{}}};
         }, [this] { return isCancelled(); });
     }
