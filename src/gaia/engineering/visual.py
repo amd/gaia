@@ -146,11 +146,29 @@ def _vitest(ui: Path, tests: list[str], env: dict) -> Check:
     data = json.loads(report.read_text(encoding="utf-8"))
     # A passing companion suite cannot stand in for a new file which did
     # not collect. Import, startup and dependency errors are not assertions.
-    collected = {
-        Path(group["name"]).resolve()
-        for group in data.get("testResults", [])
-        if group.get("assertionResults")
-    }
+    if not isinstance(data, dict) or not isinstance(data.get("testResults"), list):
+        return Check("vitest", "failed")
+    collected = set()
+    results = []
+    for group in data["testResults"]:
+        if (
+            not isinstance(group, dict)
+            or not isinstance(group.get("name"), str)
+            or not isinstance(group.get("assertionResults"), list)
+        ):
+            return Check("vitest", "failed")
+        cases = group["assertionResults"]
+        if not cases:
+            continue
+        if not all(isinstance(case, dict) for case in cases):
+            return Check("vitest", "failed")
+        group_failed = any(case.get("status") == "failed" for case in cases)
+        if "status" in group and group["status"] != (
+            "failed" if group_failed else "passed"
+        ):
+            return Check("vitest", "failed")
+        collected.add(Path(group["name"]).resolve())
+        results.extend(cases)
     if not tests or any((ui / test).resolve() not in collected for test in tests):
         return Check("vitest", "no_tests")
     passed = data.get("numPassedTests")
@@ -165,11 +183,12 @@ def _vitest(ui: Path, tests: list[str], env: dict) -> Check:
         or ("success" in data and data["success"] is not (status == "passed"))
     ):
         return Check("vitest", "failed")
-    results = [
-        result
-        for group in data.get("testResults", [])
-        for result in group.get("assertionResults", [])
-    ]
+    if any(
+        case.get("failureMessages", []) != []
+        for case in results
+        if case.get("status") == "passed"
+    ):
+        return Check("vitest", "failed")
     failures = [
         result.get("failureMessages", [])
         for result in results

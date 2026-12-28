@@ -102,7 +102,19 @@ def test_vitest_distinguishes_a_failure_from_a_malformed_report(tmp_path, monkey
     assert run_vitest(tmp_path, monkeypatch, data, "failed").status == "failed"
 
 
-def run_gtest(tmp_path, monkeypatch, report, status="passed"):
+def test_vitest_refuses_inconsistent_individual_results(tmp_path, monkeypatch):
+    report = vitest_report(tmp_path)
+    group = report["testResults"][0]
+    group["status"] = "failed"
+    assert run_vitest(tmp_path, monkeypatch, report).status == "failed"
+    group["status"] = "passed"
+    group["assertionResults"][0]["failureMessages"] = [MARKER]
+    assert run_vitest(tmp_path, monkeypatch, report) == checks.Check("vitest", "failed")
+    group["assertionResults"] = [MARKER]
+    assert run_vitest(tmp_path, monkeypatch, report).status == "failed"
+
+
+def run_gtest(tmp_path, monkeypatch, report, status="passed", *, required=None):
     name = "cpp/tests/test_example.cpp"
     path = tmp_path / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -116,7 +128,9 @@ def run_gtest(tmp_path, monkeypatch, report, status="passed"):
         return status, ""
 
     monkeypatch.setattr(checks, "run", run)
-    return checks.native_tests(tmp_path, [name], {"TMP": str(tmp_path)})
+    return checks.native_tests(
+        tmp_path, [name], {"TMP": str(tmp_path)}, required=required
+    )
 
 
 def gtest_report(**counts):
@@ -156,6 +170,55 @@ def test_gtest_counts_must_match_completed_cases(tmp_path, monkeypatch, counts):
     assert MARKER not in str(check)
 
 
+@pytest.mark.parametrize(
+    "failures",
+    [
+        True,
+        False,
+        0,
+        1,
+        None,
+        "",
+        MARKER,
+        {},
+        {"failure": MARKER},
+        [None],
+        [MARKER],
+        [{}],
+        [{"failure": ""}],
+        [{"failure": "   "}],
+        [{"failure": 1}],
+        [{"failure": "expected equality"}, False],
+    ],
+)
+def test_malformed_failures_fail_candidate_and_baseline(
+    tmp_path, monkeypatch, failures
+):
+    report = gtest_report()
+    report["testsuites"][0]["testsuite"][0]["failures"] = failures
+    required = {("Repair", "Case")}
+    for count, status in ((0, "passed"), (1, "failed")):
+        report["failures"] = count
+        result = run_gtest(tmp_path, monkeypatch, report, status, required=required)
+        assert result == checks.Check("gtest", "failed")
+        assert MARKER not in str(result)
+
+
+def test_native_suite_counts_must_agree_with_the_cases(tmp_path, monkeypatch):
+    report = gtest_report()
+    suite = report["testsuites"][0]
+    suite.update(failures=0, tests=1, disabled=0, errors=0)
+    suite["testsuite"][0]["failures"] = []
+    assert run_gtest(tmp_path, monkeypatch, report).status == "passed"
+    for field in ("tests", "failures", "disabled", "errors"):
+        previous = suite[field]
+        suite[field] = 2
+        assert run_gtest(tmp_path, monkeypatch, report).status == "failed"
+        suite[field] = previous
+    suite["testsuite"] = [None]
+    assert run_gtest(tmp_path, monkeypatch, report).status == "failed"
+
+
 def test_native_failures_cannot_pass_when_the_runner_exits_successfully(
     tmp_path, monkeypatch
 ):
@@ -167,6 +230,11 @@ def test_native_failures_cannot_pass_when_the_runner_exits_successfully(
     cases.append(dict(name="Other", status="RUN", result="SKIPPED"))
     assert run_gtest(tmp_path, monkeypatch, report).status == "failed"
     cases.pop()
-    report["testsuites"][0]["testsuite"][0]["failures"] = [{}]
+    report["testsuites"][0]["testsuite"][0]["failures"] = [
+        dict(failure="Expected equality of these values", type="")
+    ]
     report["failures"] = 1
     assert run_gtest(tmp_path, monkeypatch, report).status == "failed"
+    assert run_gtest(
+        tmp_path, monkeypatch, report, "failed", required={("Repair", "Case")}
+    ) == checks.Check("gtest", "assertion", 0, 1)

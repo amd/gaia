@@ -725,7 +725,12 @@ def test_native_regression_must_be_registered_and_complete(tmp_path, monkeypatch
     result.update(result="COMPLETED")
     assert check() == checks.Check("gtest", "passed", 1)
     report.update(tests=2, failures=1)
-    prior = dict(name="Earlier", status="RUN", result="COMPLETED", failures=[{}])
+    prior = dict(
+        name="Earlier",
+        status="RUN",
+        result="COMPLETED",
+        failures=[dict(failure="Expected equality of these values", type="")],
+    )
     report["testsuites"][0]["testsuite"].append(prior)
     assert check().status == "failed"
     result["failures"] = prior.pop("failures")

@@ -49,9 +49,9 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Version 15 reconciles native and browser totals with individual test outcomes.
+# Version 16 requires structured GoogleTest failures on both source revisions.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 15
+VERIFICATION_VERSION = 16
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
@@ -284,15 +284,52 @@ def native_tests(
     if status not in ("passed", "failed") or not report.is_file():
         return Check("gtest", "failed" if status == "passed" else status)
     data = json.loads(report.read_text(encoding="utf-8"))
-    completed = [
-        (
-            (suite["name"].split("/")[-1], test["name"].split("/")[0]),
-            bool(test.get("failures")),
+    return _native_report(data, status, required)
+
+
+def _native_report(data: dict, status: str, required) -> Check:
+    """Accept only completed cases and keep all failure messages inside the runner."""
+    if not isinstance(data, dict) or not isinstance(data.get("testsuites"), list):
+        return Check("gtest", "failed")
+    completed = []
+    for suite in data["testsuites"]:
+        if (
+            not isinstance(suite, dict)
+            or not isinstance(suite.get("name"), str)
+            or not isinstance(suite.get("testsuite"), list)
+        ):
+            return Check("gtest", "failed")
+        suite_failures = 0
+        for test in suite["testsuite"]:
+            if not isinstance(test, dict) or not isinstance(test.get("name"), str):
+                return Check("gtest", "failed")
+            if test.get("status") != "RUN" or test.get("result") != "COMPLETED":
+                continue
+            case_failures = test.get("failures", [])
+            if not isinstance(case_failures, list):
+                return Check("gtest", "failed")
+            for failure in case_failures:
+                if not isinstance(failure, dict):
+                    return Check("gtest", "failed")
+                message = failure.get("failure")
+                if not isinstance(message, str) or not message.strip():
+                    return Check("gtest", "failed")
+            if case_failures:
+                suite_failures += 1
+            completed.append(
+                (
+                    (suite["name"].split("/")[-1], test["name"].split("/")[0]),
+                    bool(case_failures),
+                )
+            )
+        expected = dict(
+            tests=len(suite["testsuite"]), failures=suite_failures, disabled=0, errors=0
         )
-        for suite in data["testsuites"]
-        for test in suite["testsuite"]
-        if test.get("status") == "RUN" and test.get("result") == "COMPLETED"
-    ]
+        for field, count in expected.items():
+            if field in suite and (
+                not valid_count(suite[field]) or suite[field] != count
+            ):
+                return Check("gtest", "failed")
     # A new .cpp file omitted from the CMake target must not inherit the
     # passing verdict of other cases registered under the same suite name.
     if required and not required.issubset(name for name, _ in completed):
