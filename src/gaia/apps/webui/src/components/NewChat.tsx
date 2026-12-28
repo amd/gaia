@@ -34,7 +34,7 @@ import type { AgentProblem, StartScreen } from '../types';
 import { StartEyes } from './StartEyes';
 import './NewChat.css';
 import { useSavedDraft } from '../hooks/useSavedDraft';
-import { NEW_CHAT_DRAFT_KEY, readDraft, writeSavedDraft } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, readDraft, type takeNewChatDraft, writeSavedDraft } from '../utils/savedDraft';
 import { ref, type MessageKey } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { visibleName } from './CalendarApproval';
@@ -42,6 +42,7 @@ import { visibleName } from './CalendarApproval';
 /** Ties a pending creation to the box that requested it, even after navigation. */
 export interface ChatOrigin {
     readonly active: boolean;
+    departed?: ReturnType<typeof takeNewChatDraft>;
     sessionId?: string;
 }
 
@@ -52,6 +53,7 @@ interface NewChatProps {
      */
     onSend: (text: string, origin: ChatOrigin) => Promise<boolean | void>;
     onPrefillUsed?: () => void;
+    onFilesAdded?: () => void;
     /** Text to start the message box with, e.g. a task picked at the end of setup. */
     initialText?: string;
     /** Changes each time New chat is chosen, so the box takes focus even when already shown. */
@@ -216,7 +218,7 @@ function SetupFailed({ error }: { error: string }) {
 }
 
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
-export function NewChat({ onSend, onPrefillUsed, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
+export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
     const t = useT();
     const researchMode = useResearchMode(null);
     const starting = useChatStore(mayBeStarting);
@@ -260,6 +262,10 @@ export function NewChat({ onSend, onPrefillUsed, initialText = '', focusRequest 
     const innerRef = useRef<HTMLDivElement | null>(null);
     const composerRef = useRef<HTMLDivElement | null>(null);
     const attachments = useAttachments();
+    const hasLocalFiles = attachments.attachments.length > 0;
+    useLayoutEffect(() => {
+        if (hasLocalFiles) onFilesAdded?.();
+    }, [hasLocalFiles, onFilesAdded]);
     const warming = useWarmUp();
     useModelNames();
 
@@ -323,20 +329,23 @@ export function NewChat({ onSend, onPrefillUsed, initialText = '', focusRequest 
         setAgentRefused(false);
         // Cleared now, so anything typed while the chat is created is a new message.
         setText('');
+        const origin: ChatOrigin = { get active() { return live.current; } };
         const putBack = () => {
             // The first message already includes the upload links. Put back the
             // words alone so removing a chip also removes the file from the next send.
-            const unsent = [draft, ...heldRef.current.splice(0)].filter(Boolean).join('\n\n');
-            if (live.current) {
+            const unsent = [draft, ...heldRef.current.splice(0), origin.departed?.text].filter(Boolean).join('\n\n');
+            if (origin.active && !origin.departed) {
                 if (unsent) setText((current) => current ? `${unsent}\n\n${current}` : unsent);
             } else {
                 // Never mix text from a departed composer into a replacement draft.
-                const item = { text: unsent, privateChat: draftPrivate, files: attachments.uploadedFiles() };
+                const item = {
+                    text: unsent, privateChat: draftPrivate || !!origin.departed?.memoryOnly,
+                    files: attachments.uploadedFiles(),
+                };
                 useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, item] }));
             }
         };
         try {
-            const origin: ChatOrigin = { get active() { return live.current; } };
             const sent = await onSend(message, origin);
             const sessionId = origin.sessionId ?? (live.current ? useChatStore.getState().currentSessionId : null);
             if (sent === false && !sessionId) {
@@ -387,7 +396,7 @@ export function NewChat({ onSend, onPrefillUsed, initialText = '', focusRequest 
                 readingSkillsRef.current = false;
             }
             // Edited during the wait: the box now holds the message the user means, so it stays unsent.
-            if (textNowRef.current !== text) return;
+            if (!live.current || textNowRef.current !== text) return;
         }
         await send(attachments.compose(withResearch(typed, null)), typed);
     }, [agentProblem, attachments, send, text, t]);
@@ -451,7 +460,7 @@ export function NewChat({ onSend, onPrefillUsed, initialText = '', focusRequest 
     const internet = useDraftInternetItem(sending);
     const privacy = useDraftPrivateItem(sending);
     const [reviewing, setReviewing] = useState(false);
-    const occupied = !!text || !!attachments.attachments.length || hasLibraryFiles;
+    const occupied = !!text || hasLocalFiles || hasLibraryFiles;
     const finishRecovery = (restore: boolean) => {
         if (!interrupted || sending || (restore && occupied)) return;
         if (restore) {
@@ -521,7 +530,7 @@ export function NewChat({ onSend, onPrefillUsed, initialText = '', focusRequest 
                                 <PrivateChip on={draftPrivate} onOff={() => setDraftPrivate(false)} disabled={sending} />
                             </>
                         )}
-                        status={<><PermissionModeChip sessionId={null} /><RunModeChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
+                        status={<><PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
                     />
                 </div>
                 {interrupted && !sending && (
@@ -553,7 +562,7 @@ export function NewChat({ onSend, onPrefillUsed, initialText = '', focusRequest 
                 {agentRefused && agentMissing && <p className="new-chat-error" role="alert">{t('agentNotice.sendRefused')}</p>}
                 {/* Held unseen until the start screen answers, so examples don't flash up before this PC's tasks and nothing jumps. */}
                 {tour && !docked ? (
-                    <QuickTour stop={tour} onStep={changeTour} onExample={text || attachments.attachments.length ? undefined : () => {
+                    <QuickTour stop={tour} onStep={changeTour} onExample={text || hasLocalFiles ? undefined : () => {
                         setText(t.bare('tour.prompt.example'));
                         changeTour('files');
                         inputRef.current?.focus();

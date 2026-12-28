@@ -882,6 +882,22 @@ describe('NewChat research mode', () => {
         expect(onSend).toHaveBeenCalledTimes(1);
     });
 
+    it('does not start a request from a departed composer after looking up a skill', async () => {
+        forgetInstalledSkills();
+        let loaded!: (value: Awaited<ReturnType<typeof api.listSkills>>) => void;
+        vi.mocked(api.listSkills).mockReturnValue(new Promise((resolve) => { loaded = resolve; }));
+        const onSend = vi.fn();
+        const view = render(<NewChat onSend={onSend} />);
+        await pickFromAddMenu('Research');
+        const box = screen.getByRole('textbox', { name: 'Message' });
+        fireEvent.change(box, { target: { value: '/docx draft a memo' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(api.listSkills).toHaveBeenCalled());
+        view.unmount();
+        await act(async () => loaded(skillList('docx')));
+        expect(onSend).not.toHaveBeenCalled();
+    });
+
     it('keeps text typed while the skill list loads and sends nothing over it', async () => {
         forgetInstalledSkills();
         let loaded: (value: Awaited<ReturnType<typeof api.listSkills>>) => void = () => {};

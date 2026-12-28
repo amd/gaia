@@ -459,6 +459,8 @@ interface ChatState {
     setDefaultPermissionMode: (mode: PermissionMode) => void;
     /** After a chat is created: the next draft starts from the default again. */
     resetDraftPermissionMode: () => void;
+    /** Another composer is taking over while its predecessor is still opening. */
+    releaseDraftChoices: (keepPrivate?: boolean) => void;
     setDraftPrivate: (on: boolean) => void;
     setDraftInternet: (on: boolean) => void;
     /** `sessionId` null is the new-chat screen. */
@@ -977,6 +979,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })),
     resetDraftPermissionMode: () =>
         set((state) => ({ draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false })),
+    releaseDraftChoices: (keepPrivate = false) => set((state) => {
+        const research = { ...state.research };
+        delete research[NEW_CHAT_RESEARCH];
+        return {
+            draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false,
+            draftInternet: true, draftPrivate: keepPrivate, draftFolder: null, draftDocumentIds: [], research,
+        };
+    }),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
     setDraftInternet: (on) => set({ draftInternet: on }),
     adoptDraftResearch: (sessionId, firstMessage) => set((state) => {

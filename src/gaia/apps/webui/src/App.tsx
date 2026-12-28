@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { Sidebar, type ChatListState } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -28,7 +28,8 @@ import { WhatsNew } from './components/WhatsNew';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
-import { useChatStore } from './stores/chatStore';
+import { researchOn, useChatStore } from './stores/chatStore';
+import { isResearchMessage } from './utils/research';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
 import { isolate } from './i18n/registry';
@@ -53,7 +54,7 @@ import { log, logBanner } from './utils/logger';
 import { announceMobileAccess, useMobileAccessRequests } from './utils/mobileAccessEvents';
 import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
-import { NEW_CHAT_DRAFT_KEY, chatDraftKey, moveNewChatDraft, readDraft, writeSavedDraft } from './utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, chatDraftKey, moveNewChatDraft, readDraft, takeNewChatDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
 import { isDesktopApp, isMacPlatform } from './utils/platform';
 import { NEW_CHAT_TITLE } from './utils/constants';
@@ -79,6 +80,36 @@ const ScheduleManager = lazyPage(() => import('./components/ScheduleManager').th
 const DocumentLibrary = lazyPage(() => import('./components/DocumentLibrary').then((m) => m.DocumentLibrary));
 const FileBrowser = lazyPage(() => import('./components/FileBrowser').then((m) => m.FileBrowser));
 const MobileAccessModal = lazyPage(() => import('./components/MobileAccessModal').then((m) => m.MobileAccessModal));
+
+/** A connector, setup suggestion or file question leaves the composer editable.
+ * Reserve its choices now, before the next message can change or reuse them. */
+function reserveExternalChoices() {
+    const before = useChatStore.getState();
+    const text = readDraft(NEW_CHAT_DRAFT_KEY);
+    before.releaseDraftChoices(!!text && before.draftPrivate);
+    const empty = useChatStore.getState();
+    const edited = () => {
+        const now = useChatStore.getState();
+        return now.draftPermissionModeChosen || now.draftFolder !== null ||
+            now.draftDocumentIds !== empty.draftDocumentIds || now.draftPrivate !== empty.draftPrivate ||
+            !now.draftInternet || researchOn(now, null) || readDraft(NEW_CHAT_DRAFT_KEY) !== text;
+    };
+    const restore = () => {
+        // Only if the request failed before creating a chat, with the original box untouched.
+        useChatStore.setState({
+            draftDocumentIds: before.draftDocumentIds, draftFolder: before.draftFolder,
+            draftPrivate: before.draftPrivate, draftInternet: before.draftInternet,
+        });
+        if (before.draftPermissionModeChosen) before.setDraftPermissionMode(before.draftPermissionMode);
+        if (researchOn(before, null)) before.setResearch(null, true);
+    };
+    return { edited, restore };
+}
+
+interface OpeningChat {
+    origin?: ChatOrigin;
+    external?: ReturnType<typeof reserveExternalChoices>;
+}
 
 /** `checking` waits for readiness; `upgrading` blocks while an embedded server is replaced;
  * `needed` is the actual first-run flow. */
@@ -715,17 +746,39 @@ function App() {
         }
     }, [currentSessionId]);
 
+    // Release per-chat choices on departure. Waiting for the request to finish
+    // would let a new chat inherit Full access or overwrite its own choices.
+    const openingChat = useRef<OpeningChat | null>(null);
+    const leavePendingComposer = useCallback(() => {
+        const request = openingChat.current;
+        if (!request) return false;
+        openingChat.current = null;
+        if (!request.origin) return false;
+        request.origin.departed = takeNewChatDraft();
+        useChatStore.getState().releaseDraftChoices();
+        return true;
+    }, []);
+
+    // Local uploads belong to the mounted composer. An external chat opening
+    // after a drop must not switch screens or restore its settings over them.
+    const keepAttachedDraft = useCallback(() => {
+        if (openingChat.current?.external) openingChat.current = null;
+    }, []);
+
     // A new chat's first message: make the chat, then hand ChatView the text.
-    const startChat = useCallback(async (text: string, origin?: ChatOrigin) => {
+    const createChat = useCallback(async (text: string, request: OpeningChat) => {
+        const origin = request.origin;
         // Snapshot choices before awaiting a model or session. A later New chat
         // can already have different folders, documents and privacy settings.
         const store = useChatStore.getState();
+        if (!origin) request.external = reserveExternalChoices();
         setCreateError(null);
         setHeldForAgent(false);
         // While GAIA starts the message waits in the chat's queue, which checks the model when it sends.
         if (!mayBeStarting(useChatStore.getState()) && !(await ensureModel('chat'))) {
             // An open composer can put the text back alongside any follow-up.
-            if (!origin) {
+            if (request.external && openingChat.current === request && !request.external.edited()) {
+                request.external.restore();
                 setDraftText(text);
                 setNewChatSeed((n) => n + 1);
             }
@@ -773,23 +826,29 @@ function App() {
         }
         // The user may have moved on. Only the original, still-open composer
         // owns the follow-up, tabs and controls. Honor Send in the original chat.
-        const left = origin && !origin.active;
-        if (origin?.active) moveNewChatDraft(session.id, !!session.private, modeError ? text : '');
-        else if (modeError) writeSavedDraft(chatDraftKey(session.id), text, session.private);
+        const left = openingChat.current !== request || request.external?.edited();
+        if (openingChat.current === request) openingChat.current = null;
+        const privateDraft = !!session.private || store.draftPrivate;
+        if (origin) moveNewChatDraft(session.id, privateDraft, modeError ? text : '', origin.departed);
+        else if (modeError) writeSavedDraft(chatDraftKey(session.id), text, privateDraft);
         addSession(session);
         if (left) {
+            if (researchOn(store, null) && isResearchMessage(text)) store.setResearch(session.id, true);
             if (!modeError) store.updateQueue(session.id, (q) => enqueueFirst(q, text));
             else setCreateError(getT()(internetUnset ? 'newChat.internetFailed' : 'newChat.modeFailed', { error: requestErrorParam(modeError) }));
             return !modeError;
         }
-        store.clearDraftDocuments();
-        store.setDraftInternet(true);
-        store.adoptDraftResearch(session.id, text);
-        store.setDraftFolder(null);
+        if (origin) {
+            store.clearDraftDocuments();
+            store.setDraftInternet(true);
+            store.adoptDraftResearch(session.id, text);
+            store.setDraftFolder(null);
+            store.setDraftPrivate(false);
+            store.resetDraftPermissionMode();
+        }
         // Before the switch, so main moves the screen's tabs instead of showing the chat empty.
         useBrowserPaneStore.getState().claimDraft(session.id);
         setCurrentSession(session.id);
-        if (origin || !readDraft(NEW_CHAT_DRAFT_KEY)) store.setDraftPrivate(false);
         setMessages([]);
         setDraftText('');
         if (modeError) {
@@ -799,18 +858,28 @@ function App() {
             setCreateError(getT()(key, { error: requestErrorParam(modeError) }));
             return false;
         }
-        store.resetDraftPermissionMode();
         setPendingPrompt({ sessionId: session.id, text });
         return true;
     }, [addSession, setCurrentSession, setMessages, setPendingPrompt, loadAgents, loadDefaultPermissionMode]);
 
-    // A first message from outside the New chat box, refused for want of the agent:
-    // it waits in that box under the same hint, so "send again" has something to send.
-    const startChatOrHold = useCallback(async (text: string) => {
+    const startChat = useCallback(async (text: string, origin?: ChatOrigin) => {
+        leavePendingComposer();
+        const request: OpeningChat = { origin };
+        openingChat.current = request;
+        const privateChat = useChatStore.getState().draftPrivate;
         try {
-            return await startChat(text);
+            return await createChat(text, request);
         } catch (err) {
+            // The composer puts its own message back. An external request refused
+            // for want of the agent waits under the same hint, unless we moved on.
+            if (origin) throw err;
+            const left = openingChat.current !== request || request.external?.edited();
+            if (!left) request.external?.restore();
             if (!(err instanceof FlagshipMissing)) throw err;
+            if (left) {
+                useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, { text, privateChat, files: [] }] }));
+                return false;
+            }
             const saved = readDraft(NEW_CHAT_DRAFT_KEY);
             const held = saved.trimEnd().endsWith(text) ? saved : [saved, text].filter(Boolean).join('\n\n');
             writeSavedDraft(NEW_CHAT_DRAFT_KEY, held, useChatStore.getState().draftPrivate);
@@ -818,10 +887,17 @@ function App() {
             setHeldForAgent(true);
             setNewChatSeed((n) => n + 1);
             return false;
+        } finally {
+            if (openingChat.current === request) openingChat.current = null;
         }
-    }, [startChat]);
+    }, [createChat, leavePendingComposer]);
 
     const newChat = useCallback(() => {
+        // New chat while still on the start screen otherwise reuses the sending box.
+        if (leavePendingComposer()) {
+            setDraftText('');
+            setNewChatSeed((n) => n + 1);
+        }
         const store = useChatStore.getState();
         const outgoing = store.currentSessionId;
         // The caller may be inserting a skill into the same box.
@@ -857,7 +933,7 @@ function App() {
         // Clear NewChat local attachments without unmounting a healthy NewChat.
         setNewChatAttachmentsReset((n) => n + 1);
         return returned;
-    }, [setCurrentSession, setMessages]);
+    }, [leavePendingComposer, setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
     const openChatFromTray = useCallback((id: string) => {
@@ -909,12 +985,12 @@ function App() {
             const req = (e as CustomEvent<PersonalizeRequest>).detail;
             useChatStore.getState().closeSettings();
             newChat();
-            startChatOrHold(buildPersonalizePrompt(req))
+            startChat(buildPersonalizePrompt(req))
                 .catch((err) => setCreateError(err instanceof Error ? err.message : String(err)));
         };
         window.addEventListener(PERSONALIZE_EVENT, onPersonalize);
         return () => window.removeEventListener(PERSONALIZE_EVENT, onPersonalize);
-    }, [newChat, startChatOrHold]);
+    }, [newChat, startChat]);
 
     const finishSetup = useCallback((first?: StartCard) => {
         noteSetupWorked();
@@ -926,8 +1002,8 @@ function App() {
             setDraftText(first.prompt);
             return;
         }
-        startChatOrHold(first.prompt).catch((err) => setCreateError(err instanceof Error ? err.message : String(err)));
-    }, [checkSystemStatus, startChatOrHold, reloadAgentsAfterSetup]);
+        startChat(first.prompt).catch((err) => setCreateError(err instanceof Error ? err.message : String(err)));
+    }, [checkSystemStatus, startChat, reloadAgentsAfterSetup]);
 
     const leaveLocalSetup = useCallback(() => {
         setSetup({ state: 'ready' });
@@ -1059,6 +1135,14 @@ function App() {
     if (mainUiUp) mainUiShownRef.current = true;
     useEffect(() => { if (mainUiUp) void warmPages(); }, [mainUiUp]);
 
+    // A remount on the same screen can already belong to a newer request.
+    // Release only on navigation or an explicit New chat.
+    const onNewChat = mainUiUp && !setupOnScreen && !damagedFile && !signInRequired &&
+        !currentSessionId && !showMemoryDashboard && !showUsageDashboard;
+    useLayoutEffect(() => {
+        if (!onNewChat) leavePendingComposer();
+    }, [onNewChat, leavePendingComposer]);
+
     // Nothing answers until it is repaired, whatever else was on screen.
     if (damagedFile) {
         return (
@@ -1144,7 +1228,7 @@ function App() {
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={newChatSeed} onSend={startChat} initialText={draftText} onPrefillUsed={consumePrefill} focusRequest={newChatFocus}
+        <NewChat key={newChatSeed} onSend={startChat} onFilesAdded={keepAttachedDraft} initialText={draftText} onPrefillUsed={consumePrefill} focusRequest={newChatFocus}
             clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent}
             tourRequest={tourRequested ? consumeTourRequest : undefined} />
     );
@@ -1256,7 +1340,7 @@ function App() {
 
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
-            {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={startChatOrHold} /></Suspense>}
+            {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={startChat} /></Suspense>}
             {showNotificationPanel && (
                 <NotificationPopover>
                     <NotificationCenter onClose={() => setShowNotificationPanel(false)} onOpenChat={openChatFromNotification} />

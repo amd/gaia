@@ -98,6 +98,51 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
 }
 
 for (const locale of ['en', 'ar']) {
+    test(`Full access belongs to the first chat even when it opens late (${locale})`, async ({ page }) => {
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => { release = resolve; });
+        const modes: unknown[] = [];
+        let requests = 0;
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/sessions', async (route) => {
+                if (route.request().method() !== 'POST') return route.fallback();
+                requests++;
+                await waiting;
+                await route.fulfill({ json: { ...SESSIONS[0], id: 'pending-first', title: 'Earlier work', message_count: 0 } });
+            });
+            await p.route('**/api/chat/permissions/pending-first', async (route) => {
+                if (route.request().method() === 'PUT') modes.push(route.request().postDataJSON());
+                await route.fulfill({ json: { session_id: 'pending-first', mode: 'full_access', grants: [] } });
+            });
+        });
+        const box = page.locator('.new-chat .composer-input');
+        const chip = page.locator('.new-chat .composer-chip-permission');
+        const ask = locale === 'ar' ? 'اسأل' : 'Ask';
+        await expect(chip).toContainText(ask);
+        await chip.click();
+        const menu = page.locator('.permission-mode-popover');
+        await menu.locator('.popover-item').last().click();
+        await menu.locator('[role="alert"] button').click();
+        await expect(chip).toHaveClass(/is-warning/);
+        await box.fill('Review my documents');
+        await page.locator('.composer-send').click();
+        await expect.poll(() => requests).toBe(1);
+        await expect(chip).toBeDisabled();
+        await page.locator('.sb-actions .sb-nav-item').first().click();
+        await expect(box).toHaveValue('');
+        await expect(chip).toBeEnabled();
+        await expect(chip).toContainText(ask);
+        await expect(chip).not.toHaveClass(/is-warning/);
+        await box.fill('Plan a day trip');
+        release();
+        await expect.poll(() => modes).toEqual([{ mode: 'full_access' }]);
+        await expect(page.locator('.sb-row-main').filter({ hasText: 'Earlier work' })).toBeVisible();
+        await expect(chip).toContainText(ask);
+        await expect(box).toHaveValue('Plan a day trip');
+        expect(requests).toBe(1);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`a delayed private send failure leaves the next draft alone (${locale})`, async ({ page }) => {
         let release!: () => void;
         const waiting = new Promise<void>((resolve) => { release = resolve; });
@@ -124,7 +169,7 @@ for (const locale of ['en', 'ar']) {
         await expect(page.locator('.task-header-private')).toBeVisible();
         await page.locator('.sb-actions .sb-nav-item').first().click();
         await expect(page.locator('.new-chat .composer-input')).toBeVisible();
-        if (await privateChip.isVisible()) await privateChip.click();
+        await expect(privateChip).toHaveCount(0);
         await box.fill(later);
         release();
         const recovery = page.locator('.new-chat-unsent');

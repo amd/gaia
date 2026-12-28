@@ -61,12 +61,20 @@ export function readDraft(key: string): string {
     return temporary.get(key) ?? readSavedDraft(key);
 }
 
-/** Carry the text entered during chat creation with its original storage policy. */
-export function moveNewChatDraft(sessionId: string, privateChat: boolean, refused = ''): void {
-    const followUp = readDraft(NEW_CHAT_DRAFT_KEY);
-    const text = [refused, followUp].filter(Boolean).join('\n\n');
-    if (text && !writeSavedDraft(chatDraftKey(sessionId), text, privateChat || temporary.has(NEW_CHAT_DRAFT_KEY))) return;
+/** Reserve the follow-up for its pending chat before another composer uses this key. */
+export function takeNewChatDraft() {
+    const draft = { text: readDraft(NEW_CHAT_DRAFT_KEY), memoryOnly: temporary.has(NEW_CHAT_DRAFT_KEY) };
     clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+    return draft;
+}
+
+/** Carry the text entered during chat creation with its original storage policy. */
+export function moveNewChatDraft(sessionId: string, privateChat: boolean, refused = '', departed?: ReturnType<typeof takeNewChatDraft>): void {
+    const followUp = departed?.text ?? readDraft(NEW_CHAT_DRAFT_KEY);
+    const memoryOnly = departed?.memoryOnly ?? temporary.has(NEW_CHAT_DRAFT_KEY);
+    const text = [refused, followUp].filter(Boolean).join('\n\n');
+    if (text && !writeSavedDraft(chatDraftKey(sessionId), text, privateChat || memoryOnly)) return;
+    if (!departed) clearSavedDraft(NEW_CHAT_DRAFT_KEY);
 }
 
 export function readSavedDraft(key: string): string {
