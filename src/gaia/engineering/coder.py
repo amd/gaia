@@ -130,6 +130,16 @@ def brief(problem: str) -> str:
     # account paths. Give the worker an alternative before it writes a patch.
     mail = ""
     lowered = problem.casefold()
+    lifetime = ""
+    if any(
+        word in lowered
+        for word in ("process", "daemon", "helper", "shutdown", "orphan", "detach")
+    ):
+        lifetime = (
+            "For process lifetime, check src/gaia/utils/end_with_me.py and "
+            "src/gaia/utils/process_tree.py. Prefer using the existing API at the launch site. "
+            "Leave shared utilities unchanged if they already support the required behavior. "
+        )
     if "mail" in lowered or "inbox" in lowered:
         mail = (
             "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
@@ -156,7 +166,8 @@ def brief(problem: str) -> str:
         "Check assertions and literal error messages against the implementation before finishing. "
         "For invalid input tests, use marker = 'invalid-example'. Do not introduce credential-like "
         "assignments, email addresses, URLs, machine paths or tokens even in sample code. "
-        f"{mail}"
+        f"{mail}{lifetime}"
+        "Never collect other process environments or inspect unrelated user state. "
         "Never echo malformed settings, secrets, private text or local paths. "
         "Leave edits uncommitted. The host will independently run tests. Reply in at most 60 words."
     )

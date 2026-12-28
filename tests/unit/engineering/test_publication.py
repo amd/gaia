@@ -298,6 +298,17 @@ def test_every_byte_of_added_text_must_be_reviewable(managed, separator):
         candidate.capture(m.repo, m.key, m.base)
 
 
+def test_process_environment_scan_stops_before_test_or_contribution(managed):
+    m = managed
+    # A real proposal looked for orphan helpers by reading every process's
+    # environment. Keep the example inert. No process inspection is needed.
+    m.test.write_text(
+        'def test_cleanup():\n    return process_tree.readable_processes(["environ"])\n'
+    )
+    with pytest.raises(ValueError, match="process environment"):
+        candidate.capture(m.repo, m.key, m.base)
+
+
 def test_unexpected_files_changes_and_links_cannot_pass_review(managed):
     m = managed
     for name, text in (

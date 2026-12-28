@@ -132,8 +132,11 @@ are kept. The worker gets a synthetic exercise selected from those categories,
 plus public source. No transcript, trace body, log text, attachment or screenshot
 is copied into the automatic repair brief or PR text.
 
-A separate scan rejects suspect paths and patch content. It cannot recognize
-every private detail. Review the complete patch before publishing. The public
+A separate scan rejects suspect paths and patch content, including common
+ways to read other processes' environment variables. This also covers generated
+tests. The scan cannot recognize every private detail or predict everything
+code will do. Choose **Propose a fix** to review the code before it runs.
+Always review the complete patch before publishing. The public
 account name and the no-reply address will be visible in Git history. Chat,
 background proposals and the self-tester have no publish tool.
 

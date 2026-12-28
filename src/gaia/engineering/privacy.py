@@ -34,6 +34,16 @@ _PRIVATE = re.compile(
     re.MULTILINE,
 )
 
+# A proposed cleanup fix looked for its children by collecting the environment
+# of every process. That can bring unrelated credentials into a test or app.
+# Screen common direct reads without rejecting ordinary os.environ settings.
+_PROCESS_ENVIRONMENT = re.compile(
+    r"\.\s*environ\s*\("
+    r"""|\b(?:process_iter|readable_processes)\s*\([^()]*["']environ["']"""
+    r"""|\.\s*info\s*(?:\[|\.\s*get\s*\()\s*["']environ["']"""
+    r"|/proc/[^\s/]+/environ\b"
+)
+
 
 def _contains_ipv6(text: str) -> bool:
     # Require the whole token. The middle of std::array is also valid hex.
@@ -64,6 +74,13 @@ def check_public(text: str) -> None:
         raise ValueError(
             "Possible private data detected. Remove identifying details, paths, links and secrets. Nothing sent."
         )
+
+
+def check_patch(additions: str) -> None:
+    """Screen generated code before it can run, go to a correction or be published."""
+    check_public(additions)
+    if _PROCESS_ENVIRONMENT.search(additions):
+        raise ValueError("A repair cannot inspect other process environments")
 
 
 def public_task(text: str) -> str:

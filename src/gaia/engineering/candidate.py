@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from gaia.engineering.privacy import check_public
+from gaia.engineering.privacy import check_patch, check_public
 from gaia.engineering.repository import Repository, repair_branch
 
 SAFE_PATH = re.compile(
@@ -175,7 +175,7 @@ def capture(repo: Repository, key: str, base: str) -> Candidate:
             raise ValueError("A repair must have a text patch of at most 128 KiB")
         # Git terminates patch lines with LF only. splitlines() would split
         # again at embedded Unicode and control characters, losing the suffix.
-        check_public(
+        check_patch(
             "\n".join(line[1:] for line in patch.split("\n") if line.startswith("+"))
         )
         git("diff", "--cached", "--check", *DIFF, base)

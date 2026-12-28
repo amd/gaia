@@ -9,7 +9,7 @@ import pytest
 
 from gaia.engineering import cli, coder
 from gaia.engineering.findings import Finding
-from gaia.engineering.privacy import public_task
+from gaia.engineering.privacy import check_patch, public_task
 
 
 @pytest.mark.parametrize(
@@ -60,6 +60,35 @@ def test_explicit_source_task_is_verbatim_and_separate_from_feedback():
 def test_native_namespaces_are_not_network_addresses():
     task = "Check std::array and std::bad_alloc handling in cpp/src/agent.cpp."
     assert public_task(task) == task
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "other.environ()",
+        'psutil.process_iter(attrs=["pid", "environ"])',
+        "readable_processes(\n    ['environ']\n)",
+        "other.info.get('environ')",
+        'other.info["environ"]',
+        'Path(f"/proc/{pid}/environ").read_bytes()',
+    ],
+)
+def test_process_environments_are_private_even_in_generated_tests(edit):
+    with pytest.raises(ValueError, match="process environment") as caught:
+        check_patch(edit)
+    assert edit not in str(caught.value)
+
+
+def test_normal_env_configuration_and_child_tracking_are_allowed():
+    check_patch(
+        'mode = os.environ.get("GAIA_DEVELOPER_MODE")\n'
+        "env = os.environ.copy()\n"
+        'children = process_tree.readable_processes(["pid", "name"])'
+    )
+    prompt = coder.brief("Fix preview shutdown")
+    assert "process environments" in prompt
+    assert "end_with_me.py" in prompt and "process_tree.py" in prompt
+    assert "end_with_me.py" not in coder.brief("Fix a missing keyboard shortcut")
 
 
 @pytest.mark.parametrize("area", ["inbox", "mail-read", "mail-search"])
