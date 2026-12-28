@@ -139,9 +139,9 @@ ToolInfo callToolTool(ToolRegistry& registry) {
     ToolInfo info;
     info.name = "call_tool";
     info.description =
-        "Run a tool that search_tools found but that is not in your tool list, by name, with its arguments. "
+        "Run a tool outside your tool list that search_tools found or GAIA's note names, with its arguments. "
         "Every check a direct call gets applies, approval included.";
-    info.parameters = {{"name", ToolParamType::STRING, true, "The tool's name, as search_tools returned it."},
+    info.parameters = {{"name", ToolParamType::STRING, true, "The tool's name, exactly as given."},
                        {"arguments", ToolParamType::OBJECT, true, "The arguments the tool takes, as an object."}};
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
@@ -151,14 +151,30 @@ ToolInfo callToolTool(ToolRegistry& registry) {
     return info;
 }
 
-std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest) {
+std::string toolHintLine(const ToolInfo& tool) {
+    constexpr size_t kMaxChars = 160;
+    std::string what = tool.description.substr(0, tool.description.find('\n'));
+    // A sentence ends before a capital, so "e.g. a" and "report.pdf" don't end one.
+    for (size_t at = what.find(". "); at != std::string::npos; at = what.find(". ", at + 1)) {
+        if (at + 2 < what.size() && std::isupper(static_cast<unsigned char>(what[at + 2]))) {
+            what.resize(at + 1);
+            break;
+        }
+    }
+    if (what.size() > kMaxChars) {
+        size_t cut = what.rfind(' ', kMaxChars);
+        what = what.substr(0, cut == std::string::npos ? 0 : cut) + "...";
+    }
+    return "- " + toolSignature(tool) + ": " + what;
+}
+
+std::vector<std::string> toolsForRequest(const std::vector<std::string>& candidates, const std::string& request) {
     // One leading segment of a tool name, at least five letters, that a word in
     // the request starts with. Longer segments win, so "screenshot" matching
     // take_screenshot does not also pull in every "take_*" tool on noise alone.
-    const std::vector<std::string> wanted = words(firstRequest);
+    const std::vector<std::string> wanted = words(request);
     std::vector<std::pair<std::string, size_t>> hits;
-    for (const auto& [name, tool] : registry.allTools()) {
-        if (!tool.enabled || tool.listed || name == "search_tools" || name == "call_tool") continue;
+    for (const auto& name : candidates) {
         size_t best = 0;
         for (const auto& part : [&] {
                  std::vector<std::string> parts;
@@ -172,8 +188,10 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
                  parts.push_back(cur);
                  return parts;
              }()) {
-            if (part.size() < 5) continue;
+            // "Write a poem" is no sign of write_clipboard: writing goes in the reply or a file.
+            if (part.size() < 5 || part == "write") continue;
             for (const auto& w : wanted) {
+                if (w.size() < 4) continue;  // "his" is no reason to offer get_generation_history.
                 const bool prefix = w.size() >= part.size() ? w.compare(0, part.size(), part) == 0
                                                             : part.compare(0, w.size(), w) == 0;
                 if (prefix) best = std::max(best, part.size());
@@ -187,7 +205,7 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
     std::vector<std::string> picked;
     for (const auto& [name, width] : hits) {
         if (picked.size() >= 4) break;
-        if (registry.setListed(name, true)) picked.push_back(name);
+        picked.push_back(name);
     }
     return picked;
 }

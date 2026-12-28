@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <vector>
 
 #include <gaia/tool_registry.h>
 #include <gaia/types.h>
@@ -36,11 +37,12 @@ ToolInfo searchToolsTool(const ToolRegistry& registry,
 /// registry's own checks, so finding a tool never changes the sent list.
 ToolInfo callToolTool(ToolRegistry& registry);
 
-/// The tools a run starts with: the critical set, plus held-back tools whose
-/// name shares a long-enough prefix with a word in the first request. Picked
-/// once, before the first call, and never changed mid-run on its own, so the
-/// sent list (and the prompt cache behind it) stays stable. Returns the names
-/// newly listed (the critical set is assumed already listed).
-std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest);
+/// Up to four of the `candidates` whose name shares a long-enough prefix with a word in
+/// `request`, best match first. It only names them: the sent list never follows a request,
+/// or a local model would read its whole prompt again.
+std::vector<std::string> toolsForRequest(const std::vector<std::string>& candidates, const std::string& request);
+
+/// One line for a tool outside the sent list: its signature and the first sentence of what it does.
+std::string toolHintLine(const ToolInfo& tool);
 
 }  // namespace gaia

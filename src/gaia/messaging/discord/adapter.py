@@ -56,6 +56,7 @@ from gaia.messaging.bridge import (
     attachment_path,
     split_reply,
     stage_line,
+    wrapped_tool_name,
     written_file_path,
 )
 from gaia.messaging.discord import github_watch, state
@@ -580,6 +581,7 @@ class ReplyTarget:
     pending_upload: str = ""
     #: The tool whose result is awaited, and the question that started the turn.
     last_tool: str = ""
+    wrapped_tool: str = ""
     question: str = ""
     #: Everything the user asked for in this turn, an automation's own prompt
     #: included: what a ``[[send: …]]`` line is checked against.
@@ -1545,11 +1547,12 @@ class DiscordAdapter:
                 self._update(target, f"-# {neutralize(line)}…")
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
-            if tool not in target.tools:
-                target.tools.append(tool)
-            target.text = ""
-            self._update(target, f"-# {neutralize(tool_words(tool))}…")
             self._remember_written_file(target, tool, event.get("args"))
+            shown = target.wrapped_tool or tool
+            if shown not in target.tools:
+                target.tools.append(shown)
+            target.text = ""
+            self._update(target, f"-# {neutralize(tool_words(shown))}…")
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
             pass
         elif etype == "tool_result":
@@ -1668,14 +1671,19 @@ class DiscordAdapter:
 
     def _remember_written_file(self, target: ReplyTarget, tool: str, args: Any) -> None:
         target.last_tool = tool
+        target.wrapped_tool = wrapped_tool_name(tool, args)
         target.pending_upload = written_file_path(tool, args) or ""
 
     def _maybe_upload(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
         """Send a successful write or approved media output once, within upload limits."""
         raw = attachment_path(
-            target.last_tool, target.pending_upload, event, legacy_discord=True
+            target.last_tool,
+            target.pending_upload,
+            event,
+            wrapped_tool=target.wrapped_tool,
+            legacy_discord=True,
         )
-        target.pending_upload = target.last_tool = ""
+        target.pending_upload = target.last_tool = target.wrapped_tool = ""
         if raw:
             self._upload(target, raw)
 

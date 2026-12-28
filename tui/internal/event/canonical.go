@@ -250,6 +250,8 @@ type CanonicalToolResultEvent struct {
 	Render  string          `json:"render,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
 	Preview string          `json:"preview,omitempty"`
+	// ChatAttachment marks generated media for messaging clients. The terminal never uploads it.
+	ChatAttachment bool `json:"chat_attachment,omitempty"`
 }
 
 // CanonicalNeedsConfirmationEvent — the run pauses for a user decision.
