@@ -7336,6 +7336,25 @@ void expectSendableHistory(const std::string& body) {
 }
 }  // namespace
 
+TEST(AgentOddReply, AnEmptyArgumentArrayRunsANoArgumentToolOnce) {
+    for (const bool streaming : {false, true}) {
+        SCOPED_TRACE(streaming);
+        bench::MockLlmServer mock;
+        const AgentConfig cfg = replyCfg(mock, streaming);
+        json calls = callPiece("")["tool_calls"];
+        calls[0]["function"] = {{"name", "big"}, {"arguments", json::array()}};
+        pushCalls(mock, streaming, calls);
+        pushText(mock, streaming, "Done.");
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("go");
+        EXPECT_EQ(r["result"], "Done.") << r.dump();
+        EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
+        ASSERT_EQ(mock.requestCount(), 2);
+        expectSendableHistory(mock.receivedBodies()[1]);
+    }
+}
+
 // The same reply streamed is refused as unreadable: it must not run the tool with no arguments.
 TEST(AgentOddReply, ArgumentsOfTheWrongTypeInAWholeReplyGoBackToTheModel) {
     bench::MockLlmServer mock;
@@ -7397,6 +7416,35 @@ TEST(AgentOddReply, AFinishedEmptyReplyIsAskedForAgainAtOnceAndOnlyTwice) {
     EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(2));
 }
 
+TEST(AgentOddReply, AWholeReplyToAStreamingRequestKeepsItsFinishReasonAndUsage) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = replyCfg(mock, false);
+    cfg.streaming = true;  // The server ignores the streaming request and returns whole JSON bodies.
+    cfg.llmRetries = 6;
+    json reply = json::parse(answer(""));
+    reply["choices"][0]["finish_reason"] = "stop";
+    reply["usage"] = {{"prompt_tokens", 20}, {"completion_tokens", 2}, {"total_tokens", 22}};
+    mock.pushResponse(reply.dump());
+    reply["choices"][0]["message"]["content"] = nullptr;
+    mock.pushResponse(reply.dump());
+    mock.pushResponse(answer("Recovered."));
+
+    std::vector<std::string> warnings;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<WarningsConsole>(&warnings));
+    const json r = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(json::parse(mock.receivedBodies().front()).at("stream"), true);
+    EXPECT_EQ(r["result"], "Recovered.") << r.dump();
+    EXPECT_EQ(r["llm_retries"], 2);
+    EXPECT_EQ(r["usage"]["prompt_tokens"], 40);
+    EXPECT_EQ(r["usage"]["completion_tokens"], 4);
+    ASSERT_GE(warnings.size(), 2u);
+    EXPECT_NE(warnings[0].find("retry 1/2 now"), std::string::npos) << warnings[0];
+    EXPECT_NE(warnings[1].find("retry 2/2 now"), std::string::npos) << warnings[1];
+}
+
 // A server going down or coming back can end a reply before anything is in it.
 TEST(AgentOddReply, AnEmptyReplyTheServerNeverFinishedStillGetsTheWait) {
     for (const std::string& reply : {std::string("\n"), std::string("data: [DONE]\n\n"),
@@ -7415,16 +7463,20 @@ TEST(AgentOddReply, AnEmptyReplyTheServerNeverFinishedStillGetsTheWait) {
 }
 
 TEST(AgentOddReply, AClosingAnswerThatIsAnotherToolCallDoesNotWait) {
-    bench::MockLlmServer mock;
-    AgentConfig cfg = replyCfg(mock);
-    cfg.llmRetries = 6;
-    cfg.maxSteps = 1;
-    for (int i = 0; i < 9; ++i) pushCalls(mock, true, callPiece(R"({"a":1,"b":2})")["tool_calls"]);
-    ResilienceAgent agent(cfg);
-    agent.initForTest();
-    const auto started = std::chrono::steady_clock::now();
-    agent.processQuery("go");
-    EXPECT_EQ(agent.executed.size(), 1u);
-    EXPECT_EQ(mock.requestCount(), 4) << "the step, then the closing answer asked for three times";
-    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(2));
+    for (const bool sse : {true, false}) {
+        SCOPED_TRACE(sse);
+        bench::MockLlmServer mock;
+        AgentConfig cfg = replyCfg(mock, sse);
+        cfg.streaming = true;
+        cfg.llmRetries = 6;
+        cfg.maxSteps = 1;
+        for (int i = 0; i < 9; ++i) pushCalls(mock, sse, callPiece(R"({"a":1,"b":2})")["tool_calls"]);
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto started = std::chrono::steady_clock::now();
+        agent.processQuery("go");
+        EXPECT_EQ(agent.executed.size(), 1u);
+        EXPECT_EQ(mock.requestCount(), 4) << "the step, then the closing answer asked for three times";
+        EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(2));
+    }
 }

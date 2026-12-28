@@ -158,8 +158,9 @@ ToolCall ToolCall::fromJson(const json& j) {
     if (fn.contains("arguments") && fn["arguments"].is_string()) {
         tc.arguments = fn["arguments"].get<std::string>();
     } else if (fn.contains("arguments") && !fn["arguments"].is_null()) {
-        // Some servers send the object pre-decoded. Any other type is kept for parsedArgs() to refuse.
-        tc.arguments = fn["arguments"].dump();
+        // Some servers encode an empty argument map as []. Keep other types for parsedArgs() to refuse.
+        const auto& args = fn["arguments"];
+        tc.arguments = args.is_array() && args.empty() ? "{}" : args.dump();
     }
     return tc;
 }

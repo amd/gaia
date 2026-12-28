@@ -1239,6 +1239,17 @@ struct StreamSummary {
     bool reasoned = false;     // the model sent reasoning, whether or not it answered
 };
 
+bool hasReasoningText(const json& message) {
+    for (const char* key : {"reasoning_content", "reasoning"}) {
+        const auto text = message.find(key);
+        if (text != message.end() && text->is_string() &&
+            text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 StreamSummary summarizeStream(const std::string& raw) {
     StreamSummary summary;
     json serverContext;  // on the final choice event, ahead of the usage one
@@ -1260,13 +1271,7 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (finish != choice.end() && finish->is_string()) summary.finishReason = finish->get<std::string>();
         const auto delta = choice.find("delta");
         if (delta == choice.end() || !delta->is_object()) continue;
-        for (const char* key : {"reasoning_content", "reasoning"}) {
-            const auto text = delta->find(key);
-            if (text != delta->end() && text->is_string() &&
-                text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
-                summary.reasoned = true;
-            }
-        }
+        if (hasReasoningText(*delta)) summary.reasoned = true;
     }
     readServerContext(serverContext, summary.usage);
     return summary;
@@ -1817,12 +1822,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
         // Fallback: server returned a non-streaming response despite "stream":true.
         // Parse the raw response body as a regular chat completions reply.
+        StreamSummary summary;
         if (!rawResponse.empty()) {
             try {
                 const json responseJson = parseBoundedJson(rawResponse);
                 if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
                     const auto& choice = responseJson["choices"][0];
-                    if (choice.contains("message")) {
+                    if (choice.contains("message") && choice["message"].is_object()) {
                         const auto& message = choice["message"];
                         const auto reason = choice.find("finish_reason");
                         const auto finish = reason != choice.end() && reason->is_string()
@@ -1837,20 +1843,23 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                             return {text, extractUsage(responseJson),
                                     parseToolCallsArray(message["tool_calls"]), finish};
                         }
-                        if (message.contains("content") && message["content"].is_string()) {
+                        if (message.contains("content") && message["content"].is_string() &&
+                            !message["content"].get_ref<const std::string&>().empty()) {
                             return {message["content"].get<std::string>(),
                                     extractUsage(responseJson), {}, finish};
                         }
+                        // A whole JSON reply has no SSE events. Keep its finish reason and usage
+                        // even if a closing answer contains only unrequested calls.
+                        summary = {extractUsage(responseJson), finish, hasReasoningText(message)};
                     }
                 }
             } catch (const std::runtime_error&) {
                 throw; // malformed tool_calls — surface it, don't fall through
             } catch (const json::exception&) {
-                // Not a JSON reply: read it as the SSE stream it should have been, below.
+                summary = summarizeStream(rawResponse);
             }
         }
 
-        const StreamSummary summary = summarizeStream(rawResponse);
         if (summary.finishReason == "length") {
             throw ReplyLimitReached(
                 "The model reached its reply limit of " + std::to_string(cfg.replyTokenLimit()) +
@@ -1923,14 +1932,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 return {text, extractUsage(responseJson),
                         parseToolCallsArray(message["tool_calls"]), finish};
             }
-            bool reasoned = false;
-            for (const char* key : {"reasoning_content", "reasoning"}) {
-                const auto text = message.find(key);
-                if (text != message.end() && text->is_string() &&
-                    text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
-                    reasoned = true;
-                }
-            }
+            const bool reasoned = hasReasoningText(message);
             if (message.contains("content") && message["content"].is_string()) {
                 return {message["content"].get<std::string>(), extractUsage(responseJson), {},
                         finish, reasoned};

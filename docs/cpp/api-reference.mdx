@@ -26,7 +26,7 @@ A model call that fails transiently is retried, then the run ends with an error 
 Call LLM → fails → wait, retry (up to llmRetries) → still failing → return error result
 ```
 
-A reply the model finished with nothing in it is asked for again at once, at most twice.
+If a streaming request ends with `stop` or `tool_calls` but no text or usable calls, GAIA retries immediately up to `min(llmRetries, 2)` times, even when the server returns a single JSON body. An unfinished empty reply gets the usual waits. For a non-streaming request or a reply left empty after removing `<think>` blocks, the agent asks once more and stops with `stop_reason: "empty"` on a second empty answer.
 
 The return value on LLM failure:
 ```json
