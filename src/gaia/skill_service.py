@@ -45,6 +45,7 @@ from gaia.skills.saves import saves_unasked
 
 _OPERATIONS = {
     "search_skill_hub": {"query"},
+    "check_skill_install": {"name", "version"},
     "install_skill": {"name", "version"},
     "capture_skill": {"source", "name"},
     "remove_skill": {"name"},
@@ -493,14 +494,14 @@ class SkillService(SkillLibraryToolsMixin):
         if "name" in args and args["name"] != args["name"].strip():
             raise ValueError("Skill names must not contain surrounding whitespace")
         if not params["online"] and (
-            method in {"search_skill_hub", "install_skill"}
+            method in {"search_skill_hub", "check_skill_install", "install_skill"}
             or args.get("source", "").strip().startswith(("http://", "https://"))
         ):
             raise PermissionError("Internet access is off")
         # The native client supplies the surface per request. An older caller
         # that omits it must not inherit the previous chat's app wording.
         self.config.surface = params.get("surface", "cli")
-        if method == "install_skill" and params.get("check_only"):
+        if method == "check_skill_install":
             # Asked before the approval card. Nothing is written, and the
             # install after a yes runs every check again.
             result, refusal = hub_install(self, **args, check_only=True)

@@ -1978,8 +1978,6 @@ def test_native_install_checks_a_skill_before_asking(pc, service_python, tmp_pat
     from functools import partial
     from http.server import SimpleHTTPRequestHandler
 
-    from gaia.skills.lock import SkillLock
-
     _, common = pc
     common["env"]["GAIA_SKILL_PYTHON"] = service_python
     common["args"] = ["--no-memory", "--full-access"]
@@ -2025,7 +2023,8 @@ def test_native_install_checks_a_skill_before_asking(pc, service_python, tmp_pat
             server.shutdown()
             thread.join()
     # The install was pinned to the version the card showed.
-    assert SkillLock.load(skills).get("date-format").requested == "1.0.0"
+    lock = json.loads((skills / "skill-lock.json").read_text(encoding="utf-8"))
+    assert lock["skills"]["date-format"]["requested"] == "1.0.0"
 
 
 def test_native_workbook_analysis_uses_selected_sheet_and_workspace(pc, service_python):

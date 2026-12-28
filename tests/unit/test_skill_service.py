@@ -203,28 +203,29 @@ def test_install_check_answers_as_the_install_would_and_writes_nothing(
     _publish(market, "signed-notes", "community")
     _publish(market, "loose-notes", "experimental", unsigned=True)
     before = sorted(market.skills_root.rglob("*"))
-    install = {"online": True, "surface": surface}
-    check = {**install, "check_only": True}
+    online = {"online": True, "surface": surface}
 
     with pytest.raises(PermissionError, match="Internet"):
         packages.dispatch(
-            "install_skill", {**check, "online": False, "args": {"name": "any"}}
+            "check_skill_install", {**online, "online": False, "args": {"name": "any"}}
         )
     args = {"args": {"name": "loose-notes"}}
-    refused = packages.dispatch("install_skill", {**check, **args})
-    installed = packages.dispatch("install_skill", {**install, **args})
+    refused = packages.dispatch("check_skill_install", {**online, **args})
+    installed = packages.dispatch("install_skill", {**online, **args})
     assert refused == {"refused": installed}
     message = refused["refused"]["error"]
     assert refused["refused"]["status"] == "error" and "experimental" in message
     assert ("--allow-experimental" in message) == (surface == "cli")
 
     args = {"args": {"name": "signed-notes", "version": "^1.0"}}
-    assert packages.dispatch("install_skill", {**check, **args}) == {"version": "1.0.0"}
+    assert packages.dispatch("check_skill_install", {**online, **args}) == {
+        "version": "1.0.0"
+    }
     assert sorted(market.skills_root.rglob("*")) == before
 
-    installed = packages.dispatch("install_skill", {**install, **args})
+    installed = packages.dispatch("install_skill", {**online, **args})
     assert installed["status"] == "success"
-    again = packages.dispatch("install_skill", {**check, **args})
+    again = packages.dispatch("check_skill_install", {**online, **args})
     assert "already installed" in again["refused"]["error"]
 
 
@@ -234,8 +235,8 @@ def test_install_check_remembers_a_skill_that_fails_verification(packages, monke
         raise hub.SkillChecksumError("invalid checksum")
 
     monkeypatch.setattr(install, "install_skill", refuse)
-    params = {"args": {"name": "example"}, "online": True, "check_only": True}
-    checked = packages.dispatch("install_skill", params)
+    params = {"args": {"name": "example"}, "online": True}
+    checked = packages.dispatch("check_skill_install", params)
     assert "must not be obtained any other way" in checked["refused"]["error"]
     assert "example" in packages._skills_failed_verification[1]
 

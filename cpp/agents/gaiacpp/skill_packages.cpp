@@ -197,8 +197,13 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
             tool.preview = [host, context, checked](const json& args) {
                 auto params = context();
                 params["args"] = args;
-                params["check_only"] = true;
-                const json found = host->request("install_skill", params);
+                json found;
+                try {
+                    found = host->request("check_skill_install", params);
+                } catch (const ServiceUnansweredError&) {
+                    throw std::runtime_error("GAIA couldn't finish checking this skill, so nothing was installed. "
+                                             "Try again.");
+                }
                 ToolPreview preview;
                 if (found.contains("refused")) {
                     preview.refused = found["refused"];
