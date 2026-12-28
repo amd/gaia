@@ -3,6 +3,7 @@
 """Paired live-model benchmark for gaiacpp. Only the native sidecar runs the agent."""
 
 import argparse
+import ctypes
 import json
 import os
 import random
@@ -15,6 +16,41 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import Request, urlopen
+
+
+def load_sample():
+    """System-wide counters only. Monitor contention without inspecting other sessions."""
+    if os.name != "nt":
+        return {}
+    kernel = ctypes.windll.kernel32
+    idle, system, user = (ctypes.c_uint64() for _ in range(3))
+    if not kernel.GetSystemTimes(
+        ctypes.byref(idle), ctypes.byref(system), ctypes.byref(user)
+    ):
+        raise ctypes.WinError()
+    # MEMORYSTATUSEX begins with length, percent used, total and available bytes.
+    memory = (ctypes.c_uint64 * 8)()
+    memory[0] = ctypes.sizeof(memory)
+    if not kernel.GlobalMemoryStatusEx(ctypes.byref(memory)):
+        raise ctypes.WinError()
+    return dict(
+        total=system.value + user.value, idle=idle.value, free_mib=memory[2] // 1048576
+    )
+
+
+def load_change(before):
+    if not before:
+        return {}
+    after = load_sample()
+    total = after["total"] - before["total"]
+    return dict(
+        system_cpu_pct=(
+            round(100 * (1 - (after["idle"] - before["idle"]) / total), 1)
+            if total > 0
+            else None
+        ),
+        free_mib=min(before["free_mib"], after["free_mib"]),
+    )
 
 
 def check_model(server, expected):
@@ -69,6 +105,10 @@ def sidecar(
         LEMONADE_BASE_URL=server,
         GAIACPP_CONFIG=str(settings),
     )
+    # A saved sidecar now learns local skills by default. A cold control
+    # must opt out explicitly so repeated probes cannot teach one another.
+    if learn is False:
+        env["GAIA_LEARNING"] = "0"
     # Keep the idle reviewer out of the measured requests. Skill tests seed a reviewed edit.
     if tools:
         env["GAIA_LEARNING_IDLE_SECONDS"] = "86400"
@@ -134,6 +174,7 @@ def query(
         {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
     )
     blocked = 0
+    before = load_sample()
     sent = time.perf_counter()
     visible = None
     with urlopen(req, timeout=180) as response:
@@ -189,6 +230,7 @@ def query(
                     event["final_only"] = True
                 if blocked:
                     event["unexpected_approvals"] = blocked
+                event["system_load"] = load_change(before)
                 return event
     raise RuntimeError("The sidecar closed the stream without a final answer.")
 

@@ -700,6 +700,10 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// A pure local answer is possible only on a new, single-text turn.
+    /// The caller handles follow-ups, cancellation, history and final output.
+    virtual std::optional<std::string> localDataAnswer() { return std::nullopt; }
+
     /// A subclass can supply up to two explicitly requested reads or one
     /// read-only helper batch before the first native model call. Rechecked
     /// between reads. No writes, shell or network tools. Use the normal

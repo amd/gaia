@@ -101,6 +101,7 @@ const SETTINGS: SearchEntry[] = [
 
     { label: 'settings.memory.remember', section: 'memory', words: 'settings.search.words.memory' },
     { label: 'settings.memory.dashboard', section: 'memory', also: ['settings.memory.dashboardHint'] },
+    { label: 'settings.memory.learn', section: 'memory', target: '#learning-title', also: ['settings.memory.learnHint'] },
     { label: 'settings.memory.summarize', section: 'memory', target: '#chat-summary-title', also: ['settings.memory.summarizeHint'], words: 'settings.search.words.summarize' },
     { label: 'settings.memory.embedder.label', section: 'memory', target: '#embedder-device', words: 'settings.search.words.embedder' },
 

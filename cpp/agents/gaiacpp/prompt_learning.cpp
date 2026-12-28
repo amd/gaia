@@ -562,8 +562,13 @@ Artifact requestedArtifact(const std::string& request) {
     static const std::regex artifact(
         R"((?:^|[.!?] +)(?:please )?(?:give|return|output|provide) (?:just |only )?(?:valid )?(json|html|csv))"
         R"((?: in (?:the|your) answer)?(?:[.!]|$))", std::regex::icase);
+    static const std::regex single(
+        R"((?:^|[.!?] +)(?:please )?(?:give|return|output|provide) (?:just |only )?(?:a |one )?(?:valid )?json object)"
+        R"((?: in (?:the|your) answer)?(?:[.!]|$))", std::regex::icase);
+    if (request.size() > 2048) return Artifact::None;
+    if (std::regex_search(request, single)) return Artifact::Object;
     std::smatch format;
-    if (request.size() > 2048 || !std::regex_search(request, format, artifact)) return Artifact::None;
+    if (!std::regex_search(request, format, artifact)) return Artifact::None;
     if (detail::lowerAscii(format[1].str()) == "csv") return Artifact::Csv;
     if (detail::lowerAscii(format[1].str()) == "html") {
         static const std::regex table(R"(\b(?:html )?table\b)", std::regex::icase);
@@ -638,7 +643,8 @@ std::string PromptCoach::formatIssue(const std::string& request, const std::stri
     // Once we have requested a correction, an abandoned format may
     // end the conversation but cannot count as a successful repair.
     if ((type == Artifact::Object || type == Artifact::Json) &&
-        (afterReview || (!text.empty() && (text.front() == '{' || text.front() == '[')))) {
+        (afterReview || detail::lowerAscii(text.substr(0, 7)) == "```json" ||
+         (!text.empty() && (text.front() == '{' || text.front() == '[')))) {
         const auto value = json::parse(text, nullptr, false);
         if (value.is_discarded())
             return "The draft does not parse as a single JSON value. Return one valid JSON value with no "
@@ -675,20 +681,26 @@ std::string PromptCoach::outputGuidance(const std::string& request) {
         return "Return the complete HTML table including the opening and closing table tags. Check each row and cell.";
     if (kind == Artifact::Html)
         return "Return just the requested HTML. Check all opening and closing tags.";
-    if (kind == Artifact::Csv)
-        return "Return only CSV with the requested column order. Keep the same number of fields per row. "
-               "Use the current inputs. Do not add a step to save the answer.";
+    if (kind == Artifact::Csv) {
+        static const std::regex header(
+            R"(\bheader ([a-zA-Z_][a-zA-Z0-9_-]{0,24}(?:,[a-zA-Z_][a-zA-Z0-9_-]{0,24}){1,11})(?:[.!]| and |$))",
+            std::regex::icase);
+        std::smatch fields;
+        std::string hint = "Return raw CSV in requested column order. No fences or commentary.";
+        if (std::regex_search(request, fields, header))
+            hint += " First line must be " + fields[1].str() + ".";
+        return hint;
+    }
     if (kind == Artifact::Json || kind == Artifact::Object) {
         static const std::regex boolean(R"(\b(?:boolean|bool)\b)", std::regex::icase);
         std::string note = kind == Artifact::Object
-            ? "Use just the named keys at the top level of one JSON object. No wrappers or extra records. "
-              "Use one value per field unless a collection is requested."
+            ? "Return one raw JSON object. Use just the named keys at the top level. "
+              "Begin with { and end with }. No fences, wrappers or extra records."
             : "Return a single valid JSON value of the requested shape. No Markdown or explanation.";
         if (std::regex_search(request, boolean))
             note += " Check what true would do. A flag for rewriting or removing something the user wants "
                     "preserved must be false.";
-        else
-            note += " Apply each filter before choosing records. Check changed values, units and period rollover.";
+        if (kind == Artifact::Object) note += " No Markdown or explanation.";
         return note;
     }
     if (!allowsPreparation(request)) return {};

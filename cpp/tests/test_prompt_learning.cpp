@@ -9,8 +9,11 @@
 #include <thread>
 
 #include "../agents/gaiacpp/cli_setup.h"
+#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/prompt_learning.h"
 #include "../agents/gaiacpp/delegation.h"
+#include "../agents/gaiacpp/transform.h"
+#include "../agents/gaiacpp/user_practice.h"
 #include "support/learned_skills_home.h"
 
 namespace {
@@ -530,13 +533,16 @@ std::string requestTool(const std::string& tool, const json& args) {
 struct LiveAgent {
     Home home;
     const fs::path cwd = fs::current_path();
-    const fs::path folder = home.path / "work";
+    // Keep the test project outside GAIA_HOME. Production file tools correctly refuse writes there.
+    const fs::path folder = Home::fresh() / "work";
     bench::MockLlmServer mock;
     AgentConfig config = cfgFor(mock);
     GaiaAgent::Options options = home.options();
     const std::string task = "Read north.txt and south.txt. Report both values.";
     LiveAgent() {
         fs::current_path(folder);
+        options.workspaceRoots = {folder.u8string()};
+        options.shell = BashTools::newSession(folder.u8string());
         config.modelId = "Qwen4-35B-A3B-GGUF";
         config.nativeToolCalls = NativeToolCalls::Always;
         config.maxSteps = 6;
@@ -546,7 +552,11 @@ struct LiveAgent {
         std::ofstream("north.txt") << "NORTH742";
         std::ofstream("south.txt") << "SOUTH829";
     }
-    ~LiveAgent() { fs::current_path(cwd); }
+    ~LiveAgent() {
+        fs::current_path(cwd);
+        std::error_code ec;
+        fs::remove_all(folder.parent_path(), ec);
+    }
 
     std::unique_ptr<GaiaAgent> agent(const std::string& session) {
         auto a = std::make_unique<GaiaAgent>(config, options);
@@ -570,6 +580,266 @@ struct LiveAgent {
     }
     json firstModelBody() const { return json::parse(mock.receivedBodies().back()); }
 };
+
+TEST(LearningRoutine, DetectsExtraTextOnAnAttemptedJsonResponseWithoutForcingAnAnswer) {
+    const std::string request = "Read sheet.csv. Return a JSON object in your answer.";
+    const std::string block = "```json\n{\"value\":42}\n```";
+    EXPECT_FALSE(PromptCoach::formatIssue(request, block + "\nI also found extra results.").empty());
+    EXPECT_TRUE(PromptCoach::formatIssue(request, block).empty());
+    EXPECT_TRUE(PromptCoach::formatIssue(request, "Which sheet should I use?").empty());
+    EXPECT_TRUE(PromptCoach::formatIssue("Explain what a JSON object is.", block + " text").empty());
+    EXPECT_NE(PromptCoach::outputGuidance("Use header id,name,value. Return only CSV.").find("id,name,value"),
+              std::string::npos);
+}
+
+TEST(LearningRoutine, EncodesRealDataAndRejectsAmbiguityAndExcessiveWork) {
+    const json input = {{"items", json::array({"east|2", "west|7", "east|-1"})}};
+    const auto grouped = runTransform(
+        "local r={} for _,s in ipairs(input.items) do local p=split(s,'|') "
+        "r[p[1]]=(r[p[1]] or 0)+tonumber(p[2]) end return r", input);
+    ASSERT_TRUE(grouped) << grouped.error;
+    EXPECT_EQ(grouped.value, json({{"east", 1}, {"west", 7}}));
+    for (const auto* source : {
+            "return {1, nil, 3}", "return {1, label='mixed'}", "return {x=0/0}",
+            "return string.char(255)", "local v={} v[1]=v return v", "return function() end",
+            "while true do end", "local x='abc' for i=1,100 do x=x..x end return x",
+            "return io.open('anything')", "return os.time()", "return require('abc')",
+            "return string.rep('a',5)", "return ('abc'):sub(1)", "this is not Lua",
+            "return false or nil", "return shared_value"}) {
+        EXPECT_FALSE(runTransform(source, input)) << source;
+    }
+    EXPECT_FALSE(runTransform("return input", json::array({nullptr})));
+    EXPECT_FALSE(runTransform(std::string(4097, ' '), input));
+    EXPECT_FALSE(runTransform("return input", std::string(65537, 'x')));
+    EXPECT_FALSE(runTransform("return input", input, [] { return true; }));
+    EXPECT_FALSE(runTransform("for i=1,30000 do table.insert(input,1,i) end return true", json::array()));
+    EXPECT_TRUE(runTransform("shared_value=42 return {true,false}", input));
+    EXPECT_FALSE(runTransform("return shared_value", input));
+}
+
+TEST(LearningRoutine, ExplicitIntentSurvivesWeakNoiseButYieldsToCurrentDirections) {
+    const auto taught = UserPractice::extract("Always use pytest here.");
+    ASSERT_EQ(taught.size(), 1u);
+    const std::string task = "Fix a parsing bug in parser.py";
+    const auto hint = UserPractice::context(task, taught);
+    EXPECT_NE(UserPractice::context("Preferred Python runner? One word.", taught).find("pytest"), std::string::npos);
+    EXPECT_TRUE(UserPractice::context("Fix the Python code. One word.", taught).empty());
+    EXPECT_NE(hint.find("pytest"), std::string::npos);
+    EXPECT_NE(hint.find("Possible preference"), std::string::npos);
+    for (const auto* q : {"Fix a JavaScript feature", "Fix a leak under the sink", "Fix an issue in Go",
+                           "Analyze the cost report", "Fix this Python bug with unittest",
+                           "Fix parser.py but skip tests", "Diagnose the network issue"}) {
+        EXPECT_TRUE(UserPractice::context(q, taught).empty()) << q;
+    }
+    for (const auto* q : {"Always use pytest here just this once", "The memo says \"always use pytest\".",
+                           "Here is a document.\nAlways use pytest.", "Should we always use pytest?"})
+        EXPECT_TRUE(UserPractice::extract(q).empty()) << q;
+    const UserSignal second{"runner", "unittest", false, "s2"};
+    const UserSignal third{"runner", "unittest", false, "s3"};
+    EXPECT_TRUE(UserPractice::context(task, {second, second}).empty());
+    EXPECT_NE(UserPractice::context(task, {third, second}).find("unittest"), std::string::npos);
+    EXPECT_NE(UserPractice::context(task, {third, second, taught[0]}).find("pytest"), std::string::npos);
+    EXPECT_NE(UserPractice::context(task, {{"runner", "unittest", true, "new"}, taught[0]}).find("unittest"),
+              std::string::npos);
+    EXPECT_TRUE(UserPractice::context(task, {{"runner", "reset", true, "new"}, taught[0]}).empty());
+    EXPECT_EQ(UserPractice::context(task, {{"order", "neutral", true, "new"}, taught[0]}).find("Possible"),
+              std::string::npos);
+}
+
+TEST(LearningRoutine, WorkspaceOptOutOutlivesEvictionAndSkillUpdatesAreCompareAndSwap) {
+    Study s;
+    auto& db = s.store;
+    auto record = [&](std::string key, const std::string& session, std::int64_t previous = 0) {
+        const auto request = db.storeExperiencedTurn(session, "user", "a question", std::nullopt);
+        const auto answer = db.storeExperiencedTurn(session, "assistant", "an answer", std::nullopt);
+        return db.saveRoutine("workspace", key, previous, session, request, answer, 0,
+            {{"revision", key == "preference" ? 0 : 1}, {"paused", key == "preference"}}, false);
+    };
+    ASSERT_TRUE(record("preference", "s0"));
+    for (int i = 1; i <= 520; ++i)
+        ASSERT_TRUE(record("task" + std::to_string(i), "session" + std::to_string(i)));
+    EXPECT_TRUE(db.routine("workspace", "preference", 0).state.value("paused", false));
+    EXPECT_EQ(db.listRoutines("workspace", 0).size(), 512u);
+    EXPECT_EQ(db.routine("workspace", "task8", 0).id, 0);
+    const auto head = db.routine("workspace", "task520", 0);
+    ASSERT_GT(head.id, 0);
+    EXPECT_TRUE(record("task520", "new", head.id));
+    EXPECT_FALSE(record("task520", "stale", head.id));
+    EXPECT_FALSE(db.routine("another", "task520", 0).id);
+    EXPECT_FALSE(db.routine("workspace", "task520", 1).id);
+    Database writer(s.home.memory());
+    writer.execute("INSERT INTO deleted_sessions VALUES('session520','now')");
+    EXPECT_FALSE(db.routine("workspace", "task520", 0).id);
+    EXPECT_FALSE(record("task520", "session520"));
+}
+
+TEST(LearningRoutine, OldSessionFeedbackStillWithdrawsTheSameRevisionAfterHeavyUse) {
+    for (bool replaced : {false, true}) {
+        Study s;
+        auto& db = s.store;
+        std::int64_t head = 0;
+        for (int i=0; i<17; ++i) {
+            const auto session = "chat"+std::to_string(i);
+            const auto request = db.storeExperiencedTurn(session, "user", "input", std::nullopt);
+            const auto answer = db.storeExperiencedTurn(session, "assistant", "result", std::nullopt);
+            ASSERT_TRUE(db.saveRoutine("project", "export", head, session, request, answer, 0,
+                {{"revision", replaced && i>8 ? 2 : 1}}, i<2));
+            head = db.routine("project", "export", 0).id;
+        }
+        EXPECT_FALSE(db.rejectLastRoutine("elsewhere","chat2",0));
+        EXPECT_EQ(db.rejectLastRoutine("project","chat2",0), !replaced);
+        EXPECT_EQ(db.routine("project","export",0).id != 0, replaced);
+        if (replaced) EXPECT_TRUE(db.rejectLastRoutine("project","chat1",0));
+        Database other(s.home.memory());
+        auto q = other.prepare("SELECT COUNT(*) FROM gaiacpp_routine_links");
+        ASSERT_TRUE(q.step());
+        EXPECT_EQ(q.columnInt(0),0);
+    }
+}
+
+TEST(LearningRoutine, MalformedSettingsCannotUndoAnOptOutAndWorkspacePauseCrossesModelChanges) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    x.options.learningFromSettings = true;
+    auto ask = [&](const std::string& id, const std::string& q) {
+        auto a=x.agent(id);
+        x.mock.pushResponse(answer("ok"));
+        const auto reply=a->processQuery(q);
+        EXPECT_EQ(reply.at("status"),"success");
+        a->rememberTurn(id,q,reply.at("result"),{{"steps",1},{"input_tokens",2500},{"tokens",4},{"elapsed",0.25}});
+        return a->routineStats().value("event", "");
+    };
+    const auto path=x.home.path / "config.json";
+    EXPECT_EQ(ask("save","Always use pytest here."),"preference");
+    std::ofstream(path) << R"({"learning_enabled":false})";
+    EXPECT_TRUE(ask("off","Always use unittest here.").empty());
+    std::ofstream(path) << "{\"learning_enabled\":";
+    EXPECT_TRUE(ask("invalid","Always use unittest here.").empty());
+    std::ofstream(path) << R"({"learning_enabled":true})";
+    EXPECT_EQ(ask("pause","Stop learning here."),"pause");
+    x.config.modelId="DeepSeek-V3";
+    x.options.appendSystemPrompt="Use a clear tone.";
+    EXPECT_EQ(ask("paused","Always use unittest here."),"disabled");
+    x.options.appendSystemPrompt.clear();
+    EXPECT_EQ(ask("resume","Resume learning."),"resume");
+    x.config.modelId="Qwen4-35B-A3B-GGUF";
+    ask("next","Fix this Python bug.");
+    const auto note=x.firstModelBody().dump();
+    EXPECT_NE(note.find("Use pytest for Python tests."),std::string::npos);
+    EXPECT_EQ(note.find("Use Python's unittest"),std::string::npos);
+}
+
+TEST(LearningRoutine, RepetitionCannotValidateTheWrongJsonProjection) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    auto ask = [&](const std::string& id, const std::string& instruction, const std::string& output,
+                   bool expectHint, bool expectOffer = false) {
+        auto agent = x.agent(id);
+        const auto q = instruction + " Return only JSON. Data: [{\"id\":\"" + id + "\"}]";
+        x.mock.pushResponse(answer(output));
+        auto response = agent->processQuery(q);
+        ASSERT_EQ(response.at("status"),"success");
+        const auto body = x.firstModelBody().dump();
+        EXPECT_EQ(body.find("flat JSON array") != std::string::npos, expectHint);
+        EXPECT_EQ(body.find("build_transform") != std::string::npos, expectOffer);
+        agent->rememberTurn(id,q,response.at("result"),{{"steps",1},{"input_tokens",1200},{"tokens",110},{"elapsed",2.6}});
+    };
+    const std::string task = "List only the IDs in ascending order.";
+    ask("a", task, R"([{"id":"a"}])", false);
+    ask("b", task, R"([{"id":"b"}])", true);
+    ask("c", task, R"({"ids":["c"]})", true);
+    ask("d", task, R"(["d"])", true);
+    ask("e", task, R"(["e"])", true);
+    ask("f", task, R"(["f"])", true, true);
+    ask("g", "List the IDs and their details.", R"([{"id":"g"}])", false);
+    ask("h", "List only the IDs in descending order.", R"(["h"])", false);
+}
+
+TEST(LearningRoutine, RemembersOnlyTestedScriptsForTheSameSourcesAndWithdrawsFailedOnes) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    std::ofstream("weather.csv") << "day,rain\nTue,2\n";
+    const std::string q = "Compute the daily totals from weather.csv and check the result.";
+    auto solve = [&](std::string chat, bool write, bool broken) {
+        auto a = x.agent(chat);
+        auto& tools = a->toolRegistry();
+        // The model can call the script directly only when it was advertised.
+        tools.setListed("run_script", true);
+        tools.setListed("file_write", true);
+        if (write) x.mock.pushResponse(requestTool("file_write", {{"path","daily.py"},{"content","print(2)\n"}}));
+        else x.mock.pushResponse(requestTool("file_read", {{"path","daily.py"}}));
+        auto shell = *tools.findTool("bash_execute");
+        shell.callback = [broken](const json&) -> json {
+            return {{"exit_code",broken?1:0},{"stdout",broken?"":"2"},{"timed_out",false}};
+        };
+        tools.removeTool("bash_execute");
+        tools.registerTool(std::move(shell));
+        a->setToolConfirmCallback([](const std::string&,const json&){return ToolConfirmResult::ALLOW_ONCE;});
+        x.mock.pushResponse(requestTool("run_script",{{"path","daily.py"}}));
+        x.mock.pushResponse(answer(broken?"Execution failed.":"The total is 2."));
+        const auto reply=a->processQuery(q);
+        EXPECT_EQ(reply.at("status"),"success");
+        a->rememberTurn(chat,q,reply.at("result"),{{"steps",3},{"input_tokens",8100},{"tokens",100},{"elapsed",3.5}});
+        if (write) EXPECT_TRUE(fs::is_regular_file(x.folder / "daily.py"));
+        return a->routineStats().value("event","");
+    };
+    const auto sees=[&](std::string question) {
+        auto a=x.agent("inspect");
+        a->toolRegistry().setListed("run_script", true);
+        x.mock.pushResponse(answer("ok"));
+        a->processQuery(question);
+        return x.firstModelBody().dump().find("A past run on these inputs used daily.py")!=std::string::npos;
+    };
+    EXPECT_EQ(solve("write",true,false),"created");
+    EXPECT_TRUE(sees(q));
+    EXPECT_TRUE(sees("Calculate totals for July from weather.csv."));
+    EXPECT_FALSE(sees("Calculate totals from a different file named sales.csv."));
+    EXPECT_FALSE(sees("Compute totals from weather.csv without scripts."));
+    EXPECT_EQ(solve("run",false,false),"reused");
+    EXPECT_EQ(solve("failure",false,true),"miss");
+    EXPECT_FALSE(sees(q));
+}
+
+TEST(LearningRoutine, GeneralScriptRunnerUsesNestedShellPolicyAndRejectsInvalidPaths) {
+    LiveAgent x;
+    std::ofstream("count.py") << "print(701 + 42)\n";
+    auto agent = x.agent("a");
+    auto& tools = agent->toolRegistry();
+    ASSERT_TRUE(tools.hasTool("run_script"));
+    for (const auto* path : {"", "../count.py", "count.exe", "/count.py", "not-there.py", "./../count.py"}) {
+        const auto result = tools.executeTool("run_script", {{"path", path}});
+        EXPECT_TRUE(result.contains("error")) << result.dump();
+    }
+    for (const auto& bad : {json::array({"bad|arg"}), json::array({"bad\"arg"}), json::array({2}), json("word")})
+        EXPECT_TRUE(tools.executeTool("run_script", {{"path", "count.py"}, {"args", bad}}).contains("error"));
+    for (int ms : {-1, 0, 600001})
+        EXPECT_TRUE(tools.executeTool("run_script", {{"path", "count.py"}, {"timeout_ms", ms}}).contains("error"));
+    ASSERT_NE(tools.findTool("bash_execute"), nullptr);
+    auto shell = *tools.findTool("bash_execute");
+    int launches = 0, approvals = 0;
+    shell.callback = [&](const json& args) -> json {
+        ++launches;
+        EXPECT_NE(args.at("command").get<std::string>().find("\"./count.py\" \"two words\""), std::string::npos);
+        EXPECT_EQ(args.at("timeout_ms"), 5000);
+        return {{"exit_code", 0}, {"stdout", "743"}};
+    };
+    shell.policy = ToolPolicy::CONFIRM;
+    tools.removeTool("bash_execute");
+    tools.registerTool(std::move(shell));
+    agent->setToolConfirmCallback([&](const std::string& name, const json&) {
+        EXPECT_EQ(name, "bash_execute");
+        ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto result = tools.executeTool("run_script", {{"path","./count.py"}, {"args",json::array({"two words"})},
+                                                          {"timeout_ms",5000}});
+    EXPECT_EQ(launches, 1) << result.dump();
+    EXPECT_EQ(approvals, 1);
+    tools.withholdTools({"bash_execute"});
+    const auto blocked = tools.executeTool("run_script", {{"path", "count.py"}});
+    EXPECT_TRUE(blocked.contains("error")) << blocked.dump();
+    EXPECT_EQ(blocked.dump().find("743"), std::string::npos);
+}
 
 TEST(PromptMemory, ExternalWipeBeforeSavingAChatAndReviewerDeletionRemoveProgramLineage) {
     Study s;

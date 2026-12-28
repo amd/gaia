@@ -5172,7 +5172,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         msg.role = MessageRole::TOOL;
         msg.name = document ? call.name : name;
         msg.toolCallId = std::move(id);
-        msg.content = toolResultForModel(*msg.name, document ? call.args : args, result, cfg);
+        // A prepared, whole-file reply in a read-only tool set needs no
+        // edit anchor. Keep the full receipt for verification, paging and
+        // logging. Leave partial reads, failures and all extra advice intact.
+        if (call.step == 0 && name == "file_read" && call.executed && call.ok() &&
+            result.contains("content") && result.contains("truncated") && result["truncated"] == false &&
+            !tools_.isEnabled("file_edit") && !tools_.isEnabled("file_write") &&
+            turnRequest_.find("hash") == std::string::npos && turnRequest_.find("line") == std::string::npos) {
+            auto compact = result;
+            compact.erase("content_hash");
+            compact.erase("lines");
+            compact.erase("truncated");
+            msg.content = toolResultForModel(name, args, compact, cfg);
+        } else {
+            msg.content = toolResultForModel(*msg.name, document ? call.args : args, result, cfg);
+        }
         const bool readLines = call.executed && call.ok() && (call.name == "file_read" || call.name == "bash_execute") &&
                                fileReads.record(call.name, call.args, result, call.readPath, messages.size(), msg,
                                                 resultCharLimit(*msg.name, cfg));
@@ -6212,6 +6226,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             acceptingFollowups_ = false;
         }
 
+        if (!stepsTaken && !turnStart && !newInput && !turnHadFollowup_ && !hasTurnMaterial_ &&
+            userMessages.size() == 1 && !userMessages.front().parts && eventTurn.taken.empty()) {
+            if (const auto local = localDataAnswer(); local && !local->empty()) {
+                if (stopRequested()) {
+                    halt(true);
+                    break;
+                }
+                if (drainFollowupsOrSeal(messages, true)) {
+                    originalRequest = false;
+                    firstReplyDone = false;
+                    clearReads();
+                    continue;
+                }
+                finalAnswer = *local;
+                Message reply;
+                reply.role = MessageRole::ASSISTANT;
+                reply.content = finalAnswer;
+                messages.push_back(std::move(reply));
+                console_->printFinalAnswer(finalAnswer, totalUsage);
+                break;
+            }
+        }
         // Like the automatic plan, seed real tool messages. A new follow-up
         // supersedes the original request. Never count dispatch as inference.
         if (!stepsTaken && cfg.useNativeToolCalls() && !hasTurnMaterial_ && messages.size() == beforeDrain &&

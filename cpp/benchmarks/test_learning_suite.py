@@ -85,7 +85,11 @@ class Evaluation(unittest.TestCase):
                     )
 
                 if should_return:
-                    self.assertEqual(event, trial())
+                    measured = trial()
+                    self.assertEqual(
+                        set(measured.pop("system_load")), {"system_cpu_pct", "free_mib"}
+                    )
+                    self.assertEqual(event, measured)
                 else:
                     with self.assertRaises(RuntimeError):
                         trial()

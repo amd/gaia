@@ -138,6 +138,7 @@ def measure(agent, folder, case, row):
             first_input=first.get("prompt_tokens"),
             first_cached=first.get("cached_tokens"),
             wall=wall,
+            system_load=event.get("system_load", {}),
             learning=learning,
         )
     except (RuntimeError, OSError, KeyError) as exc:

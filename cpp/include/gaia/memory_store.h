@@ -49,6 +49,24 @@ struct GAIA_API MemoryClearCounts {
     std::int64_t conversations = 0;
 };
 
+/// A typed signal from a user turn. Never store raw instructions here.
+struct UserSignal {
+    std::string slot, choice;
+    bool direct = false;
+    std::string session;
+};
+
+/// Snapshot of one workspace-local learned skill. Prior answers are loaded
+/// by reference for local replay only. They never form part of the skill.
+struct RoutineSnapshot {
+    std::int64_t id = 0;
+    json state = json::object();
+    struct Example {
+        std::string session, request, answer;
+    };
+    std::vector<Example> examples;
+};
+
 /// One stored conversation turn.
 struct GAIA_API ConversationTurn {
     std::int64_t id = 0;
@@ -184,6 +202,18 @@ public:
     bool recordPromptTrial(const std::string& scope, const std::string& session, std::int64_t epoch,
                            const PromptTrial& trial, const std::function<PromptDecision(const PromptHistory&)>& decide);
     bool retirePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch, const std::string& reason);
+
+    std::vector<UserSignal> userSignals(const std::string& scope, std::int64_t epoch);
+    bool saveUserSignals(const std::string& scope, std::int64_t epoch, const std::string& session,
+                         std::int64_t request, const std::vector<UserSignal>& signals);
+
+    /// A key is the digest of the operation, input shape and output contract.
+    RoutineSnapshot routine(const std::string& scope, const std::string& key, std::int64_t epoch);
+    bool saveRoutine(const std::string& scope, const std::string& key, std::int64_t expected,
+                     const std::string& session, std::int64_t request, std::int64_t answer,
+                     std::int64_t epoch, const json& state, bool example);
+    bool rejectLastRoutine(const std::string& scope, const std::string& session, std::int64_t epoch);
+    json listRoutines(const std::string& scope, std::int64_t epoch);
 
     /// Locally reviewed pure programs. A missing name lists the current heads.
     json learnedPrograms(const std::string& scope, const std::string& name, std::int64_t epoch);

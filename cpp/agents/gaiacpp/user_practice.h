@@ -1,0 +1,19 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <gaia/memory_store.h>
+
+namespace gaia {
+
+// The templates below belong to the application. A preference changes how an
+// authorized task is approached. It can never authorize another task or tool.
+struct UserPractice {
+    static std::vector<UserSignal> extract(const std::string& request);
+    static std::string context(const std::string& request, const std::vector<UserSignal>& newestFirst,
+                               bool inspect = false);
+    static bool inspecting(const std::string& request);
+};
+
+}  // namespace gaia

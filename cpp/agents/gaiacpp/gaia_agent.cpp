@@ -108,6 +108,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
+    refreshLearningPolicy();
     setPinsConversationSlot(true);
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
@@ -442,7 +443,15 @@ void GaiaAgent::saveTurnForSearch(const std::string& sessionId, const std::strin
     }
     const auto turn = memory_->storeExperiencedTurn(sessionId, "user", request, trace, experienceEpoch_, pin);
     if (!turn) return;
-    memory_->storeExperiencedTurn(sessionId, "assistant", answer, std::nullopt, experienceEpoch_);
+    const auto savedAnswer = memory_->storeExperiencedTurn(sessionId, "assistant", answer, std::nullopt, experienceEpoch_);
+    if (savedAnswer && sessionId == memorySessionId_ && request == routineText_ &&
+        (!routine_.key.empty() || !routine_.signals.empty())) {
+        try {
+            finishRoutine(turn, savedAnswer, answer, usage, complete && formatOk && !answer.empty());
+        } catch (const std::exception& e) {
+            std::cerr << "learning: could not save automatic skill: " << e.what() << std::endl;
+        }
+    }
     if (experienceEpoch_ && request == turnRequest() && sessionId == memorySessionId_) {
         promptTurn_.savedTurn = turn;
         promptTurn_.completed = complete && !answer.empty() && formatOk;
@@ -492,7 +501,26 @@ bool dynamicToolsEnabled() {
 
 }  // namespace
 
+void GaiaAgent::refreshLearningPolicy() {
+    learningEnabled_ = true;
+    learningPaused_ = false;
+    if (!options_.learningFromSettings) return;
+    bool valid = false;
+    const auto settings = readGaiaConfig(valid);
+    if (!valid) {
+        learningEnabled_ = false;
+        std::cerr << "learning: settings unreadable, disabled for this turn." << std::endl;
+        return;
+    }
+    const auto enabled = settings.find("learning_enabled");
+    if (enabled == settings.end()) return;
+    learningEnabled_ = enabled->is_boolean() && enabled->get<bool>();
+    if (!enabled->is_boolean())
+        std::cerr << "learning: learning_enabled must be a boolean. Learning is off." << std::endl;
+}
+
 bool GaiaAgent::learnedSkillsApply() const {
+    if (!learningEnabled_ || learningPaused_) return false;
     if (!options_.learnedSkills || !memory_ || memoryOff() || memoryPrivate()) return false;
     return !enabledValue(setting(Setting::NoLearnedSkills));
 }
@@ -545,6 +573,13 @@ static bool supportsAdaptiveLearning(const AgentConfig& cfg) {
         "deepseek-v4-flash", "deepseek-v4-flash-0731", "deepseek-v4-pro",
         "deepseek-v4p1-flash", "deepseek-v4p1-flash-1214"};
     return eligible.count(id) != 0;
+}
+
+bool GaiaAgent::routineAllowed() const {
+    return options_.autoSkills && skills_ && learnedSkillsApply() && !config().compactFeatures() &&
+           supportsAdaptiveLearning(config()) && !fastMode() && !options_.unattended &&
+           !(unattendedCheck_ && unattendedCheck_()) && projectContext_->prompt().empty() &&
+           options_.answerSchema.empty() && options_.appendSystemPrompt.empty();
 }
 
 bool GaiaAgent::learningAllowed() const {
@@ -619,7 +654,7 @@ std::optional<TurnExperience> GaiaAgent::observation(const std::string& request)
         return std::nullopt;
     const auto& workspace = experienceWorkspace_;
     if (workspace != sectionDigest(workingFolder())) return std::nullopt;
-    const auto preference = Experience::preference(request);
+    const auto preference = options_.autoSkills ? std::string{} : Experience::preference(request);
     if (!preference.empty()) return TurnExperience{workspace, "style", preference, *experienceEpoch_};
     const auto topic = Experience::topic(request);
     if (topic.empty()) return std::nullopt;
@@ -660,7 +695,7 @@ std::string GaiaAgent::experienceContext() const {
     std::string context;
     if (*experienceEpoch_ != memory_->eraseCount() || experienceWorkspace_ != sectionDigest(workingFolder())) return {};
     const auto style = memory_->recentTraces(experienceWorkspace_, "style");
-    const auto hint = style.empty() || !Experience::preference(turnRequest()).empty()
+    const auto hint = options_.autoSkills || style.empty() || !Experience::preference(turnRequest()).empty()
                           ? ""
                           : Experience::styleHint(style.front().pattern);
     if (!hint.empty()) context += "\nSaved response preference: " + hint;
@@ -676,7 +711,11 @@ std::string GaiaAgent::experienceContext() const {
                        "call, one helper per assigned path. Check the returned evidence before replying.";
         }
     }
-    if (promptTurn_.nativeRecipe) return context;
+    // When a verified plan is already preparing these files the model
+    // needs neither a second read instruction nor a second plan.
+    if (promptTurn_.nativeRecipe || (promptTurn_.active.id && usesLearnedActions() &&
+        (promptTurn_.profile == "reads" || promptTurn_.profile == "tables") &&
+        !PromptCoach::requestedReads(turnRequest()).empty())) return context;
     const auto hintTool = Experience::format(offeredSteps_) == "file_search file_read" ? "find_and_read"
                                                                                     : "run_learned_workflow";
     const auto plan = Experience::guidance(offeredSteps_, avoidDuplicates_, bundleSteps_ && tools().isEnabled(hintTool));
@@ -1457,6 +1496,7 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(std::move(list));
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
+    if (!fastMode() && toolRegistry().hasTool("bash_execute")) registerScriptRunner();
     toolRegistry().registerTool(sleepTool([this] {
         const auto left = turnTimeLeft(/*reserveAnswer=*/true);
         return isCancelled() || (left && *left <= std::chrono::steady_clock::duration::zero());
@@ -1701,6 +1741,7 @@ void GaiaAgent::registerTools() {
             [this] { return !memoryOff() && !memoryPrivate(); });
     }
     if (options_.learning && skills_ && memory_) registerLearningTools();
+    if (options_.autoSkills && skills_ && memory_) registerRoutineTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
     toolRegistry().registerTool(checkCliSetupTool());
     if (skills_ && options_.skills && options_.desktop && !options_.unattended) {
@@ -3495,6 +3536,23 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserComman
 }
 
 void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
+    refreshLearningPolicy();
+    routineText_.clear();
+    if (options_.autoSkills && userMessages.size() == 1 && !userMessages.front().parts &&
+        userMessages.front().content.size() <= 65536) routineText_ = userMessages.front().content;
+    // Resolve a workspace pause before slash commands or a learned skill
+    // can contribute text. Keep the same erase generation for the entire turn.
+    turnEraseCount_.reset();
+    routine_ = {};
+    if (memory_ && !memoryOff() && !memoryPrivate()) {
+        try {
+            turnEraseCount_ = memory_->eraseCount();
+            selectRoutinePolicy();
+        } catch (const std::exception& e) {
+            learningPaused_ = true;
+            std::cerr << "gaiacpp: could not check learning policy: " << e.what() << std::endl;
+        }
+    }
     if (fastMode()) return;
     // Before interpreting slash commands or loading skills, check the
     // current chat's folder rather than the process's last working folder.
@@ -3745,6 +3803,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         }
     }
     coachLoop(name, args, result);
+    adviseRoutine(name, result);
     // Nested search/read results precede the outer result. Keep the schema stable
     // for the final answer on success, but expose individual tools for recovery.
     if (preferFindRead_ && name != "file_search" && name != "file_read" &&
@@ -4090,6 +4149,7 @@ void GaiaAgent::prepareWatchedDocuments(std::vector<Message>* active) {
 }
 
 void GaiaAgent::prepareTurnHistory(std::vector<Message>& history) {
+    routineFresh_ = history.empty();
     if (!preparedWatches_) prepareWatchedDocuments(&history);
     preparedWatches_ = false;
 }
@@ -4165,7 +4225,6 @@ void GaiaAgent::onTurnStart() {
     bundleSteps_ = false;
     avoidDuplicates_ = false;
     experienceEpoch_.reset();
-    turnEraseCount_.reset();
     // The prompt names this folder, and another GAIA process on the project may have removed it.
     if (!scratchDir_.empty()) {
         try {
@@ -4174,14 +4233,7 @@ void GaiaAgent::onTurnStart() {
             std::cerr << "gaiacpp: " << e.what() << std::endl;
         }
     }
-    if (memory_ && !memoryOff() && !memoryPrivate()) {
-        try {
-            turnEraseCount_ = memory_->eraseCount();
-            if (experienceAllowed()) experienceEpoch_ = turnEraseCount_;
-        } catch (const std::exception& e) {
-            std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
-        }
-    }
+    if (turnEraseCount_ && experienceAllowed()) experienceEpoch_ = turnEraseCount_;
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     if (searchPatience_) {
@@ -4289,6 +4341,7 @@ void GaiaAgent::onTurnStart() {
         rebuildSystemPrompt();
     }
     beginPromptLearning();
+    beginRoutine();
     if (!skillWasAvailable && promptTurn_.profile == "skills") promptTurn_.flags |= PromptTrial::Manual;
     // Adding a composed tool and hiding its parts can invalidate the
     // provider's whole cached prefix. With a verified plan we already know
@@ -4504,11 +4557,26 @@ std::string GaiaAgent::turnContext() const {
     }
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
-    std::string context = note + "Current time: " + current;
-    if (zone[0] != '\0') context += std::string(", ") + zone;
+    // A fully specified, fresh read has no need for a second inventory
+    // of the same files. Keep dates for time-sensitive queries and retain
+    // all warnings, workspace grants and other contextual advice.
+    static const std::regex temporal(R"(\b(today|now|yesterday|tomorrow|ago|current|last|this week|time|days?|date|month|year|recent|due|deadline|overdue|newest|age|latest)\b)", std::regex::icase);
+    const bool standalone = options_.autoSkills &&
+        (promptTurn_.profile == "reads" || promptTurn_.profile == "tables") &&
+        promptTurn_.active.id && usesLearnedActions() && turnUsesNativeTools() &&
+        !hasTurnMaterial() && routineFresh_ && documents.empty() && !promptTurn_.corrected &&
+        (note.empty() || (note.rfind(kFolderHolds, 0) == 0 && note.find('\n') == note.size() - 1)) &&
+        !PromptCoach::requestedReads(turnRequest()).empty() && !std::regex_search(turnRequest(), temporal) &&
+        tools().isEnabled("file_read") && tools().isListed("file_read") && !tools().isWithheld("file_read");
+    std::string context;
+    if (!standalone) {
+        context = note + "Current time: " + current;
+        if (zone[0] != '\0') context += std::string(", ") + zone;
+    }
     if (!documents.empty()) context += "\n" + documents;
     if (fastMode()) return context;
     context += skillMatchNote_;
+    context += routineContext();
     context += capabilityNote();
     if (promptTurn_.corrected)
         context += "\nThe learned workflow behind the previous answer was rolled back. Recheck disputed facts.";
@@ -12443,7 +12511,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     }
     // Only a successful learned read can request the other formatting repair.
     // No re-reading or new facts.
-    if (!factsOnly && notes.empty() && promptTurn_.profile == "reads" && promptTurn_.active.id &&
+    if (!factsOnly && notes.empty() && (promptTurn_.profile == "reads" || promptTurn_.profile == "tables") &&
+        promptTurn_.active.id &&
         promptTurn_.advised && options_.answerSchema.empty() && !calls.empty() &&
         std::all_of(calls.begin(), calls.end(), [](const auto& c) {
             return c.name == "file_read" && c.executed && c.ok();

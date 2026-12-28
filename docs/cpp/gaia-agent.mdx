@@ -344,13 +344,21 @@ A manifest that can't be read, a set it doesn't declare, or a required skill tha
 
 Previously approved corrections stay in the shared memory file. `gaiacpp` applies them when it loads a skill, leaving `SKILL.md` unchanged. `load_skill` reports how many took effect as `learned_changes`. `gaiacpp` reads the corrections each time it builds its prompt, so one approved mid-chat applies from the next step. A correction whose section has since changed in the skill is skipped and the text as written is used; the log says which one and why. Skills run as written, with no corrections, under `--no-learned-skills` or `GAIA_NO_LEARNED_SKILLS=1`, with `--no-memory`, and in a chat whose memory is off or private. `gaia skill deltas <skill>` lists them.
 
-#### Learning (off by default)
+#### Running a project script
 
-Adaptive learning is opt-in and restricted to supported Qwen4, DeepSeek and explicitly approved cloud model IDs. Unknown models remain disabled even with the full feature tier. The [eligibility and authoring guide](/plans/gaiacpp-learning) describes the limits. The agent can propose, test, revise and remove small integer calculation programs through `edit_learned_tool`. Each change needs a separate review. Use `learned_tool` to inspect or execute an approved version with fresh inputs.
+Use `run_script` for a Python, Node.js, Bash, Ruby or PowerShell file in the current shell folder. Gaia can write a file, run it on a small input, check the result, edit it and run the same file again. The runner accepts a relative path, optional literal arguments and an optional timeout in milliseconds. Shell permissions and workspace restrictions still apply. A shell script can change files. It is separate from the restricted data transforms learned automatically on recurring JSON requests.
+
+#### Learning in saved chats
+
+Adaptive learning is enabled by default for eligible saved chats on supported Qwen4, DeepSeek and explicitly approved cloud models. Unknown models remain disabled even with the full feature tier. The [eligibility and authoring guide](/plans/gaiacpp-learning) describes the limits. The agent can propose, test, revise and remove small integer calculation programs through `edit_learned_tool`. Each change needs a separate review. Use `learned_tool` to inspect or execute an approved version with fresh inputs.
 
 Workflow learning requires an attended, non-private chat with skills and memory enabled. Fast mode and active project instructions disable it. Use a working folder with no project instructions for the example below.
 
-With `--learning` or `GAIA_LEARNING=1` the native sidecar can reuse evidence from previous chats in the same working folder. Two independent verified examples can earn a small workflow instruction and a read-only shortcut. For example, the next request to read two named files can gather both before the first model call. It reads the current files under ordinary permissions. A helper can learn which evidence to return, and repeated reads or missing passages can change what Gaia tries next within the same turn.
+Choose **Settings → Memory → Learn from experience** to turn it off. For a whole service, start it with `--no-learning` or `GAIA_LEARNING=0`. “Stop learning here” pauses a workspace. “Resume learning” restores it. Explicit service flags take precedence over the saved setting.
+
+For example, “Always use pytest here” can guide another Python task after a restart. A one-off exception leaves the preference intact. “Undo my last preference” restores the earlier choice. Ask “Rank my skills by reliability” to see the evidence behind the most useful routines. The [plain-language guide](/plans/gaiacpp-learning) explains what can generalize and what is stored locally.
+
+The native sidecar can reuse evidence from previous chats in the same working folder. Two independent verified examples can earn a small workflow instruction and a read-only shortcut. For example, the next request to read two named files can gather both before the first model call. It reads the current files under ordinary permissions. A helper can learn which evidence to return, and repeated reads or missing passages can change what Gaia tries next within the same turn.
 
 An explicit request such as “Load the morning-brief skill to draft my notes.” can earn a shortcut in later chats. Gaia loads the current instructions, including approved corrections, through the ordinary skill loader. It can remind itself when it loads the same skill twice. The shortcut excludes project skills and skills that supply tools or declare permissions or required tools. A named file lookup can keep the same tool list and reuse the model’s prefix cache by running the search and the checked read in sequence.
 

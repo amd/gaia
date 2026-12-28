@@ -550,6 +550,26 @@ endif()
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
 if(GAIA_BUILD_GAIA_AGENT OR GAIA_BUILD_TESTS)
+    # Private, text-only interpreter for learned transforms. No package loader,
+    # OS, I/O or debug library. Compile as C++ so protected Lua errors unwind
+    # C++ guards. Nothing from Lua is exposed by the installed SDK.
+    FetchContent_Declare(gaia_lua
+        URL https://www.lua.org/ftp/lua-5.4.9.tar.gz
+        URL_HASH SHA256=2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6
+    )
+    FetchContent_MakeAvailable(gaia_lua)
+    set(_transform_sources)
+    foreach(_unit lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject
+                  lopcodes lparser lstate lstring ltable ltm lundump lvm lzio
+                  lauxlib lbaselib lmathlib lstrlib ltablib)
+        list(APPEND _transform_sources "${gaia_lua_SOURCE_DIR}/src/${_unit}.c")
+    endforeach()
+    set_source_files_properties(${_transform_sources} PROPERTIES LANGUAGE CXX)
+    add_library(gaiacpp_transform STATIC ${_transform_sources} agents/gaiacpp/transform.cpp)
+    target_compile_features(gaiacpp_transform PRIVATE cxx_std_17)
+    target_include_directories(gaiacpp_transform PRIVATE "${gaia_lua_SOURCE_DIR}/src")
+    target_link_libraries(gaiacpp_transform PRIVATE nlohmann_json::nlohmann_json)
+
     # GAIA's voice rules: the Python agent's always-on gaia-voice skill, compiled in.
     set(GAIA_VOICE_SKILL "${CMAKE_CURRENT_SOURCE_DIR}/../hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md")
     if(NOT EXISTS "${GAIA_VOICE_SKILL}")
@@ -582,6 +602,9 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/prompt_learning.cpp
         agents/gaiacpp/learned_table.cpp
         agents/gaiacpp/learned_program.cpp
+        agents/gaiacpp/routine.cpp
+        agents/gaiacpp/script_runner.cpp
+        agents/gaiacpp/user_practice.cpp
         agents/gaiacpp/prompt_agent.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
@@ -654,7 +677,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         set(GAIA_MIN_LEMONADE_VERSION "2026.44.1" CACHE STRING "Minimum Lemonade Server version gaiacpp requires")
     endif()
     target_compile_definitions(gaiacpp PRIVATE GAIA_MIN_LEMONADE_VERSION="${GAIA_MIN_LEMONADE_VERSION}")
-    target_link_libraries(gaiacpp PRIVATE gaia::gaia_core gaiacpp_voice)
+    target_link_libraries(gaiacpp PRIVATE gaia::gaia_core gaiacpp_voice gaiacpp_transform)
     if(httplib_FOUND)
         target_link_libraries(gaiacpp PRIVATE httplib::httplib)
     else()
@@ -790,6 +813,9 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/prompt_learning.cpp
         agents/gaiacpp/learned_table.cpp
         agents/gaiacpp/learned_program.cpp
+        agents/gaiacpp/routine.cpp
+        agents/gaiacpp/script_runner.cpp
+        agents/gaiacpp/user_practice.cpp
         agents/gaiacpp/prompt_agent.cpp
         agents/gaiacpp/embedded_skills.cpp
         agents/gaiacpp/bash_tools.cpp
@@ -863,6 +889,7 @@ if(GAIA_BUILD_TESTS)
     target_link_libraries(tests_mock PRIVATE
         gaia::gaia_core
         gaiacpp_voice
+        gaiacpp_transform
         gaia::gaia_testing
         GTest::gtest_main
         GTest::gmock

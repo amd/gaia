@@ -503,6 +503,7 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    learning_enabled: bool = True
     history_compaction: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"

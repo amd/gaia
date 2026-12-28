@@ -1477,6 +1477,256 @@ bool MemoryStore::recordPromptTrial(const std::string& scope, const std::string&
     return true;
 }
 
+std::vector<UserSignal> MemoryStore::userSignals(const std::string& scope, std::int64_t epoch) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_);
+    std::vector<UserSignal> result;
+    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_user_signals")) return result;
+    // At most six corrections and two incidental signals for each of
+    // fifteen slots. Busy style history must not obscure a runner choice.
+    auto q = db_->prepare("SELECT slot,choice,direct,session FROM gaiacpp_user_signals "
+                          "WHERE scope=? ORDER BY request DESC LIMIT 128");
+    q.bindAll(scope);
+    while (q.step())
+        result.push_back({q.columnText(0), q.columnText(1), q.columnInt(2) != 0, q.columnText(3)});
+    tx.commit();
+    return result;
+}
+
+bool MemoryStore::saveUserSignals(const std::string& scope, std::int64_t epoch, const std::string& session,
+                                  std::int64_t request, const std::vector<UserSignal>& signals) {
+    if (scope.empty() || !request || session.empty() || signals.empty() || signals.size() > 4) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch) return false;
+    auto live = db_->prepare("SELECT 1 FROM conversations WHERE id=? AND session_id=? AND role='user' "
+                             "AND NOT EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id=?)");
+    if (!live.bindAll(request, session, session).step()) return false;
+    if (!db_->tableExists("gaiacpp_user_signals")) {
+        db_->execute(R"SQL(
+            CREATE TABLE gaiacpp_user_signals (
+                request INTEGER NOT NULL, session TEXT NOT NULL, scope TEXT NOT NULL,
+                slot TEXT NOT NULL, choice TEXT NOT NULL, direct INTEGER NOT NULL,
+                PRIMARY KEY(request,slot)
+            );
+            CREATE INDEX signal_history ON gaiacpp_user_signals(scope,request DESC);
+            CREATE INDEX signal_sources ON gaiacpp_user_signals(session);
+            CREATE TRIGGER signal_forgotten AFTER DELETE ON conversations BEGIN
+                DELETE FROM gaiacpp_user_signals WHERE request=OLD.id;
+            END;
+            CREATE TRIGGER signal_session AFTER INSERT ON deleted_sessions BEGIN
+                DELETE FROM gaiacpp_user_signals WHERE session=NEW.session_id;
+            END;
+            CREATE TRIGGER signal_generation AFTER UPDATE OF value ON meta
+                WHEN NEW.key='erase_count' AND OLD.value IS NOT NEW.value BEGIN DELETE FROM gaiacpp_user_signals; END;
+            CREATE TRIGGER signal_reset AFTER INSERT ON meta
+                WHEN NEW.key='erase_count' BEGIN DELETE FROM gaiacpp_user_signals; END;
+        )SQL");
+    }
+    for (const auto& s : signals) {
+        if (s.slot.empty() || s.slot.size() > 32 || s.choice.size() > 32) return false;
+        // Turn order, never completion order, decides which instruction is newer.
+        if (s.slot == "undo") {
+            db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND request=("
+                         "SELECT MAX(request) FROM gaiacpp_user_signals WHERE scope=? AND request<?)")
+                .bindAll(scope, scope, request).execute();
+            continue;
+        }
+        if (s.choice == "reset") {
+            db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND (slot=? OR ?='all') AND request<?")
+                .bindAll(scope, s.slot, s.slot, request).execute();
+        }
+        // A reset is a barrier for an older turn that finishes after the reset.
+        db_->prepare("INSERT OR IGNORE INTO gaiacpp_user_signals VALUES(?,?,?,?,?,?)")
+            .bindAll(request, session, scope, s.slot, s.choice, int(s.direct)).execute();
+        db_->prepare("DELETE FROM gaiacpp_user_signals WHERE scope=? AND slot=? AND request IN ("
+                     "SELECT request FROM gaiacpp_user_signals WHERE scope=? AND slot=? AND direct=? "
+                     "ORDER BY request DESC LIMIT -1 OFFSET ?)")
+            .bindAll(scope, s.slot, scope, s.slot, int(s.direct), s.direct ? 6 : 2).execute();
+    }
+    tx.commit();
+    return true;
+}
+
+namespace {
+void createRoutineJournal(Database& db) {
+    if (db.tableExists("gaiacpp_routines")) return;
+    db.execute(R"SQL(
+        CREATE TABLE gaiacpp_routines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scope TEXT NOT NULL, task TEXT NOT NULL, state TEXT NOT NULL,
+            request INTEGER UNIQUE NOT NULL, answer INTEGER NOT NULL,
+            session TEXT NOT NULL, example INTEGER NOT NULL, revision INTEGER NOT NULL
+        );
+        CREATE INDEX routine_heads ON gaiacpp_routines(scope,task,id DESC);
+        CREATE INDEX routine_sessions ON gaiacpp_routines(session);
+        CREATE INDEX routine_answers ON gaiacpp_routines(answer);
+        CREATE TRIGGER routine_source_delete AFTER DELETE ON conversations BEGIN
+            DELETE FROM gaiacpp_routines WHERE (scope,task) IN
+                (SELECT scope,task FROM gaiacpp_routines WHERE request=OLD.id OR answer=OLD.id);
+        END;
+        CREATE TRIGGER routine_session_delete AFTER INSERT ON deleted_sessions BEGIN
+            DELETE FROM gaiacpp_routines WHERE (scope,task) IN
+                (SELECT scope,task FROM gaiacpp_routines WHERE session=NEW.session_id);
+        END;
+        CREATE TRIGGER routine_generation AFTER UPDATE OF value ON meta
+            WHEN NEW.key='erase_count' AND OLD.value IS NOT NEW.value BEGIN DELETE FROM gaiacpp_routines; END;
+        CREATE TRIGGER routine_generation_insert AFTER INSERT ON meta
+            WHEN NEW.key='erase_count' BEGIN DELETE FROM gaiacpp_routines; END;
+    )SQL");
+}
+
+// One small pointer per chat with recent skill use. Full snapshots still
+// age out after eight uses. A correction follows this pointer back to the
+// original training lineage, never a newer replacement with the same key.
+void createRoutineLinks(Database& db) {
+    if (db.tableExists("gaiacpp_routine_links")) return;
+    db.execute(R"SQL(
+        CREATE TABLE gaiacpp_routine_links(
+            request INTEGER PRIMARY KEY, answer INTEGER NOT NULL,
+            anchor INTEGER NOT NULL, revision INTEGER NOT NULL);
+        CREATE INDEX routine_link_anchor ON gaiacpp_routine_links(anchor);
+        CREATE INDEX routine_link_answer ON gaiacpp_routine_links(answer);
+        CREATE TRIGGER routine_link_deleted AFTER DELETE ON gaiacpp_routines BEGIN
+            DELETE FROM gaiacpp_routine_links WHERE anchor=OLD.id;
+        END;
+        CREATE TRIGGER routine_link_forgotten AFTER DELETE ON conversations BEGIN
+            DELETE FROM gaiacpp_routine_links WHERE request=OLD.id OR answer=OLD.id;
+        END;
+        CREATE TRIGGER routine_link_tombstoned AFTER INSERT ON deleted_sessions BEGIN
+            DELETE FROM gaiacpp_routine_links WHERE request IN
+                (SELECT id FROM conversations WHERE session_id=NEW.session_id);
+        END;
+    )SQL");
+}
+
+std::int64_t routineHead(Database& db, const std::string& scope, const std::string& key) {
+    auto q = db.prepare("SELECT id FROM gaiacpp_routines WHERE scope=? AND task=? ORDER BY id DESC LIMIT 1");
+    return q.bindAll(scope, key).step() ? q.columnInt64(0) : 0;
+}
+}  // namespace
+
+RoutineSnapshot MemoryStore::routine(const std::string& scope, const std::string& key, std::int64_t epoch) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_);
+    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_routines")) return {};
+    RoutineSnapshot out;
+    auto q = db_->prepare("SELECT id,state FROM gaiacpp_routines WHERE scope=? AND task=? ORDER BY id DESC LIMIT 1");
+    if (!q.bindAll(scope, key).step()) return {};
+    out.id = q.columnInt64(0);
+    out.state = json::parse(q.columnText(1));
+    auto samples = db_->prepare(
+        "SELECT r.session,u.content,a.content FROM gaiacpp_routines r "
+        "JOIN conversations u ON r.request=u.id JOIN conversations a ON r.answer=a.id "
+        "WHERE r.scope=? AND r.task=? AND r.example=1 AND r.request>=? ORDER BY r.id DESC LIMIT ?");
+    samples.bindAll(scope, key, out.state.value("start", 0LL), std::clamp(out.state.value("window", 6), 2, 6));
+    while (samples.step()) out.examples.push_back({samples.columnText(0), samples.columnText(1), samples.columnText(2)});
+    tx.commit();
+    return out;
+}
+
+bool MemoryStore::saveRoutine(const std::string& scope, const std::string& key, std::int64_t expected,
+                              const std::string& session, std::int64_t request, std::int64_t answer,
+                              std::int64_t epoch, const json& state, bool example) {
+    if (scope.empty() || key.empty() || session.empty() || !request || answer <= request ||
+        !state.is_object() || state.dump().size() > 8192) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch) return false;
+    createRoutineJournal(*db_);
+    if (routineHead(*db_, scope, key) != expected) return false;
+    auto live = db_->prepare(
+        "SELECT 1 FROM conversations u JOIN conversations a ON u.session_id=a.session_id "
+        "WHERE u.id=? AND a.id=? AND u.session_id=? AND u.role='user' AND a.role='assistant' "
+        "AND NOT EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id=u.session_id) "
+        "AND NOT EXISTS(SELECT 1 FROM gaiacpp_routines WHERE request=u.id)");
+    if (!live.bindAll(request, answer, session).step()) return false;
+    const int revision = state.at("revision").get<int>();
+    db_->prepare("INSERT INTO gaiacpp_routines(scope,task,state,request,answer,session,example,revision) "
+                 "VALUES (?,?,?,?,?,?,?,?)")
+        .bindAll(scope, key, state.dump(), request, answer, session, int(example), revision).execute();
+    if (key == "preference") {
+        // Controls are not skills. A deleted older directive must not cancel
+        // a later one. Retain only the current source, scoped to its folder.
+        db_->prepare("DELETE FROM gaiacpp_routines WHERE scope=? AND task=? AND request<>?")
+            .bindAll(scope, key, request).execute();
+        tx.commit();
+        return true;
+    }
+    if (expected && !example && revision > 0) {
+        createRoutineLinks(*db_);
+        // Only the most recent user turn can be rejected as the last answer.
+        db_->prepare("DELETE FROM gaiacpp_routine_links WHERE request IN "
+                     "(SELECT id FROM conversations WHERE session_id=? AND id<?)")
+            .bindAll(session, request).execute();
+        db_->prepare("INSERT INTO gaiacpp_routine_links(request,answer,anchor,revision) "
+                     "SELECT ?,?,id,? FROM gaiacpp_routines WHERE scope=? AND task=? AND example=1 "
+                     "ORDER BY id LIMIT 1")
+            .bindAll(request, answer, revision, scope, key).execute();
+    }
+    // Keep every training dependency. Only transient usage receipts age out.
+    // A full journal retires the entire lineage rather than orphaning evidence.
+    db_->prepare("DELETE FROM gaiacpp_routines WHERE id IN (SELECT id FROM gaiacpp_routines "
+                 "WHERE scope=? AND task=? AND example=0 ORDER BY id DESC LIMIT -1 OFFSET 8)")
+        .bindAll(scope, key).execute();
+    if (state.contains("start"))
+        db_->prepare("DELETE FROM gaiacpp_routines WHERE scope=? AND task=? AND request<? AND request<>?")
+            .bindAll(scope, key, state.at("start").get<std::int64_t>(), request).execute();
+    auto count = db_->prepare("SELECT COUNT(*) FROM gaiacpp_routines WHERE scope=? AND task=? AND example=1");
+    if (count.bindAll(scope, key).step() && count.columnInt(0) > 12)
+        db_->prepare("DELETE FROM gaiacpp_routines WHERE scope=? AND task=?").bindAll(scope, key).execute();
+    if (!expected) {
+        db_->execute("DELETE FROM gaiacpp_routines WHERE (scope,task) IN (SELECT scope,task FROM gaiacpp_routines "
+                     "WHERE task<>'preference' GROUP BY scope,task ORDER BY MAX(id) DESC LIMIT -1 OFFSET 512)");
+    }
+    tx.commit();
+    return true;
+}
+
+bool MemoryStore::rejectLastRoutine(const std::string& scope, const std::string& session, std::int64_t epoch) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_routines")) return false;
+    // A correction to a teaching example invalidates its derivatives. For
+    // usage feedback, only reject the revision which actually answered.
+    db_->prepare(
+        "DELETE FROM gaiacpp_routines WHERE (scope,task) IN (SELECT r.scope,r.task FROM gaiacpp_routines r "
+        "WHERE r.scope=? AND r.request=(SELECT id FROM conversations WHERE session_id=? AND role='user' "
+        "ORDER BY id DESC LIMIT 1) AND (r.example=1 OR r.revision=(SELECT revision FROM gaiacpp_routines "
+        "WHERE scope=r.scope AND task=r.task ORDER BY id DESC LIMIT 1)))").bindAll(scope, session).execute();
+    bool rejected = db_->changes() != 0;
+    if (!rejected && db_->tableExists("gaiacpp_routine_links")) {
+        db_->prepare(
+            "DELETE FROM gaiacpp_routines WHERE (scope,task) IN (SELECT r.scope,r.task "
+            "FROM gaiacpp_routine_links l JOIN gaiacpp_routines r ON r.id=l.anchor "
+            "WHERE r.scope=? AND l.request=(SELECT id FROM conversations WHERE session_id=? "
+            "AND role='user' ORDER BY id DESC LIMIT 1) AND l.revision=(SELECT revision FROM gaiacpp_routines "
+            "WHERE scope=r.scope AND task=r.task ORDER BY id DESC LIMIT 1))")
+            .bindAll(scope, session).execute();
+        rejected = db_->changes() != 0;
+    }
+    tx.commit();
+    return rejected;
+}
+
+json MemoryStore::listRoutines(const std::string& scope, std::int64_t epoch) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_);
+    json result = json::array();
+    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_routines")) return result;
+    auto q = db_->prepare("SELECT r.state,h.n FROM gaiacpp_routines r JOIN (SELECT MAX(id) AS head, "
+                          "COUNT(DISTINCT session) AS n FROM gaiacpp_routines WHERE scope=? GROUP BY task) h "
+                          "ON r.id=h.head WHERE revision>0 ORDER BY r.id DESC LIMIT 512");
+    q.bindAll(scope);
+    while (q.step()) {
+        auto state = json::parse(q.columnText(0));
+        state["sessions"] = q.columnInt(1);
+        result.push_back(std::move(state));
+    }
+    tx.commit();
+    return result;
+}
+
 json MemoryStore::learnedPrograms(const std::string& scope, const std::string& name, std::int64_t epoch) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_);

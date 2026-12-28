@@ -76,8 +76,10 @@ public:
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
         bool learnedSkills = true;
-        // Opt-in skill review, answer preferences and workflow learning from completed turns.
+        // Saved chats learn automatically. A separate opt-in enables idle review of installed skills.
+        bool learningFromSettings = false;
         bool learning = false;
+        bool autoSkills = false;  // enabled by the saved-chat sidecar, never by helpers
         std::string learningMode = "full";
         // Streaming hosts that replace provisional tokens with the authoritative final answer.
         bool finalAnswerEvent = false;
@@ -292,6 +294,7 @@ public:
     json helperStats() const;
     /// Bounded learning telemetry for a finished sidecar turn, empty when disabled.
     json learningStats() const;
+    json routineStats() const;
     void promptFailure();
 
     /// Index user-named files or watch folders within the agent's existing read scope.
@@ -936,6 +939,34 @@ private:
     void registerLoopControlTools();
     void registerPlanTool();
     void registerLearningTools();
+    void registerRoutineTools();
+    void registerScriptRunner();
+    void selectRoutinePolicy();
+    void beginRoutine();
+    bool routineAllowed() const;
+    bool routineLive() const;
+    std::string routineContext() const;
+    void adviseRoutine(const std::string& name, json& result);
+    std::optional<std::string> localDataAnswer() override;
+    std::optional<std::string> routineRead(size_t index) const;
+    void finishRoutine(std::int64_t request, std::int64_t answer, const std::string& text,
+                       const json& usage, bool complete);
+    bool learningEnabled_ = true;
+    bool learningPaused_ = false;
+    bool routineFresh_ = false;
+    void refreshLearningPolicy();
+    std::string routineText_;
+    struct RoutineTurn {
+        std::string scope, folder, key, kind, event, draft;
+        int revision = 0;
+        std::vector<std::string> reads;
+        RoutineSnapshot prior;
+        std::vector<UserSignal> signals;
+        std::string preferences;
+        json input, prediction;
+        bool offer = false, applied = false, audited = false, advised = false;
+        int attempts = 0;
+    } routine_;
     void registerPromptTools();
     void registerProgramTools();
     std::string programCard(const json& args) const;

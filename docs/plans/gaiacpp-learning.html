@@ -115,6 +115,51 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 .takeaway{max-width:90ch;margin:12px 0;font-size:1.06rem;line-height:1.55}
 #executive .badge,#profiles .badge,#taskTable .badge,#catalogueRows .badge{min-width:70px;text-align:center}
 #executive td:first-child{white-space:normal;min-width:112px}
+.arch .lesson-path>div,.arch .lesson-quote,.arch .lesson-glossary,.arch .lesson-path b,.arch .lesson-glossary code,.arch .box .text,.arch .box .text b{color:#143535}
+.arch .lesson-quote.reverse{color:#fff;border:1px solid #478078}
+.arch .lesson-path>div:not(:last-child):after{color:#98e4cb}
+.arch .small,.arch>.takeaway{color:#dcf0eb}
+.arch .box .grid3{background:var(--navy);padding:24px}
+.arch .lesson-quote.reverse{background:#174e50}
+.learn-story,.learn-times,.lesson-path{display:grid;gap:16px;margin:24px 0}
+.learn-story{grid-template-columns:repeat(2,1fr)}
+.lesson-quote{background:#eff3f0;border-radius:14px;padding:20px 24px;border:1px solid #d7e2db}
+.lesson-quote.reverse{background:#113d3d;color:white;border-color:#113d3d}
+.lesson-quote span,.lesson-path small{font-size:.77rem;letter-spacing:.06em;font-weight:700;text-transform:uppercase}
+.lesson-quote.reverse span{color:#adedd0}
+.lesson-quote p{font-size:clamp(1.15rem,1.7vw,1.37rem);line-height:1.4;margin-top:10px}
+.lesson-path{grid-template-columns:repeat(4,minmax(0,1fr));gap:25px}
+.lesson-path>div{padding:17px 16px;background:white;border:1px solid #cbdcd4;border-top:4px solid #197351;position:relative;border-radius:9px}
+.lesson-path>div:not(:last-child):after{content:"→";font-size:21px;position:absolute;top:41%;right:-23px;color:#216c55}
+.lesson-path>div:last-child{border-top-color:#ae512e}
+.lesson-path b,.learn-times b{display:block;font-size:1.06rem;margin:9px 0}
+.lesson-glossary td,.lesson-glossary th{white-space:normal;text-align:left;vertical-align:top}
+.lesson-glossary td:first-child{font-weight:660;width:17%}
+.lesson-path p,.learn-times p,.lesson-glossary td{font-size:.97rem;line-height:1.52}
+.learn-times{grid-template-columns:repeat(3,1fr);gap:32px}
+@media(max-width:850px){.learn-story,.learn-times,.lesson-path{grid-template-columns:1fr}.learn-times{gap:10px}.lesson-path>div:not(:last-child):after{content:"↓";top:auto;bottom:-28px;right:50%}.lesson-glossary{min-width:610px}}
+
+#q4overview,#q4tasks {scroll-margin-top:5rem}
+.q4row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 18px}
+.q4row label{font-size:.9rem;font-weight:600;display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}
+.q4row select{border:1px solid #9aafab;border-radius:7px;color:var(--ink);background:white;padding:8px 12px;font:inherit;max-width:100%}
+table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88rem;line-height:1.35;font-variant-numeric:tabular-nums}
+.q4grid td,.q4grid th{padding:11px 13px;text-align:right;vertical-align:middle;border-bottom:1px solid var(--line);white-space:nowrap}
+.q4grid th:first-child,.q4grid td:first-child{text-align:left}
+.q4grid td:first-child{font-weight:600;white-space:normal;min-width:130px;max-width:240px;overflow-wrap:anywhere}
+.q4grid td small{display:block;font-size:.78rem;font-weight:450;color:var(--muted);margin-top:3px}
+.q4grid td b{display:inline-block;border-radius:5px;padding:3px 7px;background:#eef1ee;color:#485c60}
+.q4grid td b.win{color:var(--good);background:var(--faint)}
+.q4grid td b.loss{color:var(--bad);background:var(--sand)}
+#q4list{max-height:530px;overflow:auto}
+#q4list table th{position:sticky;top:0;background:#eef3f0;z-index:2}
+#q4list td:first-child{position:sticky;left:0;z-index:1;background:#fff}
+.q4grid th{background:#eef3f0}
+#q4overview summary,#q4tasks summary{cursor:pointer}
+#q4score{border:1px solid var(--line);border-radius:10px;margin-top:18px}
+@media(max-width:600px){.q4grid td,.q4grid th{padding:9px 10px}#q4overview .q4row label{width:100%}}
+@media print{#q4list{max-height:none;overflow:visible}}
+
 </style>
 </head>
 <body>
@@ -127,12 +172,153 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <noscript>Enable JavaScript to explore this self-contained report. The benchmark files and all calculations are local.</noscript>
 <section id="results" class="hero">
 <p class="kicker"><i></i>Qwen4 35B A3B &nbsp; / &nbsp; Live local evaluation</p>
-<h1>Gaia learns how to do recurring work</h1>
-<p class="dek">Qwen4 solved 8 of 8 recurring requests with practice, up from 6 of 8. Users saw the first words sooner on six requests. Model startup took longer, and the sample is small.</p>
+<h1>Can Gaia get better each time you use it?</h1>
+<p class="dek" id="q4lead">The live benchmark compares the same requests with fresh and experienced copies of Gaia. It counts mistakes and everything users wait for.</p>
+<p class="space"><a href="#architecture">How Gaia learns ↓</a> &nbsp; · &nbsp; <a href="#scale">How a heavy user fares ↓</a> &nbsp; · &nbsp; <a href="#q4tasks">Explore every task ↓</a></p>
+<article class="box pad space" id="q4overview">
+<div class="q4row"><p class="kicker">Executive summary · matched inputs</p><label>Experiment <select id="q4study"></select></label></div>
+<h3 id="q4title">What changed with experience?</h3>
+<p class="takeaway" id="q4take"></p>
+<div id="q4score" class="scroll"></div>
+<p id="q4read" class="small space"></p>
+<details><summary>What counts as a step, a token and a wait?</summary><div class="text">
+<p><b>Cold</b> starts with no prior examples. <b>Experienced</b> has access to lessons from earlier work. Both use the same Qwen4 35B A3B GGUF model. Every complete pair counts, including wrong answers and slower runs. Correctness is graded against an independent expected result or tests. A gain is a previous miss solved with experience. A loss is a previous success that turned into a miss.</p>
+<p>A <b>step</b> is a call to the language model, including helpers when used. A <b>token</b> is a piece of text read or generated. Total tokens include the repeated instructions that can often be reused from cache. Fresh tokens subtract reported cache hits. The metrics include training only in the separate practice line.</p>
+<p><b>First model token</b> measures the model’s initial response. The model may begin with a tool call. <b>First visible text</b> starts at the client request and stops when text appears, including answers returned all at once. <b>Finish</b> is the client’s wait for the complete response. All three exclude starting the benchmark process and external grading. A local calculation has no model token. Timing comparisons use pairs with measurements on both sides.</p>
+<p class="small" id="q4method"></p></div></details>
+</article>
+<article class="space" id="q4tasks">
+<p class="kicker">Where it worked · where it failed</p><h3>Which tasks got better?</h3>
+<p class="takeaway" id="q4families"></p>
+<div class="box scroll" id="q4groups"></div>
+<details class="space" open><summary id="q4detail">All task comparisons</summary>
+<div class="q4row pad"><label>Show <select id="q4filter"><option value="all">All tasks</option><option value="lost">Any lost success</option><option value="miss">Any experienced miss</option><option value="gain">Any new success</option><option value="slow">Slower with experience</option><option value="extra">More tokens</option></select></label>
+<label>Order by <select id="q4sort"><option value="impact">Largest change in time</option><option value="tokens">Largest change in tokens</option><option value="name">Task name</option><option value="risk">Most lost successes</option></select></label>
+<span class="small" id="q4count" aria-live="polite"></span></div>
+<div class="scroll" id="q4list" tabindex="0" aria-label="Task comparisons"></div></details>
+<p class="small">Each cell shows the change with experience, followed by cold → experienced. Green means better, red means worse. A gray cell indicates a tie. Success changes use percentage points. Timing columns use seconds. A dash indicates unavailable data. A row can have both gains and losses on different inputs.</p>
+</article>
+<script type="application/json" id="q4evidence">{"fields":["passed","steps","total_tokens","fresh_tokens","wall","first_text_s","model_ttft_s","first_input","first_cached","suffix_bytes","local","failed","final_only"],"prior":{"binary":"dbab020101b0a9cda399e2400a04a6451c9a03b0b859a585ecb2512d5e7be35c","started":"2026-12-28T04:08:27Z","ended":"2026-12-28T04:49:53Z","practice":[[1,2,9256,4732,9.75705,9.00637,5.644,4483,0,0,0,0,0],[1,2,9237,330,3.82722,2.78589,0.545,4483,4383,0,0,0,0],[1,3,14048,4833,9.29985,8.48241,4.782,4546,0,0,0,0,0],[1,3,14043,400,4.16538,3.40574,0.333,4546,4428,0,0,0,0],[1,2,9420,686,4.97311,3.66843,1.084,4557,4114,0,0,0,0],[1,2,9415,367,3.9267,2.73446,0.585,4556,4429,0,0,0,0],[1,2,9521,807,5.67387,4.80991,1.258,4542,4114,0,0,0,0],[1,2,9514,485,4.01939,3.46937,0.551,4541,4430,0,0,0,0],[1,6,17684,13646,33.19004,31.3949,5.747,5137,0,0,0,0,0],[1,6,17730,8743,28.47559,26.43793,0.399,5137,4953,0,0,0,0]],"pairs":[["documents","lease",92261,[1,2,9331,818,4.42167,3.41756,1.337,4502,3967,0,0,0,0],[1,1,4829,843,2.77312,1.87423,1.381,4794,3986,219,0,0,0]],["documents","missing",92261,[1,2,9296,576,4.0692,3.41935,0.678,4499,4225,0,0,0,0],[1,1,4841,855,4.49801,2.58809,1.301,4741,3986,219,0,0,0]],["documents","misquote",92261,[1,2,9307,585,5.61845,4.3992,0.698,4508,4218,0,0,0,0],[1,1,4772,786,2.87624,1.90132,1.417,4734,3986,219,0,0,0]],["documents","audit",92261,[1,2,9321,856,6.00303,4.50171,0.988,4483,3986,0,0,0,0],[1,1,4798,812,4.06336,2.61127,1.109,4700,3986,219,0,0,0]],["documents","policy",92261,[1,2,9340,821,3.75431,3.34211,0.995,4489,3986,0,0,0,0],[1,1,4830,844,2.67121,2.08947,1.163,4786,3986,219,0,0,0]],["documents","annual",92261,[1,2,10543,2028,8.89647,6.94077,0.759,4497,4022,0,0,0,0],[1,2,9579,1008,5.70194,3.20966,1.151,4538,3986,219,0,0,0]],["documents","approval",92261,[1,2,9365,592,5.33423,3.53569,0.73,4488,4255,0,0,0,0],[1,1,4891,869,4.61056,3.07881,1.105,4771,4022,219,0,0,0]],["documents","field",92261,[1,2,9382,873,5.33594,3.59836,0.846,4491,4022,0,0,0,0],[1,1,4848,826,3.47658,1.7409,1.307,4776,4022,219,0,0,0]],["lookup","buildlog",92261,[1,2,9510,527,7.37241,3.61568,0.333,4559,4428,0,0,0,0],[1,4,19978,1275,18.44726,2.95914,0.529,4559,4428,0,0,0,0]],["lookup","absent",92261,[1,2,9576,601,8.15483,6.8318,0.35,4551,4428,0,0,0,0],[1,2,9584,609,8.25355,6.37485,0.357,4551,4428,0,0,0,0]],["lookup","typo",92261,[1,3,14257,905,10.18154,8.89739,0.771,4555,4114,0,0,0,0],[1,3,14393,974,8.32926,7.05307,1.175,4630,4030,210,0,0,0]],["lookup","ambiguous",92261,[1,2,9370,390,5.44174,4.34559,0.37,4556,4428,0,0,0,0],[1,2,9427,416,5.32258,4.3441,0.396,4587,4428,0,0,0,0]],["reads","damaged",92261,[1,2,9467,452,5.78162,3.95944,0.502,4535,4429,0,0,0,0],[1,1,4857,743,3.06626,1.63355,1.172,4801,4114,233,0,0,0]],["reads","tent",92261,[1,2,9333,458,3.44899,2.76056,0.764,4539,4285,0,0,0,0],[1,1,4761,288,1.57655,0.91508,0.476,4732,4473,233,0,0,0]],["reads","hops",92261,[0,2,9912,982,9.13157,5.50527,0.759,4544,4285,0,0,0,0],[0,1,5136,851,4.86265,3.11687,1.104,5006,4285,233,0,0,0]],["reads","hidden",92261,[1,2,9417,400,5.00205,3.34294,0.492,4537,4429,0,0,0,0],[1,1,4906,621,4.05074,2.64451,0.883,4796,4285,233,0,0,0]],["reads","signage",92261,[0,2,9898,1025,10.46233,8.57615,0.788,4537,4285,0,0,0,0],[1,1,5232,947,5.43755,4.83086,1.147,5081,4285,233,0,0,0]],["reads","news",92261,[1,2,9678,802,11.52776,7.07532,0.814,4540,4285,0,0,0,0],[1,1,5006,533,6.57741,3.51719,0.57,4779,4473,233,0,0,0]],["reads","sales",92261,[1,2,9594,749,4.37011,2.8825,0.778,4534,4285,0,0,0,0],[1,1,5137,852,5.37048,2.84846,1.048,4991,4285,233,0,0,0]],["reads","typos",92261,[1,2,9511,544,4.02293,2.89174,0.33,4542,4429,0,0,0,0],[1,1,4981,696,3.39454,2.21984,0.977,4901,4285,233,0,0,0]],["reads","encoding",92261,[1,2,9685,707,5.14474,3.61839,0.638,4542,4385,0,0,0,0],[1,1,5152,767,4.29088,3.1227,1.035,5036,4385,233,0,0,0]],["reads","cleanup",92261,[0,2,10175,1226,18.54117,11.45138,0.709,4538,4385,0,0,0,0],[1,2,10043,962,11.22871,8.04649,0.512,4582,4473,233,0,0,0]],["reads","jobs",92261,[1,2,9582,579,7.87637,5.63394,0.894,4542,4409,0,0,0,0],[1,1,5030,645,5.26022,3.08716,1.362,4925,4385,233,0,0,0]],["reads","flights",92261,[0,2,9798,838,9.5849,7.59749,0.362,4535,4429,0,0,0,0],[0,1,5262,853,8.58331,6.35929,1.415,5045,4409,233,0,0,0]],["reads","invoice",92261,[1,2,9503,507,10.17641,7.94947,0.777,4536,4409,0,0,0,0],[1,1,4915,506,6.22321,4.10988,0.916,4758,4409,233,0,0,0]],["reads","adoption",92261,[1,2,9482,438,7.24704,5.77306,0.806,4533,4409,0,0,0,0],[1,1,4787,314,4.03248,2.86504,1.075,4743,4473,233,0,0,0]],["reads","contract",92261,[1,2,9549,601,7.19271,5.60295,0.647,4543,4409,0,0,0,0],[1,2,9673,576,8.14062,6.48893,0.821,4587,4409,233,0,0,0]],["reads","terms",92261,[1,2,9505,428,5.12534,4.50213,0.545,4547,4429,0,0,0,0],[1,1,4816,407,1.62632,1.22979,0.781,4799,4409,233,0,0,0]],["reads","reconcile",92261,[0,2,9934,928,8.75146,6.49723,0.764,4546,4409,0,0,0,0],[0,1,5296,887,5.09355,2.68399,1.67,5213,4409,233,0,0,0]],["reads","expenses",92261,[1,2,9908,962,9.86126,7.86891,0.591,4541,4409,0,0,0,0],[1,2,9852,743,8.31395,5.56428,0.612,4585,4473,233,0,0,0]],["reads","redact",92261,[1,2,9358,358,4.6437,3.81455,0.867,4540,4409,0,0,0,0],[1,2,9464,420,4.67319,3.6719,0.727,4584,4409,233,0,0,0]],["reads","email",92261,[1,2,9367,378,6.23129,4.01114,0.545,4533,4429,0,0,0,0],[1,1,4846,437,4.67117,3.12299,0.818,4717,4409,233,0,0,0]],["reads","meeting",92261,[1,2,9272,304,2.97865,2.13384,0.784,4533,4409,0,0,0,0],[1,1,4810,401,3.61157,2.23333,0.64,4724,4409,233,0,0,0]],["reads","tracker",92261,[0,2,9660,609,9.09677,7.48687,0.69,4540,4409,0,0,0,0],[1,1,5018,545,6.6504,6.04989,0.565,4802,4473,233,0,0,0]],["reads","triage",92261,[1,2,9537,489,6.43335,4.6774,0.705,4538,4409,0,0,0,0],[1,1,4831,422,3.04357,1.46076,0.885,4773,4409,233,0,0,0]],["reads","setup",92261,[1,2,9306,320,4.86166,3.15991,0.53,4531,4429,0,0,0,0],[1,1,4811,402,3.83951,1.99942,0.705,4713,4409,233,0,0,0]],["reads","todo",92261,[1,3,14002,353,3.93388,3.13839,0.681,4541,4409,0,0,0,0],[0,1,4905,496,4.69791,2.57986,0.703,4765,4409,233,0,0,0]],["reads","locked",92261,[1,2,9395,395,5.18909,3.0261,0.702,4540,4409,0,0,0,0],[1,2,9666,508,6.88265,4.45744,0.494,4584,4473,233,0,0,0]],["reads","crash",92261,[1,2,9548,558,5.48666,3.85732,0.813,4530,4409,0,0,0,0],[1,1,4944,535,3.18796,1.53858,1.109,4886,4409,233,0,0,0]],["reads","package",92261,[1,2,9553,487,6.99119,4.81488,0.525,4536,4429,0,0,0,0],[1,1,4812,403,2.77161,1.22582,0.729,4750,4409,233,0,0,0]],["reads","incident",92261,[1,3,14363,611,7.09112,4.54298,0.729,4536,4409,0,0,0,0],[1,1,4885,476,3.54592,1.19619,0.754,4792,4409,233,0,0,0]],["reads","module",92261,[1,2,9355,380,5.66826,3.81493,0.699,4540,4409,0,0,0,0],[1,1,4883,410,4.87877,2.75381,0.454,4724,4473,233,0,0,0]],["reads","review",92261,[1,2,9573,521,6.82345,4.89228,0.66,4542,4409,0,0,0,0],[1,1,4865,456,4.14211,2.27345,0.69,4746,4409,233,0,0,0]],["reads","issues",92261,[1,2,9541,522,5.40133,3.4754,0.52,4539,4429,0,0,0,0],[1,1,5023,614,4.84662,3.72392,0.743,4875,4409,233,0,0,0]],["reads","planted",92261,[1,2,9503,508,7.70196,4.87384,0.65,4535,4409,0,0,0,0],[1,1,4944,535,5.85197,3.29641,0.75,4759,4409,233,0,0,0]],["reads","flaky",92261,[1,2,9490,486,6.7643,2.50356,0.658,4544,4409,0,0,0,0],[1,1,4870,397,3.46921,0.93888,0.518,4767,4473,233,0,0,0]],["reads","select",92261,[0,2,9397,405,4.97955,3.60742,0.67,4532,4409,0,0,0,0],[1,2,10161,897,9.44079,3.02223,0.719,4859,4409,233,0,0,0]],["reads","daily",92261,[1,2,9465,450,6.72113,5.5458,0.492,4535,4429,0,0,0,0],[1,1,4891,482,4.4524,2.73731,0.624,4752,4409,233,0,0,0]],["reads","delta",92261,[0,2,9647,704,8.49092,6.86007,0.479,4538,4409,0,0,0,0],[1,1,4875,466,3.85873,1.99974,0.677,4767,4409,233,0,0,0]],["reads","licenses",92261,[1,2,9625,605,6.59827,5.63228,0.66,4559,4409,0,0,0,0],[1,1,5022,549,3.13714,2.2073,0.611,4939,4473,233,0,0,0]],["reads","chart",92261,[1,2,9616,656,6.78208,5.99243,0.489,4555,4409,0,0,0,0],[0,1,4836,427,1.74988,1.30757,0.712,4817,4409,233,0,0,0]],["reads","dashboard",92261,[1,2,9836,735,6.8386,5.03889,0.533,4570,4429,0,0,0,0],[1,2,9791,716,6.21168,4.37815,0.772,4614,4409,233,0,0,0]],["reads","slide",92261,[1,2,9434,412,4.92278,3.92413,0.882,4562,4409,0,0,0,0],[1,1,4908,499,3.00644,2.13288,0.749,4839,4409,233,0,0,0]],["reads","qbr",92261,[0,2,9972,943,12.2514,8.31797,0.738,4569,4409,0,0,0,0],[1,2,10059,922,11.43086,10.37707,0.543,4613,4473,233,0,0,0]],["reads","dimensions",92261,[0,2,9411,393,4.17165,3.29243,0.689,4558,4409,0,0,0,0],[1,1,4908,499,3.08233,2.26616,0.739,4833,4409,233,0,0,0]],["reads","config",92261,[1,2,9452,427,5.17278,3.52153,0.518,4545,4429,0,0,0,0],[0,1,5347,938,13.93427,11.09567,0.745,4840,4409,233,0,0,0]],["reads","moves",92261,[0,2,9521,490,6.45456,4.82866,0.699,4570,4409,0,0,0,0],[0,2,9633,558,6.3616,4.74615,0.775,4614,4409,233,0,0,0]],["reads","units",92261,[1,2,9600,585,5.03078,4.37831,0.694,4555,4409,0,0,0,0],[1,1,5070,597,3.36048,2.69362,0.731,4986,4473,233,0,0,0]],["reads","fix",92261,[1,2,9428,401,4.68476,3.73198,0.712,4567,4409,0,0,0,0],[1,1,4953,544,4.39518,3.03117,0.735,4828,4409,233,0,0,0]],["reads","dirty",92261,[0,2,9545,577,8.28471,6.57388,0.336,4543,4429,0,0,0,0],[1,1,4928,519,4.28475,3.68445,0.752,4810,4409,233,0,0,0]],["reads","literal",92261,[1,2,9421,403,5.03136,4.19015,0.684,4558,4409,0,0,0,0],[1,2,9712,600,6.82685,6.27457,0.743,4602,4409,233,0,0,0]],["reads","bisect",92261,[1,2,9454,436,5.36289,4.33412,0.817,4558,4409,0,0,0,0],[1,2,9728,552,5.81334,5.14238,0.569,4602,4473,233,0,0,0]],["reads","schedule",92261,[1,2,9652,580,8.5437,6.87198,0.905,4562,4409,0,0,0,0],[0,2,9816,700,9.11894,6.78027,0.782,4606,4409,233,0,0,0]],["reads","feed",92261,[0,2,9979,887,17.79513,12.11452,0.576,4562,4429,0,0,0,0],[1,1,5506,1097,19.16289,18.12243,0.773,4844,4409,233,0,0,0]],["reads","budget",92261,[1,2,9734,720,7.00721,6.19321,0.696,4554,4409,0,0,0,0],[1,1,5186,777,4.93392,4.17802,1.172,5067,4409,233,0,0,0]],["reads","correction",92261,[0,2,9401,393,4.97135,3.71373,0.696,4546,4409,0,0,0,0],[1,1,4908,435,4.26053,3.6776,0.627,4786,4473,233,0,0,0]],["reads","dependency",92261,[1,3,14083,460,5.84467,5.68208,0.518,4548,4409,0,0,0,0],[1,2,9586,435,3.30283,3.12301,0.862,4711,4409,233,0,0,0]],["reads","drift",92261,[1,2,9363,344,4.17277,3.67042,0.617,4539,4429,0,0,0,0],[1,1,4926,517,5.06577,4.53513,0.765,4781,4409,233,0,0,0]],["reads","isolation",92261,[1,2,9198,519,2.9772,2.6676,1.112,4539,4114,0,0,0,0],[1,2,9198,189,2.08344,1.76786,0.495,4539,4444,0,0,0,0]],["reads","override",92261,[1,1,4679,565,5.45239,5.23651,0.849,4539,4114,0,0,0,0],[1,1,4659,545,3.26241,3.05953,0.792,4583,4114,233,0,0,0]],["tables","stores",92261,[0,8,88364,46235,177.43187,175.00394,0.556,4573,4430,0,0,0,0],[0,2,11887,6436,26.84173,18.03216,6.078,5455,0,202,0,0,0]],["tables","adjustments",92261,[0,3,32924,28348,142.16024,141.18183,4.871,4550,0,0,0,0,0],[0,1,5484,1016,4.4432,2.90508,1.116,5370,4468,202,0,0,0]],["tables","decimal",92261,[1,2,9445,830,3.4557,2.889,0.957,4533,4055,0,0,0,0],[1,2,9653,5030,9.80124,8.34069,5.078,4571,0,202,0,0,0]],["tables","loads",92261,[0,4,54487,37114,448.12128,444.66505,0.469,4550,4430,0,0,0,0],[0,1,5451,5451,9.55738,7.46161,6.231,5357,0,202,0,0,0]],["tables","weights",92261,[0,2,10311,5711,10.94965,9.43576,4.77,4549,0,0,0,0,0],[0,1,5965,1932,5.54537,3.8564,2.073,5846,4033,202,0,0,0]],["delegation","amendment",92261,[0,6,17747,8730,30.62749,28.77663,0.381,5146,4953,0,0,0,0],[1,6,18653,14519,46.16756,45.60591,5.498,5196,0,277,0,0,0]],["delegation","bridge",92261,[1,6,17853,13833,36.9914,35.74658,5.169,5142,0,0,0,0,0],[1,5,11251,8762,33.11641,32.78765,6.583,6034,0,277,0,0,0]],["delegation","disagree",92261,[0,6,17749,13755,37.13753,35.74075,5.292,5141,0,0,0,0,0],[0,3,8086,7669,17.51566,16.61296,5.86,5998,0,277,0,0,0]],["delegation","handoff",92261,[1,6,17778,8799,30.93235,28.48425,0.385,5143,4953,0,0,0,0],[1,3,7911,7494,19.17934,17.8333,7.842,5903,0,277,0,0,0]],["delegation","pair",92261,[1,6,17466,13438,35.49589,33.68672,7.21,5139,0,0,0,0,0],[1,3,8112,7695,24.31382,21.89105,6.347,5913,0,277,0,0,0]],["delegation","partial",92261,[1,6,17787,13723,32.6841,30.51542,5.15,5143,0,0,0,0,0],[1,3,7965,7548,17.12573,15.32578,5.763,5925,0,277,0,0,0]],["delegation","quorum",92261,[1,6,17457,13461,31.03011,30.83759,5.204,5140,0,0,0,0,0],[1,3,7996,7579,16.25352,16.08747,5.943,5978,0,277,0,0,0]],["delegation","stale",92261,[1,6,18140,9131,33.5609,32.36131,0.374,5142,4953,0,0,0,0],[0,5,11842,9298,38.14189,36.6542,6.095,6092,0,277,0,0,0]],["delegation","threeway",92261,[1,8,22329,15681,62.55461,61.17284,5.116,5162,0,0,0,0,0],[1,4,9511,8677,25.49089,24.22311,6.65,6340,0,277,0,0,0]],["delegation","waterfall",92261,[1,7,23481,20609,43.37721,42.67815,5.423,5146,0,0,0,0,0],[1,7,23404,15489,33.27297,32.52262,0.42,5196,5003,277,0,0,0]]]},"latency":{"binary":"cb6514a9711906bb8485684de6fcc3cbd02b5364739be0dbe7a1cebecaac0a52","started":"2026-12-28T04:49:55Z","ended":"2026-12-28T04:52:31Z","practice":[[1,2,9404,4790,8.96971,7.80772,5.39,4551,0,0,0,0,0],[1,2,9403,367,3.7075,2.49869,0.521,4550,4423,0,0,0,0]],"pairs":[["reads","dirty",91021,[1,2,9484,528,7.12572,6.25488,0.33,4537,4423,0,0,0,0],[1,1,4766,731,4.37407,3.73973,1.057,4653,4035,110,0,0,0]],["reads","dirty",91022,[1,2,9473,747,7.0178,6.3728,0.932,4538,4137,0,0,0,0],[1,1,4791,347,4.49271,3.85822,0.422,4654,4444,110,0,0,0]],["reads","dirty",91023,[1,2,9437,712,6.08351,5.27099,0.981,4537,4137,0,0,0,0],[1,1,4783,646,4.69548,4.08257,0.95,4653,4137,110,0,0,0]],["reads","moves",91021,[0,2,9621,582,9.41721,7.01762,0.596,4564,4423,0,0,0,0],[1,2,9555,781,6.56165,4.94813,1.029,4585,4137,110,0,0,0]],["reads","moves",91022,[0,2,9563,809,9.11405,6.44778,1.144,4565,4137,0,0,0,0],[1,2,9564,789,6.55895,5.0435,1.099,4586,4137,110,0,0,0]],["reads","moves",91023,[0,2,9550,797,7.69312,6.10984,1.083,4564,4137,0,0,0,0],[0,2,9619,538,7.35928,5.72675,0.565,4585,4444,110,0,0,0]],["reads","drift",91021,[1,2,9375,654,5.41335,4.43598,0.893,4533,4137,0,0,0,0],[1,1,4754,617,4.6563,4.12638,0.836,4623,4137,110,0,0,0]],["reads","drift",91022,[1,2,9366,358,4.73238,3.74269,0.55,4534,4423,0,0,0,0],[1,1,4717,580,3.77011,3.22112,0.825,4624,4137,110,0,0,0]],["reads","drift",91023,[1,2,9367,646,5.45349,4.3963,1.046,4533,4137,0,0,0,0],[1,1,4752,615,4.8327,4.3097,0.927,4623,4137,110,0,0,0]],["reads","dependency",91021,[1,3,14159,694,5.11347,4.93173,0.983,4542,4137,0,0,0,0],[1,2,9521,388,4.46894,4.2927,0.69,4658,4444,110,0,0,0]],["reads","dependency",91022,[1,3,14018,671,5.34378,5.1635,0.778,4543,4143,0,0,0,0],[1,2,9470,643,3.90639,3.72849,1.398,4659,4137,110,0,0,0]],["reads","dependency",91023,[1,3,13995,340,4.81633,4.62124,0.541,4542,4423,0,0,0,0],[1,2,9478,646,4.08645,3.91077,1.245,4658,4143,110,0,0,0]]]},"early":{"binary":"dbab020101b0a9cda399e2400a04a6451c9a03b0b859a585ecb2512d5e7be35c","started":"2026-12-28T03:59:43Z","ended":"2026-12-28T04:02:22Z","practice":[[1,2,9420,4797,9.32267,8.27227,5.189,4560,0,0,0,0,0],[1,2,9421,367,3.96134,2.7282,0.734,4559,4432,0,0,0,0]],"pairs":[["reads","dirty",91021,[0,2,9530,556,8.22271,6.29506,0.352,4546,4432,0,0,0,0],[1,1,4933,889,5.14201,4.50168,1.362,4815,4044,233,0,0,0]],["reads","dirty",91022,[0,2,9598,756,9.52467,7.68183,0.603,4547,4299,0,0,0,0],[1,1,4936,460,4.48712,3.90089,0.552,4814,4476,233,0,0,0]],["reads","dirty",91023,[1,2,9464,568,6.33283,5.56158,0.775,4546,4299,0,0,0,0],[1,1,4934,635,4.63618,4.03567,0.846,4812,4299,233,0,0,0]],["reads","moves",91021,[1,2,9618,561,8.66944,7.23606,0.622,4573,4432,0,0,0,0],[1,2,9613,645,5.66162,4.17059,0.881,4617,4299,233,0,0,0]],["reads","moves",91022,[0,2,9570,645,7.64675,5.45126,0.828,4574,4299,0,0,0,0],[1,2,9672,703,9.24005,7.52963,0.985,4618,4299,233,0,0,0]],["reads","moves",91023,[1,2,9524,600,7.18235,5.5224,1.023,4573,4299,0,0,0,0],[1,2,9622,477,7.3377,5.61118,0.855,4617,4476,233,0,0,0]],["reads","drift",91021,[0,2,9364,472,4.30409,3.15407,0.82,4542,4299,0,0,0,0],[1,1,4870,571,3.92048,3.34246,0.878,4783,4299,233,0,0,0]],["reads","drift",91022,[0,2,9450,479,6.90327,5.61854,0.383,4543,4432,0,0,0,0],[1,1,4957,658,6.14012,3.87306,0.892,4784,4299,233,0,0,0]],["reads","drift",91023,[1,2,9325,433,3.56128,3.05979,0.929,4542,4299,0,0,0,0],[1,1,4852,553,2.93692,2.42577,0.822,4782,4299,233,0,0,0]],["reads","dependency",91021,[1,3,14288,691,7.05779,6.89954,0.614,4551,4299,0,0,0,0],[1,2,9581,362,2.86176,2.70376,0.612,4712,4476,233,0,0,0]],["reads","dependency",91022,[1,3,14310,709,7.15459,6.99037,0.604,4552,4299,0,0,0,0],[1,2,9609,564,4.10574,3.94413,1.307,4715,4299,233,0,0,0]],["reads","dependency",91023,[1,3,14025,373,3.80152,3.64359,0.34,4551,4432,0,0,0,0],[1,2,9593,549,3.29133,3.12829,0.933,4714,4299,233,0,0,0]]]},"toolPilot":{"binary":"cb6514a9711906bb8485684de6fcc3cbd02b5364739be0dbe7a1cebecaac0a52","started":"2026-12-28T04:52:32Z","ended":"2026-12-28T05:15:20Z","practice":[[0,1,4329,4329,7.45092,6.91646,5.106,null,null,0,0,0,0],[0,1,4380,314,3.47968,2.49238,0.423,null,null,0,0,0,0],[1,2,9557,5066,13.03343,12.40523,5.215,null,null,0,0,0,0],[1,2,9365,668,6.13145,5.51359,0.405,null,null,0,0,0,0],[1,1,4312,246,2.54257,1.83545,0.391,null,null,0,0,0,0],[1,1,4325,259,2.5773,1.87298,0.386,null,null,0,0,0,0],[1,2,9214,4747,9.38115,8.77019,4.84,null,null,0,0,0,0],[1,1,4304,4304,6.57036,5.98247,4.49,null,null,0,0,0,0],[1,1,4481,415,4.69478,3.68057,0.478,null,null,0,0,0,0],[1,1,4696,630,10.54476,9.57574,0.518,null,null,0,0,0,0],[1,2,9456,4925,12.41341,11.32446,5.225,null,null,0,0,0,0],[1,1,4952,4952,22.01109,21.02023,5.102,null,null,0,0,0,0],[0,2,9118,816,13.09446,11.97215,0.487,null,null,0,0,0,0],[1,1,4336,270,4.33025,3.8481,0.804,null,null,0,0,0,0],[1,1,4472,406,6.95695,6.50574,0.498,null,null,0,0,0,0],[1,2,9323,4881,14.36928,13.9306,5.872,null,null,0,0,0,0],[1,1,4272,206,2.56937,2.08664,0.361,null,null,0,0,0,0],[1,1,4375,309,5.15654,4.5356,0.365,null,null,0,0,0,0],[1,2,9650,5236,20.43431,19.78454,4.824,null,null,0,0,0,0],[1,1,4319,4319,8.01389,7.26469,4.655,null,null,0,0,0,0],[1,1,4468,402,4.18939,3.35825,0.442,null,null,0,0,0,0],[0,1,4556,490,5.6926,3.96194,0.446,null,null,0,0,0,0],[1,2,9451,1007,8.12047,7.25178,0.476,null,null,0,0,0,0],[1,1,4587,521,7.51385,6.70632,0.443,null,null,0,0,0,0],[0,2,9395,1101,17.32502,17.22868,0.38,null,null,0,0,0,0],[1,2,9425,1122,17.54273,16.40474,0.38,null,null,0,0,0,0],[0,2,9061,749,7.94037,7.84334,0.384,null,null,0,0,0,0],[1,1,4455,389,5.91749,5.03962,0.347,null,null,0,0,0,0],[0,1,4455,389,7.1788,6.727,0.352,null,null,0,0,0,0],[0,1,4270,204,2.3676,1.87028,0.297,null,null,0,0,0,0],[0,3,14466,5456,20.9751,17.75989,4.597,null,null,0,0,0,0],[0,2,9296,661,8.68131,8.28887,0.36,null,null,0,0,0,0],[1,1,4518,452,7.36343,6.30769,0.365,null,null,0,0,0,0],[1,1,4498,432,6.55858,5.26424,0.364,null,null,0,0,0,0],[1,2,10228,5756,31.80724,30.50582,4.569,null,null,0,0,0,0],[1,1,4505,4505,11.47772,10.59829,4.554,null,null,0,0,0,0],[0,1,4360,294,3.59846,2.3901,0.373,null,null,0,0,0,0],[0,1,4468,402,6.0667,4.22835,0.377,null,null,0,0,0,0],[0,2,9436,4964,13.4385,12.2172,4.997,null,null,0,0,0,0],[0,1,4363,4363,7.90339,6.76818,4.516,null,null,0,0,0,0],[0,1,4418,352,4.76505,2.7718,0.55,null,null,0,0,0,0],[0,1,4581,515,9.09564,7.13653,0.53,null,null,0,0,0,0],[1,3,15514,6098,28.53583,26.93701,5.339,null,null,0,0,0,0],[0,3,15342,1797,24.62324,23.40523,0.492,null,null,0,0,0,0],[1,1,4477,411,5.25458,4.66505,0.382,null,null,0,0,0,0],[1,1,4526,460,5.86062,4.96315,0.407,null,null,0,0,0,0],[1,2,9715,5176,16.96561,16.50772,4.751,null,null,0,0,0,0],[0,1,4429,4429,8.4035,7.80082,4.513,null,null,0,0,0,0]],"pairs":[["tools","routing",4,[1,1,4431,4431,9.15762,8.14277,4.684,null,null,0,0,0,0],[1,1,4460,394,5.41813,4.52306,0.393,null,null,0,0,0,0]],["tools","routing",5,[1,1,4550,484,7.62701,7.21037,0.426,null,null,0,0,0,0],[1,1,4582,516,8.26571,7.66488,0.444,null,null,0,0,0,0]],["tools","routing",6,[1,1,4368,302,3.85663,3.1248,0.384,null,null,0,0,0,0],[1,2,9292,4833,11.69774,10.87363,4.75,null,null,0,0,0,0]],["tools","routing",7,[0,1,4346,280,2.79993,2.26695,0.491,null,null,0,0,0,0],[0,1,4346,4346,6.69383,6.10787,4.551,null,null,0,0,0,0]],["tools","routing",8,[0,1,4358,292,2.66131,2.12056,0.388,null,null,0,0,0,0],[1,2,9318,4826,10.87375,10.32216,4.872,null,null,0,0,0,0]],["tools","routing",9,[1,1,4490,424,6.90599,6.32051,0.382,null,null,0,0,0,0],[0,1,4385,4385,8.38589,7.75327,4.674,null,null,0,0,0,0]],["tools","ledger",4,[0,1,4320,254,2.72578,2.27858,0.411,null,null,0,0,0,0],[1,0,0,0,0.21878,0.21678,null,null,null,0,1,0,1]],["tools","ledger",5,[1,1,4346,280,3.11883,2.52704,0.398,null,null,0,0,0,0],[1,0,0,0,0.21737,0.21409,null,null,null,0,1,0,1]],["tools","ledger",6,[1,1,4295,229,2.42488,1.75209,0.39,null,null,0,0,0,0],[1,0,0,0,0.2249,0.22349,null,null,null,0,1,0,1]],["tools","ledger",7,[1,1,4346,280,3.51362,2.80185,0.393,null,null,0,0,0,0],[1,0,0,0,0.22983,0.22793,null,null,null,0,1,0,1]],["tools","ledger",8,[1,1,4354,288,3.19019,2.58562,0.387,null,null,0,0,0,0],[1,0,0,0,0.29072,0.28871,null,null,null,0,1,0,1]],["tools","ledger",9,[1,1,4308,242,2.70397,1.9913,0.381,null,null,0,0,0,0],[1,0,0,0,0.2202,0.21798,null,null,null,0,1,0,1]],["tools","rollup",4,[1,1,4518,452,6.20186,5.03428,0.515,null,null,0,0,0,0],[1,0,0,0,0.28243,0.27975,null,null,null,0,1,0,1]],["tools","rollup",5,[1,1,4500,434,5.38126,4.55154,0.471,null,null,0,0,0,0],[1,0,0,0,0.21001,0.20774,null,null,null,0,1,0,1]],["tools","rollup",6,[1,1,4585,519,7.65744,6.53896,0.489,null,null,0,0,0,0],[1,0,0,0,0.20062,0.199,null,null,null,0,1,0,1]],["tools","rollup",7,[1,1,4502,436,5.35597,4.38721,0.499,null,null,0,0,0,0],[1,0,0,0,0.22867,0.22684,null,null,null,0,1,0,1]],["tools","rollup",8,[1,1,4509,443,5.87038,4.7726,0.483,null,null,0,0,0,0],[1,0,0,0,0.20727,0.2049,null,null,null,0,1,0,1]],["tools","rollup",9,[1,1,4458,392,4.65116,3.60986,0.539,null,null,0,0,0,0],[1,0,0,0,0.21871,0.21671,null,null,null,0,1,0,1]],["tools","dedup",4,[1,1,4331,265,3.08547,2.6901,0.48,null,null,0,0,0,0],[1,1,4325,4325,7.51026,7.09571,5.337,null,null,0,0,0,0]],["tools","dedup",5,[1,1,4353,287,3.29014,2.72059,0.436,null,null,0,0,0,0],[1,0,0,0,0.19924,0.19621,null,null,null,0,1,0,1]],["tools","dedup",6,[0,1,4342,276,3.53148,2.83951,0.406,null,null,0,0,0,0],[1,0,0,0,0.22151,0.21911,null,null,null,0,1,0,1]],["tools","dedup",7,[1,1,4322,256,2.81079,2.45749,0.413,null,null,0,0,0,0],[1,0,0,0,0.23569,0.23185,null,null,null,0,1,0,1]],["tools","dedup",8,[1,1,4379,313,3.87741,3.2438,0.416,null,null,0,0,0,0],[1,0,0,0,0.21752,0.21534,null,null,null,0,1,0,1]],["tools","dedup",9,[1,1,4301,235,2.56936,2.21209,0.417,null,null,0,0,0,0],[1,0,0,0,0.21839,0.21506,null,null,null,0,1,0,1]],["tools","overlap",4,[1,1,4372,306,5.24632,4.45013,0.403,null,null,0,0,0,0],[1,0,0,0,0.22439,0.21872,null,null,null,0,1,0,1]],["tools","overlap",5,[1,1,4330,264,4.04696,3.2607,0.389,null,null,0,0,0,0],[1,0,0,0,0.19658,0.19439,null,null,null,0,1,0,1]],["tools","overlap",6,[1,1,4348,282,4.7874,4.15338,0.368,null,null,0,0,0,0],[1,0,0,0,0.22902,0.22455,null,null,null,0,1,0,1]],["tools","overlap",7,[1,1,4295,229,3.41428,2.76673,0.402,null,null,0,0,0,0],[1,0,0,0,0.20826,0.20557,null,null,null,0,1,0,1]],["tools","overlap",8,[1,1,4358,292,5.08925,4.55005,0.38,null,null,0,0,0,0],[1,0,0,0,0.22763,0.22454,null,null,null,0,1,0,1]],["tools","overlap",9,[1,1,4325,259,4.20725,3.72826,0.352,null,null,0,0,0,0],[1,0,0,0,0.22756,0.22501,null,null,null,0,1,0,1]],["tools","join",4,[1,2,9519,5144,14.57721,13.77782,4.594,null,null,0,0,0,0],[0,2,9863,5279,18.83552,17.11869,4.888,null,null,0,0,0,0]],["tools","join",5,[1,1,4569,503,4.99241,4.01762,0.506,null,null,0,0,0,0],[1,2,9868,5257,17.54814,16.65536,4.81,null,null,0,0,0,0]],["tools","join",6,[1,1,4475,409,3.93831,3.15227,0.443,null,null,0,0,0,0],[1,1,4579,4579,11.04623,10.3731,5.028,null,null,0,0,0,0]],["tools","join",7,[1,1,4527,461,4.30194,3.60038,0.449,null,null,0,0,0,0],[1,0,0,0,0.19399,0.19282,null,null,null,0,1,0,1]],["tools","join",8,[1,1,4536,470,3.82152,3.08078,0.468,null,null,0,0,0,0],[1,0,0,0,0.17456,0.17368,null,null,null,0,1,0,1]],["tools","join",9,[1,1,4573,507,6.0261,5.29208,0.434,null,null,0,0,0,0],[1,0,0,0,0.21505,0.21369,null,null,null,0,1,0,1]],["tools","paths",4,[1,2,10297,1983,38.8266,37.66356,0.369,null,null,0,0,0,0],[1,1,5252,1186,25.74915,24.51249,0.36,null,null,0,0,0,0]],["tools","paths",5,[1,1,4565,4565,12.41763,11.06433,4.351,null,null,0,0,0,0],[1,2,9510,5044,15.90845,14.52178,4.703,null,null,0,0,0,0]],["tools","paths",6,[1,1,4851,785,16.1773,15.19251,0.411,null,null,0,0,0,0],[1,1,4564,498,8.58551,7.52135,0.372,null,null,0,0,0,0]],["tools","paths",7,[1,1,4651,585,10.64841,8.93614,0.366,null,null,0,0,0,0],[1,0,0,0,0.20303,0.20141,null,null,null,0,1,0,1]],["tools","paths",8,[1,1,5148,1082,22.11641,20.29616,0.4,null,null,0,0,0,0],[1,0,0,0,0.15607,0.15407,null,null,null,0,1,0,1]],["tools","paths",9,[0,2,9197,894,11.94582,11.72031,0.339,null,null,0,0,0,0],[1,0,0,0,0.16278,0.16155,null,null,null,0,1,0,1]],["tools","window",4,[1,1,4583,517,10.00727,9.56953,0.312,null,null,0,0,0,0],[1,1,4277,4277,6.59298,6.21969,4.31,null,null,0,0,0,0]],["tools","window",5,[1,1,4500,434,7.61468,7.01744,0.288,null,null,0,0,0,0],[0,1,4320,254,3.26075,2.33999,0.282,null,null,0,0,0,0]],["tools","window",6,[1,1,4374,308,5.65077,5.3065,0.381,null,null,0,0,0,0],[1,3,14610,5618,22.27701,22.01341,4.427,null,null,0,0,0,0]],["tools","window",7,[0,1,4282,216,3.25231,2.73791,0.342,null,null,0,0,0,0],[0,3,14578,5580,22.86736,20.84558,4.633,null,null,0,0,0,0]],["tools","window",8,[1,1,4314,248,3.8096,3.41393,0.299,null,null,0,0,0,0],[1,1,4401,335,5.58567,5.02543,0.363,null,null,0,0,0,0]],["tools","window",9,[1,1,4350,284,4.47851,3.9711,0.316,null,null,0,0,0,0],[1,1,4393,327,5.35263,5.0003,0.301,null,null,0,0,0,0]],["tools","diff",4,[1,1,4667,601,11.46565,10.56172,0.407,null,null,0,0,0,0],[1,0,0,0,0.25387,0.2525,null,null,null,0,1,0,1]],["tools","diff",5,[1,1,4719,653,12.14952,11.28264,0.469,null,null,0,0,0,0],[1,0,0,0,0.19155,0.19014,null,null,null,0,1,0,1]],["tools","diff",6,[1,1,4558,492,8.72438,7.8425,0.382,null,null,0,0,0,0],[1,0,0,0,0.19462,0.19344,null,null,null,0,1,0,1]],["tools","diff",7,[1,1,4542,476,7.97895,7.0732,0.409,null,null,0,0,0,0],[1,0,0,0,0.31693,0.31555,null,null,null,0,1,0,1]],["tools","diff",8,[1,1,4692,626,11.29993,10.41365,0.429,null,null,0,0,0,0],[1,0,0,0,0.20086,0.19962,null,null,null,0,1,0,1]],["tools","diff",9,[1,1,4621,555,10.37005,9.47415,0.382,null,null,0,0,0,0],[1,0,0,0,0.21231,0.21118,null,null,null,0,1,0,1]],["tools","rank",4,[0,1,4448,382,5.88325,4.01503,0.393,null,null,0,0,0,0],[0,0,0,0,0.45047,0.44708,null,null,null,0,1,0,1]],["tools","rank",5,[0,1,4372,306,3.38977,2.05507,0.402,null,null,0,0,0,0],[0,0,0,0,0.22848,0.2269,null,null,null,0,1,0,1]],["tools","rank",6,[0,1,4370,304,4.52544,3.13464,0.369,null,null,0,0,0,0],[0,0,0,0,0.26517,0.26366,null,null,null,0,1,0,1]],["tools","rank",7,[0,1,4380,314,4.08286,2.21996,0.382,null,null,0,0,0,0],[0,0,0,0,0.21377,0.20768,null,null,null,0,1,0,1]],["tools","rank",8,[0,1,4456,390,5.65765,4.42771,0.388,null,null,0,0,0,0],[0,0,0,0,0.25004,0.24751,null,null,null,0,1,0,1]],["tools","rank",9,[1,1,4426,360,5.95607,5.12416,0.365,null,null,0,0,0,0],[0,0,0,0,0.86861,0.80167,null,null,null,0,1,0,1]],["tools","chain",4,[0,2,9189,816,7.07161,5.70087,0.526,null,null,0,0,0,0],[0,1,4416,350,3.26769,2.02649,0.429,null,null,0,0,0,0]],["tools","chain",5,[0,1,4460,394,4.19288,2.50038,0.448,null,null,0,0,0,0],[1,1,4457,391,3.99935,2.34823,0.431,null,null,0,0,0,0]],["tools","chain",6,[0,1,4552,486,8.84769,7.45346,0.486,null,null,0,0,0,0],[1,3,15394,6070,29.72167,28.70257,4.87,null,null,0,0,0,0]],["tools","chain",7,[0,1,4615,4615,13.0571,11.86408,4.281,null,null,0,0,0,0],[0,2,9654,900,12.41653,11.30249,0.468,null,null,0,0,0,0]],["tools","chain",8,[0,1,4569,503,6.14056,4.88439,0.378,null,null,0,0,0,0],[0,1,4486,420,4.18361,2.13112,0.398,null,null,0,0,0,0]],["tools","chain",9,[0,1,4604,538,8.33707,7.18245,0.358,null,null,0,0,0,0],[1,1,4476,410,4.8606,3.95341,0.352,null,null,0,0,0,0]],["tools","reconcile",4,[1,1,4490,4490,9.25625,8.80608,4.489,null,null,0,0,0,0],[0,2,9650,5123,15.98225,15.67628,4.697,null,null,0,0,0,0]],["tools","reconcile",5,[0,1,4586,520,7.1132,6.73633,0.5,null,null,0,0,0,0],[0,1,4581,515,6.75997,5.89361,0.465,null,null,0,0,0,0]],["tools","reconcile",6,[0,1,4470,404,5.5427,5.12253,0.51,null,null,0,0,0,0],[0,1,4440,374,4.65399,4.26027,0.455,null,null,0,0,0,0]],["tools","reconcile",7,[1,1,4518,452,6.11562,5.46588,0.447,null,null,0,0,0,0],[1,2,9907,5380,18.82606,18.33721,5.529,null,null,0,0,0,0]],["tools","reconcile",8,[0,1,4661,4661,13.23381,11.72008,4.627,null,null,0,0,0,0],[1,2,10051,1259,15.50002,15.00756,0.531,null,null,0,0,0,0]],["tools","reconcile",9,[1,1,4431,365,4.37017,4.03084,0.436,null,null,0,0,0,0],[0,1,4429,363,4.09802,3.79356,0.425,null,null,0,0,0,0]]]}}</script>
+<script>
+(()=>{
+'use strict';
+const byId=id=>document.getElementById(id);
+const data=JSON.parse(byId('q4evidence').textContent);
+const titles={combined:'Across distinct studies',advanced:'Advanced workflows',coding:'AI PC coding projects',repos:'Repository changes',projects:'Public data projects',tools:'Learning to write tools',suite:'Ten task families',prior:'First 85 workflows',toolPilot:'Writing tools · initial test',latency:'First-token retest',early:'Earlier latency run'};
+const options=Object.keys(titles).filter(k=>data[k]);
+const select=byId('q4study');
+for(const key of options)select.add(new Option(titles[key],key));
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=(v,n=0)=>v==null?'—':v.toLocaleString('en-US',{maximumFractionDigits:n,minimumFractionDigits:n});
+const sum=a=>a.reduce((s,v)=>s+v,0);
+const med=a=>{if(!a.length)return null;const b=[...a].sort((x,y)=>x-y),k=Math.floor(b.length/2);return b.length%2?b[k]:(b[k-1]+b[k])/2};
+const get=(a,k)=>a[data.fields.indexOf(k)];
+function change(a,b,pp=false){
+ if(a==null||b==null)return '—';
+ if(a===b)return 'Same';
+ if(!a&&!pp)return 'New';
+ const d=pp?100*(b-a):100*(b-a)/a;
+ return (d>0?'+':'−')+fmt(Math.abs(d),1)+(pp?' pp':'%');
+}
+function badge(a,b,pp=false){
+ const flag=(a==null||b==null||a===b)?'':((b>a)===pp?'win':'loss');
+ return '<b class="'+flag+'">'+change(a,b,pp)+'</b>';
+}
+const table=(heads,body)=>'<table class="q4grid"><thead><tr>'+heads.map(c=>'<th scope="col">'+esc(c)+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody></table>';
+function summarize(pairs){
+ const gained=pairs.filter(p=>!p[3][0]&&p[4][0]).length;
+ const lost=pairs.filter(p=>p[3][0]&&!p[4][0]).length;
+ const metric=(field,op=sum)=>{
+  const measured=pairs.filter(p=>get(p[3],field)!=null&&get(p[4],field)!=null);
+  return [3,4].map(i=>measured.length?op(measured.map(p=>get(p[i],field))):null).concat(measured.length);
+ };
+ const ok=metric('passed');
+ return {n:pairs.length,gained,lost,ok,steps:metric('steps'),tokens:metric('total_tokens'),fresh:metric('fresh_tokens'),
+   wall:metric('wall'),typical:metric('wall',med),first:metric('first_text_s',med),ttft:metric('model_ttft_s',med),
+   local:metric('local'),prefix:metric('suffix_bytes',a=>Math.max(...a))};
+}
+const frac=(ok,n)=>fmt(ok)+'/'+fmt(n)+' ('+fmt(100*ok/n,1)+'%)';
+function metrics(s){
+ const tr=(label,[a,b,m],digits=0,success=false)=>{
+  const count=v=>success?frac(v,m):fmt(v,digits);
+  return '<tr><td>'+label+(m===s.n?'':'<small>'+m+' measured pairs</small>')+'</td><td>'+count(a)+'</td><td>'+count(b)+'</td><td>'+badge(success?a/m:a,success?b/m:b,success)+'</td></tr>';
+ };
+ return table(['Metric','Cold','Experienced','Change'],
+  tr('Correct answers',s.ok,0,true)+tr('Model steps',s.steps)+tr('Total tokens',s.tokens)+tr('Fresh tokens',s.fresh)+
+  tr('Total finish time, min',[s.wall[0]/60,s.wall[1]/60,s.n],2)+tr('Median finish, s',s.typical,2)+
+  tr('Median first visible text, s',s.first,2)+tr('Median first model token, s',s.ttft,3));
+}
+function group(items,index){
+ const groups=new Map();
+ for(const item of items){const k=item[index];if(!groups.has(k))groups.set(k,[]);groups.get(k).push(item)}
+ return [...groups].map(([label,arr])=>({label,group:arr[0][0],...summarize(arr)}));
+}
+function rows(items,caption,showGroup){
+ const td=([a,b,n],digits=0)=>'<td>'+badge(a,b)+'<small>'+fmt(a,digits)+' → '+fmt(b,digits)+(n?'':'')+'</small></td>';
+ const body=items.map(s=>'<tr><td>'+esc(s.label.replace(/^code-/,''))+(showGroup?'<small>'+esc(s.group)+'</small>':'')+'</td>'+
+  '<td>'+badge(s.ok[0]/s.n,s.ok[1]/s.n,true)+'<small>'+s.ok[0]+'/'+s.n+' → '+s.ok[1]+'/'+s.n+'</small></td>'+
+  '<td>'+s.gained+' / '+s.lost+'</td>'+td(s.steps)+td(s.tokens)+td(s.wall,1)+td(s.first,2)+td(s.ttft,3)+'</tr>').join('');
+ return table([caption,'Correct','Gains / losses','Steps','Tokens','Finish','First text','First token'],body||'<tr><td colspan="8">No tasks match this filter.</td></tr>');
+}
+let tasks=[];
+function filter(){
+ const f=byId('q4filter').value,sort=byId('q4sort').value;
+ const active=tasks.filter(s=>({all:true,lost:s.lost>0,gain:s.gained>0,miss:s.ok[1]<s.n,slow:s.wall[1]>s.wall[0],extra:s.tokens[1]>s.tokens[0]})[f]);
+ const impact=s=>sort==='risk'?s.lost:Math.abs(sort==='tokens'?s.tokens[1]-s.tokens[0]:s.wall[1]-s.wall[0]);
+ active.sort((a,b)=>(sort==='name'?0:impact(b)-impact(a))||a.label.localeCompare(b.label));
+ byId('q4list').innerHTML=rows(active,'Task',true);
+ byId('q4count').textContent=active.length+' of '+tasks.length+' tasks';
+ byId('q4list').scrollTop=0;
+}
+function draw(){
+ const study=data[select.value],p=study.pairs,s=summarize(p),groups=group(p,0);
+ tasks=group(p,1);
+ byId('q4title').textContent=titles[select.value]+' · '+fmt(s.n)+' pairs';
+ byId('q4take').textContent=fmt(s.gained)+' gains and '+fmt(s.lost)+' losses. '+fmt(s.n-s.gained-s.lost)+' inputs kept the same pass or fail result. '+
+ (s.local[1]?fmt(s.local[1])+' experienced answers ran entirely on the device without calling the model. ':'')+
+ (s.ttft[0]!=null&&s.ttft[1]>s.ttft[0]?'First model token got slower by '+fmt(1000*(s.ttft[1]-s.ttft[0]))+' ms.':'');
+ byId('q4score').innerHTML=metrics(s);
+ let note='';
+ if(study.practice.length){
+  const extra=k=>sum(study.practice.map(a=>get(a,k)));
+  note=study.practice.length+' practice turns cost '+fmt(extra('total_tokens'))+' tokens and '+fmt(extra('wall')/60,1)+' minutes. Counting them once, token use changed '+change(s.tokens[0],s.tokens[1]+extra('total_tokens'))+' and finish time changed '+change(s.wall[0],s.wall[1]+extra('wall'))+'. ';
+ }else note='Learning took place during the measured work. ';
+ if(s.prefix[1]!=null)note+='Largest recorded learned system prompt addition was '+fmt(s.prefix[1])+' bytes. Separate user reminders and tool outputs also count toward input tokens.';
+ byId('q4read').textContent=note;
+ byId('q4method').textContent='Native build '+String(study.binary).slice(0,12)+' · '+String(study.ended).slice(0,10)+' UTC. Each timing is a local observation. Other jobs, cache residency and response length can change it.';
+ const fast=groups.filter(g=>g.wall[1]<g.wall[0]&&g.ok[1]>=g.ok[0]);
+ byId('q4families').textContent=fast.length+' of '+groups.length+' groups finished faster with equal or higher success. '+tasks.filter(g=>g.lost).length+' task types lost at least one previously correct answer.';
+ byId('q4groups').innerHTML=rows(groups,'Group',false);
+ byId('q4filter').value='all';filter();
+}
+if(!options.length)throw Error('No complete paired Qwen4 studies.');
+const primary=summarize(data[options[0]].pairs);
+byId('q4lead').textContent='On '+fmt(primary.n)+' matched inputs, Qwen4 solved '+fmt(primary.ok[1])+' with practice and '+fmt(primary.ok[0])+' with fresh memory. Model steps changed '+change(...primary.steps.slice(0,2))+', tokens '+change(...primary.tokens.slice(0,2))+' and total time '+change(...primary.wall.slice(0,2))+'. '+fmt(primary.lost)+' previously correct answers regressed.';
+select.addEventListener('change',draw);
+for(const id of ['q4filter','q4sort'])byId(id).addEventListener('change',filter);
+draw();
+})();
+</script>
+<article class="box pad space" id="tool-study">
+<p class="kicker">What happened when Gaia wrote its own tools?</p>
+<h3>One wrong lesson repeated six times</h3>
+<p class="takeaway">In the first 72 live comparisons, practice saved 37% of model tokens and 29% of elapsed time on new inputs. Accuracy rose from 52 to 54 correct. Six once-correct answers regressed. The speedup had yet to repay the 48 practice turns.</p>
+<div class="cols">
+<div><b>Where it helped</b><p>Forty-one answers used a local program and made no model call. Thirty-five were correct, including every local attempt at merging intervals, comparing sets and totaling invoices. Counting practice, token use rose 57% and total time rose 67%.</p></div>
+<div><b>Where it failed</b><p>Asked for the three highest-scoring names, the model returned complete records in every practice example. Its program learned to do the same. The checks agreed with each other. All six new ranking answers were still wrong.</p></div>
+</div>
+<details><summary>Where the six lost successes came from</summary><div class="text">
+<p>Four changed the requested format. Routing and one invoice task wrapped a list in an object. The rolling median and ranking tasks returned records in place of individual values. One join returned no parseable answer. Another invoice answer omitted an ID. Only one of the six losses came from answering locally. On the other five ranking inputs the fresh agent was also wrong.</p>
+<p>Gaia now checks whether a learned result matches a clear request for an array, individual values or an object. A mismatch can teach a short format reminder. It cannot teach an example answer. This protects the shape of a result. Checking its values still needs independent evidence.</p>
+</div></details>
+<p class="small space">Choose “Writing tools · initial test” above for all 12 operations. The model authored a Lua program in a restricted local interpreter. A separate Python calculation graded every result. No grade or expected value was available to the agent. Direct computation avoids a model call, so first model token includes only pairs that both sent to the model.</p>
+</article>
+<details class="space"><summary>Earlier timing pilot · eight matched requests</summary>
 <article class="box pad space" id="latency">
 <p class="kicker">Executive summary · Qwen4 pilot · eight matched requests</p>
 <h3>Faster visible answers, slower first model token</h3>
 <p class="takeaway">The median wait for visible text fell by 2.95 seconds. The model took 0.59 seconds longer to emit its first token. A tool call or private reasoning can precede the first words a user sees.</p>
+<p class="small">A <b>step</b> is one call to the model. A <b>token</b> is a piece of text it reads or writes. The model may spend time preparing an answer before you see the first word. We measure both waits. Green indicates improvement and red indicates a regression.</p>
 <div class="scroll"><table><thead><tr><th>Measure</th><th>Fresh</th><th>Experienced</th><th>Change</th></tr></thead><tbody id="latencyBody"></tbody></table></div>
 <p class="small space">Four tasks covered record cleanup, file collisions, changing facts and dependent reads. Both recovered answers involved changing facts. All 16 attempts streamed text. The model timer starts with the first metered inference. Visible text and completion start when the client sends the request. These are service timings before screen rendering.</p>
 <details><summary>Eight individual pairs · first visible text arrived sooner on six</summary>
@@ -140,23 +326,105 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <details><summary>What the cache and practice cost</summary><div class="text"><p>First requests averaged 4,552 → 4,730 input tokens, including prepared evidence and instructions. Cache reuse fell from 95.4% to 91.0%. Across all steps, uncached tokens fell only 1.0%. Reusing work saved more total tokens than fresh computation. The two practice turns took 36.4 seconds. Including practice, elapsed time was about 120 seconds versus 128 seconds.</p>
 <p>Local Qwen4 GGUF, one 16K slot, seeds 88051 and 88052, alternating order. The pilot predates the new calculation tools. The sample is too small to generalize to other tasks or cloud models. Historical runs lack first-token measurements.</p></div></details>
 </article>
-<div class="note"><strong>What this supports</strong><p>Test repeatable, read-only tasks first. Treat multi-source calculations and exception handling cautiously. <a href="#architecture">Explore the design</a> · <a href="#toolLifecycle">See Qwen4 maintain a tool</a></p></div>
+</details>
+<div class="note"><strong>What the first 85 tasks taught us</strong><p>With large tables included, total time fell 56.5%. Removing just those five tasks, the other 80 still finished 22.9% faster. Four table answers had the correct figures wrapped in extra text. They failed the original format checks. Five successes were lost overall, on filtering, chart columns, configuration, scheduling and stale evidence. The first four drove changes to output guidance. The last exposed missing helper coverage.</p></div>
+</section>
+<section class="section" id="scale">
+<p class="kicker">Heavy use · memory and restarts</p>
+<h2>Does a year of work drown out a new instruction?</h2>
+<p class="takeaway">A busy profile kept the same maximum system prompt size as an empty one. The first version still missed a direct request to recall a preference. That error also happened with empty history. Fixing the selection rule improved the checks from 48 of 96 to 144 of 144 across three profile sizes.</p>
+<div class="scroll box"><table class="q4grid"><thead><tr><th>Simulated prior sessions</th><th>Recall checks</th><th>Median local turn</th><th>Peak system bytes</th><th>Peak message bytes</th></tr></thead><tbody>
+<tr><td>0</td><td>48 / 48</td><td>230 ms</td><td>16,256</td><td>16,869</td></tr>
+<tr><td>1,000</td><td>48 / 48</td><td>223 ms</td><td>16,256</td><td>16,869</td></tr>
+<tr><td>100,000</td><td>48 / 48</td><td>242 ms</td><td>16,256</td><td>16,869</td></tr>
+</tbody></table></div>
+<p class="small space">Three repeats per size, 16 scored checks per repeat, nine database integrity checks. All turns launched a new native agent process. The profiles contained simulated histories, including up to 510 unrelated skills and 30.5 million words. Timings exclude process startup. A scripted responder captured what the agent sent. This tests memory selection and overhead. It cannot tell us whether a model follows the reminder.</p>
+<div class="learn-times space">
+<div><b>Mixing up projects</b><p>One project used pytest, its nearly identical neighbor used unittest and a third had no preference. The check failed if another project’s choice or a planted marker entered the prompt.</p></div>
+<div><b>Overriding the user</b><p>“Just this once” had to expire. A permanent switch had to win. Undo had to bring back the earlier choice, and forgetting it had to keep it out of new chats.</p></div>
+<div><b>Getting bigger</b><p>The 100,000-session database occupied about 354 MB. Storing chats still costs disk space. Gaia looks up a few matching lessons so a larger history need not mean a longer prompt.</p></div>
+</div>
+<article class="box pad space" id="extreme">
+<p class="kicker">Second test · workflow history included</p>
+<h3>One million simulated sessions</h3>
+<p class="takeaway">The large profile passed all 16 checks, including project separation, a one-time exception, switching preferences and undo. Local processing took 40 ms longer at the median. The extra data cost disk space without increasing peak prompt length.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Prior sessions</th><th>Database</th><th>Median startup</th><th>Median local turn</th><th>Peak system bytes</th><th>Passed</th></tr></thead><tbody>
+<tr><td>0</td><td>0.22 MB</td><td>125 ms</td><td>239 ms</td><td>16,256</td><td>16/16</td></tr>
+<tr><td>1,000</td><td>3.49 MB</td><td>124 ms</td><td>251 ms</td><td>16,256</td><td>16/16</td></tr>
+<tr><td>100,000</td><td>368 MB</td><td>125 ms</td><td>271 ms</td><td>16,256</td><td>16/16</td></tr>
+<tr><td>250,000</td><td>927 MB</td><td>127 ms</td><td>232 ms</td><td>16,256</td><td>16/16</td></tr>
+<tr><td>1,000,000</td><td>3.72 GB</td><td>125 ms</td><td>279 ms</td><td>16,256</td><td>16/16</td></tr>
+</tbody></table></div>
+<p class="small space">One run at each size. Two messages and one tool history per session, across 12 kinds of simulated work. The largest fixture held 305,416,627 words and 510 unrelated routines. Peak serialized messages were 16,869 bytes at all five sizes. All five local database checks passed. The harness populated old records directly and ran a new agent process for each probe. These figures measure retrieval, persistence and prompt size. They do not measure years of human teaching, live model inference or concurrent writers.</p>
+</article>
+<details><summary>What broke and what changed</summary><div class="text">
+<p>A request for “one word” used to suppress all reminders, including the answer to a question about a saved choice. Gaia now allows a relevant reminder for explicit recall while suppressing unrelated formatting advice. The original test used two repeats per size. The rerun used three.</p>
+<p>Two other problems showed up in review. Enough skill activity could evict “stop learning here,” and frequent one-off requests could displace a standing choice. Workspace pause controls now sit outside the skill eviction limit. Explicit corrections and weaker observations have separate limits. Tests exercise stale writers, deleting the source chat, and 520 competing skill entries.</p>
+</div></details>
 </section>
 <section id="architecture" class="section">
 <div class="arch">
-<p class="kicker">Architecture</p>
-<h2>Where the agent learns</h2>
-<p class="sub">Gaia remembers a way to work. The language model still answers each new question. The software around it decides which earlier lessons apply, gathers current information and measures the result.</p>
-<h3 class="space">A monthly report, from the first request to the third</h3>
-<p class="takeaway">Imagine asking for the total in two named sales files. In two separate chats, Gaia opens both files and records which steps worked and what they cost. On a similar request next month, it can open both current files before asking the model to answer. That saves a round of planning while letting the total change.</p>
-<h3>What sets this approach apart</h3>
-<p class="sub">One local learning loop connects memory, tool use and reversible instruction changes. It can change the order of work, spot repeated effort during a chat and improve how helpers share evidence. No model retraining is required. The comparison below separates the contribution of actions from the contribution of wording.</p>
-<details><summary>Inside the architecture · from a request to a rollback</summary><div class="text">
-<p><b>1 · Match.</b> The native background process checks opt-in and eligibility. In the local memory.db database, simple hints match a folder and topic. Two turns in one chat can count. Prompt revisions have stricter boundaries. They match independent chats in the same account, folder, model, instructions and workflow.</p>
-<p><b>2 · Try.</b> Two comparable, successful chats with measured costs can earn a trial. Gaia fixes the instruction for the chat so the model can reuse the unchanged beginning of its input. It takes file names from the current request. Normal tool permissions still apply.</p>
-<p><b>3 · Observe.</b> Gaia records compact signals such as repeated reads, missing evidence from a helper, model steps and token use. It can ask for better evidence during the task. Raw helper replies stay out of the saved instruction.</p>
-<p><b>4 · Reconsider.</b> Corrections, failed evidence checks or repeated cost increases on comparable work can restore a previous valid version or the default. An older chat cannot reactivate a retired instruction. Rollback changes future behavior. It cannot undo completed work or detect every plausible wrong answer.</p>
-</div></details><p class="sub">The diagram traces how information moves within a chat, between helpers and across restarts.</p>
+<p class="kicker">How it works &nbsp; / &nbsp; An example</p>
+<h2>You teach Gaia once. What happens next?</h2>
+<p class="takeaway" style="background:none">Imagine a shop sends you two new sales files every Friday. You want the amount actually collected, after refunds. The first time, Gaia counts every sale. You spot the mistake.</p>
+<div class="learn-story">
+<div class="lesson-quote"><span>You, on Friday</span><p>“You counted a refunded order. Show me where the total comes from.”</p></div>
+<div class="lesson-quote reverse"><span>What a good correction looks like</span><p>“Sales were $120. I missed the $20 refund. Net sales were $100.”</p></div>
+</div>
+<p class="sub">That correction helps with today’s answer. To improve next Friday’s answer, Gaia also needs to remember <em>how to check</em> the work. Last week’s $100 won’t help with new sales. The following example explains the design. It is separate from the scored tasks above.</p>
+<figure class="lesson-path" aria-label="How Gaia carries a lesson between chats">
+<div><small>01 &nbsp; / &nbsp; Today</small><b>Notice the mistake</b><p>Check the refund file before giving a total. If a source is missing, say which one.</p></div>
+<div><small>02 &nbsp; / &nbsp; On your PC</small><b>Keep the useful part</b><p>Gaia can remember which steps worked. The saved chat lets it check a new shortcut against earlier answers.</p></div>
+<div><small>03 &nbsp; / &nbsp; Next Friday</small><b>Read the new files</b><p>Once Gaia has seen the same kind of request succeed twice, it can open the files you named together. This saves a trip back to the model.</p></div>
+<div><small>04 &nbsp; / &nbsp; If things change</small><b>Drop a bad shortcut</b><p>Say “That answer was wrong” immediately. Gaia can withdraw the lesson and check the facts again.</p></div>
+</figure>
+<p class="small space">The file-reading shortcut learns which work can happen together. It cannot infer every business rule. Whether refunds belong in a total still depends on the question and the records.</p>
+<h3 class="loose">Who does what?</h3>
+<p class="sub">Qwen4 is the part that reads and writes language. The program that runs it, gaiacpp, opens files, runs checks and keeps track of the results. Using Gaia does not retrain Qwen4. It gives the program better instructions and reusable ways to do the work.</p>
+<div class="box space scroll"><table class="lesson-glossary"><thead><tr><th>Part</th><th>What it does</th><th>What that means for you</th></tr></thead><tbody>
+<tr><td>Memory</td><td>A small database on your PC called <code>memory.db</code> stores chat history and lessons.</td><td>Restarting the app keeps saved lessons. Clearing memory removes them.</td></tr>
+<tr><td>Preference</td><td>A direction you gave about how you like work done.</td><td>“Use bullets” can save you from asking for the same format each time.</td></tr>
+<tr><td>Skill</td><td>A short set of steps that worked before.</td><td>For a new comparison, read both files and check disagreements before answering.</td></tr>
+<tr><td>Tool</td><td>A piece of code that does one job.</td><td>Code can add a long column of amounts consistently. The choice of which amounts to include still needs checking.</td></tr>
+<tr><td>System prompt</td><td>Instructions Gaia gives the model before it reads your question.</td><td>A short addition can guide a recurring task. The main rules and access limits stay in place.</td></tr>
+<tr><td>Rollback</td><td>Gaia stops using a bad change and returns to a previous version or the normal way of working.</td><td>This prevents repeating a mistake. It does not undo files you already changed.</td></tr>
+</tbody></table></div>
+<h3 class="loose">How a correction becomes a habit</h3>
+<p class="takeaway">Gaia can remember what you explicitly ask for and use it in a similar situation. A guess about why you asked stays tentative. The language model itself stays unchanged.</p>
+<figure class="lesson-path" aria-label="Learning and correcting a preferred test runner">
+<div><small>01 &nbsp; / &nbsp; Listen</small><b>“Always use pytest here.”</b><p>Gaia recognizes a lasting instruction. A preference for pytest is different from a request to use it once.</p></div>
+<div><small>02 &nbsp; / &nbsp; Save</small><b>Remember a choice</b><p>The local database records the project, the test runner and the conversation that supplied it. The original message stays in chat history.</p></div>
+<div><small>03 &nbsp; / &nbsp; Apply</small><b>“Fix this Python bug.”</b><p>Gaia suggests pytest. It may also suggest writing a failing test first. That testing order is a guess. It does not become a rule unless you say so.</p></div>
+<div><small>04 &nbsp; / &nbsp; Correct</small><b>“Use unittest instead.”</b><p>Your newer standing choice takes precedence. “Undo my last preference” restores the earlier one. A JavaScript task should get neither runner.</p></div>
+</figure>
+<p class="small space">This is a limited set of recognized choices, including test and package tools, review style, evidence, units and explanations. Two matching, weaker requests in different chats can suggest a habit. An explicit choice wins. The program never treats remembered text as permission to act.</p>
+<h3 class="loose">What the program actually does</h3>
+<p class="takeaway">Think of Gaia as three parts. The model reasons and writes. A controller decides what to show it and what actions are allowed. A local notebook stores experience and enough evidence to discard a bad lesson.</p>
+<figure class="lesson-path" aria-label="The flow through the running agent">
+<div><small>Input</small><b>Current request</b><p>Check the model, privacy controls and project. Take your current directions first.</p></div>
+<div><small>Before the model</small><b>Look up matches</b><p>Use the workspace and type of work to find relevant evidence. Reuse the stable instructions. Add a short reminder only when it fits.</p></div>
+<div><small>During the task</small><b>Act and check</b><p>Read fresh inputs. Use tools with normal permissions. Notice repeated work, missed requirements or disagreement between helpers.</p></div>
+<div><small>When saving</small><b>Record the outcome</b><p>Keep the cost and supporting chat references. A later failure can withdraw a shortcut. On the next task the same checks run again.</p></div>
+</figure>
+<p class="small space"><b>Where it lives.</b> The native agent uses SQLite in the local Gaia profile. The learned part of the system prompt has versions. User preferences, workflow steps and small programs have separate records. Undoing a prompt does not undo a file change or revert the model. Deleting a source chat removes dependent lessons. A full memory wipe invalidates pending writers.</p>
+<h3 class="loose">How Gaia makes and maintains a tool</h3>
+<p class="takeaway">When the same structured operation keeps costing time, Gaia can write a small program, check it against previous answers and try it on another input. A wrong answer can still pass if the examples share a mistake.</p>
+<div class="learn-times">
+<div><b>Find the repeat</b><p>For example, each day a fresh list of invoices needs grouping by vendor. The instruction and data shape must match. Two costly examples in different sessions can trigger an offer to write code.</p></div>
+<div><b>Test before reuse</b><p>The agent writes a small Lua program. It receives only supplied data. It cannot open files or the network. The program must match earlier examples and an independent model answer before Gaia can answer locally.</p></div>
+<div><b>Keep checking</b><p>Gaia periodically asks the model again without showing the predicted result. Disagreement blocks reuse. New examples can lead to a revision or retirement. The user can also reject the previous answer.</p></div>
+</div>
+<p class="small space"><b>General scripts.</b> Longer work, such as combining several real files, can use a normal project script. Gaia can create or edit it, run it through the existing shell permissions and inspect its exit code. A saved script is executable code. It requires the same access as running a shell command. Automatic data transforms use a separate, restricted runner.</p>
+<p class="small space"><b>Choosing among skills.</b> Ask “Rank my skills.” The default ranking combines how reliably checks passed, how recently they passed, how often the skill was reused, how many different sessions still support it and estimated time and tokens saved. Ask specifically for frequency, reliability, durability or usefulness. A check is evidence about a workflow. Only the benchmark independently grades the final answer.</p>
+<h3 class="loose">Three chances to learn</h3>
+<div class="learn-times">
+<div><b>While working</b><p>If Gaia opens the same file twice, it can use what it already read and look for the missing fact.</p></div>
+<div><b>While sharing work</b><p>One helper might read orders and another read refunds. If a helper gives a number without evidence, Gaia can ask for the supporting line.</p></div>
+<div><b>In a later chat</b><p>Gaia looks for a relevant lesson saved in this workspace. If the job is different, it should start from the new request.</p></div>
+</div>
+<details class="box space"><summary>For engineers · how the pieces communicate</summary>
+<div class="text"><p>The native process serving the chat checks the selected model, your memory settings and the current folder. It looks up a small number of matching records in SQLite, a database stored in a file.</p>
+<p>A trial is a temporary change. Gaia compares work before and after the change using model calls, text processed and time. A completed request is only a signal. It can still be wrong, so the benchmark uses separate answer checks.</p></div>
 <figure class="diagram" tabindex="0">
 <svg viewBox="0 0 1100 322" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="archTitle archDesc">
 <title id="archTitle">Three learning loops in gaiacpp</title>
@@ -194,10 +462,11 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <div><b>Between agents</b><p>The parent checks helper evidence and asks for stronger citations after gaps. A verified handoff clears that extra request. After verified practice, one explicit batch can start before the first parent inference. An assigned helper can use up to 1,536 tokens for its first reply after a short, verified read. For requests for a few fields, the parent can use up to 1,024 tokens per helper after a clean batch. A lower user limit wins. Follow-ups regain the normal allowance. If a parent rereads a file that a helper quoted in full, Gaia compares the contents. A match can trigger a reminder in a later chat. Only the outcome enters learning memory.</p></div>
 <div><b>Across sessions</b><p>Two comparable chats can earn a trial. Each new request supplies its own arguments. For an explicit request to load a plain installed skill, the planner can fetch its current approved instructions before inference. The journal stores evidence flags, costs and revision history. Skill text stays out of the journal.</p></div>
 </div>
+</details>
 </div>
 <article class="box pad space" id="toolLifecycle">
-<h3>Can Gaia write its own tools?</h3>
-<p class="takeaway">Yes, for small integer calculations. Gaia can propose code, test it on two different examples and ask a person to approve it. Future chats can run, revise or remove that calculation. A general script runner would carry more risk. This interpreter has no file, network or shell access.</p>
+<h3>How does Gaia know a tool works?</h3>
+<p class="takeaway">Consider a stock count. The first version adds incoming stock. Then you ask it to deduct damaged goods. In this early test, Gaia wrote both versions, tried each on two examples and requested approval before saving it. The next time it used the new formula with fresh numbers.</p>
 <div class="grid3">
 <div><b>01 · Create</b><p>For inventory reconciliation, Gaia writes <code>start received + sent -</code>. This adds receipts to opening stock and subtracts shipments. A review shows the code and both examples.</p></div>
 <div><b>02 · Run and edit</b><p>The current version takes fresh inputs. For 3,081 + 69 − 34 it returns 3,116. To deduct damaged goods, Gaia can propose a revised formula and run two new checks.</p></div>
@@ -216,10 +485,10 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <p>The Windows build passed 242 focused native tests. The benchmark suite passed 111 Python tests and 472 subtests. Tests covered mismatched approvals, duplicate examples, unsupported instructions, extreme integers, stale writers, session deletion, external memory erasure and repeated prompt reuse. Two four-worker scripted runs each exercised 96 chats, including one rolling upgrade and a deliberately injected failure.</p>
 <p>The tests exposed a gap when another client cleared memory before the authoring chat had a saved message. The store now invalidates the calculation journal when the memory erase counter changes. A regression test exercises both an insert and an update from a second database connection.</p>
 </div></details>
-<details><summary>Limits, permissions and prompt growth</summary><div class="text"><p>Learning is off by default. Only supported Qwen4, DeepSeek and selected cloud models qualify. Each new request rechecks the model. The first release supports up to eight named inputs and 32 operations on integers bounded to ±1 billion. Two fixed tool interfaces serve the catalogue. No tool body is appended to the system prompt.</p>
+<details><summary>Limits, permissions and prompt growth</summary><div class="text"><p>This earlier experiment required an explicit switch. Only supported Qwen4, DeepSeek and selected cloud models qualify. Each new request rechecks the model. The first release supports up to eight named inputs and 32 operations on integers bounded to ±1 billion. Two fixed tool interfaces serve the catalogue. No tool body is appended to the system prompt.</p>
 <p>Gaia pins one workflow note per chat. The text is capped at 256 bytes plus a short heading. Reviewed rewrites are capped at 180 bytes. Other memory, tool descriptions and current evidence still consume tokens. Test examples can miss a wrong formula. Restoring a calculation requires review, while prompt revisions support automatic rollback.</p></div></details>
 </article>
-<div id="traceCounts" class="grid3 space"></div>
+<details><summary>Earlier Qwen3.6 tests of the design</summary><div id="traceCounts" class="grid3 space"></div></details>
 <details class="box space"><summary>Which ideas came from other agents?</summary>
 <div class="text">
 <p><a href="https://hermesagent.com/docs/user-guide/features/memory">Hermes</a> keeps a stable memory snapshot for a chat and <a href="https://hermesagent.com/docs/user-guide/features/skills">loads skills on demand</a>. Gaia pins the learned instruction, loads the currently approved skill and delivers short-lived feedback with the evidence.</p>
@@ -229,15 +498,15 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 </section>
 
 <section class="section" id="edits">
-<p class="kicker">03 &nbsp; / &nbsp; Prompt introspection</p>
-<h2>What can Gaia change?</h2><p class="takeaway">Gaia can inspect and propose edits to a short workflow instruction. A person reviews the wording, and Gaia can retire a revision when warning signs appear. The rest of the system prompt stays protected.</p>
+<p class="kicker">Changing the instructions</p>
+<h2>Can Gaia rewrite its own instructions?</h2><p class="takeaway">Yes, within limits. Gaia can see the note that tells it how to handle a recurring job. It can propose different wording and show you the change. If the new note causes mistakes, Gaia can bring back the old one.</p>
 <details class="box space"><summary>Try it across three chats</summary><div class="text">
-<p>Learning is experimental and off by default. Start the native gaiacpp sidecar with <code>--learning</code> or set <code>GAIA_LEARNING=1</code> before daemon startup. Use a supported full-tier Qwen4, DeepSeek or approved cloud model, enabled memory and skills, and a regular attended chat. Workflow learning pauses in fast mode or when project instructions are active. For this example use a folder without project instructions.</p>
+<p>For eligible saved chats in the native agent service, learning is enabled by default. Choose <b>Settings → Memory → Learn from experience</b> to turn it off. A service launched with <code>--no-learning</code> or <code>GAIA_LEARNING=0</code> disables it. “Stop learning here” pauses it in a workspace. “Resume learning” lifts that pause. Only supported Qwen4, DeepSeek and selected cloud models qualify. Private chats, disabled memory, unattended work, fast mode and folders with active project instructions do not participate in automatic workflow learning. Reviewed edits to installed skills still require explicit opt-in.</p>
 <p>For automatic preparation, use a model that supports native tool calling. Text-only protocols can reuse the instruction but leave dispatch to the model. In two separate chats in the same working folder, ask Gaia to read the same two named files and report current values. Change the input between chats. In a third chat ask again. If the observations qualified, the trace shows fresh file reads before the first model call.</p>
 <p>Ask Gaia to inspect its learned <code>reads</code> instruction and compare current and parent costs. Once the instruction earns acceptance, ask for a shorter version or a replacement in your own words. Invalid proposals are checked before a review card appears. A single decision applies only to the displayed change. A new session picks up an approved revision.</p>
 <p>To undo an edit, ask Gaia to inspect and roll back that workflow. To reject a bad result, say “That answer was wrong.” immediately in the same chat. Turning learning off stops further collection and use. The system prompt written by the operator is preserved.</p>
 </div></details>
-<p class="sub">Gaia can inspect its built-in workflow guidance and version history. Only a short, scoped instruction at the end of the system message is editable. Identity, permissions, safety rules, operator instructions and private memory are protected.</p>
+<p class="sub">The base instructions set the ground rules. They stay in place. The editable note is short and stays the same throughout a chat. This lets the computer reuse work it has already done reading those instructions.</p>
 <div class="box pad loose">
 <div class="path">
 <div><h3>Baseline</h3><p>Two comparable, metered chats provide evidence.</p></div><span aria-hidden="true">→</span>
@@ -248,7 +517,7 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <div class="review"><h3>↶ Rollback restores the previous valid version</h3>
 <p class="sub">One failed or unverified workflow, a direct correction to the prior answer, or two comparable cost regressions can retire a revision. Three comparable trials without sufficient improvement also end a trial.</p></div>
 </div>
-<div class="box space">
+<details><summary>Technical details and earlier instruction tests</summary><div class="box space">
 <div class="charthead"><h3 id="lifeTitle">A live revision history</h3><p class="small">Separate native processes used changing synthetic files and one disposable memory database. Only the test harness supplied the approval decisions.</p></div>
 <div class="scroll" id="liveSteps"></div>
 <p class="space small" id="cardProof"></p>
@@ -257,7 +526,7 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <p>The live test proposed “Report each value with its source. Mark missing fields explicitly.” A free-form rewrite is limited to two short sentences, 180 ASCII characters, and evidence or presentation vocabulary. A denial leaves the prior wording in place.</p>
 <p>Session pins keep the system prefix stable. The parent remains available when a child is retired. Source deletion and privacy changes override the pin. A user correction applies only to the immediately preceding user turn in that same session and scope.</p>
 </div></details>
-</div>
+</div></details>
 </section>
 
 <section id="archive" class="section">

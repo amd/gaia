@@ -1568,7 +1568,7 @@ TEST_F(GaiacppSidecar, WithLearningOffNothingIsReviewedAndNoLearningToolExists) 
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
     mock().pushResponse(answerReply("Understood."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}, "", {"--no-learning"}));
 
     const json chat = {{"session_id", "chat-plain"}};
     Turn first(port_, queryBody("plain-1", "write my morning brief", chat));

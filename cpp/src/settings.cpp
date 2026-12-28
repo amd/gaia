@@ -34,7 +34,7 @@ constexpr SettingInfo kSettings[] = {
     {Setting::DynamicTools, "GAIA_DYNAMIC_TOOLS", "", false, "0 lists all eligible tools in each new session"},
     {Setting::TurnLog, "GAIA_TURN_LOG", "", false, "File gaiacpp appends one line per turn to"},
     {Setting::StepLog, "GAIA_STEP_LOG", "", false, "File gaiacpp appends one line per step to"},
-    {Setting::Learning, "GAIA_LEARNING", "", false, "1 turns skill learning on"},
+    {Setting::Learning, "GAIA_LEARNING", "", false, "0 disables workspace learning, 1 includes idle skill review"},
     {Setting::LearningIdleSeconds, "GAIA_LEARNING_IDLE_SECONDS", "", false, "Idle seconds before learning runs"},
     {Setting::McpIdleSeconds, "GAIA_MCP_IDLE_SECONDS", "", false, "Idle seconds before a chat's MCP servers stop"},
     {Setting::Fast, "GAIA_FAST", "", false, "Short conversational prompt with shell, CLI setup and optional searches"},
@@ -89,9 +89,22 @@ std::string setting(Setting s) {
 }
 
 json readGaiaConfig() {
+    bool valid;
+    return readGaiaConfig(valid);
+}
+
+json readGaiaConfig(bool& valid) {
+    valid = false;
     const std::filesystem::path path = paths::configFile();
     std::error_code ec;
-    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return json::object();
+    if (path.empty()) return json::object();
+    const auto status = std::filesystem::status(path, ec);
+    if (!std::filesystem::is_regular_file(status)) {
+        valid = status.type() == std::filesystem::file_type::not_found &&
+                (!ec || ec == std::errc::no_such_file_or_directory);
+        if (!valid) std::cerr << "[GAIA] Cannot access settings file " << path.u8string() << std::endl;
+        return json::object();
+    }
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         std::cerr << "[GAIA] Warning: could not read GAIA config at " << path.u8string()
@@ -104,6 +117,7 @@ json readGaiaConfig() {
                   << "; using default settings." << std::endl;
         return json::object();
     }
+    valid = !in.bad();
     return parsed;
 }
 

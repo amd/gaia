@@ -305,6 +305,7 @@ int GaiaAgent::initialReadReplyLimit() const {
 }
 
 std::optional<std::pair<std::string, json>> GaiaAgent::initialRead(size_t index) const {
+    if (auto path = routineRead(index)) return std::make_pair("file_read", json{{"path", *path}});
     const auto& t = promptTurn_;
     if (!t.active.id || !usesLearnedActions() || isCancelled() || !turnResearchBrief_.empty()) return std::nullopt;
     if (!index && t.profile == "skills" && !(t.flags & PromptTrial::Manual) &&
@@ -591,8 +592,11 @@ void GaiaAgent::coachLoop(const std::string& name, const json& args, json& resul
                         projection["aggregate_view"] = true;
                     }
                     projection["aggregates"] = std::move(derived);
-                    projection["scope"] = "Unfiltered integer sums across all rows and by individual columns with "
-                                          "2-12 groups. Negative counts omitted when zero. No cross-filters.";
+                    projection["scope"] = "All rows or single groups. Absent negative counts mean zero. No cross-filters.";
+                    if (options_.answerSchema.empty()) {
+                        const auto hint = PromptCoach::outputGuidance(turnRequest());
+                        if (!hint.empty()) projection["workflow_note"] = hint;
+                    }
                     if (projection.dump().size() + 256 < static_cast<size_t>((std::max)(0, config().toolResultCharLimit()))) {
                         result = std::move(projection);
                         t.flags |= PromptCoach::Summarized;
@@ -801,7 +805,15 @@ void GaiaAgent::finishPromptLearning(const std::string& session, std::int64_t tu
     if (trial.version && t.profile != "skills" && !(trial.signals & PromptCoach::Prepared) &&
         !PromptCoach::allowsPreparation(turnRequest())) trial.signals |= PromptTrial::Manual;
     memory_->recordPromptTrial(t.scope, session, *experienceEpoch_, trial, [&](const PromptHistory& h) {
-        return PromptCoach::reflect(h, trial, t.profile);
+        auto decision = PromptCoach::reflect(h, trial, t.profile);
+        // Choose a compact version when a plan can already prepare all
+        // requested inputs. Existing and reviewed versions remain byte-stable.
+        if (options_.autoSkills && decision.action == PromptDecision::Publish &&
+            decision.candidate.rule == "read_together" && !PromptCoach::requestedReads(turnRequest()).empty()) {
+            decision.candidate.rule = "read_together.short";
+            decision.candidate.text = PromptCoach::render(decision.candidate.rule);
+        }
+        return decision;
     });
 }
 

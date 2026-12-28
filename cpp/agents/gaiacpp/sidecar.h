@@ -61,6 +61,9 @@ struct SidecarOptions {
     std::string settingsFile;  // where they came from, for a message
     // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
     bool learning = false;
+    bool learningFromSettings = false;
+    bool reviewInstalledSkills = false;
+    bool autoSkills = true;  // bounded, workspace-only skills from independent successful turns
     std::string learningMode = "full";
     int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts
     int mcpIdleSeconds = 15 * 60;  // how long a chat goes unused before its MCP servers stop

@@ -1,0 +1,104 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Isolated, permissioned real sidecar for coding and script experiments.
+
+The outer Linux driver owns workspaces, grading and measurements. Only this
+worker, its three helper modules, the built agent and the selected project
+enter the agent sandbox. No grading code or fixture answers enter it.
+"""
+
+import json
+import resource
+import sys
+import threading
+import time
+from http.server import HTTPServer
+from pathlib import Path
+
+# The worker starts with python -I, never import from the project under test.
+sys.path.insert(0, "/bench")
+from learning_bridge import LocalModel  # noqa: E402
+from learning_eval import query, sidecar  # noqa: E402
+from learning_transforms import MODEL, cost  # noqa: E402
+
+ALLOWED = [
+    "file_read",
+    "file_search",
+    "list_files",
+    "file_edit",
+    "file_write",
+    "bash_execute",
+    "run_script",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_show",
+    "build_transform",
+    "inspect_learned_skills",
+]
+
+
+def main():
+    if not Path("/bench/request").is_file() or not Path("/project").is_dir():
+        raise RuntimeError("Only run inside the benchmark sandbox")
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (256 << 20, 256 << 20))
+    job = json.loads(Path("/bench/request").read_text(encoding="utf8"))
+    approvals = []
+
+    def allow(card):
+        # Only within the disposable no-network namespace. The user's home,
+        # projects and connectors are never mounted. Personal requests fail.
+        name = card.get("action")
+        ok = name in ALLOWED and not card.get("needs_person")
+        approvals.append([name, bool(ok)])
+        return bool(ok)
+
+    with HTTPServer(("127.0.0.1", 0), LocalModel) as proxy:
+        server = f"http://127.0.0.1:{proxy.server_port}/v1"
+        thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        thread.start()
+        begin = time.perf_counter()
+        try:
+            with sidecar(
+                Path("/bench/gaiacpp"),
+                server,
+                MODEL,
+                Path("/state"),
+                None if job["learn"] else False,
+                tools=ALLOWED,
+            ) as agent:
+                start = time.perf_counter()
+                event = query(
+                    agent,
+                    Path("/project"),
+                    job["prompt"],
+                    session=job.get("session"),
+                    max_steps=job["steps"],
+                    on_confirmation=allow,
+                    collect_metered_failures=True,
+                )
+                row = cost(event, time.perf_counter() - start)
+                row.update(
+                    startup=start - begin,
+                    decisions=approvals,
+                    answer=event.get("answer", ""),
+                    learning=event.get("learning", {}),
+                    failure=event.get("failure"),
+                )
+                # Store action names, exit codes and sizes, never project text.
+                row["trace"] = [
+                    dict(name=t["name"], step=i, error=bool(t.get("error")))
+                    for i, step in enumerate(event["performance"]["conversation"])
+                    for t in step["content"]["tools"]
+                ]
+            Path("/bench/receipt").write_text(json.dumps(row), encoding="utf8")
+        finally:
+            proxy.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    main()

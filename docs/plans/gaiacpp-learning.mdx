@@ -6,26 +6,226 @@ icon: "graduation-cap"
 
 # gaiacpp learning
 
-Learning is experimental and off by default. Start the native daemon sidecar
-with `--learning`, or set `GAIA_LEARNING=1` before starting the daemon. It
-requires an eligible model, enabled memory, skills and an attended, non-private
-session. Fast mode disables workflow learning. The current native engine
-also suspends learning when project instructions enter the prompt. This
-prevents a folder's instructions from becoming a permanent lesson.
-A standalone command without the daemon cannot opt into these
-learning paths. Toggles belong to the process that starts the sidecar.
-The user can inspect each learned workflow and revert it. The model
-weights and authored prompt remain unchanged.
+## How Gaia improves with use
 
-The [measured report](./gaiacpp-learning.html) separates controlled tests,
-real model calls and narrower local versions of public tasks.
+Gaia keeps a small, local record of how earlier work went. Each new request
+starts with your current instructions. The native controller looks for a
+relevant preference or a proven way to handle the work. When it finds one,
+it can save a planning step, suggest a useful check, or reuse a small program.
+The language model stays the same. The part that changes is what the
+controller knows about you and your work.
 
-This design builds on [Adaptive Skills](/plans/adaptive-skills) and
+For example, tell Gaia “Always use pytest here.” In a new chat, say
+“Fix the rounding bug in invoice.py.” Gaia can use pytest without another
+reminder. It may suggest starting with a failing test. That is a tentative
+guess about how you like to work. Test order becomes an explicit preference
+only if you ask for it. A JavaScript bug or an unrelated folder should get
+neither instruction.
+
+```mermaid
+flowchart LR
+  A[Your current request] --> B{Saved chat and learning allowed?}
+  B -->|No| C[Work from current inputs]
+  B -->|Yes| D[Look up related lessons in this workspace]
+  D --> E[Use a short reminder or check a saved method]
+  E --> C
+  C --> F[Check the result and the work it took]
+  F --> G{Allowed to save a lesson?}
+  G -->|Yes| H[(Local memory)]
+  H -->|A later task| D
+  G -->|No| I[Finish this turn]
+```
+
+### Turning learning on and off
+
+The native gaiacpp service enables learning by default for eligible attended
+chats with memory and skills enabled. In the Agent UI, open **Settings →
+Memory → Learn from experience**. The setting is read before the next turn.
+Turning it off stops new learning and application of adaptive guidance. It
+keeps existing history so you can turn it back on. Turning off chat memory
+and deleting chat history are separate controls.
+
+| What you want | What to do |
+| --- | --- |
+| Pause one workspace | Say “Stop learning here.” Start again with “Resume learning.” |
+| Make an exception | Say “For this request only, use unittest.” |
+| Change a preference | Say “Actually, use unittest instead of pytest.” |
+| Inspect preferences | Ask “What preferences have you learned here?” |
+| Undo or forget | Say “Undo my last preference,” “Forget my test runner preference,” or “Reset learned preferences.” |
+| Compare skills | Ask “Rank my skills by reliability.” Frequency, durability and usefulness are available too. |
+| Disable in the service | Start the sidecar with `--no-learning` or set `GAIA_LEARNING=0` before startup. |
+| Enable review of installed skills too | Start the sidecar with `--learning` or `GAIA_LEARNING=1`. Approval is required for changes to installed skills. |
+
+The saved setting is `learning_enabled` in the Gaia configuration file.
+Explicit service flags take priority. Missing configuration uses the defaults.
+Malformed or unreadable settings disable automatic learning for that turn.
+With default settings, no background model call is required to learn a
+routine or a user preference.
+
+A private chat, disabled memory, an unattended request, fast mode or active
+project instructions prevent automatic workflow learning. Some paths also
+require ordinary native tools and an unmodified answer format. Standalone
+commands without a saved sidecar session do not opt into this behavior.
+A folder pause belongs to the folder across model changes. It is separate
+from the skill eviction limit.
+
+The [interactive report](./gaiacpp-learning.html) separates live Qwen4
+results, scripted service checks and the earlier historical studies. This
+design builds on [Adaptive Skills](/plans/adaptive-skills) and
 [Adaptive Memory](/plans/adaptive-memory).
+
+### Which parts learn?
+
+The agent has three chances to improve. While it works, it can use tool
+results to notice missing evidence and avoid repetitive steps. When helpers
+are involved, it can check whether each one covered the assigned source.
+After the answer is saved, it can compare costs, apply a correction or
+retire a failed shortcut before the next request.
+
+| Part | What changes | Example and limit |
+| --- | --- | --- |
+| User preferences | A bounded set of recognized choices | A current request overrides a standing choice. Two weaker matching requests in different sessions may suggest a preference. Content read from files cannot set one. |
+| Workflow skills | The sequence of actions or a small checklist | After successful independent reads the agent may fetch named inputs together. It reads the current files again. |
+| Coding practice | Tactics observed in actual reads and edits | A boundary fix may suggest checking equality next time. A related change can prompt a check for missing values or sort order. Past code is not pasted into a new task. |
+| System prompt | A short versioned addition | A model can inspect the editable part and propose a replacement. It cannot rewrite the base instructions. Changes are held stable within a chat. |
+| Data tools | Small Lua programs generated for repeated structured work | A program must replay examples and pass a check on new data before it may answer locally. |
+| Ordinary scripts | Files created and tested in the project | The agent can edit and run a real script. Shell permissions, confirmation and workspace rules apply on every execution. |
+| Installed skill instructions | A separately reviewed suggestion | The original skill stays intact. Approving a proposed change requires seeing its exact text. |
+
+### What gets saved and what can be reversed?
+
+Saved conversations and learned records live in the Gaia profile’s
+`memory.db` SQLite database. A separate process can reuse them after a
+complete restart. Each automatic routine is tied to the model, workspace,
+base instructions and task type. Executable data tools additionally require
+an exact match on the instruction and the shape of the input. A new cutoff,
+different data type or changed set of fields can stop a match. This favors
+missing an opportunity over running the wrong program.
+
+```mermaid
+flowchart TD
+  A[Two independent examples] --> B[Create a candidate]
+  B --> C{Pass checks on past work?}
+  C -->|No| D[Try fresh evidence or retire]
+  C -->|Yes| E[Compare with a new answer made independently]
+  E -->|Disagreement| D
+  E -->|Agreement| F[Allow local reuse for matching data]
+  F --> G{Still trustworthy?}
+  G -->|Yes| F
+  G -->|No| D
+  D -->|New examples| B
+```
+
+Undoing a prompt returns to a previous instruction. Rejecting a shortcut
+withdraws that workflow. Neither action reverses a file edit. Deleting a
+source conversation removes dependent records, which can also remove
+later revisions that relied on it. A memory wipe invalidates pending writes.
+Concurrent sessions must still refer to the current version before saving.
+The automatic library keeps up to 512 routine histories, at most eight
+recent usage snapshots per history and up to twelve training dependencies.
+A compact reference lets feedback in an older chat reach the same revision
+after snapshots expire. Chat history itself still uses space. Emptying
+a library and deleting all conversations have different consequences.
+
+The controller checks a few examples locally. It keeps the transcript out
+of the system prompt. A preference reminder has up to 280
+bytes of advice plus its label, including a possible test-first suggestion.
+Only explicit inspection gets a larger allowance. More stored messages
+can still mean more database work. The benchmark measures this separately
+from time spent generating a response.
+
+### How an automatic tool earns trust
+
+Suppose you repeatedly ask for the names of active entries in order and
+supply a fresh JSON list each time. If the operation costs enough time or
+tokens, Gaia can offer the model a `build_transform` tool. Its code is
+checked on saved examples from different sessions. The next independent
+answer is obtained without showing the candidate prediction. Matching
+examples must have different inputs and more than one distinct answer.
+A successful, repeatable candidate can run without calling the model.
+After eight local uses the next opportunity is a fresh comparison.
+A disagreement or runtime error withdraws the program. Repeated failures
+retire it and a new set of observations can restart learning.
+
+Lua receives the current JSON data and a limited set of operations.
+File access, network access, loading modules and executing commands are
+unavailable. The controller limits instructions, native operations, time,
+memory, input and output. A matching model answer can still be wrong.
+Replay measures agreement. Independent grading is required to claim
+accuracy.
+
+For example, an early Qwen4 run answered “list only the top three names”
+with full records. Every teaching example made that mistake. Its learned
+program repeated the error on six new inputs. The controller now checks
+clear requests for a list, a flat list of values or a JSON object. A mismatch
+can teach a short reminder about the format. It cannot teach an example
+answer. A list can still contain the wrong names.
+
+For general project work, `run_script` invokes a Python, Node.js, Ruby,
+Bash or PowerShell file using the existing shell tool. The path is relative
+to the active shell folder. Arguments are literal strings from a limited
+character set. Use a data file for complex inputs. Authored scripts are
+real executable files and inherit ordinary shell access. They are distinct
+from restricted automatic data transforms.
+
+For example, you ask Gaia to audit a CSV of service requests. It writes
+a Python program, runs it and checks the result. In a later saved chat
+a similar analysis naming the same files can prompt Gaia to inspect the
+program before it starts over. If the time limit changed from 12 to 24
+hours, the model still has to check the requirement and adapt the script.
+An unsuccessful run removes the recommendation. Forgetting the lesson
+leaves the file in the project. A saved script never grants shell permission.
+
+### How to read the skill ranking
+
+The default score gives up to 45 points to checked reliability adjusted
+for recent failures, 20 to reuse, 15 to distinct supporting sessions and
+20 to estimated time and tokens saved. A lower confidence bound discounts
+small samples. A skill still being checked or already retired receives
+zero. Frequency and supporting-session counts describe different things.
+One person using the same skill repeatedly in a single chat provides less
+evidence of durability than independent sessions do. Time savings compare
+against earlier attempts and include the cost of authoring when observed.
+These estimates describe past use. A green test after the final code edit
+or a zero exit status from a script is evidence of execution. Neither
+guarantees a correct result. Agreement on a repeated task can also be
+wrong. The experiments use matched inputs and separate graders to measure
+actual success.
+
+### Repeating the stress tests
+
+The drivers in `cpp/benchmarks` write separate JSON lines for practice,
+measured requests and completion. Use new output paths for every run.
+Supply a native executable and a local endpoint advertising the exact
+`Qwen4-35B-A3B-GGUF` identifier. Keep model jobs sequential and give
+each run a separate history. The interactive report accepts complete,
+paired trials and records the executable digest.
+
+| Question | Driver and main options |
+| --- | --- |
+| How large can a profile get? | `learning_endurance.py BINARY --sizes 0 1000 100000 250000 1000000 --output scale.jsonl` uses an instrumented responder. Add `--port PORT` for real inference on the same kinds of prepared histories. Leave several GB free. |
+| Can a tool transfer to new data? | `learning_transforms.py BINARY --port PORT --seed 31257 --repeats 6 --output tools.jsonl` gives each of 12 operations four examples and six new inputs. |
+| Can a workflow handle changes? | `learning_advanced.py BINARY --port PORT --seed 92261 --repeats 3 --output advanced.jsonl` covers the original 85. For all 108, pass the distinct union of `TASKS`, `FOLLOWUPS` and `HANDOFF_TRANSFER` using `--tasks`. |
+| Can a developer build on earlier work? | Run `learning_coding.py` through `learning_bridge.py` with the public [AI PC Evals repository](https://github.com/amd/ai-pc-evals) and its pinned project fixtures. Checkers run separately from the agent. This is a local paired experiment. |
+| Can a script adapt when the question changes? | Run `learning_projects.py` through the same bridge. Supply public CSVs using `--data`. The fresh copy sees the data, the second sees the same data plus the previous scripts, and the third sees both plus its saved memory. |
+
+The bridge uses Linux with bubblewrap, including Ubuntu under WSL.
+Run `python cpp/benchmarks/learning_bridge.py --port PORT learning_projects.py LINUX_BINARY --data LINUX_DATA --output LINUX_OUTPUT`.
+Use absolute Linux paths after the driver name. The model runs on the
+host. Candidate work runs in a new network-isolated project with no user
+home mounted. Only that disposable experiment grants routine editing and
+shell approvals automatically.
+
+The service project uses [NYC 311](https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9)
+for February 1, 2025. The first 4,000 rows in key order include missing
+closing times. The flight projects use the original flights, weather and
+planes tables from [nycflights13](https://github.com/tidyverse/nycflights13/tree/df98ef215aa8216fe0838a0b8ac5bada646d814c/data).
+Export UTF-8 CSV with column names and blanks for missing fields.
+Each run records input digests because the public records can change.
 
 ## What can run today
 
-Only opt-in, full-tier models on the native allowlist can start adaptive learning.
+Only full-tier models on the native allowlist can start adaptive learning.
 The gate runs against the model selected for each request, including switches
 within a session. A forced full tier or a tool-calling label alone cannot enable it.
 Supported IDs include Qwen4 35B A3B GGUF, Loom and NPU, selected DeepSeek V3,
@@ -162,7 +362,7 @@ memory file, never in `SKILL.md`. `gaiacpp` composes those corrections over the
 skill's text when it loads, with the same rules as the Python agent. On by default;
 `--no-learned-skills` or `GAIA_NO_LEARNED_SKILLS=1` turns it off.
 
-**2. Learning, off by default.** With `--learning` or `GAIA_LEARNING=1` on the
+**2. Idle review of installed skills, off by default.** With `--learning` or `GAIA_LEARNING=1` on the
 daemon's sidecar, `gaiacpp` reads what you typed after a chat goes quiet and, when
 your message corrects how a skill should work, stores a *suggestion*. A skill correction requires your approval.
 
@@ -181,9 +381,9 @@ your message corrects how a skill should work, stores a *suggestion*. A skill co
 
 ## Learning from completed turns
 
-The same opt-in switch enables workflow and answer-style learning. These use a
+Eligible saved chats enable workflow and answer-style learning. These use a
 fixed vocabulary and apply automatically. The approval card below still governs
-edits to skills. Start a new chat in the same folder to try either behavior.
+edits to installed skills. Start a new chat in the same folder to try either behavior.
 
 - Send a standalone instruction such as `Always keep answers brief`, `Always use
   bullet points` or `Always give detailed answers`. The latest one wins.
@@ -829,12 +1029,12 @@ when a newer suggestion for the same words replaces it, and when you delete its 
 or erase all of memory. A change you approved and later undid is kept on file, as
 the Python agent keeps its own.
 
-## Remaining skill work
+## Remaining work for installed skills
 
 | Step | What | Why it waits |
 |---|---|---|
-| 3 | A review screen and a settings switch in the Agent UI and the TUI | Today a suggestion is approved from a card in chat, and learning is switched on with an environment variable. It stays that way until it has an eval of its own and the apps can show and undo what was learned. |
-| 4 | New skills written by the agent | A skill's description is read in every chat, so a new skill needs a screen where a person reads all of it before it is installed. |
+| 3 | A dedicated review screen | The Agent UI includes the learning switch. Reviewed changes to installed skills still use a card in chat. |
+| 4 | Publish automatic routines as installed packages | Gaia already creates, edits and retires private routines automatically. Publishing a new skill to every session would change who sees its instructions. |
 | 5 | Learning from email, calendar and messages | In the apps `gaiacpp` has no connectors yet. Both agents also paste remembered facts into their instructions, so a fact learned from outside content would steer later chats until both can keep such facts out. |
 | - | Automatic edits to installed skills without approval | A background review has no moment to tell you what it changed. |
 
@@ -858,7 +1058,7 @@ the Python agent keeps its own.
 
 - **Local models take one request at a time.** A review can replace the cached prompt
   of your conversation on the model server, so the first reply after a review may be
-  slower. This is the main reason learning is opt-in.
+  slower. The default path therefore avoids idle reviews of installed skills.
 - **Other programs are not detected.** A Python-agent chat or another app using the
   same model server does not pause a review.
 - **A review never loads a model.** When the chat's model is not the one loaded, the

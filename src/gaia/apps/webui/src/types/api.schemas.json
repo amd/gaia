@@ -15006,6 +15006,16 @@
         "title": "History Compaction Locked",
         "type": "boolean"
       },
+      "learning_enabled": {
+        "default": true,
+        "title": "Learning Enabled",
+        "type": "boolean"
+      },
+      "learning_locked": {
+        "default": false,
+        "title": "Learning Locked",
+        "type": "boolean"
+      },
       "model_status": {
         "anyOf": [
           {
@@ -15181,6 +15191,18 @@
         ],
         "description": "Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.",
         "title": "History Compaction"
+      },
+      "learning_enabled": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Use and update workspace learning in saved gaiacpp chats on eligible models. Turning this off keeps stored lessons. GAIA_LEARNING overrides it.",
+        "title": "Learning Enabled"
       },
       "network_policy": {
         "anyOf": [

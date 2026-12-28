@@ -63,7 +63,7 @@ const OPTIONS: Record<SettingsSection, string[]> = {
     devices: ['settings.devices.connect', 'settings.devices.newCode', 'settings.devices.copyLink', 'settings.devices.allow', 'settings.devices.deny',
         'settings.devices.remove', 'settings.devices.reset'],
     automations: ['settings.automations.pause', 'settings.automations.resume', 'settings.automations.remove', 'settings.automations.openMessaging'],
-    memory: ['settings.memory.remember', 'settings.memory.dashboard', 'settings.memory.summarize', 'settings.memory.embedder.label'],
+    memory: ['settings.memory.remember', 'settings.memory.dashboard', 'settings.memory.learn', 'settings.memory.summarize', 'settings.memory.embedder.label'],
     browser: ['settings.browser.importAction', 'settings.browser.refreshAction', 'browserPane.clearData'],
     notifications: ['settings.alerts.approval', 'settings.alerts.question', 'settings.alerts.finished', 'settings.alerts.banner', 'settings.alerts.badge',
         'settings.alerts.off', 'settings.alerts.allow', 'settings.alerts.sound', 'settings.alerts.flash', 'settings.alerts.keepAwake', 'settings.alerts.battery'],

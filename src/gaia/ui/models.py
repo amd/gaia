@@ -389,6 +389,8 @@ class SettingsResponse(BaseModel):
     dynamic_tools_locked: bool = False
     # Summarize a chat's older turns instead of dropping them: the saved
     # setting, or GAIA_HISTORY_COMPACTION when that is set.
+    learning_enabled: bool = True
+    learning_locked: bool = False
     history_compaction: bool = True
     # True when GAIA_HISTORY_COMPACTION decided it, so the switch cannot change it.
     history_compaction_locked: bool = False
@@ -542,6 +544,13 @@ class SettingsUpdateRequest(BaseModel):
             "prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides "
             "this at runtime when set. Omit the field to leave the persisted "
             "value unchanged."
+        ),
+    )
+    learning_enabled: Optional[bool] = Field(
+        None,
+        description=(
+            "Use and update workspace learning in saved gaiacpp chats on eligible "
+            "models. Turning this off keeps stored lessons. GAIA_LEARNING overrides it."
         ),
     )
     history_compaction: Optional[bool] = Field(

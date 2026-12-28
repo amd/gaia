@@ -202,6 +202,7 @@ struct Cli {
     bool noSkills = false;
     bool noLearnedSkills = false;
     bool learning = false;
+    bool noLearning = false;
     std::string learningMode = "full";
     bool noMemory = false;
     bool noDocuments = false;
@@ -372,9 +373,11 @@ void printUsage() {
         "  --skill-set NAME          Which of its skill_sets to load (\"skillSet\"); default: the\n"
         "                            manifest's default_skill_set\n"
         "  --no-learned-skills       Run skills as written, without corrections saved in memory\n"
-        "  --learning                Opt into sidecar learning on supported Qwen4, DeepSeek or cloud models (GAIA_LEARNING=1)\n"
+        "  --no-learning             Disable learning and use of learned behavior (GAIA_LEARNING=0)\n"
+        "                            On by default in saved chats on supported Qwen4, DeepSeek or cloud models.\n"
+        "  --learning                Enable learning and idle review of installed skills (GAIA_LEARNING=1)\n"
         "                            Style, workflow trials and rollback apply automatically.\n"
-        "                            Skill changes and proposed prompt edits require approval.\n"
+        "                            Edits to installed skills and proposed prompt edits require approval.\n"
         "  --learning-mode MODE      Enable sidecar learning in observe, prompt, actions or full mode\n"
         "                            (default full). See the learning guide for comparisons.\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
@@ -745,6 +748,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--skill-set") cli.skillSet = need(i, a);
         else if (a == "--no-learned-skills") cli.noLearnedSkills = true;
         else if (a == "--learning") cli.learning = true;
+        else if (a == "--no-learning") cli.noLearning = true;
         else if (a == "--learning-mode") {
             cli.learningMode = need(i, a);
             if (cli.learningMode != "observe" && cli.learningMode != "prompt" &&
@@ -3024,7 +3028,14 @@ int main(int argc, char** argv) {
             so.noWeb = cli.noWeb;
             so.noSkills = cli.noSkills;
             so.noLearnedSkills = cli.noLearnedSkills;
-            so.learning = cli.learning || gaia::SkillLearner::enabledByEnvironment();
+            if (cli.noLearning && cli.learning) usageError("--no-learning conflicts with --learning and --learning-mode");
+            const bool enable = gaia::SkillLearner::enabledByEnvironment();
+            const bool defaults = gaia::detail::trim(gaia::setting(gaia::Setting::Learning)).empty();
+            so.learning = !cli.noLearning && (defaults || cli.learning || enable);
+            so.learningFromSettings = so.learning && defaults && !cli.learning;
+            so.autoSkills = so.learning && (cli.learningMode == "full" || cli.learningMode == "actions");
+            so.reviewInstalledSkills = so.learning && (cli.learning || enable) && cli.learningMode == "full";
+            if (!so.learning) so.noLearnedSkills = true;
             so.learningMode = cli.learningMode;
             if (const std::string idle = gaia::detail::trim(startupEnv()[gaia::Setting::LearningIdleSeconds]); !idle.empty()) {
                 so.learningIdleSeconds = toPositiveInt("GAIA_LEARNING_IDLE_SECONDS", idle);

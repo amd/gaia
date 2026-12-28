@@ -94,6 +94,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
                 links: [
                     { label: 'settings.section.skills', hint: 'settings.group.skillsHint', section: 'skills' },
                     { label: 'settings.section.automations', hint: 'settings.group.automationsHint', section: 'automations' },
+                    { label: 'settings.memory.learn', hint: 'settings.memory.learnHint', section: 'memory', target: '#learning-title' },
                     { label: 'settings.memory.summarize', hint: 'settings.group.summarizeHint', section: 'memory', target: '#chat-summary-title' },
                     { label: 'settings.section.browser', hint: 'settings.group.browserHint', section: 'browser' },
                     { label: 'settings.section.agent', hint: 'settings.group.agentHint', section: 'agent' },
