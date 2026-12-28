@@ -105,8 +105,9 @@ function CheckResult({ item }: { item: Check }) {
     // For a regression check, the host counts assertions that *failed*
     // on the original source. They are not additional passing tests.
     const baseline = ['regression', 'ui_regression', 'native_regression'].includes(item.suite);
+    const suite = item.suite === 'mail_privacy' ? t('settings.repair.mailPrivacy') : item.suite;
     return <li>
-        <bdi>{baseline ? t('settings.repair.original') : item.suite}</bdi>
+        <bdi>{baseline ? t('settings.repair.original') : suite}</bdi>
         {baseline
             ? item.status === 'passed' && <span>{t('settings.repair.reproduced', { count: item.passed })}</span>
             : <span>{t('settings.repair.totals', { passed: item.passed, failed: item.failed })}</span>}
@@ -232,7 +233,10 @@ function FixReview({ fix, preview, act, busy, canRepair }: {
         {fix.status === 'failed' && <p className="settings-hint">
             {t(fix.reason ? FAILURE_REASON[fix.reason] : 'settings.repair.fixError')}
         </p>}
-        {fix.status === 'failed_checks' && <p className="settings-hint">{t('settings.repair.testError')}</p>}
+        {fix.status === 'failed_checks' && <p className="settings-hint">
+            {fix.checks?.some(item => item.suite === 'mail_privacy' && item.status === 'assertion')
+                ? t('settings.repair.mailPrivacyError') : t('settings.repair.testError')}
+        </p>}
         {fix.pr && /^https:\/\/github\.com\/amd\/gaia\/pull\/[1-9]\d*$/.test(fix.pr) &&
             <a href={fix.pr} target="_blank" rel="noopener noreferrer">{fix.pr}</a>}
         {reviewable && <div className="repair-buttons">

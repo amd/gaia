@@ -69,6 +69,7 @@ def test_mail_repairs_use_a_fixture_without_contact_or_provider_details(area):
     assert "MailService._email_call" in prompt
     assert "service.dispatch(" in prompt and "global tool registry" in prompt
     assert "provider routes" in prompt and "even invented" in prompt
+    assert "message and thread IDs as private" in prompt
     assert "MailService._email_call" not in coder.brief("Fix a keyboard shortcut")
     assert public_task(task) == task
     if area == "mail-read":

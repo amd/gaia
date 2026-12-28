@@ -196,13 +196,19 @@ describe('Local repair controls', () => {
     });
 
     it('asks separately before correcting the exact reviewed proposal and retesting', async () => {
-        data.repairs = [{ ...fix, status: 'failed_checks', automatic: true, can_correct: true }];
+        data.repairs = [{
+            ...fix, status: 'failed_checks', automatic: true, can_correct: true,
+            checks: [{ suite: 'mail_privacy', status: 'assertion', passed: 0, failed: 1 }],
+        }];
         api.correct.mockImplementation(async () => {
             data.repairs = [{ ...fix, revision: '1'.repeat(40), attempts: 2 }];
             return data.repairs[0];
         });
         render(<DeveloperWorkspace native />);
         await panel(/^Fixes/);
+        expect(await screen.findByText('Mail privacy')).toBeInTheDocument();
+        expect(screen.getByText(/without exposing its ID/)).toBeInTheDocument();
+        expect(screen.queryByText('Review draft PR')).not.toBeInTheDocument();
         expect(screen.queryByText('Correct and retest')).not.toBeInTheDocument();
         fireEvent.click(button('View changes'));
         const correct = await screen.findByRole('button', { name: 'Correct and retest' });

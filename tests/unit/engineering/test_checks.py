@@ -11,7 +11,7 @@ import pytest
 
 from gaia.engineering import checks, coder, visual
 from gaia.engineering.findings import Finding
-from gaia.engineering.repairs import Repairs, can_correct
+from gaia.engineering.repairs import Repairs, _correction_reason, can_correct
 from gaia.engineering.service import EngineeringService
 
 
@@ -28,6 +28,30 @@ from gaia.engineering.service import EngineeringService
 def test_a_real_regression_check_is_required(names):
     with pytest.raises(ValueError, match="regression"):
         checks.plan(SimpleNamespace(files=names))
+
+
+def test_missing_mail_identifier_is_checked_on_the_export_only(tmp_path):
+    # The installed service cannot stand in for a missing candidate module.
+    assert checks.mail_privacy(tmp_path).status == "failed"
+    source = Path(__file__).resolve().parents[3]
+    assert checks.mail_privacy(source) == checks.Check("mail_privacy", "passed", 1)
+
+
+def test_mail_privacy_correction_describes_the_contract_without_process_output():
+    reason = _correction_reason(
+        dict(
+            status="failed_checks",
+            attempts=1,
+            checks=[
+                dict(
+                    suite="mail_privacy", status="assertion", message="private-marker"
+                ),
+                dict(suite="pytest", status="passed"),
+            ],
+        )
+    )
+    assert "without the message ID" in reason
+    assert "private-marker" not in reason
 
 
 def test_allowlisted_host_plans_use_only_matching_test_files():

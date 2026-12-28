@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Automatic proposals have separate permission, source and budget limits."""
 
+import errno
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -148,6 +150,38 @@ def test_a_disabled_or_ineligible_actor_cannot_reuse_a_grant(host, monkeypatch):
         auto.observe([task])
     with pytest.raises(PermissionError):
         native.EngineeringHost()
+
+
+def test_coder_cleans_up_when_a_stopped_child_briefly_holds_a_file(
+    tmp_path, monkeypatch
+):
+    import tempfile
+
+    cleanup = tempfile.TemporaryDirectory.cleanup
+    attempts = []
+
+    def busy_once(folder):
+        if Path(folder.name).name.startswith("gaia-coder-"):
+            attempts.append(Path(folder.name))
+            if len(attempts) == 1:
+                raise PermissionError(errno.EACCES, "private-output")
+        cleanup(folder)
+
+    def stop(*args, **kwargs):
+        raise coder.process_tree.Stopped("private-diagnostic")
+
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", busy_once)
+    monkeypatch.setattr(coder.process_tree, "launch", stop)
+    with pytest.raises(coder.CoderError, match="revoked"):
+        coder._run_coder(
+            ["unused"],
+            require=lambda: None,
+            cwd=tmp_path,
+            env={},
+            timeout=5,
+            input="synthetic",
+        )
+    assert len(attempts) == 2 and not attempts[-1].exists()
 
 
 def test_worker_revocation_stops_an_active_process(host, tmp_path):

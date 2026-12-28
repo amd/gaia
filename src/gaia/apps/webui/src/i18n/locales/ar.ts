@@ -2849,6 +2849,8 @@ const messages: Messages = {
     'settings.repair.runNotice': 'السماح بتشغيل الشفرة والاختبارات المُنشأة بصلاحيات حسابك. قد يشمل الإصلاح الجديد إعادة محاولة واحدة.',
     'settings.repair.verifyNotice': 'شغّل الشفرة والاختبارات التي راجعتها بصلاحيات حسابك. تبقى نتائج الاختبارات على هذا الجهاز.',
     'settings.repair.assertion': 'فشل التحقّق',
+    'settings.repair.mailPrivacy': 'خصوصية البريد',
+    'settings.repair.mailPrivacyError': 'إذا تعذّرت قراءة رسالة، يجب ألا يكشف الخطأ معرّفها أو يمنع قراءة الرسالة التالية.',
     'settings.repair.verify': 'تشغيل الاختبارات',
     'settings.repair.correct': 'التصحيح وإعادة الاختبار',
     'settings.repair.correctNotice': 'أرسل التغييرات التي راجعتها والمهمة التجريبية إلى DeepSeek على Fireworks لإجراء تصحيح واحد. يشغّل GAIA الشفرة المحدّثة والاختبارات بصلاحياتك. تبقى نتائج الاختبارات على هذا الجهاز.',

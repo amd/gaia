@@ -11,15 +11,26 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
 
 from gaia import developer_mode
 from gaia.engineering.candidate import SAFE_PATH, Candidate, current, export_tree
-from gaia.engineering.check_runner import CASES, PYTEST_PROBE, UI, UI_TEST, Check, run
-from gaia.engineering.isolation import isolated_profile, while_enabled
+from gaia.engineering.check_runner import (
+    CASES,
+    MAIL_READ_PROBE,
+    PYTEST_PROBE,
+    UI,
+    UI_TEST,
+    Check,
+    run,
+)
+from gaia.engineering.isolation import (
+    isolated_profile,
+    temporary_directory,
+    while_enabled,
+)
 from gaia.engineering.repository import repository_lock
 from gaia.engineering.visual import assessments, before_ui, check_ui
 from gaia.frozen import is_frozen
@@ -31,7 +42,8 @@ GTEST_CASE = re.compile(
     r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)",
     re.MULTILINE,
 )
-VERIFICATION_VERSION = 4
+VERIFICATION_VERSION = 5
+MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
 DEVELOPER_SETTINGS = "tests/unit/chat/ui/test_server.py::TestDeveloperModeSetting"
@@ -40,6 +52,22 @@ ADJACENT = {
     "src/gaia/agents/base/model_features.py": DEVELOPER_SETTINGS,
     "src/gaia/ui/routers/system.py": DEVELOPER_SETTINGS,
 }
+
+
+def mail_privacy(folder: Path) -> Check:
+    """An independent check of a missing message followed by a valid empty body."""
+    python = developer_mode.interpreter()
+    if not python:
+        return Check("mail_privacy", "unavailable")
+    with isolated_profile() as env:
+        status, result = run([python, "-I", "-B", "-c", MAIL_READ_PROBE], folder, env)
+    if status != "passed":
+        return Check("mail_privacy", status)
+    if result.strip() == "passed":
+        return Check("mail_privacy", "passed", passed=1)
+    if result.strip() == "assertion":
+        return Check("mail_privacy", "assertion", failed=1)
+    return Check("mail_privacy", "failed")
 
 
 def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
@@ -411,7 +439,7 @@ def _added_native_cases(diff: str) -> set[tuple[str, str]]:
 def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
     """Put the patch's tests alone on the pristine parent in a second disposable profile."""
     with (
-        tempfile.TemporaryDirectory(prefix="gaia-before-") as tmp,
+        temporary_directory("gaia-before-") as tmp,
         isolated_profile() as env,
     ):
         folder = Path(tmp) / "source"
@@ -501,7 +529,7 @@ def verify(repairs, key: str, revision: str, *, started=None) -> dict:
                 results.append(Check("regression", "no_tests"))
             else:
                 with (
-                    tempfile.TemporaryDirectory(prefix="gaia-check-") as tmp,
+                    temporary_directory("gaia-check-") as tmp,
                     isolated_profile() as env,
                 ):
                     folder = Path(tmp) / "source"
@@ -511,6 +539,11 @@ def verify(repairs, key: str, revision: str, *, started=None) -> dict:
                             ast.parse((folder / name).read_text(encoding="utf-8-sig"))
                     if selected["pytest"]:
                         repairs.require()
+                        if MAIL_SOURCES.intersection(candidate.files) or record.get(
+                            "finding", ""
+                        ).startswith("mail-read/"):
+                            results.append(mail_privacy(folder))
+                            repairs.require()
                         results.append(python_tests(folder, selected["pytest"], env))
                         if results[-1].status == "passed":
                             repairs.require()

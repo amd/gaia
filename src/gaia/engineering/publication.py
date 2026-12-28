@@ -25,6 +25,7 @@ from gaia.llm.local_only import assert_provider_permitted
 URL = re.compile(r"https://github\.com/amd/gaia/pull/[1-9][0-9]*")
 CHECKS = {
     "pytest",
+    "mail_privacy",
     "gtest",
     "vitest",
     "ui",
@@ -76,6 +77,10 @@ def _description(record: dict) -> tuple[str, str]:
             raise ValueError("Invalid verification record")
         if suite in ("regression", "ui_regression", "native_regression"):
             lines.append(f"- Reproduced {passed} failing tests on the original source")
+        elif suite == "mail_privacy":
+            lines.append(
+                "- Checked that a failed read keeps the message ID private and permits the next read"
+            )
         else:
             lines.append(f"- {suite} passed {passed} checks")
     if not lines:

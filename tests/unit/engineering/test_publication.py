@@ -169,6 +169,53 @@ def test_one_reviewed_correction_can_repair_a_failed_proposal(managed, monkeypat
     assert not result["committed"] and not result.get("pr")
 
 
+def test_an_older_verdict_requires_new_checks_before_a_contribution(managed):
+    m = managed
+    m.repairs.save(
+        m.repairs.get(m.key),
+        status="verified",
+        verified=m.frozen.tree,
+        verification_version=checks.VERIFICATION_VERSION - 1,
+        checks=[dict(suite="pytest", status="passed", passed=1, failed=0)],
+    )
+    job = m.repairs.get(m.key)
+    assert job["status"] == "edited" and not job["verified"] and not job["checks"]
+    assert candidate.current(m.repairs, m.key).tree == m.frozen.tree
+    with pytest.raises(ValueError, match="verified"):
+        publication.preview(m.repairs, m.key)
+
+
+@pytest.mark.parametrize(
+    "diagnostic", ["return dict(success=False, error=key)", "print(key)"]
+)
+def test_mail_identifier_in_a_new_error_or_log_blocks_a_green_fix(managed, diagnostic):
+    m = managed
+    package = m.folder / "src/gaia"
+    (package / "__init__.py").write_text("")
+    (package / "mail_service.py").write_text(
+        "class MailService:\n"
+        "    _email_turn_reads = _email_turn_body_chars = 0\n"
+        "    def dispatch(self, method, request):\n"
+        "        key = request['args']['message_id']\n"
+        "        if self._email_call('get_message', key) is None:\n"
+        f"            {diagnostic}\n"
+        "            return dict(success=False, error='No message')\n"
+        "        return dict(success=True)\n"
+    )
+    snapshot = candidate.capture(m.repo, m.key, m.base)
+    m.repairs.save(m.repairs.get(m.key), revision=snapshot.tree, attempts=1)
+    job = checks.verify(m.repairs, m.key, snapshot.tree)
+    assert job["status"] == "failed_checks" and can_correct(job)
+    assert [(c["suite"], c["status"]) for c in job["checks"]] == [
+        ("mail_privacy", "assertion"),
+        ("pytest", "passed"),
+        ("regression", "passed"),
+    ]
+    assert "msg-" not in str(job)
+    with pytest.raises(ValueError, match="verified"):
+        publication.preview(m.repairs, m.key)
+
+
 def test_export_and_verify_ignore_private_files_and_the_real_index(managed):
     m = managed
     assert m.frozen.files == ("src/gaia/fixture.py", "tests/unit/test_fixture.py")

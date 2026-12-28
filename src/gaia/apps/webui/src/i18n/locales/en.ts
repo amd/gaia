@@ -2851,6 +2851,8 @@ export const enMessages = {
     'settings.repair.runNotice': 'Allow generated code and tests to run with your account permissions. A new fix may include one retry.',
     'settings.repair.verifyNotice': 'Run the reviewed code and tests with your account permissions. Test output stays on this device.',
     'settings.repair.assertion': 'Assertion failed',
+    'settings.repair.mailPrivacy': 'Mail privacy',
+    'settings.repair.mailPrivacyError': 'A missing message must fail without exposing its ID or preventing the next read.',
     'settings.repair.verify': 'Run tests',
     'settings.repair.correct': 'Correct and retest',
     'settings.repair.correctNotice': 'Send the reviewed changes and synthetic task to DeepSeek on Fireworks for one correction. GAIA runs the updated code and tests with your permissions. Test output stays on this device.',

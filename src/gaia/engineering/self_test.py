@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import tempfile
 import time
 import uuid
 from dataclasses import asdict, replace
@@ -15,7 +14,11 @@ from gaia.engineering import checks, visual
 from gaia.engineering.candidate import export_tree
 from gaia.engineering.check_runner import CASES, UI_TEST
 from gaia.engineering.findings import Finding, Findings
-from gaia.engineering.isolation import isolated_profile, while_enabled
+from gaia.engineering.isolation import (
+    isolated_profile,
+    temporary_directory,
+    while_enabled,
+)
 from gaia.engineering.repairs import ID, Repairs
 from gaia.engineering.repository import repository_lock
 from gaia.engineering.store import atomic_json, private_directory, read_job
@@ -165,7 +168,7 @@ class SelfTests:
         self.repairs.require()
         record["base"] = repo.ensure_clone()["head"]
         results = []
-        with tempfile.TemporaryDirectory(prefix="gaia-self-") as tmp:
+        with temporary_directory("gaia-self-") as tmp:
             folder = Path(tmp) / "source"
             export_tree(repo, record["base"], folder)
             if record["suite"] in ("quick", "all"):

@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-import tempfile
 import uuid
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
@@ -16,7 +15,7 @@ from typing import Callable, List, Optional, Sequence
 
 from gaia import developer_mode
 from gaia.engineering import preflight
-from gaia.engineering.isolation import Revocation, isolated_profile
+from gaia.engineering.isolation import Revocation, isolated_profile, temporary_directory
 from gaia.engineering.repository import Repository
 from gaia.engineering.service import EngineeringService
 from gaia.env import child_env
@@ -137,6 +136,7 @@ def brief(problem: str) -> str:
             'Use service.dispatch(method, {"turn": 1, "surface": "cli", "args": args}) on that instance. '
             "Its tools are private to the service. Do not use the global tool registry. "
             "Omit contact fields, headers, addresses and provider routes, even invented ones. "
+            "Treat message and thread IDs as private. Never echo them in diagnostics or logs. "
             "Keep the test at the tool boundary unless the defect is in a specific backend. "
         )
     return (
@@ -306,7 +306,7 @@ def changed_files(worktree: Path, base: str) -> List[str]:
 
 def _run_coder(argv, *, require, **options):
     """Keep prompts off the command line and stop the owned process on opt-out."""
-    with tempfile.TemporaryDirectory(prefix="gaia-coder-") as tmp:
+    with temporary_directory("gaia-coder-") as tmp:
         prompt = Path(tmp) / "request"
         prompt.write_text(options["input"], encoding="utf8")
         output = prompt.with_name("output")

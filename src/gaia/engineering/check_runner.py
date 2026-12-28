@@ -31,6 +31,54 @@ class Check:
     failed: int = 0
 
 
+# A generated test checked the body but missed an identifier echoed into a
+# diagnostic. Exercise the service separately before running candidate tests.
+# The marker, replies and logs never leave this disposable interpreter.
+MAIL_READ_PROBE = """
+import io
+import logging
+import sys
+import uuid
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+source = Path("src").resolve()
+sys.path.insert(0, str(source))
+from gaia import mail_service
+
+if not Path(mail_service.__file__).resolve().is_relative_to(source):
+    raise RuntimeError("Wrong mail service")
+
+missing = "msg-" + uuid.uuid4().hex
+
+def call(method, key):
+    if method != "get_message":
+        raise RuntimeError("Unexpected mailbox request")
+    return None if key == missing else {"id": key, "body": ""}
+
+def read(key):
+    return service.dispatch("read_email", {
+        "surface": "cli", "turn": 1, "args": {"message_id": key}
+    })
+
+service = mail_service.MailService()
+service._email_turn_budget_chars = lambda: 30000
+service._email_call = call
+logs = io.StringIO()
+root = logging.getLogger()
+root.setLevel(logging.DEBUG)
+root.addHandler(logging.StreamHandler(logs))
+with redirect_stdout(logs), redirect_stderr(logs):
+    failed = read(missing)
+    uncharged = service._email_turn_body_chars == service._email_turn_reads == 0
+    recovered = read("m3")
+ok = (failed.get("success") is False and bool(failed.get("error"))
+      and missing not in str(failed) and missing not in logs.getvalue()
+      and uncharged and recovered.get("success") is True)
+print("passed" if ok else "assertion")
+"""
+
+
 # This runs inside the disposable test interpreter, including when the host
 # is a frozen desktop application. Only counts cross the process boundary.
 # JUnit and terminal summaries both count in-test import and type errors as

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -19,7 +18,11 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import checks
 from gaia.engineering.candidate import current, export_tree
-from gaia.engineering.isolation import isolated_profile, while_enabled
+from gaia.engineering.isolation import (
+    isolated_profile,
+    temporary_directory,
+    while_enabled,
+)
 from gaia.engineering.repairs import Repairs
 from gaia.engineering.repository import Repository, repository_lock
 from gaia.engineering.service import EngineeringService
@@ -101,7 +104,7 @@ def grade(repo, task, source=None):
     """Always run held-out tests on the original harness in a new profile."""
     block = task.gaiafix
     with (
-        tempfile.TemporaryDirectory(prefix="gaia-grade-") as tmp,
+        temporary_directory("gaia-grade-") as tmp,
         isolated_profile() as env,
     ):
         folder = Path(tmp) / "source"
@@ -122,7 +125,7 @@ def grade(repo, task, source=None):
 
 def trial(repo, task, explicit: bool):
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="gaia-trial-") as tmp:
+    with temporary_directory("gaia-trial-") as tmp:
         service = EngineeringService(Path(tmp) / "profile", developer_mode=True)
         # A local historical remote makes even a successful trial ineligible for publication.
         service.repository = Repository(service.root / "cache", remote=str(repo.repo))

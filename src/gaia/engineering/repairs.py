@@ -60,6 +60,16 @@ def _correction_reason(record: dict) -> str | None:
         return "The new test did not demonstrate the bug on the unchanged parent. Test the original behavior directly."
     if "no_tests" in failures:
         return "The host found no runnable focused regression test. Add one."
+    if any(
+        check["suite"] == "mail_privacy" and check["status"] == "assertion"
+        for check in record["checks"]
+    ):
+        return (
+            "An independent mail check failed. When get_message returns None, "
+            "read_email must report a useful error without the message ID in any "
+            "diagnostic or log, charge no budget and accept a valid empty message next. "
+            "Check your error strings. Assert that the missing ID is absent."
+        )
     if "failed" in failures:
         return (
             "A check could not complete. Inspect test imports, fixtures and calls against "
@@ -113,6 +123,13 @@ class Repairs:
         record = read_job(path)
         if record.get("fix_id") != key:
             raise ValueError("Invalid repair record")
+        if record.get("status") == "verified":
+            from gaia.engineering.checks import VERIFICATION_VERSION
+
+            # A past result can remain on disk, but must not advertise a
+            # preview or submission until it passes today's checks.
+            if record.get("verification_version") != VERIFICATION_VERSION:
+                record.update(status="edited", verified=None, checks=[], scenes=[])
         return record
 
     def list(self) -> list[dict]:

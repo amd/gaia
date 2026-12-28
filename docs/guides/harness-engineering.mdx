@@ -128,6 +128,13 @@ every private detail. Review the complete patch before publishing. The public
 account name and the no-reply address will be visible in Git history. Chat,
 background proposals and the self-tester have no publish tool.
 
+For changes to the mail service or its email tools, GAIA also checks a
+synthetic missing message in a separate process. The error and logs must
+omit the message ID. The failed read must leave the budget intact and allow
+the next message to be read. A failing privacy check blocks publication even
+when the generated tests pass. A change in verification requirements can
+return an older fix to **Needs testing** until you review and test it again.
+
 ## Daily observations and self-tests
 
 In eligible chats, the native agent groups failures, timeouts, repeated errors

@@ -2805,6 +2805,8 @@ const messages: Messages = {
     'settings.repair.runNotice': 'Permitir a execução de código e testes gerados com suas permissões. Uma nova correção pode incluir uma segunda tentativa.',
     'settings.repair.verifyNotice': 'Execute o código e os testes revisados com as permissões da sua conta. Os resultados ficam neste dispositivo.',
     'settings.repair.assertion': 'Falha na asserção',
+    'settings.repair.mailPrivacy': 'Privacidade do e-mail',
+    'settings.repair.mailPrivacyError': 'Quando uma mensagem não for encontrada, o erro não pode expor o ID nem impedir a próxima leitura.',
     'settings.repair.verify': 'Executar testes',
     'settings.repair.correct': 'Corrigir e testar de novo',
     'settings.repair.correctNotice': 'Envie as alterações revisadas e a tarefa simulada ao DeepSeek na Fireworks para uma única correção. O GAIA executa o código atualizado e os testes com suas permissões. Os resultados ficam neste dispositivo.',
