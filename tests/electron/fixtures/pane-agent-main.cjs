@@ -93,7 +93,10 @@ app.whenReady().then(async () => {
   const riskyPort = await listen((req, res) => {
     const did = "onclick=\"p.textContent += ' did:' + this.id\"";
     const links = Array.from({ length: 130 }, (_, i) => `<a href="/${i}">Item ${i}</a> `).join("");
+    let n = 0;
     if (req.url === "/many") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Promo">${links}<svg width="50" height="20"><a href="/chart"><text y="15">Chart</text></a></svg><button>Place order</button>`);
+    // More than the page script even looks through.
+    if (req.url === "/huge") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Voucher">${links.repeat(11).replace(/Item/g, () => `Item ${n++}`)}<button>Place order</button>`);
     // Nothing here can't be undone: what sits past the list's end is only what the user typed.
     if (req.url === "/typed") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Quiet"><input aria-label="Reason to delete">${links}<input type="password" value="delete everything"><textarea>place order</textarea><div contenteditable>place order</div><button>Sort order</button>`);
     if (req.url === "/pay") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Tip"><button>Pay</button>`);
@@ -130,6 +133,31 @@ app.whenReady().then(async () => {
       "/one": `<pre>${lines.join("\n")}</pre>`,
     }[req.url] || pinned + story;
     res.setHeader("Content-Type", "text/html").end(`<!doctype html><title>Story</title>${body}`);
+  });
+  // 200 products, each with the same button, and more links below them than the list holds.
+  const storePort = await listen((_req, res) => {
+    const rows = Array.from({ length: 200 }, (_, i) => `<li>Product ${i + 1} <div><b>$${i + 1}</b><button onclick="cart.textContent += ' got-${i + 1}'">Add to cart</button></div></li>`);
+    res.setHeader("Content-Type", "text/html").end(
+      `<!doctype html><title>Store</title><p id="cart" style="position:fixed;top:0;right:0">Cart:</p><ul>${rows.join("")}</ul><a href="/help">Help</a>${Array.from({ length: 150 }, (_, i) => ` <a href="/about/${i}">About ${i}</a>`).join("")}`
+    );
+  });
+  // Headings and buttons side by side, a numbered choice, and a quantity far below more boxes than the list holds.
+  const flatPort = await listen((req, res) => {
+    const table = (who, at) => `<table>${Array.from({ length: 12 }, (_, i) => `<tr><td>${who} order ${i + 1}, paid in full by card</td><td>${i + 1 === at ? "<button>Refund</button>" : ""}</td></tr>`).join("")}</table>`;
+    if (req.url === "/unsure") return res.setHeader("Content-Type", "text/html").end(
+      `<!doctype html><title>Unsure</title><div><button>Delete</button> File A <button>Delete</button> File B</div>
+       <form><input type="checkbox"> Tea<br><input type="checkbox"> Coffee</form><div>Milk <input type="radio"> Sugar <input type="radio"></div>
+       <div><h3>Icon</h3><svg width="9" height="9"><rect width="9" height="9"/></svg><button>Go</button><h3>Plain</h3><button>Go</button></div>
+       <div><h2>Files</h2><button>Remove</button><h3>Item A</h3><button>Remove</button><p>Old</p><h3>Item B</h3></div>
+       ${["X", "Y"].map((it) => `<div><h3>First ${it}</h3><p>${"Some words. ".repeat(12)}</p><button>Erase</button><h3>Second ${it}</h3></div>`).join("")}
+       ${["Lamp", "Chair"].map((it) => `<div><h4>${it}</h4><p>${"Made to last. ".repeat(12)}</p><div><b>$5</b> <button>Add</button></div></div>`).join("")}
+       ${table("Ann", 9)}${table("Bob", 4)}`
+    );
+    const boxes = Array.from({ length: 150 }, (_, i) => `<p><input aria-label="Box ${i}"></p>`).join("");
+    res.setHeader("Content-Type", "text/html").end(
+      `<!doctype html><title>Flat</title><h3>Exercise one</h3><p>Sum</p><button>Solution</button><h3>Exercise two</h3><p>Sort</p><button>Solution</button>
+       <ul><li role="option" value="3">Three</li></ul>${boxes}<input id="qty" aria-label="Quantity" value="0"><button onclick="qty.value++">More</button>`
+    );
   });
   const modelPort = await listen(model);
 
@@ -244,10 +272,10 @@ app.whenReady().then(async () => {
   always = true;
   risky.site = (await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/` }])).asked;
   always = false;
-  for (const name of ["Show more", "Submit", "Send", "Continue", "Konto l\u00f6schen", "Delete my profile", "Coupon", "Promo", "Quiet", "Tip"]) {
-    const page = await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/${{ Promo: "many", Quiet: "typed", Tip: "pay" }[name] || ""}` }], ["browser_snapshot", {}]);
+  for (const name of ["Show more", "Submit", "Send", "Continue", "Konto l\u00f6schen", "Delete my profile", "Coupon", "Promo", "Voucher", "Quiet", "Tip"]) {
+    const page = await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/${{ Promo: "many", Voucher: "huge", Quiet: "typed", Tip: "pay" }[name] || ""}` }], ["browser_snapshot", {}]);
     const [, at] = new RegExp(`(g\\d+e\\d+)\\W+(?:button|link|textbox)\\W+${name}`).exec(page.said.at(-1)) || [];
-    const step = /Coupon|Promo|Quiet|Tip/.test(name) ? ["browser_type", { ref: at, text: name === "Tip" ? "" : "TEN", press_enter: true }] : ["browser_click", { ref: at }];
+    const step = /Coupon|Promo|Voucher|Quiet|Tip/.test(name) ? ["browser_type", { ref: at, text: name === "Tip" ? "" : "TEN", press_enter: true }] : ["browser_click", { ref: at }];
     const batch = await turn(["browser_batch", { steps: [{ tool: step[0].slice(8), args: step[1] }] }]);
     risky[name] = { asked: (await turn(step)).asked, batch: batch.said.join() };
   }
@@ -262,6 +290,22 @@ app.whenReady().then(async () => {
     const up = await turn(...Array(9).fill(["browser_scroll", { direction: "up", pages: 7 }]));
     long[name] = { top: top.said.join(), down: down.said.join(), end: end.said.at(-1), up: up.said.at(-1) };
   }
+  const store = { page: (await turn(["browser_open", { url: `http://127.0.0.1:${storePort}/` }])).said.join() };
+  const add = (page, product) => new RegExp(`(g\\d+e\\d+)\\W+button\\W+Add to cart\\W+in\\W+Product ${product} `).exec(page)?.[1];
+  store.sixth = (await turn(["browser_click", { ref: add(store.page, 6) }])).said.join();
+  store.end = (await turn(["browser_scroll", { pages: 7 }], ["browser_scroll", { pages: 7 }])).said.at(-1);
+  store.last = (await turn(["browser_click", { ref: add(store.end, 200) }])).said.join();
+  store.cart = await pane.getHost().shownTab().view.webContents.executeJavaScript("cart.textContent");
+  const flat = { page: (await turn(["browser_open", { url: `http://127.0.0.1:${flatPort}/` }])).said.join() };
+  flat.unsure = (await turn(["browser_open", { url: `http://127.0.0.1:${flatPort}/unsure` }])).said.join();
+  await turn(["browser_open", { url: `http://127.0.0.1:${flatPort}/` }]);
+  flat.end = (await turn(["browser_scroll", { pages: 9 }], ["browser_scroll", { pages: 9 }])).said.at(-1);
+  for (let i = 0; i < 4; i++) {
+    const [, more] = /(g\d+e\d+)\W+button\W+More\W/.exec(flat.end) || [];
+    flat.end = (await turn(["browser_click", { ref: more }], ["browser_snapshot", {}])).said.at(-1);
+  }
+  flat.quantity = await pane.getHost().shownTab().view.webContents.executeJavaScript("qty.value");
+
   // A page stuck in a script still lets the next one open, and that one works.
   chat = "chat-pane-frozen";
   pane.getHost().setView(chat, true);
@@ -289,7 +333,7 @@ app.whenReady().then(async () => {
   unsaved.stayed = tabs();
   unsaved.open = (await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/other` }])).said.join();
   unsaved.tabs = tabs();
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, riskyPort, refused, opened, chosen, acted, followed, risky, long, unsaved, frozen, slow, slowVisits })}`);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, store, flat, unsaved, riskyPort, risky, frozen, slow, slowVisits })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {
