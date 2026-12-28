@@ -43,6 +43,7 @@ from gaia.agents.base.history_compaction import (
     with_summary,
 )
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.disk_full import (
@@ -4697,7 +4698,7 @@ _EMPTY_MODEL_ANSWER_MSG = (
 #: Card kinds that record what a tool did, or point somewhere, rather than
 #: answer the user, so a turn that shows only these and no text still ends as
 #: "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help", CONNECT_CARD_KIND})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "

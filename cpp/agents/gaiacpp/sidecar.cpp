@@ -51,6 +51,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "connect_card.h"
 #include "daemon_watch.h"
 #include "delegation.h"
 #include "embedded_skills.h"
@@ -410,6 +411,7 @@ public:
         } else if (title == "Tool Result") {
             json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
                           {"preview", toolResultPreview(ranTool, data)}};
+            nameConnectCardTool(event, agent_.tools(), ranTool);
             const std::string target = actionTarget_ ? actionTarget_() : "";
             if (!target.empty() && hasBrowserTarget(ranTool)) {
                 event["target"] = target;
@@ -3037,8 +3039,8 @@ private:
                 liveAgent->setHeldDocumentNote(heldNote);
                 json r = s->agent->processQuery(text, maxSteps);
                 if (changes) {
-                    for (const auto& name : s->agent->untrackedFileTools()) {
-                        changes->noteUntracked(name, "Changes made by " + name + " are outside file undo.");
+                    for (const auto& [name, uncertain] : s->agent->untrackedFileTools()) {
+                        changes->noteUntracked(name, "", uncertain);
                     }
                 }
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.

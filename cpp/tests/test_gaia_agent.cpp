@@ -23,7 +23,9 @@
 #include "../src/text_util.h"
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
+#include "../agents/gaiacpp/connect_card.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/standalone_browser.h"
 #include "../agents/gaiacpp/task_checks.h"
 #include "../agents/gaiacpp/document_summary.h"
 #include <gaia/approval_text.h>
@@ -11845,6 +11847,19 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
         }
     }
     for (const auto& name : gated) EXPECT_TRUE(tools.count(name)) << name;
+    const auto outsideUndo = listed["outside_undo"].get<std::set<std::string>>();
+    for (const auto& name : tools) {
+        json args = json::object();
+        if (name == "bookmark") args["action"] = "remove";
+        if (name == "text_to_speech") args["output_path"] = "note.wav";
+        EXPECT_EQ(GaiaAgent::changesOutsideUndo(name, args), outsideUndo.count(name) == 1)
+            << name << ": if undo can't put back what it changes, list it under \"outside_undo\" in "
+            << "tests/fixtures/gaiacpp_tools.json; if it changes nothing, say so in changesOutsideUndo";
+    }
+    EXPECT_FALSE(GaiaAgent::changesOutsideUndo("bookmark", {{"action", "list"}}));
+    EXPECT_FALSE(GaiaAgent::changesOutsideUndo("text_to_speech", {{"text", "Read me"}}));
+    EXPECT_FALSE(GaiaAgent::changesOutsideUndo("text_to_speech", {{"output_path", "  "}}));
+    EXPECT_FALSE(GaiaAgent::changesOutsideUndo("text_to_speech", {{"output_path", "Documents/note.mp3"}}));
     for (const auto& name : tools) {
         ASSERT_TRUE(toolAccess(name)) << name << " is neither a read nor a change: say which in cpp/src/tool_access.cpp";
         EXPECT_EQ(readsOnly(name), reads.count(name) == 1)
@@ -11852,6 +11867,60 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
         if (reads.count(name)) EXPECT_FALSE(needsPersonToApprove(name)) << name;
     }
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
+}
+
+using Listed = std::set<std::pair<std::string, bool>>;
+
+TEST(GaiaAgentTest, UndoSaysWhatChangedInMemoryAndReminders) {
+    EXPECT_FALSE(GaiaAgent::savedUnasked("remember", "Remember that my dog is called Pixel."));
+    EXPECT_TRUE(GaiaAgent::savedUnasked("remember", "My dog Pixel needs a name tag, any ideas?"));
+    EXPECT_FALSE(GaiaAgent::savedUnasked("forget_everything", "My dog Pixel needs a name tag, any ideas?"));
+
+    // Through a real turn, the wipe is on the record the apps read.
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("remember", {{"fact", "I live in Oslo"}}));
+    mock.pushResponse(answer("Noted: you live in Oslo."));
+    mock.pushResponse(toolCallResponse("forget_everything", json::object()));
+    mock.pushResponse(answer("I have erased everything I remember about you."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.processQuery("Remember that I live in Oslo.");
+    EXPECT_EQ(agent.untrackedFileTools(), (Listed{{"remember", false}}));
+    agent.processQuery("Forget everything you remember about me.");
+    EXPECT_EQ(agent.untrackedFileTools(), (Listed{{"forget_everything", false}}));
+}
+
+TEST(GaiaAgentTest, OneOutcomePerCallDecidesWhatTheUndoLineLists) {
+    using Outcome = Agent::CallOutcome;
+    const auto of = [](const char* result, bool brokeOff = false) { return Agent::callOutcome(json::parse(result), brokeOff); };
+    EXPECT_EQ(of(R"({"status":"success"})"), Outcome::Acted);
+    EXPECT_EQ(of(R"({"status":"cleared"})"), Outcome::Acted);
+    EXPECT_EQ(of(R"({"status":"skipped","stored":0})"), Outcome::DidNothing);
+    EXPECT_EQ(of(R"({"status":"denied"})"), Outcome::DidNothing);
+    EXPECT_EQ(of(R"({"status":"error","error":"no such id"})"), Outcome::DidNothing);
+    EXPECT_EQ(of(R"({"status":"error","error":"lost the connection"})", true), Outcome::MayHaveActed);
+    EXPECT_EQ(of(R"({"status":"error","error":"page unreadable","acted":true})"), Outcome::Acted);
+    EXPECT_EQ(of(R"({"status":"error","error":"no reply","uncertain":true})"), Outcome::MayHaveActed);
+    EXPECT_EQ(of(R"({"status":"ok","acted":true,"uncertain":true})"), Outcome::MayHaveActed);
+    EXPECT_EQ(of(R"({"status":"ok","acted":false,"page_changed":true})"), Outcome::DidNothing);
+
+    // The flag belongs to the call that broke off, not the one after it.
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("send_parcel", json::object()));
+    mock.pushResponse(toolCallResponse("no_such_tool", json::object()));
+    mock.pushResponse(toolCallResponse("call_tool", {{"name", "no_such_tool"}, {"arguments", json::object()}}));
+    mock.pushResponse(toolCallResponse("call_tool", {{"name", "send_parcel"}}));
+    mock.pushResponse(answer("I could not confirm it."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ToolInfo parcel;
+    parcel.name = "send_parcel";
+    parcel.description = "Sends a parcel.";
+    parcel.policy = ToolPolicy::ALLOW;
+    parcel.callback = [](const json&) -> json { throw std::runtime_error("no answer from the courier"); };
+    agent.toolRegistry().registerTool(std::move(parcel));
+    agent.processQuery("Send the parcel.");
+    EXPECT_EQ(agent.untrackedFileTools(), (Listed{{"send_parcel", true}}));
 }
 
 TEST(ToolAccess, PublishedMediaAndTranscriptsRecordTheirOwnFileChanges) {
@@ -11938,6 +12007,23 @@ TEST(GaiaAgentTest, ASkillToolsCardIsItsOwn) {
     EXPECT_FALSE(needsPersonToApprove("run_skill_tool", checked));
     // Another tool can't borrow the shape.
     EXPECT_EQ(cardCall("bash_execute", checked).tool, "bash_execute");
+}
+
+TEST(GaiaAgentTest, StandaloneBrowserUndoDistinguishesRefusedConfirmedAndUnansweredSteps) {
+    using Outcome = Agent::CallOutcome;
+    const auto lost = []() -> json { throw ServiceUnansweredError("no service reply"); };
+    for (const auto* tool : {"browser_click", "browser_type"}) {
+        SCOPED_TRACE(tool);
+        const auto outcome = [tool](const std::function<json()>& request) {
+            return Agent::callOutcome(standaloneBrowserReply(tool, request));
+        };
+        EXPECT_EQ(outcome([]() -> json { throw std::runtime_error("disabled"); }), Outcome::DidNothing);
+        EXPECT_EQ(outcome([] { return json{{"page", "The step is done."}}; }), Outcome::Acted);
+        EXPECT_EQ(outcome([] { return json{{"page", "Not confirmed."}, {"uncertain", true}}; }), Outcome::MayHaveActed);
+        EXPECT_EQ(outcome(lost), Outcome::MayHaveActed);
+        EXPECT_EQ(outcome([]() -> json { throw MCPCancelledError("cancelled"); }), Outcome::MayHaveActed);
+    }
+    EXPECT_EQ(Agent::callOutcome(standaloneBrowserReply("browser_snapshot", lost)), Outcome::DidNothing);
 }
 
 TEST(GaiaAgentTest, AStandaloneBrowserAsksOnlyToSignInOrAct) {
@@ -15785,4 +15871,35 @@ TEST(GaiaAgentTest, AWiderPassAnswersAFailureOnlyForPytest) {
         ASSERT_TRUE(gap.has_value()) << c.wide;
         EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << c.wide << ": " << gap->reason;
     }
+}
+
+// ---- The Connect button is offered by the tool that ran, not by the call's spelling ----
+
+TEST(ConnectCardTest, AResultWithACardNamesTheToolThatRan) {
+    gaia::ToolRegistry tools;
+    const auto add = [&tools](const std::string& name) {
+        gaia::ToolInfo tool;
+        tool.name = name;
+        tool.callback = [](const gaia::json&) { return gaia::json::object(); };
+        tools.registerTool(std::move(tool));
+    };
+    const auto ran = [&tools](const std::string& calledAs, const gaia::json& data) {
+        gaia::json event = {{"type", "tool_result"}, {"tool", calledAs}, {"data", data}};
+        gaia::nameConnectCardTool(event, tools, calledAs);
+        return event.value("ran", "no ran");
+    };
+    const gaia::json card = {{"connect_card", {{"kind", "connect_account"}}}};
+    add("list_inbox");
+    add("run_skill_tool");
+    EXPECT_EQ(ran("list_inbox", card), "list_inbox");
+    EXPECT_EQ(ran("List_Inbox", card), "list_inbox");
+    EXPECT_EQ(ran("inbox", card), "list_inbox");
+    EXPECT_EQ(ran("run_skill_tool", {{"result", card}}), "run_skill_tool");
+    EXPECT_EQ(ran("list_inbox", gaia::json::object()), "no ran");
+    EXPECT_EQ(ran("list_inbox", "text"), "no ran");
+
+    // A server's tool with the same ending is what another spelling reaches.
+    add("mcp_notes_list_inbox");
+    EXPECT_EQ(ran("list_inbox", card), "list_inbox");
+    EXPECT_EQ(ran("List_Inbox", card), "mcp_notes_list_inbox");
 }

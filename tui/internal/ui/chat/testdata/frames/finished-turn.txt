@@ -37,4 +37,4 @@
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 › Ask anything — Enter to send, Alt+Enter for a new line
-  ● agent gaia connected            /connectors · ↑↓/wheel scroll · Ctrl+F open file · Ctrl+C quit
+  ● agent gaia connected       ask mode (shift+tab) · /connectors · Ctrl+F open file · Ctrl+C quit

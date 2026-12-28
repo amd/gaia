@@ -168,6 +168,9 @@ public:
     /// Release any unanswered page dialog opened during this turn.
     void releaseDialogsIfTouched();
 
+    /// Run one tool call on the page. A failure says whether the page got it, in "acted" and "uncertain".
+    json runStep(const std::function<json()>& step);
+
     /// Register browser-pane tools on `registry`.
     static void registerTools(ToolRegistry& registry,
                               std::shared_ptr<BrowserPaneSession> session,
@@ -196,6 +199,9 @@ private:
     /// Send one step to the page. Throws only when the page was sent nothing.
     json postStep(const std::string& op, const json& body) const;
     json postAct(const json& action, const json& target, const std::vector<std::string>& origins) const;
+    /// Answer the "leave this page?" box GAIA's own step opened with "stay". False when there is none.
+    bool stayOnUnsavedPage() const;
+
     /// The page after a step it already got. Never throws: a failure would make the model repeat the step.
     json readAfterStep(const json& reply, const std::string& did);
     std::string requireSessionId() const;
@@ -212,6 +218,8 @@ private:
     std::function<bool(const std::string& origin)> isOriginAlwaysAllowed_;
     std::function<std::string(const std::string& path)> checkFilePath_;
 
+    enum class Sent { Nothing, Maybe, All };
+    mutable std::atomic<Sent> sent_{Sent::Nothing};
     mutable std::mutex mu_;
     int generation_ = 0;
     std::map<std::string, RefMeta> refMeta_;      // ref -> metadata from latest snapshot
