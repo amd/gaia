@@ -71,6 +71,7 @@ third: hat tiene uses3 cuesta
 clockword: at um las الساعة
 timeword: at on in by the of o'clock uhr um am las la el a de due set scheduled planned الساعة يوم في
 timed: is start end open close leave arrive
+scheduleword: to from for auf en hi hello thanks thank you has have been
 weekday: monday tuesday wednesday thursday friday saturday sunday montag dienstag mittwoch donnerstag freitag samstag sonntag lunes martes miércoles jueves viernes sábado domingo الاثنين الثلاثاء الأربعاء الخميس الجمعة السبت الأحد
 month: january february march april may june july august september october november december januar februar märz mai juni juli oktober dezember enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر
 clock: noon midnight mittag mitternacht mediodía medianoche
@@ -568,15 +569,17 @@ def _refuses_edit(words: Sequence[Token]) -> bool:
 def states_correction(said: str) -> bool:
     """Whether a sentence of the user's message, not a question, marks a change."""
     return any(
-        not question
+        (not question or _asks_for_edit(words))
         and not _refuses_edit(words)
-        and any(_is(t.text, "gate") for t in words)
+        and any(_is(t.text, "gate") or t.text in ("change", "correct") for t in words)
         for words, question in _sentences(said)
     )
 
 
 def _asks_for_edit(words: Sequence[Token]) -> bool:
     """A polite request to update, as distinct from a request to check."""
+    if len(words) >= 2 and words[0].text in ("hi", "hello") and words[1].text == COMMA:
+        words = words[2:]
     lead = [t.text for t in words[:5] if t.text != "please"]
     return (
         len(lead) >= 3
@@ -586,31 +589,158 @@ def _asks_for_edit(words: Sequence[Token]) -> bool:
     )
 
 
-def _applies_to(fact: _Statement, sentences: Sequence[_Sentence]) -> bool:
-    # The caller checks the whole message. A change in another sentence
-    # cannot turn a question or a refusal into a correction of this fact.
+def _targets_fact(words: Sequence[Token], value: Optional[_Value]) -> bool:
+    """Check the object of 'could you change X to Y?', not an example or label."""
+    if not value:
+        return False
+    start = next(
+        (i + 1 for i, t in enumerate(words) if _is(t.text, "edit")), len(words)
+    )
+    if start >= len(words) or words[start].text == "me":
+        return False
+    end = next(
+        (
+            i
+            for i in range(start, len(words))
+            if words[i].text == COMMA or _is(words[i].text, "joiner")
+        ),
+        len(words),
+    )
+    # Never drop a qualifier after the requested value.
+    ending = tuple(t.text for t in words[end:])
+    if ending not in (
+        (),
+        (COMMA, "please"),
+        (COMMA, "thanks"),
+        (COMMA, "thank", "you"),
+    ):
+        return False
+    to = next((i for i in range(start, end) if words[i].text == "to"), end)
+    if to == end:
+        return False
+    timed = bool(_times(value.tail))
+    stop = to - 2 if timed and to >= start + 2 and words[to - 2].text == "from" else to
+    subject = tuple(t.text for t in _core(words[start:stop]))
+    if subject != value.subject:
+        return False
+    if timed:
+        return _times(words[to + 1 : end]) == _times(value.tail)
+    return [t.text for t in words[to + 1 : end]] == [t.text for t in value.tail]
+
+
+def _supports_clause(body: Sequence[Token], needed: Set[str], negated: bool) -> bool:
+    # A sentence can assign one value to the GPU and another to the CPU.
+    # Don't combine the subject from one clause with a value from another.
+    clause: Set[str] = set()
+    negative = False
+    for t in [*body, Token(COMMA, "o")]:
+        if t.text == COMMA or _is(t.text, "joiner"):
+            if negative == negated and needed <= clause:
+                return True
+            clause.clear()
+            negative = False
+        else:
+            clause.add(_RELATION_OF.get(t.text, t.text))
+            negative |= _is(t.text, "not")
+    return False
+
+
+# Words that frame a request to move an event without changing its scope.
+_SCHEDULE_WORDS = frozenset(_PAUSES).union(
+    _WORDS["self"],
+    _WORDS["the"],
+    _WORDS["is"],
+    _WORDS["now"],
+    _WORDS["timeword"],
+    _WORDS["move"],
+    _WORDS["lead"],
+    _WORDS["edit"],
+    _WORDS["gate"],
+    _WORDS["scheduleword"],
+)
+
+
+def _schedule_scope(
+    body: List[Token],
+    denied: List[Token],
+    needed: Set[str],
+    request: bool,
+    previous: Dict[str, str],
+) -> Optional[Dict[str, str]]:
+    # Treat "from 9:05 to 10:15" like "10:15, not 9:05". A
+    # different slot, or a time the user ruled out, must survive.
+    for i in range(len(body) - 1):
+        if body[i].text == "for" and body[i + 1].text == "now":
+            return None
+        if body[i].text == "from" and i + 3 < len(body) and body[i + 2].text == "to":
+            if denied or body[i + 3].text not in needed:
+                return None
+            denied = [body[i + 1]]
+    if denied:
+        old = _times(denied)
+        if not old or (previous and previous != old):
+            return None
+        previous = old
+    # Extra words could limit the new time to one person or occasion.
+    spoken = {_RELATION_OF.get(t.text, t.text) for t in body}
+    extra = spoken - needed - _SCHEDULE_WORDS - set(previous.values())
+    for i, t in enumerate(body[:-1]):
+        if t.text in ("was", "got") and _is(body[i + 1].text, "move"):
+            extra.discard(t.text)
+    if request:
+        extra -= _WORDS["request"]
+    if extra:
+        return None
+    return previous
+
+
+def _correction_scope(
+    fact: _Statement, sentences: Sequence[_Sentence]
+) -> Optional[Dict[str, str]]:
+    """Return the old time named by the user, {} for any, None for no match."""
     if not sentences:
-        return True
-    # "Update my standup to 10:15" can be saved as "My standup is at 10:15".
+        return {}
     # Match the verb in "I use" and "uses" with the same vocabulary as _value.
     needed = {
         _RELATION_OF.get(t.text, t.text)
         for t in fact.core
         if not (_is(t.text, "is") or _is(t.text, "timeword") or _is(t.text, "move"))
     }
+    if not needed:
+        return None
+    schedule = fact.value is not None and bool(_times(fact.value.tail))
+    previous: Dict[str, str] = {}
     matched = False
     for words, question in sentences:
-        if len(sentences) > 1:
+        # A refusal can undo a matching request in another sentence.
+        if _refuses_edit(words):
             spoken = {_RELATION_OF.get(t.text, t.text) for t in words}
-            if not needed or not needed <= spoken:
-                continue
-        if _refuses_edit(words) or (question and not _asks_for_edit(words)):
-            return False
+            if needed <= spoken:
+                return None
+            continue
+        body, denied = _split_denied(words)
+        if not _supports_clause(body, needed, fact.negated):
+            continue
+        request = _asks_for_edit(words)
+        if question and not request:
+            return None
+        if request and not _targets_fact(body, fact.value):
+            return None
+        if any(
+            t.text == "update" and body[i + 1].text == "me"
+            for i, t in enumerate(body[:-1])
+        ):
+            return None
+        if schedule:
+            old_time = _schedule_scope(body, denied, needed, request, previous)
+            if old_time is None:
+                return None
+            previous = old_time
         if len(sentences) == 1 or any(
             _is(t.text, "gate") or t.text in ("change", "correct") for t in words
         ):
             matched = True
-    return matched
+    return previous if matched else None
 
 
 class _Evidence(NamedTuple):
@@ -714,6 +844,19 @@ def _names_old(
     return False
 
 
+def _same_slot(
+    before: Optional[_Value], after: Optional[_Value], prior_time: Dict[str, str]
+) -> bool:
+    # A clock alone may select Tuesday's meeting if the new time still
+    # says Tuesday. It must not select the same time on another day.
+    if not before or not after:
+        return False
+    old, new = _times(before.tail), _times(after.tail)
+    return prior_time.items() <= old.items() and all(
+        k in prior_time or new.get(k) == v for k, v in old.items()
+    )
+
+
 def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[int]:
     """Indexes of the *existing* facts that *fact* replaces.
 
@@ -727,7 +870,8 @@ def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[i
         return []
     value = new.value
     sentences = _sentences(said)
-    if not _applies_to(new, sentences):
+    prior_time = _correction_scope(new, sentences)
+    if prior_time is None:
         return []
     evidence = _evidence(fact, value, [s.words for s in sentences])
     known = {t.text for t in tokens_of(fact)}
@@ -739,6 +883,8 @@ def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[i
         if old is None or {new.owner, old.owner} == {"the", "self"}:
             continue
         before = old.value
+        if prior_time and not _same_slot(before, value, prior_time):
+            continue
         seen = known | {t.text for t in tokens_of(text)}
         if any(_is(w, "also") or w not in seen for w in evidence.limits):
             continue

@@ -1088,6 +1088,489 @@
       "said": "My standup is now at 10:15.\nDo I still have a dentist appointment?",
       "fact": "My standup is at 10:15",
       "expect": "replace"
+    },
+    {
+      "name": "schedule dropped a holiday exception",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: my standup is at 10:15 for the holiday.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "schedule change limited to next month",
+      "stored": "My standup is at 9:05",
+      "said": "Actually my standup is at 10:15 next month.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "schedule dropped a named month",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: my standup is at 10:15 in August.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "schedule dropped a few days",
+      "stored": "My standup is at 9:05",
+      "said": "Actually my standup is at 10:15 for a few days.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "schedule dropped a trial period",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: my standup is at 10:15 as a trial.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "schedule time belongs to the alarm",
+      "stored": "My standup is at 9:05",
+      "said": "Actually my alarm is at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "schedule time differs from the stated time",
+      "stored": "My standup is at 9:05",
+      "said": "Actually my standup is at 8:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "schedule belongs to another person",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: Anna's standup is at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "leave the standup alone and move the alarm",
+      "stored": "My standup is at 9:05",
+      "said": "Actually leave my standup at 9:05 and move my alarm to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "name both the new and old schedule",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup to 10:15 instead of 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "change a time from now on",
+      "stored": "My standup is at 9:05",
+      "said": "Actually move my standup to 10:15 from now on.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "schedule change happens once",
+      "stored": "My standup is at 9:05",
+      "said": "Actually my standup is at 10:15 just this once.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "uncertain schedule is not a correction",
+      "stored": "My standup is at 9:05",
+      "said": "Actually my standup could be at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a temporary shift is not the usual shift",
+      "stored": "My shift starts at 8:00 am",
+      "said": "Update: my shift starts at 9:30 am for two days.",
+      "fact": "My shift starts at 9:30 am",
+      "expect": "keep"
+    },
+    {
+      "name": "a changed Spanish appointment is temporary",
+      "stored": "Mi reunión es a las 9:05",
+      "said": "Corrección: mi reunión es a las 10:15 por unos días.",
+      "fact": "Mi reunión es a las 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a weekday retained in the change",
+      "stored": "My standup is on Tuesday at 9:05",
+      "said": "My standup is now on Tuesday at 10:15.",
+      "fact": "My standup is on Tuesday at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "time may be in the denied part only",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: my standup is at 8:15, not 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a correction about another build",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the GPU uses build-64.",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "a greeting before a time update",
+      "stored": "My standup is at 9:05",
+      "said": "Hi, please update my standup to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "exception after the revised time",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: my standup is at 10:15, not on vacation.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "new time introduced by has moved",
+      "stored": "My standup is at 9:05",
+      "said": "My standup has moved to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "polite request with an extra thanks",
+      "stored": "My standup is at 9:05",
+      "said": "Please update my standup to 10:15, thank you.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "change for now leaves the usual time",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup to 10:15 for now.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a month is an exception not the previous time",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: my standup is at 10:15, not in August.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "the user denies another slot",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: my standup is at 10:15, not 7:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "the old time in a move is named",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup from 9:05 to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "another slot is the one moving",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup from 8:05 to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "moved from the old time to a new time",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: my standup moved from 9:05 to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "the model proposed the old end of the move",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup from 10:15 to 8:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "the other clause has the new build",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the GPU uses build-64, the CPU uses build-32.",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "the other conjunct has the new build",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the GPU uses build-64 and the CPU uses build-32.",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "the CPU does not use the new build",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the CPU does not use build-64.",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "the CPU does use the new build",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the GPU uses build-16, the CPU uses build-64.",
+      "fact": "The CPU uses build-64",
+      "expect": "replace"
+    },
+    {
+      "name": "time negated in the request",
+      "stored": "My standup is at 9:05",
+      "said": "Actually my standup is not at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "time introduced by for",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now scheduled for 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "hello before a request to change the time",
+      "stored": "My standup is at 9:05",
+      "said": "Hello, could you update my standup to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "hi before a request to change the time",
+      "stored": "My standup is at 9:05",
+      "said": "Hi, could you please change my standup to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "greeting before a request to check a time",
+      "stored": "My standup is at 9:05",
+      "said": "Hello, could you check if my standup is now at 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "greeting before a refused change",
+      "stored": "My standup is at 9:05",
+      "said": "Hello, could you please not update my standup to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a repeating limit dropped by the model",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup to 10:15 every day this month.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a status request with a time",
+      "stored": "My standup is at 9:05",
+      "said": "Hi, can you update me on my 10:15 standup?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a request for news about a build",
+      "stored": "The CPU uses build-32",
+      "said": "Hello, could you update me on whether the CPU uses build-64?",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "a different request after the update",
+      "stored": "The CPU uses build-32",
+      "said": "Hi, could you update the GPU and check whether the CPU uses build-64?",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "a second clause after a named change",
+      "stored": "The CPU uses build-32",
+      "said": "Could you update the GPU to build-64 and check whether the CPU uses build-64?",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "a question about a proposed change",
+      "stored": "My standup is at 9:05",
+      "said": "Could you update me on the move of my standup to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a real change with the day retained",
+      "stored": "My standup is on Tuesday at 9:05",
+      "said": "Update my standup on Tuesday from 9:05 to 10:15.",
+      "fact": "My standup is on Tuesday at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "another day with the same time",
+      "stored": "My standup is on Friday at 9:05",
+      "said": "Update my standup on Tuesday from 9:05 to 10:15.",
+      "fact": "My standup is on Tuesday at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a day missing from the stored correction",
+      "stored": "My standup is on Tuesday at 9:05",
+      "said": "Update my standup from 9:05 to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "the event has been moved",
+      "stored": "My standup is at 9:05",
+      "said": "My standup has been moved to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a question about a change",
+      "stored": "My standup is at 9:05",
+      "said": "Hi, could you check if my standup has been moved to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "subject and value separated by a colon",
+      "stored": "Favorite color: teal",
+      "said": "Correction: favorite color: ochre",
+      "fact": "Favorite color: ochre",
+      "expect": "replace"
+    },
+    {
+      "name": "a change to the example text",
+      "stored": "My favorite color is teal",
+      "said": "Hi, could you change this example to say my favorite color is ochre?",
+      "fact": "My favorite color is ochre",
+      "expect": "keep"
+    },
+    {
+      "name": "a change to a label",
+      "stored": "My favorite color is teal",
+      "said": "Hello, could you change my favorite color label to ochre?",
+      "fact": "My favorite color is ochre",
+      "expect": "keep"
+    },
+    {
+      "name": "a real change to the saved color",
+      "stored": "My favorite color is teal",
+      "said": "Hi, could you change my favorite color to ochre?",
+      "fact": "My favorite color is ochre",
+      "expect": "replace"
+    },
+    {
+      "name": "a possible new color in a question",
+      "stored": "My favorite color is teal",
+      "said": "Could you change my favorite color to ochre if I asked you to?",
+      "fact": "My favorite color is ochre",
+      "expect": "keep"
+    },
+    {
+      "name": "passive meeting time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup was moved to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "rescheduled event time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup was rescheduled for 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "meeting got moved",
+      "stored": "My standup is at 9:05",
+      "said": "My standup got moved to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "past time without a move",
+      "stored": "My standup is at 9:05",
+      "said": "Actually my standup was at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a polite request that names the old time",
+      "stored": "My standup is at 9:05",
+      "said": "Hi, could you update my standup from 9:05 to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "replacement belongs to the example",
+      "stored": "My favorite color is teal",
+      "said": "Hi, could you change my favorite color to blue, then write my favorite color is ochre in the example?",
+      "fact": "My favorite color is ochre",
+      "expect": "keep"
+    },
+    {
+      "name": "new color is a quote to translate",
+      "stored": "My favorite color is teal",
+      "said": "Could you change my favorite color to an example that says my favorite color is ochre?",
+      "fact": "My favorite color is ochre",
+      "expect": "keep"
+    },
+    {
+      "name": "an explicit reversal after an edit",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup to 10:15. Actually, do not update my standup to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "negated edit before a restatement",
+      "stored": "My standup is at 9:05",
+      "said": "Do not change my standup to 10:15. My standup is now at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "different refusal after a real move",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup to 10:15. Do not change my alarm to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "scope after a polite edit",
+      "stored": "My favorite color is teal",
+      "said": "Hi, could you change my favorite color to ochre, just in the example?",
+      "fact": "My favorite color is ochre",
+      "expect": "keep"
+    },
+    {
+      "name": "scope after a conjunction",
+      "stored": "My favorite color is teal",
+      "said": "Hello, could you update my favorite color to ochre and use that just in the example?",
+      "fact": "My favorite color is ochre",
+      "expect": "keep"
+    },
+    {
+      "name": "courtesy after a polite edit",
+      "stored": "My favorite color is teal",
+      "said": "Hi, could you change my favorite color to ochre, thank you?",
+      "fact": "My favorite color is ochre",
+      "expect": "replace"
+    },
+    {
+      "name": "refusal of a named color change",
+      "stored": "My favorite color is teal",
+      "said": "Change my favorite color to ochre. Do not change my favorite color to ochre.",
+      "fact": "My favorite color is ochre",
+      "expect": "keep"
     }
   ]
 }

@@ -78,6 +78,7 @@ third: hat tiene uses3 cuesta
 clockword: at um las الساعة
 timeword: at on in by the of o'clock uhr um am las la el a de due set scheduled planned الساعة يوم في
 timed: is start end open close leave arrive
+scheduleword: to from for auf en hi hello thanks thank you has have been
 weekday: monday tuesday wednesday thursday friday saturday sunday montag dienstag mittwoch donnerstag freitag samstag sonntag lunes martes miércoles jueves viernes sábado domingo الاثنين الثلاثاء الأربعاء الخميس الجمعة السبت الأحد
 month: january february march april may june july august september october november december januar februar märz mai juni juli oktober dezember enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر
 clock: noon midnight mittag mitternacht mediodía medianoche
@@ -518,7 +519,9 @@ std::optional<Statement> statementOf(const std::string& text) {
 bool hasDigit(const std::string& word) { return std::any_of(word.begin(), word.end(), digitByte); }
 
 // The clock time, weekday and date a value names; nullopt if it says more.
-std::optional<std::map<std::string, std::string>> timesOf(const Tokens& tail) {
+using TimeParts = std::map<std::string, std::string>;
+
+std::optional<TimeParts> timesOf(const Tokens& tail) {
     static const std::regex clock(
         "[0-9]{1,2}[:.][0-9]{2}(?:am|pm|\xD8\xB5|\xD9\x85)?|[0-9]{1,2}(?:am|pm|\xD8\xB5|\xD9\x85)"),
         day("[0-9]{1,2}(?:st|nd|rd|th)?"), year("(?:19|20)[0-9]{2}"), date("[0-9]{4}-[0-9]{2}-[0-9]{2}");
@@ -688,41 +691,141 @@ bool refusesEdit(const Tokens& words) {
 // A polite request to update, as distinct from a request to check.
 bool asksForEdit(const Tokens& words) {
     Words lead;
-    for (size_t i = 0; i < words.size() && i < 5; ++i) {
+    const size_t start = words.size() >= 2 && (words[0].text == "hi" || words[0].text == "hello") &&
+                         words[1].text == kComma ? 2 : 0;
+    for (size_t i = start; i < words.size() && i < start + 5; ++i) {
         if (words[i].text != "please") lead.push_back(words[i].text);
     }
     return lead.size() >= 3 && is(lead[0], "request") && lead[1] == "you" && is(lead[2], "edit");
 }
 
-// The caller checks the whole message. A change in another sentence cannot turn a question or a
-// refusal into a correction of this fact.
-bool appliesTo(const Statement& fact, const std::vector<Sentence>& sentences) {
-    if (sentences.empty()) return true;
-    // "Update my standup to 10:15" can be saved as "My standup is at 10:15".
-    // Match the verb in "I use" and "uses" with the same vocabulary as valueOf.
-    const auto key = [](const std::string& word) {
-        const auto relation = relationOf(word);
-        return relation.empty() ? word : relation;
-    };
+// Normalize "I use" and "uses" with the same vocabulary as valueOf.
+std::string correctionWord(const Token& t) {
+    auto relation = relationOf(t.text);
+    return relation.empty() ? t.text : relation;
+}
+
+// Check the object of "could you change X to Y?", not an example or label.
+bool targetsFact(const Tokens& words, const std::optional<Value>& value) {
+    if (!value) return false;
+    auto start = std::find_if(words.begin(), words.end(), [](const Token& t) { return is(t.text, "edit"); });
+    if (start == words.end() || ++start == words.end() || start->text == "me") return false;
+    const auto end = std::find_if(start, words.end(), [](const Token& t) {
+        return t.text == kComma || is(t.text, "joiner");
+    });
+    // Never drop a qualifier after the requested value.
+    if (end != words.end()) {
+        if (words.end() - end > 3) return false;
+        const Words suffix = texts(Tokens(end, words.end()));
+        if (suffix != Words{kComma, "please"} && suffix != Words{kComma, "thanks"} &&
+            suffix != Words{kComma, "thank", "you"}) return false;
+    }
+    const auto to = std::find_if(start, end, [](const Token& t) { return t.text == "to"; });
+    if (to == end) return false;
+    const auto timed = timesOf(value->tail);
+    const auto stop = timed && to - start >= 2 && (to - 2)->text == "from" ? to - 2 : to;
+    if (texts(coreOf(Tokens(start, stop))) != value->subject) return false;
+    const Tokens replacement(to + 1, end);
+    if (timed) return timesOf(replacement) == timed;
+    return texts(replacement) == texts(value->tail);
+}
+
+// The subject and value must occur in the same clause with the same polarity.
+// "The GPU uses build-64, the CPU uses build-32" does not assign 64 to the CPU.
+bool supportsClause(const Tokens& body, const std::set<std::string>& needed, bool negated) {
+    std::set<std::string> clause;
+    bool negative = false;
+    for (const auto& t : body) {
+        if (t.text == kComma || is(t.text, "joiner")) {
+            if (negative == negated && within(needed, clause)) return true;
+            clause.clear();
+            negative = false;
+        } else {
+            clause.insert(correctionWord(t));
+            negative = negative || is(t.text, "not");
+        }
+    }
+    return negative == negated && within(needed, clause);
+}
+
+// "From 9:05 to 10:15" and "10:15, not 9:05" both identify the old slot.
+// Omitted words can narrow a time to one person or occasion.
+bool scheduleScope(const Tokens& body, Tokens denied, const std::set<std::string>& needed, bool request,
+                   TimeParts& previous) {
+    for (size_t i = 0; i + 1 < body.size(); ++i) {
+        if (body[i].text == "for" && body[i + 1].text == "now") return false;
+        if (body[i].text == "from" && i + 3 < body.size() && body[i + 2].text == "to") {
+            if (!denied.empty() || !needed.count(body[i + 3].text)) return false;
+            denied = {body[i + 1]};
+        }
+    }
+    if (!denied.empty()) {
+        const auto old = timesOf(denied);
+        if (!old || (!previous.empty() && previous != *old)) return false;
+        previous = *old;
+    }
+    for (size_t i = 0; i < body.size(); ++i) {
+        const auto word = correctionWord(body[i]);
+        if ((word == "was" || word == "got") && i + 1 < body.size() && is(body[i + 1].text, "move")) continue;
+        if (needed.count(word) || pause(word) || (request && is(word, "request"))) continue;
+        if (std::any_of(previous.begin(), previous.end(), [&](const auto& item) { return item.second == word; })) continue;
+        if (!is(word, "self") && !is(word, "the") && !is(word, "is") && !is(word, "now") &&
+            !is(word, "timeword") && !is(word, "move") && !is(word, "lead") && !is(word, "edit") &&
+            !is(word, "gate") && !is(word, "scheduleword")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Return the old time the user named, an empty map for any, or no match.
+std::optional<TimeParts> correctionScope(const Statement& fact, const std::vector<Sentence>& sentences) {
+    TimeParts previous;
+    if (sentences.empty()) return previous;
     std::set<std::string> needed;
     for (const auto& t : fact.core) {
-        if (!is(t.text, "is") && !is(t.text, "timeword") && !is(t.text, "move")) needed.insert(key(t.text));
+        if (!is(t.text, "is") && !is(t.text, "timeword") && !is(t.text, "move")) needed.insert(correctionWord(t));
     }
+    if (needed.empty()) return std::nullopt;
+    const bool schedule = fact.value && timesOf(fact.value->tail).has_value();
     bool matched = false;
     for (const auto& sentence : sentences) {
         const auto& words = sentence.words;
-        if (sentences.size() > 1) {
+        // A refusal can undo a matching request in another sentence.
+        if (refusesEdit(words)) {
             std::set<std::string> spoken;
-            for (const auto& t : words) spoken.insert(key(t.text));
-            if (needed.empty() || !within(needed, spoken)) continue;
+            for (const auto& t : words) spoken.insert(correctionWord(t));
+            if (within(needed, spoken)) return std::nullopt;
+            continue;
         }
-        if (refusesEdit(words) || (sentence.question && !asksForEdit(words))) return false;
-        if (sentences.size() == 1) return true;
+        const auto [body, denied] = splitDenied(words);
+        if (!supportsClause(body, needed, fact.negated)) continue;
+        const bool request = asksForEdit(words);
+        if (sentence.question && !request) return std::nullopt;
+        if (request && !targetsFact(body, fact.value)) return std::nullopt;
+        for (size_t i = 0; i + 1 < body.size(); ++i) {
+            if (body[i].text == "update" && body[i + 1].text == "me") return std::nullopt;
+        }
+        if (schedule && !scheduleScope(body, denied, needed, request, previous)) return std::nullopt;
+        if (sentences.size() == 1) return previous;
         for (const auto& t : words) {
             if (is(t.text, "gate") || t.text == "change" || t.text == "correct") matched = true;
         }
     }
-    return matched;
+    if (!matched) return std::nullopt;
+    return previous;
+}
+
+// When only the old clock is named, a weekday on the old entry must
+// still be present and unchanged in the new one.
+bool sameSlot(const std::optional<Value>& before, const std::optional<Value>& after, const TimeParts& prior) {
+    if (!before || !after) return false;
+    const auto old = timesOf(before->tail), fresh = timesOf(after->tail);
+    if (!old || !fresh || !std::includes(old->begin(), old->end(), prior.begin(), prior.end())) return false;
+    for (const auto& [k, v] : *old) {
+        if (!prior.count(k) && (!fresh->count(k) || fresh->at(k) != v)) return false;
+    }
+    return true;
 }
 
 Evidence evidenceOf(const Tokens& fact, const std::optional<Value>& value, const std::vector<Sentence>& sentences) {
@@ -814,10 +917,11 @@ bool namesOld(const Statement& fresh, const Statement& old, const std::vector<De
 }  // namespace
 
 bool statesCorrection(const std::string& said) {
-    const auto marked = [](const Token& t) { return is(t.text, "gate"); };
+    const auto marked = [](const Token& t) { return is(t.text, "gate") || t.text == "change" || t.text == "correct"; };
     for (const auto& sentence : sentencesOf(said)) {
         const auto& words = sentence.words;
-        if (!sentence.question && !refusesEdit(words) && std::any_of(words.begin(), words.end(), marked)) return true;
+        if ((!sentence.question || asksForEdit(words)) && !refusesEdit(words) &&
+            std::any_of(words.begin(), words.end(), marked)) return true;
     }
     return false;
 }
@@ -829,7 +933,8 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
     const std::optional<Value>& value = fresh->value;
     const Tokens factTokens = tokensOf(fact);
     const auto sentences = sentencesOf(said);
-    if (!appliesTo(*fresh, sentences)) return {};
+    const auto priorTime = correctionScope(*fresh, sentences);
+    if (!priorTime) return {};
     const Evidence evidence = evidenceOf(factTokens, value, sentences);
     std::set<size_t> out;
     std::set<Words> named;
@@ -837,6 +942,7 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
     for (size_t i = 0; i < existing.size(); ++i) {
         const std::optional<Statement> old = statementOf(existing[i]);
         if (!old || (fresh->owner == 't' && old->owner == 's') || (fresh->owner == 's' && old->owner == 't')) continue;
+        if (!priorTime->empty() && !sameSlot(old->value, value, *priorTime)) continue;
         std::set<std::string> seen = setOf(factTokens);
         seen.merge(setOf(tokensOf(existing[i])));
         if (std::any_of(evidence.limits.begin(), evidence.limits.end(),
