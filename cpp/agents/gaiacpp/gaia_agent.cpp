@@ -1403,9 +1403,10 @@ void GaiaAgent::registerTools() {
                               {"summary", result.text}, {"summary_type", type}, {"sections_processed", result.sections},
                               {"total_words", sections.words}, {"model_calls", budget.calls}};
                 const auto pages = docs_->pageCoverage(file, revision, sections.endBytes.at(result.sections - 1));
-                const bool partial = sections.cut || !result.failure.empty();
+                // Finishing every readable section is still partial when a damaged page was lost.
+                const bool partial = sections.cut || !result.failure.empty() || !pages.damaged.empty();
                 if (!partial) turnPartialSummaries_.erase(file);
-                if (partial || !pages.withoutText.empty() || !pages.damaged.empty()) {
+                if (partial || !pages.withoutText.empty()) {
                     std::string why;
                     if (partial) {
                         reply["status"] = "partial";

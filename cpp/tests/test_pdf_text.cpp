@@ -428,6 +428,17 @@ TEST(PdfTextTest, BrokenPageEntriesPastTheCountAreDroppedAndTheirNumberIsCapped)
     EXPECT_NE(pages[1].find("First"), std::string::npos) << pages[1];
     EXPECT_NE(pages[3].find("Second"), std::string::npos) << pages[3];
 
+    // The same absent object twice, or a font and an empty dictionary instead of pages.
+    for (const auto* kids : {"9 0 R 3 0 R 9 0 R 4 0 R", "5 0 R 3 0 R << >> 4 0 R"}) {
+        SCOPED_TRACE(kids);
+        damaged.clear();
+        pages = pagesOf(pdfText(withKids(kids, " /Count 4"), kLimit, &damaged));
+        ASSERT_EQ(pages.size(), 4u);
+        EXPECT_EQ(damaged, (std::vector<int>{1, 3}));
+        EXPECT_NE(pages[1].find("First"), std::string::npos) << pages[1];
+        EXPECT_NE(pages[3].find("Second"), std::string::npos) << pages[3];
+    }
+
     damaged.clear();
     const std::string many = broken(20000);
     pages = pagesOf(pdfText(withKids(many + "3 0 R " + many + "4 0 R " + many, " /Count 2"), kLimit, &damaged));

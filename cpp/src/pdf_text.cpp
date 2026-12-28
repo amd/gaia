@@ -1767,8 +1767,12 @@ void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<Pag
         if (res.dict) resources = res;
     }
     const Obj* kids = node.get("Kids");
-    const Obj* type = node.get("Type");
-    if (kids && !(type && type->isName("Page"))) {
+    const Obj* rawType = node.get("Type");
+    const Obj type = rawType ? doc.resolve(*rawType) : Obj();
+    if (type.t != Obj::T::Null && !type.isName("Pages") && !type.isName("Page")) {
+        throw std::runtime_error("its entry is not a page");
+    }
+    if (kids && !type.isName("Page")) {
         const Obj k = doc.resolve(*kids);
         if (k.t != Obj::T::Arr) throw std::runtime_error("its list of pages is missing");
         const size_t before = pages.size();
@@ -1778,9 +1782,11 @@ void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<Pag
             if (kid.t == Obj::T::Ref && !seen.insert(kid.ref).second) continue;
             try {
                 const Obj child = doc.resolve(kid);
-                if (!child.dict) throw std::runtime_error("its entry is missing");
+                if (!child.dict || child.dict->empty()) throw std::runtime_error("its entry is missing");
                 collectPages(doc, child, resources, pages, seen, depth + 1);
             } catch (const std::runtime_error& e) {
+                // A missing reference can appear in several positions. Keep a slot at each one.
+                if (kid.t == Obj::T::Ref) seen.erase(kid.ref);
                 lost.push_back(pages.size());
                 pages.push_back({Obj(), Obj(), e.what()});
             }
@@ -1816,7 +1822,7 @@ void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<Pag
         }
         return;
     }
-    if (type && type->isName("Pages")) throw std::runtime_error("its list of pages is missing");
+    if (type.isName("Pages")) throw std::runtime_error("its list of pages is missing");
     pages.push_back({node, resources, ""});
 }
 

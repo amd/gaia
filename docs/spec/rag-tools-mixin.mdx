@@ -151,7 +151,12 @@ cache is locked keeps the `index_document` tool's `error_type` and its
      query the parts the user cares about
    - A section that fails, or a run about to pass its 420 s budget, ends with
      `status: "partial"`: the finished section summaries plus `pages_covered` and
-     `pages_missing`; a failure on the first section is still an error
+     `pages_missing`. A failure on the first section is still an error.
+   - A damaged PDF page makes the summary partial even when every readable
+     section finishes. The tool returns the damaged page numbers as a range
+     string and a note for the user. If page 2 is damaged, a section with
+     pages 1 and 3 reports `1, 3` as covered. Damaged pages cannot be searched.
+     Blank pages alone do not make a summary partial.
 
 ### Non-Functional Requirements
 
@@ -479,8 +484,10 @@ class RAGToolsMixin:
 
         Returns:
             {
-                "status": "success" | "error",
-                "summary": str,  # Structured markdown
+                "status": "success" | "partial" | "error",
+                "summary": str,  # When a draft is available
+                "damaged_pages": str,  # Optional, e.g. "2, 5-7"
+                "note": str,  # Explains missing content on damaged pages
                 "summary_type": str,
                 "document": str,
                 "total_words": int,

@@ -122,13 +122,10 @@ def _split_oversized_page(page: str, max_words: int) -> List[str]:
     return split_by_units(page, max(max_words // 4, 1))
 
 
-def _section_pages(section: str) -> str:
-    """``"12-19"`` for the ``[Page N]`` markers in *section*, ``""`` with none."""
-    pages = [int(n) for n in re.findall(r"\[Page (\d+)\]", section)]
-    if not pages:
-        return ""
-    low, high = min(pages), max(pages)
-    return str(low) if low == high else f"{low}-{high}"
+def _section_pages(section: str, damaged: set[int]) -> str:
+    """Report only readable page markers, leaving gaps for damaged pages."""
+    pages = {int(n) for n in re.findall(r"\[Page (\d+)\]", section)}
+    return page_ranges(sorted(pages - damaged))
 
 
 def _partial_summary(
@@ -138,15 +135,17 @@ def _partial_summary(
     sections: List[str],
     done: List[Dict[str, Any]],
     reason: str,
-    planted: Dict[str, Any],
+    source_details: Dict[str, Any],
+    damaged: List[int],
 ) -> Dict[str, Any]:
     """What a summary that stopped part-way covered, and what it did not."""
+    unreadable = set(damaged)
     missing = [
-        _section_pages(text) or f"section {n}"
+        _section_pages(text, unreadable) or f"section {n}"
         for n, text in enumerate(sections, 1)
         if n > len(done)
     ]
-    covered = [_section_pages(sections[s["section"] - 1]) for s in done]
+    covered = [_section_pages(sections[s["section"] - 1], unreadable) for s in done]
     return {
         "status": "partial",
         "error": reason,
@@ -158,7 +157,7 @@ def _partial_summary(
         "pages_covered": [c for c in covered if c],
         "pages_missing": missing,
         "section_summaries": done,
-        **planted,
+        **source_details,
         "instruction": (
             f"This summary stopped after {len(done)} of {len(sections)} sections "
             f"({reason}). Present it as a partial summary of the pages covered, "
@@ -3086,7 +3085,8 @@ class RAGToolsMixin:
                         and "full_text" in self.rag.file_metadata[target_file]
                     ):
                         # Use cached text - no need to re-run VLM or extraction!
-                        full_text = self.rag.file_metadata[target_file]["full_text"]
+                        metadata = self.rag.file_metadata[target_file]
+                        full_text = metadata["full_text"]
                         logger.debug(
                             f"Using cached extracted text for {Path(target_file).name}"
                         )
@@ -3096,7 +3096,9 @@ class RAGToolsMixin:
                             f"No cached text found for {Path(target_file).name}, extracting..."
                         )
                         # pylint: disable=protected-access
-                        full_text, _ = self.rag._extract_text_from_file(target_file)
+                        full_text, metadata = self.rag._extract_text_from_file(
+                            target_file
+                        )
 
                     if not full_text or not full_text.strip():
                         return {
@@ -3110,7 +3112,15 @@ class RAGToolsMixin:
                         "error": f"Failed to extract text from document: {e}",
                     }
 
-                planted = _planted_in_document(full_text)
+                source_details = _planted_in_document(full_text)
+                damaged = (metadata or {}).get("damaged_pages") or []
+                if damaged:
+                    source_details["damaged_pages"] = page_ranges(damaged)
+                    source_details["note"] = (
+                        f"{damaged_pages_note(damaged)} Tell the user which pages "
+                        "are missing from the summary. Those pages cannot be searched."
+                    )
+                status = "partial" if damaged else "success"
 
                 # Split text into sections based on page boundaries
                 # This is the simplest and most reliable semantic boundary
@@ -3219,13 +3229,13 @@ heading/template that conflicts with the requested style.
                         summary_text = _summary_text(self.rag.chat, prompt)
 
                         return {
-                            "status": "success",
+                            "status": status,
                             "summary": summary_text,
                             "summary_type": summary_type,
                             "document": str(Path(target_file).name),
                             "total_words": total_words,
                             "sections_processed": 1,
-                            **planted,
+                            **source_details,
                             "instruction": (
                                 "Present this as a draft in the requested summary style. "
                                 "If the user asked for an unsupported shape such as executive "
@@ -3262,7 +3272,8 @@ heading/template that conflicts with the requested style.
                             sections,
                             section_summaries,
                             f"out of time after {elapsed:.0f}s",
-                            planted,
+                            source_details,
+                            damaged,
                         )
                     logger.info(
                         f"Summarizing section {section_num}/{num_sections} ({count_units(section_text)} words)"
@@ -3299,7 +3310,8 @@ Generate a summary of this section:"""
                             sections,
                             section_summaries,
                             f"section {section_num} failed: {e}",
-                            planted,
+                            source_details,
+                            damaged,
                         )
                     section_summaries.append(
                         {"section": section_num, "summary": segment_summary}
@@ -3339,14 +3351,14 @@ references from the section summaries.
                     final_summary = _summary_text(self.rag.chat, final_prompt)
 
                     return {
-                        "status": "success",
+                        "status": status,
                         "summary": final_summary,
                         "summary_type": summary_type,
                         "document": str(Path(target_file).name),
                         "total_words": total_words,
                         "sections_processed": len(section_summaries),
                         "section_summaries": section_summaries,
-                        **planted,
+                        **source_details,
                         "instruction": (
                             "Present this as a draft in the requested summary style. "
                             "If the user asked for an unsupported shape such as executive "
@@ -3364,7 +3376,7 @@ references from the section summaries.
                         "total_words": total_words,
                         "iterations": len(section_summaries),
                         "segment_summaries": section_summaries,
-                        **planted,
+                        **source_details,
                     }
 
             except Exception as e:
