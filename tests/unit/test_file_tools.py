@@ -1549,6 +1549,28 @@ class TestDataSummaryTotalsPerGroup:
             "West": {"revenue": 10.0},
         }
 
+    def test_false_is_a_group_of_its_own(self, sandboxed_read_tools):
+        openpyxl = pytest.importorskip("openpyxl")
+        tools, safe_dir, _ = sandboxed_read_tools
+        book = openpyxl.Workbook()
+        for row in (
+            ["paid", "amount"],
+            [True, 100],
+            [False, 30],
+            [False, 5],
+            [None, 7],
+        ):
+            book.active.append(row)
+        book.save(safe_dir / "bills.xlsx")
+
+        result = tools["analyze_data_file"](str(safe_dir / "bills.xlsx"))
+
+        assert result["per_group_totals"]["paid"] == {
+            "True": {"amount": 100.0},
+            "False": {"amount": 35.0},
+            "(empty)": {"amount": 7.0},
+        }
+
     def test_a_wide_table_names_the_columns_to_group_by(self, sandboxed_read_tools):
         tools, safe_dir, _ = sandboxed_read_tools
         data = safe_dir / "wide.csv"

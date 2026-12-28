@@ -2631,7 +2631,8 @@ def _per_group_totals(
         room -= cells
         sums: Dict[str, Dict[str, float]] = {}
         for row in rows:
-            key = str(row.get(col, "") or "").strip() or "(empty)"
+            cell = row.get(col)
+            key = ("" if cell is None else str(cell).strip()) or "(empty)"
             group = sums.setdefault(key, dict.fromkeys(numeric, 0.0))
             for name in numeric:
                 group[name] += _read_number(row.get(name)) or 0.0
