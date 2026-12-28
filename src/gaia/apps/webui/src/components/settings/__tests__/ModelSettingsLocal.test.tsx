@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Settings › Model for local models: no device switch (#5214), each model's
+ * Settings › Models › Model provider for local models: no device switch (#5214), each model's
  * device, fit, size and speed, the models this PC cannot run (#5209), and the
  * context size (#5213).
  */
@@ -83,7 +83,7 @@ async function renderLocal() {
     return screen.findByText('Gemma 4 E4B', ROW_NAME);
 }
 
-/** Settings › Agent, where the model in use, its context size and thinking level live. */
+/** Settings › Models, where the model in use, its context size and thinking level live. */
 async function renderAgent() {
     render(<AgentSettings />);
     const card = await screen.findByRole('region', { name: 'Model in use' });
@@ -92,6 +92,15 @@ async function renderAgent() {
 }
 
 describe('ModelSettings local models', () => {
+    it.each([[6.4, '6.0 GB'], [0, '0.0 GB']] as const)('shows a %s GB model budget even when the device has more memory', async (budget, display) => {
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'local', models: MODELS, memory_gb: 9.7, capacity_gb: budget,
+            memory_source: 'AMD iGPU', capacity_error: null,
+        });
+        await renderLocal();
+        expect(await screen.findByText(`Memory for models: ${display} (AMD iGPU).`)).toBeInTheDocument();
+    });
+
     it('has no CPU/GPU/NPU switch', async () => {
         await renderLocal();
         expect(screen.queryByText('Run local models on')).not.toBeInTheDocument();
@@ -119,7 +128,7 @@ describe('ModelSettings local models', () => {
         expect(within(section).queryByRole('button', { name: /^Use / })).not.toBeInTheDocument();
     });
 
-    it('leads Settings › Agent with the model in use, what it runs on, and its context size', async () => {
+    it('leads Settings › Models with the model in use, what it runs on, and its context size', async () => {
         const card = await renderAgent();
         expect(within(card).getByText('Qwen3.6 35B A3B', { selector: '.model-in-use-name' })).toBeInTheDocument();
         expect(within(card).getByText('GPU')).toBeInTheDocument();

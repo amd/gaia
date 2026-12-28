@@ -34,6 +34,9 @@ class _FakeLemonade:
     def is_users_server(self):
         return False
 
+    def list_models(self, show_all):
+        return {"data": [{"id": MODEL, "downloaded": True, "recipe": "llamacpp"}]}
+
     def unload_model(self, _model, ignore_if_not_loaded=False):
         with self._lock:
             if self.in_flight:

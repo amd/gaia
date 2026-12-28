@@ -255,7 +255,7 @@
 .bp-suggestion-title {
     color: var(--text-primary);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .bp-suggestion-url {
@@ -430,7 +430,7 @@
 .bp-newtab-title {
     margin: 0 0 12px;
     font-size: var(--fs-title);
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .bp-newtab-empty {
@@ -513,7 +513,7 @@
 }
 
 .bp-devserver-name {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
 }
 
@@ -573,7 +573,7 @@
 .bp-signed-sites-title {
     color: var(--text-muted);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .bp-signed-sites-count {
@@ -582,7 +582,7 @@
     background: var(--bg-tertiary);
     color: var(--text-secondary);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     line-height: 1.4;
 }
 
@@ -599,7 +599,7 @@
     background: var(--accent-fill);
     color: var(--accent-fill-text);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     transition: background var(--duration-fast) var(--ease);
 }
 
@@ -679,7 +679,7 @@
     overflow: hidden;
     color: var(--text-primary);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -695,7 +695,7 @@
     border-color: var(--danger);
     background: var(--danger-dim);
     color: var(--danger);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .bp-chip-danger:hover,
@@ -916,7 +916,7 @@
     white-space: nowrap;
     color: var(--text-primary);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .bp-chrome-import-badge {
@@ -926,7 +926,7 @@
     background: var(--accent-fill);
     color: var(--accent-fill-text);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 
@@ -937,7 +937,7 @@
     background: var(--bg-tertiary);
     color: var(--text-secondary);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 
@@ -968,7 +968,7 @@
     min-width: 0;
     color: var(--text-primary);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .bp-chrome-import-option-hint {
@@ -1063,7 +1063,7 @@
     margin: 0;
     color: var(--text-primary);
     font-size: var(--fs-body);
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .bp-chrome-import-success-summary {

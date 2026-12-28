@@ -53,13 +53,19 @@ const camel = (name) => name.replace(/^--/, '').replace(/-([a-z0-9])/g, (_, c) =
 // Colors that exist once, for both themes (a code block is its own dark canvas).
 const SHARED_COLOR =
     /^--(bg-code|bg-code-raised|border-code|text-code|text-code-dim|code-(accent|success|warning|danger))$/;
-const COLOR_ROLE = /^--(bg|text|border|accent|danger|tint|code|switch)-?[a-z0-9-]*$/;
+const COLOR_ROLE = /^--(bg|text|border|accent|danger|tint|code|switch|hue)-?[a-z0-9-]*$/;
 const COLOR_VALUE = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9., %]+\))$/;
 const SHADOW = /^--shadow-(sm|md|lg|press)$/;
 
 // Desktop window chrome, the web's hamburger offset, the cursor-blink easing,
 // and the desktop primary-button fill (the phone's primary button uses accentFill).
 const IGNORED = new Map([
+    // Second names for accents the phone already has under their own.
+    ['--status-working', 'alias of --accent-blue'],
+    ['--status-needs', 'alias of --accent-yellow'],
+    ['--status-ready', 'alias of --accent-green'],
+    ['--status-failed', 'alias of --danger'],
+    ['--status-idle', 'alias of --text-muted'],
     ['--titlebar-h', 'desktop window chrome'],
     ['--titlebar-controls-w', 'desktop window chrome'],
     ['--sidebar-toggle-clearance', "the web's hamburger offset"],
@@ -75,12 +81,28 @@ const IGNORED = new Map([
     ['--slide-on-accent', 'desktop slide preview'],
     ['--slide-panel', 'desktop slide preview'],
     ['--slide-rule', 'desktop slide preview'],
+    // The desktop's small document pages; the phone lists no written documents.
+    ['--paper-bg', 'desktop document page'],
+    ['--paper-ink', 'desktop document page'],
+    ['--paper-ink-soft', 'desktop document page'],
+    ['--paper-edge', 'desktop document page'],
     // Desktop split-pane and scroll-fade geometry; the phone lays out its own screens.
     ['--browser-pane-inset', 'desktop browser pane'],
     ['--chat-min-w', 'desktop split-pane width'],
     ['--pane-min-w', 'desktop split-pane width'],
     ['--fade-size', 'desktop scroll-fade mask'],
     ['--hit-min', 'desktop ScheduleManager hit target'],
+    // How the web sets an answer; the phone has its own type scale and Markdown renderer.
+    ['--read-font', 'web answer type'],
+    ['--fw-text', 'web text weight'],
+    ['--fw-title', 'web text weight'],
+    ['--fw-strong', 'web text weight'],
+    ['--read-weight', 'web answer type'],
+    ['--read-strong', 'web answer type'],
+    ['--read-leading', 'web answer type'],
+    ['--read-measure', 'web answer type'],
+    ['--read-code', 'web answer type'],
+    ['--read-code-block', 'web answer type'],
 ]);
 
 const index = stripComments(readFileSync(resolve(stylesDir, 'index.css'), 'utf8'));

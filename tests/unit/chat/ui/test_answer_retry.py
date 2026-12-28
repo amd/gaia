@@ -501,7 +501,7 @@ async def test_answer_with_loads_the_model_then_asks_it():
     result, sent, load = _ask(
         {
             "choices": [{"message": {"content": " An answer. "}}],
-            "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            "usage": {"prompt_tokens": 12, "completion_tokens": 30},
         }
     )
     load.assert_called_once_with("Other-GGUF")
@@ -515,8 +515,18 @@ async def test_answer_with_loads_the_model_then_asks_it():
     assert sent["health_timeout"] == 5.0
     assert result["content"] == "An answer."
     assert result["stats"]["tokens_per_second"] == 41.3
-    assert result["stats"]["output_tokens"] == 3
+    assert result["stats"]["output_tokens"] == 30
     assert result["stats"]["retried"] is True
+
+
+async def test_an_answer_too_short_to_time_is_compared_without_a_speed():
+    result, _sent, _load = _ask(
+        {
+            "choices": [{"message": {"content": "Yes"}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+        }
+    )
+    assert result["stats"]["tokens_per_second"] == 0
 
 
 async def test_a_cloud_model_is_asked_without_loading_or_local_speed():

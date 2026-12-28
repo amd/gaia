@@ -11,7 +11,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -31,6 +30,7 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/theme"
+	"github.com/amd/gaia/tui/third_party/textarea"
 )
 
 // eventMsg and doneMsg carry the channel they came from. Bubble Tea cannot
@@ -151,6 +151,7 @@ type ChatModel struct {
 	updateCheckOnLaunch bool
 
 	providerPanel *providers.Model
+	missingModels map[string]bool
 	// modelSetup is /models, /gpu or first-run setup. It outlives its screen
 	// while a /models download runs in the background; modelSetupOpen is
 	// whether it is on screen.
@@ -261,6 +262,8 @@ type ChatModel struct {
 	// skillCommands are the installed skills the agent reported; the "/"
 	// palette lists each as /<name>, which the agent runs on that skill.
 	skillCommands []event.SkillCommand
+	skillReview   *skillLinkReview
+	skillPending  *skillLinkRequest
 
 	width  int
 	height int
@@ -551,6 +554,8 @@ type ChatModel struct {
 	// discordSetup is the in-flight Discord setup: the token prompt, then the
 	// pairing step it watches. Nil when no setup is open.
 	discordSetup *discordSetupState
+	// turnsAsked counts the questions typed here, so the Discord tip can wait.
+	turnsAsked int
 	// discordOffered stops a second launch-time offer within one run.
 	discordOffered bool
 	// automationRefs are the ids /automations last listed, so
@@ -595,7 +600,7 @@ func NewChatModel(c client.AgentClient, agentName string, initialQuery string) C
 	ti := textarea.New()
 	ti.Placeholder = "Ask anything — Enter to send, Alt+Enter for a new line"
 	ti.Focus()
-	ti.CharLimit = 4096
+	ti.CharLimit = 0 // a message is never cut
 	ti.SetHeight(1)
 	ti.ShowLineNumbers = false
 	// The default "┃ " prompt sits beside the block cursor and reads as a second one.
@@ -1134,11 +1139,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// composer must not stay hostage to a cancel that will never see its
 		// happy-path settlement message (the guards in handleKey key off
 		// this alongside m.streaming).
+		m.keepUnfinishedTurn()
 		m.settleTurn()
-		m.question = nil
-		m.confirmation = nil
 		m.err = msg.err
-		m.commitWork()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(msg.err.Error()),
@@ -1324,6 +1327,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setReportedSkills(msg.skills)
 		m.updateViewport()
 		return m, nil
+
+	case skillLinkMsg:
+		return m.showSkillLink(msg)
 
 	case skillsCommandListedMsg:
 		return m.showListedSkills(msg)
@@ -1512,15 +1518,6 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m = updated
 		}
 	}
-
-	// Windows Terminal over ConPTY never wraps a paste in the markers above at
-	// all — it types the clipboard text out a character at a time, newlines
-	// included, so a multi-line paste arrives as ordinary keystrokes with a real
-	// Enter between the lines (microsoft/terminal#395, zellij-org/zellij#4885).
-	// There is deliberately no timing heuristic to catch that: "this Enter came
-	// too fast to be a person" also fires for a fast typist and for every
-	// programmatic driver, including this TUI's own control API. Ctrl+V reads the
-	// clipboard directly and is the multi-line paste path on such terminals.
 
 	if msg.Type == tea.KeyEsc && m.warming && !m.warmHidden {
 		return m.hideWarmUpStage()
@@ -1882,9 +1879,6 @@ func (m *ChatModel) restoreToComposer(text string) {
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	query = normalizeCommand(query)
-	if why := m.nativeUnavailable(query); why != "" {
-		return m.refuseCommand(why)
-	}
 	if isQuitCommand(query) {
 		return m, tea.Quit
 	}
@@ -1986,10 +1980,7 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 			m.updateViewport()
 			return m, nil
 		}
-		panel := providers.New(m.lemonadeBaseURL, m.width, m.height).WithCurrent(providerOfBackend(m.modelBackend)).WithCurrentModel(m.modelID)
-		m.providerPanel = &panel
-		m.palette.open = false
-		return m, panel.Init()
+		return m.openModelPicker()
 
 	case "/agents":
 		if m.hubClient == nil {
@@ -2098,6 +2089,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	case "/full-access never":
 		return m.setFullAccessDefault(false)
 
+	case "/trust":
+		return m.trustProject()
+
 	case "/workspace", "/workspace on":
 		return m.toWorkspace()
 
@@ -2189,6 +2183,7 @@ func (m ChatModel) sendQuery(query string) (tea.Model, tea.Cmd) {
 		Role:    RoleUser,
 		Content: query,
 	})
+	m.turnsAsked++
 	return m.startTurn(query)
 }
 
@@ -2516,7 +2511,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		return m, waitForEvent(m.events)
 
 	case event.AgentErrorEvent:
-		m.commitWork()
+		m.keepUnfinishedTurn()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(e.Content),
@@ -2528,7 +2523,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case event.ErrorEvent:
-		m.commitWork()
+		m.keepUnfinishedTurn()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(e.Content),
@@ -2552,9 +2547,19 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 	return m, waitForEvent(m.events)
 }
 
+// keepUnfinishedTurn commits what a failed turn had already shown — its steps
+// and the text streamed so far — and closes any prompt it left open.
+func (m *ChatModel) keepUnfinishedTurn() {
+	m.resolveConfirmationOnTurnEnd()
+	m.question = nil
+	m.commitWork()
+	m.flushBuffer()
+}
+
 func (m *ChatModel) flushBuffer() {
-	content := m.buffer
-	if content == "" {
+	content := withoutThinking(m.buffer)
+	if strings.TrimSpace(content) == "" {
+		m.buffer = ""
 		return
 	}
 	rendered := components.RenderMarkdown(content)
@@ -2792,10 +2797,12 @@ func (m *ChatModel) updateViewport() {
 	// already builds the whole transcript.
 	m.msgSpans = make([]msgSpan, 0, len(m.messages))
 
-	// Show welcome message if no messages yet
-	if len(m.messages) == 0 && !m.streaming && !m.memoryLoading && m.memoryView == nil {
+	if m.onlyStartupNotes() && !m.streaming && !m.memoryLoading && m.memoryView == nil {
 		sb.WriteString(m.renderWelcome())
 		sb.WriteString("\n")
+		if len(m.messages) > 0 {
+			sb.WriteString("\n")
+		}
 	}
 
 	// Counted as the transcript is written rather than measured afterwards:
@@ -2885,6 +2892,17 @@ func (m *ChatModel) updateViewport() {
 	if m.followTail {
 		m.viewport.GotoBottom()
 	}
+}
+
+// onlyStartupNotes reports a session nothing has happened in yet, which is when
+// the welcome screen is shown.
+func (m ChatModel) onlyStartupNotes() bool {
+	for _, msg := range m.messages {
+		if !msg.Startup {
+			return false
+		}
+	}
+	return true
 }
 
 func (m ChatModel) renderWelcome() string {
@@ -3088,7 +3106,12 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		indent := strings.Repeat(" ", displayWidth(prefix))
 		body := msg.Content
 		if m.width > 0 {
-			body = components.WrapText(body, m.answerWidth()-displayWidth(prefix))
+			// Cached: every redraw comes through here, and a pasted log is long.
+			if wrap := m.answerWidth() - displayWidth(prefix); msg.renderedWrap != wrap {
+				msg.Rendered = components.WrapText(body, wrap)
+				msg.renderedWrap = wrap
+			}
+			body = msg.Rendered
 		}
 		return userStyle.Render(prefix + strings.ReplaceAll(body, "\n", "\n"+indent))
 
@@ -3800,7 +3823,7 @@ func (m ChatModel) agentIdentity() string {
 			version = live
 		}
 	}
-	identity := "agent " + strings.ToLower(m.agentID)
+	identity := m.agentLabel()
 	if version != "" {
 		identity += " v" + version
 	}
@@ -3810,6 +3833,10 @@ func (m ChatModel) agentIdentity() string {
 	}
 	return identity
 }
+
+// agentLabel is the status bar's name for the agent. The header has the version
+// and program; repeating them here left no room for the permission mode.
+func (m ChatModel) agentLabel() string { return "agent " + strings.ToLower(m.agentID) }
 
 // versionMax caps a reported version so a broken agent cannot crowd the header.
 const versionMax = 32
@@ -3838,7 +3865,7 @@ func (m ChatModel) renderIdentityChip() string {
 // renderStatusBar is the one-row bar at the foot of the chat screen.
 func (m ChatModel) renderStatusBar() string {
 	barState := components.StatusBarState{
-		AgentName:        m.agentIdentity(),
+		AgentName:        m.agentLabel(),
 		Connected:        m.connected,
 		Streaming:        m.streaming,
 		AwaitingDecision: m.confirmation != nil && m.confirmation.Pending(),

@@ -3,36 +3,18 @@
 """
 No-Python smoke test for the frozen GAIA flagship agent.
 
-One binary serves two transports, and BOTH are spawned in production, so both
-are checked here against the FROZEN BINARY (not ``python -m ...``).
+Launch the frozen compatibility wrapper with GAIA_GAIACPP_PATH pointing
+at a native binary built from the same checkout. Neither transport needs
+an external Python interpreter, Lemonade or a model.
 
-HTTP -- what the daemon and the Agent UI use:
-
-  1. Launch the binary as a subprocess -- binary only, no interpreter available
-     to it. The argv is the daemon's own (``--host``/``--port``, no ``--serve``),
-     because that is the invocation that ships.
-  2. Poll ``GET /health`` until ready (dependency-free readiness probe).
-  3. ``GET /health``       -> 200 ``{"status": "ok", ...}``.
-  4. ``GET /version``      -> 200 with BOTH ``apiVersion`` and ``agentVersion``
-     non-empty. The daemon reads exactly these two keys to decide whether to
-     attach, so an empty one is a contract break, not cosmetic.
-  5. ``GET /openapi.json`` -> contains ``/v1/gaia/query`` and ``/v1/gaia/init``.
-
-stdio JSONL -- what the TUI spawns as a child process:
-
-  6. ``--json-events --help`` reaches the STDIO parser. The uvicorn-only binary
-     answered that flag with ``unrecognized arguments: --json-events``, which is
-     the whole reason no shipped build could drive the TUI.
-  7. Spawned the way the TUI spawns it -- bare, no arguments -- it writes its
-     opening ``status`` event as the FIRST line of stdout, then exits when stdin
-     closes. This is the handshake the TUI reads, and it proves three things at
-     once: the agent constructed inside the frozen binary (a hidden import
-     PyInstaller missed shows up as an ``error`` event naming it), stdout
-     carries JSON and nothing else, and the process tears down when its parent
-     leaves.
-  8. The same handshake with ``--use-claude`` names the ``claude`` backend.
-     The TUI forwards that flag, and the Anthropic client's import is guarded,
-     so a binary built without it boots fine and fails only here.
+  1. Start HTTP with the loopback bind flags and a private token file.
+  2. Wait for readiness on /health.
+  3. Check the sidecar is healthy.
+  4. Require both apiVersion and agentVersion from /version.
+  5. Exercise the protected init and query routes, including a refused request.
+  6. Verify --json-events --help selects the stdio parser.
+  7. Read the opening JSON status on bare argv and require a clean exit on EOF.
+  8. Verify --use-claude stops before a turn when its credential is absent.
 
 run_python -- the binary is the only Python a release user has:
 
@@ -89,6 +71,7 @@ import json
 import os
 import queue
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -103,18 +86,10 @@ HOST = "127.0.0.1"
 PORT = 8142  # 8141 is the gaia sidecar's runtime port; 8131 is email. NEVER 4001.
 BASE = f"http://{HOST}:{PORT}"
 
-REQUIRED_PATHS = {"/v1/gaia/query", "/v1/gaia/init"}
-
-#: The flagship's catalog entry declares no ``BinaryArgs``, so the TUI spawns
-#: the binary bare and only appends flags for dev mode / Claude / full access
-#: (``tui/internal/client/factory.go``). Bare argv IS the shipping invocation,
-#: which is why "no arguments" has to mean the stdio wire.
+#: A bare invocation of the wrapper must still speak stdio.
 STDIO_ARGV: list[str] = []
 
-#: Agent construction (embedding validation, two vector index rebuilds, the
-#: scratchpad DB, the filesystem index) runs before the opening event, and a
-#: cold one-file binary unpacks itself first. Generous on purpose: a slow
-#: runner must not read as a broken binary.
+#: Allow time for a cold one-file binary to unpack.
 STDIO_HANDSHAKE_DEADLINE_S = 300.0
 
 #: ``gaiapy.python_runner.RUN_PYTHON_FILE_FLAG``, copied because this
@@ -201,7 +176,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             check=False,
         )
     else:
-        proc.terminate()
+        os.killpg(proc.pid, signal.SIGKILL)
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
@@ -267,18 +242,55 @@ def check_version() -> bool:
     return True
 
 
-def check_openapi() -> bool:
-    status, spec = _get("/openapi.json", timeout=15.0)
-    if status != 200:
-        log(f"FAIL: /openapi.json returned HTTP {status}")
+def _api_request(path: str, token: str = "", data: bytes | None = None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(BASE + path, data=data, headers=headers)
+    try:
+        response = urllib.request.urlopen(req, timeout=30.0)
+    except urllib.error.HTTPError as exc:
+        response = exc
+    with response:
+        return response.status, json.load(response)
+
+
+def check_native_routes(token: str) -> bool:
+    """Check the actual routes without making the release runner load a model."""
+    status, _ = _api_request("/v1/gaia/init")
+    if status != 401:
+        log(f"FAIL: unauthenticated init returned HTTP {status}, expected 401")
         return False
-    paths = set(spec.get("paths", {}).keys())
-    log(f"openapi paths: {sorted(paths)}")
-    missing = REQUIRED_PATHS - paths
-    if missing:
-        log(f"FAIL: missing gaia paths in openapi: {sorted(missing)}")
+    status, body = _api_request("/v1/gaia/init", token)
+    if (
+        status not in (200, 503)
+        or body.get("ready") is not (status == 200)
+        or not isinstance(body.get("lemonade"), dict)
+        or not isinstance(body.get("model"), dict)
+    ):
+        log(f"FAIL: unexpected init response: HTTP {status} {body}")
         return False
-    log("openapi check PASS -- all required gaia paths present")
+    status, body = _api_request("/v1/gaia/query", token, b"{}")
+    if status != 422 or "query" not in str(body.get("detail", "")):
+        log(f"FAIL: empty query returned HTTP {status} {body}")
+        return False
+    log("native routes PASS")
+    return True
+
+
+def check_claude_missing_key(binary: Path, *args: str) -> bool:
+    result = subprocess.run(
+        [str(binary), *args, "--use-claude"],
+        env={key: val for key, val in os.environ.items() if key != "ANTHROPIC_API_KEY"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode != 1 or "ANTHROPIC_API_KEY is not set" not in result.stderr:
+        log(f"FAIL: --use-claude exit {result.returncode}: {result.stderr[-800:]}")
+        return False
+    log("--use-claude reported the missing API key")
     return True
 
 
@@ -363,6 +375,7 @@ def check_stdio_handshake(
         stderr=subprocess.PIPE,
         text=True,
         bufsize=1,
+        start_new_session=os.name == "posix",
         env=env,
     )
     try:
@@ -401,14 +414,6 @@ def check_stdio_handshake(
             _log_stderr_tail(proc)
             return False
         if event["type"] != "status":
-            # An 'error' here is the frozen binary failing to build its agent --
-            # a missing hidden import or uncollected data file. Its detail names
-            # the cause, so print it rather than a generic verdict. The 'detail'
-            # is only the exception's str() (see _terminal_error/stdio.py's
-            # construction-failure handler) -- the full traceback goes to
-            # stderr via traceback.format_exc(), and lives only there. Dumping
-            # it here is what turned a bare "IndexError: 4" (v0.2.0's release,
-            # useless on its own) into an actionable finding.
             log(
                 f"FAIL: expected the opening 'status' event, got "
                 f"{event['type']!r}: {event.get('detail') or event!r}"
@@ -441,6 +446,10 @@ def check_stdio_handshake(
         except subprocess.TimeoutExpired:
             log("FAIL: the agent did not exit within 60s of stdin closing")
             _kill_tree(proc)
+            _log_stderr_tail(proc)
+            return False
+        if proc.returncode != 0:
+            log(f"FAIL: stdio exited {proc.returncode} on stdin close")
             _log_stderr_tail(proc)
             return False
         log(f"stdio handshake check PASS -- exited {proc.returncode} on stdin close")
@@ -851,7 +860,8 @@ def main(argv=None) -> int:
     secret = Path(secret_dir.name) / "launch-secret"
     fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(secrets.token_urlsafe(32))
+        token = secrets.token_urlsafe(32)
+        fh.write(token)
     env = {**os.environ, "GAIA_GAIA_SIDECAR_TOKEN_FILE": str(secret)}
     env.pop("GAIA_GAIA_SIDECAR_TOKEN", None)
     t0 = time.time()
@@ -861,6 +871,7 @@ def main(argv=None) -> int:
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        start_new_session=os.name == "posix",
         env=env,
     )
 
@@ -872,7 +883,7 @@ def main(argv=None) -> int:
             return 3  # the finally block kills the tree and drains the log
         results["health"] = check_health()
         results["version"] = check_version()
-        results["openapi"] = check_openapi()
+        results["native_routes"] = check_native_routes(token)
     finally:
         log("shutting down server")
         _kill_tree(proc)
@@ -883,16 +894,8 @@ def main(argv=None) -> int:
     # reported before the slower agent construction.
     log("checking the stdio transport")
     results["stdio_argv"] = check_stdio_argv(binary)
-    results["stdio_handshake"] = check_stdio_handshake(binary)
-
-    # Building the Claude client makes no network call, so a placeholder key is
-    # enough to prove the client is bundled.
-    log("checking the --use-claude backend")
-    claude_env = dict(os.environ)
-    claude_env.setdefault("ANTHROPIC_API_KEY", "smoke-test-placeholder")
-    results["claude_handshake"] = check_stdio_handshake(
-        binary, ["--use-claude"], env=claude_env, backend="claude"
-    )
+    results["stdio_handshake"] = check_stdio_handshake(binary, backend="lemonade")
+    results["claude_missing_key"] = check_claude_missing_key(binary)
 
     log("checking run_python on the frozen binary")
     results["run_python"] = check_run_python(binary)

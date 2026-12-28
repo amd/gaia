@@ -551,7 +551,7 @@ def test_eval_fixture_never_consults_the_connectors(monkeypatch, tmp_path, attac
     from gaia.agents.tools._email import fixture
 
     monkeypatch.setenv(fixture.EVAL_MAILBOX_ENV, str(tmp_path / "inbox.mbox"))
-    monkeypatch.setattr(fixture, "_attached", attached)
+    monkeypatch.setattr(fixture, "is_attached", lambda: attached)
     import gaia.connectors.api as api
 
     def leak(_):

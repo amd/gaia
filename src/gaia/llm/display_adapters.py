@@ -61,7 +61,7 @@ def present_display_adapter_ids() -> List[str]:
     import ctypes
 
     cfgmgr = ctypes.WinDLL("cfgmgr32")
-    size = ctypes.c_ulong()
+    size = ctypes.c_ulong(0)
     error = cfgmgr.CM_Get_Device_ID_List_SizeW(
         ctypes.byref(size), _DISPLAY_CLASS_GUID, _CM_PRESENT_IN_CLASS
     )

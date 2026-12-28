@@ -923,11 +923,25 @@ export function decodePng(png) {
     return { width, height, pixels };
 }
 
+/** States the small eyes in lists play (StatusEyes.tsx), which wake only when the picture changes. */
+const LIST_STATES = ['think', 'read', 'tool', 'happy'];
+
+/** The frames of `{ start, frames }` whose picture differs from the one before; always opens with 0. */
+function changesOf({ width, pixels }, { start, frames }) {
+    const picture = (cell) => {
+        const [cx, cy] = [(cell % COLUMNS) * CELL, Math.floor(cell / COLUMNS) * CELL];
+        return Array.from({ length: CELL }, (_, y) => pixels.subarray((cy + y) * width + cx, (cy + y) * width + cx + CELL).join('')).join('');
+    };
+    return Array.from({ length: frames }, (_, i) => i).filter((i) => i === 0 || picture(start + i) !== picture(start + i - 1));
+}
+
 /** The TypeScript table the component reads. */
-export function metaSource({ width, height, meta, variants }) {
+export function metaSource(sheet) {
+    const { width, height, meta, variants } = sheet;
     const rows = Object.entries(meta).map(([name, m]) =>
         `    ${name}: { start: ${m.start}, frames: ${m.frames}, fps: ${m.fps}, loop: ${m.loop}, pose: ${m.pose} },`);
     const sets = Object.entries(variants).map(([state, names]) => `    ${state}: [${names.map((n) => `'${n}'`).join(', ')}],`);
+    const changes = LIST_STATES.flatMap((state) => variants[state]).map((name) => `    ${name}: [${changesOf(sheet, meta[name]).join(', ')}],`);
     return `// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
@@ -953,6 +967,11 @@ ${sets.join('\n')}
 } as const satisfies Record<string, readonly EyesAnimation[]>;
 
 export type EyesState = keyof typeof EYES_VARIANTS;
+
+/** The frames where the picture changes, for the states the small eyes in lists play. */
+export const EYES_CHANGES = {
+${changes.join('\n')}
+} as const satisfies Partial<Record<EyesAnimation, readonly number[]>>;
 `;
 }
 

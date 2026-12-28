@@ -1,0 +1,36 @@
+{
+  "tiers": [
+    "experimental",
+    "community",
+    "verified"
+  ],
+  "ceilings": {
+    "verified": null,
+    "community": [
+      "mcp:connect",
+      "network:read",
+      "network:write",
+      "program:run",
+      "scratch:write",
+      "shell:execute"
+    ],
+    "experimental": [
+      "network:read",
+      "scratch:write"
+    ]
+  },
+  "grants": [
+    "database:read",
+    "database:write",
+    "desktop:control",
+    "env:read",
+    "filesystem:read",
+    "filesystem:write",
+    "mcp:connect",
+    "network:read",
+    "network:write",
+    "program:run",
+    "scratch:write",
+    "shell:execute"
+  ]
+}

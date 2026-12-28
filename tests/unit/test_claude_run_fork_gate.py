@@ -38,8 +38,13 @@ EVENT_GATE = "github.event_name == 'pull_request_target'"
 
 # Remote actions allowed after a checkout. Anything else must be added here
 # deliberately, by someone who has checked it does not run the workspace.
+# setup-go only selects a Go toolchain (it reads go.mod, it never executes the
+# tree, and its cache is off in that step); the Go build steps it serves are
+# gated to same-repo PRs, so a fork's go.mod never reaches it either.
+# download-artifact only unpacks the native-build job's upload; it runs nothing.
 _ALLOWED_ACTIONS = re.compile(
-    r"^(?:actions/checkout@\S+|actions/setup-python@\S+|actions/upload-artifact@\S+"
+    r"^(?:actions/checkout@\S+|actions/setup-python@\S+|actions/setup-go@\S+"
+    r"|actions/upload-artifact@\S+|actions/download-artifact@\S+"
     r"|anthropics/claude-code-action@[0-9a-f]{40})$"
 )
 
@@ -270,6 +275,17 @@ def _fork_pr_callers() -> list[tuple[str, str, dict]]:
         for name, job in (wf.get("jobs") or {}).items()
         if str((job.get("with") or {}).get("allow_fork_prs", "")).lower() == "true"
     ]
+
+
+def test_fork_pr_opt_in_is_boolean_and_defaults_to_off():
+    # PyYAML reads the unquoted workflow key "on" as True.
+    workflow = _load(WORKFLOW)
+    trigger = workflow.get("on") or workflow[True]
+    gate = trigger["workflow_call"]["inputs"]["allow_fork_prs"]
+    assert gate["type"] == "boolean"
+    assert gate["default"] is False
+    for _, _, job in _fork_pr_callers():
+        assert job["with"]["allow_fork_prs"] is True
 
 
 def test_fork_prs_are_allowed_only_for_read_only_jobs():

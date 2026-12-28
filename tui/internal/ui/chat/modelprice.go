@@ -4,6 +4,7 @@
 package chat
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -33,65 +34,33 @@ import (
 //	  }
 //	}
 //
-// Matching is exact, then longest-prefix, so one entry can cover a family.
+// Matching there is exact, then longest-prefix, so one entry can cover a family.
+// A built-in rate matches exactly: a new model never takes its family's price.
 
-// pricesAsOf is the day the built-in rates below were read from the provider's
-// published table. Rendered next to every dollar figure, because the one thing
-// a cost readout must never do is look current when it is not.
-const pricesAsOf = "2026-09-13"
+//go:embed model_prices.json
+var builtinPricesJSON []byte
 
-// pricesSource is where the built-in rates came from, so the next person can
-// check them without guessing which page.
-const pricesSource = "https://docs.fireworks.ai/serverless/pricing"
-
-// builtinPrices are the provider's published serverless rates, in dollars per
-// million tokens, read on the date above unless an entry carries its own asOf.
+// builtinPrices are Fireworks' published serverless rates, generated from
+// src/gaia/llm/pricing.py by util/gen_tui_prices.py.
 //
-// Shipping them is the difference between a feature that costs your work and
-// one that asks you to go and look the numbers up first. The staleness risk is
-// handled by showing the date rather than by refusing to have an opinion — and
-// a model that is NOT in this table still shows tokens only, never a guessed
-// rate, because a wrong number is worse than an absent one.
-//
-// Keys match on longest prefix (see lookupPrice), so the routers under a family
-// inherit the family's rate.
-var builtinPrices = map[string]modelPrice{
-	// GLM 5.2 Fast — standard serverless tier.
-	"fireworks.accounts/fireworks/routers/glm-5p2-fast": {
-		InputPerMTok: 2.10, OutputPerMTok: 6.60,
-		CachedPerMTok: floatPtr(0.21), Currency: "USD",
-	},
-	// GLM 5.2 — standard serverless tier.
-	"fireworks.glm-5p2": {
-		InputPerMTok: 1.40, OutputPerMTok: 4.40,
-		CachedPerMTok: floatPtr(0.14), Currency: "USD",
-	},
-	// GLM 5.3 Fast — standard serverless tier.
-	"fireworks.accounts/fireworks/routers/glm-5p3-fast": {
-		InputPerMTok: 2.10, OutputPerMTok: 6.60,
-		CachedPerMTok: floatPtr(0.39), Currency: "USD",
-	},
-	// GLM 5.3 — standard serverless tier. Cached input is priced well above
-	// 5.2's, so the family rate is NOT reusable between the two generations.
-	"fireworks.glm-5p3": {
-		InputPerMTok: 1.40, OutputPerMTok: 4.40,
-		CachedPerMTok: floatPtr(0.26), Currency: "USD",
-	},
-	// GLM 5.3 Flash — listed after the entry it extends; the longer key wins
-	// the prefix match, so Flash never inherits the full 5.3 rate.
-	"fireworks.glm-5p3-flash": {
-		InputPerMTok: 0.15, OutputPerMTok: 0.50,
-		CachedPerMTok: floatPtr(0.03), Currency: "USD",
-	},
-	// DeepSeek V4.1 Flash — standard serverless tier, read later than the rest.
-	"fireworks.deepseek-v4p1-flash": {
-		InputPerMTok: 0.30, OutputPerMTok: 1.20,
-		CachedPerMTok: floatPtr(0.006), Currency: "USD",
-		asOf: "2026-10-22",
-	},
+// The date is rendered next to every dollar figure, and a model that is not in
+// the table shows tokens only: a wrong number is worse than an absent one.
+var builtinPrices, pricesAsOf, pricesSource = mustLoadBuiltinPrices()
+
+func mustLoadBuiltinPrices() (models map[string]modelPrice, asOf, source string) {
+	var doc struct {
+		AsOf   string                `json:"as_of"`
+		Source string                `json:"source"`
+		Models map[string]modelPrice `json:"models"`
+	}
+	if err := json.Unmarshal(builtinPricesJSON, &doc); err != nil {
+		panic("chat: embedded model_prices.json is unreadable: " + err.Error())
+	}
+	if doc.AsOf == "" || doc.Source == "" || len(doc.Models) == 0 {
+		panic("chat: embedded model_prices.json names no date, source or models")
+	}
+	return doc.Models, doc.AsOf, doc.Source
 }
-
-func floatPtr(f float64) *float64 { return &f }
 
 // modelPrice is a rate card in dollars per million tokens.
 type modelPrice struct {
@@ -106,16 +75,6 @@ type modelPrice struct {
 	// fromUser marks a rate that came from the user's own file rather than the
 	// built-in table, so the view can say which it quoted.
 	fromUser bool
-	// asOf is the day this rate was read, when that is not pricesAsOf.
-	asOf string
-}
-
-// readOn is the day a built-in rate was read from the provider's table.
-func (p modelPrice) readOn() string {
-	if p.asOf != "" {
-		return p.asOf
-	}
-	return pricesAsOf
 }
 
 // source names where this rate came from, for the line under the cost.
@@ -123,7 +82,7 @@ func (p modelPrice) source() string {
 	if p.fromUser {
 		return "your model-prices.json"
 	}
-	return "published rates as of " + p.readOn()
+	return "published rates as of " + pricesAsOf
 }
 
 // totalUSD is the bill as a number, for callers that render it themselves.
@@ -177,11 +136,7 @@ func costHelp(model string) string {
 	// Every built-in rate is Fireworks', so citing that page to anyone else
 	// sends them to a price table that does not cover their model.
 	if model == "" || strings.HasPrefix(model, "fireworks.") {
-		readOn := pricesAsOf
-		if p := lookupPrice(model); p != nil && !p.fromUser {
-			readOn = p.readOn()
-		}
-		fmt.Fprintf(&b, "  Rates are the provider's published serverless prices, read on %s:\n", readOn)
+		fmt.Fprintf(&b, "  Rates are the provider's published serverless prices, read on %s:\n", pricesAsOf)
 		fmt.Fprintf(&b, "  %s\n\n", pricesSource)
 		b.WriteString("  A model with no published rate here shows tokens and no dollars,\n")
 		b.WriteString("  rather than a guess.\n\n")
@@ -246,7 +201,10 @@ func lookupPrice(model string) *modelPrice {
 		p.fromUser = true
 		return p
 	}
-	return lookupIn(builtinPrices, model)
+	if p, ok := builtinPrices[model]; ok {
+		return &p
+	}
+	return nil
 }
 
 // userPriceTable is ~/.gaia/model-prices.json.

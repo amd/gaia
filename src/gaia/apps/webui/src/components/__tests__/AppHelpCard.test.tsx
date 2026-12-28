@@ -33,6 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.unstubAllGlobals();
     act(() => useChatStore.setState(initial, true));
 });
 
@@ -128,7 +129,7 @@ describe('settings the chat may not switch', () => {
         expect(screen.queryByRole('switch')).toBeNull();
         expect(screen.queryByRole('checkbox')).toBeNull();
         expect(screen.queryByRole('radio')).toBeNull();
-        expect(button('Open Settings › Permissions')).toBeDefined();
+        expect(button('Open Settings › Safety and privacy')).toBeDefined();
     });
 
     it('alone, show the invalid-payload card', () => {
@@ -146,7 +147,7 @@ describe('settings the chat may not switch', () => {
 describe('open buttons', () => {
     it('jump to a single setting', () => {
         show({ open: 'settings.permissions.full_access' });
-        fireEvent.click(button('Open Settings › Permissions')!);
+        fireEvent.click(button('Open Settings › Safety and privacy')!);
         expect(useChatStore.getState().settingsJump).toEqual({
             section: 'permissions',
             target: '[data-settings-target="full-access-default"]',
@@ -168,7 +169,19 @@ describe('open buttons', () => {
         expect(useChatStore.getState().settingsJump).toBeNull();
     });
 
-    it('opens Browser settings from the help card', () => {
+    it('omits a desktop-only Browser link without treating the card as malformed', () => {
+        const { container } = show({ open: 'settings.browser' });
+        expect(container.querySelector('.render-card')).toBeEmptyDOMElement();
+    });
+
+    it('keeps other help links when Browser is unavailable', () => {
+        show({ open: 'settings.browser' }, { open: 'settings.memory' });
+        expect(screen.getAllByRole('button')).toHaveLength(1);
+        expect(button('Open Settings › Memory')).toBeInTheDocument();
+    });
+
+    it('opens Browser settings from the help card on desktop', () => {
+        vi.stubGlobal('gaiaBrowserPane', {});
         show({ open: 'settings.browser' });
         fireEvent.click(button('Open Settings › Browser')!);
         expect(useChatStore.getState().settingsSection).toBe('browser');

@@ -31,10 +31,12 @@ import threading
 import time
 import uuid
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import quote
 
 import requests
 
 from gaia.listener_guard import keep_listening_after_client_resets
+from gaia.this_pc import proxies_for
 from gaia.ui.api_token import UITokenError
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
@@ -183,7 +185,6 @@ class TurnTracker:
         # A backend terminal event is distinct from a transport disconnect: the
         # backend may still list it briefly, but re-attaching would replay it.
         self.saw_done = False
-        self.stop_requested = False
         self.history_notice: Optional[str] = None
         self.live_status: Optional[str] = None
         self.event_count = 0
@@ -658,6 +659,7 @@ class TurnRegistry:
                 headers=self.headers(),
                 timeout=REQUEST_TIMEOUT_S,
                 **kwargs,
+                proxies=proxies_for(self._url(path)),
             )
             r.raise_for_status()
             body = r.json()
@@ -694,6 +696,7 @@ class TurnRegistry:
                 stream=True,
                 timeout=STREAM_TIMEOUT,
                 **kw,
+                proxies=proxies_for(self._url(path)),
             )
             resp.raise_for_status()
         except requests.exceptions.RequestException as e:
@@ -797,6 +800,11 @@ class TurnRegistry:
         if running is None:
             return None, problem
         if not running:
+            if current is None:
+                # The backend answers 404 for a session it doesn't have.
+                body = self._call("GET", f"/sessions/{quote(session_id, safe='')}")
+                if body.get("status") == "error":
+                    return None, body["detail"]
             return current, ""
         with self._lock:
             again = self._turns.get(session_id)
@@ -1071,10 +1079,6 @@ class TurnRegistry:
             if body.get("http_status") == 404:
                 return err("No turn is running in this session.")
             return body
-        tracker = self.get(session_id)
-        if tracker is not None:
-            with tracker.cond:
-                tracker.stop_requested = True
         return {
             "status": "ok",
             "session_id": session_id,

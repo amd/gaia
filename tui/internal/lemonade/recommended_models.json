@@ -64,7 +64,7 @@
       "provider": "local",
       "floor": true,
       "label": "Qwen3.5 2B",
-      "note": "default on PCs with 16 GB of RAM or less (~4 GB for models), leaving room for other apps; fastest, with vision",
+      "note": "smallest default on PCs with 16 GB of RAM or less, with vision",
       "size_gb": 2.01,
       "min_ctx_size": 65536,
       "kv_bytes_per_token": 12288
@@ -152,9 +152,9 @@
       "note": "best quality, cheapest"
     },
     {
-      "id": "fireworks.deepseek-v4p1-flash",
+      "id": "fireworks.deepseek-v4p1-flash-1214",
       "provider": "fireworks",
-      "label": "DeepSeek V4.1 Flash",
+      "label": "DeepSeek V4.1 Flash 1214",
       "note": "fastest"
     },
     {

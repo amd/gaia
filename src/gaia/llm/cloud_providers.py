@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from gaia.credential_shapes import redact_url_userinfo
+from gaia.this_pc import proxies_for
 
 #: Config key holding the user's providers (a list of entry dicts).
 CONFIG_KEY = "cloud_providers"
@@ -190,6 +191,13 @@ def is_added(provider: Optional[str]) -> bool:
 def name_of(provider: str) -> Optional[str]:
     entry = find(provider)
     return entry["name"] if entry else None
+
+
+def label(provider: str) -> str:
+    """*provider*'s name for a person: the one it was added under, else its id."""
+    return name_of(provider) or (
+        provider.capitalize() if provider.isalpha() else provider
+    )
 
 
 def slug(name: str) -> str:
@@ -392,6 +400,7 @@ def _fetch_vision_models(entry: Dict[str, Any]) -> Optional[frozenset[str]]:
             headers=headers,
             timeout=_VISION_FETCH_TIMEOUT_S,
             allow_redirects=False,
+            proxies=proxies_for(base_url),
         )
         if resp.status_code != 200:
             log.warning(

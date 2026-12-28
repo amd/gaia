@@ -17,6 +17,8 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .turn_insights import long_enough_to_time
+
 #: Windows the panel offers, in days.
 WINDOWS = (7, 30, 90)
 #: Prompt sizes speed is compared within: writing slows as a prompt grows.
@@ -50,7 +52,7 @@ def _weighted_rate(turns: Iterable[Dict[str, Any]]) -> Optional[float]:
     pairs = [
         (t["tokens_out"], t["generation_tps"])
         for t in turns
-        if t.get("tokens_out") and t.get("generation_tps")
+        if long_enough_to_time(t.get("tokens_out"), t.get("generation_tps"))
     ]
     if not pairs:
         return None
@@ -92,7 +94,8 @@ def _speed_by_day(
     out = []
     by_model: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for t in turns:
-        if t["local"] and t.get("generation_tps") and t.get("model"):
+        timed = long_enough_to_time(t.get("tokens_out"), t.get("generation_tps"))
+        if t["local"] and timed and t.get("model"):
             by_model[t["model"]].append(t)
     for model, model_turns in sorted(by_model.items()):
         banded = [(t, _band(t.get("prompt_tokens"))) for t in model_turns]

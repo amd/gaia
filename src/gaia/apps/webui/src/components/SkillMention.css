@@ -65,7 +65,7 @@
 .skill-tip-kind { color: var(--text-muted); }
 
 .skill-tip-name {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--accent);
 }
 

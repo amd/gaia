@@ -68,7 +68,7 @@ def http(monkeypatch):
     routes = {}
     calls = []
 
-    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True, proxies=None):
         calls.append(
             SimpleNamespace(
                 url=url, headers=dict(headers or {}), allow_redirects=allow_redirects

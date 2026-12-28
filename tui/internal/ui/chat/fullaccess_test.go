@@ -235,7 +235,7 @@ func TestTurningFullAccessOnIsDeliberate(t *testing.T) {
 		t.Errorf("nothing should have reached the agent yet: %v", c.fullAccessCalls)
 	}
 	explained := m.messages[len(m.messages)-1].Content
-	for _, want := range []string{"every tool", "/full-access confirm"} {
+	for _, want := range []string{"delete files", "still asks", "folders outside", "commands it cannot check", "/full-access confirm"} {
 		if !strings.Contains(explained, want) {
 			t.Errorf("the warning must contain %q, got: %q", want, explained)
 		}
@@ -273,6 +273,9 @@ func TestFullAccessBannerIsOnEveryFrame(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "FULL ACCESS") {
 		t.Fatalf("no full-access banner:\n%s", view)
+	}
+	if banner := m.renderFullAccessBanner(); strings.Contains(banner, "every tool") || strings.Contains(banner, "nothing is refused") {
+		t.Errorf("the banner must leave room for required approvals:\n%s", banner)
 	}
 	if !strings.Contains(view, "/full-access off") {
 		t.Errorf("the banner must say how to stop:\n%s", view)
@@ -354,6 +357,13 @@ func TestLaunchFlagShowsTheBannerImmediately(t *testing.T) {
 	if !strings.Contains(m.View(), "FULL ACCESS") {
 		t.Error("the banner must be up from the very first frame")
 	}
+	for _, msg := range m.messages {
+		if msg.Role == RoleStatus && msg.Startup &&
+			strings.Contains(msg.Content, "can run commands and delete files without asking") {
+			return
+		}
+	}
+	t.Error("missing the full-access startup warning about commands and file deletion")
 }
 
 // A call the agent would not scope offers only y/n in the live chat view. This

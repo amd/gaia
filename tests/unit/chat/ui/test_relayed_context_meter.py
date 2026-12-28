@@ -367,6 +367,11 @@ def test_an_agents_own_error_gets_the_measurement_failed_code(monkeypatch):
     [
         (None, None, None),
         (
+            "No context usage measurement was available for this turn.",
+            "not_reported",
+            None,
+        ),
+        (
             "Not available yet: gaiacpp doesn't report what fills its context.",
             "not_reported",
             None,
@@ -550,9 +555,7 @@ def test_every_reason_code_matches_its_english_in_the_agent_ui(monkeypatch):
         assert match.group(1).replace("\\'", "'") == body["reason"]
 
     native = SSEOutputHandler()
-    native.relay_context_error = (
-        "Not available yet: gaiacpp doesn't report what fills its context."
-    )
+    native.relay_context_error = helpers._NATIVE_CONTEXT_ERROR
     helpers.record_relayed_context(
         "native",
         None,
@@ -561,7 +564,7 @@ def test_every_reason_code_matches_its_english_in_the_agent_ui(monkeypatch):
         helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.27", native),
     )
     assert _get("native")["reason_code"] == "not_reported"
-    assert "'ctx.nativeUnavailable':" in en
+    assert f"'ctx.nativeUnavailable': '{helpers._NATIVE_CONTEXT_ERROR}'" in en
 
     failed = SSEOutputHandler()
     failed.relay_context_error = (
@@ -606,10 +609,18 @@ def test_the_native_context_error_matches_gaiacpps_message():
     assert match.group(1) == helpers._NATIVE_CONTEXT_ERROR
 
 
-def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_meter():
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "No context usage measurement was available for this turn.",
+        "Not available yet: gaiacpp doesn't report what fills its context.",
+    ],
+)
+def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_meter(
+    reason,
+):
     """gaiacpp's own ``final``: ``tokens`` is output only, and the meter gets a reason."""
     h = SSEOutputHandler()
-    reason = "Not available yet: gaiacpp doesn't report what fills its context."
 
     relay._dispatch_one(
         h,
@@ -663,7 +674,7 @@ def test_a_live_report_from_gaiacpp_carries_the_panels_rows():
         "skills": 0,
         "memory": 0,
         "tools": 40000,
-        "tool_definitions": 0,
+        "tool_definitions": 6000,
         "documents": 0,
         "history": 300000,
         "query": 0,
@@ -685,4 +696,7 @@ def test_a_live_report_from_gaiacpp_carries_the_panels_rows():
 
     event = h.event_queue.get_nowait()
     assert event["type"] == "context_usage"
-    assert sum(c["tokens"] for c in event["categories"]) == event["used"]
+    rows = {c["key"]: c["tokens"] for c in event["categories"]}
+    assert sum(rows.values()) == event["used"]
+    assert rows["tools"] == 6000
+    assert rows["messages"] == 334000

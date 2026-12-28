@@ -4,6 +4,8 @@
 /** The one fetch wrapper every Agent UI client module sends requests through. */
 
 import { getApiBase } from '../utils/apiBase';
+import { localizeDiskFull } from '../utils/diskFull.core';
+import { translator } from '../i18n/translator';
 import { log } from '../utils/logger';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
 
@@ -31,6 +33,12 @@ export function redactSecrets(body: unknown): unknown {
         Object.entries(body as Record<string, unknown>).map(([k, v]) =>
             [k, SECRET_FIELD.test(k) && typeof v === 'string' && v ? '***' : v]),
     );
+}
+
+/** The backend's reason in a failed answer, with a full disk worded in the app's language. */
+export function shownErrorDetail(errorText: string): string {
+    // The page's language, not getT(): the chat store behind it imports this module.
+    return localizeDiskFull(translator(document.documentElement.lang), parseErrorDetail(errorText));
 }
 
 /** Fetch wrapper with logging, timing, and error handling. */
@@ -73,7 +81,7 @@ export async function apiFetch<T>(
         const errorText = await res.text().catch(() => '');
         log.api.error(`${method} ${url} - HTTP ${res.status}`, { errorText });
         noteBackendAnswer(res.status, errorText);
-        const detail = parseErrorDetail(errorText);
+        const detail = shownErrorDetail(errorText);
         throw new ApiError(getFriendlyError(res.status, detail), res.status, detail, parseErrorStatus(errorText), parseErrorFields(errorText), parseErrorBody(errorText));
     }
     noteBackendAnswer(res.status);

@@ -589,9 +589,9 @@ returns the folders a line runs fenced in, or `()`:
   again every path in the roots that runs code on its own, by the rules
   `console.edit_is_inside` holds a file edit to (`WorkspaceGuard`): each hidden
   file or folder, each `PATH` folder (`write_safety.path_folders`, shared with
-  `lands_where_code_runs`), and in each git folder (a repository's, a bare one,
-  a submodule's, a worktree's) `hooks`, `config`, `config.worktree`,
-  `commondir` and `gitdir`, plus anything under `.git/modules` or
+  `lands_where_code_runs`), each `mcp_servers.json`, and in each git folder
+  (a repository's, a bare one, a submodule's, a worktree's) `hooks`,
+  `config`, `config.worktree`, `commondir` and `gitdir`, plus anything under `.git/modules` or
   `.git/worktrees` that isn't a git folder. Git folders themselves stay
   writable, so `git add` and `git commit` run. Not searched: `node_modules`,
   folders tagged `CACHEDIR.TAG` (before the run), and the hidden names in

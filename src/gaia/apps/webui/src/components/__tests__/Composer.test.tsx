@@ -202,7 +202,7 @@ describe('Composer', () => {
         const box = screen.getByLabelText('Message');
         expect(box).toBeDisabled();
         expect(box).toHaveAttribute('placeholder', 'GAIA is starting…');
-        expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Add files, a folder or a skill' })).toBeDisabled();
     });
 
     it('uploads attached files, lists them, and allows sending a file alone', async () => {

@@ -26,11 +26,6 @@ export const BUILTIN_COMMANDS: readonly BuiltinCommandDef[] = [
     },
 ];
 
-export function isBuiltinCommandName(name: string): boolean {
-    const lower = name.toLowerCase();
-    return BUILTIN_COMMANDS.some((c) => c.name === lower);
-}
-
 export function builtinCommandDef(name: string): BuiltinCommandDef | undefined {
     const lower = name.toLowerCase();
     return BUILTIN_COMMANDS.find((c) => c.name === lower);

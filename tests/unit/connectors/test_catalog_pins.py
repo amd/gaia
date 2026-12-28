@@ -67,6 +67,7 @@ def test_unpinned_specs_are_rejected(command, args):
     [
         ("npx", ("-y", "tavily-mcp@0.2.22")),
         ("npx", ("-y", "@modelcontextprotocol/server-memory@2026.8.31")),
+        ("npx", ("-y", "@scope/pkg@1.2.3", "--toolsets", "discovery,messages")),
         ("uvx", ("mcp-server-git==2026.8.18",)),
         ("uvx", ("--from", "mcp-server-git==2026.8.18", "mcp-server-git")),
         ("pipx", ("run", "mcp-server-git==2026.8.18")),

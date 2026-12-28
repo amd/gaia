@@ -18,8 +18,9 @@ import { convertTools, convertMessages, tryParseJSONObject, validateRequest } fr
 import type { GaiaModel, GaiaModelsResponse } from "./types";
 
 const DEFAULT_BASE_URL = "http://localhost:8080";
-const DEFAULT_MAX_OUTPUT_TOKENS = 16000;
-const DEFAULT_CONTEXT_LENGTH = 128000;
+// For a server that reports no limits; every model GAIA runs holds this much.
+const DEFAULT_MAX_INPUT_TOKENS = 8192;
+const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
 
 /**
  * VS Code Chat provider backed by GAIA local LLM server.
@@ -54,6 +55,9 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 	private _emittedTextToolCallKeys = new Set<string>();
 	private _emittedTextToolCallIds = new Set<string>();
 
+	/** VS Code's name for each tool, by the name it was sent under. */
+	private _toolNames: Map<string, string> | undefined;
+
 	/** Buffer for handling control tokens that might be split across streaming chunks. */
 	private _controlTokenBuffer = "";
 
@@ -64,70 +68,37 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 	constructor(private readonly secrets: vscode.SecretStorage, private readonly userAgent: string) {}
 
 	/**
-	 * Format GAIA status messages for better display in GitHub Copilot.
-	 * Adds emojis, separators, and visual structure to clean status text from API.
+	 * Decorate a GAIA status line for display in GitHub Copilot.
+	 * @param text The chunk's text.
+	 * @param event The server's `gaia_event` for the chunk; answer text is never touched.
 	 */
-	private formatGAIAStatus(text: string): string {
-		// Don't format if text is part of the final answer (contains substantive content)
-		if (text.length > 100 && !text.startsWith("Step ") && !text.startsWith("Processing") && !text.startsWith("Using tool")) {
-			return text;
+	private formatGAIAStatus(text: string, event: unknown): string {
+		switch (event) {
+			case "processing_start":
+				return "🚀 " + text;
+			case "step_header":
+				return "\n📍 " + text + "\n";
+			case "tool_usage":
+				return "🔧 " + text;
+			case "completion":
+				return "\n✅ " + text + "\n";
+			case "warning":
+				return "⚠️ " + text;
+			case "state":
+				// Internal agent bookkeeping, not meant for end users
+				if (text.includes("ERROR RECOVERY") || text.includes("COMPLETION:")) {
+					return "";
+				}
+				if (text.includes("PLANNING")) {
+					return "🔄 " + text;
+				}
+				if (text.includes("EXECUTING")) {
+					return "⚙️ " + text;
+				}
+				return text;
+			default:
+				return text;
 		}
-
-		// Processing start
-		if (text.startsWith("Processing request")) {
-			return "🚀 " + text;
-		}
-
-		// Step headers - add separator with just newline
-		if (text.match(/^Step \d+\/\d+/)) {
-			return "\n📍 " + text + "\n";
-		}
-
-		// Tool usage
-		if (text.startsWith("Using tool:")) {
-			return "🔧 " + text;
-		}
-
-		// File preview
-		if (text.startsWith("Previewing file:")) {
-			return "📄 " + text;
-		}
-		if (text.startsWith("File preview complete")) {
-			return "✓ " + text;
-		}
-
-		// Status messages (PLANNING, EXECUTING, etc.)
-		if (text.includes("PLANNING") || text.includes("Plan")) {
-			return "🔄 " + text;
-		}
-		if (text.includes("EXECUTING") || text.includes("Executing")) {
-			return "⚙️ " + text;
-		}
-
-		// Completion
-		if (text.startsWith("Completed in")) {
-			return "\n✅ " + text + "\n";
-		}
-
-		// Hide errors and error recovery unless in debug mode
-		// These are internal agent messages not meant for end users
-		if (text.startsWith("Error:") || text.includes("ERROR RECOVERY")) {
-			return ""; // Don't show to user
-		}
-
-		// Warnings - only show if important
-		if (text.startsWith("Warning:")) {
-			return "⚠️ " + text;
-		}
-
-		// COMPLETION messages - clean up the formatting
-		if (text.includes("COMPLETION:")) {
-			// Skip internal completion markers
-			return "";
-		}
-
-		// Default: return text as-is
-		return text;
 	}
 
 	/** Roughly estimate tokens for VS Code chat messages (text only) */
@@ -176,17 +147,14 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 			return [];
 		}
 
-		const maxOutput = DEFAULT_MAX_OUTPUT_TOKENS;
-		const maxInput = Math.max(1, DEFAULT_CONTEXT_LENGTH - maxOutput);
-
 		const infos: LanguageModelChatInformation[] = models.map(model => ({
 			id: model.id,
 			name: model.id,
 			tooltip: "GAIA Local LLM",
 			family: "gaia",
 			version: "1.0.0",
-			maxInputTokens: maxInput,
-			maxOutputTokens: maxOutput,
+			maxInputTokens: model.max_input_tokens ?? DEFAULT_MAX_INPUT_TOKENS,
+			maxOutputTokens: model.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
 			capabilities: {
 				toolCalling: true,
 				imageInput: false,
@@ -309,7 +277,9 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 		try {
 			const baseUrl = await this.getServerUrl();
 
-            const openaiMessages = convertMessages(messages);
+            const toolConfig = convertTools(options);
+            this._toolNames = toolConfig.toolNames;
+            const openaiMessages = convertMessages(messages, toolConfig.toolNames);
 
 			// Inject workspace information if available and not already present
 			const workspaceFolders = vscode.workspace.workspaceFolders;
@@ -336,8 +306,6 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 
 			validateRequest(messages);
 
-            const toolConfig = convertTools(options);
-
         if (options.tools && options.tools.length > 128) {
             throw new Error("Cannot have more than 128 tools per request.");
         }
@@ -347,7 +315,10 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
             const tokenLimit = Math.max(1, model.maxInputTokens);
             if (inputTokenCount + toolTokenCount > tokenLimit) {
                 console.error("[GAIA Model Provider] Message exceeds token limit", { total: inputTokenCount + toolTokenCount, tokenLimit });
-                throw new Error("Message exceeds token limit.");
+                throw new Error(
+                    `This chat needs about ${inputTokenCount + toolTokenCount} tokens, and ${model.name || model.id} holds ${tokenLimit}. ` +
+                    "Start a new chat, attach less, or load the model with a larger context window."
+                );
             }
 
             requestBody = {
@@ -469,7 +440,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 					if (!line.startsWith("data: ")) {
 						continue;
 					}
-					const data = line.slice(6);
+					const data = line.slice(6).trim();
 					console.log("[GAIA Model Provider] SSE line:", data);
                     if (data === "[DONE]") {
                         // Do not throw on [DONE]; any incomplete/empty buffers are ignored.
@@ -485,12 +456,22 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
                         return;
                     }
 
+					let parsed: Record<string, unknown>;
 					try {
-						const parsed = JSON.parse(data);
-                        await this.processDelta(parsed, progress);
-                    } catch {
-                        // Silently ignore malformed SSE lines temporarily
-                    }
+						parsed = JSON.parse(data);
+					} catch (error) {
+						console.error("[GAIA Model Provider] Unreadable stream line", error);
+						throw new Error(
+							`GAIA sent a reply this extension can't read: ${data.slice(0, 200)}\nCheck the terminal running \`gaia api start\`.`
+						);
+					}
+					if (parsed.error) {
+						const message = (parsed.error as { message?: unknown }).message;
+						throw new Error(
+							`GAIA couldn't finish this reply: ${typeof message === "string" && message ? message : JSON.stringify(parsed.error)}\nCheck the terminal running \`gaia api start\`.`
+						);
+					}
+                    await this.processDelta(parsed, progress);
                 }
             }
             if (!token.isCancellationRequested) {
@@ -575,7 +556,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 				console.log("[GAIA Model Provider] Content delta:", content);
 
                 // Apply GAIA-specific formatting before processing
-                const formattedContent = this.formatGAIAStatus(content);
+                const formattedContent = this.formatGAIAStatus(content, delta.gaia_event);
 
                 const res = this.processTextContent(formattedContent, progress);
                 if (res.emittedText) {
@@ -867,7 +848,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
         }
         this._emittedTextToolCallKeys.add(key);
         const id = `tct_${Math.random().toString(36).slice(2, 10)}`;
-        progress.report(new vscode.LanguageModelToolCallPart(id, name, parsed.value));
+        progress.report(new vscode.LanguageModelToolCallPart(id, this._toolNames?.get(name) ?? name, parsed.value));
         return true;
     }
 
@@ -913,7 +894,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
             const canonical = JSON.stringify(parameters);
             this._emittedTextToolCallKeys.add(`${buf.name}:${canonical}`);
         } catch { /* ignore */ }
-        progress.report(new vscode.LanguageModelToolCallPart(id, buf.name, parameters));
+        progress.report(new vscode.LanguageModelToolCallPart(id, this._toolNames?.get(buf.name) ?? buf.name, parameters));
         this._toolCallBuffers.delete(index);
         this._completedToolCallIndices.add(index);
     }
@@ -946,7 +927,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
                 const canonical = JSON.stringify(parsed.value);
                 this._emittedTextToolCallKeys.add(`${name}:${canonical}`);
             } catch { /* ignore */ }
-            progress.report(new vscode.LanguageModelToolCallPart(id, name, parsed.value));
+            progress.report(new vscode.LanguageModelToolCallPart(id, this._toolNames?.get(name) ?? name, parsed.value));
             this._toolCallBuffers.delete(idx);
             this._completedToolCallIndices.add(idx);
         }

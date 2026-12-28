@@ -139,7 +139,7 @@ describe('chat actions that fail say so', () => {
             fireEvent.drop(container.querySelector('.task-view')!, { dataTransfer: { files: [new File(['x'], 'report.pdf')] } });
         });
         const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent("Couldn't add report.pdf to your documents: The document library is turned off under Settings › Features.");
+        expect(alert).toHaveTextContent("Couldn't add report.pdf to your documents: The document library is turned off under Settings › Abilities › Features.");
         expect(alert).not.toHaveTextContent('Server sentence');
         expect(ensureModel).not.toHaveBeenCalled();
     });

@@ -157,6 +157,14 @@ def test_a_directory_without_runs_is_named(tmp_path):
         ft.run_dirs(tmp_path)
 
 
+def test_native_results_are_labelled_separately_from_the_reference(tmp_path):
+    native = _run(tmp_path / "native", "m", "gaiacpp", 0.1, metering.HARNESS_COUNTS)
+    reference = _run(tmp_path / "reference", "m", "gaia", 0.1, metering.HARNESS_COUNTS)
+    rows = report.collect([native, reference])
+    assert {r.label for r in rows} == {"GAIA (gaiacpp)", "GAIA"}
+    assert report.render_html(rows, "Comparison").count('<tr class="gaia') == 2
+
+
 def test_a_research_command_run_is_its_own_row(tmp_path):
     plain = _run(tmp_path / "plain", "m", "gaia", 0.1, metering.HARNESS_COUNTS)
     command = _run(tmp_path / "cmd", "m", "gaia", 0.1, metering.HARNESS_COUNTS)

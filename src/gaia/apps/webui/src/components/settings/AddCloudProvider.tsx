@@ -14,14 +14,22 @@ const OTHER = 'other';
 
 /**
  * Add a cloud provider: pick one GAIA knows, or any other OpenAI-compatible API
- * by name and address. It is kept only once its key lists models.
+ * by name and address. It is kept only once its key lists models. `startOn` names
+ * the provider to begin with.
  */
-export function AddCloudProvider({ taken, onAdded }: { taken: readonly string[]; onAdded: (id: string, name: string) => void }) {
+export function AddCloudProvider({ taken, onAdded, startOn }: {
+    taken: readonly string[];
+    onAdded: (id: string, name: string) => void;
+    startOn?: string;
+}) {
     const t = useT();
     const presets = PROVIDER_PRESETS.filter((p) => !taken.includes(p.id));
-    const [choice, setChoice] = useState<string>(presets[0]?.id ?? OTHER);
+    const [choice, setChoice] = useState<string>(() => (startOn ? presets.find((p) => p.name.toLowerCase() === startOn.toLowerCase()) : presets[0])?.id ?? OTHER);
     const preset = presets.find((p) => p.id === choice) ?? null;
-    const [fields, setFields] = useState<CustomFields>(NO_CUSTOM_FIELDS);
+    const [fields, setFields] = useState<CustomFields>(() => {
+        const listed = presets.some((p) => p.id === choice);
+        return startOn && !listed ? { ...NO_CUSTOM_FIELDS, name: startOn } : NO_CUSTOM_FIELDS;
+    });
     const [key, setKey] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);

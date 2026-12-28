@@ -92,7 +92,9 @@ def test_the_front_end_is_read_off_the_agent(agent, surface, app):
 def test_the_agent_ui_note_names_the_button_and_no_command():
     note = connect_note(["google"], agent_id=AGENT, surface="agent_ui")
     assert note == CONNECT_BUTTON_NOTE
-    assert "Connect button" in note and "Settings > Connectors" in note
+    # A phone shows the same answer without the button, so the note says where it is.
+    assert "Connect button under this answer in the GAIA desktop app" in note
+    assert "Connectors in the sidebar" in note
     assert "never give or run a terminal command" in note
     assert "gaia connectors" not in note and "`" not in note
 
@@ -269,6 +271,69 @@ def test_a_card_offering_an_account_mail_and_calendar_never_use_is_no_card(
     assert connect_card_in(json.dumps(result)) is None
 
 
+def _relayed(data, tool="list_inbox"):
+    """The chat's event for one gaiacpp tool result: raw, with no ``render``."""
+    handler = SSEOutputHandler()
+    relay._dispatch_one(
+        handler,
+        {"type": "tool_call", "tool": "call_tool", "args": {"name": tool}},
+    )
+    _drain(handler)
+    relay._dispatch_one(
+        handler, {"type": "tool_result", "tool": "call_tool", "data": data}
+    )
+    (event,) = [e for e in _drain(handler) if e and e["type"] == "tool_result"]
+    return event
+
+
+def test_a_gaiacpp_result_draws_the_same_card_as_the_python_agent():
+    result = json.loads(_failed_result())
+    event = _relayed(result)
+    assert event["render"] == CONNECT_CARD_KIND
+    assert event["success"] is False
+    direct = _tool_result_event(json.dumps(result))
+    assert event["data"] == direct["data"]
+    assert event["summary"] == direct["summary"]
+
+
+@pytest.mark.parametrize("fault", ["Expired.", ""])
+def test_connect_instructions_are_only_for_the_model(fault):
+    result = with_connect_remedy(
+        {"error": fault, "success": False},
+        ["google"],
+        agent_id=AGENT,
+        surface="agent_ui",
+    )
+    for event in (_relayed(result), _tool_result_event(json.dumps(result))):
+        assert event["summary"] == (fault or CONNECT_CARD_SUMMARY)
+        assert event["data"]["display_message"] == event["summary"]
+    assert CONNECT_BUTTON_NOTE in result["error"]
+
+
+def test_a_skill_tools_card_is_found_inside_its_wrapper():
+    """Calendar, drafts and sending reach the app through ``run_skill_tool``."""
+    inner = json.loads(_failed_result())
+    wrapped = {
+        "status": "error",
+        "skill_tool": "calendar/list_calendar_events",
+        "result": inner,
+        "error": inner["error"],
+    }
+    event = _relayed(wrapped, tool="run_skill_tool")
+    assert event["render"] == CONNECT_CARD_KIND
+    assert event["data"] == _relayed(inner)["data"]
+    # Another tool's nested data is not a tool result, so it draws nothing.
+    assert "render" not in _relayed(wrapped, tool="web_fetch")
+
+
+@pytest.mark.parametrize(
+    "card", [None, {"kind": CONNECT_CARD_KIND, "providers": ["github"]}]
+)
+def test_a_gaiacpp_result_without_a_valid_card_draws_no_button(card):
+    event = _relayed({"error": "nope", "success": False, CONNECT_CARD_KEY: card})
+    assert "render" not in event
+
+
 def test_an_injected_card_for_another_account_draws_no_button():
     injected = json.dumps(
         {
@@ -434,7 +499,7 @@ def test_a_not_connected_line_always_says_where_to_connect(mail):
     itself must not leave the model to invent a remedy."""
     out = mail("agent_ui", {"google": {"scopes": [GMAIL_READONLY]}})("list_inbox")
     assert CONNECT_CARD_KEY not in out
-    assert "microsoft: not connected. It is connected under Settings > Connectors" in (
+    assert "microsoft: not connected. Open Connectors in the sidebar to connect it" in (
         out["error"]
     )
 
@@ -516,7 +581,9 @@ def test_in_the_agent_ui_a_fix_that_is_not_signing_in_shows_no_button(mail, conn
 
 def test_in_the_agent_ui_an_ungranted_mailbox_points_at_settings(mail):
     out = mail("agent_ui", {"google": {"scopes": [GMAIL_READONLY]}})("list_inbox")
-    assert "Turn GAIA's access on for it under Settings > Connectors" in out["error"]
+    assert (
+        "Turn GAIA's access on for it under Connectors in the sidebar" in out["error"]
+    )
 
 
 def test_in_an_app_a_write_without_write_access_is_a_reconnect(monkeypatch):

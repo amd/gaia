@@ -54,7 +54,7 @@ func readLastModel(p hostProbe) (LastModel, error) {
 	}
 	out := LastModel{Path: path}
 	if cfg.Model != nil {
-		out.Model = strings.TrimSpace(*cfg.Model)
+		out.Model = lemonade.Replacement(strings.TrimSpace(*cfg.Model))
 	}
 	if cfg.Provider != nil {
 		out.Provider = strings.TrimSpace(*cfg.Provider)

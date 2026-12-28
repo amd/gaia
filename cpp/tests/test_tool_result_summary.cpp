@@ -303,6 +303,13 @@ TEST(ToolResultSummaryTest, ASavedResultIsPrivateMaskedAndSearchable) {
     fs::remove_all(dir);
 }
 
+TEST(ToolResultSummaryTest, ASavedCommandResultKeepsItsLinesSoALineSearchWorks) {
+    const json result{{"exit_code", 0}, {"stdout", "INFO a\nERROR b\nERROR c"}, {"rows", {1, 2}}};
+    EXPECT_EQ(trs::searchableText(result, result.dump()),
+              "exit_code: 0\nrows:\n[\n  1,\n  2\n]\nstdout:\nINFO a\nERROR b\nERROR c\n");
+    EXPECT_EQ(trs::searchableText(json("plain\ntext"), "plain\ntext"), "plain\ntext");
+}
+
 TEST(ToolResultSummaryTest, APlantedInstructionFlagSurvivesTheSummary) {
     const json flagged{{"text", "x"}, {kPlantedInstructionsKey, {{"guidance", "g"}, {"found", json::array()}}}};
     const json view = trs::summarizedView("web_fetch", flagged, flagged.dump(), "notes", 3);

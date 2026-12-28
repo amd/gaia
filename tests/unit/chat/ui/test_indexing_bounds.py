@@ -28,6 +28,7 @@ class _SlowRag:
 
     steps = 40
     step_seconds = 0.05
+    elapsed = 0.0
     # Set to an event to go silent after the first step until it is set.
     stall = None
     # Paths that wait on this event before their first step (big documents).
@@ -49,6 +50,7 @@ class _SlowRag:
                 cls.hold.wait(10)
             for done in range(cls.steps):
                 time.sleep(cls.step_seconds)
+                cls.elapsed = (done + 1) * cls.step_seconds
                 if done == 1 and cls.stall is not None:
                     cls.stall.wait(10)
                 try:
@@ -125,10 +127,16 @@ async def test_cancel_stops_the_work(slow_rag):
 
 async def test_a_large_document_that_keeps_moving_is_not_stopped(slow_rag):
     rag, doc = slow_rag
-    # 3 s in all, twice the limit, with progress every 0.05 s: 30x headroom for a slow CI runner.
+    # Count only indexing time. Model discovery and worker scheduling on a
+    # busy runner can take longer than the entire simulated document.
     rag.steps = 60
-    with patch.object(helpers, "_INDEX_TIMEOUT_S", 1.5):
+    clock = SimpleNamespace(monotonic=lambda: rag.elapsed, time=time.time)
+    with (
+        patch.object(helpers, "_INDEX_TIMEOUT_S", 1.5),
+        patch.object(helpers, "_time", clock),
+    ):
         assert await asyncio.wait_for(helpers._index_document(doc), 20) == 60
+        assert rag.elapsed > helpers._INDEX_TIMEOUT_S
 
 
 async def test_a_stalled_index_ends_with_an_error_and_stops(slow_rag):

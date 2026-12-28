@@ -13,8 +13,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
+from gaia.agents.base import surfaces
 from gaia.agents.base.tool_outcome import tool_result_dict
 from gaia.agents.base.verification import NOT_EXECUTED
+
+# Existing connector skills import all three from here.
+AGENT_UI = surfaces.AGENT_UI
+agent_surface = surfaces.agent_surface
+in_app = surfaces.in_app
 
 #: The card's render key, and its payload's ``kind``.
 CONNECT_CARD_KIND = "connect_account"
@@ -26,40 +32,30 @@ CONNECT_CARD_KEY = "connect_card"
 #: naming anything else is dropped rather than drawn as a sign-in button.
 CONNECT_CARD_PROVIDERS = frozenset({"google", "microsoft", "microsoft_work"})
 
-#: The front-end that draws the card.
-AGENT_UI = "agent_ui"
+#: Where a person connects an account, by the name they see on screen.
+CONNECTORS_PLACE = "Connectors in the sidebar"
 
-#: What the model is told in the Agent UI. The button is the remedy.
+#: What the model is told in the Agent UI. The same chat can be read on a phone,
+#: which draws no button, so the note places it in the desktop app.
 CONNECT_BUTTON_NOTE = (
-    "GAIA is showing the user a Connect button for this in the chat, and "
-    "the same button is in Settings > Connectors. Tell the user what is "
-    "missing and that the button is on screen, and to ask again once they "
-    "have signed in. Accounts connect only through that button: never give "
-    "or run a terminal command for it."
+    "Don't check the account again. Tell the user what is missing, to use the "
+    "Connect button under this answer in the GAIA desktop app, and to ask again "
+    "once they have signed in. Accounts connect only there or under "
+    f"{CONNECTORS_PLACE}: never give or run a terminal command for it."
 )
 
 #: What the model is told in the terminal UI, which has no button of its own.
 CONNECT_IN_APP_NOTE = (
-    "Accounts are connected in the GAIA desktop app, under Settings > "
-    "Connectors. Tell the user what is missing and to connect it there, then "
+    f"Accounts are connected in the GAIA desktop app, under {CONNECTORS_PLACE}. "
+    "Tell the user what is missing and to connect it there, then "
     "ask again. Never give or run a terminal command for it."
 )
 
 #: The tool row's one-line summary when the tool gave no error of its own.
 CONNECT_CARD_SUMMARY = "Needs a connected account"
 
-#: Where a fix lives when signing in is not it (a grant, a setup fault).
-CONNECTORS_SETTINGS = "Settings > Connectors"
-
-
-def agent_surface(agent: Any) -> Optional[str]:
-    """The front-end *agent* serves: "agent_ui", "tui", "cli", or None."""
-    return getattr(getattr(agent, "config", None), "surface", None)
-
-
-def in_app(agent: Any) -> bool:
-    """Whether *agent* serves one of the apps, where a command is no remedy."""
-    return agent_surface(agent) in (AGENT_UI, "tui")
+#: The name the calendar skill imports.
+CONNECTORS_SETTINGS = CONNECTORS_PLACE
 
 
 def connect_note(
@@ -198,6 +194,24 @@ def with_connect_card(
         scopes={**(scopes or {}), **(getattr(error, "scopes", None) or {})},
         account=getattr(error, "account", None),
     )
+
+
+def chat_connect_card(result: Any, success: bool) -> Optional[Dict[str, Any]]:
+    """The connect card in a tool result, as the chat draws and saves it."""
+    card = connect_card_in(result)
+    if card is None:
+        return None
+    fault = str((tool_result_dict(result) or {}).get("error") or "")
+    # Keep the tool's directions to the model out of the saved activity row.
+    fault = fault.removesuffix(CONNECT_BUTTON_NOTE).strip()
+    return {
+        **card,
+        "success": success,
+        "status": "ok" if success else "error",
+        "display_message": (
+            fault.splitlines()[0][:200] if fault else CONNECT_CARD_SUMMARY
+        ),
+    }
 
 
 def connect_card_in(result: Any) -> Optional[Dict[str, Any]]:

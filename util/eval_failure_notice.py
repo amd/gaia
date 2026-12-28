@@ -281,6 +281,15 @@ def build(args) -> Notice:
     )
     jobs = dict(args.job or [])
 
+    gate = jobs.get("gate", "success")
+    if gate != "success":
+        notice.not_measured.append(
+            f"The eval gate job ended `{clean(gate, 30)}`, so every lane was skipped "
+            "and this tag was not evaluated. Its job log names the step; re-run the "
+            "workflow's failed jobs."
+        )
+        return notice
+
     if args.tier not in REQUIRED_JOBS:
         raise ValueError(
             f"no rule for tier '{args.tier}'. Add it to REQUIRED_JOBS in "

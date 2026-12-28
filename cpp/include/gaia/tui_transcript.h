@@ -80,6 +80,7 @@ public:
     void printError(const std::string& message) override;
     void printWarning(const std::string& message) override;
     void printInfo(const std::string& message) override;
+    void printPrompt(const std::string& prompt, const std::string& title) override;
     void startProgress(const std::string& message) override;
     void stopProgress() override;
     void printFinalAnswer(const std::string& answer,

@@ -107,11 +107,9 @@ afterEach(() => {
 });
 
 describe('BrowserSettings', () => {
-    it('shows a desktop-only notice when window.gaiaBrowserPane is unavailable', () => {
-        render(<BrowserSettings />);
-        expect(screen.getByRole('heading', { name: 'Browser' })).toBeInTheDocument();
-        expect(screen.getByText('GAIA Browser is only available in the desktop app.')).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Clear browsing data/ })).toBeNull();
+    it('renders nothing without the desktop browser pane', () => {
+        const { container } = render(<BrowserSettings />);
+        expect(container).toBeEmptyDOMElement();
     });
 
     it('shows the not-imported state and Import from browser button before first import', async () => {
@@ -246,21 +244,15 @@ describe('BrowserSettings', () => {
         expect(await screen.findByText('2 signed-in sites')).toBeInTheDocument();
     });
 
-    it('is listed right after Memory in SettingsDialog', async () => {
+    it('is one click below Abilities in SettingsDialog', async () => {
         installMockApi();
         act(() => {
-            useChatStore.setState({ settingsSection: 'memory' });
+            useChatStore.setState({ settingsSection: 'features', settingsJump: null });
         });
         render(<SettingsDialog onUseSkill={vi.fn()} />);
 
-        const nav = screen.getByRole('navigation', { name: 'Settings sections' });
-        const buttons = within(nav).getAllByRole('button');
-        const names = buttons.map((b) => b.textContent);
-        const memoryIdx = names.indexOf('Memory');
-        expect(memoryIdx).toBeGreaterThanOrEqual(0);
-        expect(names[memoryIdx + 1]).toBe('Browser');
-
-        await userEvent.click(within(nav).getByRole('button', { name: 'Browser' }));
+        const rows = screen.getByRole('region', { name: 'Skills and more' });
+        await userEvent.click(within(rows).getByRole('button', { name: /^Browser/ }));
         expect(await screen.findByText('No browser logins imported yet.')).toBeInTheDocument();
     });
 });

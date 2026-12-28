@@ -249,7 +249,7 @@ def test_an_mcp_only_profile_holds_its_recall_and_keeps_every_own_tool(mcp_only)
 
 
 def test_search_tools_reaches_every_tool_the_first_turn_missed(agents, largest):
-    from gaiapy.chat_agent import TOOL_SEARCH_HITS
+    from gaia_reference.chat_agent import TOOL_SEARCH_HITS
 
     off, on = agents
     servers, probes = largest

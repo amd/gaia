@@ -153,7 +153,7 @@
     background: var(--code-accent);
     color: var(--bg-code);
     font-size: var(--fs-caption);
-    font-weight: 600;
+    font-weight: var(--fw-text);
 }
 .terminal-send:hover { filter: brightness(1.08); }
 

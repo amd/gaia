@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.ui.run_activity import RunActivity
 from gaia.ui.run_manager import run_manager
 from gaia.ui.server import create_app
 
@@ -46,12 +47,18 @@ class _FakeRun:
     def __init__(self, session_id):
         self.session_id = session_id
         self.handler = None
+        self.activity = RunActivity()
 
 
 def test_active_empty_by_default(client):
     resp = client.get("/api/chat/active")
     assert resp.status_code == 200
-    assert resp.json() == {"session_ids": [], "queued": [], "awaiting_user": {}}
+    assert resp.json() == {
+        "session_ids": [],
+        "queued": [],
+        "awaiting_user": {},
+        "activity": {},
+    }
 
 
 def test_active_reports_running_sessions(client):

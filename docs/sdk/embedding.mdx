@@ -126,7 +126,7 @@ class MyClient(LLMClient):
         return self._finish
 
 
-agent = SupportAgent(session, model_id="deepseek-v4p1-flash")
+agent = SupportAgent(session, model_id="deepseek-v4p1-flash-1214")
 agent.chat.llm_client = MyClient()
 ```
 

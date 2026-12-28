@@ -42,8 +42,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
 from gaia.agents.base.console import auto_approve_env_enabled
-from gaia.automations import outbox
-from gaia.automations import runner as automations
+from gaia.automations import daemon_tick, outbox
 from gaia.automations import tick as automation_tick
 from gaia.logger import get_logger
 from gaia.messaging.bridge import (
@@ -54,7 +53,7 @@ from gaia.messaging.bridge import (
     PLAN_TOOL,
     AgentChannel,
     Turn,
-    resolve_agent_argv,
+    attachment_path,
     split_reply,
     stage_line,
     written_file_path,
@@ -90,14 +89,14 @@ DISCORD_REPLY_NOTE = (
     "user is likely on their phone: never tell them to run a command or paste "
     "one for them to run; name the GAIA app screen that does it, like Settings "
     "→ Connectors, or say what you could not do and leave it there. On the "
-    "PC, Settings → Automations lists their reminders, alerts and triggers "
+    "PC, Settings → Abilities → Automations lists their reminders, alerts and triggers "
     "and pauses, resumes or removes one; changing what one does, and GitHub "
     "watches, happen by asking you here.)"
 )
 
 PAIRING_PROMPT = (
     "That isn't the current pairing code. Send the code shown right now on the "
-    "PC that runs GAIA (Settings → Messaging → Discord in the app, or /discord "
+    "PC that runs GAIA (Settings → Connectors → Messaging → Discord in the app, or /discord "
     "in the terminal app) — it changes after an hour or a few wrong tries."
 )
 
@@ -120,7 +119,7 @@ OPEN_PLACEHOLDER = "placeholder"
 OPEN_PROMPT = "prompt"
 
 RESTART_HINT = (
-    "In the GAIA app, open Settings → Messaging and press Stop, then Start; or "
+    "In the GAIA app, open Settings → Connectors → Messaging and press Stop, then Start; or "
     "type /discord restart in the terminal app."
 )
 
@@ -226,11 +225,6 @@ HELP_TEXT = "\n".join(
 )
 #: A message that is only one of these re-runs the request an expired approval ended.
 RETRY_WORDS = frozenset({"retry", "try again", "run it again", "again"})
-#: Tools whose result names a file made for the user, and the keys naming it.
-PRODUCER_TOOLS = frozenset(
-    {"take_screenshot", "generate_image", "generate_music", "generate_sound_effect"}
-)
-PRODUCED_FILE_KEYS = ("file_path", "image_path", "audio_path")
 #: A reply line asking for a file on this PC to be attached.
 SEND_MARK = re.compile(r"^[ \t]*\[\[send:\s*(.+?)\s*\]\][ \t]*$", re.MULTILINE)
 #: Where the OS keeps app settings and sign-ins, directly under the home folder.
@@ -598,6 +592,8 @@ class ReplyTarget:
     quiet: bool = False
     #: Decides what of the final answer is posted; None from it posts nothing.
     answer_filter: Optional[Callable[[str], Optional[str]]] = None
+    #: Told why the turn failed, in the words posted.
+    on_failure: Optional[Callable[[str], None]] = None
 
 
 @dataclass
@@ -635,7 +631,7 @@ class DiscordAdapter:
         if not config.connected:
             raise ValueError(
                 "The Discord adapter needs a connected bot (bridge.json has no "
-                "bot id). Connect Discord in Settings → Messaging first."
+                "bot id). Connect Discord in Settings → Connectors → Messaging first."
             )
         if not config.instance_id:
             config.instance_id = uuid.uuid4().hex[:16]
@@ -731,12 +727,11 @@ class DiscordAdapter:
 
     def start_agent(self) -> None:
         """Spawn the agent child. Called before the Gateway connects."""
-        argv = list(self._agent_argv or resolve_agent_argv())
-        if self.config.model:
-            argv += ["--model", self.config.model]
         self._channel = self._channel_factory(
             on_event=self._on_agent_event,
-            argv=argv,
+            argv=self._agent_argv,
+            model=self.config.model or None,
+            inbox=state.inbox_dir(),
             env=agent_env(),
             on_busy=self._on_busy,
             restart_hint=RESTART_HINT,
@@ -939,12 +934,15 @@ class DiscordAdapter:
             self._set_state(state.STATE_CONNECTED)
 
     def _run_automations(self) -> None:
-        """Deliver what the daemon queued; run what is due when no daemon does."""
+        """Deliver what is queued for Discord; run what is due when no daemon does."""
         now = self._clock()
         if automation_tick.claim(automation_tick.OWNER_DISCORD, now):
-            automations.run_due(_DiscordSink(self), now)
+            try:
+                daemon_tick.run_due(now, discord=True)
+            except state.DamagedStateFile as e:
+                daemon_tick.report_damage(e, now, discord=True)
         sink = _DiscordSink(self)
-        for delivery in outbox.pending():
+        for delivery in outbox.pending(outbox.TO_DISCORD):
             note = outbox.late_note(delivery, now)
             late = f"\n{note}" if note else ""
             if delivery.kind != outbox.KIND_TURN:
@@ -952,16 +950,20 @@ class DiscordAdapter:
                     # Kept for the next tick; the failed send is in the log.
                     continue
             else:
+                if not outbox.claim(delivery.id):
+                    continue
                 try:
                     sink.start_turn(
                         delivery.text,
                         delivery.heading + late,
                         # A retry shows no placeholder: one dead message is enough.
                         quiet=delivery.quiet or delivery.id in self._stalled,
-                        answer_filter=outbox.answer_filter(delivery),
+                        answer_filter=outbox.copying_filter(delivery),
+                        on_failure=outbox.copying_failure(delivery),
                     )
                 except Exception as e:  # noqa: BLE001 - kept queued, said once
                     self._stalled.add(delivery.id)
+                    outbox.unclaim(delivery.id)
                     log.exception("Queued automation %s did not start", delivery.name)
                     # The rest waits too: the agent that failed would fail them.
                     raise ValueError(
@@ -1266,6 +1268,7 @@ class DiscordAdapter:
         *,
         quiet: bool = False,
         answer_filter: Optional[Callable[[str], Optional[str]]] = None,
+        on_failure: Optional[Callable[[str], None]] = None,
     ) -> None:
         target = ReplyTarget(
             channel_id=channel_id,
@@ -1273,6 +1276,7 @@ class DiscordAdapter:
             heading=heading,
             quiet=quiet,
             answer_filter=answer_filter,
+            on_failure=on_failure,
             question=question if message_id else "",
             asked=question,
         )
@@ -1544,7 +1548,6 @@ class DiscordAdapter:
             if tool not in target.tools:
                 target.tools.append(tool)
             target.text = ""
-            target.last_tool = tool
             self._update(target, f"-# {neutralize(tool_words(tool))}…")
             self._remember_written_file(target, tool, event.get("args"))
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
@@ -1664,29 +1667,15 @@ class DiscordAdapter:
         self._agent().cancel()
 
     def _remember_written_file(self, target: ReplyTarget, tool: str, args: Any) -> None:
-        path = written_file_path(tool, args)
-        if path is not None:
-            target.pending_upload = path
+        target.last_tool = tool
+        target.pending_upload = written_file_path(tool, args) or ""
 
     def _maybe_upload(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
-        """Send back the file the preceding tool wrote or made, within limits."""
-        raw = target.pending_upload
-        target.pending_upload = ""
-        tool, target.last_tool = target.last_tool, ""
-        data = event.get("data")
-        if isinstance(data, dict) and (
-            data.get("success") is False or data.get("status") == "error"
-        ):
-            return
-        if not raw and tool in PRODUCER_TOOLS and isinstance(data, dict):
-            raw = next(
-                (
-                    data[key]
-                    for key in PRODUCED_FILE_KEYS
-                    if isinstance(data.get(key), str) and data[key]
-                ),
-                "",
-            )
+        """Send a successful write or approved media output once, within upload limits."""
+        raw = attachment_path(
+            target.last_tool, target.pending_upload, event, legacy_discord=True
+        )
+        target.pending_upload = target.last_tool = ""
         if raw:
             self._upload(target, raw)
 
@@ -1709,7 +1698,7 @@ class DiscordAdapter:
 
         try:
             path = Path(raw).expanduser().resolve()
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RuntimeError) as e:
             return refuse(f"`{neutralize(raw)}` is not a path I can read ({e}).")
         key = str(path)
         if key in target.uploaded:
@@ -1786,6 +1775,8 @@ class DiscordAdapter:
                 )
                 answer = f"{answer}\n\n{note}" if answer else note
                 asked = []
+        if failed and target.on_failure is not None:
+            target.on_failure(answer)
         # A failure is shown as it is: it is not an alert's news, nor silence.
         if target.answer_filter is not None and not failed:
             kept = target.answer_filter(answer)
@@ -1886,14 +1877,26 @@ def _only_words(text: str) -> str:
 
 
 def _grant_keys(action: str, event: Dict[str, Any]) -> Tuple[str, ...]:
-    """The agent's grant keys for this call, or none when they can't be known."""
-    from gaia.agents.base.tool_grants import grant_scope
+    """The grant keys this bridge may remember for this call, or none.
+
+    A connector's grant is for the conversation only, so the agent keeps it and
+    the bridge never saves or replays it.
+    """
+    from gaia.agents.base.tool_grants import (
+        MCP_SCOPE_PREFIX,
+        grant_scope,
+        is_mcp_tool_name,
+    )
 
     args = event.get("args")
     if event.get("args_truncated") or not isinstance(args, dict):
         return ()
+    if is_mcp_tool_name(action):
+        return ()
     scope = grant_scope(action, args)
-    return tuple(scope.keys) if scope is not None else ()
+    if scope is None or any(k.startswith(MCP_SCOPE_PREFIX) for k in scope.keys):
+        return ()
+    return tuple(scope.keys)
 
 
 def _record(label: str) -> str:
@@ -1916,6 +1919,7 @@ class _DiscordSink:
         *,
         quiet: bool,
         answer_filter: Optional[Callable[[str], Optional[str]]] = None,
+        on_failure: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._adapter._start_turn(
             self._adapter.config.dm_channel_id,
@@ -1925,6 +1929,7 @@ class _DiscordSink:
             heading=heading,
             quiet=quiet,
             answer_filter=answer_filter,
+            on_failure=on_failure,
         )
 
     def check_env(self) -> Optional[Dict[str, str]]:
@@ -1950,9 +1955,14 @@ def agent_env() -> Dict[str, str]:
     added: putting the interpreter's folder on PATH would hand the agent GAIA's
     own ``python`` and ``pip``. The token stays out of every shell it runs.
     """
+    from gaia.env import expose_shipped_gaia
+    from gaia.frozen import is_frozen
     from gaia.messaging.discord.credentials import BOT_TOKEN_ENV_VAR
 
     env = {k: v for k, v in os.environ.items() if k != BOT_TOKEN_ENV_VAR}
+    if is_frozen():
+        # The frozen gaia can't run without the folder it is in, which has no python.
+        return expose_shipped_gaia(env)
     env["PATH"] = str(_gaia_shim_dir()) + os.pathsep + env.get("PATH", "")
     return env
 

@@ -5,6 +5,7 @@ import { useEffect, useId, type ComponentType } from 'react';
 import { create } from 'zustand';
 import { Brain, Clock, FileText, Settings, type LucideIcon } from 'lucide-react';
 import * as memoryApi from '../../services/memoryApi';
+import { browserPaneApi } from '../../stores/browserPaneStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useResourceMonitorStore } from '../../stores/resourceMonitorStore';
 import type { ThemePreference } from '../../utils/theme';
@@ -21,6 +22,7 @@ import {
     type AppPage,
 } from '../../utils/appHelp';
 import '../SettingsModal.css';
+import { pageLabel } from '../settings/settingsGroups';
 import '../settings/SettingsDialog.css';
 
 /**
@@ -62,7 +64,7 @@ function usePlace(placeId: string): { label: string; icon: LucideIcon; go: () =>
     }
     const { section, target, provider } = place;
     return {
-        label: t.compose((say) => say('failedTurn.openSettings', { tab: say(`settings.section.${section}`) })),
+        label: t.compose((say) => say('failedTurn.openSettings', { tab: say(pageLabel(section)) })),
         icon: Settings,
         go: () => (target ? jumpToSetting({ section, target }, provider) : openSettings(section)),
     };
@@ -274,7 +276,10 @@ export function AppHelpCard({ data }: { data: unknown }) {
     }
     const controls: AppControlId[] = [];
     const opens: string[] = [];
-    for (const item of data.items) {
+    // A valid card from a desktop chat may have no actions on the web.
+    const items = browserPaneApi() ? data.items : data.items.filter((item) => !('open' in item && item.open === 'settings.browser'));
+    if (items.length === 0) return null;
+    for (const item of items) {
         if ('setting' in item) {
             if (isAppControlId(item.setting) && !controls.includes(item.setting)) controls.push(item.setting);
         } else if (placeFor(item.open) && !opens.includes(item.open)) {

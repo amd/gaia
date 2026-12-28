@@ -49,6 +49,7 @@ class _Lemonade:
     def __init__(self):
         self.online = threading.Event()
         self.online.set()
+        self.hung = threading.Event()
         self.status = 200
         self.info = INFO
         self.reads = 0
@@ -57,6 +58,8 @@ class _Lemonade:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
+                while outer.hung.is_set():
+                    time.sleep(0.05)
                 body, status = {"status": "ok", "all_models_loaded": []}, 200
                 if "/models" in self.path:
                     body = {"data": outer.models}
@@ -83,6 +86,7 @@ class _Lemonade:
 
     def close(self):
         self.online.set()
+        self.hung.clear()
         self._server.shutdown()
         self._server.server_close()
 
@@ -202,6 +206,38 @@ def test_without_kept_facts_a_late_answer_is_still_used(lemonade, monkeypatch):
     lemonade.online.clear()
     threading.Timer(0.6, lemonade.online.set).start()
     assert _client(lemonade).get_hardware_info() == INFO
+
+
+def test_a_server_that_answers_nothing_is_not_given_the_offline_wait(
+    lemonade, monkeypatch
+):
+    monkeypatch.setattr(hardware_facts, "FIRST_READ_WAIT_S", 20.0)
+    monkeypatch.setattr(hardware_facts, "SILENT_READ_WAIT_S", 0.5)
+    monkeypatch.setattr(lemonade_client, "PROBE_TIMEOUT", (1.0, 0.3))
+    lemonade.hung.set()
+
+    started = time.monotonic()
+    with pytest.raises(LemonadeUnresponsiveError):
+        hardware_facts.read_system_info(
+            lemonade.url, LemonadeClient(base_url=lemonade.url).get_system_info
+        )
+
+    assert time.monotonic() - started < 8
+
+
+def test_a_server_that_only_lacks_the_internet_still_gets_the_long_wait(
+    lemonade, monkeypatch
+):
+    monkeypatch.setattr(hardware_facts, "FIRST_READ_WAIT_S", 20.0)
+    monkeypatch.setattr(hardware_facts, "SILENT_READ_WAIT_S", 0.1)
+    lemonade.online.clear()
+    threading.Timer(1.0, lemonade.online.set).start()
+
+    info, live = hardware_facts.read_system_info(
+        lemonade.url, LemonadeClient(base_url=lemonade.url).get_system_info
+    )
+
+    assert live and info["devices"]
 
 
 @pytest.mark.parametrize("change", ["ram", "gpu"])
@@ -371,7 +407,20 @@ def test_a_chat_sharing_the_uis_request_gets_the_clients_own_error(
     monkeypatch.setenv("LEMONADE_BASE_URL", lemonade.url)
     lemonade.online.clear()
     lemonade.status = 401
+    client = _client(lemonade)
+    ui_joined = threading.Event()
     ui_errors = []
+
+    # Hold the 401 until both callers have chosen their request.
+    join_or_start = hardware_facts._join_or_start
+
+    def join(url, fetch):
+        request = join_or_start(url, fetch)
+        if threading.current_thread() is asking:
+            ui_joined.set()
+        else:
+            lemonade.online.set()
+        return request
 
     def ui():
         try:
@@ -380,14 +429,19 @@ def test_a_chat_sharing_the_uis_request_gets_the_clients_own_error(
             ui_errors.append(e)
 
     asking = threading.Thread(target=ui)
+    monkeypatch.setattr(hardware_facts, "_join_or_start", join)
+    monkeypatch.setattr(hardware_facts, "LIVE_WAIT_S", 5.0)
     asking.start()
-    while not lemonade.reads:
-        time.sleep(0.01)
-    threading.Timer(0.2, lemonade.online.set).start()
-    with pytest.raises(LemonadeAuthError):
-        _client(lemonade).get_hardware_info()
-    asking.join(5)
-    assert lemonade.reads == 1 and ui_errors[0].status == 502
+    try:
+        assert ui_joined.wait(5), "UI did not start its hardware request"
+        with pytest.raises(LemonadeAuthError):
+            client.get_hardware_info()
+    finally:
+        lemonade.online.set()
+        asking.join(5)
+    assert not asking.is_alive()
+    assert lemonade.reads == 1
+    assert [error.status for error in ui_errors] == [502]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows device manager")

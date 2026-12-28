@@ -163,6 +163,7 @@ describe("installQuitGuard", () => {
       updater,
       shouldAsk: jest.fn(() => ask),
       confirm: jest.fn(confirm),
+      settle: jest.fn(async () => {}),
       onQuitting: jest.fn(),
       onError: jest.fn(),
       now,
@@ -173,6 +174,36 @@ describe("installQuitGuard", () => {
   }
   const quitEvent = () => ({ preventDefault: jest.fn() });
   const flush = () => new Promise((r) => setImmediate(r));
+
+  // A delete waiting on its Undo reaches the backend only while both are up.
+  test("finishes the page's work before the window or the backend goes, once", async () => {
+    const { app, deps, guard } = setup();
+    let finished;
+    deps.settle.mockReturnValue(new Promise((resolve) => (finished = resolve)));
+    app.emit("before-quit", quitEvent());
+    await flush();
+    expect(deps.settle).toHaveBeenCalledTimes(1);
+    const again = quitEvent();
+    app.emit("before-quit", again);
+    await flush();
+    expect(again.preventDefault).toHaveBeenCalled();
+    expect(app.quit).not.toHaveBeenCalled();
+    expect(deps.onQuitting).not.toHaveBeenCalled();
+
+    finished();
+    await flush();
+    expect(app.quit).toHaveBeenCalledTimes(1);
+    expect(deps.settle).toHaveBeenCalledTimes(1);
+    expect(guard.confirmed).toBe(true);
+  });
+
+  test("a cancelled quit leaves the page's work alone", async () => {
+    const { app, deps } = setup();
+    deps.confirm.mockResolvedValue(false);
+    app.emit("before-quit", quitEvent());
+    await flush();
+    expect(deps.settle).not.toHaveBeenCalled();
+  });
 
   test("holds the quit while it checks, then quits for real when confirmed", async () => {
     const { app, deps, guard } = setup();
@@ -299,6 +330,7 @@ describe("quitOnTermSignal", () => {
       updater: new EventEmitter(),
       shouldAsk: jest.fn(() => true),
       confirm: jest.fn(async () => false),
+      settle: jest.fn(async () => {}),
       onQuitting: jest.fn(),
       onError: jest.fn(),
     };

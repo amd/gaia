@@ -1,7 +1,7 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Settings › Features: how much of the agent runs (see :mod:`gaia.harness_modes`).
+"""Settings › Abilities: how much of the agent runs (see :mod:`gaia.harness_modes`).
 
 A change applies from the next message. Cached agents are dropped and the running sidecar
 is stopped, so the next message starts the agent with the new parts; the
@@ -68,6 +68,10 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
     cfg = GaiaConfig.load()
     ram = hm.installed_ram_gb()
     model = cfg.default_model
+    # With nothing saved, agents still run a model: name it and its limits.
+    from gaia.llm.lemonade_client import resolve_default_chat_model
+
+    running = model or resolve_default_chat_model()
     cloud = hm.runs_in_the_cloud(cfg.run_mode, cfg.last_model or model)
     recommended, recommended_reason = hm.auto_mode(ram, model, cloud)
     return {
@@ -79,7 +83,7 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
         # Told once: GAIA now runs less than the Full an earlier launch ran.
         "notice": notice,
         "ram_gb": round(ram, 1) if ram is not None else None,
-        "chat_model": _display_name(model),
+        "chat_model": _display_name(running),
         "image_reading_available": bool(
             hm.text_twin(model) or hm.vision_original(model)
         ),
@@ -89,6 +93,8 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
         "part_ids": list(hm.PARTS),
         "modes": {m: hm.mode_parts(m) for m in hm.MODES},
         "applies_to": {p: list(h) for p, h in hm.APPLIES_TO.items()},
+        # Parts the chat model doesn't get whatever the mode: shown, not hidden.
+        "not_offered": hm.not_offered(running, harness),
         "harness": harness,
         "saved_mb": setup.saved_mb(harness, model),
         "mode_saved_mb": {
@@ -455,7 +461,7 @@ def refuse_documents_when_off() -> None:
         detail={
             "status": "features_documents_off",
             "message": (
-                "The document library is turned off under Settings › Features. "
+                "The document library is turned off under Settings › Abilities. "
                 "Turn Document search on there to add documents."
             ),
         },

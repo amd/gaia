@@ -22,6 +22,6 @@ describe('requestErrorText', () => {
         const error = new ApiError('Server sentence', 409, 'Server sentence', 'features_documents_off');
 
         expect(requestErrorParam(error)).toEqual({ ref: 'docs.offInFeatures' });
-        expect(requestErrorText(error)).toBe('The document library is turned off under Settings › Features.');
+        expect(requestErrorText(error)).toBe('The document library is turned off under Settings › Abilities › Features.');
     });
 });

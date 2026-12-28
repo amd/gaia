@@ -121,6 +121,10 @@ subsequent local-model reloads. For example:
 GAIA_CTX_SIZE=131072 gaia chat
 ```
 
+For local models, `gaiacpp` checks `--ctx-size`, `GAIA_CONTEXT_SIZE`, the older
+`GAIA_CPP_CTX_SIZE` and the launcher settings file before using `GAIA_CTX_SIZE`.
+See [Context size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia).
+
 Without an override, each model gets its own window. GPU/CPU models default to
 65,536 tokens, and unknown local models use the same default. Registered models
 keep their own default, and a registered model that declares its native maximum
@@ -130,8 +134,9 @@ memory) and 10% headroom, up to that maximum and never below its default.
 `max_context_tokens` in `~/.gaia/config.json` (0, the default, is no cap) lowers
 that maximum for every model, and the window a cloud turn's history and document context are fitted to,
 but never below a model's default. NPU
-(FLM) models are capped at 32,768 tokens with a warning; `default_device = npu`
-does not cap a GPU model. Invalid nonempty values fail with an actionable error;
+(FLM) models are sized the same way against system RAM: `gemma4-it-e4b-FLM`
+reaches 128K. An FLM build GAIA has no memory figures for starts at 32,768
+tokens. `default_device = npu` does not change a GPU model's window. Invalid nonempty values fail with an actionable error;
 unset or blank values use the default.
 
 That window is then checked against the memory free right now, for a model GAIA
@@ -147,13 +152,15 @@ the machine out of memory.
 
 ## Reasoning effort
 
-Set `GAIA_REASONING_EFFORT` to `low`, `medium` or `high` to choose where a model that
-grades its reasoning (gpt-oss) starts each request. Unset, it starts at `medium`. The
-agent can still change it for the rest of a request with `set_reasoning_effort`, and a
-request that passes `chat_template_kwargs.reasoning_effort` itself wins over both: chat
-titles, memory upkeep, document summaries and `gaia llm` pass `low`. Any other value
-fails the request with an error naming the variable. Models with an on/off thinking
-switch ignore it.
+For the GAIA apps and the `gaiapy` client, see
+[the native engine's reasoning settings](/cpp/gaia-agent#choosing-the-model-endpoint).
+
+For a custom Python agent using the SDK's Lemonade client with gpt-oss, set
+`GAIA_REASONING_EFFORT` to `low`, `medium` or `high`. The default is `medium`.
+An invalid value fails the request with an error naming the variable.
+Agents that register `ReasoningEffortToolsMixin` can use `set_reasoning_effort`
+to change the level for the rest of a turn. An explicit
+`chat_template_kwargs.reasoning_effort` on a request takes precedence.
 
 ## Per-request time budget
 
@@ -199,9 +206,10 @@ local server occasionally drop a request: a reset connection, a 502/503/504, a
 timeouts, 408, 429, 502, 503, 504, and 500 unless its body says the request
 itself was rejected — including a cloud model's 429 or 502 that Lemonade reports
 inside a stream that had already opened, and a cloud connection that dropped or
-hit Lemonade's time limit with no status code at all. Never retried: 400
-(including content-filter rejections), 401, 403, 404, 413, 422, a TLS
-certificate failure, and context-window overflow. A cloud time limit is retried
+hit Lemonade's time limit with no status code at all. Never retried: a
+429 that says a cloud account is out of credit, 400 (including content-filter
+rejections), 401, 403, 404, 413, 422, a TLS certificate failure, and
+context-window overflow. A cloud time limit is retried
 only within the request's deadline, never again at the agent-step level. A stream is retried here only before its first token, so one request
 never repeats output. Each retry shows a status line such as
 "The model service is busy — retrying in 8s (2/4)".
@@ -213,7 +221,7 @@ never repeats output. Each retry shows a status line such as
 | `GAIA_LLM_RETRY_MAX_DELAY` | `30` | Longest single wait in seconds, `Retry-After` included. |
 | `GAIA_LLM_RETRY_DEADLINE` | `120` | Seconds one request may spend across all its attempts and waits, apart from time spent behind a model load (below) and time the PC spends in S3 sleep or hibernation (Modern Standby counts as running time). |
 | `GAIA_LLM_LOAD_WAIT` | `600` | Seconds one request may wait for Lemonade while it is busy or loading a model. `0` gives up at once. Also bounds the model load in `create_lemonade_client(auto_load=True)`, which always gets at least 60 s. |
-| `GAIA_LLM_STREAM_IDLE_TIMEOUT` | `120` | Seconds a stream may send nothing before it counts as stalled. Time the PC spends in S3 sleep or hibernation doesn't count; Modern Standby does. |
+| `GAIA_LLM_STREAM_IDLE_TIMEOUT` | `120` | Seconds a stream may send nothing before it counts as stalled. gaiacpp applies it to hosted models only. Time the PC spends in S3 sleep or hibernation doesn't count; Modern Standby does. |
 | `GAIA_LLM_HOSTED_REPLY_TIMEOUT` | `300`, or longer for a long reply | Seconds a hosted model may take to send a whole reply without streaming. |
 
 **A stalled stream** is one that stops sending data. A hosted model gets the

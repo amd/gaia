@@ -13,6 +13,9 @@ export type HarnessParts = Record<HarnessPartId, boolean>;
 /** Why Automatic picked its mode: the PC's RAM, a chat model only small PCs get, RAM GAIA couldn't read, or a cloud chat model. */
 export type HarnessAutoReason = 'ram' | 'model' | 'unknown_ram' | 'cloud';
 
+/** What a small chat model loses of a part (harness_modes.json `model_limits`). */
+export type HarnessNotOffered = 'all' | 'pictures';
+
 /** GET/PUT /api/harness. */
 export interface HarnessView {
     /** The mode in effect, whether chosen or automatic. */
@@ -39,6 +42,8 @@ export interface HarnessView {
     part_ids: HarnessPartId[];
     modes: Record<HarnessModeId, HarnessParts>;
     applies_to: Record<HarnessPartId, FlagshipAgent[]>;
+    /** Parts the chat model never gets, whatever the mode: `all` of it, or only its `pictures`. */
+    not_offered?: Partial<Record<HarnessPartId, HarnessNotOffered>>;
     harness: FlagshipAgent;
     /** Memory saved compared with Full, for the agent in use. */
     saved_mb: number;

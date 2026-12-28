@@ -16,7 +16,7 @@ Google Cloud project. This sounds heavy, but for a single-developer
 machine it takes about five minutes and is free.
 
 You will do three things in the Google Cloud Console — **enable the APIs**
-you want GAIA to call, **register yourself as a test user**, and **create
+you want GAIA to call, **choose the audience**, and **create
 an OAuth client** — then paste two values into the GAIA Agent UI: a
 **Client ID** and a **Client Secret**. After that, GAIA stores them
 encrypted in `~/.gaia/connectors/vault.enc` (locked by one master key in
@@ -36,6 +36,8 @@ Use an existing Google Cloud project or follow Google's
 [guide to creating a project](https://docs.cloud.google.com/resource-manager/docs/creating-managing-projects#creating_a_project).
 A name like `gaia-personal` makes it easy to recognize. Use the same
 project for the APIs, consent screen, and OAuth client below.
+For an internal Google Workspace app, sign in with your work or school
+account and choose a project that belongs to your organization.
 
 ## Step 2 — Enable the APIs you want to use
 
@@ -68,21 +70,21 @@ for each API, using the project from Step 1.
 
 Follow Google's
 [OAuth consent configuration guide](https://developers.google.com/workspace/guides/configure-oauth-consent#configure_oauth_consent)
-for the project from Step 1. For a personal setup, use an app name such
-as `GAIA Personal`, your own support and contact email, and an
-**External** audience with **Testing** publishing status.
+for the project from Step 1. Enter an app name and your support and
+contact email. Choose the [audience](https://support.google.com/cloud/answer/15549945)
+based on which accounts you'll connect.
 
-<Note>
-  A personal `@gmail.com` account has **no "Internal" option** — Internal
-  is only available to Google Workspace organizations. **External** is the
-  correct (and only) choice for a personal account. An External app starts
-  in **Testing** publishing status, which is exactly what you want for
-  personal use.
-</Note>
+- **Personal Gmail or accounts across organizations** — Choose **External**,
+  keep the app in **Testing**, and add each account as a test user below.
+- **Google Workspace accounts in your organization only** — Choose **Internal**.
+  You can skip the test users and go straight to Step 4.
+  If **Internal** is unavailable, check which organization owns the project.
+  If sign-in is blocked by policy, ask your administrator to review the
+  OAuth client's access to Gmail.
 
 ### Add yourself as a test user
 
-While the app is in **Testing** publishing status (the default), only
+While an **External** app is in **Testing** publishing status, only
 listed test users can authenticate. Add the Google account you want to
 connect to GAIA as a test user, following the test-user instructions in
 [Google's consent configuration guide](https://developers.google.com/workspace/guides/configure-oauth-consent#configure_oauth_consent).
@@ -104,8 +106,8 @@ yourself — there's no need to verify the app for personal use.
 
 ### Declare scopes under Data access
 
-Declare the scopes your agents will request on the consent screen,
-following the scope-selection instructions in
+For an **External** app, declare the scopes your agents will request on
+the consent screen, following the scope-selection instructions in
 [Google's consent configuration guide](https://developers.google.com/workspace/guides/configure-oauth-consent#configure_oauth_consent).
 This is separate from authorizing the connection or granting scopes
 inside GAIA.
@@ -420,9 +422,10 @@ gaia connectors set-default google work@example.com
 ```
 
 The first account you connect is the default, and agents use it unless they
-name another. Signing in again as an account you already connected updates
-it; it never replaces a different account. While your OAuth app is in
-Testing, add each account as a test user first.
+name another. Signing in again updates only that account. An **Internal**
+app can only connect accounts in the project's organization. To include
+personal Gmail, use an **External** app and add each account as a test
+user while the app is in **Testing**.
 
 Agents you granted Google scopes can use every connected Google account.
 To remove one account, run `gaia connectors disconnect google --account
@@ -440,8 +443,8 @@ Two places — both work:
 - **From GAIA**: Settings → Connectors → Google → **Disconnect**.
   With one account, removes its refresh token from the keyring; the next API
   call errors with `NOT_CONNECTED`. With several, each account has its own
-  **Disconnect** and the others keep working. If a **Disconnect** would remove
-  several accounts, GAIA lists them and asks first.
+  **Disconnect** and the others keep working. GAIA asks first, and lists the
+  accounts if several would be removed.
 - **From Google**: Follow Google's
   [instructions for removing an app's access](https://support.google.com/accounts/answer/13533235)
   for your OAuth client. Useful if you've lost the laptop the keyring

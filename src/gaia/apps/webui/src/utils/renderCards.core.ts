@@ -207,14 +207,6 @@ export function isAudioPayload(value: unknown): value is AudioPayload {
     );
 }
 
-/** A length as "m:ss". */
-export function formatDuration(seconds: number): string {
-    const total = Math.round(seconds);
-    const m = Math.floor(total / 60);
-    const s = total % 60;
-    return `${m}:${String(s).padStart(2, '0')}`;
-}
-
 export interface DiffPayload {
     title?: string;
     /** File the diff is of; its name is the title when there is none. */

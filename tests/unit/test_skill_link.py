@@ -536,6 +536,28 @@ def test_preview_lists_each_skills_permissions_in_plain_words(library):
     ]
 
 
+def test_link_preview_explains_how_to_get_a_skill_above_the_ceiling(
+    library, monkeypatch
+):
+    payload = _library_zip(
+        {
+            "README.md": "# Skill library",
+            "skills/gh-triage/SKILL.md": (
+                "---\nname: gh-triage\ndescription: Triage issues\nmetadata:\n  gaia:\n"
+                "    permissions:\n      - shell:execute:gh\n---\n\nTriage issues.\n"
+            ),
+        }
+    )
+    monkeypatch.setattr(
+        skill_link, "_download", lambda url, dest: (dest.write_bytes(payload), dest)[1]
+    )
+
+    (skill,) = preview_link("acme/skills", manager=library).skills
+    assert "shell:execute:gh" in skill.error
+    assert "Install a published copy signed at 'community' or higher" in skill.error
+    assert "hub" not in skill.error.lower()
+
+
 def test_preview_survives_a_skill_with_malformed_permissions(monkeypatch, tmp_path):
     payload = _library_zip(
         {
@@ -724,4 +746,17 @@ def test_cli_add_installs_at_the_pin_it_just_showed(monkeypatch, library, capsys
 
     assert rc == 0
     assert seen and seen[0].startswith("sha256:")
+    assert (library.user_root / "deslop" / "SKILL.md").is_file()
+
+
+def test_cli_add_refuses_a_changed_review(monkeypatch, library, capsys):
+    import json
+
+    assert _cli(["add", "acme/skills", "--list", "--json"], monkeypatch, library) == 0
+    pin = json.loads(capsys.readouterr().out)["pin"]
+    args = ["add", "acme/skills", "--skill", "deslop", "--yes", "--pin"]
+    assert _cli([*args, pin + "0"], monkeypatch, library) != 0
+    assert "changed after review" in capsys.readouterr().err
+    assert not (library.user_root / "deslop").exists()
+    assert _cli([*args, pin], monkeypatch, library) == 0
     assert (library.user_root / "deslop" / "SKILL.md").is_file()

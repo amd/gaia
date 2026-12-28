@@ -18,7 +18,7 @@ icon: "wrench"
 | **OS** | Windows 11, Ubuntu 24.04+ |
 | **RAM** | 16GB minimum, 64GB recommended |
 | **Python** | 3.10 - 3.12 (uv installs automatically) |
-| **Node.js** | 22 LTS via NVM (optional, required for MCP) |
+| **Node.js** | 26 LTS via NVM (optional, required for MCP) |
 
 <Tip>
   **Recommended Configuration:** The SDK has been primarily tested on a GMKtec NucBox EVO-X2 with AMD Ryzen AI MAX+ 395 w/ Radeon 8060S (or comparable) with 128GB RAM, using the Gemma-4-E4B-it-GGUF LLM running on the iGPU (the model with GAIA's recorded eval baseline; `gaia init` may install a larger default on this hardware).
@@ -77,8 +77,8 @@ For manual installation or development, follow the steps below to install uv. Le
 
     After installing NVM, **restart PowerShell**, then install Node.js:
     ```powershell
-    nvm install 20.20.0
-    nvm use 20.20.0
+    nvm install 26.15.1
+    nvm use 26.15.1
     ```
 
     Verify installation:
@@ -132,9 +132,9 @@ For manual installation or development, follow the steps below to install uv. Le
 
     Install Node.js:
     ```bash
-    nvm install 20.20.0
-    nvm use 20.20.0
-    nvm alias default 20.20.0
+    nvm install 26.15.1
+    nvm use 26.15.1
+    nvm alias default 26.15.1
     ```
 
     Verify installation:

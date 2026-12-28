@@ -120,6 +120,16 @@ TEST(ThinkTags, ATagSplitAcrossTheFirstChunksIsStillATag) {
     EXPECT_EQ(held, "");
 }
 
+TEST(ThinkTags, PiecesKeepTheOrderTheyWereWrittenIn) {
+    bool inThink = true;
+    std::string held;
+    const auto parts = splitThinkTags("end of plan</think>Answer<think>again", inThink, held);
+    using Piece = std::pair<bool, std::string>;
+    EXPECT_EQ(parts.pieces, (std::vector<Piece>{{true, "end of plan"}, {false, "Answer"}, {true, "again"}}));
+    EXPECT_EQ(parts.inside, "end of planagain");
+    EXPECT_EQ(parts.outside, "Answer");
+}
+
 // The live reader still takes a later <think> as reasoning, as the Python agent's stream and the TUI do;
 // stripReasoning, which decides the stored answer, does not.
 TEST(ThinkTags, AnUnclosedTagKeepsTheRestInside) {

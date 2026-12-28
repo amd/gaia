@@ -41,6 +41,7 @@ from gaia.mcp.servers.agent_ui_control import (
     remote_token,
 )
 from gaia.ports import AGENT_UI_PORT
+from gaia.this_pc import DIRECT, proxies_for
 from gaia.ui.api_token import UITokenError, auth_headers
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
@@ -175,6 +176,7 @@ def _api(
 #: Indexing a large PDF takes minutes; a shorter wait made the driver retry,
 #: and every retry re-embedded the document from scratch.
 INDEX_DOCUMENT_TIMEOUT_S = 900
+INDEX_DOCUMENT_POLL_S = 1.0
 
 
 #: Longest card text a transcript carries; a full 100-item list fits.
@@ -247,7 +249,12 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
 
     try:
         r = requests.post(
-            url, json=payload, stream=True, timeout=180, headers=auth_headers()
+            url,
+            json=payload,
+            stream=True,
+            timeout=180,
+            headers=auth_headers(),
+            proxies=proxies_for(url),
         )
         r.raise_for_status()
     except requests.exceptions.ConnectionError as e:
@@ -467,9 +474,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         url = f"{backend_url}/api/sessions/{_seg(session_id)}"
         try:
             r = requests.delete(
-                url,
-                timeout=30,
-                headers=auth_headers(),
+                url, timeout=30, headers=auth_headers(), proxies=proxies_for(url)
             )
             r.raise_for_status()
             return {"deleted": True, "session_id": session_id}
@@ -586,7 +591,8 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         offered) and expires_in_s. Also current_step, elapsed_s and outcome
         ("completed", "cancelled", "error", "disconnected") once idle.
 
-        A turn started in the browser is attached to and reported too.
+        A turn started in the browser is attached to and reported too. An
+        unknown session_id is an error.
         """
         return turns.status(session_id)
 
@@ -713,7 +719,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     def set_model_server(
         mode: str, base_url: str = "", api_key: str = ""
     ) -> Dict[str, Any]:
-        """Switch which Lemonade Server GAIA uses (Settings > Model server).
+        """Switch which Lemonade Server GAIA uses (Settings > Advanced > Model server).
 
         Args:
             mode: "gaia" for GAIA's own server, or "external" for yours.
@@ -752,6 +758,30 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             timeout=INDEX_DOCUMENT_TIMEOUT_S,
             json={"filepath": filepath},
         )
+        # The server answers early for a file that takes a while; callers ask
+        # about it next, so wait for the outcome.
+        deadline = time.monotonic() + INDEX_DOCUMENT_TIMEOUT_S
+        while result.get("indexing_status") in ("pending", "indexing"):
+            if time.monotonic() > deadline:
+                result["error"] = (
+                    f"{filepath} was still being read after "
+                    f"{INDEX_DOCUMENT_TIMEOUT_S} s. It carries on in the "
+                    "background; list_documents shows when it is complete."
+                )
+                break
+            time.sleep(INDEX_DOCUMENT_POLL_S)
+            listed = _api(backend_url, "get", "/documents")
+            if listed.get("status") == "error":
+                return listed
+            row = next(
+                (d for d in listed["documents"] if d["id"] == result["id"]), None
+            )
+            if row is None:
+                return {
+                    "status": "error",
+                    "detail": f"{filepath} was removed while it was being read.",
+                }
+            result = row
         # If a session was specified, link the newly-indexed document to it so
         # the agent sees it as a session document (not just a library document).
         # Use POST /sessions/{id}/documents (attach_document endpoint) which
@@ -1170,7 +1200,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         base = None
         for port in dev_ports:
             try:
-                r = requests.get(f"http://localhost:{port}/", timeout=2)
+                r = requests.get(f"http://localhost:{port}/", timeout=2, proxies=DIRECT)
                 if r.status_code == 200:
                     base = f"http://localhost:{port}"
                     break

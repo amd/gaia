@@ -34,6 +34,7 @@ import logging
 import os
 import random
 import ssl
+import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -279,7 +280,7 @@ def classify_http_failure(status: Optional[int], body: str = "") -> Optional[str
     safe to log.
 
     * A context-window overflow or content-filter rejection is never retried,
-      whatever status it wears.
+      whatever status it wears, nor is an account that is out of credit.
     * The KV cache running out under requests sharing it is retried: it
       clears once the other request ends.
     * 408, 429, 502, 503 and 504 are retried.
@@ -293,12 +294,15 @@ def classify_http_failure(status: Optional[int], body: str = "") -> Optional[str
     from gaia.llm.lemonade_client import (
         is_context_overflow_error,
         is_kv_cache_shared_error,
+        provider_out_of_credit,
     )
 
     text = (body or "").lower()
     if text and is_kv_cache_shared_error(body):
         return KV_CACHE_SHARED_REASON
     if text and is_context_overflow_error(body):
+        return None
+    if provider_out_of_credit(status, body):
         return None
     dropped = any(phrase in text for phrase in _CONNECTION_DROP_PHRASES)
     transient = dropped or any(phrase in text for phrase in _TRANSIENT_PHRASES)
@@ -323,20 +327,18 @@ def classify_http_failure(status: Optional[int], body: str = "") -> Optional[str
 
 
 def _httpx_transport_errors() -> tuple:
-    """httpx transport exceptions, for SDKs that let them escape mid-stream."""
+    """httpx transport exceptions, for SDKs that let them escape mid-stream.
+
+    Only from modules already loaded: no other can have raised one, and httpx
+    is slow to import.
+    """
     found = []
     for name in ("httpx", "httpx2"):
-        try:
-            module = __import__(name)
-        except ImportError:
-            continue
-        error = getattr(module, "TransportError", None)
+        error = getattr(sys.modules.get(name), "TransportError", None)
         if isinstance(error, type):
             found.append(error)
     return tuple(found)
 
-
-_HTTPX_TRANSPORT_ERRORS = _httpx_transport_errors()
 
 #: Attribute a raise site sets to pre-classify an exception whose response body
 #: it is about to discard (see :func:`tag_http_failure`).
@@ -534,7 +536,7 @@ def classify_exception(error: BaseException) -> Optional[str]:
         return classify_http_failure(
             _cloud_error_status(error), _error_body_text(error)
         )
-    if _HTTPX_TRANSPORT_ERRORS and isinstance(error, _HTTPX_TRANSPORT_ERRORS):
+    if isinstance(error, _httpx_transport_errors()):
         name = type(error).__name__
         if name == "UnsupportedProtocol":
             return None
@@ -714,6 +716,21 @@ def model_retry_notices(
 def current_cancel_check() -> Optional[Callable[[], bool]]:
     """The Stop hook installed by :func:`model_retry_notices`, if any."""
     return _retry_cancelled.get()
+
+
+@contextmanager
+def cancel_retries_when(stopped: Optional[Callable[[], bool]]) -> Iterator[None]:
+    """Let a nested request add a Stop signal without replacing the turn's."""
+    if stopped is None:
+        yield
+        return
+    parent = current_cancel_check()
+    check = (lambda: stopped() or parent()) if parent else stopped
+    token = _retry_cancelled.set(check)
+    try:
+        yield
+    finally:
+        _retry_cancelled.reset(token)
 
 
 def current_retry_listener() -> Optional[Callable[[RetryNotice], None]]:

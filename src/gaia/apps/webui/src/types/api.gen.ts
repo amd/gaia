@@ -11,6 +11,9 @@ export interface ApiSchemas {
   ActivationRequest: ActivationRequest;
   ActivationSaved: ActivationSaved;
   ActiveModelResponse: ActiveModelResponse;
+  ActiveRunActivity: ActiveRunActivity;
+  ActiveRunAsk: ActiveRunAsk;
+  ActiveRunStep: ActiveRunStep;
   ActiveRunsResponse: ActiveRunsResponse;
   ActiveSkill: ActiveSkill;
   AddProviderRequest: AddProviderRequest;
@@ -28,11 +31,16 @@ export interface ApiSchemas {
   ArtifactContent: ArtifactContent;
   ArtifactItem: ArtifactItem;
   ArtifactList: ArtifactList;
+  ArtifactPreview: ArtifactPreview;
+  ArtifactPreviews: ArtifactPreviews;
   ArtifactSave: ArtifactSave;
   ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
+  AutomationDeliveryList: AutomationDeliveryList;
+  AutomationDeliveryRow: AutomationDeliveryRow;
   AutomationList: AutomationList;
+  AutomationOrigin: AutomationOrigin;
   AutomationRow: AutomationRow;
   BackendOption: BackendOption;
   Body_upload_document_blob_api_documents_upload_post: BodyUploadDocumentBlobApiDocumentsUploadPost;
@@ -87,6 +95,7 @@ export interface ApiSchemas {
   CustomModelRequest: CustomModelRequest;
   CustomModelVariant: CustomModelVariant;
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
+  DeliveryMarked: DeliveryMarked;
   DeviceAccessStatus: DeviceAccessStatus;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
@@ -197,6 +206,7 @@ export interface ApiSchemas {
   LogReadResponse: LogReadResponse;
   LogSourceInfo: LogSourceInfo;
   LogSourcesResponse: LogSourcesResponse;
+  LostModel: LostModel;
   MCPServerStatus: MCPServerStatus;
   MCPStatusResponse: MCPStatusResponse;
   MarkdownExportResponse: MarkdownExportResponse;
@@ -209,6 +219,7 @@ export interface ApiSchemas {
   MemoryConversationTurn: MemoryConversationTurn;
   MemoryEmbeddingCoverage: MemoryEmbeddingCoverage;
   MemoryEntity: MemoryEntity;
+  MemoryForgetSuggestion: MemoryForgetSuggestion;
   MemoryHealthResponse: MemoryHealthResponse;
   MemoryKnowledgeItem: MemoryKnowledgeItem;
   MemoryKnowledgePage: MemoryKnowledgePage;
@@ -462,9 +473,12 @@ export interface ActiveModelResponse {
   downloaded: boolean | null;
   inference_description?: string | null;
   inference_remote?: boolean | null;
+  is_custom?: boolean;
   is_default: boolean;
   label: string | null;
+  lost: LostModel | null;
   model: string | null;
+  place?: ("local" | "cloud") | null;
   provider: string;
   provider_name: string | null;
   remote: boolean;
@@ -472,18 +486,68 @@ export interface ActiveModelResponse {
   [k: string]: unknown | undefined;
 }
 /**
+ * Why the active model is gone, worded for the user; the UI translates by code.
+ */
+export interface LostModel {
+  message: string;
+  name: string;
+  provider_name: string | null;
+  reason_code: "provider_gone" | "provider_gone_local_only" | "not_offered" | "not_found";
+  [k: string]: unknown | undefined;
+}
+/**
  * Whether last run's model was restored; ``retry`` is set only on a failure.
  */
 export interface ProviderRestoreNotice {
   message: string | null;
+  moved_from?: string | null;
+  moved_to?: string | null;
   retry?: boolean | null;
   status: "failed" | "none" | "restored" | "pending";
+  [k: string]: unknown | undefined;
+}
+/**
+ * How long a turn has run, and its step when known.
+ */
+export interface ActiveRunActivity {
+  ask?: ActiveRunAsk | null;
+  elapsed_ms: number;
+  step?: ActiveRunStep | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * What a paused turn wants from the user.
+ */
+export interface ActiveRunAsk {
+  model_title?: boolean | null;
+  narration?: string | null;
+  path_kind?: string | null;
+  question?: string | null;
+  tool?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * The step a turn is on, with what the chat's own live line needs to word it.
+ */
+export interface ActiveRunStep {
+  detail?: string | null;
+  kind: "thinking" | "writing" | "tool" | "status";
+  mcp_server?: string | null;
+  mcp_server_label?: string | null;
+  mcp_tool?: string | null;
+  model_title?: boolean | null;
+  narration?: string | null;
+  status?: string | null;
+  tool?: string | null;
   [k: string]: unknown | undefined;
 }
 /**
  * Chats with a turn in flight, those waiting in line, and those paused on the user.
  */
 export interface ActiveRunsResponse {
+  activity: {
+    [k: string]: ActiveRunActivity | undefined;
+  };
   awaiting_user: {
     [k: string]: "permission" | "question" | undefined;
   };
@@ -727,6 +791,20 @@ export interface ArtifactList {
   items: ArtifactItem[];
   session_id: string;
 }
+export interface ArtifactPreview {
+  path: string;
+  /**
+   * 'ok', or why there is no text.
+   */
+  status: string;
+  /**
+   * The file's first lines.
+   */
+  text?: string;
+}
+export interface ArtifactPreviews {
+  items: ArtifactPreview[];
+}
 export interface ArtifactSave {
   /**
    * The version the edit started from; a mismatch is a 409.
@@ -753,12 +831,29 @@ export interface AuthorizeRequest {
   grant_agents?: string[];
   scopes?: string[];
 }
+export interface AutomationDeliveryList {
+  deliveries: AutomationDeliveryRow[];
+  [k: string]: unknown | undefined;
+}
 /**
- * Every automation; ``delivers`` is null when Discord's state can't be read.
+ * One message an automation delivered in the app.
  */
+export interface AutomationDeliveryRow {
+  announced: boolean;
+  delivered_at: number;
+  due_at: number;
+  failed: boolean;
+  id: string;
+  kind: string;
+  late: boolean;
+  name: string;
+  read: boolean;
+  session_id: string | null;
+  text: string;
+  [k: string]: unknown | undefined;
+}
 export interface AutomationList {
   automations: AutomationRow[];
-  delivers: boolean | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -781,6 +876,15 @@ export interface AutomationRow {
   runs: number;
   say: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * The automation a message came from, and when it was due (epoch seconds).
+ */
+export interface AutomationOrigin {
+  due_at: number;
+  kind: string;
+  late: boolean;
+  name: string;
 }
 /**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.
@@ -873,6 +977,7 @@ export interface ChatFileChange {
   path: string;
   too_large: boolean;
   truncated: boolean;
+  turn_start?: ("restore" | "remove") | null;
   unified: string;
   [k: string]: unknown | undefined;
 }
@@ -901,6 +1006,7 @@ export interface ChatRequest {
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | null;
+  replace_from?: number | null;
   session_id: string;
   stream?: boolean;
 }
@@ -1191,7 +1297,7 @@ export interface ConnectorUnavailable {
 export interface ConnectorTestResponse {
   detail: string;
   ok: boolean;
-  reason?: ("timeout" | "disabled") | null;
+  reason?: ("timeout" | "disabled" | "settings_changed") | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -1437,6 +1543,13 @@ export interface DefaultPermissionModeResponse {
   [k: string]: unknown | undefined;
 }
 /**
+ * ``first`` is false when it was marked before, e.g. by another window.
+ */
+export interface DeliveryMarked {
+  first: boolean;
+  [k: string]: unknown | undefined;
+}
+/**
  * What the PC shows about access from the home network. Carries no secret.
  */
 export interface DeviceAccessStatus {
@@ -1613,6 +1726,7 @@ export interface DiscoveryCommitItem {
 export interface DiskShort {
   free_gb: number;
   free_up_gb: number;
+  model?: string | null;
   need_gb: number;
   path: string;
 }
@@ -2272,6 +2386,9 @@ export interface InstallRequest {
   version?: string | null;
 }
 export interface InternetRequest {
+  /**
+   * False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.
+   */
   on: boolean;
 }
 /**
@@ -2648,6 +2765,15 @@ export interface MemoryEntity {
   [k: string]: unknown | undefined;
 }
 /**
+ * An active, plain row to review before forgetting it separately.
+ */
+export interface MemoryForgetSuggestion {
+  content: string;
+  id: string;
+  revision: string;
+  [k: string]: unknown | undefined;
+}
+/**
  * The damaged memory file, or nulls when it is sound.
  */
 export interface MemoryHealthResponse {
@@ -2717,6 +2843,7 @@ export interface MemoryKnowledgeWriteResponse {
   knowledge_id: string;
   knowledge_ids?: string[] | null;
   status: "created" | "updated" | "deleted";
+  suggestions?: MemoryForgetSuggestion[] | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -2906,14 +3033,17 @@ export interface MessageListResponse {
 export interface MessageResponse {
   agent_program?: string | null;
   agent_steps?: AgentStepResponse[] | null;
+  automation?: AutomationOrigin | null;
   content: string;
   created_at: string;
   failed?: boolean;
   failure?: string | null;
   id: number;
   library_notices?: string[] | null;
+  no_answer?: boolean;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
+  retry_of?: number | null;
   retryable?: boolean | null;
   role: string;
   session_id: string;
@@ -3309,6 +3439,7 @@ export interface ProviderActiveView {
   is_default: boolean;
   label: string | null;
   model: string | null;
+  place?: ("local" | "cloud") | null;
   provider: string;
   provider_name: string | null;
   remote: boolean;
@@ -3413,6 +3544,7 @@ export interface ProviderModelEntry {
   npu_problems?: ProviderNpuProblem[] | null;
   placement?: ProviderPlacement | null;
   price: PriceCard | null;
+  provider_missing?: boolean;
   rank: number | null;
   recipe: string | null;
   size_gb: number | null;
@@ -3442,6 +3574,7 @@ export interface ProviderModelsResponse {
   blocked?: boolean | null;
   blocked_reason?: string | null;
   capacity_error?: string | null;
+  capacity_gb?: number | null;
   memory_gb?: number | null;
   memory_source?: string | null;
   models: ProviderModelEntry[];
@@ -3721,6 +3854,7 @@ export interface UntrackedWork {
   kind: string;
   may_write?: boolean | null;
   paths: string[];
+  uncertain?: boolean | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -3738,12 +3872,21 @@ export interface SessionDetachResponse {
   [k: string]: unknown | undefined;
 }
 /**
- * The folders this chat may touch and whether it may use the internet.
+ * This chat's folder permissions and Internet filter settings.
  */
 export interface SessionEnvironment {
+  /**
+   * Whether GAIA enforces this chat's folder scope.
+   */
   enforced: boolean;
   folders: ScopeEntry[];
+  /**
+   * Saved switch position. False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.
+   */
   internet: boolean;
+  /**
+   * True when GAIA manages the Internet filter for this chat, even when internet is on. False means the agent uses its own network rules. This flag does not guarantee network isolation.
+   */
   internet_enforced: boolean;
   removed: string[];
   session_id: string;
@@ -3774,6 +3917,9 @@ export interface SessionResponse {
   device?: string;
   document_ids?: string[];
   effective_model?: string | null;
+  icon?: string;
+  icon_hue?: string;
+  icon_is_custom?: boolean;
   id: string;
   inference_description?: string | null;
   inference_provider?: string | null;
@@ -3861,7 +4007,7 @@ export interface SettingsUpdateRequest {
    */
   agent_mode?: string | null;
   /**
-   * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.
+   * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to an empty string to clear the override. Null leaves it unchanged.
    */
   custom_model?: string | null;
   /**
@@ -3873,7 +4019,7 @@ export interface SettingsUpdateRequest {
    */
   developer_coder_model?: string | null;
   /**
-   * Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
+   * Developer mode lets GAIA work on its own source through its engineering skill and tools. It requires the native GAIA agent, its Python engineering service and a DeepSeek chat model served by Fireworks. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
    */
   developer_mode?: boolean | null;
   /**
@@ -3881,11 +4027,15 @@ export interface SettingsUpdateRequest {
    */
   dynamic_tools?: boolean | null;
   /**
+   * Only clear the override if this exact custom model ID is still set.
+   */
+  expected_custom_model?: string | null;
+  /**
    * Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.
    */
   feature_tier?: ("" | "full" | "compact") | null;
   /**
-   * Which program is the GAIA agent: gaiacpp (the native C++ agent, the default) or gaiapy (the full-featured Python agent). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
+   * The native GAIA agent (gaiacpp). The legacy gaiapy name is accepted as an alias. Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
    */
   flagship_agent?: ("gaiapy" | "gaiacpp") | null;
   /**
@@ -3946,6 +4096,10 @@ export interface SetupCatalogEntry {
   skipped: boolean;
   source: string | null;
   support: ("verified" | "untested") | null;
+  /**
+   * Fits the device but leaves other apps less memory than GAIA reserves.
+   */
+  tight?: boolean;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4166,6 +4320,10 @@ export interface SetupPlanModel {
   skipped: boolean;
   source: string | null;
   support: ("verified" | "untested") | null;
+  /**
+   * Fits the device but leaves other apps less memory than GAIA reserves.
+   */
+  tight?: boolean;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4173,6 +4331,9 @@ export interface SetupPlanModel {
  */
 export interface SetupPlanResponse {
   backends: SetupBackend[];
+  /**
+   * Memory for models after reserving space for other apps, in decimal GB.
+   */
   capacity_gb: number | null;
   catalog: SetupCatalogEntry[];
   chat_model: SetupChatModel;
@@ -4181,6 +4342,7 @@ export interface SetupPlanResponse {
   disk: SetupDisk;
   disk_warning: string | null;
   download_gb: number | null;
+  left_for_apps_gb?: number | null;
   lemonade: SetupLemonade;
   memory_gb: number | null;
   memory_source: string | null;
@@ -4225,6 +4387,9 @@ export interface SetupProblemView {
  */
 export interface SetupRemoveModelResponse {
   backends: SetupBackend[];
+  /**
+   * Memory for models after reserving space for other apps, in decimal GB.
+   */
   capacity_gb: number | null;
   catalog: SetupCatalogEntry[];
   chat_model: SetupChatModel;
@@ -4234,6 +4399,7 @@ export interface SetupRemoveModelResponse {
   disk_warning: string | null;
   download_gb: number | null;
   freed_gb: number;
+  left_for_apps_gb?: number | null;
   lemonade: SetupLemonade;
   memory_gb: number | null;
   memory_source: string | null;
@@ -4607,7 +4773,7 @@ export interface SystemStatus {
   warm_up?: WarmUpStatus | null;
 }
 /**
- * Whether a new chat's first turn will find its prompt already read.
+ * Whether a new chat's local model is ready for its first turn.
  */
 export interface WarmUpStatus {
   cached_tokens?: number | null;
@@ -4648,12 +4814,14 @@ export interface ThinkingRequest {
  * ``always`` answers "allow" and grants this exact invocation for the rest of
  * the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
  * grant is kept for every chat, across restarts, instead
- * (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
- * answered, so a late click cannot approve a newer prompt.
+ * (``gaia.ui.saved_grants``). ``changes`` picks the wider "changes to files
+ * in the folder" where a prompt also offers it. ``confirm_id`` echoes the
+ * prompt being answered, so a late click cannot approve a newer prompt.
  */
 export interface ToolConfirmRequest {
   always?: boolean;
   approved: boolean;
+  changes?: boolean;
   confirm_id?: string | null;
   everywhere?: boolean;
   session_id: string;
@@ -4703,6 +4871,7 @@ export interface TurnFileChange {
   change: "edited" | "created" | "deleted" | "pending";
   path: string;
   tool: string | null;
+  turn_start?: ("restore" | "remove") | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4725,6 +4894,7 @@ export interface TurnDiff {
  */
 export interface UndoAllResult {
   incomplete: boolean;
+  kept_copies: string[];
   kept_folders: string[];
   removed: string[];
   restored: string[];
@@ -4734,15 +4904,20 @@ export interface UndoAllResult {
 }
 export interface UndoRequest {
   /**
-   * Undo even files changed after the turn, losing those changes.
+   * Undo even files changed after the turn. Those versions are saved.
    */
   force?: boolean;
+  /**
+   * For these recorded files only, restore the version from before the turn, or the chat, instead of the re-read one.
+   */
+  original_paths?: string[];
 }
 /**
  * What undoing the turn put back, removed, and could not account for.
  */
 export interface UndoResult {
   incomplete: boolean;
+  kept_copies: string[];
   kept_folders: string[];
   removed: string[];
   restored: string[];
@@ -4790,6 +4965,8 @@ export interface UpdateSessionRequest {
   agent_type?: string | null;
   device?: string | null;
   document_ids?: string[] | null;
+  icon?: string | null;
+  icon_hue?: string | null;
   mail_provider?: string | null;
   private?: boolean | null;
   system_prompt?: string | null;

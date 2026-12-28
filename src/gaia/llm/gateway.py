@@ -7,9 +7,10 @@ Lemonade >= 11.8 can register any OpenAI-compatible endpoint as a *cloud
 provider* and expose its models in its own ``/api/v1/models`` under a
 ``<provider>.`` namespace. Registering the AMD gateway that way means every
 GAIA agent can address a gateway model with no new LLM client — see
-``docs/guides/llm-gateway.mdx``. Claude models are the exception: they go to
-the gateway's Anthropic route directly (``GatewayClaudeProvider``), the only
-route that honours prompt caching.
+``docs/guides/llm-gateway.mdx``. Claude models are the exception in Python
+clients: they go to the gateway's Anthropic route directly
+(``GatewayClaudeProvider``), the only route that honours prompt caching.
+gaiacpp reaches them through Lemonade, uncached.
 
 **No API token is ever written to a GAIA file.** Tokens go straight to
 Lemonade's ``POST /api/v1/cloud/auth``, which holds them in process memory only.
@@ -61,6 +62,7 @@ from gaia.llm.surface_hints import (
     TUI_MODEL_SWITCH_HINT,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 from gaia.version import LEMONADE_MIN_VERSION
 
 log = get_logger(__name__)
@@ -92,7 +94,7 @@ DEFAULT_AUTH_HEADER_NAME = "Ocp-Apim-Subscription-Key"
 DEFAULT_AUTH_HEADER_PREFIX = ""
 
 # The gateway's Anthropic Messages route. Its OpenAI-style route, which
-# Lemonade calls, ignores cache_control, so Claude is sent here instead: this
+# Lemonade calls, ignores cache_control, so Python clients send Claude here: this
 # route serves a repeated prompt prefix from cache. Same host, same APIM key.
 GATEWAY_ANTHROPIC_ENV_VAR = "GAIA_GATEWAY_ANTHROPIC_BASE_URL"
 AMD_GATEWAY_ANTHROPIC_BASE_URL = "https://llm-api.amd.com/Anthropic"
@@ -816,6 +818,7 @@ class GatewayManager:
                 json=payload,
                 headers=self._headers(base_url),
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
         except requests.exceptions.RequestException as e:
             raise GatewayError(
@@ -925,7 +928,11 @@ class GatewayManager:
         )
         try:
             response = requests.get(
-                url, headers=headers, timeout=_PROBE_TIMEOUT, allow_redirects=False
+                url,
+                headers=headers,
+                timeout=_PROBE_TIMEOUT,
+                allow_redirects=False,
+                proxies=proxies_for(url),
             )
         except requests.exceptions.RequestException as e:
             raise GatewayError(

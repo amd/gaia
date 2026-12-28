@@ -318,7 +318,7 @@ describe('the model server is down', () => {
         // split, the UI template names the in-app remedy instead.
         const backend = 'Lemonade Server is not installed. Run `gaia init` to install it, or set LEMONADE_SERVER_PATH to an existing install.';
         const status = { start_instruction: backend, start_hint_key: 'not_installed', start_hint_params: {} };
-        expect(startHintText(tEn, status)).toBe('Lemonade Server is not installed. Open Settings > Setup and press Run setup again to install it, or point GAIA at an existing install in Settings.');
+        expect(startHintText(tEn, status)).toBe('Lemonade Server is not installed. Open Settings > Models > Setup and press Run setup again to install it, or point GAIA at an existing install in Settings.');
         const ar = startHintText(translator('ar'), status);
         expect(ar).toContain('خادم Lemonade غير مثبّت');
         expect(ar).not.toContain('gaia init');

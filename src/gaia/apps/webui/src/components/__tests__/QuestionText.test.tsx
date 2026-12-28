@@ -31,7 +31,7 @@ const card = (question: string) => ({
 });
 
 beforeEach(() => {
-    useChatStore.setState({ liveQuestions: { 'req-1': { sessionId: 'session-1', expiresAt: null } } });
+    useChatStore.setState({ liveQuestions: { 'req-1': { sessionId: 'session-1', openedAt: 0, expiresAt: null } } });
 });
 
 describe('QuestionText', () => {

@@ -19,14 +19,21 @@ import tempfile
 import uuid
 
 from gaia.env import child_env
+from gaia.rag.docx_math import equation_text
 from gaia.utils.process_tree import taskkill_exe
 
 logger = logging.getLogger(__name__)
 
 MAX_GROUP_DEPTH = 5
 
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_A14 = "{http://schemas.microsoft.com/office/drawing/2010/main}"
 
-def extract_images_from_slide(slide, slide_num: int) -> list[dict]:
+
+def extract_images_from_slide(
+    slide, slide_num: int, *, skipped_vectors: list[int] | None = None
+) -> list[dict]:
     """
     Extract embedded images from a PPTX slide.
 
@@ -71,7 +78,16 @@ def extract_images_from_slide(slide, slide_num: int) -> list[dict]:
             )
 
         except Exception as e:
-            # WMF/EMF metafiles, corrupt blobs, etc. — skip with warning.
+            # A renderer that lacks metafile support will skip the same picture
+            # every time. Other decode errors may clear on the next read.
+            if skipped_vectors is not None:
+                try:
+                    if shape.image.ext.lower() in {"wmf", "emf"}:
+                        skipped_vectors.append(slide_num)
+                except (AttributeError, OSError, ValueError) as kind_error:
+                    logger.debug(
+                        "Could not identify the skipped picture: %s", kind_error
+                    )
             logger.warning(
                 "Failed to extract image %d from slide %d: %s",
                 shape_index + 1,
@@ -105,7 +121,8 @@ def extract_text_from_slide(slide, slide_num: int) -> str:
     Extract all native text from a PPTX slide.
 
     Handles text frames, tables (formatted as markdown), and group shapes
-    (recursed up to :data:`MAX_GROUP_DEPTH` levels).
+    (recursed up to :data:`MAX_GROUP_DEPTH` levels). Equations are written on
+    one line (``(a+b)/c``, ``x^2``).
 
     Args:
         slide: A ``pptx.slide.Slide`` object.
@@ -117,6 +134,7 @@ def extract_text_from_slide(slide, slide_num: int) -> str:
     logger.debug("Extracting text from slide %d", slide_num)
     parts: list[str] = []
 
+    _expose_equations(slide)
     for shape in _iter_shapes(slide.shapes):
         # Table shapes — format as markdown
         if shape.has_table:
@@ -146,9 +164,10 @@ def extract_notes_from_slide(slide) -> str:
         if not slide.has_notes_slide:
             return ""
         notes_slide = slide.notes_slide
+        _expose_equations(notes_slide)
         if notes_slide and notes_slide.notes_text_frame:
             text = notes_slide.notes_text_frame.text
-            return text.strip() if text else ""
+            return text.replace("\v", "\n").strip() if text else ""
     except Exception as e:
         logger.debug("Could not extract notes from slide: %s", e)
     return ""
@@ -157,6 +176,28 @@ def extract_notes_from_slide(slide) -> str:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _expose_equations(slide) -> None:
+    """Rewrite the slide, or its notes, in memory so python-pptx sees its equations.
+
+    PowerPoint wraps the whole shape that holds an equation in
+    ``mc:AlternateContent``, next to a picture for older versions. python-pptx
+    ignores that wrapper, so the shape's ordinary text would be lost too.
+    """
+    for wrapper in list(slide.element.iter(f"{_MC}AlternateContent")):
+        choice = wrapper.find(f"{_MC}Choice")
+        # Leave ink, 3D models and so on hidden: python-pptx can't read them.
+        if choice is not None and next(choice.iter(f"{_A14}m"), None) is not None:
+            for shape in list(choice):
+                wrapper.addprevious(shape)
+            wrapper.getparent().remove(wrapper)
+    for math in list(slide.element.iter(f"{_A14}m")):
+        run = math.makeelement(f"{_A}r")
+        text = math.makeelement(f"{_A}t")
+        text.text = "\n".join(equation_text(child) for child in math)
+        run.append(text)
+        math.getparent().replace(math, run)
 
 
 def _iter_shapes(shapes, depth: int = 0):
@@ -183,7 +224,9 @@ def _iter_shapes(shapes, depth: int = 0):
 
 def _text_frame_to_str(text_frame) -> str:
     """Join paragraphs from a text frame, preserving line breaks."""
-    lines = [p.text.strip() for p in text_frame.paragraphs if p.text.strip()]
+    # python-pptx writes a line break (Shift+Enter) as a vertical tab.
+    paragraphs = (p.text.replace("\v", "\n").strip() for p in text_frame.paragraphs)
+    lines = [text for text in paragraphs if text]
     return "\n".join(lines)
 
 
@@ -191,7 +234,8 @@ def _table_to_markdown(table) -> str:
     """Convert a ``pptx.table.Table`` to a markdown table string."""
     rows = []
     for row in table.rows:
-        cells = [cell.text.strip().replace("|", "\\|") for cell in row.cells]
+        # On one line: a new line would end the row.
+        cells = [" ".join(cell.text.split()).replace("|", "\\|") for cell in row.cells]
         rows.append("| " + " | ".join(cells) + " |")
 
     if not rows:
