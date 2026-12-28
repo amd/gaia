@@ -395,7 +395,9 @@ in this example.
   For a short test outside the pane, bind the server to `127.0.0.1`, start
   it in the background, stop it after the check and keep the check's exit
   status. To keep it running, use your own terminal. Full access runs the
-  command as requested. If a shell command times out, GAIA can flag a
+  command as requested. Scripts such as `npm run dev:seed` still run. If your
+  `npm start` ends by itself, ask GAIA to run it as `timeout 120 npm start`.
+  If a shell command times out, GAIA can flag a
   possible server. Check which step was running before giving it more time.
   A timed-out check that may have started a server stops polling. The browser
   serves a page from its folder instead of opening a `file://` link.

@@ -15,6 +15,7 @@ namespace gaia {
 struct ServerMatch {
     std::string what;    // "Vite"; "" for none
     std::string folder;  // the folder it serves, "" when the line doesn't say
+    std::string start{};  // how to start it on 127.0.0.1 only; "" for its command with --host added
     explicit operator bool() const { return !what.empty(); }
 };
 

@@ -30,6 +30,8 @@ namespace fs = std::filesystem;
 using Names = std::set<std::string>;
 using Words = std::vector<std::string>;
 
+const char* const kHttpServer = "Python's http.server";
+const char* const kPackageScript = "a package dev script";
 constexpr int kMaxDepth = 4;  // sh -c inside sh -c
 constexpr std::uintmax_t kMaxScriptBytes = 256 * 1024;
 
@@ -46,13 +48,25 @@ std::string joined(const Words& words) {
     return out;
 }
 
-// Whether `w` is one of `names`, or a variant of it (dev:web, start-client) that doesn't end by itself.
-bool isScriptName(const std::string& w, const Names& names) {
-    for (const char* ends : {"build", "test", "lint", "stop", "install", "setup"}) {
-        if (w.find(ends) != std::string::npos) return false;
+// Whether a package script of this name usually serves: dev, or dev:web, whose every later part is one
+// a server's name has. dev:seed may well finish, and nothing could lift its refusal, so it runs.
+bool isDevScript(const std::string& script) {
+    static const Names scripts = {"dev", "start", "serve", "preview"};
+    static const Names variants = {  // SERVER_SCRIPT_PARTS in dev_servers.py
+        "admin", "all", "api", "app", "apps", "back", "backend", "client", "debug", "desktop", "dev",
+        "development", "docs", "electron", "front", "frontend", "host", "hot", "http", "https", "live",
+        "local", "mobile", "mock", "next", "open", "preview", "prod", "production", "proxy", "serve", "server",
+        "site", "ssr", "staging", "start", "static", "storybook", "ui", "vite", "watch", "web", "website",
+        "www"};
+    std::string name = detail::lowerAscii(script);
+    std::replace_if(name.begin(), name.end(), [](char c) { return c == ':' || c == '.' || c == '-' || c == '_'; }, ' ');
+    std::istringstream parts(name);
+    std::string part;
+    if (!(parts >> part) || !scripts.count(part)) return false;
+    while (parts >> part) {
+        if (!variants.count(part)) return false;
     }
-    const auto end = std::find_if_not(w.begin(), w.end(), isNameChar);
-    return names.count(std::string(w.begin(), end)) > 0;
+    return true;
 }
 
 bool isPython(const std::string& name) {
@@ -122,13 +136,16 @@ std::string serverNamed(const Words& words) {
     const auto has = [&](const char* w) { return std::find(args.begin(), args.end(), w) != args.end(); };
     if (std::any_of(args.begin(), args.end(), [&](const std::string& a) { return returns.count(a) > 0; })) return "";
     if ((name == "vite" || name == "gunicorn") && has("-v")) return "";
-    if (name == "http.server" || name == "simplehttpserver") return "Python's http.server";
+    if (name == "http.server" || name == "simplehttpserver") return kHttpServer;
     if (name == "vite" && !has("build") && !has("optimize") && (first.empty() || isFlag(first) || first == "dev" || first == "serve" || first == "preview")) return "Vite";
     if (name == "next" && (first == "dev" || first == "start")) return "Next.js";
     if (staticServers.count(name)) return "a static file server";
     if (name == "webpack" && (first == "serve" || first == "s")) return "webpack's dev server";
     if (name == "parcel" && !first.empty() && first != "build" && first != "help") return "Parcel";
-    if (name == "flask" && has("run")) return "Flask";
+    if (name == "flask") {
+        const size_t command = pastOptions(args, 0, {"-A", "--app", "-e", "--env-file"});
+        return command < args.size() && args[command] == "run" ? "Flask" : "";
+    }
     if (appServers.count(name) && !args.empty() && !(name == "gunicorn" && has("-D"))) return "an ASGI/WSGI server";
     if ((name == "manage.py" || name == "django-admin") && first == "runserver") return "Django's runserver";
     if (name == "php" && has("-S")) return "PHP's built-in server";
@@ -208,11 +225,19 @@ ServerMatch inStep(const Words& given, const std::string& input, const std::stri
     static const Names packageRunners = {"npm", "pnpm", "yarn", "bun"};
     static const Names binRunners = {"npx", "pnpx", "bunx", "uvx"};
     static const Names projectOptions = {"--prefix", "-C", "--cwd", "--dir", "--filter", "-F", "-w", "--workspace"};
-    static const Names devScripts = {"dev", "start", "serve", "preview"};
     Words words = unwrapped(given);
     if (words.empty() || depth > kMaxDepth) return {};
     const std::string name = detail::programName(words[0]);
-    if (isPython(name)) return inPython(words, input, cwd);
+    if (isPython(name)) {
+        ServerMatch found = inPython(words, input, cwd);
+        if (found.what == kHttpServer) {
+            // As the command wrote it: python3, or the one in a virtual environment.
+            const bool plain = words[0].find_first_of(" $`'\"\\") == std::string::npos;
+            // http.server listens on every interface unless told not to.
+            found.start = (plain ? words[0] : name) + " -m http.server PORT --bind 127.0.0.1";
+        }
+        return found;
+    }
     if (shells.count(name)) {
         for (size_t i = 1; i < words.size(); ++i) {
             if (!isFlag(words[i])) return {};  // a script file
@@ -236,13 +261,18 @@ ServerMatch inStep(const Words& given, const std::string& input, const std::stri
     if (name == "bundle" && words.size() > 1 && words[1] == "exec") return inStep(from(words, 2), input, cwd, posix, depth + 1);
     if (packageRunners.count(name)) {
         const std::string folder = option(words, {"--prefix", "-C", "--cwd", "--dir"});
+        // npm keeps an option to itself unless -- comes first, and passes on a second --.
+        const bool separated = std::find(words.begin(), words.end(), "--") != words.end();
+        const std::string hostOption = name == "npm" && !separated ? "COMMAND -- --host 127.0.0.1" : "";
         size_t at = pastOptions(words, 1, projectOptions);
         if (at < words.size() && (words[at] == "exec" || words[at] == "dlx" || words[at] == "x")) {
-            return inStep(from(words, pastOptions(words, at + 1, {"-p", "--package"})), input, cwd, posix, depth + 1);
+            ServerMatch found = inStep(from(words, pastOptions(words, at + 1, {"-p", "--package"})), input, cwd, posix, depth + 1);
+            if (found && found.start.empty()) found.start = hostOption;
+            return found;
         }
         const bool run = at < words.size() && (words[at] == "run" || words[at] == "run-script");
         if (run) at = pastOptions(words, at + 1, projectOptions);
-        if (at < words.size() && isScriptName(words[at], devScripts)) return {"a package dev script", folder};
+        if (at < words.size() && isDevScript(words[at])) return {kPackageScript, folder, hostOption};
         // `yarn vite` runs the program when no script has its name.
         if (!run && name != "npm" && at < words.size()) return {serverNamed(from(words, at)), folder};
         return {};
@@ -380,7 +410,7 @@ std::string serverInPython(const std::string& source) {
     static const std::map<std::string, std::string> calls = {
         {"uvicorn.run", "uvicorn.run()"}, {"waitress.serve", "waitress.serve()"},
         {"web.run_app", "aiohttp's run_app()"}, {"aiohttp.web.run_app", "aiohttp's run_app()"},
-        {"http.server.test", "Python's http.server"}};
+        {"http.server.test", kHttpServer}};
     static const Names waitingCalls = {"subprocess.run", "subprocess.call", "subprocess.check_call",
                                        "subprocess.check_output", "os.system"};
     // A server beside other work, or one that something stops, may end by itself.
@@ -444,22 +474,23 @@ bool announcesServer(const std::string& output) {
 std::string backgroundServerHint(const ServerMatch& server, bool posix) {
     if (!posix) return "Please ask the user to run the server in their own terminal bound to 127.0.0.1 "
                        "and stop it when done.";
-    // http.server listens on every interface unless told not to.
-    const std::string start = server.what == "Python's http.server"
-                                  ? "python -m http.server PORT --bind 127.0.0.1"
-                                  : "COMMAND --host 127.0.0.1";
-    const std::string npm = server.what == "a package dev script"
-                                ? "For npm scripts, add -- before the server options, as in npm run dev -- --host 127.0.0.1. "
-                                : "";
-    return npm + "For a quick check, start it, test it and stop it in one command: " + start +
+    const std::string start = server.start.empty() ? "COMMAND --host 127.0.0.1" : server.start;
+    return "For a quick check, start it, test it and stop it in one command: " + start +
            " >/dev/null 2>&1 & pid=$!; sleep 2; CHECK; status=$?; kill $pid; (exit $status) . " +
-           (start[0] == 'C' ? "If the server has no --host, use its own option for listening on 127.0.0.1 only. " : "") +
+           (start.find("--host") != std::string::npos
+                ? "If the server has no --host, use its own option for listening on 127.0.0.1 only, in the same place. "
+                : "") +
            "To keep it running, ask the user to run it in their own terminal.";
 }
 
 std::string serverRefusal(const ServerMatch& server, ServerPane pane, bool posix) {
-    std::string out = "Not run: this starts " + server.what +
-                      ", a server that never exits. Waiting for it would time out even on another port. ";
+    std::string out = "Not run: this starts " + server.what;
+    if (server.what != kPackageScript) {
+        out += ", a server that never exits. Waiting for it would time out even on another port. ";
+    } else {
+        out += ", which usually keeps running. Waiting for a server would time out even on another port. ";
+        if (posix) out += "If this script ends by itself, put `timeout 120` in front of the command. ";
+    }
     if (pane == ServerPane::Unavailable) return out + backgroundServerHint(server, posix);
     const nlohmann::json start = {{"action", "start"},
                                   {"project", server.folder.empty() ? "<the folder holding index.html>" : server.folder}};

@@ -10,20 +10,22 @@ turn hung for minutes and the folder was served to the whole network.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from gaia.agents.base.tools import get_tool_metadata
 from gaia.agents.tools import shell_tools
 from gaia.agents.tools.shell_tools import ShellToolsMixin
+from gaia.browser import dev_servers
 from gaia.browser.dev_servers import server_in_command, server_in_python
 
 # gaiacpp runs these too (cpp/tests/test_dev_servers.cpp).
+REPO = Path(__file__).resolve().parents[2]
 _SHARED = json.loads(
-    (
-        Path(__file__).resolve().parents[1] / "fixtures" / "dev_server_commands.json"
-    ).read_text(encoding="utf-8")
+    (REPO / "tests/fixtures/dev_server_commands.json").read_text(encoding="utf-8")
 )
 
 SHELL_SERVERS = [
@@ -119,6 +121,21 @@ def test_the_refusal_comes_before_the_approval_prompt(tmp_path):
         {"command": "npm run dev", "working_directory": str(tmp_path)},
     )
     assert refusal is not None and "dev_server" in refusal["error"]
+
+
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+def test_a_package_script_that_ends_has_a_way_to_run(platform, monkeypatch):
+    monkeypatch.setattr(dev_servers, "os", SimpleNamespace(name=platform))
+    found = dev_servers.server_in_command("npm start")
+    refusal = dev_servers.server_refusal(found.what, None, False)
+    assert "which usually keeps running" in refusal and "never exits" not in refusal
+    assert ("put `timeout 120` in front" in refusal) == (platform == "posix")
+
+
+def test_gaiacpp_knows_the_same_script_names():
+    source = (REPO / "cpp/agents/gaiacpp/dev_servers.cpp").read_text(encoding="utf-8")
+    listed = re.search(r"SERVER_SCRIPT_PARTS in dev_servers\.py(.*?)};", source, re.S)
+    assert tuple(re.findall(r'"(\w+)"', listed[1])) == dev_servers.SERVER_SCRIPT_PARTS
 
 
 def test_outside_gaia_desktop_the_refusal_says_to_ask_the_user(no_process, tmp_path):

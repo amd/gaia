@@ -204,16 +204,15 @@ TEST(DevServerTest, RefusesBeforeTheCardAndSaysWhatWorks) {
         const std::string error = refused.value("error", "");
         EXPECT_EQ(refused.value("executed", true), false) << refused.dump();
         EXPECT_EQ(rig.asked, 0) << command;
-        EXPECT_NE(error.find("never exits"), std::string::npos) << error;
+        const bool python = std::string(command).rfind("python", 0) == 0;
+        EXPECT_NE(error.find(python ? "never exits" : "usually keeps running"), std::string::npos) << error;
         EXPECT_NE(error.find("ask the user to run"), std::string::npos) << error;
         EXPECT_EQ(error.find("dev_server"), std::string::npos) << "no pane in this chat: " << error;
         EXPECT_NE(error.find("127.0.0.1"), std::string::npos) << error;
         EXPECT_NE(error.find("stop it"), std::string::npos) << error;
-        const bool python = std::string(command).rfind("python", 0) == 0;
         const std::string bound = python ? "http.server PORT --bind 127.0.0.1 >/dev/null 2>&1 & pid=$!"
-                                         : "COMMAND --host 127.0.0.1 >/dev/null 2>&1 & pid=$!";
+                                         : "COMMAND -- --host 127.0.0.1 >/dev/null 2>&1 & pid=$!";
         EXPECT_EQ(error.find(bound) != std::string::npos, !noBash()) << error;
-        EXPECT_EQ(error.find("npm run dev -- --host 127.0.0.1") != std::string::npos, !python && !noBash()) << error;
         EXPECT_EQ(error.find("pid=$!") != std::string::npos, !noBash()) << error;
         if (!noBash()) EXPECT_NE(error.find("status=$?; kill $pid; (exit $status)"), std::string::npos) << error;
     }
@@ -238,24 +237,70 @@ TEST(DevServerTest, TheSuggestedCommandEndsWithTheServerStopped) {
     EXPECT_EQ(ran.value("stdout", ""), "status 1\ngone\n") << line << ran.dump();
 }
 
+TEST(DevServerTest, TheHintStartsTheServerTheWayItsRunnerTakesOptions) {
+    const std::string own = "COMMAND --host 127.0.0.1", separated = "COMMAND -- --host 127.0.0.1";
+    const std::string module = " -m http.server PORT --bind 127.0.0.1";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"npm run dev", separated},
+        {"npm start", separated},
+        {"npm --prefix web run dev", separated},
+        {"npm exec vite", separated},
+        {"npm run dev -- --port 3000", own},
+        {"npm exec -- vite", own},
+        {"pnpm dev", own},
+        {"pnpm run dev", own},
+        {"yarn dev", own},
+        {"yarn vite", own},
+        {"bun run dev", own},
+        {"npx vite", own},
+        {"python -m http.server", "python" + module},
+        {"python3 -m http.server 8000", "python3" + module},
+        {"cd site && python3.12 -m http.server", "python3.12" + module},
+        {".venv/bin/python -m http.server", ".venv/bin/python" + module},
+        {"py -3 -m http.server", "py" + module},
+        {"'C:\\Program Files\\Python\\python.exe' -m http.server", "python" + module},
+        {"'C:\\Python312\\python.exe' -m http.server", "python" + module},
+    };
+    for (const auto& [command, start] : cases) {
+        std::string expected = "For a quick check, start it, test it and stop it in one command: " + start +
+            " >/dev/null 2>&1 & pid=$!; sleep 2; CHECK; status=$?; kill $pid; (exit $status) . ";
+        if (start == own || start == separated) {
+            expected += "If the server has no --host, use its own option for listening on 127.0.0.1 only, in the same place. ";
+        }
+        expected += "To keep it running, ask the user to run it in their own terminal.";
+        EXPECT_EQ(backgroundServerHint(serverInCommand(command, "")), expected) << command;
+    }
+}
+
+TEST(DevServerTest, APackageScriptThatEndsHasAWayToRun) {
+    const std::string refusal = serverRefusal(serverInCommand("npm start", ""), ServerPane::Unavailable, true);
+    EXPECT_EQ(refusal.rfind("Not run: this starts a package dev script, which usually keeps running. Waiting for a server "
+                            "would time out even on another port. If this script ends by itself, put `timeout 120` in "
+                            "front of the command. ", 0), 0u) << refusal;
+    EXPECT_FALSE(serverInCommand("timeout 120 npm start", ""));
+    // cmd.exe's timeout only waits.
+    const std::string native = serverRefusal(serverInCommand("npm start", ""), ServerPane::Unavailable, false);
+    EXPECT_EQ(native.find("timeout 120"), std::string::npos) << native;
+}
+
 TEST(DevServerTest, AProbeNeverWaitsOnAServerOrAsksForApproval) {
     Rig rig;
     const auto result = rig.agent->toolRegistry().executeTool("wait_for_condition",
         {{"command", "npm run dev"}, {"working_directory", rig.work.u8string()}, {"timeout", 2}});
     EXPECT_EQ(rig.asked, 0);
     EXPECT_FALSE(result.value("executed", true)) << result.dump();
-    EXPECT_NE(result.value("error", "").find("never exits"), std::string::npos) << result.dump();
+    EXPECT_NE(result.value("error", "").find("Not run: this starts"), std::string::npos) << result.dump();
 }
 
 TEST(DevServerTest, AHostCanSwitchFullAccessOnAndOffBetweenTurns) {
     Rig rig;
     rig.agent->setFullAccessCheck([] { return true; });
     const auto allowed = rig.run("npm run dev");
-    EXPECT_EQ(allowed.value("error", "").find("never exits"), std::string::npos) << allowed.dump();
+    EXPECT_EQ(allowed.value("error", "").find("Not run: this starts"), std::string::npos) << allowed.dump();
     EXPECT_EQ(rig.asked, 1);  // the test's confirmation callback refuses the command
     rig.agent->setFullAccessCheck([] { return false; });
     const auto refused = rig.run("npm run dev");
-    EXPECT_NE(refused.value("error", "").find("never exits"), std::string::npos) << refused.dump();
+    EXPECT_NE(refused.value("error", "").find("Not run: this starts"), std::string::npos) << refused.dump();
     EXPECT_EQ(rig.asked, 1);
 }
 
@@ -268,7 +313,7 @@ TEST(DevServerTest, TheAgentSeesTheRemedyOnItsNextStep) {
     const auto requests = rig.mock.receivedBodies();
     ASSERT_EQ(requests.size(), 2u) << result.dump();
     const auto refused = json::parse(requests[1])["messages"].back()["content"].get<std::string>();
-    EXPECT_NE(refused.find("never exits"), std::string::npos) << refused;
+    EXPECT_NE(refused.find("usually keeps running"), std::string::npos) << refused;
     EXPECT_NE(refused.find("127.0.0.1"), std::string::npos) << refused;
     EXPECT_EQ(rig.asked, 0);
 }
