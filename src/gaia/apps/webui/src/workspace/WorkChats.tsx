@@ -9,7 +9,13 @@ import type { WorkChatHits } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { useDesk } from './deskContext';
 import { SourceInfo, WorkList, matchTerms, when } from './WorkParts';
-import { chatRevision, stamp } from './workModel';
+import { chatRevision, stamp, type Sources } from './workModel';
+
+function matchRevision(index: Sources, hit: WorkChatHits['results'][number]) {
+    const revision = chatRevision(index, hit.session_id);
+    // Renaming an existing chat intentionally leaves its timestamp alone.
+    return hit.field === 'title' ? revision + '/' + index.chats.get(hit.session_id)?.title : revision;
+}
 
 export function useChatResults(filter = 'all') {
     const { active, query, index } = useDesk();
@@ -20,10 +26,14 @@ export function useChatResults(filter = 'all') {
     // Hide a stale excerpt and its jump target on the same render. Only
     // changes to a returned chat warrant another transcript search.
     const hits = page?.data.query === query && page.data.results.every((hit, i) =>
-        chatRevision(index, hit.session_id) === page.revisions[i]) ? page.data : undefined;
+        matchRevision(index, hit) === page.revisions[i]) ? page.data : undefined;
     // Recheck each page even if it was stale before it arrived.
     useEffect(() => {
         setFailed(false);
+        if (page && page.data.query !== query) {
+            setPage(undefined);
+            return;
+        }
         if (!query || hits) return;
         const abort = new AbortController();
         const timer = window.setTimeout(() => {
@@ -31,7 +41,7 @@ export function useChatResults(filter = 'all') {
             findWorkChats(query, abort.signal).then((data) => {
                 if (abort.signal.aborted) return;
                 if (data.query !== query) return setFailed(true);
-                setPage({ data, revisions: data.results.map(hit => chatRevision(before, hit.session_id)) });
+                setPage({ data, revisions: data.results.map(hit => matchRevision(before, hit)) });
             }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
         }, 200);
         return () => { window.clearTimeout(timer); abort.abort(); };
@@ -75,7 +85,7 @@ export function WorkChats() {
         {failed && <p role="alert">{t('work.searchFailed')}</p>}
         {loading && <p role="status" className="work-caption"><Search size={14} />{t('work.loading')}</p>}
         {truncated && <p className="work-hint">{t('work.narrow')}</p>}
-        <WorkList items={rows} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
+        {(!loading || rows.length > 0) && <WorkList items={rows} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
             {({ chat, input, draft, detail, jumpTo }) => {
                 const link = { id: chat.id, kind: 'chat', message_id: null } as const;
                 return <div key={chat.id} className="work-row">
@@ -92,6 +102,6 @@ export function WorkChats() {
                         onClick={() => navigate({ view: 'watch', source: link })}><Eye size={17} /></button>
                 </div>;
             }}
-        </WorkList>
+        </WorkList>}
     </>;
 }

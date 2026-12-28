@@ -1183,6 +1183,54 @@ test('search keeps a saved project when a linked chat is deleted', async ({ page
     expect(app.issues).toEqual([]);
 });
 
+test('clearing Chats starts a fresh search, even for the same words after zero hits', async ({ page }) => {
+    const source = chat(0, 'Cabin reservation');
+    const app = await desktop(page, { chats: [source] });
+    let calls = 0;
+    await page.route(u => u.pathname === '/api/my-work/chats/search', r =>
+        r.fulfill({ json: { query: 'Baker', truncated: false, results: ++calls === 1 ? [] : [{
+            session_id: source.id, title: source.title, field: 'message', message_id: 17,
+            snippet: { before: 'Meet at ', match: 'Baker', after: ' on Sunday' },
+        }] } }));
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Chats', exact: true }).click();
+    const search = panel.getByRole('searchbox');
+    await search.fill('Baker');
+    await expect.poll(() => calls).toBe(1);
+    await expect(panel.locator('.work-empty')).toBeVisible();
+    await search.fill('');
+    await expect(panel).toContainText(source.title);
+    app.chats[0].message_count++;
+    app.chats[0].title = 'Cabin with friends';
+    await expect(panel).toContainText('Cabin with friends', { timeout: 12_000 });
+    await search.fill('Baker');
+    await expect(panel).toContainText('Meet at Baker on Sunday');
+    expect(calls).toBe(2);
+    expect(app.issues).toEqual([]);
+});
+
+test('a renamed title-only match disappears even if the message count and date stay the same', async ({ page }) => {
+    const source = chat(0, 'Baker shuttle');
+    const app = await desktop(page, { chats: [source] });
+    let calls = 0;
+    await page.route(u => u.pathname === '/api/my-work/chats/search', r =>
+        r.fulfill({ json: { query: 'Baker', truncated: false, results: ++calls === 1 ? [{
+            session_id: source.id, title: 'Baker shuttle', field: 'title', message_id: null,
+            snippet: { before: '', match: 'Baker', after: ' shuttle' },
+        }] : [] } }));
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('searchbox').fill('Baker');
+    await expect.poll(() => calls).toBe(1);
+    await expect(panel.getByRole('region', { name: 'Chats' })).toContainText(source.title);
+    app.chats[0].title = 'Airport transfer';
+    await expect.poll(() => calls, { timeout: 12_000 }).toBe(2);
+    await expect(panel).toContainText('No matches in current work');
+    await expect(panel).not.toContainText('Airport transfer');
+    expect(app.issues).toEqual([]);
+});
+
 test('only a change to a matched chat invalidates its search excerpt and jump target', async ({ page }) => {
     const source = { ...chat(0, 'Travel plans'), message_count: 7 };
     const app = await desktop(page, { chats: [source, chat(1, 'Other')] });
