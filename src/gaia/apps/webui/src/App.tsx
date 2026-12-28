@@ -590,7 +590,7 @@ function App() {
     // ── Chats ───────────────────────────────────────────────────────────
     const [chatListState, setChatListState] = useState<ChatListState>('loading');
     // Keep the last server snapshot separate from optimistic edits in the store.
-    const previousList = useRef<Session[]>([]);
+    const previousList = useRef<Session[] | null>(null);
     /** The ids the server listed last time; a chat created here since is not yet among them. */
     const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
@@ -621,19 +621,27 @@ function App() {
                 failed(new Error('Timed out loading chats'));
             }, CHAT_LIST_TIMEOUT_MS);
             void api.listSessions(signal)
-                .then(({ sessions: list, total }) => {
+                .then(({ sessions: list, total, partial }) => {
                     if (signal.aborted) return;
                     failures = 0;
                     const store = useChatStore.getState();
                     // Never wipe a populated list on a transient empty reply.
                     if (loaded && !list.length && store.sessions.length) return verified(false);
-                    // Across pages a chat can move and appear twice. Wait for a
-                    // complete snapshot before suggesting any titles or files.
-                    const complete = list.length === total;
+                    // A moving list cannot resolve a startup link, confirm
+                    // deletion or relax privacy. Apply only tighter privacy
+                    // until a complete read reconciles the whole sidebar.
+                    if (partial || list.length !== total) {
+                        verified(false);
+                        const hidden = new Set(list.filter((s) => s.private).map((s) => s.id));
+                        if (store.sessions.some((s) => !s.private && hidden.has(s.id))) {
+                            setSessions(store.sessions.map((s) => hidden.has(s.id) ? { ...s, private: true } : s));
+                        }
+                        previousList.current = null;
+                        return;
+                    }
                     if (!loaded) setChatListState('ready');
                     loaded = true;
-                    // An unchanged poll can still complete a partial first snapshot.
-                    if (sameChatList(previousList.current, list)) return verified(complete);
+                    if (previousList.current && sameChatList(previousList.current, list)) return verified(true);
                     const ids = new Set(list.map((s) => s.id));
                     const openId = store.currentSessionId;
                     if (openId && listedIds.current.has(openId) && !ids.has(openId)) {
@@ -644,7 +652,7 @@ function App() {
                     listedIds.current = ids;
                     previousList.current = list;
                     setSessions(local.length ? [...local, ...list] : list);
-                    verified(complete);
+                    verified(true);
                     // Another window or the TUI switched models: re-read it, or the footer and picker go stale.
                     const picked = useModelStore.getState().active?.model;
                     if (picked && list.some((s) => s.effective_model && s.effective_model !== picked)) {

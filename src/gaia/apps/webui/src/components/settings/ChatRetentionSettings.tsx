@@ -45,7 +45,8 @@ export function ChatRetentionSettings() {
 
     // Deleted chats leave the sidebar now rather than at its next poll.
     const dropDeletedChats = async () => {
-        const { sessions } = await api.listSessions();
+        const { sessions, partial } = await api.listSessions();
+        if (partial) return; // Leave reconciliation to the next complete poll.
         const kept = new Set(sessions.map((s) => s.id));
         const { sessions: shown, removeSession } = useChatStore.getState();
         for (const s of shown) if (!kept.has(s.id)) removeSession(s.id);

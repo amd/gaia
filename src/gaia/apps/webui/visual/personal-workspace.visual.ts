@@ -154,6 +154,38 @@ test('a family file never flashes while the first chat list is late', async ({ p
     expect(app.issues).toEqual([]);
 });
 
+test('an older receipt can move between pages while I keep typing in its chat', async ({ page }) => {
+    const receipt = chat(0, 'Alpenglow receipt', 7);
+    const chats = Array.from({ length: 200 }, (_, i) => chat(i + 1, 'Client ' + (i + 1)));
+    const draft = 'Compare the two receipts';
+    const app = await desktop(page, { chats: [...chats, receipt], draft: [receipt.id, draft] });
+    await face(page, receipt.title).click();
+    const field = page.locator('.composer-input').first();
+    await expect(field).toHaveValue(draft);
+    await field.focus();
+    await field.press('End');
+    await field.pressSequentially(' from May');
+
+    // After the first page is read, activity in another window moves
+    // the last chat to the front. Page two repeats row 200 instead.
+    const lastPage = (url: URL) => url.pathname === '/api/sessions' && url.searchParams.get('offset') === '200';
+    await page.route(lastPage, async route => {
+        app.chats = [{ ...receipt, updated_at: ago(0) }, ...chats];
+        await route.fulfill({ json: { sessions: [chats[199]], total: 201 } });
+    }, { times: 1 });
+    const nextPage = () => page.waitForResponse(r => lastPage(new URL(r.url())), { timeout: 12_000 });
+    await nextPage();
+    // The next poll only runs after the previous one has settled.
+    await nextPage();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(draft + ' from May');
+    await field.pressSequentially(' first');
+    await expect(field).toHaveValue(draft + ' from May first');
+    await expect.poll(() => page.evaluate(id => localStorage.getItem('gaia:draft:chat:' + id), receipt.id))
+        .toBe(draft + ' from May first');
+    expect(app.issues).toEqual([]);
+});
+
 test('a slow save cannot discard later typing or silently close a project editor', async ({ page }) => {
     const hold = gate();
     const app = await desktop(page, { saveGate: hold.wait });

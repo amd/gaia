@@ -14,6 +14,7 @@ import App from '../App';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
+import { useWorkStore } from '../stores/workStore';
 import { chatDraftKey, readSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 import type { Session, StreamEvent } from '../types';
 
@@ -201,6 +202,88 @@ describe('the list poll, when the event stream missed the delete', () => {
 
     beforeEach(() => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    });
+
+    it('keeps the open chat and draft when a chat moves between pages mid-poll', async () => {
+        const key = chatDraftKey(OPEN.id);
+        writeSavedDraft(key, 'Ask about the receipt');
+        render(<App />);
+        await advance(500);
+        expect(screen.getByDisplayValue('Ask about the receipt')).toBeInTheDocument();
+
+        // A duplicate across pages left only two unique rows of three.
+        mocked.listSessions.mockResolvedValue({ sessions: [NEWER, OLDER], total: 3 });
+        await advance(5_100);
+        expect(useWorkStore.getState().sessionsReady).toBe(false);
+        expect(useChatStore.getState().currentSessionId).toBe(OPEN.id);
+        expect(readSavedDraft(key)).toBe('Ask about the receipt');
+        expect(screen.getByDisplayValue('Ask about the receipt')).toBeInTheDocument();
+
+        mocked.listSessions.mockResolvedValue({ sessions: [OPEN, NEWER, OLDER], total: 3 });
+        await advance(5_100);
+        expect(useWorkStore.getState().sessionsReady).toBe(true);
+        expect(useChatStore.getState().currentSessionId).toBe(OPEN.id);
+        expect(useChatStore.getState().sessions).toEqual([OPEN, NEWER, OLDER]);
+        expect(readSavedDraft(key)).toBe('Ask about the receipt');
+    });
+
+    it('applies privacy changes on a partial page and waits for a complete list to confirm deletion', async () => {
+        render(<App />);
+        await advance(500);
+        const partial = [{ ...NEWER, private: true }, OLDER];
+        mocked.listSessions.mockResolvedValue({ sessions: partial, total: 3 });
+        await advance(5_100);
+        expect(useChatStore.getState().sessions.find(s => s.id === NEWER.id)?.private).toBe(true);
+        expect(useChatStore.getState().currentSessionId).toBe(OPEN.id);
+        expect(useWorkStore.getState().sessionsReady).toBe(false);
+
+        // Same rows, but the server now confirms these are all the chats.
+        mocked.listSessions.mockResolvedValue({ sessions: partial, total: 2 });
+        await advance(5_100);
+        expect(useChatStore.getState().currentSessionId).toBe(NEWER.id);
+        expect(useChatStore.getState().sessions).toEqual(partial);
+        expect(useWorkStore.getState().sessionsReady).toBe(true);
+    });
+
+    it('never turns a newly private chat public on an incomplete read', async () => {
+        render(<App />);
+        await advance(500);
+        act(() => useChatStore.getState().updateSessionInList(OPEN.id, { private: true }));
+        mocked.listSessions.mockResolvedValue({ sessions: [OPEN, NEWER], total: 3 });
+        await advance(5_100);
+        expect(useChatStore.getState().sessions.find(s => s.id === OPEN.id)?.private).toBe(true);
+        expect(useWorkStore.getState().sessionsReady).toBe(false);
+    });
+
+    it.each(['link', 'last chat'])('waits for all pages before resolving a startup %s', async (source) => {
+        useChatStore.setState({ sessions: [], currentSessionId: null });
+        const target = { ...OPEN, id: '2676152b-4c2d-4b6e-af47-c790ffd3f2b7' };
+        if (source === 'link') window.history.replaceState(null, '', '/#2676152');
+        else localStorage.setItem('gaia:last-session', target.id);
+        mocked.listSessions.mockResolvedValueOnce({ sessions: [NEWER, OLDER], total: 3 });
+        mocked.listSessions.mockResolvedValue({ sessions: [target, NEWER, OLDER], total: 3 });
+        render(<App />);
+        await advance(500);
+        expect(useChatStore.getState().currentSessionId).toBeNull();
+        if (source === 'link') expect(window.location.hash).toBe('#2676152');
+        await advance(5_100);
+        expect(useChatStore.getState().currentSessionId).toBe(target.id);
+    });
+
+    it('keeps the open identity even if another refresh has already dropped the row', async () => {
+        render(<App />);
+        await advance(500);
+        const sessions = [NEWER, OLDER];
+        act(() => useChatStore.getState().setSessions(sessions));
+        mocked.listSessions.mockResolvedValue({ sessions, total: 2, partial: true });
+        await advance(5_100);
+        expect(useChatStore.getState().currentSessionId).toBe(OPEN.id);
+        expect(useWorkStore.getState().sessionsReady).toBe(false);
+
+        mocked.listSessions.mockResolvedValue({ sessions, total: 2 });
+        await advance(5_100);
+        expect(useChatStore.getState().currentSessionId).toBe(NEWER.id);
+        expect(useWorkStore.getState().sessionsReady).toBe(true);
     });
 
     it('closes the open chat once the server stops listing it', async () => {

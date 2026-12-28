@@ -232,7 +232,8 @@ export const useModelStore = create<ModelState>((set, get) => ({
         // Sessions name the model they run; refetch so the chip doesn't lag a poll behind.
         let sessions: Session[] | null = null;
         try {
-            sessions = (await api.listSessions()).sessions;
+            const refreshed = await api.listSessions();
+            if (!refreshed.partial) sessions = refreshed.sessions;
         } catch (err) {
             log.system.error('Could not refresh chats after a model switch; the next poll will', err);
         }
@@ -307,8 +308,8 @@ export async function syncModelAfterSettingChange(before?: string | null): Promi
         watchPickLoad(active.model, useModelStore.setState);
     }
     try {
-        const sessions = (await api.listSessions()).sessions;
-        if (sessions.length) useChatStore.getState().setSessions(sessions);
+        const { sessions, partial } = await api.listSessions();
+        if (!partial && sessions.length) useChatStore.getState().setSessions(sessions);
     } catch (err) {
         log.system.error('Could not refresh chats after a model setting change; the next poll will', err);
     }
