@@ -107,6 +107,10 @@ The first run may need time to download dependencies.
    repair branch in your fork and opens a draft against `amd/gaia:main`.
    Changed source or identity invalidates approval. After a lost response,
    retry the same submission. GAIA checks for the existing pull request.
+   If verification requirements changed during the interruption, choose
+   **Check for an existing PR** while signed in to the original account.
+   GAIA looks for the same branch and commit without sending code. If
+   there is no PR, run tests again and review the new submission.
 
 In this example, GAIA reproduced one failure on the original code. All 55
 checks passed on the proposed fix. **Start preview** lets you try the change
@@ -128,8 +132,9 @@ every private detail. Review the complete patch before publishing. The public
 account name and the no-reply address will be visible in Git history. Chat,
 background proposals and the self-tester have no publish tool.
 
-For changes to the mail service or its email tools, GAIA also checks a
-synthetic missing message in a separate process. The error and logs must
+Quick and full self-tests start with a missing message in a synthetic
+mailbox. GAIA repeats this check in a separate process for changes to the
+mail service or its email tools. The error and logs must
 omit the message ID. The failed read must leave the budget intact and allow
 the next message to be read. A failing privacy check blocks publication even
 when the generated tests pass. A change in verification requirements can
@@ -171,6 +176,9 @@ gaia engineering review FIX_ID
 gaia engineering verify FIX_ID
 gaia engineering publish FIX_ID
 ```
+
+Use `gaia engineering reconcile FIX_ID` for an interrupted submission after
+a verification upgrade. This only checks GitHub and updates the local status.
 
 For sensitive input, use `gaia engineering report -` and supply the description
 on standard input so it stays out of shell history. Use a fix ID from

@@ -141,6 +141,8 @@ def _public_status(record):
         result["reason"] = reason
     if can_correct(record):
         result["can_correct"] = True
+    if publication.needs_reconciliation(record):
+        result.update(needs_reconciliation=True, checks=[], scenes=[])
     return result
 
 
@@ -268,6 +270,11 @@ def stop_preview(request: Request):
 def submission(key: str, repairs=Depends(_repairs)):
     """Contact GitHub to check the account and show the exact proposed submission."""
     return publication.preview(repairs, key)
+
+
+@router.post("/repairs/{key}/reconcile")
+def reconcile(key: str, repairs=Depends(_repairs)):
+    return _public_status(publication.reconcile(repairs, key))
 
 
 @router.post("/repairs/{key}/publish")

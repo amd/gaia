@@ -17,6 +17,7 @@ export type Finding = { code: string; task: string; count: number };
 export type Run = { test_id: string; suite: Suite; status: string; checks: Check[]; scenes: Scene[]; fix_id?: string };
 export type Fix = {
     reason?: 'no_changes' | 'limit' | 'timeout' | 'source_or_privacy';
+    needs_reconciliation?: boolean;
     fix_id: string; status: string; finding: string; coder: string; automatic?: boolean; revision?: string;
     changed?: number; attempts?: number; duration_s?: number; checks?: Check[]; scenes?: Scene[]; pr?: string; can_correct?: boolean;
 };
@@ -84,6 +85,7 @@ export const developer = {
         return link.href;
     },
     submission: (id: string) => call<Submission>(fixPath(id, 'submission'), {}),
+    reconcile: (id: string) => call<Fix>(fixPath(id, 'reconcile'), {}),
     publish: (id: string, body: DeveloperPublish) => call<Fix>(fixPath(id, 'publish'), body),
     screenshot: async (kind: 'repairs' | 'tests', id: string, scene: string, signal: AbortSignal) => {
         const response = await fetch(endpoint('screens/' + [kind, id, scene].map(encodeURIComponent).join('/')), {

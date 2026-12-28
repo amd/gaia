@@ -66,6 +66,11 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
         const feedback = 'fixture-9057 Inbox triage listed a thread twice';
         let reported = false;
         let corrected = false;
+        let recovered = false;
+        const pendingId = 'd'.repeat(32);
+        const previousPR = 'https://github.com/amd/gaia/pull/123';
+        const pending = { ...repair, fix_id: pendingId, status: 'publishing', checks: [], needs_reconciliation: true };
+        const found = { ...repair, fix_id: pendingId, status: 'published', pr: previousPR };
         const previous = 'a'.repeat(40);
         const failed = {
             ...repair, revision: previous, status: 'failed_checks', automatic: true, can_correct: true,
@@ -84,7 +89,7 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
             if (req.method() === 'POST') posted.push(path);
             if (path === 'status') return route.fulfill({ json: {
                 readiness, proposals: { enabled: false, remaining: 2 }, findings: reported ? [finding] : [],
-                repairs: [corrected ? repair : failed], self_tests: [], preview: null,
+                repairs: [corrected ? repair : failed, recovered ? found : pending], self_tests: [], preview: null,
             } });
             if (path === 'feedback') {
                 expect(req.postDataJSON()).toEqual({ text: feedback });
@@ -100,6 +105,11 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
                 return route.fulfill({ json: repair });
             }
             if (path === 'repairs/' + key + '/submission') return route.fulfill({ json: review });
+            if (path === 'repairs/' + pendingId + '/reconcile') {
+                expect(req.postDataJSON()).toEqual({});
+                recovered = true;
+                return route.fulfill({ json: found });
+            }
             missing.push(path);
             return route.abort();
         });
@@ -142,7 +152,19 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
         await expect(submit).toBeEnabled();
         await panel.locator('.repair-form .btn-secondary').click();
         await expect(submit).toHaveCount(0);
-        expect(posted).toEqual(['feedback', 'repairs/' + key + '/correct', 'repairs/' + key + '/submission']);
+        await panel.locator('select').selectOption(pendingId);
+        await showPanel(page);
+        await inspectPanel(page);
+        const lookup = panel.locator('.repair-entry button');
+        await expect(lookup).toHaveCount(1);
+        await expect(panel.locator('pre')).toHaveCount(0);
+        await page.screenshot({ path: info.outputPath('recovery.png'), animations: 'disabled' });
+        await lookup.click();
+        await expect(panel.locator('.repair-entry a')).toHaveAttribute('href', previousPR);
+        expect(posted).toEqual([
+            'feedback', 'repairs/' + key + '/correct', 'repairs/' + key + '/submission',
+            'repairs/' + pendingId + '/reconcile',
+        ]);
         expect(consoleMessages.join('\n')).not.toContain('fixture-9057');
         expect(missing).toEqual([]);
     });

@@ -45,6 +45,7 @@ def test_locked_off_blocks_repairs_and_checks_before_a_store_exists(tmp_path):
         ["setup"],
         ["fix", "broken"],
         ["correct", "a" * 32],
+        ["reconcile", "b" * 32],
         ["benchmark", "--inbox", "a" * 32, "--allow-code"],
     ):
         result = subprocess.run(
@@ -66,6 +67,29 @@ def test_locked_off_blocks_repairs_and_checks_before_a_store_exists(tmp_path):
         assert result.returncode == 1
         assert "locked off" in result.stderr
     assert not root.exists()
+
+
+def test_reconcile_reports_a_previous_draft_without_publishing(
+    tmp_path, monkeypatch, capsys
+):
+    from gaia.engineering import publication
+
+    calls = []
+
+    def recover(repairs, key):
+        calls.append(key)
+        return dict(status="published", pr="https://github.com/amd/gaia/pull/123")
+
+    monkeypatch.setattr(publication, "reconcile", recover)
+    _review(
+        SimpleNamespace(
+            root=tmp_path,
+            fix_id="a" * 32,
+            engineering_action="reconcile",
+            developer_mode=True,
+        )
+    )
+    assert calls == ["a" * 32] and "pull/123" in capsys.readouterr().out
 
 
 def test_a_pipe_cannot_approve_a_paid_correction(tmp_path):

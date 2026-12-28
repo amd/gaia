@@ -124,6 +124,7 @@ def test_a_behavior_change_cannot_remove_or_weaken_the_existing_test(replacement
         dict(finding="source"),
         dict(coder="claude-code"),
         dict(committed=True),
+        dict(commit="a" * 40),
         dict(case="inbox"),
         dict(revision=None),
         dict(checks=[dict(suite="host", status="failed")]),

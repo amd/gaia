@@ -21,6 +21,12 @@ CASES = {
     "skills": "tests/unit/test_skills_consume.py",
 }
 UI_TEST = "src/components/settings/__tests__/DeveloperSettings.test.tsx"
+MAIL_READ_CONTRACT = (
+    "An independent mail check failed. When get_message returns None, "
+    "read_email must report a useful error without the message ID in any "
+    "diagnostic or log, charge no budget and accept a valid empty message next. "
+    "Check your error strings. Assert that the missing ID is absent."
+)
 
 
 @dataclass(frozen=True)

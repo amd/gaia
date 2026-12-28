@@ -56,6 +56,7 @@ def add_parser(subparsers) -> None:
     for action, help_text in (
         ("review", "Show the complete local patch"),
         ("verify", "Run the repair's focused tests in an isolated profile"),
+        ("reconcile", "Check GitHub for an interrupted submission after an upgrade"),
         (
             "correct",
             "Review a failed proposal, request one correction on Fireworks and retest",
@@ -248,6 +249,22 @@ def _review(args):
         EngineeringService(args.root, developer_mode=True), explicit=args.developer_mode
     )
     key = args.fix_id
+    if args.engineering_action == "reconcile":
+        result = publication.reconcile(repairs, key)
+        if result["status"] == "published":
+            print("Found the existing pull request.", result["pr"])
+        else:
+            print(
+                "No pull request found. Verify the fix and review it again before publishing."
+            )
+        return
+    if args.engineering_action in (
+        "verify",
+        "publish",
+    ) and publication.needs_reconciliation(repairs.get(key)):
+        raise ValueError(
+            "Checks have changed. Run gaia engineering reconcile FIX_ID to look for the previous submission."
+        )
     if args.engineering_action == "correct":
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise PermissionError(
@@ -361,7 +378,13 @@ def run(args) -> None:
             raise SystemExit(1)
         return
 
-    if args.engineering_action in ("review", "verify", "correct", "publish"):
+    if args.engineering_action in (
+        "review",
+        "verify",
+        "correct",
+        "publish",
+        "reconcile",
+    ):
         _review(args)
         return
 

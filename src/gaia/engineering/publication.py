@@ -19,7 +19,7 @@ from gaia.engineering.candidate import SHA, current
 from gaia.engineering.checks import VERIFICATION_VERSION
 from gaia.engineering.findings import AREAS, REPRODUCTIONS, SYMPTOMS, Finding
 from gaia.engineering.privacy import check_public
-from gaia.engineering.repository import OFFICIAL_REMOTE, repository_lock
+from gaia.engineering.repository import OFFICIAL_REMOTE, repair_branch, repository_lock
 from gaia.llm.local_only import assert_provider_permitted
 
 URL = re.compile(r"https://github\.com/amd/gaia/pull/[1-9][0-9]*")
@@ -128,6 +128,7 @@ def preview(repairs, key: str) -> dict:
         remote=f"https://github.com/{owner.login}/gaia.git",
         target="amd/gaia:main",
         branch=candidate.branch,
+        verification_version=VERIFICATION_VERSION,
         title=title,
         body=body,
         draft=True,
@@ -223,43 +224,115 @@ def _push(repo, review, commit):
         ) from exc
 
 
-def _pull_request(repairs, review, commit):
-    head = f"{review['author']}:{review['branch']}"
-    # Recover a successful create whose response was lost, never create a second PR.
+def _existing(head, commit, *, include_closed=False):
+    """Only a definite empty list means no PR was found for this branch."""
     rows = json.loads(
         preflight.github("api", f"repos/amd/gaia/pulls?state=all&head={head}&base=main")
     )
-    if rows:
-        if (
-            len(rows) != 1
-            or rows[0]["head"]["sha"] != commit
-            or rows[0]["state"] != "open"
-        ):
-            raise RuntimeError(
-                "The contribution branch already belongs to a different or closed pull request"
-            )
-        url = rows[0]["html_url"]
-    else:
-        _require(repairs)
-        url = preflight.github(
-            "pr",
-            "create",
-            "--draft",
-            "--repo",
-            "amd/gaia",
-            "--base",
-            "main",
-            "--head",
-            head,
-            "--title",
-            review["title"],
-            "--body",
-            review["body"],
-            timeout=60,
-        )
+    if rows == []:
+        return None
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RuntimeError("Cannot confirm the contribution branch")
+    row = rows[0]
+    states = ("open", "closed") if include_closed else ("open",)
+    if (
+        not isinstance(row.get("head"), dict)
+        or row["head"].get("sha") != commit
+        or row.get("state") not in states
+        or not isinstance(row.get("html_url"), str)
+        or not URL.fullmatch(row["html_url"])
+    ):
+        raise RuntimeError("The pull request does not match the pending contribution")
+    return row["html_url"]
+
+
+def _pull_request(repairs, review, commit):
+    head = f"{review['author']}:{review['branch']}"
+    if url := _existing(head, commit):
+        return url
+    _require(repairs)
+    url = preflight.github(
+        "pr",
+        "create",
+        "--draft",
+        "--repo",
+        "amd/gaia",
+        "--base",
+        "main",
+        "--head",
+        head,
+        "--title",
+        review["title"],
+        "--body",
+        review["body"],
+        timeout=60,
+    )
     if not URL.fullmatch(url):
         raise RuntimeError("Could not confirm the GitHub pull request")
     return url
+
+
+def needs_reconciliation(record: dict) -> bool:
+    return (
+        record.get("status") == "publishing"
+        and record.get("verification_version") != VERIFICATION_VERSION
+    )
+
+
+def reconcile(repairs, key: str) -> dict:
+    """Read GitHub after an interrupted publication. Never push or create a PR."""
+    _require(repairs)
+    with repository_lock(repairs.path(key).with_suffix(".lock")):
+        record = repairs.get(key)
+        if not needs_reconciliation(record):
+            raise ValueError(
+                "No interrupted contribution needs a check after an upgrade"
+            )
+        # The worktree might have changed. Identify the original owner,
+        # branch and tree from the pinned commit, without sending a patch.
+        repo = repairs.service.repository
+        repo._check_repo()
+        owner = preflight.account()
+        commit = record.get("commit")
+        metadata = repo.git(
+            "--git-dir",
+            str(repo.repo),
+            "show",
+            "-s",
+            "--format=%H%n%an%n%ae%n%cn%n%ce%n%T%n%P",
+            f"refs/gaia/submissions/{key}",
+            extra_env=_GIT_ENV,
+        )
+        if metadata.splitlines() != [
+            commit,
+            owner.login,
+            owner.email,
+            owner.login,
+            owner.email,
+            record["revision"],
+            record["base"],
+        ]:
+            raise PermissionError(
+                "Use the GitHub account that approved this contribution"
+            )
+        _require(repairs)
+        existing = _existing(
+            f"{owner.login}:{repair_branch(key)}", commit, include_closed=True
+        )
+        _require(repairs)
+        if existing:
+            return repairs.save(record, status="published", pr=existing)
+        # Keep the exact commit, branch and timestamp in case GitHub already
+        # accepted the push. Any later publication requires fresh consent.
+        record.pop("approval", None)
+        return repairs.save(
+            record,
+            status="edited",
+            verified=None,
+            verification_version=None,
+            checks=[],
+            scenes=[],
+        )
 
 
 def publish(repairs, key: str, approval: str) -> dict:

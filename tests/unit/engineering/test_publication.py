@@ -450,7 +450,10 @@ def test_public_metadata_describes_the_fixed_scenario_without_personal_context()
         publication._description(record)
 
 
-def test_local_commit_and_single_draft_survive_lost_response(managed, destination):
+@pytest.mark.parametrize("upgraded", [False, True])
+def test_local_commit_and_single_draft_survive_lost_response(
+    managed, destination, upgraded
+):
     m, d = managed, destination
 
     def objects():
@@ -469,7 +472,18 @@ def test_local_commit_and_single_draft_survive_lost_response(managed, destinatio
     d.lose_response = True
     with pytest.raises(RuntimeError, match="response lost"):
         publication.publish(m.repairs, m.key, review["approval"])
-    result = publication.publish(m.repairs, m.key, review["approval"])
+    if upgraded:
+        m.repairs.save(
+            m.repairs.get(m.key), verification_version=checks.VERIFICATION_VERSION - 1
+        )
+        d.owner = "different-login"
+        with pytest.raises(PermissionError, match="account"):
+            publication.reconcile(m.repairs, m.key)
+        d.owner = "dev-example"
+        result = publication.reconcile(m.repairs, m.key)
+        assert len(d.pushed) == 1
+    else:
+        result = publication.publish(m.repairs, m.key, review["approval"])
     assert result["status"] == "published"
     assert result["pr"] == "https://github.com/amd/gaia/pull/123"
     assert publication.publish(m.repairs, m.key, review["approval"]) == result
@@ -506,6 +520,59 @@ def test_local_commit_and_single_draft_survive_lost_response(managed, destinatio
         "refs/heads/gaia/engineering-" + m.key,
         "refs/heads/main",
     ]
+
+
+def test_recover_an_upgraded_submission_with_no_draft(
+    managed, destination, monkeypatch
+):
+    m, d = managed, destination
+    original = publication.preview(m.repairs, m.key)
+    posted = publication._pull_request
+
+    def offline(*args):
+        raise RuntimeError("before creation")
+
+    monkeypatch.setattr(publication, "_pull_request", offline)
+    with pytest.raises(RuntimeError, match="before creation"):
+        publication.publish(m.repairs, m.key, original["approval"])
+    pending = m.repairs.get(m.key)
+    assert pending["status"] == "publishing" and len(d.pushed) == 1 and not d.rows
+    with pytest.raises(ValueError):
+        publication.reconcile(m.repairs, m.key)
+    version = checks.VERIFICATION_VERSION + 1
+    monkeypatch.setattr(publication, "VERIFICATION_VERSION", version)
+    monkeypatch.setattr(checks, "VERIFICATION_VERSION", version)
+    assert publication.needs_reconciliation(pending)
+    with pytest.raises(ValueError):
+        publication.publish(m.repairs, m.key, original["approval"])
+    d.rows = [dict(head=dict(sha="e" * 40), state="open")]
+    with pytest.raises(RuntimeError, match="does not match"):
+        publication.reconcile(m.repairs, m.key)
+    assert m.repairs.get(m.key) == pending
+    d.rows = []
+    job = publication.reconcile(m.repairs, m.key)
+    assert job["status"] == "edited" and not job["verified"] and "approval" not in job
+    assert job["commit"] == pending["commit"] and len(d.pushed) == 1
+    with pytest.raises(ValueError, match="verified"):
+        publication.preview(m.repairs, m.key)
+    checked = checks.verify(m.repairs, m.key, m.frozen.tree)
+    assert checked["status"] == "verified"
+    with pytest.raises(PermissionError):
+        publication.publish(m.repairs, m.key, original["approval"])
+    assert not d.rows and len(d.pushed) == 1
+    review = publication.preview(m.repairs, m.key)
+    assert review["approval"] != original["approval"]
+    monkeypatch.setattr(publication, "_pull_request", posted)
+    result = publication.publish(m.repairs, m.key, review["approval"])
+    assert result["status"] == "published" and result["commit"] == pending["commit"]
+    assert len(d.rows) == 1 and len({args[-1] for args in d.pushed}) == 1
+
+
+@pytest.mark.parametrize("rows", [None, {}, [None], [{"head": {}}], [{}, {}]])
+def test_recovery_never_treats_an_unconfirmed_response_as_no_pr(monkeypatch, rows):
+    monkeypatch.setattr(preflight, "github", lambda *args: json.dumps(rows))
+    with pytest.raises(RuntimeError):
+        publication._existing("dev-example:branch", "a" * 40, include_closed=True)
 
 
 def test_changes_to_review_identity_freeze_or_policy_block_publication(

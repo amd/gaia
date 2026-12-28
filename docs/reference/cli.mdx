@@ -4861,6 +4861,8 @@ gaia engineering [--developer-mode] [--root PATH] COMMAND [OPTIONS]
 | `gaia engineering verify <fix_id> [--allow-code]` | Authorize builds and tests on the recorded tree. The flag gives permission up front. |
 | `gaia engineering publish <fix_id>` | Review the exact patch and account, type `PUBLISH` interactively and send one commit to a fork with a draft upstream PR. |
 | `gaia engineering self-test [--suite quick\|ui\|all] [--repair]` | Run synthetic checks on official main. Optionally attempt and test the first reproduced issue. |
+| `gaia engineering correct FIX_ID` | Review a failed proposal in a terminal and authorize one correction and retest. |
+| `gaia engineering reconcile FIX_ID` | Check GitHub for an interrupted submission after a verification upgrade. No push or PR creation. |
 | `gaia engineering benchmark --allow-code [--trials N] [--case ID]` | Run one to five trials on each selected case using Fireworks. IDs are `gf-9251`, `gf-6726` and `gf-7659`. |
 | `gaia engineering status <job_id>` | Show a shared job's diagnosis, approval and preview state |
 | `gaia engineering append <job_id> --context-file <path>` | Append follow-up feedback to an existing job |

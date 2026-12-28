@@ -163,6 +163,34 @@ def test_no_execution_without_an_explicit_true(client, grant):
         )
 
 
+def test_reconcile_uses_only_the_pending_job_id(client, monkeypatch):
+    job = api._public_status(
+        dict(
+            status="publishing",
+            checks=["stale"],
+            verification_version=0,
+            commit="private-id",
+        )
+    )
+    assert job == dict(
+        status="publishing", needs_reconciliation=True, checks=[], scenes=[]
+    )
+
+    def find(repairs, key):
+        assert key == KEY
+        return dict(
+            status="published",
+            pr="https://github.com/amd/gaia/pull/123",
+            commit="private-id",
+        )
+
+    monkeypatch.setattr(api.publication, "reconcile", find)
+    response = client.post(f"{BASE}/repairs/{KEY}/reconcile", json={})
+    assert response.status_code == 200 and response.json() == dict(
+        status="published", pr="https://github.com/amd/gaia/pull/123"
+    )
+
+
 def test_correct_requires_separate_model_and_test_consent(client, monkeypatch):
     calls = []
 

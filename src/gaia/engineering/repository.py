@@ -113,6 +113,12 @@ def _run_git(cmd, env, timeout, raw):
         return result(code, out.read_bytes(), err.read_bytes())
 
 
+def repair_branch(key: str) -> str:
+    if not re.fullmatch(r"[a-f0-9]{32}", key):
+        raise ValueError("Invalid repair ID")
+    return f"gaia/engineering-{key}"
+
+
 class Repository:
     """Only the host selects the cache/remote; model tools receive a job ID."""
 
@@ -268,7 +274,7 @@ class Repository:
                 )
                 self.git("--git-dir", str(self.repo), "update-ref", base_ref, commit)
             path = self.root / "worktrees" / job_id
-            branch = f"gaia/engineering-{job_id}"
+            branch = repair_branch(job_id)
             if path.parent.resolve() != path.parent:
                 raise ValueError("Worktree root cannot be a symlink")
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

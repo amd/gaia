@@ -198,7 +198,8 @@ function FixReview({ fix, preview, act, busy, canRepair }: {
     const [link, setLink] = useState('');
     const id = fix.fix_id;
     const revision = fix.revision;
-    const reviewable = revision && ['edited', 'verified', 'failed_checks', 'publishing'].includes(fix.status);
+    const pending = fix.status === 'publishing' && fix.needs_reconciliation;
+    const reviewable = revision && !pending && ['edited', 'verified', 'failed_checks', 'publishing'].includes(fix.status);
     const verified = fix.status === 'verified';
     const ready = preview?.fix_id === id && preview?.revision === revision && preview?.status === 'ready';
     useEffect(() => {
@@ -239,6 +240,13 @@ function FixReview({ fix, preview, act, busy, canRepair }: {
         </p>}
         {fix.pr && /^https:\/\/github\.com\/amd\/gaia\/pull\/[1-9]\d*$/.test(fix.pr) &&
             <a href={fix.pr} target="_blank" rel="noopener noreferrer">{fix.pr}</a>}
+        {pending && <>
+            <p className="settings-hint">{t('settings.repair.reconcileNotice')}</p>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => act(async () => {
+                setPatch(undefined);
+                await developer.reconcile(id);
+            }, 'settings.repair.reconcileError')}>{t('settings.repair.reconcile')}</button>
+        </>}
         {reviewable && <div className="repair-buttons">
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => {
                 if (patch) setPatch(undefined);

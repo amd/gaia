@@ -12,6 +12,7 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import coder, preflight
 from gaia.engineering.candidate import capture, current
+from gaia.engineering.check_runner import MAIL_READ_CONTRACT
 from gaia.engineering.findings import Finding
 from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
@@ -64,12 +65,7 @@ def _correction_reason(record: dict) -> str | None:
         check["suite"] == "mail_privacy" and check["status"] == "assertion"
         for check in record["checks"]
     ):
-        return (
-            "An independent mail check failed. When get_message returns None, "
-            "read_email must report a useful error without the message ID in any "
-            "diagnostic or log, charge no budget and accept a valid empty message next. "
-            "Check your error strings. Assert that the missing ID is absent."
-        )
+        return MAIL_READ_CONTRACT
     if "failed" in failures:
         return (
             "A check could not complete. Inspect test imports, fixtures and calls against "
@@ -84,6 +80,7 @@ def can_correct(record: dict) -> bool:
         record.get("coder") == coder.GAIA
         and record.get("revision")
         and record.get("committed") is False
+        and not record.get("commit")
         and record.get("finding") != "source"
         and not record.get("case")
         and _correction_reason(record)

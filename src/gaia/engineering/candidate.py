@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from gaia.engineering.privacy import check_public
-from gaia.engineering.repository import Repository
+from gaia.engineering.repository import Repository, repair_branch
 
 SAFE_PATH = re.compile(
     r"(?:src/gaia|hub/skills|cpp/(?:src|include|tests|agents/gaiacpp)|tests/(?:unit|integration)|docs/guides)/"
@@ -34,7 +34,7 @@ class Candidate:
 
     @property
     def branch(self):
-        return f"gaia/engineering-{self.key}"
+        return repair_branch(self.key)
 
     def review(self) -> dict:
         return dict(
@@ -85,8 +85,7 @@ def _check_source(repo: Repository, key: str, base: str) -> Path:
     )
     if (
         common.resolve() != repo.repo
-        or repo.git(*args, "symbolic-ref", "HEAD")
-        != f"refs/heads/gaia/engineering-{key}"
+        or repo.git(*args, "symbolic-ref", "HEAD") != f"refs/heads/{repair_branch(key)}"
         or repo.git(*args, "rev-parse", "HEAD") != base
         or repo.git(*args, "rev-parse", f"refs/gaia/bases/{key}") != base
     ):

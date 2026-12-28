@@ -12,7 +12,7 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import checks, visual
 from gaia.engineering.candidate import export_tree
-from gaia.engineering.check_runner import CASES, UI_TEST
+from gaia.engineering.check_runner import CASES, MAIL_READ_CONTRACT, UI_TEST
 from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.isolation import (
     isolated_profile,
@@ -72,6 +72,8 @@ def regression(finding: Finding, scenes=()) -> str:
 
 
 def reproduce(item, scenes):
+    if item.suite == "mail_privacy" and item.status == "assertion":
+        return Finding("mail-read", "failed")
     if item.suite in CASES and item.status == "assertion":
         return Finding(item.suite, "failed")
     if item.suite == "vitest" and item.status == "assertion":
@@ -172,6 +174,12 @@ class SelfTests:
             folder = Path(tmp) / "source"
             export_tree(repo, record["base"], folder)
             if record["suite"] in ("quick", "all"):
+                # Prioritize a reproduced privacy failure over other issues.
+                self.repairs.require()
+                probe = checks.mail_privacy(folder)
+                results.append(probe)
+                record["checks"].append(asdict(probe))
+                atomic_json(self.path(key), record)
                 for name, path in CASES.items():
                     self.repairs.require()
                     with isolated_profile() as env:
@@ -194,16 +202,22 @@ class SelfTests:
         passed = bool(results) and all(
             item.status == "passed" and item.passed > 0 for item in results
         )
-        problems = [
-            finding
-            for item in results
-            if (finding := reproduce(item, record["scenes"]))
-        ]
+        # The host probe and an upstream unit test can reproduce the same
+        # problem. Keep one finding, with the first, most specific exercise.
+        problems = {}
+        for item in results:
+            if finding := reproduce(item, record["scenes"]):
+                problems.setdefault(finding, item.suite)
         if problems:
-            Findings(self.repairs.service.root).record(problems)
+            Findings(self.repairs.service.root).record(list(problems))
             record["findings"] = [finding.code for finding in problems]
             if record["repair"]:
-                finding = problems[0]
+                finding = next(iter(problems))
+                exercise = (
+                    MAIL_READ_CONTRACT
+                    if problems[finding] == "mail_privacy"
+                    else regression(finding, record["scenes"])
+                )
                 job = self.repairs.create(finding, developer_mode.CODER_GAIA)
                 self.repairs.save(job, case=finding.area, expected_base=record["base"])
                 record["fix_id"] = job["fix_id"]
@@ -211,7 +225,7 @@ class SelfTests:
                 try:
                     self.repairs.repair(
                         job,
-                        finding.task() + "\n" + regression(finding, record["scenes"]),
+                        finding.task() + "\n" + exercise,
                         model=developer_mode.RECOMMENDED_MODEL,
                         run_tests=True,
                     )

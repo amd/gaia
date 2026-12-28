@@ -355,7 +355,7 @@ def _wait_for(fix_id):
 def test_a_fix_starts_only_after_approval_and_reports_its_result(
     registered, monkeypatch
 ):
-    from gaia.engineering import coder
+    from gaia.engineering import checks, coder
     from gaia.engineering.findings import Finding
     from gaia.engineering.repairs import Repairs
 
@@ -364,7 +364,15 @@ def test_a_fix_starts_only_after_approval_and_reports_its_result(
 
     def fake_repair(manager, record, task, **kwargs):
         seen.append((task, record["coder"], kwargs["run_tests"]))
-        manager.save(record, status="verified", changed=1, path="private-local-path")
+        manager.save(
+            record,
+            status="verified",
+            revision="a" * 40,
+            verified="a" * 40,
+            verification_version=checks.VERIFICATION_VERSION,
+            changed=1,
+            path="private-local-path",
+        )
 
     monkeypatch.setattr(coder, "coder_command", lambda *a: ([], DEVELOPER_MODEL))
     monkeypatch.setattr(Repairs, "repair", fake_repair)

@@ -31,6 +31,9 @@ def tests(tmp_path, monkeypatch):
         )
     (remote / "ignored").write_text("private-8934")
     service.repository = Repository(tmp_path / "cache", remote=str(remote))
+    monkeypatch.setattr(
+        checks, "mail_privacy", lambda folder: checks.Check("mail_privacy", "passed", 1)
+    )
     return self_test.SelfTests(Repairs(service))
 
 
@@ -51,7 +54,41 @@ def test_clean_source_and_each_scenario_in_a_disposable_profile(tests, monkeypat
     assert tests.list() == [result]
     assert len(homes) == len(self_test.CASES)
     assert not any(Path(p).exists() for p in homes)
-    assert [item["suite"] for item in result["checks"]] == list(self_test.CASES)
+    assert [item["suite"] for item in result["checks"]] == [
+        "mail_privacy",
+        *self_test.CASES,
+    ]
+
+
+def test_quick_repair_prioritizes_the_host_probe_and_merges_duplicate_findings(
+    tests, monkeypatch
+):
+    jobs = []
+
+    def repair(record, task, **kwargs):
+        jobs.append(record["case"])
+        assert "without the message ID" in task and "private-8934" not in task
+        assert "assertion in tests/" not in task
+        assert kwargs["run_tests"] is True
+
+    monkeypatch.setattr(tests.repairs, "repair", repair)
+    monkeypatch.setattr(
+        checks,
+        "mail_privacy",
+        lambda folder: checks.Check("mail_privacy", "assertion", 0, 1),
+    )
+    monkeypatch.setattr(
+        checks, "python_tests", lambda *args: checks.Check("pytest", "assertion", 0, 1)
+    )
+    result = tests.run("quick", repair=True)
+    assert result["status"] == "failed" and jobs == ["mail-read"]
+    assert result["findings"] == [
+        "mail-read/failed",
+        "developer/failed",
+        "inbox/failed",
+        "skills/failed",
+    ]
+    assert not self_test.reproduce(checks.Check("mail_privacy", "unavailable"), [])
 
 
 def test_only_reproduced_faults_become_repairs(tests, monkeypatch):
@@ -127,7 +164,8 @@ def test_refuse_arbitrary_suite_and_stop_on_opt_out(tests, monkeypatch):
 
     monkeypatch.setattr(checks, "python_tests", opt_out)
     result = tests.run(repair=True)
-    assert result["status"] == "error" and len(result["checks"]) == 1
+    assert result["status"] == "error"
+    assert [item["suite"] for item in result["checks"]] == ["mail_privacy", "developer"]
     assert not result["findings"] and not list(tests.repairs.root.glob("*.json"))
     with pytest.raises(PermissionError):
         tests.run()

@@ -11,7 +11,7 @@ vi.mock('../../../services/developer', () => ({
         status: vi.fn(), doctor: vi.fn(), proposals: vi.fn(), feedback: vi.fn(),
         dismiss: vi.fn(), selfTest: vi.fn(), repair: vi.fn(), review: vi.fn(),
         verify: vi.fn(), correct: vi.fn(), preview: vi.fn(), stop: vi.fn(), open: vi.fn(),
-        submission: vi.fn(), publish: vi.fn(), screenshot: vi.fn(),
+        submission: vi.fn(), publish: vi.fn(), reconcile: vi.fn(), screenshot: vi.fn(),
     },
 }));
 
@@ -47,6 +47,28 @@ beforeEach(() => {
 });
 
 describe('Local repair controls', () => {
+    it.each([true, false])('checks a pending contribution on request after an upgrade (found %s)', async found => {
+        data.repairs = [{ ...fix, status: 'publishing', needs_reconciliation: true }];
+        const pr = 'https://github.com/amd/gaia/pull/123';
+        api.reconcile.mockImplementation(async () => {
+            data.repairs = [found ? { ...fix, status: 'published', pr } : { ...fix, status: 'edited' }];
+            return data.repairs[0];
+        });
+        render(<DeveloperWorkspace native />);
+        await panel(/^Fixes/);
+        const lookup = await screen.findByRole('button', { name: 'Check for an existing PR' });
+        expect(api.reconcile).not.toHaveBeenCalled();
+        expect(screen.queryByText('Review draft PR')).not.toBeInTheDocument();
+        expect(screen.queryByText('View changes')).not.toBeInTheDocument();
+        fireEvent.click(lookup);
+        expect(api.reconcile).toHaveBeenCalledWith(id);
+        if (found) expect(await screen.findByRole('link', { name: pr })).toHaveAttribute('href', pr);
+        else expect(await screen.findByText('Needs testing')).toBeInTheDocument();
+        expect(api.verify).not.toHaveBeenCalled();
+        expect(api.publish).not.toHaveBeenCalled();
+        expect(api.submission).not.toHaveBeenCalled();
+    });
+
     it('checks GitHub on demand and does not attach feedback to a repair', async () => {
         api.doctor.mockResolvedValue({ ...ready, writable_fork: true, github_signed_in: true });
         api.feedback.mockResolvedValue({ code: finding.code });
