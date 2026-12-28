@@ -1507,8 +1507,8 @@ class TestAnalyzeDataFileDateCells:
         assert result["date_rows_unreadable"] == 1
 
 
-class TestDataSummaryPointsAtGroupBy:
-    """A summary of categorical data says per-category totals need group_by.
+class TestDataSummaryTotalsPerGroup:
+    """A summary of categorical data holds per-category totals, or says how to get them.
 
     Asked which region earned most, a local model read the summary's
     whole-file sum six times and then made up a regional figure.
@@ -1516,15 +1516,52 @@ class TestDataSummaryPointsAtGroupBy:
 
     CSV = "region,product,revenue\n" "East,A,100\nEast,B,250\nWest,A,90\nNorth,B,40\n"
 
-    def test_summary_names_the_groupable_columns(self, sandboxed_read_tools):
+    def test_summary_holds_each_groups_totals(self, sandboxed_read_tools):
         tools, safe_dir, _ = sandboxed_read_tools
         data = safe_dir / "sales.csv"
         data.write_text(self.CSV, encoding="utf-8")
 
         result = tools["analyze_data_file"](str(data))
 
-        hint = result["per_group_totals"]
-        assert "group_by" in hint and "'region'" in hint and "'product'" in hint
+        assert result["per_group_totals"] == {
+            "region": {
+                "East": {"revenue": 350.0},
+                "West": {"revenue": 90.0},
+                "North": {"revenue": 40.0},
+            },
+            "product": {"A": {"revenue": 190.0}, "B": {"revenue": 290.0}},
+        }
+        assert "per_group_totals_not_computed" not in result
+
+    def test_a_blank_group_and_an_unreadable_number(self, sandboxed_read_tools):
+        tools, safe_dir, _ = sandboxed_read_tools
+        data = safe_dir / "gaps.csv"
+        data.write_text(
+            "region,revenue\nEast,100\n,50\nWest,7\nEast,1\nEast,2\nWest,3\nWest,\n",
+            encoding="utf-8",
+        )
+
+        totals = tools["analyze_data_file"](str(data))["per_group_totals"]["region"]
+
+        assert totals == {
+            "East": {"revenue": 103.0},
+            "(empty)": {"revenue": 50.0},
+            "West": {"revenue": 10.0},
+        }
+
+    def test_a_wide_table_names_the_columns_to_group_by(self, sandboxed_read_tools):
+        tools, safe_dir, _ = sandboxed_read_tools
+        data = safe_dir / "wide.csv"
+        months = [f"m{i}" for i in range(12)]
+        lines = ["shop," + ",".join(months)]
+        lines += [f"shop {i % 8}," + ",".join(["5"] * 12) for i in range(40)]
+        data.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        result = tools["analyze_data_file"](str(data))
+
+        hint = result["per_group_totals_not_computed"]
+        assert "group_by" in hint and "'shop'" in hint
+        assert "per_group_totals" not in result
 
     def test_a_grouped_call_carries_no_hint(self, sandboxed_read_tools):
         tools, safe_dir, _ = sandboxed_read_tools

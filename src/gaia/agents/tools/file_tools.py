@@ -2607,6 +2607,41 @@ def _read_tabular_file(
     return rows, columns, error, sheets
 
 
+_MAX_GROUP_TOTALS = 60
+
+
+def _per_group_totals(
+    rows: List[Dict[str, Any]],
+    groupable: List[str],
+    numeric: List[str],
+    summary: Dict[str, Any],
+) -> tuple[Dict[str, Any], List[str]]:
+    """Sum the numeric columns per value of each column that fits the size limit.
+
+    Returns the sums and the groupable columns left out.
+    """
+    totals: Dict[str, Any] = {}
+    left_out = []
+    room = _MAX_GROUP_TOTALS
+    for col in groupable:
+        cells = (summary[col]["unique_values"] + 1) * len(numeric)
+        if cells > room:
+            left_out.append(col)
+            continue
+        room -= cells
+        sums: Dict[str, Dict[str, float]] = {}
+        for row in rows:
+            key = str(row.get(col, "") or "").strip() or "(empty)"
+            group = sums.setdefault(key, dict.fromkeys(numeric, 0.0))
+            for name in numeric:
+                group[name] += _read_number(row.get(name)) or 0.0
+        totals[col] = {
+            key: {name: round(value, 2) for name, value in group.items()}
+            for key, group in sums.items()
+        }
+    return totals, left_out
+
+
 def _infer_column_type(values: list) -> str:
     """Infer the data type of a column from its values."""
     numeric_count = 0
@@ -2994,14 +3029,18 @@ def analyze_tabular_file(
             for col, info in summary.items()
             if info["type"] != "numeric" and 1 < info.get("unique_values", 0) <= 20
         ]
-        has_numeric = any(info["type"] == "numeric" for info in summary.values())
-        if groupable and has_numeric and not group_by:
+        numeric = [col for col, info in summary.items() if info["type"] == "numeric"]
+        if groupable and numeric and not group_by:
             # Models read the overall sum as the answer to "which X has the most".
-            result["per_group_totals"] = (
-                "Not computed in this summary. Call analyze_data_file "
-                f"again with group_by set to one of {groupable} to sum "
-                "every numeric column per value."
-            )
+            totals, left_out = _per_group_totals(rows, groupable, numeric, summary)
+            if totals:
+                result["per_group_totals"] = totals
+            if left_out:
+                result["per_group_totals_not_computed"] = (
+                    "Call analyze_data_file "
+                    f"again with group_by set to one of {left_out} to sum "
+                    "every numeric column per value."
+                )
 
         # Chosen last, once the size of everything else is known.
         result["rows_shown"] = result["sample_rows"] = None
