@@ -763,6 +763,124 @@ def test_an_old_pdf_retries_vision_without_repeating_the_page_check(
         check.assert_called_once()
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+@pytest.mark.parametrize("captions", [False, True])
+def test_saved_pdf_stops_after_three_partial_picture_reads(tmp_path, damaged, captions):
+    entries = ["first", MISSING, "last"] if damaged else ["first", "last"]
+    pdf = _write_pdf(tmp_path / "r.pdf", entries)
+    old = "[Page 1]\nfirst\n\n[Page 2]\nlast"
+    metadata = {"num_pages": 2, "vlm_available": False, "unread_image_pages": 2}
+    if captions:
+        old += "\n\n[Page 1]\n**Content Extracted from Images:**\n[Page 1] ### 🖼️ IMAGE 1\nSaved chart"
+        metadata.update(vlm_pages=1, total_images=1, unread_image_pages=1)
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=(old, metadata)):
+        _index(tmp_path, pdf)
+
+    calls = []
+
+    def read(images, page_num):
+        calls.append(page_num)
+        if page_num != 1 or offline:
+            raise VLMExtractionError("unavailable", page_num, 1)
+        return [{"image_num": 1, "text": "Chart 1"}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        # A complete outage between partial reads must not use up a retry.
+        for offline in (False, True, True, True, False):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"] and sdk.unread_images_readable(str(pdf))
+        calls.clear()
+        result, sdk = _index(tmp_path, pdf, sdk, read_images=read)
+        assert calls == [1, len(entries)]
+        assert result["success"]
+        # Neither this session nor the next one should start another pass.
+        for session in (sdk, None, None):
+            result, sdk = _index(tmp_path, pdf, session, read_images=read)
+            assert result["success"]
+            assert "fresh export" in result["unread_images_note"]
+            assert "first" in " ".join(sdk.chunks)
+        assert calls == [1, len(entries)]
+        assert not sdk.unread_images_readable(str(pdf))
+        assert "fresh export" in result["unread_images_note"]
+        if damaged:
+            assert result["unread_image_pages"] == (1 if captions else 2)
+            assert sdk.file_metadata[str(pdf.absolute())]["full_text"] == old
+        else:
+            assert ("Saved chart" if captions else "Chart 1") in " ".join(sdk.chunks)
+
+
+@pytest.mark.parametrize("error_on_last", [False, True])
+def test_empty_replies_do_not_exhaust_a_saved_pdfs_picture_retries(
+    tmp_path, error_on_last
+):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", "last"])
+    old = ("first\nlast", {"vlm_available": False, "unread_image_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
+        _index(tmp_path, pdf)
+
+    def read(images, page_num):
+        if empty and error_on_last and page_num == 2:
+            raise VLMExtractionError("temporarily unavailable", page_num, 1)
+        return [{"image_num": 1, "text": "  " if empty else f"Chart {page_num}"}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        empty = True
+        for _ in range(4):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"] and sdk.unread_images_readable(str(pdf))
+        empty = False
+        result, sdk = _index(tmp_path, pdf, read_images=read)
+        assert result["success"] and "Chart 2" in " ".join(sdk.chunks)
+        assert not sdk.unread_images_readable(str(pdf))
+
+
+def test_last_partial_pdf_read_keeps_progress_and_a_new_export_can_try_again(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", "second", "third", "last"])
+    old = ("first\nlast", {"vlm_available": False, "unread_image_pages": 4})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
+        _index(tmp_path, pdf)
+
+    def read(images, page_num):
+        if page_num not in (1, recovered):
+            raise VLMExtractionError("temporarily unavailable", page_num, 1)
+        return [{"image_num": 1, "text": f"Chart {page_num}"}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        for recovered in (1, 2, 3):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"]
+            assert f"Chart {recovered}" in " ".join(sdk.chunks)
+        # Chart 2 failed on this attempt but its earlier caption was restored.
+        assert result["unread_image_pages"] == 1
+        assert "fresh export" in result["unread_images_note"]
+        assert not sdk.unread_images_readable(str(pdf))
+        result, sdk = _index(tmp_path, pdf, read_images=read)
+        assert result["unread_image_pages"] == 1
+        assert result["from_cache"]
+        for number in (1, 2, 3):
+            assert f"Chart {number}" in " ".join(sdk.chunks)
+
+        # The limit belongs to the saved contents, even at the same path.
+        _write_pdf(pdf, ["new export", "fixed page"])
+        recovered = 2
+        result, sdk = _index(tmp_path, pdf, sdk, read_images=read)
+        assert result["success"] and not result.get("from_cache")
+        assert "new export" in " ".join(sdk.chunks)
+        assert "Chart 2" in " ".join(sdk.chunks)
+
+
 def test_partial_pdf_retries_keep_captions_recovered_on_different_reads(tmp_path):
     pdf = _write_pdf(tmp_path / "r.pdf", ["first", "second"])
     old = ("first\nsecond", {"vlm_available": False, "unread_image_pages": 2})

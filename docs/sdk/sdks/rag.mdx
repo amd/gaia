@@ -80,13 +80,17 @@ For a PDF saved before the page-number fix, the SDK first checks for missing
 page entries or content. A healthy document keeps its saved text and image
 descriptions. If the vision model goes offline or misses a picture, index
 the PDF again when the model is available. On a healthy PDF, descriptions
-recovered on separate attempts can be kept together. If a damaged PDF needs
-a new read, the saved text stays searchable while the model is unavailable.
+recovered on separate attempts can be kept together. A damaged PDF keeps
+its old searchable text until the reader can repair the page numbers.
 
-If the reader cannot repair the document itself, the SDK keeps the old
-text and records the failed repair so opening that copy does not repeat
-it. Page numbers in the old copy may be inaccurate. To try again, index a
-fresh export of the PDF.
+After three attempts that read some pictures but miss others, opening the
+same saved PDF no longer sends its pictures to the model. An offline model
+or a pass that reads nothing does not count. The limit follows the saved
+file across sessions. The index result still tells you about unread images.
+
+If the reader cannot repair the document itself, the SDK also keeps the
+old text without repeating the repair. Page numbers in that copy may be
+inaccurate. To try again after either limit, index a fresh export of the PDF.
 
 A damaged page in a PDF doesn't stop the rest from being indexed.
 `index_document` then returns `damaged_pages` (a list of page numbers) and

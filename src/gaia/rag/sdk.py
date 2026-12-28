@@ -192,6 +192,9 @@ class VisionModelFailedError(ValueError):
 
 # A vision model that fails this many images with none read is broken, not unlucky.
 VISION_FAILURE_LIMIT = 2
+# Stop rereading a saved PDF when a model that can read some pictures keeps
+# missing others. A complete outage must not use up a retry.
+_PDF_PARTIAL_READ_LIMIT = 3
 
 
 class _VisionAttempts:
@@ -503,6 +506,21 @@ def _gained_captions(saved: Dict[str, str], text: str) -> bool:
     )
 
 
+def _pdf_retries_exhausted(metadata: dict) -> bool:
+    return metadata.get("pdf_partial_reads", 0) >= _PDF_PARTIAL_READ_LIMIT
+
+
+def _count_partial_pdf_read(saved: dict, fresh: dict) -> None:
+    """Carry a partial read with whichever copy stays searchable."""
+    if fresh.get("vision_errors") and fresh.get("vlm_pages"):
+        count = saved.get("pdf_partial_reads", 0) + 1
+        saved["pdf_partial_reads"] = fresh["pdf_partial_reads"] = count
+        if _pdf_retries_exhausted(saved) and not saved.get("unread_image_pages"):
+            saved["unread_image_pages"] = fresh["vision_errors"] - fresh.get(
+                "restored_image_pages", 0
+            )
+
+
 def _missing_image_text(results: list, expected: int) -> bool:
     """A successful model response can still contain an empty caption."""
     return len(results) != expected or any(not item["text"].strip() for item in results)
@@ -518,6 +536,7 @@ def _vision_record(extracted: Dict[str, Any]) -> Dict[str, Any]:
             "unread_image_pages",
             "failed_image_pages",
             "vision_errors",
+            "restored_image_pages",
             "only_unsupported_vectors",
         )
         if key in extracted
@@ -1316,8 +1335,20 @@ class RAGSDK:
             and self.config.vlm_model is not None
         )
 
-    def _unread_images_note(self, pages: int, *, repair_failed: bool = False) -> str:
+    def _unread_images_note(
+        self,
+        pages: int,
+        *,
+        repair_failed: bool = False,
+        retries_exhausted: bool = False,
+    ) -> str:
         """Tell the user which images went unread and how to get them read."""
+        if retries_exhausted and not repair_failed:
+            return (
+                f"Images on {pages} page(s) could not be read after repeated attempts. "
+                "The saved text is still available. Index a fresh export of the PDF "
+                "to try again."
+            )
         if repair_failed:
             return (
                 f"Images on {pages} page(s) could not be read. The saved PDF text "
@@ -1330,9 +1361,17 @@ class RAGSDK:
             "index this file again and those images are read."
         )
 
-    @staticmethod
-    def _note_damaged_pages(stats: Dict[str, Any], metadata: Dict[str, Any]) -> None:
-        """Put the pages that could not be read into an index result."""
+    def _note_unread_pages(
+        self, stats: Dict[str, Any], metadata: Dict[str, Any]
+    ) -> None:
+        """Keep the same warning on a fresh read, a cache hit or a repeated request."""
+        if metadata.get("unread_image_pages"):
+            stats["unread_image_pages"] = metadata["unread_image_pages"]
+            stats["unread_images_note"] = self._unread_images_note(
+                metadata["unread_image_pages"],
+                repair_failed=metadata.get("pdf_page_repair") == "failed",
+                retries_exhausted=_pdf_retries_exhausted(metadata),
+            )
         pages = metadata.get("damaged_pages")
         if pages:
             stats["damaged_pages"] = pages
@@ -1340,9 +1379,15 @@ class RAGSDK:
 
     @staticmethod
     def _waiting_for_images(metadata: Dict[str, Any]) -> bool:
+        if _pdf_retries_exhausted(metadata):
+            return False
         state = metadata.get("pdf_page_repair")
         if state:
             return state == "waiting"
+        # Even if separate passes covered every page, allow a complete read
+        # to replace the combined captions while there are retries left.
+        if metadata.get("pdf_partial_reads"):
+            return True
         return bool(metadata.get("unread_image_pages")) and (
             metadata.get("vlm_available") is False
             or bool(metadata.get("vision_errors"))
@@ -1398,12 +1443,12 @@ class RAGSDK:
         return False
 
     def _refresh_saved_pdf(
-        self, file_path: str, cache_path: str, cached: dict, generation: os.stat_result
+        self, file_path: str, cache_path: str, cached: dict
     ) -> Optional[tuple]:
         """Repair old page numbers once. Keep searchable text if the repair fails."""
         metadata = cached.setdefault("metadata", {})
         state = metadata.get("pdf_page_repair")
-        if state == "failed":
+        if state == "failed" or _pdf_retries_exhausted(metadata):
             self.log.warning(
                 "Using saved PDF text. Page numbers may be outdated: %s", file_path
             )
@@ -1428,12 +1473,13 @@ class RAGSDK:
                     fresh = self._read_images_again(
                         file_path,
                         ".pdf",
-                        cached.get("full_text", ""),
+                        cached,
                         cache_path,
                         repairing_pdf=True,
                     )
                 else:
                     fresh = self._extract_and_chunk(file_path, ".pdf")
+                    _count_partial_pdf_read(metadata, fresh[1])
                 if fresh and (
                     fresh[1].get("vision_errors") or fresh[1].get("unread_image_pages")
                 ):
@@ -1457,15 +1503,8 @@ class RAGSDK:
             metadata["pdf_page_repair"] = (
                 "waiting" if isinstance(exc, VisionModelFailedError) else "failed"
             )
-            if metadata["pdf_page_repair"] == state:
-                return None
-
-        # Keep the original chunks, image captions and embeddings. The cache key
-        # changes when the file changes, so this never defers a new document.
-        try:
-            self._save_cache(cache_path, cached, unchanged_since=generation)
-        except (OSError, FileLockError) as exc:
-            self.log.warning("Could not record the PDF page check: %s", exc)
+            if _pdf_retries_exhausted(metadata):
+                metadata["pdf_page_repair"] = "failed"
         return None
 
     def _retry_pdf_images(
@@ -1474,13 +1513,12 @@ class RAGSDK:
         """Keep the saved PDF searchable when the model goes away mid-read."""
         try:
             if cached["metadata"].get("vlm_pages"):
-                fresh = self._read_images_again(
-                    file_path, ".pdf", cached.get("full_text", ""), cache_path
-                )
+                fresh = self._read_images_again(file_path, ".pdf", cached, cache_path)
                 if fresh is None:
                     return None
             else:
                 fresh = self._extract_and_chunk(file_path, ".pdf")
+                _count_partial_pdf_read(cached["metadata"], fresh[1])
             text, metadata, chunks = fresh
             if not text.strip() or not chunks or metadata.get("unread_image_pages"):
                 self._warn_older_text_kept("could not read the PDF's images")
@@ -1491,8 +1529,11 @@ class RAGSDK:
                         "the vision model could not read every page"
                     )
                     return None
-                # Keep the captions that succeeded and retry the missed pages.
-                metadata["unread_image_pages"] = metadata["vision_errors"]
+                # A failed model call can still leave the page fully covered
+                # when its earlier captions were restored.
+                metadata["unread_image_pages"] = metadata[
+                    "vision_errors"
+                ] - metadata.pop("restored_image_pages", 0)
             return fresh
         except Exception as exc:  # pylint: disable=broad-except
             stop = _stop_behind(exc)
@@ -1526,7 +1567,7 @@ class RAGSDK:
         self,
         file_path: str,
         file_type: str,
-        saved_text: str,
+        cached: dict,
         cache_path: str,
         *,
         repairing_pdf: bool = False,
@@ -1535,8 +1576,11 @@ class RAGSDK:
         try:
             # Presentations stay in process. Check the read before chunking,
             # which may itself ask a model and must only happen once.
-            old = _caption_blocks(saved_text)
+            old = _caption_blocks(cached.get("full_text", ""))
             text, metadata = self._extract_text_from_file(file_path, previous=old)
+            # Count only this pass, before including captions from earlier ones.
+            if file_type == ".pdf":
+                _count_partial_pdf_read(cached["metadata"], metadata)
             if metadata.get("vision_errors") or metadata.get("unread_image_pages"):
                 if repairing_pdf:
                     raise VisionModelFailedError(
@@ -2501,6 +2545,7 @@ class RAGSDK:
 
             pages_data = []
             vlm_pages_count = 0
+            restored_image_pages = 0
             total_images_processed = 0
             image_pages_skipped = 0
             # Pages whose images the vision model would have read, had it been up.
@@ -2592,16 +2637,21 @@ class RAGSDK:
                             image_texts = vlm.extract_from_page_images(
                                 images, page_num=i
                             )
+                            if not any(item["text"].strip() for item in image_texts):
+                                raise VLMExtractionError("no image text returned", i)
                             attempts.record_read()
-                            if image_texts:
-                                vlm_pages_count += 1
-                                total_images_processed += len(image_texts)
+                            vlm_pages_count += 1
+                            total_images_processed += len(image_texts)
                     except VLMExtractionError as img_error:
                         page_warning = (
                             f"image extraction failed on page {i}: {img_error}"
                         )
                         self.log.warning(page_warning)
                         attempts.record_failure(img_error)
+                        if previous and num_imgs:
+                            saved = previous.get(str(i), "")
+                            if len(_picture_numbers(saved)) == num_imgs:
+                                restored_image_pages += 1
                     # PDFium may have returned only the images it could decode.
                     if page_warning or _missing_image_text(image_texts, len(images)):
                         failed_image_pages.add(i)
@@ -2725,6 +2775,8 @@ class RAGSDK:
             }
             if attempts.failures:
                 metadata["vision_errors"] = attempts.failures
+            if restored_image_pages:
+                metadata["restored_image_pages"] = restored_image_pages
             if failed_image_pages:
                 metadata["failed_image_pages"] = len(failed_image_pages)
             if degraded_pages:
@@ -5247,7 +5299,7 @@ These positions indicate where to split the text."""
                 stats["num_chunks"] = len(self.file_to_chunk_indices.get(file_path, []))
                 stats["total_indexed_files"] = len(self.indexed_files)
                 stats["total_chunks"] = len(self.chunks)
-                self._note_damaged_pages(stats, self.file_metadata.get(file_path, {}))
+                self._note_unread_pages(stats, self.file_metadata.get(file_path, {}))
                 return stats
 
             # Pre-flight: check capacity before investing in indexing
@@ -5301,10 +5353,11 @@ These positions indicate where to split the text."""
                     and _READER_VERSIONS[".pdf"] == 1
                     and cached_metadata.get("reader_version") in (None, 0)
                 )
+                before_pdf = (
+                    cached_metadata.copy() if pdf_generation is not None else None
+                )
                 if check_pdf:
-                    reread = self._refresh_saved_pdf(
-                        file_path, cache_path, cached_data, pdf_generation
-                    )
+                    reread = self._refresh_saved_pdf(file_path, cache_path, cached_data)
                     if reread is not None:
                         raise ValueError(
                             "replacing saved PDF text to repair page numbers"
@@ -5318,6 +5371,15 @@ These positions indicate where to split the text."""
                         )
                     if file_type != ".pdf" or reread is not None:
                         raise _ImagesReadableNow()
+                if before_pdf is not None and cached_metadata != before_pdf:
+                    # Keep the original text, captions and embeddings. A newer
+                    # read from another session wins over a metadata-only update.
+                    try:
+                        self._save_cache(
+                            cache_path, cached_data, unchanged_since=pdf_generation
+                        )
+                    except (OSError, FileLockError) as exc:
+                        self.log.warning("Could not record the PDF page check: %s", exc)
                 if file_type in HTML_EXTENSIONS and not cached_metadata.get(
                     "html_text"
                 ):
@@ -5333,7 +5395,7 @@ These positions indicate where to split the text."""
                     has_image_text = bool(cached_metadata.get("vlm_pages"))
                     if has_image_text:
                         reread = self._read_images_again(
-                            file_path, file_type, cached_full_text, cache_path
+                            file_path, file_type, cached_data, cache_path
                         )
                     if reread is not None or not has_image_text:
                         raise ValueError(
@@ -5381,7 +5443,7 @@ These positions indicate where to split the text."""
                         )
                         stats["total_indexed_files"] = len(self.indexed_files)
                         stats["total_chunks"] = len(self.chunks)
-                        self._note_damaged_pages(stats, cached_metadata)
+                        self._note_unread_pages(stats, cached_metadata)
                         return stats
                     # Re-check capacity under the lock because another writer
                     # may have indexed or evicted documents while we were
@@ -5469,14 +5531,7 @@ These positions indicate where to split the text."""
                 stats["num_pages"] = cached_metadata.get("num_pages")
                 stats["vlm_pages"] = cached_metadata.get("vlm_pages")
                 stats["total_images"] = cached_metadata.get("total_images")
-                if cached_metadata.get("unread_image_pages"):
-                    stats["unread_image_pages"] = cached_metadata["unread_image_pages"]
-                    stats["unread_images_note"] = self._unread_images_note(
-                        cached_metadata["unread_image_pages"],
-                        repair_failed=cached_metadata.get("pdf_page_repair")
-                        == "failed",
-                    )
-                self._note_damaged_pages(stats, cached_metadata)
+                self._note_unread_pages(stats, cached_metadata)
                 stats["total_indexed_files"] = len(self.indexed_files)
                 stats["total_chunks"] = len(self.chunks)
                 stats["from_cache"] = True
@@ -5543,12 +5598,7 @@ These positions indicate where to split the text."""
                 stats["vlm_pages"] = file_metadata["vlm_pages"]
             if file_metadata.get("total_images"):
                 stats["total_images"] = file_metadata["total_images"]
-            if file_metadata.get("unread_image_pages"):
-                stats["unread_image_pages"] = file_metadata["unread_image_pages"]
-                stats["unread_images_note"] = self._unread_images_note(
-                    file_metadata["unread_image_pages"]
-                )
-            self._note_damaged_pages(stats, file_metadata)
+            self._note_unread_pages(stats, file_metadata)
 
             if not text.strip():
                 error_msg = (
