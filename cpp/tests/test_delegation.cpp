@@ -20,6 +20,7 @@
 
 #include <httplib.h>
 
+#include <gaia/approval_text.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/tool_access.h>
 
@@ -203,7 +204,12 @@ json tasksFor(const std::vector<std::string>& briefs) {
 }
 
 // Runs delegate_task directly, the way the agent loop would.
-json delegate(GaiaAgent& agent, const json& args) { return agent.toolRegistry().executeTool("delegate_task", args); }
+// A local model's small read is sent back once per request; these tests are about the helpers it then runs.
+json delegate(GaiaAgent& agent, const json& args) {
+    const json r = agent.toolRegistry().executeTool("delegate_task", args);
+    const bool sentBack = r.value("declined_by", "") == "agent";
+    return sentBack ? agent.toolRegistry().executeTool("delegate_task", args) : r;
+}
 
 }  // namespace
 
@@ -1467,6 +1473,96 @@ TEST(DelegateTask, TheAgentIsToldHowMuchThereIsToReadAndHelpersHowLongTheirAnswe
     fs::current_path(before);
     EXPECT_FALSE(has(server.bodies().back()["messages"].dump(), "How much there is to read"))
         << "an agent with no helpers is not told";
+}
+
+TEST(DelegateTask, ALocalModelIsToldOnceToReadASmallSetItself) {
+    Workdir w;
+    w.write("small.md", std::string(4000, 'a'));
+    w.write("note.md", "owner: Ada");
+    w.write("large.md", std::string(400000, 'b'));
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("read it")}; });
+    const auto ask = [&](GaiaAgent& agent, const json& paths) {
+        return agent.toolRegistry().executeTool(
+            "delegate_task", {{"tasks", json::array({{{"task", "Summarise each document"}, {"paths", paths}}})}});
+    };
+    const json shortFiles = json::array({w.str("small.md"), w.str("note.md")});
+    {
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+        const json first = ask(agent, shortFiles);
+        EXPECT_EQ(first.value("status", ""), "denied");
+        EXPECT_EQ(first.value("declined_by", ""), "agent");
+        EXPECT_FALSE(first.contains("error")) << "a change of plan is not a failed step";
+        EXPECT_TRUE(has(first.value("hint", ""), "Read the files directly")) << first.dump(2);
+        EXPECT_EQ(toolResultPreview("delegate_task", first), "GAIA can read these files directly without waiting for helpers.");
+        EXPECT_FALSE(first.value("executed", true));
+        EXPECT_TRUE(server.bodies().empty()) << "no helper ran";
+        EXPECT_EQ(ask(agent, shortFiles)["helpers"].size(), 1u) << "asked again, it runs";
+    }
+    const auto runsAtOnce = [&](const GaiaAgent::Options& o, const json& paths) {
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), o);
+        return ask(agent, paths).contains("helpers");
+    };
+    EXPECT_TRUE(runsAtOnce(optionsFor(w), json::array({w.str("large.md"), w.str("note.md")}))) << "too much to read at once";
+    EXPECT_TRUE(runsAtOnce(optionsFor(w), json::array({w.path.u8string()}))) << "a folder's size is not known";
+    GaiaAgent::Options asked = optionsFor(w);
+    asked.maxHelpers = 2;
+    EXPECT_TRUE(runsAtOnce(asked, shortFiles)) << "the user asked for helpers by number";
+}
+
+TEST(DelegateTask, DirectReadsRequireRoomAtTheStartOfTheBatch) {
+    for (const bool priorRead : {false, true}) {
+        SCOPED_TRACE(priorRead ? "an earlier tool in the batch" : "a large prompt");
+        Workdir w;
+        w.write("invoice.md", std::string(12000, 'a'));
+        w.write("notes.md", "Check the total.");
+        const auto paths = json::array({w.str("invoice.md")});
+        const json tasks = {{"tasks", json::array({{{"task", "Read the invoice"}, {"paths", paths}}})}};
+        std::atomic<bool> started{false};
+        std::atomic<int> mainCalls{0};
+        RoutedServer server([&](const json& body) {
+            if (isHelper(body)) {
+                started = true;
+                return RoutedServer::Reply{answer("invoice checked")};
+            }
+            if (++mainCalls > 1) return RoutedServer::Reply{answer("done")};
+            auto reply = json::parse(call("delegate_task", tasks));
+            if (priorRead) {
+                const auto first = json::parse(call("file_read", {{"path", w.str("notes.md")}}));
+                auto& calls = reply["choices"][0]["message"]["tool_calls"];
+                calls.insert(calls.begin(), first["choices"][0]["message"]["tool_calls"][0]);
+            } else {
+                reply["usage"] = {{"prompt_tokens", 60000}, {"completion_tokens", 20}, {"total_tokens", 60020}};
+            }
+            return RoutedServer::Reply{reply.dump()};
+        });
+        server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                         R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel 3 --kv-unified"}}]})");
+        auto cfg = cfgFor(server.lemonadeUrl());
+        cfg.contextSize = 65536;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("Check the invoice", 3);
+        EXPECT_TRUE(started.load()) << "the first delegation should run even for one modest file";
+    }
+}
+
+TEST(DelegateTask, RedirectingAReadCannotConfirmACommandRan) {
+    Workdir w;
+    w.write("note.md", "The totals are in people.csv.");
+    const auto paths = json::array({w.str("note.md")});
+    const json tasks = {{"tasks", json::array({{{"task", "Read the note"}, {"paths", paths}}})}};
+    std::atomic<int> mainCalls{0};
+    std::atomic<bool> redirected{false};
+    RoutedServer server([&](const json& body) {
+        if (isHelper(body)) return RoutedServer::Reply{answer("read it")};
+        if (++mainCalls == 1) return RoutedServer::Reply{call("delegate_task", tasks)};
+        if (has(text(body), "Read the files directly")) redirected = true;
+        return RoutedServer::Reply{answer("The script ran successfully and printed 45.0.")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    const auto result = agent.processQuery("Run python ingest.py people.csv and report the result.", 6);
+    ASSERT_TRUE(redirected.load()) << result.dump();
+    EXPECT_TRUE(has(result.value("result", ""), "no command ran this turn")) << result.dump();
+    EXPECT_EQ(result.value("status", ""), "incomplete");
 }
 
 TEST(DelegateTask, ATaskNamingManyFilesIsSharedAmongHelpers) {

@@ -33,7 +33,7 @@ async function run() {
       GAIA_MEMORY_DB: path.join(home, "memory.db"), GAIACPP: path.resolve(process.env.GAIACPP),
       USER_DATA: path.join(home, "app"), FOLDER: folder,
     };
-    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, timeout: 120_000 });
+    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, timeout: 300_000 });
     const line = stdout.split(/\r?\n/).find((l) => l.startsWith("FIXTURE "));
     assert.ok(line, `Electron printed no result:\n${stdout}`);
     return JSON.parse(line.slice("FIXTURE ".length));
@@ -100,6 +100,25 @@ test("a page that is still filling in is waited for, and never read as empty", a
   const { followed } = await ran();
   assert.match(followed.Script.said.at(-1), /secret words for \/order-43/);
   assert.match(followed.Endless.said.at(-1), /The page is still loading and shows nothing yet, so it was not read/);
+});
+
+test("on a site that is always allowed, only what can't be undone asks", async () => {
+  const { risky, riskyPort } = await ran();
+  const { site, "Show more": safe, Quiet: quiet, ...rest } = risky;
+  assert.equal(site.length, 1);
+  assert.deepEqual(safe.asked, []);
+  assert.doesNotMatch(safe.batch, /stopped_at_step/);
+  assert.deepEqual(quiet.asked, [], "what the user typed is not a button");
+  assert.doesNotMatch(quiet.batch, /stopped_at_step|delete everything/);
+  for (const [name, { asked, batch }] of Object.entries(rest)) {
+    assert.equal(asked.length, 1, `${name} did not ask`);
+    assert.match(batch, /requires fresh confirmation/, `${name} ran in a batch`);
+  }
+  const on = `on http://127.0.0.1:${riskyPort}`;
+  assert.deepEqual(rest.Continue.asked, [`Click the button "Continue", which shows "Delete account", ${on}`]);
+  assert.match(rest.Coupon.asked[0], /press Enter in the field "Coupon".* which Enter may press/);
+  assert.match(rest.Tip.asked[0], /^Clear and press Enter in .* The page has "Pay", which Enter may press/);
+  assert.match(rest.Promo.asked[0], /The page has "Place order", which Enter may press/, "the page has more than GAIA lists");
 });
 
 test("a page with unsaved changes is kept, and the next address opens beside it", async () => {

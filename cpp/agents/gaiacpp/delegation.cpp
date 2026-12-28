@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include <gaia/file_tools.h>
 #include <gaia/model_registry.h>
@@ -632,6 +633,38 @@ json GaiaAgent::delegateTasks(const json& args) {
     }
     const HelperWidth width = fitHelperWidth(helperWidth(cfg.modelId, cfg.baseUrl, capacity, options_.maxHelpers),
                                              capacity, cfg.budgetWindow());
+    // Local helpers share a GPU. Prefer a direct read only when it leaves
+    // space for the rest of this turn, including the next answer.
+    // A prior result from this batch may already have spent some of the measured room.
+    const bool firstInBatch = turnToolCalls().empty() || turnToolCalls().back().step != turnStep();
+    if (firstInBatch && capacity.recipe != "cloud" && !isHostedModel(cfg.modelId, cfg.baseUrl) &&
+        options_.maxHelpers <= 0) {
+        // At about four bytes per token, one byte per free token is a quarter of the room.
+        const auto room = roomForToolResults().value_or(cfg.budgetWindow());
+        std::uintmax_t left = static_cast<std::uintmax_t>((std::max)(room, 0L));
+        const bool fits = room > 0 && std::all_of(tasks.begin(), tasks.end(), [&](const Task& task) {
+            if (task.paths.empty()) return false;
+            for (const auto& path : task.paths) {
+                std::error_code ec;
+                const fs::path file = fs::u8path(path);
+                if (!fs::is_regular_file(file, ec)) return false;
+                const auto bytes = fs::file_size(file, ec);
+                if (ec || bytes > left) return false;
+                left -= bytes;
+            }
+            return true;
+        });
+        if (fits) {
+            std::lock_guard<std::mutex> lock(helperMu_);
+            if (!std::exchange(helperTotals_.smallReadSentBack, true)) {
+                // Keep the advice for the model out of the error field shown to the user.
+                return json{{"status", "denied"}, {"declined_by", "agent"}, {"executed", false},
+                            {"message", "GAIA can read these files directly without waiting for helpers."},
+                            {"hint", "No helper started. Read the files directly, several per reply. "
+                                     "If the user asked for helpers, send this call again."}};
+            }
+        }
+    }
     const std::uintmax_t maxShare = helperShareBytes(helperRoom(capacity, width.width, cfg.budgetWindow()));
     // A task that names more files than one helper should read is shared out, the same brief to each:
     // a small model hands everything to one helper, and a large one writes the same brief sixteen times.

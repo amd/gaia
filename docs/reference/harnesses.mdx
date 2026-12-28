@@ -874,6 +874,10 @@ For example, ask “In records.xlsx, total the Sales sheet by Region for 2025-Q1
 GAIA reports which sheet it read and lists the others. It uses saved cell
 values and does not recalculate formulas.
 
+Totals include only numeric values. If a group or spending period has no
+numbers, its total is unavailable (`null`). A recorded zero still counts.
+Groups with a missing total appear below groups with a known total.
+
 The native agent checks the working folder and passes a snapshot to a local
 Python service. A small table comes back whole. A larger one comes back as its
 first five rows with totals that cover every row, and the result says which it

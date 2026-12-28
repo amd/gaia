@@ -18,7 +18,7 @@ import requests
 from gaia.skill_service import SkillService
 from gaia.skills import capture, hub, install
 from gaia.skills.capture import published_skill_names as _real_published_skill_names
-from tests.unit.skills_helpers import fake_hub
+from tests.unit.skills_helpers import fake_hub, make_marketplace, write_skill_dir
 
 _REMOVED_LABEL = re.compile(r"\b(?:hub|catalog)\b", re.IGNORECASE)
 
@@ -178,6 +178,66 @@ def test_catalog_offline_warning_and_install_verification(
     assert "invalid checksum" in failed["error"]
     assert "GAIA hub" not in failed["error"]
     assert "must not be obtained any other way" in failed["error"]
+    assert "example" in packages._skills_failed_verification[1]
+
+
+def _publish(market, name, tier, **options):
+    source = write_skill_dir(
+        market.tmp_path / "src",
+        name,
+        f"---\nname: {name}\ndescription: Keep short notes.\nversion: 1.0.0\n"
+        f"license: MIT\nmetadata:\n  gaia:\n    security_tier: {tier}\n---\n\n# Notes\n",
+    )
+    market.publish(source, **options)
+
+
+@pytest.mark.parametrize("surface", ["cli", "agent_ui", "tui"])
+def test_install_check_answers_as_the_install_would_and_writes_nothing(
+    packages, monkeypatch, tmp_path, user_terminal, surface
+):
+    market = make_marketplace(tmp_path)
+    monkeypatch.setenv("GAIA_HUB_URL", market.hub.BASE_URL)
+    monkeypatch.setattr(hub, "fetch_bytes", market.hub.fetcher)
+    packages.skill_manager = market.manager
+    market.trust(market.keygen())
+    _publish(market, "signed-notes", "community")
+    _publish(market, "loose-notes", "experimental", unsigned=True)
+    before = sorted(market.skills_root.rglob("*"))
+    online = {"online": True, "surface": surface}
+
+    with pytest.raises(PermissionError, match="Internet"):
+        packages.dispatch(
+            "check_skill_install", {**online, "online": False, "args": {"name": "any"}}
+        )
+    args = {"args": {"name": "loose-notes"}}
+    refused = packages.dispatch("check_skill_install", {**online, **args})
+    installed = packages.dispatch("install_skill", {**online, **args})
+    assert refused == {"refused": installed}
+    message = refused["refused"]["error"]
+    assert refused["refused"]["status"] == "error" and "experimental" in message
+    assert ("--allow-experimental" in message) == (surface == "cli")
+
+    args = {"args": {"name": "signed-notes", "version": "^1.0"}}
+    assert packages.dispatch("check_skill_install", {**online, **args}) == {
+        "version": "1.0.0"
+    }
+    assert sorted(market.skills_root.rglob("*")) == before
+
+    installed = packages.dispatch("install_skill", {**online, **args})
+    assert installed["status"] == "success"
+    again = packages.dispatch("check_skill_install", {**online, **args})
+    assert "already installed" in again["refused"]["error"]
+
+
+def test_install_check_remembers_a_skill_that_fails_verification(packages, monkeypatch):
+    def refuse(reference, manager, confirm, check_only):
+        assert check_only and reference == "example"
+        raise hub.SkillChecksumError("invalid checksum")
+
+    monkeypatch.setattr(install, "install_skill", refuse)
+    params = {"args": {"name": "example"}, "online": True}
+    checked = packages.dispatch("check_skill_install", params)
+    assert "must not be obtained any other way" in checked["refused"]["error"]
     assert "example" in packages._skills_failed_verification[1]
 
 
