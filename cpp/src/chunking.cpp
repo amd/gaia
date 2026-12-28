@@ -651,13 +651,16 @@ ExtractedText extractFile(const std::string& filePath) {
     ExtractedText result = extractPlainTextFile(filePath);
     if (ext == ".html" || ext == ".htm" || ext == ".xhtml") {
         const bool blank = result.text.empty();
-        result.text = stripUnicode(detail::htmlPageText(result.text, ext == ".xhtml"));
+        std::string title;
+        result.text = stripUnicode(detail::htmlPageText(result.text, ext == ".xhtml", &title));
         if (result.text.empty() && !blank) {
             throw std::runtime_error(
                 "The web page has no readable text: " + filePath +
                 "\nIt probably fills itself in with JavaScript. Open it in a browser and save it as a PDF, "
                 "or copy its text into a file.");
         }
+        title = stripUnicode(title);
+        if (!title.empty()) result.text.insert(0, "# " + title + "\n\n");
     }
     return result;
 }

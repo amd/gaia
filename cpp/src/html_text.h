@@ -6,11 +6,13 @@
 
 #include <string>
 
+#include "gaia/export.h"
+
 namespace gaia::detail {
 
-/// Readable text of an HTML page: no scripts, styles, comments or attributes, and each
-/// table row on one line with its cells apart. @p xhtml honors XML's `<script/>` and CDATA.
-/// One pass, so a page of many megabytes, or one that never closes a tag, stays fast.
-std::string htmlPageText(const std::string& html, bool xhtml = false);
+/// Readable text of an HTML page. Ordinary table rows stay together and preformatted
+/// cells keep their line breaks. @p xhtml honors XML's `<script/>` and CDATA.
+/// Saved documents request @p title separately so it never counts as readable body text.
+GAIA_API std::string htmlPageText(const std::string& html, bool xhtml = false, std::string* title = nullptr);
 
 }  // namespace gaia::detail

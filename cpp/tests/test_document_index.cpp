@@ -1692,7 +1692,8 @@ TEST(DocumentIndexTest, EpubUsesTheSpineOnceInReadingOrder) {
 TEST(DocumentIndexTest, ASavedWebPageIsIndexedAsItsReadableText) {
     TempDir d;
     const std::string page =
-        "<!DOCTYPE html><html><head><title>Fees</title><style>.x{color:red}</style>"
+        "<!DOCTYPE html><html><head><!-- <title>Draft</title> -->"
+        "<title lang='en'>Invoice 4471 &amp; fees</title><style>.x{color:red}</style>"
         "<script>var secret = \"JSVAR\";</script></head><body>\n"
         "<!-- old price > 12 -->\n"
         "<h1 data-mw='{\"wt\":\"<b>ATTRVALUE</b>\"}'>Plans &amp; fees</h1>\n"
@@ -1706,6 +1707,7 @@ TEST(DocumentIndexTest, ASavedWebPageIsIndexedAsItsReadableText) {
         const auto pages = DocumentIndex::extractPages(d.write(name, page));
         ASSERT_EQ(pages.size(), 1u);
         const std::string& text = pages[0].second;
+        EXPECT_EQ(text.find("# Invoice 4471 & fees\n\n"), 0u) << name << ": " << text;
         EXPECT_NE(text.find("Plans & fees"), std::string::npos) << name << ": " << text;
         EXPECT_NE(text.find("Gold\t" + euro + "49.90\n"), std::string::npos) << name << ": " << text;
         EXPECT_NE(text.find("Silver\t" + euro + "19.90"), std::string::npos) << name << ": " << text;
@@ -1721,11 +1723,15 @@ TEST(DocumentIndexTest, ASavedWebPageIsIndexedAsItsReadableText) {
     const auto found = reg.executeTool("query_documents", {{"query", "gold plan fee"}});
     ASSERT_GE(found["results"].size(), 1u) << found;
     EXPECT_NE(found["results"][0]["text"].get<std::string>().find(euro + "49.90"), std::string::npos) << found;
+    const auto invoice = reg.executeTool("query_documents", {{"query", "4471"}});
+    ASSERT_GE(invoice["results"].size(), 1u) << invoice;
+    EXPECT_NE(invoice["results"][0]["text"].get<std::string>().find("Invoice 4471 & fees"), std::string::npos) << invoice;
 }
 
 TEST(DocumentIndexTest, AWebPageWithNoReadableTextSaysSo) {
     TempDir d;
-    const auto file = d.write("app.html", "<html><body><div id=root></div><script>render()</script></body></html>");
+    const auto file = d.write("app.html", "<html><head><title>Dashboard</title></head>"
+                                         "<body><div id=root></div><script>render()</script></body></html>");
     try {
         DocumentIndex::extractPages(file);
         FAIL() << "an empty page must not be indexed as if it had been read";

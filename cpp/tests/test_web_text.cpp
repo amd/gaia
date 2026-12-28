@@ -310,6 +310,30 @@ TEST(WebText, ATableRowStaysOnOneLineAndLayoutCellsKeepTheirParagraphs) {
               paragraph + "\n\n" + paragraph + "\n\n");
 }
 
+TEST(WebText, CodeInAShortTableCellKeepsItsLineBreaks) {
+    const auto page = htmlPageText("<table><tr><td class='lines'><pre>1\n2</pre></td>"
+                                   "<td><PRE class='code'><code>npm install foo\nnpm run build</code></PRE></td>"
+                                   "</tr></table>");
+    EXPECT_NE(page.find("npm install foo\nnpm run build"), std::string::npos) << page;
+}
+
+TEST(WebText, SectionsAndWordsAfterAnUnclosedTableStayApart) {
+    EXPECT_EQ(htmlPageText("<header>Acme Bank</header><nav>Home</nav><main>Fees</main>"
+                           "<details><summary>Opening hours</summary>Monday</details>"),
+              "Acme Bank\n\nHome\n\nFees\n\nOpening hours\nMonday\n");
+    EXPECT_EQ(htmlPageText("<table><tr><td>a</td><p>hello big world</p>"), "a\nhello big world\n");
+}
+
+TEST(WebText, SavedPagesCanRequestTheTitleSeparatelyEvenWithoutHeadTags) {
+    std::string title;
+    EXPECT_EQ(htmlPageText("<meta content='<title>ignored</title>'><title>News &amp; notes</title><body>Story</body>",
+                           false, &title), "Story");
+    EXPECT_EQ(title, "News & notes");
+    EXPECT_EQ(htmlPageText("<body>More</body>", false, &title), "More");
+    EXPECT_TRUE(title.empty());
+    EXPECT_EQ(htmlPageText("<head><title>News</title></head><body>Story</body>"), "Story");
+}
+
 TEST(WebText, BrokenMarkupKeepsThePagesText) {
     EXPECT_EQ(htmlPageText("if a < b & c > d <b>then</b>"), "if a < b & c > d then");
     EXPECT_EQ(htmlPageText("<p title='it never closes>text</p>more"), "text\nmore");
@@ -317,19 +341,23 @@ TEST(WebText, BrokenMarkupKeepsThePagesText) {
     EXPECT_EQ(htmlPageText("a<svg width=1 />b<svg><path>c<p>d"), "abc\nd");
     EXPECT_EQ(htmlPageText("a<script src='x'/>b</script>c"), "ac");
     EXPECT_EQ(htmlPageText("a<script src='x'/>b<h:p>c</h:p><![CDATA[1 < 2 &amp;]]>", true), "ab\nc\n1 < 2 &amp;");
+    EXPECT_EQ(htmlPageText("<h:script>init()</h:script><h:style>p { color: red }</h:style><h:p>Fees</h:p>", true),
+              "Fees");
     EXPECT_EQ(htmlPageText("Caf&eacute; &pound;5 &deg;C co&shy;op &bogus; &amp;eacute;"),
               "Caf\xC3\xA9 \xC2\xA3" "5 \xC2\xB0" "C coop &bogus; &eacute;");
 }
 
 TEST(WebText, PageWorkGrowsInStepWithThePage) {
     for (const char* unit : {"<", "<a ", "<!--", "<script></scripty", "<svg></svgx", "<template></temp", "<p class=\"",
-                             "<a b='\"", "a='", "<td>", "<td>x<p>", "<table><tr><td>", "<![CDATA[", "&eacute;"}) {
+                             "<a b='\"", "a='", "<td>", "<td>x<p>", "<table><tr><td>", "<![CDATA[", "&eacute;",
+                             "<title>"}) {
         for (const bool xhtml : {false, true}) {
             expectLinear(
                 "htmlPageText on repeated '" + std::string(unit) + "'",
                 [&](size_t bytes) { return repeated(unit, bytes); },
                 [xhtml](const std::string& page) {
-                    volatile size_t sink = htmlPageText(page, xhtml).size();
+                    std::string title;
+                    volatile size_t sink = htmlPageText(page, xhtml, &title).size();
                     (void)sink;
                 });
             if (HasFatalFailure()) return;

@@ -36,7 +36,7 @@ public:
                 i = end == kNone ? after('>', i) : end + 3;
             } else if (xhtml_ && html_.compare(i, 9, "<![CDATA[") == 0) {
                 const size_t end = std::min(find("]]>", i + 9), html_.size());
-                for (i += 9; i < end; ++i) escaped(html_[i]);
+                for (i += 9; i < end; ++i) text(html_[i], true);
                 i = std::min(end + 3, html_.size());
             } else if (i + 1 < html_.size() && (html_[i + 1] == '!' || html_[i + 1] == '?')) {
                 i = after('>', i);
@@ -44,7 +44,7 @@ public:
                        (isAlpha(html_[i + 1]) || (html_[i + 1] == '/' && i + 2 < html_.size() && isAlpha(html_[i + 2])))) {
                 i = tag(i);
             } else {
-                escaped(html_[i++]);  // "a < b"
+                text(html_[i++], true);  // "a < b"
             }
         }
         endCell();
@@ -65,16 +65,15 @@ private:
         return at == kNone ? html_.size() : at + 1;
     }
 
-    void text(char c) {
+    void text(char c, bool escape = false) {
         // The line breaks between a row's cells are the page's source layout.
-        if (inRow_ && cell_ == kNone && isSpace(c)) return;
-        out_ += c;
-    }
-
-    void escaped(char c) {
-        if (c == '<') out_ += "&lt;";
-        else if (c == '&') out_ += "&amp;";
-        else text(c);
+        if (inRow_ && cell_ == kNone) {
+            if (isSpace(c)) return;
+            inRow_ = false;  // prose resumed without a closing row tag
+        }
+        if (escape && c == '<') out_ += "&lt;";
+        else if (escape && c == '&') out_ += "&amp;";
+        else out_ += c;
     }
 
     // Past the '>' that ends the tag at `from`; one inside a quoted value does not.
@@ -117,9 +116,11 @@ private:
         static const std::set<std::string> unread = {"script", "style", "noscript", "svg", "template", "iframe"};
         if (unread.count(name)) {
             if (closing || (selfClosing && (xhtml_ || name == "svg"))) return end;
-            const size_t past = unclosed_.count(name) ? kNone : pastElement(name, end);
+            // XHTML compares the entire tag name, including its namespace prefix.
+            const std::string qualified = low_.substr(start, stop - start);
+            const size_t past = unclosed_.count(qualified) ? kNone : pastElement(qualified, end);
             if (past != kNone) return past;
-            unclosed_.insert(name);
+            unclosed_.insert(qualified);
             // Never closed: what follows a script is still script, but the rest can be page.
             return name == "script" || name == "style" ? html_.size() : end;
         }
@@ -136,7 +137,9 @@ private:
             inRow_ = false;
             name = "tr";
         }
-        static const std::set<std::string> blocks = {"dt", "dd", "blockquote", "caption", "figcaption", "hr", "option"};
+        static const std::set<std::string> blocks = {"dt", "dd", "blockquote", "caption", "figcaption", "hr", "option",
+                                                     "header", "footer", "nav", "main", "aside", "form", "address",
+                                                     "details", "summary", "figure"};
         if (blocks.count(name)) name = "div";
         out_ += closing ? "</" : "<";
         out_ += name;
@@ -145,11 +148,11 @@ private:
         return end;
     }
 
-    // Puts the cell that just ended on one line, so its row stays together.
+    // Keep ordinary rows together without flattening preformatted code in layout tables.
     void endCell() {
         const size_t start = cell_;
         cell_ = kNone;
-        if (start == kNone || out_.size() - start > kMaxCellChars) return;
+        if (start == kNone || out_.size() - start > kMaxCellChars || out_.find("<pre>", start) != kNone) return;
         static const std::set<std::string> inlineTags = {"a", "abbr", "b", "bdi", "cite", "code", "em", "font", "i",
                                                          "kbd", "mark", "q", "s", "small", "span", "strong", "sub",
                                                          "sup", "time", "u", "var", "wbr"};
@@ -180,8 +183,23 @@ private:
 
 }  // namespace
 
-std::string htmlPageText(const std::string& html, bool xhtml) {
-    return WebTools::htmlToText(Markup(html, xhtml).reduce());
+std::string htmlPageText(const std::string& html, bool xhtml, std::string* title) {
+    auto markup = Markup(html, xhtml).reduce();
+    if (title) {
+        title->clear();
+        // Bare tags exclude lookalikes in comments, attributes and scripts. Both head tags are optional.
+        const size_t start = markup.find("<title>");
+        const size_t body = markup.find("<body>");
+        if (start < body) {
+            const size_t end = markup.find("</title>", start + 7);
+            if (end < body) {
+                *title = WebTools::htmlToText(markup.substr(start + 7, end - start - 7));
+                std::replace(title->begin(), title->end(), '\n', ' ');
+                markup.erase(start, end + 8 - start);
+            }
+        }
+    }
+    return WebTools::htmlToText(markup);
 }
 
 }  // namespace gaia::detail
