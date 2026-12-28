@@ -29,6 +29,8 @@ def _keep_failure(case, error):
         return error not in {
             "missing relationship " + pattern for pattern in case.patterns
         }
+    if case.name == "invoice":
+        return error not in {str(amount) for amount in case.facts[1:]}
     if case.name == "approval":
         return error != str(case.facts[1])
     return error != {

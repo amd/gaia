@@ -753,24 +753,27 @@ std::string Agent::composeSystemPrompt() const {
 std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     std::ostringstream oss;
 
-    // Agent-specific prompt
-    std::string custom = getSystemPrompt();
-    if (!custom.empty()) {
-        oss << custom << "\n\n";
-    }
-
     // Response format — omitted only when the request will actually carry a
     // `tools` array, which is what makes tool-calling models emit tool_calls
     // instead of prose JSON. With no enabled tool there is no `tools` field, so
     // dropping the template too would leave the model with no protocol at all.
     const bool willSendTools = cfg.useNativeToolCalls() && !tools_.enabledTools().empty();
 
+    // Use the resolved window for this request, including changes made
+    // by another session. Never shorten a prose-only tool protocol.
+    const bool smallNative = willSendTools && cfg.servedWindow() > 0 && cfg.servedWindow() <= 16384 &&
+        modelIdsMatch(cfg.modelId, "Qwen4-35B-A3B-GGUF") && !runsOnHostedProvider(cfg) &&
+        cloudServerName(cfg.baseUrl).empty();
+    std::string custom = smallNative ? getSmallWindowPrompt() : getSystemPrompt();
+    if (!custom.empty()) oss << custom << "\n\n";
+
     // The prose list helps a full model weigh tools before calling one (Python
     // keeps it too); a compact model re-reads it every step for little gain. With
     // a `tools` array the descriptions are already in it, so the list is names only.
     std::string toolsDesc;
     if (!willSendTools) toolsDesc = tools_.formatForPrompt();
-    else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
+    // The native schemas already contain all the signatures.
+    else if (!cfg.compactFeatures() && !smallNative) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
@@ -5555,6 +5558,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (health.running && health.modelId == cfg.modelId && health.contextSize > evictWindow) {
             cfg.loadedContextSize = cappedLoadedWindow(cfg, health.contextSize, console_.get());
             evictWindow = cfg.servedWindow();
+            // Crossing the compact window can restore full tool and skill
+            // descriptions. Account for that before keeping more history.
+            promptOverheadBytes = promptBytes(composeSystemPromptFor(cfg));
             budget = historyBudget(cfg, evictWindow, promptOverheadBytes);
         }
     }
@@ -5562,8 +5568,26 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (fitHistory && !cfg.historyCompaction && tokensPerByte_ <= 0 && history > static_cast<size_t>(budget) &&
         modelIdsMatch(cfg.modelId, "Qwen4-35B-A3B-GGUF") &&
         std::none_of(messages.begin(), messages.end(), isToolResultMessage)) {
-        extra = qwenHistoryExtra(messages, static_cast<size_t>(budget / perByte), frameBytes);
+        // A big tool list can leave just one eighth of a small window for
+        // history. Fit the newest complete exchange if it would otherwise
+        // disappear. Keep at least 2K tokens for the reply and room for
+        // the template and cut notice. Never borrow an explicit reply cap.
+        constexpr long kReplyAndFraming = 2048 + 256;
+        const long newestRoom = automaticReply && evictWindow <= 16384
+            ? (std::min)(evictWindow / 4L, evictWindow - initialTokens(0, promptOverheadBytes) - kReplyAndFraming)
+            : 0L;
+        extra = qwenHistoryExtra(messages, static_cast<size_t>((std::max)(budget, newestRoom) / perByte), frameBytes);
         historyTokens += suffixExtra(extra, messages.size()) * perByte;
+        if (newestRoom > budget && historyTokens > budget) {
+            size_t last = turnStart - 1;
+            while (last && !startsTurn(messages[last])) --last;
+            const size_t count = messages.size() - last;
+            if (count <= extra.size() && startsTurn(messages[last])) {
+                const size_t bytes = bytesBetween(messages, last, messages.size()) + suffixExtra(extra, count);
+                const double need = std::ceil(bytes * perByte);
+                if (need > budget && need <= newestRoom) budget = static_cast<long>(need);
+            }
+        }
     }
     if (carryReasoning) {
         // Fit the visible transcript first. The next fold, history drop or oversized

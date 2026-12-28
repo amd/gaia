@@ -1549,6 +1549,42 @@ to the workflow mix, retain all available pairs in each workflow. Sample
 draw’s net gains by its actual number of inputs. The 250th and 9,750th
 sorted gains were +9.0 and +21.7 percentage points.
 
+### How Gaia checks the answer before learning from it
+
+**A tool can finish successfully while the answer is wrong.** The latest
+native checks compare the draft with the current reads before rewarding
+a learned shortcut. The live scores above predate these checks.
+
+1. The agent must already be using an approved workflow. It must have
+   successfully read all the named files in this turn. A range, a clipped
+   result, a different path or an additional tool prevents the new checks.
+2. For a complete JSON copy, Gaia compares original and proposed keys
+   through nested objects. A request to change a single setting should
+   keep the other settings. A request to remove or reset one is different.
+   If two input objects might both be the original, Gaia abstains.
+3. When the user explicitly corrects an earlier request and wants only
+   current values, Gaia looks for distinct identifiers or numbers from
+   clearly labelled old and current records. It ignores shared values and
+   checks digit grouping. A comparison of the two versions stays allowed.
+4. A detected mismatch can trigger one correction using existing evidence.
+   The note contains no source text. A repeated error or abandoned repair
+   cannot promote the trial. The draft remains a model response, so other
+   factual errors are possible. No new program runs during this comparison.
+
+Two additional checks help before drafting. On a simple table with one
+group column and a 0/1 outcome, Gaia can give the model each group’s own
+row count and percentage. For an explicit “best first” request it only
+offers an order when the direction is clear and rates differ. Lower delay
+is better. Higher completion is better. A tie or filter suppresses the
+suggested order. In delegated work, a supplied identifier is evidence.
+An unknown name must stay unknown. The helper reminder does not turn an
+identifier into a person's name.
+
+The test uses a scripted model to deliberately drop nested settings and
+repeat an obsolete record after review. This tests the correction and
+rollback decisions. A future live run is needed to measure how often a
+model actually follows the correction and what the extra turn costs.
+
 ### Rechecking a result
 
 Run `learning_evidence.py REPORT.html --study advanced RESULTS.jsonl`
@@ -1591,14 +1627,14 @@ These are earlier development results, excluded from all Qwen4 totals.
 We rechecked the original files and answers for `f574015516`. On 340
 advanced requests, successes rose from 254 to 308. Elapsed time fell
 from 4,984 to 2,625 seconds. Six previously correct answers regressed.
-The 176 ongoing comparisons went from 131 to 144 correct and from 646
-to 421 steps. On 84 matched requests, observation solved 47, prompt
+We removed all four first-visit probes from the shared-history study
+because they used a repeated folder. On the other 172 inputs, passes
+rose from 127 to 143 and steps fell from 637 to 415. On 84 matched requests, observation solved 47, prompt
 changes alone 46, learned actions 68 and both together 71.
 The older interactive controls in the HTML appendix use withdrawn scores.
 Only these rechecked counts supersede the original grading.
 
-On a separate 36-request test,
-Gaia's reviewed rewrite reduced time by 15% but lost one correct answer.
+The separate 36-request rewrite pilot used earlier scoring and is withdrawn.
 Keep prompt changes selective and reversible.
 
 The stop request ended the additional common-tool comparison after 110 of
@@ -2908,7 +2944,8 @@ Pass `--arms observe prompt actions full` to isolate the new mechanisms. Use
 practice cost and cold-cache behavior alongside totals. Scoring includes failed
 answers. Pairing rejects missing or unmetered observations. The grader
 can miss a valid answer. The corrected rules accept “2 560 USD” on the historical
-approval input `72146` and the clear decision “Rejected” on `47372`.
+approval input `72146`, “3 410” as the payable amount with a shortfall of 45
+on invoice `73211` and the clear decision “Rejected” on `47372`.
 On older build-log input `59152`, “Create the missing” followed by the
 header filename is a valid remedy. The earlier check required the word
 “header”. We corrected that rule and keep the older study out of totals.

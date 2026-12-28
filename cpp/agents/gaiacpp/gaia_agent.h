@@ -425,6 +425,8 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    std::string getSmallWindowPrompt() const override;
+    std::string renderSystemPrompt(size_t catalogBytes) const;
     std::string toolCallRule() const override;
     std::string getSystemPromptTail() const override;
     std::optional<std::pair<std::string, json>> initialRead(size_t index) const override;

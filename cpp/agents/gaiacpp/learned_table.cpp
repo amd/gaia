@@ -200,7 +200,31 @@ json PromptCoach::groupRates(const std::string& request, const std::string& data
     json rates = json::object();
     for (const auto& [key, value] : counts)
         rates[key] = {{"ones", value.ones}, {"rows", value.rows}, {"percent", 100.0 * value.ones / value.rows}};
-    return {{"group", names[0]}, {"indicator", names[1]}, {"by_group", rates}};
+    json result = {{"group", names[0]}, {"indicator", names[1]}, {"by_group", std::move(rates)}};
+    // A percentage alone leaves the direction of "best" implicit. Only
+    // supply an order for unambiguous outcomes with no ties or custom rule.
+    static const std::set<std::string> lower = {"defect", "delay", "error", "failure", "crash"};
+    static const std::set<std::string> higher = {"success", "completion", "availability"};
+    static const std::regex best(R"(\bbest first[.]?\s*$)");
+    static const std::regex custom(R"(\b(?:lowest|highest|higher|lower|ascending|descending|reverse|worst|prefer|except)\b)");
+    const bool adverse = lower.count(metricName) != 0;
+    if ((adverse || higher.count(metricName)) && std::regex_search(text, best) &&
+        !std::regex_search(text, custom)) {
+        std::vector<std::string> order;
+        for (const auto& item : counts) order.push_back(item.first);
+        const auto compare = [&](const std::string& left, const std::string& right) {
+            const auto& a = counts.at(left);
+            const auto& b = counts.at(right);
+            // At most 8192 input bytes, so both cross products fit in int.
+            const int difference = a.ones * b.rows - b.ones * a.rows;
+            return adverse ? difference < 0 : difference > 0;
+        };
+        std::sort(order.begin(), order.end(), compare);
+        for (size_t i = 1; i < order.size(); ++i)
+            if (!compare(order[i - 1], order[i])) return result;
+        result["best_first"] = std::move(order);
+    }
+    return result;
 }
 
 }  // namespace gaia

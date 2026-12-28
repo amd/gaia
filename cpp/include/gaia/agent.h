@@ -606,6 +606,10 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
+    /// A short index is optional when native tool schemas leave little room.
+    /// The default preserves the complete, agent-specific instructions.
+    virtual std::string getSmallWindowPrompt() const { return getSystemPrompt(); }
+
     /// A rule about how to call tools, kept next to the reply format where the model reads it
     /// last; with native tool calls (no format section) it ends the prompt instead.
     virtual std::string toolCallRule() const { return ""; }

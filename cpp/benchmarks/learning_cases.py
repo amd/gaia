@@ -439,6 +439,19 @@ class Case:
                 )
                 else [f"wrong {kind} artifact"]
             )
+        elif self.name == "invoice":
+            invoice, payable, shortfall = self.facts
+            errors = [] if contains_item(text, str(invoice).lower()) else [str(invoice)]
+            for field, amount in (("payable", payable), ("shortfall", shortfall)):
+                # If amounts are labelled, a requested amount quoted as
+                # background cannot compensate for a wrong field value.
+                values = re.findall(
+                    rf"\b{field}\b(?:\s+(?:is|of))?[\s*|:$=]*(?:usd\s*)?([−+-]?\d[\d,.\u2009\u00a0\u202f ]*)",
+                    answer,
+                    re.I,
+                )
+                if not all(whole_amount(v, amount) for v in values or [answer]):
+                    errors.append(str(amount))
         elif self.name in {"approval", "encoding"} and len(self.facts) >= 2:
             site, amount, *required = self.facts
             errors = [

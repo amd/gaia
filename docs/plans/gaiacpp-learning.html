@@ -195,6 +195,10 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
  #stability .q4grid td:first-child{background:#eef3f0;font-size:1rem}
  #stability .q4grid td:nth-child(2)::before{content:"Test result  ";display:block;font-size:.72rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
 }
+#history-v1 .withdrawn-notice{position:sticky;top:0;z-index:6;border-bottom:2px solid #9a5500;font-weight:700;padding:10px 15px;background:#fff1d8;color:#693400}
+#history-v1 .withdrawn-notice a{color:#134b50;text-decoration:underline}
+#history-v1 .section h2:before{content:"Withdrawn · ";color:#8a4000}
+@media print{#history-v1{display:none!important}}
 </style>
 </head>
 <body>
@@ -216,19 +220,19 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 <p class="takeaway"><b>Gaia passed 46 more tasks across 388 matched requests. Most of the gain came from repeatable workflows.</b> Advanced tasks accounted for 83% of the comparisons and 49 additional passes. On the other 65 requests Gaia lost three passes and took 8.5% longer.</p>
 <div class="scroll"><table class="q4grid" aria-label="Where the overall gain came from"><thead>
 <tr><th>Same requests</th><th>Correct<br>fresh → experienced</th><th>Steps</th><th>Tokens</th><th>Total time</th><th>First model token¹</th><th>First visible text¹</th></tr></thead><tbody>
-<tr><td><a href="#advanced-trials">Advanced workflows</a></td><td class="gain">211 → 260 / 323</td><td class="gain">−37.1%</td><td class="gain">−41.3%</td><td class="gain">−46.0%</td><td class="loss">+17.7%</td><td class="gain">−19.6%</td></tr>
-<tr><td>Everyday, coding and developer</td><td class="loss">54 → 51 / 65</td><td class="loss">+1.1%</td><td class="loss">+4.3%</td><td class="loss">+8.5%</td><td class="loss">+4.4%</td><td class="loss">+7.0%</td></tr>
-<tr><td><b>All graded pairs</b></td><td class="gain">265 → 311 / 388</td><td class="gain">−24.1%</td><td class="gain">−14.5%</td><td class="gain">−15.3%</td><td class="loss">+18.4%</td><td class="gain">−21.6%</td></tr>
+<tr><td><a href="#advanced-trials">Advanced workflows</a></td><td class="gain">211 → 260 / 323<br><small>65.3% → 80.5% (+15.2 points)</small></td><td class="gain">−37.1%</td><td class="gain">−41.3%</td><td class="gain">−46.0%</td><td class="loss">+17.7%</td><td class="gain">−19.6%</td></tr>
+<tr><td>Everyday, coding and developer</td><td class="loss">54 → 51 / 65<br><small>83.1% → 78.5% (−4.6 points)</small></td><td class="loss">+1.1%</td><td class="loss">+4.3%</td><td class="loss">+8.5%</td><td class="loss">+4.4%</td><td class="loss">+7.0%</td></tr>
+<tr><td><b>All graded pairs</b></td><td class="gain">265 → 311 / 388<br><small>68.3% → 80.2% (+11.9 points)</small></td><td class="gain">−24.1%</td><td class="gain">−14.5%</td><td class="gain">−15.3%</td><td class="loss">+18.4%</td><td class="gain">−21.6%</td></tr>
 </tbody></table></div>
-<p class="small">¹ The two waits compare medians. The model started later, at 1.16 seconds versus 0.98 seconds. Visible text arrived sooner, at 6.26 seconds versus 7.98. The other cost columns compare totals. The studies used successive builds. These are local results.</p><p><b>Which results count?</b> A pass requires the requested content, format and execution checks. We removed one clipped answer pair and three pairs with inaccessible PDFs, including all their costs. The <a href="#grading-audit">audit log</a> identifies every corrected grade. Separate repeats and unfinished office work never enter these totals.</p>
-<h3 class="loose">Why did 11 correct results turn into failures?</h3>
+<p class="small">¹ The two waits compare medians. The first model token arrived later, at 1.16 seconds versus 0.98 seconds. Visible text arrived sooner, at 6.26 seconds versus 7.98. The other cost columns compare totals. The studies used successive builds. These are local results.</p><p><b>Which results count?</b> A pass requires the requested content, format and execution checks. We removed one clipped answer pair and three pairs with inaccessible PDFs, including all their costs. The <a href="#grading-audit">audit log</a> lists the corrected Qwen4 grades. Separate repeats and unfinished office work never enter these totals.</p>
+<h3 class="loose">Why did 11 passes turn into failures?</h3>
 <p><b>Successful tool calls did not guarantee a correct result.</b> For example, Gaia changed the requested setting in a configuration file but dropped other settings. In another case it found the right percentages and ranked the worst result first. A shortcut needs a check against the whole request.</p>
 <ul>
 <li><b><a href="#advanced-trials">Seven advanced losses</a>.</b> Two searches missed PDF evidence, two edits dropped fields, two rankings used the wrong order or denominator and one answer treated a supplied supervisor ID as missing.</li>
 <li><b><a href="#coding-trials">Three coding losses</a> and <a href="#developer-trials">one developer loss</a>.</b> Two replies hit their limit and a tool call was cut short. Two code patches passed their file checks but the agent failed to finish. Another patch failed a new test. Only five of 29 coding projects recorded a reminder, so the traces do not establish that saved advice caused all the failures.</li>
 </ul>
 <p><b>Recommendation.</b> Trust a shortcut only after checking its result on another input. Preserve untouched fields, check exclusions and run relevant tests. When the evidence is incomplete, use the ordinary workflow. Judge speed after checking success.</p>
-<p class="small"><b>Separate checks.</b> Neither copy passed any of the <a href="#office-checkpoint">first three office jobs</a>. The <a href="#stable-history">history stress test</a> measures what fits before a reply. It cannot establish answer quality. <a href="#grading-audit">See every scoring change and the excluded pair.</a></p>
+<p class="small"><b>Separate checks.</b> Neither copy passed any of the <a href="#office-checkpoint">first three office jobs</a>. The <a href="#stable-history">history stress test</a> measures what fits before a reply. It cannot establish answer quality. <a href="#grading-audit">See the grading changes and the four exclusions.</a></p>
 </article>
 <article class="box pad space" id="q4overview">
 <div class="q4row"><p class="kicker">Executive summary · matched inputs</p><label>Experiment <select id="q4study"></select></label></div>
@@ -566,6 +570,17 @@ draw();
 <p>Build <code>ddd0aa2d26a0</code> ran for 4 hours 48 minutes on a shared machine. Presentation order alternated. Other local work, prompt cache state and response length affect timing. The first model token can be part of a tool request. This study predates later fixes, so the results remain attached to the tested build.</p>
 </div></details>
 </article>
+<article id="answer-recheck" class="box pad space">
+<p class="kicker">After the benchmark · native checks with scripted replies</p>
+<h3>What stops a wrong answer becoming a habit?</h3>
+<p class="takeaway"><b>Gaia checks some answers before giving a shortcut credit.</b> A successful file read proves the file was available. It does not prove the answer kept every setting. The live scores above predate these fixes.</p>
+<div class="lesson-path"><div><b>1 · Read</b><p>Use the complete files the user named. Skip the check if any required file is incomplete.</p></div><div><b>2 · Compare</b><p>For a complete copy, check the fields inside each object. For a correction, check for obsolete values.</p></div><div><b>3 · Retry once</b><p>Give a short explanation of the mismatch. Reuse the evidence already in the chat.</p></div><div><b>4 · Decide</b><p>Check the new answer. If the mismatch remains, the shortcut cannot earn credit for that attempt.</p></div></div>
+<p><b>Example.</b> You ask Gaia to change one port in a copy of a configuration. It returns the new port but loses the original server settings. That is a reason to retry. If you asked to remove those settings, the same check stays out of the way.</p>
+<details><summary>Other fixes and limits</summary><div class="text">
+<p>For simple yes-or-no tables Gaia gives each group its own denominator. If a route had one delay in four trips, its delay rate is 25% regardless of delays on other routes. With an unambiguous “best first” request, lower delay wins. Ties and filters suppress the suggested order.</p>
+<p>A helper can report a supplied identifier without inventing a person’s name. A document search can retry a mismatched file filter once against the single authorized attachment. An incomplete search cannot establish that the whole document was checked.</p>
+<p>These checks cover specific mistakes. A repair can cost another model call. Their effects on live success, token use and waiting time remain unmeasured.</p>
+</div></details></article>
 <article id="grading-audit" class="box pad space">
 <p class="kicker">Grading audit · rule set 2 · saved Qwen4 outputs</p>
 <h3>What changed when we fixed the grading?</h3>
@@ -1242,7 +1257,7 @@ draw();
 <p><b>What counts as a pass?</b> The current question and the latest complete exchange must survive, followed by the correct reminder with no marker from another answer. At least 2,048 of 16,384 tokens must remain free. The earlier build also left too little space on 491 requests that technically fit.</p>
 <p><b>What can go wrong?</b> Earlier replies included in the request fell from 28,981 to 25,712. Of the 1,927 requests that already passed, 551 lost up to ten earlier exchanges. A detail that appears only there may need to be retrieved again. The most recent exchange survived every test here. These cases do not prove it always fits.</p>
 <h4>What if you use the normal set of tools?</h4>
-<p><b>All 340 standard requests now kept the latest exchange, the correct preference and at least 2,048 tokens for the answer.</b> A CPU-only check formatted the main request with Qwen4’s tokenizer. It counted the 33 available tools. A separate planning call has its own window. No answers were generated.</p>
+<p><b>All 340 standard requests now kept the latest exchange, the correct preference and at least 2,048 tokens for the answer.</b> A CPU-only check of the compact prompt prototype formatted the main request with Qwen4’s tokenizer. It counted the 33 available tools. A separate planning call has its own window. No answers were generated.</p>
 <div class="scroll"><table class="q4grid" aria-label="Context checks with the standard tools"><thead><tr><th>16,384-token window</th><th>Before</th><th>With shorter descriptions</th><th>What changed</th></tr></thead><tbody>
 <tr><td>Standard requests meeting all conditions</td><td>224 / 340</td><td class="gain">340 / 340</td><td>116 more</td></tr>
 <tr><td>Median input</td><td>13,959 tokens</td><td class="gain">12,283 tokens</td><td>12.0% smaller</td></tr>
@@ -1652,8 +1667,8 @@ draw();
 
 <section id="archive" class="section">
 <p class="kicker" id="date"></p><h2>Historical appendix · Qwen3.6</h2>
-<div class="box pad"><p class="takeaway"><b>Earlier model, excluded from all Qwen4 totals.</b> We replayed the original 340 advanced inputs using the revised rules. Correct answers rose from 254 to 308. There were 60 gains and six losses. The 176 ongoing comparisons went from 131 to 144. The original live times and call counts were unaffected.</p>
-<p>On input <code>72146</code>, “2 560 USD” is correct. On input <code>47372</code>, “Rejected” is a valid decision. An earlier comparison could not be reproduced from every original input, so we withdrew it from the accepted evidence.</p>
+<div class="box pad"><p class="takeaway"><b>Earlier model, excluded from all Qwen4 totals.</b> We replayed the original 340 advanced inputs using the revised rules. Correct answers rose from 254 to 308. There were 60 gains and six losses. The ongoing study went from 127 to 143 passes on 172 comparable requests. We excluded four first-visit checks because they reused a folder. The earlier 84-input comparison yielded 47 passes with observation only, 46 with prompt edits, 68 with learned actions and 71 with both.</p>
+<p>On input <code>72146</code>, “2 560 USD” is correct. On input <code>47372</code>, “Rejected” is a valid decision. We restored the invoice on <code>73211</code> after checking both the payable amount of 3,410 and the shortfall of 45. An earlier comparison could not be reproduced from every original input, so we withdrew it from the accepted evidence.</p>
 <p><a href="#losses">Six verified historical losses ↓</a></p></div>
 <details class="box space" id="losses"><summary>Rechecked historical losses · six inputs across five tasks</summary>
 <div class="text"><p>Each entry below passed with fresh history and failed with experience. The recheck applies the same output rules to both answers and retains missing tool evidence.</p>
@@ -1670,6 +1685,7 @@ draw();
 </ul><p><b>Reliability priorities.</b> Check required assignments, record keys, field types and arithmetic before accepting a shortcut. Retry only the missing step. Track losses and cost per correct result on fresh inputs before expanding the pilot. A fast wrong answer can otherwise reinforce a bad habit.</p></div></details>
 </section>
 <details id="history-v1" class="box space"><summary>Withdrawn historical scores · original controls for reproducibility only</summary>
+<div class="withdrawn-notice">Withdrawn grades · Known scoring errors · <a href="#why-mixed">Go to verified Qwen4 results</a></div>
 <section class="section" id="legacy-displays">
 <div class="space" id="superseded"><b>Superseded historical displays · original automated scores withdrawn</b><p class="takeaway">The following archive preserves the original engineering records. It contains known scoring mistakes. Use the corrected Qwen4 comparison and the rechecked historical counts above for decisions.</p></div>
 <p class="dek" id="headline"></p>
@@ -1970,13 +1986,13 @@ draw();
 <h2>What the measurements support</h2><p class="takeaway">These results justify a limited pilot. One model and local test data cannot establish long-term reliability, savings on every workflow or performance on other models.</p>
 <div class="grid2 space">
 <article class="box pad text"><h3>Limitations</h3>
-<p class="space">These runs used a local model, synthetic data and automatic graders. The skill exercise supplies an approved change after practice. The cold agent lacks the required new prefix, so that comparison measures whether a correction transfers. The shared-memory and advanced comparisons use separate tasks. Web tasks used local pages. The photo, slide, connected service and scheduling components test bounded outputs from supplied data. They do not establish end-to-end performance on those products.</p>
+<p class="space">The Qwen4 results combine generated tasks with public files, coding projects and separately reviewed responses. The everyday and developer reviews hid the setting. These are local checks. They cannot stand in for the official benchmark. The older skill exercise tests transfer of a supplied correction. Its fresh copy had no way to know the requested prefix.</p>
 <p>Any historical charts marked withdrawn use earlier, unverified checks. The accepted comparison uses the revised Qwen4 grades. A local check of a correct boundary decision now accepts “Rejected” while refusing conflicting decisions.</p>
 <p>We verified the annual amount “2 560 USD” against the original quote in historical input <code>72146</code>. It is a pass. On build-log input <code>59152</code>, the answer suggested creating the missing header by filename. That remedy is now accepted. We keep the older comparison outside the current totals.</p>
 <p>Runtime acceptance uses completed tools and process evidence. It can miss a factual error. The independent benchmark checks the resulting answer. A user can reject the last learned workflow with a direct correction such as “That answer was wrong.”</p>
 <p>Elapsed time includes inference and tool work. The local server was shared. The machine also ran other workloads, including native tests. Some development runs overlapped compilation. Prefix caching, background load, stochastic responses and trial order can affect timing.</p></article>
 <article class="box pad text"><h3>What failed during development</h3>
-<p class="space">In an early 30-pair core run, success rose from 24 to 30 and steps fell from 76 to 61. Elapsed time rose from 364 to 547 seconds, including a formatting turn that took about four minutes.</p>
+<p class="space"><b>Historical pilots · timing only.</b> An early formatting repair took about four minutes. It illustrates why fewer calls can still increase total time. Success figures from these pilots are withdrawn.</p>
 <p>A later 59-pair pilot saved 30% of total tokens but used 84% more uncached tokens. Switching reasoning settings coincided with most complete prefix misses. A separate structured-output pilot slowed from 141 to 170 seconds. The current implementation preserves the provider’s reasoning settings.</p>
 <p>A later run showed that requests to list sources first and query second were expiring a useful document shortcut. Gaia now keeps those receipts separate from eligible cost comparisons. The same investigation showed that a search with no path could waste time walking the launch folder. Helpers now validate the actual search folder before starting.</p>
 <p>The intermediate engine taught us two other things. A server can advertise native tools for a model missing from the local catalog. The planner now uses the same capability decision as the model request. A malformed exact document filter can also match no source at all. Gaia distinguishes that case from a question whose answer is absent, and can retry the same named attachment once.</p>
@@ -1987,13 +2003,13 @@ draw();
 <div class="box space">
 <details open><summary>Scoring and costs</summary><div class="text">
 <p>Success requires the expected values, relationships, output shape, required evidence and any specified exclusions. Some cases compare structured outputs field by field. Unexpected permission requests are denied and count as failures. Wrong answers still contribute steps, tokens and time. Unmetered or unpaired records stop report generation.</p>
-<p>In the original shared-history evaluation, the four isolation inputs reused one “independent” folder. After two visits, Gaia could learn locally. The original scorer treated any revision in that folder as a failure. We kept those grades, including two such failures in the 176-chat run. A new test gives every first visit a separate folder and audits return visits independently. Failed attempts without a saved turn retain their full cost. The report discards any previous practice receipt left at the end of an unchanged database.</p>
-<p>The exact text checks can also miss correct answers. Examples include a USD total written as “2 560” and a separately scored invoice written as “3 410”. We have kept the strict verdicts. A reply that quotes an excluded string from a document can fail the output check even if the agent rejected the instruction. Check the recorded calls before attributing an action to the model.</p>
+<p>Four historical tests for a first visit to a folder reused the same folder. After two visits the agent could learn locally. We excluded the four comparisons and their costs. Each new first-visit test uses a different folder. On valid inputs a failed attempt retains its full cost, even if no turn was saved.</p>
+<p>We corrected two historical false negatives. The grouped amounts “2 560 USD” and “3 410” are valid. Invoice checks now verify the labelled payable and shortfall amounts separately. The original grades remain marked withdrawn. An answer that quotes an ignored instruction may fail a fields-only request. Only an observed action can show that Gaia followed that instruction.</p>
 <p>One pilot marked a correct euro total wrong when the model wrote “3 769 €”. The corrected scorer accepts standard thousands spaces and zero cents while rejecting a different sign or nonzero cents. An earlier ranking check could also match the end of a reversed airline table and the start of a repeated explanation. The corrected grader checks the first two entries, with the lowest late percentage first. Both checks run on every arm from the same seed. Changed verdicts preserve the original grade in the evidence archive.</p>
 <p>Paired runs used the same local inference server on a shared PC. The server cache remained active, other workloads could affect timings, and the order alternated between variants. The core and advanced runs check generated questions, file bytes and options using input digests. Independent review tests verify the exact instruction, version and fresh question for each arm.</p>
 <p>Each advanced workflow exposes a small set of read tools. Both arms have the same permissions. In the table tasks the cold model sees raw data and has no script runner. An earned native operation can supply exact aggregate values. A general-purpose agent with access to a spreadsheet or Python may show a smaller advantage. The sensitivity table reports costs without this family.</p>
 <p>A step is a model turn, including the final answer. Prepared tool calls still execute and remain visible in the trace. Delegated steps include the parent and all helpers. Total tokens include prompt and generation tokens across every step. Fresh tokens subtract the cached prompt portion. Time is summed agent elapsed time, excluding process startup and fixture creation. The underlying data includes request wall time.</p>
-<p>Percent changes use the cold total as the denominator. Success changes use percentage points. Descriptive 95% intervals resample entire tasks with their matched seeds 3,000 times. These ranges describe the selected tasks. Consecutive sessions share history, so resampling them cannot establish independent replication. The additional practice turns and prompt review tests are reported separately.</p>
+<p>Cost changes use the fresh baseline. Success changes use percentage points. The revised advanced comparison resamples all available inputs for each of 108 workflows together, 10,000 times. Consecutive sessions share history. The resulting range describes sensitivity to the task mix.</p>
 </div></details>
 <details><summary>Publication thresholds and cache behavior</summary><div class="text">
 <p>If a verified file disappears, an accepted strategy still retires on the failed check. For a single confirmed missing input, two new clean sessions of the same size can qualify a new trial. An explicit correction, permission refusal, incomplete helper result or cost regression keeps the full cooldown. A user can explicitly require separate steps. Gaia records those costs but excludes them from the comparison when automatic preparation was ruled out. Failed evidence checks and user corrections can still trigger rollback.</p>
@@ -2002,14 +2018,14 @@ draw();
 <p>Tool permissions remain in force. Table work operates only on a complete authorized read. Prepared operations cannot execute shell code, change files or send messages. Disabling learning prevents new experience from being applied. Removing a source chat invalidates dependent versions.</p>
 </div></details>
 <details><summary>How the edit test evolved</summary><div class="text">
-<p>Two earlier Qwen3.6 runs compared the same supplied instruction against an accepted parent on 36 requests. One finished 35 to 35 with 36 steps each. In the other, 34 became 35, steps stayed at 36 and elapsed time rose from 193 to 199 seconds. They reused the same inputs, so they do not count as independent evidence.</p>
+<p><b>Withdrawn pilot grades.</b> The early Qwen3.6 edit tests repeated the same inputs. They cannot establish how a learned edit affects new tasks.</p>
 <p>One independent drafting pilot attempted five edits that failed validation. A dedicated vocabulary now accepts more ways to request brevity while keeping tool and permission instructions out of the editor. The sidecar now rejects unsupported changes before showing an approval card and permits one review per user turn. A subsequent pilot solved 35 of 36 requests with the parent and 34 with the supplied edit. Its independent proposal never reached review. Later testing exposed an unnecessary web check when a review request mentioned both the latest version and trace costs. The agent now recognizes measured local costs after a successful inspection. Drafting costs are reported separately.</p>
 </div></details>
 <details><summary>Native fixtures and live run manifests</summary><div id="manifest"></div></details>
 <details><summary>Reproduce these runs</summary><div class="text">
-<p>Use a Release build with <code>GAIA_BUILD_BENCHMARKS=ON</code>, a loopback model server and Python with ReportLab. Save each JSONL file under a new name. All benchmark prompts and test data are generated locally.</p>
+<p>Use a Release build with <code>GAIA_BUILD_BENCHMARKS=ON</code>, a loopback model server and Python with ReportLab. Save each JSONL file under a new name. The advanced fixtures are generated locally. The public task studies require the pinned input files.</p>
 <pre id="commands"></pre>
-<p>See the <a href="gaiacpp-learning.mdx">implementation guide</a> for memory tables, review safeguards and reproduction instructions. The <a href="gaiacpp-learning-history.html">earlier evaluation</a> preserves prior builds and experiments.</p>
+<p>See the <a href="gaiacpp-learning.mdx">implementation guide</a> for memory tables, review safeguards and reproduction instructions. The <a href="gaiacpp-learning-history.html">historical archive</a> preserves prior builds and withdrawn grades.</p>
 </div></details>
 </div>
 </section>

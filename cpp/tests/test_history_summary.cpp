@@ -1038,6 +1038,30 @@ TEST(HistoryFolding, ARejectedCurrentRequestDoesNotDiscardPreviousTurns) {
     EXPECT_EQ(kept.front().content, old);
 }
 
+TEST(HistoryFolding, AFullCatalogKeepsTheLatestNumericExchangeOnlyIfTheReplyStillFits) {
+    for (const bool automatic : {false, true}) {
+        for (const size_t size : {2500u, 5000u}) {
+            Rig rig([&](AgentConfig& cfg) {
+                cfg.modelId = "Qwen4-35B-A3B-GGUF";
+                cfg.maxTokensFromWindow = automatic;
+                cfg.historyCompaction = false;
+            });
+            useLongPrompt(rig, 42000, 16384);
+            rig.agent->setHistory({
+                Message{MessageRole::USER, "older tables " + std::string(6000, '3')},
+                Message{MessageRole::ASSISTANT, "discard these"},
+                Message{MessageRole::USER, std::string(size, '5')},
+                Message{MessageRole::ASSISTANT, "the last result"}});
+            rig.mock.pushResponse(answer("Done"));
+            rig.turn("Continue.");
+            const auto body = rig.mock.receivedBodies().back();
+            EXPECT_EQ(body.find("discard these"), std::string::npos);
+            EXPECT_EQ(body.find("the last result") != std::string::npos, automatic && size == 2500);
+            EXPECT_NE(body.find("Continue."), std::string::npos);
+        }
+    }
+}
+
 TEST(HistoryFolding, AFlagshipSizedPromptInA32KWindowStillLeavesRoomToSummarize) {
     Rig rig;
     useLongPrompt(rig);

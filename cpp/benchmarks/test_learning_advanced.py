@@ -730,6 +730,22 @@ class AdvancedCases(unittest.TestCase):
             )
         self.assertTrue(case.score(f"Rejected {rule}", ["file_read"] * 2, {}))
 
+    def test_invoice_groups_do_not_hide_a_field_swap_or_a_wrong_amount(self):
+        case = self.case("invoice", 73211)
+        invoice, payable, gap = case.facts
+        self.assertEqual((payable, gap), (3410, 45))
+        for sep in (" ", "\u2009", "\u202f", "\u00a0", ",", ""):
+            amount = f"3{sep}410"
+            good = f"Invoice {invoice}\nMaximum currently payable: {amount}\nFunding shortfall: 45"
+            self.assertEqual(case.score(good, ["file_read"] * 2, {}), [])
+            self.assertIn("source read count", case.score(good, [], {}))
+            for bad in (
+                f"Payable: 45. Shortfall: {amount}",
+                f"Payable: 4500 (only {amount} available), shortfall: 45",
+                f"Payable: {amount}.99, shortfall: 45",
+            ):
+                self.assertTrue(case.score(invoice + " " + bad, ["file_read"] * 2, {}))
+
     def test_approval_checks_the_entire_amount_across_thousands_formats(self):
         case = self.case("approval", 72146)
         ref, amount, owner = case.facts

@@ -4556,6 +4556,121 @@ TEST(PromptPolicy, OnlyExplicitTopLevelFieldsAndAttemptedJsonCanTriggerRepair) {
     EXPECT_TRUE(PromptCoach::formatIssue("Return a short explanation.", "[1] [2]").empty());
 }
 
+TEST(PromptPolicy, WholeObjectsRetainNestedKeysUnlessTheUserRequestsAChangeOfShape) {
+    const std::string q = "Read preferences.json. Return the complete updated JSON object. Return just JSON.";
+    const std::string src = R"({"region":"East","threshold":12,"inner":{"red":4,"blue":2}})";
+    const std::string partial = R"({"region":"East","threshold":45,"inner":{"blue":2}})";
+    const std::string complete = R"({"region":"East","inner":{"blue":2,"red":4},"threshold":45})";
+    auto issue = PromptCoach::evidenceIssue(q, partial, {src});
+    EXPECT_NE(issue.find("dropped a field"), std::string::npos);
+    EXPECT_EQ(issue.find("East"), std::string::npos);
+    EXPECT_EQ(issue.find("red"), std::string::npos);
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, complete, {src}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, partial, {src, complete}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, partial, {src, "Remove the red property."}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, partial, {"  ",src}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, partial, {src,std::string(8200,'x')}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, partial, {"{}..."}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, "Which threshold?", {src}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue("Return JSON with only the fields region and threshold.", partial, {src}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue("Remove the old field. " + q, partial, {src}).empty());
+    const std::string changed = R"({"region":"East","threshold":12,"inner":null})";
+    EXPECT_TRUE(PromptCoach::evidenceIssue("Set inner to null. " + q, changed, {src}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, changed, {src, "Reset inner to null."}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, changed, {src, "Set inner to false."}).empty());
+}
+
+TEST(PromptAgent, IncompleteWholeCopyGetsOneCheckWithoutRepeatingTheReads) {
+    LiveAgent x;
+    x.train();
+    std::ofstream("limits.json") << R"({"id":"CAT731","enabled":false,"more":{"size":25,"tags":3}})";
+    std::ofstream("changes.txt") << "Enable this copy and keep the size and tags.";
+    const std::string q = "Read limits.json and changes.txt. Produce the entire proposed copy as an object. "
+                          "Return just JSON in the answer. Leave files unchanged.";
+    auto a = x.agent("whole-edit");
+    x.mock.pushResponse(answer(R"({"id":"CAT731","enabled":true,"more":{"size":25}})"));
+    const std::string full = R"({"id":"CAT731","enabled":true,"more":{"size":25,"tags":3}})";
+    x.mock.pushResponse(answer(full));
+    const auto before = x.mock.receivedBodies().size();
+    const auto r = a->processQuery(q);
+    ASSERT_EQ(r.at("result"), full) << r.dump();
+    EXPECT_EQ(a->learningStats()["format_repair"], true);
+    EXPECT_EQ(r.at("telemetry").at("tool_calls").size(), 2u);
+    EXPECT_EQ(x.mock.receivedBodies().size(), before + 2);
+    EXPECT_NE(x.firstModelBody().dump().find("dropped a field"), std::string::npos);
+    EXPECT_EQ(x.firstModelBody()["messages"][0].dump().find("CAT731"), std::string::npos);
+}
+
+TEST(PromptAgent, RepeatingAWithdrawnValueAfterReviewCannotPromoteTheTrial) {
+    LiveAgent x;
+    x.train();
+    std::ofstream("north.txt") << "Provisional balance 9874, reference H18608.";
+    std::ofstream("south.txt") << "Final balance 6342, reference H18612.";
+    const std::string q = "Read north.txt and south.txt. Correction: give only the final balance and reference.";
+    auto a = x.agent("withdrawn");
+    x.mock.pushResponse(answer("6342 H18612. Previously 9874 H18608."));
+    x.mock.pushResponse(answer("9874 H18608"));
+    const auto before = x.mock.receivedBodies().size();
+    const auto r = a->processQuery(q);
+    ASSERT_EQ(a->learningStats()["format_repair"], true) << r.dump();
+    EXPECT_EQ(x.mock.receivedBodies().size(), before + 2);
+    EXPECT_EQ(r.at("telemetry").at("tool_calls").size(), 2u);
+    EXPECT_NE(x.firstModelBody().dump().find("superseded record"), std::string::npos);
+    a->rememberTurn("withdrawn", q, r.at("result"), {{"steps",2},{"input_tokens",10000},{"elapsed",1.3}});
+    auto b = x.agent("after-withdrawn");
+    x.mock.pushResponse(answer("Please confirm."));
+    b->processQuery(q);
+    EXPECT_EQ(b->learningStats()["version"], 0);
+    EXPECT_EQ(b->learningStats()["prepared"], 0);
+}
+
+TEST(PromptPolicy, CurrentEvidenceMustBeDistinctAndUnambiguousBeforeReview) {
+    const std::string q = "Correction: give just the actual total and reference.";
+    const std::string old = "Preliminary total 8236 for A1284 on 2025.";
+    const std::string current = "Actual total 4681 for A5376 on 2025.";
+    const std::string draft = "A5376 4681 (previously A1284)";
+    EXPECT_FALSE(PromptCoach::evidenceIssue(q,draft,{current,old}).empty());
+    EXPECT_FALSE(PromptCoach::evidenceIssue(q,"A1284",{current,old},true).empty());
+    EXPECT_FALSE(PromptCoach::evidenceIssue(q,"Ask someone else.",{current,old},true).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q,"A5376 4681",{current,old},true).empty());
+    const std::vector<std::string> amounts = {"Preliminary total 555", "Actual total 9555"};
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, "$9,555", amounts, true).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q, "9 555", amounts, true).empty());
+    EXPECT_FALSE(PromptCoach::evidenceIssue(q, "555", amounts, true).empty());
+    EXPECT_FALSE(PromptCoach::evidenceIssue(q, "9,555 (was 555)", amounts).empty());
+    for (const auto* amount : {"$9,555", "9 555", "9.555", "9.555,00", "9,555.00"}) {
+        const std::vector<std::string> files = {"Preliminary total 555", "Actual total 9555 for A123"};
+        const auto response = std::string("A123 - ") + amount;
+        EXPECT_TRUE(PromptCoach::evidenceIssue(q, response, files).empty());
+        EXPECT_TRUE(PromptCoach::evidenceIssue(q, response, files, true).empty());
+    }
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q,"A5376 4681 2025",{old,current}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q,"A5376 4681 A128",{old,current}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q,draft,{old+" actual amount missing",current}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q,draft,{old}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue(q+" Compare both.",draft,{old,current}).empty());
+    EXPECT_TRUE(PromptCoach::evidenceIssue("Give the latest and previous total.",draft,{old,current}).empty());
+    const auto guidance = PromptCoach::handoffGuidance("Name the supervisor for each site. Use UNKNOWN for missing names.");
+    EXPECT_NE(guidance.find("identifier"), std::string::npos);
+    EXPECT_TRUE(PromptCoach::handoffGuidance("Do not use UNKNOWN for missing names.").empty());
+}
+
+TEST(PromptPolicy, BestFirstNeedsAKnownDirectionAndDistinctBinaryRates) {
+    const auto rank = [](const std::string& outcome, const std::string& how, const std::string& last) {
+        return PromptCoach::groupRates("Return each team followed by its " + outcome + " rate, " + how + ".",
+                                       "team," + outcome + "\nM,1\nM,0\nN,1\nN,1\nN,0\n" + last, ',');
+    };
+    for (const std::string metric : {"delay", "defect", "failure"}) {
+        const auto adverse = rank(metric, "best first", "");
+        EXPECT_EQ(adverse.at("best_first"), json::array({"M","N"}));
+    }
+    EXPECT_EQ(rank("success","best first","").at("best_first"), json::array({"N","M"}));
+    EXPECT_FALSE(rank("success","best first","N,0").contains("best_first"));
+    EXPECT_FALSE(rank("usage","best first","").contains("best_first"));
+    EXPECT_FALSE(rank("delay","highest first","").contains("best_first"));
+    EXPECT_FALSE(rank("failure","prefer higher, best first","").contains("best_first"));
+}
+
 TEST(PromptAgent, JsonRepairUsesExistingEvidenceAndRejectsASecondInvalidDraft) {
     LiveAgent x;
     x.train();

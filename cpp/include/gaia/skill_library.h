@@ -129,6 +129,9 @@ public:
     /// skill), or "" when there are none. Bodies of skills loaded through the
     /// SkillLoader seam follow it.
     std::string renderPrompt() const;
+    /// Shorten only the description list. Full instructions stay intact.
+    /// Use a nonzero size only if list_skills can retrieve full descriptions.
+    std::string renderPrompt(size_t catalogBytes) const;
 
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
     /// no such skill exists, it no longer parses, or skill-lock.json refuses it:
@@ -167,6 +170,7 @@ public:
     using BundleVerifier = std::function<bool(const Skill&)>;
     void setBundleVerifier(BundleVerifier verify) { verifyBundle_ = std::move(verify); }
     void setCatalogEnabled(bool enabled) { catalogEnabled_ = enabled; }
+
     bool offered(const Skill& skill) const;
     std::set<std::string> activeNames() const;
 
@@ -259,7 +263,7 @@ public:
     bool grantsBinary(const std::string& binary, bool fullAccess = false) const;
 
 private:
-    std::string renderPromptWithStatus(json* status) const;
+    std::string renderPromptWithStatus(json* status, size_t catalogBytes) const;
     std::vector<SkillRoot> roots_;
     std::map<std::string, Skill> skills_;
     std::vector<std::string> failures_;
@@ -296,6 +300,7 @@ private:
     bool trustedMatch(const Skill& skill) const;
     std::optional<Skill> checkedMatch(const std::string& name, bool fullAccess) const;
     bool catalogEnabled_ = true;
+    mutable size_t lastCatalogBytes_ = 0;  // only for status estimates, under loadedMutex_
     std::map<std::string, int> autoLoaded_;  // turns left including the current turn
     std::set<std::string> userPins_;  // explicit session or slash-command activations
     std::set<std::string> deferred_;  // loaded but omitted from this turn's prompt

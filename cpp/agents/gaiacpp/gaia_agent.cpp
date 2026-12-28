@@ -468,6 +468,32 @@ void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& re
     recordTurnCost(sessionId, usage);
 }
 
+namespace {
+
+// Use the same check before requesting the single correction and before
+// writing a success. Never re-open a file to judge a draft.
+template<class Calls>
+std::string checkedReadIssue(const std::string& request, const std::string& answer,
+                             const std::set<std::string>& unmatched, bool afterReview,
+                             const std::string& folder, const Calls& calls) {
+    auto issue = PromptCoach::formatIssue(request, answer, unmatched, afterReview);
+    if (!issue.empty() || calls.empty() || calls.size() > 2 || request.size() > 768) return issue;
+    const auto names = GaiaAgent::namedFiles(request);
+    std::set<std::string> remaining(names.begin(), names.end());
+    if (remaining.size() != calls.size()) return {};
+    std::vector<std::string> sources;
+    for (const auto& call : calls) {
+        if (call.name != "file_read" || !call.executed || !call.ok()) return {};
+        const json data = json::parse(call.output, nullptr, false);
+        const auto file = PromptCoach::completeRead(folder, call.args, data);
+        if (file.empty() || !remaining.erase(file)) return {};
+        sources.push_back(data.at("content").get<std::string>());
+    }
+    return PromptCoach::evidenceIssue(request, answer, sources, afterReview);
+}
+
+}  // namespace
+
 void GaiaAgent::saveTurnForSearch(const std::string& sessionId, const std::string& request,
                                   const std::string& answer, const json& usage, bool complete) {
     // A chat may be deleted between its reply and either storage write.
@@ -484,7 +510,7 @@ void GaiaAgent::saveTurnForSearch(const std::string& sessionId, const std::strin
     const bool formatOk = !promptTurn_.skillFormat.empty()
         ? PromptCoach::matchesSkillFormat(promptTurn_.skillFormat, answer)
         : !(promptTurn_.flags & PromptCoach::FormatRepair) ||
-          PromptCoach::formatIssue(request, answer, promptTurn_.unmatchedIds, true).empty();
+          checkedReadIssue(request, answer, promptTurn_.unmatchedIds, true, workingFolder(), turnToolCalls()).empty();
     auto trace = (complete && formatOk) ? observation(request) : std::nullopt;
     if (trace) {
         trace->steps = usage.value("steps", 0);
@@ -3251,9 +3277,21 @@ Lead with the result. Name files you actually created or changed this turn. Omit
 }
 
 std::string GaiaAgent::getSystemPrompt() const {
+    return renderSystemPrompt(0);
+}
+
+std::string GaiaAgent::getSmallWindowPrompt() const {
+    // Only shorten the index when the model can still retrieve both the
+    // full catalog and instructions. Learning on and off use the same size.
+    if (!skills_ || !featureAvailable("list_skills") || !tools().isListed("list_skills") ||
+        !featureAvailable("load_skill") || !tools().isListed("load_skill")) return getSystemPrompt();
+    return renderSystemPrompt(1792);
+}
+
+std::string GaiaAgent::renderSystemPrompt(size_t catalogBytes) const {
     if (fastMode()) return authoredSystemPrompt();
     return authoredSystemPrompt() + turnResearchBrief_ + projectContext_->prompt() +
-           (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
+           (skills_ ? "\n" + skills_->renderPrompt(catalogBytes) : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memoryPrompt(*memory_) : std::string());
 }
 
@@ -13191,7 +13229,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         std::all_of(calls.begin(), calls.end(), [](const auto& c) {
             return c.name == "file_read" && c.executed && c.ok();
         }) && usesLearnedActions()) {
-        const auto issue = PromptCoach::formatIssue(turnRequest(), answer, promptTurn_.unmatchedIds);
+        const auto issue = checkedReadIssue(turnRequest(), answer, promptTurn_.unmatchedIds, false,
+                                            workingFolder(), calls);
         if (!issue.empty()) {
             promptTurn_.flags |= PromptCoach::FormatRepair;
             notes.push_back(issue);

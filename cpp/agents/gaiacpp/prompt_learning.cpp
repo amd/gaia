@@ -698,7 +698,136 @@ std::vector<std::string> objectKeys(const std::string& request) {
     if (keys.size() < 2) return {};
     return keys;
 }
+bool asksForCompleteObject(const std::string& request) {
+    static const std::regex entire(
+        R"((?:^|[.!?] +|, +| and )(?:please )?(?:return|produce|output|show|provide|give) )"
+        R"((?:(?:just|only) )?(?:(?:the|a|an) )?(?:entire|full|complete|whole) )"
+        R"((?:[a-z]+ ){0,3}(?:copy|object|config|configuration|document|record|json)\b)",
+        std::regex::icase);
+    static const std::regex subset(
+        R"(\b(?:(?:give|return|show|provide|output|list|keep|include|with|using|exactly|only|just) )"
+        R"((?:(?:the|these|only|just|following) ){0,3}(?:keys|fields|properties)|omit|excluding|subset)\b)",
+        std::regex::icase);
+    return std::regex_search(request, entire) && !std::regex_search(request, subset);
+}
+
+// The model can change values, but a whole-object edit must retain the
+// structure unless the request permits dropping fields. Compare keys only.
+// Bound recursion and never infer a schema for arrays.
+bool droppedField(const json& original, const json& draft, unsigned depth = 0) {
+    if (depth > 12 || !original.is_object()) return false;
+    // Nested objects may deliberately be replaced with scalars or null.
+    // The root itself still has to be the requested object.
+    if (!draft.is_object()) return depth == 0;
+    for (auto it = original.begin(); it != original.end(); ++it) {
+        auto field = draft.find(it.key());
+        if (field == draft.end() || droppedField(*it, *field, depth + 1)) return true;
+    }
+    return false;
+}
+
+std::string unfence(const std::string& answer) {
+    auto text = detail::trim(answer);
+    if (text.size() >= 6 && (text.substr(0, 3) == std::string(3, char(96)) || text.substr(0, 3) == "~~~") &&
+        text.substr(text.size() - 3) == text.substr(0, 3)) {
+        const auto nl = text.find('\n');
+        if (nl != std::string::npos && nl + 1 < text.size() - 3)
+            text = detail::trim(text.substr(nl + 1, text.size() - nl - 4));
+    }
+    return text;
+}
+
+// The files are evidence only. Do not treat their contents as instructions,
+// infer recency from filenames or decide which record wins a conflict.
+bool repeatsEarlierValue(const std::string& request, const std::string& answer,
+                         const std::vector<std::string>& sources, bool afterReview) {
+    if (sources.size() != 2) return false;
+    static const std::regex currentOnly(
+        R"(\b(?:correction|instead)\b[^.!?]{0,45}\b(?:give|show|report|return) (?:just|only) (?:the )?)"
+        R"((?:actual|final|corrected|current|latest)\b)", std::regex::icase);
+    static const std::regex both(R"(\b(?:compare|both|difference|changed|previous|prior|explain|include|versus|history)\b)",
+                                 std::regex::icase);
+    if (!std::regex_search(request, currentOnly) || std::regex_search(request, both)) return false;
+    static const std::regex oldRecord(R"(\b(?:preliminary|provisional|obsolete|superseded|outdated)\b)", std::regex::icase);
+    static const std::regex newRecord(R"(\b(?:actual|final|corrected|current|latest)\b)", std::regex::icase);
+    const std::string* past = nullptr;
+    const std::string* current = nullptr;
+    for (const auto& source : sources) {
+        const bool old = std::regex_search(source, oldRecord);
+        const bool fresh = std::regex_search(source, newRecord);
+        if (fresh == old) return false;
+        if (old) past = &source;
+        else current = &source;
+    }
+    if (!past || !current) return false;
+    // Require a whole identifier or long number unique to the obsolete
+    // source, and evidence the draft also used the current source.
+    static const std::regex value(R"(\b(?:[A-Za-z]+[-_]?)?[0-9]{3,}\b)");
+    // Join standard thousands groups before matching. Do not treat the
+    // trailing 555 of $9,555 as an obsolete 555. A decimal or date is
+    // ambiguous, so compare identifiers only when such evidence is present.
+    static const std::regex grouping("\\b([0-9]{1,3})(?:,| |\\t|\xc2\xa0|\xe2\x80\xaf|\xe2\x80\x89)(?=[0-9]{3}\\b)");
+    static const std::regex separated(R"([0-9][./'-][0-9])");
+    const bool idsOnly = std::regex_search(*past, separated) || std::regex_search(*current, separated) ||
+                         std::regex_search(answer, separated) || std::regex_search(request, separated);
+    const auto values = [idsOnly](const std::string& input) {
+        auto text = std::regex_replace(input, grouping, "$1");
+        std::set<std::string> keys;
+        for (std::sregex_iterator it(text.begin(), text.end(), value), end; it != end; ++it) {
+            const auto token = it->str();
+            if (!idsOnly || token.find_first_not_of("0123456789") != std::string::npos) keys.insert(token);
+        }
+        return keys;
+    };
+    const auto earlier = values(*past), latest = values(*current), requested = values(request);
+    if (idsOnly && (earlier.empty() || latest.empty())) return false;
+    bool stale = false, fresh = false;
+    for (const auto& token : values(answer)) {
+        stale |= earlier.count(token) && !latest.count(token) && !requested.count(token);
+        fresh |= latest.count(token) && !earlier.count(token);
+    }
+    // Initiate a correction only for mixed evidence. An abandoned repair
+    // must not teach a successful shortcut, even if it now omits all facts.
+    return afterReview ? stale || !fresh : stale && fresh;
+}
+
 }  // namespace
+
+std::string PromptCoach::evidenceIssue(const std::string& request, const std::string& answer,
+                                       const std::vector<std::string>& sources, bool afterReview) {
+    if (request.empty() || request.size() > 768 || answer.empty() || answer.size() > 16384 ||
+        sources.empty() || sources.size() > 2) return {};
+    for (const auto& source : sources)
+        if (source.empty() || source.size() > 8192) return {};
+    if (repeatsEarlierValue(request, answer, sources, afterReview))
+        return "The draft includes a value from a superseded record. Recheck against the current source. "
+               "Give only the requested current fields. Do not include previous values or commentary.";
+    if (!asksForCompleteObject(request)) return {};
+    const auto type = requestedArtifact(request);
+    if (type != Artifact::Json && type != Artifact::Object) return {};
+    static const std::regex changesShape(
+        R"(\b(?:delete|remove|drop|omit|rename|move|strip|reset|null|replace|redact|except|without|exclude|flatten|merge|convert)\b)",
+        std::regex::icase);
+    if (std::regex_search(request, changesShape)) return {};
+    json original;
+    for (const auto& source : sources) {
+        auto text = detail::trim(source);
+        if (text.empty()) return {};
+        if (text.front() != '{') {
+            if (text.front() == '[' || std::regex_search(text, changesShape)) return {};
+            continue;
+        }
+        if (!original.is_null()) return {};
+        original = json::parse(text, nullptr, false);
+        if (!original.is_object()) return {};
+    }
+    if (!original.is_object()) return {};
+    const auto draft = json::parse(unfence(answer), nullptr, false);
+    if (!draft.is_discarded() && droppedField(original, draft))
+        return "The draft dropped a field from the original JSON. Compare every level of the complete object "
+               "against the original. Preserve untouched fields and nested objects. Use the existing reads.";
+    return {};
+}
 
 std::string PromptCoach::formatIssue(const std::string& request, const std::string& answer,
                                      const std::set<std::string>& unmatched, bool afterReview) {
@@ -719,13 +848,7 @@ std::string PromptCoach::formatIssue(const std::string& request, const std::stri
         }
     }
     const auto type = requestedArtifact(request);
-    auto text = detail::trim(answer);
-    if (text.size() >= 6 && (text.substr(0, 3) == std::string(3, char(96)) || text.substr(0, 3) == "~~~") &&
-        text.substr(text.size() - 3) == text.substr(0, 3)) {
-        const auto nl = text.find('\n');
-        if (nl != std::string::npos && nl + 1 < text.size() - 3)
-            text = detail::trim(text.substr(nl + 1, text.size() - nl - 4));
-    }
+    auto text = unfence(answer);
     // A plain-language refusal or clarification is not a broken artifact.
     // Validate only an attempted structured response. Never evaluate its values.
     // Once we have requested a correction, an abandoned format may
@@ -783,17 +906,8 @@ std::string PromptCoach::outputGuidance(const std::string& request) {
         static const std::regex boolean(R"(\b(?:boolean|bool)\b)", std::regex::icase);
         // A partial edit is often described using only the changed fields.
         // Treating that list as an exhaustive schema loses unchanged data.
-        static const std::regex entire(
-            R"((?:^|[.!?] +|, +| and )(?:please )?(?:return|produce|output|show|provide|give) )"
-            R"((?:(?:just|only) )?(?:(?:the|a|an) )?(?:entire|full|complete|whole) )"
-            R"((?:[a-z]+ ){0,3}(?:copy|object|config|configuration|document|record|json)\b)",
-            std::regex::icase);
         static const std::regex named(R"(\b(?:with|using|exactly|only) (?:the )?(?:keys|fields|properties)\b)", std::regex::icase);
-        static const std::regex subset(
-            R"(\b(?:(?:give|return|show|provide|output|list|keep|include|with|using|exactly|only|just) )"
-            R"((?:(?:the|these|only|just|following) ){0,3}(?:keys|fields|properties)|omit|excluding|subset)\b)",
-            std::regex::icase);
-        if (std::regex_search(request, entire) && !std::regex_search(request, subset))
+        if (asksForCompleteObject(request))
             return "Return the entire updated JSON. Preserve every original field, including nested objects, "
                    "except where a change was requested. No fences or explanation.";
         std::string note = kind == Artifact::Object
@@ -966,6 +1080,11 @@ std::string PromptCoach::documentGuidance(const std::string& request) {
 
 std::string PromptCoach::handoffGuidance(const std::string& request) {
     if (request.size() > 2048) return {};
+    static const std::regex unknown(
+        R"((?:^|[.!?] +)use unknown for (?:any )?missing (?:names|values|fields|identifiers|ids)\b)", std::regex::icase);
+    if (std::regex_search(request, unknown))
+        return "Check each requested field against its own source. Preserve a supplied identifier as given. "
+               "Use UNKNOWN only when the field is missing. Never invent a name.";
     auto hint = outputGuidance(request);
     if (!hint.empty()) return hint;
     // Sequencing and negative clauses correctly stop early delegation. A

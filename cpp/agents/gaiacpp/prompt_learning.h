@@ -61,6 +61,9 @@ struct PromptCoach {
     static bool tooFewSentences(const std::string& request, const std::string& answer);
     static std::string formatIssue(const std::string& request, const std::string& answer,
                                    const std::set<std::string>& unmatched = {}, bool afterReview = false);
+    /// Compare a draft with the complete, already authorized reads from this turn.
+    static std::string evidenceIssue(const std::string& request, const std::string& answer,
+                                     const std::vector<std::string>& sources, bool afterReview = false);
     /// Classify an observed result only. It never authorizes preparation.
     static std::string tableSource(const std::string& request);
     static json tableSummary(const std::string& data, char delimiter);
