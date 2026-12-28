@@ -26,7 +26,7 @@ from gaia.frozen import is_frozen
 
 PYTEST = re.compile(r"tests/unit/(?:[^/]+/)*test_[^/]+\.py")
 VITEST = re.compile(r"src/gaia/apps/webui/src/.*\.(?:test|spec)\.tsx?")
-GTEST = re.compile(r"cpp/tests/test_[^/]+\.cpp")
+GTEST = re.compile(r"cpp/tests/test_[A-Za-z0-9_.-]+\.cpp")
 GTEST_CASE = re.compile(
     r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)",
     re.MULTILINE,
@@ -111,7 +111,11 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
 
 
 def build_native(
-    folder: Path, env: dict, target: str, cache: Path | None = None
+    folder: Path,
+    env: dict,
+    target: str,
+    cache: Path | None = None,
+    test_sources: tuple[str, ...] = (),
 ) -> tuple[str, Path | None]:
     if target not in ("tests_mock", "gaiacpp"):
         raise ValueError("Unknown native build target")
@@ -140,6 +144,13 @@ def build_native(
         "-DGAIA_BUILD_TESTS=ON",
         "-DCMAKE_BUILD_TYPE=Release",
     ]
+    if test_sources:
+        if target != "tests_mock" or not all(GTEST.fullmatch(p) for p in test_sources):
+            raise ValueError("Invalid native regression suite")
+        # Sources are selected by the host. CMake also requires that every
+        # entry already belongs to the target. Older checkouts build them all.
+        sources = ";".join(sorted({p.removeprefix("cpp/") for p in test_sources}))
+        configure.append("-DGAIA_MOCK_TEST_SOURCES=" + sources)
     if sys.platform == "win32":
         # vcpkg locates vswhere and MSBuild through the system installation
         # directories. Keep the actual user profile and tool credentials out.
@@ -202,7 +213,7 @@ def native_tests(
         suites.update(suite for suite, _ in GTEST_CASE.findall(source))
     if not suites or (required is not None and not required):
         return Check("gtest", "no_tests")
-    status, exe = build_native(folder, env, "tests_mock", cache)
+    status, exe = build_native(folder, env, "tests_mock", cache, tuple(tests))
     if exe is None:
         return Check("gtest", status)
     report = Path(env["TMP"]) / "native.json"

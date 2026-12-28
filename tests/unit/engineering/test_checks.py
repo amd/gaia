@@ -346,6 +346,33 @@ def test_vitest_must_collect_each_requested_file_and_fail_an_assertion(
     assert visual._vitest(tmp_path, [selected], env).status == "no_tests"
 
 
+def test_native_build_compiles_only_the_requested_registered_suites(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(checks.shutil, "which", lambda _: "cmake")
+    commands = []
+
+    def configure(cmd, *args, **kwargs):
+        commands.append(cmd)
+        return "failed", ""
+
+    monkeypatch.setattr(checks, "run", configure)
+    tests = (
+        "cpp/tests/test_mail.cpp",
+        "cpp/tests/test_a.cpp",
+        "cpp/tests/test_mail.cpp",
+    )
+    checks.build_native(tmp_path, {}, "tests_mock", test_sources=tests)
+    assert (
+        "-DGAIA_MOCK_TEST_SOURCES=tests/test_a.cpp;tests/test_mail.cpp" in commands[0]
+    )
+    with pytest.raises(ValueError, match="Invalid native"):
+        checks.build_native(
+            tmp_path, {}, "tests_mock", test_sources=("cpp/tests/test_a;b.cpp",)
+        )
+    assert len(commands) == 1
+
+
 def test_native_dependency_discovery_preserves_only_system_paths(tmp_path, monkeypatch):
     from gaia.engineering.isolation import isolated_profile
 
