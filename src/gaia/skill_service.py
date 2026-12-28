@@ -32,7 +32,10 @@ from gaia.agents.base.tool_outcome import (
 )
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.agents.tools.email_tools import EmailToolsMixin
-from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
+from gaia.agents.tools.skill_library_tools import (
+    SkillLibraryToolsMixin,
+    hub_install,
+)
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
 from gaia.native_service import json_value, run_service, serve_requests
@@ -497,6 +500,13 @@ class SkillService(SkillLibraryToolsMixin):
         # The native client supplies the surface per request. An older caller
         # that omits it must not inherit the previous chat's app wording.
         self.config.surface = params.get("surface", "cli")
+        if method == "install_skill" and params.get("check_only"):
+            # Asked before the approval card. Nothing is written, and the
+            # install after a yes runs every check again.
+            result, refusal = hub_install(self, **args, check_only=True)
+            if refusal is not None:
+                return {"refused": refusal}
+            return {"version": result.version}
         if method == "remove_skill":
             from gaia.skills.errors import SkillError
             from gaia.skills.install import remove_skill
