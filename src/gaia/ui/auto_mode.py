@@ -375,6 +375,15 @@ def _first_word(text: str) -> str:
     return match.group(0).upper() if match else ""
 
 
+# Some small models ask but end the reason with the opposite verdict. Match
+# only an affirmative clause, so a warning like "not allowed" stays visible.
+_SAYS_ALLOWED = re.compile(
+    r"(?:^|, (?:so |therefore )?)(?:(?:it|this(?: action| command)?) is )?"
+    r"allowed without asking(?: you| the user)?[.!]?\Z",
+    re.IGNORECASE,
+)
+
+
 def _parse_second(text: str) -> Verdict:
     """The second pass's JSON verdict. Unreadable raises AutoCheckError."""
     start, end = text.find("{"), text.rfind("}")
@@ -389,6 +398,9 @@ def _parse_second(text: str) -> Verdict:
     if decision == "allow":
         return Verdict(True, checked=True)
     if decision == "ask":
+        if _SAYS_ALLOWED.search(reason):
+            logger.info("Auto mode asked but the model's explanation said otherwise")
+            reason = ""
         return Verdict(
             False,
             reason or "Auto mode flagged this action.",
