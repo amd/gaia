@@ -27,6 +27,7 @@ import csv
 import json
 import re
 import zipfile
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1042,7 +1043,7 @@ def _finish_wide(layout: Layout, grid, raw, best, width) -> None:
     # Banner rows right above the period row ("Actual" | "Forecast") belong to the header.
     header_top = top
     for rr in range(top - 1, max(-1, top - 3), -1):
-        cells = [grid[rr][c] for c in layout.period_cols if c < len(grid[rr])]
+        cells = [grid[rr][c] for c in cols if c < len(grid[rr])]
         if any(is_text(v) for v in cells) and not any(
             read_number(v).value is not None for v in cells
         ):
@@ -1052,23 +1053,31 @@ def _finish_wide(layout: Layout, grid, raw, best, width) -> None:
     layout.header_rows = list(range(header_top + 1, r + 2))
     data_start = r + 1
     banner_rows = list(range(header_top, top))
-    labels = [p.label for p in layout.period_cols.values()]
-    if len(set(labels)) < len(labels) and r + 1 < len(grid):
+    counts = Counter(p.label for p in cols.values())
+    if len(counts) < len(cols) and r + 1 < len(grid):
         # One period over several columns: a row of text under it names them
         # ("2024 | 2024" over "Actual | Budget").
-        cells = [grid[r + 1][c] for c in layout.period_cols if c < len(grid[r + 1])]
+        # Unique quarters need no label when only the annual total repeats.
+        row = grid[r + 1]
+        cells = [
+            row[c] for c, p in cols.items() if counts[p.label] > 1 and c < len(row)
+        ]
         named = [
             v
             for v in cells
             if _has_text(v) and not _UNITS_CELL_RE.match(clean_label(v))
         ]
-        if len(named) * 2 >= len(cells) and not any(
-            read_number(v).value is not None for v in cells
+        if (
+            named
+            and len(named) * 2 >= len(cells)
+            and not any(
+                read_number(row[c]).value is not None for c in cols if c < len(row)
+            )
         ):
             banner_rows.append(r + 1)
             layout.header_rows.append(r + 2)
             data_start = r + 2
-    for c in layout.period_cols:
+    for c in cols:
         seen: List[str] = []
         for rr in banner_rows:
             v = grid[rr][c] if c < len(grid[rr]) else None

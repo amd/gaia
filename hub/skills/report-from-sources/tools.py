@@ -135,6 +135,8 @@ def series_from_workbook(
     dates). Echoes matched_label; an ambiguous label lists candidates, a
     missing one the nearest. Values come back as stored with cells, units and
     a provenance line; periods_available counts every period with data.
+    A list like "2025Q1, 2025" reads both the quarter and the annual total.
+    Mixed frequencies return chart_error and need separate charts.
 
     Args:
         file_path: Absolute path of the .xlsx/.xlsm/.csv/.tsv/.json file.
@@ -236,6 +238,8 @@ def chart_into_workbook(
             orientation=orientation,
             filters=filters or None,
         )
+        if result.get("chart_error"):
+            return _error(result["chart_error"], notes=result["notes"])
         for entry in result["series"]:
             if not any(v is not None for v in entry["values"]) and result.get("notes"):
                 return _error(

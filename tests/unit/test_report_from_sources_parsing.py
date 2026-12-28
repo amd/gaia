@@ -804,6 +804,62 @@ def test_one_period_over_two_columns_is_ambiguous_not_mixed(tmp_path, rows):
         S.extract_series(path, ["Revenue"], filters="header=Forecast")
 
 
+def test_fiscal_year_totals_use_their_merged_scenario_headers(tmp_path):
+    periods = ["2025Q1", "2025Q2", "2025Q3", "2025Q4", "FY2025"]
+    path = _sheet(
+        tmp_path,
+        [
+            [None, "Actual", None, None, None, None, "Budget"],
+            ["Item", *periods, *periods],
+            ["Revenue", 1, 2, 3, 4, 10, 11, 12, 13, 14, 50],
+        ],
+        merges=["B1:F1", "G1:K1"],
+    )
+    with pytest.raises(S.SeriesLookupError, match="header=Actual") as exc:
+        S.extract_series(path, ["Revenue"], periods="FY2025")
+    assert exc.value.payload["choices"] == ["Actual", "Budget"]
+    for group, cell, value in [("Actual", "F3", 10), ("Budget", "K3", 50)]:
+        result = S.extract_series(
+            path, ["Revenue"], periods="FY2025", filters=f"header={group}"
+        )
+        assert result["periods"] == ["FY2025"]
+        assert result["series"][0]["values"] == [value]
+        assert result["series"][0]["cells"] == [cell]
+        mixed = S.extract_series(
+            path, ["Revenue"], periods="2025Q1, FY2025", filters=f"header={group}"
+        )
+        assert mixed["periods"] == ["2025Q1", "FY2025"]
+        assert mixed["series"][0]["values"] == [1 if group == "Actual" else 11, value]
+
+
+@pytest.mark.parametrize("headers_above", [True, False])
+def test_scenario_names_can_label_only_the_fiscal_totals(tmp_path, headers_above):
+    periods = ["Item", "2025Q1", "2025Q2", "2025Q3", "2025Q4", "FY2025", "FY2025"]
+    groups = [None, None, None, None, None, "Actual", "Budget"]
+    header = [groups, periods] if headers_above else [periods, groups]
+    path = _sheet(tmp_path, [*header, ["Revenue", 1, 2, 3, 4, 10, 50]])
+    result = S.extract_series(
+        path, ["Revenue"], periods="FY2025", filters="header=Budget"
+    )
+    assert result["series"][0]["values"] == [50]
+    assert S.extract_series(path, ["Revenue"])["series"][0]["values"] == [1, 2, 3, 4]
+
+
+def test_explicit_calendar_and_fiscal_years_keep_their_own_totals(tmp_path):
+    path = _sheet(
+        tmp_path,
+        [
+            ["Item", "2025Q1", "2025Q2", "2025Q3", "2025Q4", "FY2025", "2025"],
+            ["Revenue", 1, 2, 3, 4, 9, 10],
+        ],
+    )
+    result = S.extract_series(path, ["Revenue"], periods="FY2025,2025")
+    assert dict(zip(result["periods"], result["series"][0]["values"])) == {
+        "FY2025": 9,
+        "2025": 10,
+    }
+
+
 def test_duplicate_period_columns_with_no_header_ask_for_a_column(tmp_path):
     path = _sheet(tmp_path, [["Item", "2023", "2024", "2024"], ["Revenue", 9, 11, 12]])
     with pytest.raises(S.SeriesLookupError, match="filters='column=C'") as e:

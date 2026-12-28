@@ -553,14 +553,9 @@ def _parse_filters(filters: Any, idx: TableIndex) -> Dict[int, str]:
     return out
 
 
-def _wants_other_periods(spec: PeriodSpec, main_freqs: set, other_freqs: set) -> bool:
-    """Prefer the sheet's frequency unless only another matches the request."""
-    if spec.kind not in ("list", "range"):
-        return False
-    wanted = list(spec.items) or [p for p in (spec.start, spec.end) if p]
-    return bool(wanted) and all(
-        w.freq in other_freqs and w.freq not in main_freqs for w in wanted
-    )
+def _requested_frequencies(spec: PeriodSpec) -> set[str]:
+    """The frequencies named by an explicit list or range, if any."""
+    return {p.freq for p in (*spec.items, spec.start, spec.end) if p is not None}
 
 
 def _period_columns(
@@ -578,7 +573,6 @@ def _period_columns(
     layout = idx.layout
     sheet = idx.table.name
     banner = layout.banner_text
-    groups = list(dict.fromkeys(banner[c] for c in sorted(banner) if banner[c]))
     items = _filter_items(filters)
 
     def chosen(c: int) -> bool:
@@ -594,10 +588,18 @@ def _period_columns(
 
     # Select the axis before filtering so repeated annual totals in a
     # quarterly table get the same ambiguity check as repeated quarters.
-    use_other = _wants_other_periods(
-        spec, {layout.freq}, {p.freq for p in layout.other_period_cols.values()}
-    )
-    cols = dict(layout.other_period_cols if use_other else layout.period_cols)
+    wanted = _requested_frequencies(spec)
+    other = layout.other_period_cols
+    if spec.kind == "list" and len(wanted) > 1:
+        # A named quarter and a named total can live on different axes.
+        cols = {
+            c: p for c, p in (layout.period_cols | other).items() if p.freq in wanted
+        } or dict(layout.period_cols)
+    elif wanted and wanted.issubset(p.freq for p in other.values()):
+        cols = {c: p for c, p in other.items() if p.freq in wanted}
+    else:
+        cols = dict(layout.period_cols)
+    groups = list(dict.fromkeys(banner[c] for c in sorted(cols) if banner.get(c)))
     note = ""
     by_column = any(normalize_label(k) == "column" for k, _ in items)
     if items and not groups and not by_column:
@@ -705,9 +707,9 @@ def read_values(
                 for s in wanted[number]:
                     for c in sorted(period_cols):
                         v = row[c] if c < len(row) else None
-                        s.points[period_cols[c]] = make_point(
-                            idx.table, read_number(v), number, c
-                        )
+                        p = period_cols[c]
+                        target = s.points if p.freq == layout.freq else s.other_points
+                        target[p] = make_point(idx.table, read_number(v), number, c)
                 if number >= max(wanted):
                     break
             continue
@@ -1108,12 +1110,32 @@ def chart_names(entries: Sequence[Dict[str, Any]]) -> List[str]:
 def _assemble(
     path: Path, selected: List[SeriesData], spec: PeriodSpec, notes: List[str]
 ) -> Dict[str, Any]:
-    use_other = _wants_other_periods(
-        spec,
-        {p.freq for s in selected for p in s.points},
-        {p.freq for s in selected for p in s.other_points},
-    )
-    pts = [(s.other_points if use_other else s.points) for s in selected]
+    # A year can be the main axis on one sheet and a total beside quarters
+    # on another. If any sheet has years, keep every series on that axis.
+    wanted = _requested_frequencies(spec)
+    pts = []
+    if spec.kind == "list" and len(wanted) > 1:
+        pts = [
+            {
+                p: pt
+                for bucket in (s.points, s.other_points)
+                for p, pt in bucket.items()
+                if p.freq in wanted
+            }
+            for s in selected
+        ]
+    elif wanted:
+        pts = [
+            (
+                s.points
+                if s.index.layout.freq in wanted
+                else {p: pt for p, pt in s.other_points.items() if p.freq in wanted}
+            )
+            for s in selected
+        ]
+    if not any(pts):
+        # With no yearly totals, "2025" still selects the quarters in 2025.
+        pts = [s.points for s in selected]
     with_data = {
         p for series in pts for p, pt in series.items() if pt.value is not None
     }
@@ -1291,6 +1313,7 @@ def _assemble(
         warning = f"The file has no saved result for the {noun} in {cells}."
         notes.append(warning + " Recalculate and save in Excel or LibreOffice.")
         provenance += ". " + warning
+    mixed = len({p.freq for p in chosen}) > 1
     result: Dict[str, Any] = {
         "status": "success",
         "file": str(path),
@@ -1300,7 +1323,9 @@ def _assemble(
             "first": available[0].label,
             "last": available[-1].label,
         },
-        "frequency": FREQ_NAMES.get(chosen[0].freq, chosen[0].freq),
+        "frequency": (
+            "mixed" if mixed else FREQ_NAMES.get(chosen[0].freq, chosen[0].freq)
+        ),
         "selection": spec.describe(),
         "series": out_series,
         "provenance": provenance,
@@ -1309,14 +1334,22 @@ def _assemble(
             for i in {id(s.index): s.index for s in selected}.values()
         },
     }
-    # The fields a slide-decks chart slide takes: categories, series, source.
-    result["chart_input"] = {
-        "categories": result["periods"],
-        "series": {
-            name: e["values"] for name, e in zip(chart_names(out_series), out_series)
-        },
-        "source": provenance,
-    }
+    if mixed:
+        result["chart_error"] = (
+            "The selected periods have different frequencies. Use separate charts "
+            "for each frequency, for example one for quarters and one for years."
+        )
+        notes.append(result["chart_error"])
+    else:
+        # The fields a slide-decks chart slide takes: categories, series, source.
+        result["chart_input"] = {
+            "categories": result["periods"],
+            "series": {
+                name: e["values"]
+                for name, e in zip(chart_names(out_series), out_series)
+            },
+            "source": provenance,
+        }
     if trailing:
         result["trailing_periods_without_data"] = trailing[:12]
     if footnotes_all:
