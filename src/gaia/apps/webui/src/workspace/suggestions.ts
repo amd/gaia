@@ -41,7 +41,15 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
         if (ideas.length > 30) ideas.pop();
     }
 
+    // A later privacy change also applies to saved follow-ups and projects.
+    const hiddenFile = (id: string) => index.docs.has(id) && !index.publicFiles.has(id);
+    const hiddenProjects = new Set<string>();
+    for (const p of index.projects.values()) {
+        if (p.links.some(l => l.kind === 'document' ? hiddenFile(l.id) : !index.chats.has(l.id))) hiddenProjects.add(p.id);
+    }
     for (const watch of desk.watches) {
+        if ((watch.kind === 'document' && hiddenFile(watch.id)) ||
+            (watch.kind === 'project' && hiddenProjects.has(watch.id))) continue;
         const state = watchState(watch, index, now);
         if (state === 'due' || state === 'changed') {
             const title = titleOf(watch, index);
@@ -67,7 +75,7 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
             else active.add(sourceKey(link));
             if (link.kind === 'document') attached.add(link.id);
         }
-        if (shelved || watching.has(key)) continue;
+        if (shelved || watching.has(key) || hiddenProjects.has(p.id)) continue;
         if (now - p.updated > 45 * DAY && !p.next_step) continue;
         offer({ key, kind: 'project', id: p.id, title: p.name, print: topic(p.name),
             reason: p.next_step ? 'next' : 'continueProject', detail: p.next_step,

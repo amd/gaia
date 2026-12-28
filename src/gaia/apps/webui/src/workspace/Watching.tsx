@@ -124,8 +124,8 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
                 <Check size={15} />{t(existing.due ? 'work.complete' : 'work.acknowledge')}
             </button>}
         </div>}
-        {change && <LinkedRow link={change} watch={false} />}
-        {!edited && title && <div className="work-actions">
+        {change && !edited && !saving && <LinkedRow link={change} watch={false} />}
+        {!edited && !saving && title && <div className="work-actions">
             {source.kind === 'project' && <button className="work-secondary"
                 onClick={() => navigate({ view: 'project', id: source.id })}>{t('work.reason.continueProject')}</button>}
             {source.kind === 'chat' && <button className="work-secondary"
@@ -133,39 +133,41 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
             {scheduled && <button className="work-secondary" onClick={() => schedule()}>{t('work.manageSchedules')}</button>}
         </div>}
         {title && <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
-            <label className="work-choice">
-                <input type="radio" name="watch-type" checked={!dated} disabled={!!empty || seen === null}
-                    onChange={() => { setDated(false); mark(); }} />
-                <span>{t(`work.monitor.${source.kind}`)}<small>{t('work.watchHelp')}</small></span>
-            </label>
-            <label className="work-choice">
-                <input type="radio" name="watch-type" checked={dated} onChange={() => { setDated(true); mark(); }} />
-                <span>{t('work.byDate')}<small>{t('work.dateHelp')}</small></span>
-            </label>
-            {dated && <label className="work-field">{t('work.date')}
-                <input type="date" value={day} min={tomorrow()} required onChange={(e) => { setDay(e.target.value); mark(); }} />
-            </label>}
-            {source.kind !== 'schedule' && <label className="work-choice">
-                <input type="checkbox" checked={away} onChange={(e) => { setAway(e.target.checked); mark(); }} />
-                <span>{t('work.hideUntil')}</span>
-            </label>}
-            <label className="work-field">{t('work.watchNote')}
-                <input value={note} maxLength={300} onChange={(e) => { setNote(e.target.value); mark(); }} />
-            </label>
-            {stale && <div role="alert" className="work-status">
-                <div><p>{t('work.watchChanged')}</p>
-                    {existing && state && <p>{t(`work.state.${state}`)} · {when(existing.due, t)} <bdi>{existing.note}</bdi></p>}
-                </div>
-                <button type="button" className="work-secondary" onClick={() => confirmVersion(current)}>
-                    {t('work.useEdits')}
-                </button>
-            </div>}
-            <div className="work-actions">
-                <button className="work-primary" type="submit" disabled={saving || !!invalid || stale || (!!existing && !edited && !shelve)}>
-                    {t('work.save')}
-                </button>
-                <button type="button" className="work-secondary" onClick={cancel}>{t('work.cancel')}</button>
+            <fieldset className="work-fields" disabled={saving}>
+                <label className="work-choice">
+                    <input type="radio" name="watch-type" checked={!dated} disabled={!!empty || seen === null}
+                        onChange={() => { setDated(false); mark(); }} />
+                    <span>{t(`work.monitor.${source.kind}`)}<small>{t('work.watchHelp')}</small></span>
+                </label>
+                <label className="work-choice">
+                    <input type="radio" name="watch-type" checked={dated} onChange={() => { setDated(true); mark(); }} />
+                    <span>{t('work.byDate')}<small>{t('work.dateHelp')}</small></span>
+                </label>
+                {dated && <label className="work-field">{t('work.date')}
+                    <input type="date" value={day} min={tomorrow()} required onChange={(e) => { setDay(e.target.value); mark(); }} />
+                </label>}
+                {source.kind !== 'schedule' && <label className="work-choice">
+                    <input type="checkbox" checked={away} onChange={(e) => { setAway(e.target.checked); mark(); }} />
+                    <span>{t('work.hideUntil')}</span>
+                </label>}
+                <label className="work-field">{t('work.watchNote')}
+                    <input value={note} maxLength={300} onChange={(e) => { setNote(e.target.value); mark(); }} />
+                </label>
+                {stale && <div role="alert" className="work-status">
+                    <div><p>{t('work.watchChanged')}</p>
+                        {existing && state && <p>{t(`work.state.${state}`)} · {when(existing.due, t)} <bdi>{existing.note}</bdi></p>}
+                    </div>
+                    <button type="button" className="work-secondary" onClick={() => confirmVersion(current)}>
+                        {t('work.useEdits')}
+                    </button>
+                </div>}
+                <div className="work-actions">
+                    <button className="work-primary" type="submit" disabled={saving || !!invalid || stale || (!!existing && !edited && !shelve)}>
+                        {t('work.save')}
+                    </button>
+                    <button type="button" className="work-secondary" onClick={cancel}>{t('work.cancel')}</button>
             </div>
+            </fieldset>
         </form>}
         {existing && !edited && <div className="work-actions">
             {title && <button className="work-secondary" disabled={saving} onClick={() => void finish({ ...existing, paused: !existing.paused })}>
@@ -173,7 +175,7 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
             </button>}
             <button className="work-secondary" disabled={saving} onClick={() => void finish()}><X size={14} />{t('work.stopWatch')}</button>
         </div>}
-        {title && !scheduled && !edited && <>
+        {title && !scheduled && !edited && !saving && <>
             <p className="work-hint">{t('work.scheduleHelp')}</p>
             <button type="button" className="work-secondary" onClick={() =>
                 schedule(t.bare('work.schedulePrompt', { name: title }), title)}>

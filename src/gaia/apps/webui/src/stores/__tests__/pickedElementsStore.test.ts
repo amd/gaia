@@ -12,7 +12,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../services/api');
 
 import * as api from '../../services/api';
-import { usePickedElementsStore } from '../pickedElementsStore';
+import { useChatStore } from '../chatStore';
+import { hasPickedElements, usePickedElementsStore } from '../pickedElementsStore';
 import type { PickedElement } from '../../../services/browser-pane/contract';
 import saveButton from '../../../../../../../tests/fixtures/browser_pane/picked/save_button.json';
 import wireSaveButton from '../../../../../../../tests/fixtures/browser_pane/picked/wire_save_button.json';
@@ -32,6 +33,18 @@ describe('picked element chips', () => {
     beforeEach(() => {
         usePickedElementsStore.setState({ chips: [], dismissed: [] });
         vi.mocked(api.uploadFile).mockReset();
+    });
+
+    it('keeps parked page selections visible to project preparation without consuming them', () => {
+        store().applyPick({ run: 1, elements: [{ ...SAVE, crop: null }] });
+        expect(hasPickedElements(null)).toBe(true);
+        useChatStore.setState({ currentSessionId: 'other' });
+        expect(hasPickedElements('other')).toBe(false);
+        expect(hasPickedElements(null)).toBe(true);
+        useChatStore.setState({ currentSessionId: null });
+        expect(store().chips[0].element.ref).toBe(SAVE.ref);
+        store().take();
+        expect(hasPickedElements(null)).toBe(false);
     });
 
     it('send the shared wire payload once the crop has uploaded', async () => {

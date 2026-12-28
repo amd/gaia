@@ -31,7 +31,7 @@ import { useWorkAccess } from './workspace/useWork';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
-import { usePickedElementsStore } from './stores/pickedElementsStore';
+import { hasPickedElements, usePickedElementsStore } from './stores/pickedElementsStore';
 import { hasGaiaBrowserCommand } from './utils/builtinCommands';
 import { draftChoices, researchOn, restoreDraftChoices, useChatStore } from './stores/chatStore';
 import { isResearchMessage } from './utils/research';
@@ -601,7 +601,11 @@ function App() {
             pending?.abort();
             pending = null;
         };
+        const verified = (sessionsReady: boolean) => {
+            if (useWorkStore.getState().sessionsReady !== sessionsReady) useWorkStore.setState({ sessionsReady });
+        };
         const failed = (err: unknown) => {
+            verified(false);
             if (shouldLogRetry(++failures)) log.system.error('Could not load chats', err);
             if (!loaded && (!isRefused(err) || setupRef.current.state === 'ready')) setChatListState('retrying');
         };
@@ -615,12 +619,15 @@ function App() {
                 failed(new Error('Timed out loading chats'));
             }, CHAT_LIST_TIMEOUT_MS);
             void api.listSessions(signal)
-                .then(({ sessions: list }) => {
+                .then(({ sessions: list, total }) => {
                     if (signal.aborted) return;
                     failures = 0;
                     const store = useChatStore.getState();
                     // Never wipe a populated list on a transient empty reply.
-                    if (loaded && !list.length && store.sessions.length) return;
+                    if (loaded && !list.length && store.sessions.length) return verified(false);
+                    // Across pages a chat can move and appear twice. Wait for a
+                    // complete snapshot before suggesting any titles or files.
+                    const complete = list.length === total;
                     if (!loaded) setChatListState('ready');
                     loaded = true;
                     const ids = new Set(list.map((s) => s.id));
@@ -635,9 +642,10 @@ function App() {
                     const fp = list
                         .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}|${s.private}|${s.message_count}|${s.document_ids?.join(',')}`)
                         .join('\n');
-                    if (fp === sessionFingerprint.current) return;
+                    if (fp === sessionFingerprint.current) return verified(complete);
                     sessionFingerprint.current = fp;
                     setSessions(local.length ? [...local, ...list] : list);
+                    verified(complete);
                     // Another window or the TUI switched models: re-read it, or the footer and picker go stale.
                     const picked = useModelStore.getState().active?.model;
                     if (picked && list.some((s) => s.effective_model && s.effective_model !== picked)) {
@@ -1024,7 +1032,7 @@ function App() {
     const prepareProject = useCallback((text: string, docs: string[], project?: string) => {
         const store = useChatStore.getState();
         const work = useWorkStore.getState();
-        if (work.held || work.drafting || openingChat.current || store.pendingPrompt ||
+        if (work.held || work.drafting || hasPickedElements(null) || openingChat.current || store.pendingPrompt ||
             readDraft(NEW_CHAT_DRAFT_KEY) || store.draftDocumentIds.length || store.unsentDrafts.length ||
             useBrowserPaneStore.getState().draftOpen) return false;
         newChat();

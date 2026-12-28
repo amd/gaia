@@ -5,10 +5,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, FileText, FolderOpen, FolderPlus, History, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import * as api from '../services/api';
-import { getOutputs } from '../services/sessionPanelApi';
+import { historyLookup } from './historyLookup';
 import { creationPage } from '../stores/workStore';
 import type { WorkCreation, WorkLink } from '../types/api.gen';
-import type { OutputItem } from '../types/sessionPanel';
 import { useDesk } from './deskContext';
 import { WorkList, when } from './WorkParts';
 import { folderOf, topic, type Sources } from './workModel';
@@ -32,12 +31,14 @@ export function groupCreations(items: WorkCreation[], index: Sources, scope?: Sc
     return [...byPath.values()];
 }
 
-function CreationDetails({ entries }: { entries: WorkCreation[] }) {
+type Lookup = ReturnType<typeof historyLookup>;
+
+function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup: Lookup }) {
     const { index, openChat, navigate } = useDesk();
     const t = useT();
     const latest = entries[0];
     const { path, session_id } = latest;
-    const [output, setOutput] = useState<OutputItem | null>();
+    const [output, setOutput] = useState<Awaited<ReturnType<Lookup['output']>>>();
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [preview, setPreview] = useState<string>();
@@ -52,21 +53,20 @@ function CreationDetails({ entries }: { entries: WorkCreation[] }) {
     useEffect(() => {
         let stopped = false;
         void run(async () => {
-            const res = await getOutputs(session_id);
-            if (!stopped) setOutput(res.items.find((f) => f.path === path) ?? null);
+            const current = await lookup.output(latest);
+            if (!stopped) setOutput(current);
         });
         return () => { stopped = true; };
-    }, [path, session_id]);
+    }, [latest, lookup]);
     const showFile = () => run(async () => {
         const file = await api.previewFile(path, 35, session_id);
         setPreview(file.is_text ? file.preview_lines.join('\n').slice(0, 12000) || t('work.blank')
             : [file.size_display, file.extension, t('work.noPreview')].join(' · '));
     });
     const compare = (entry: WorkCreation) => run(async () => {
-        const { turns } = await api.listTurnChanges(entry.session_id);
-        const turn = turns.find((v) => v.message_id === entry.message_id && v.files.some((f) => f.path === entry.path));
-        if (!turn) return setDiff({ id: entry.message_id, code: t('work.noDiff') });
-        const result = await api.getTurnDiff(entry.session_id, turn.turn_id);
+        const turnId = await lookup.turn(entry);
+        if (!turnId) return setDiff({ id: entry.message_id, code: t('work.noDiff') });
+        const result = await api.getTurnDiff(entry.session_id, turnId);
         const file = result.files.find((f) => f.path === entry.path);
         const code = file?.unified ? file.unified.slice(0, 16000) +
             (file.truncated || file.unified.length > 16000 ? '\n…' : '') : t('work.noDiff');
@@ -151,6 +151,8 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
         return () => { window.clearTimeout(timer); controller.abort(); };
     }, [cursor, attempt, project, query]);
 
+    // A new chat snapshot can change privacy or the last turn for this path.
+    const lookup = useMemo(() => historyLookup(items), [items, index.chats]);
     const rows = useMemo(() => groupCreations(items, index, scope), [items, index, scope]);
     return <div>
         {!scope && <div className="work-row work-section"><h2>{t('work.tab.creations')}</h2></div>}
@@ -173,7 +175,7 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
                         {entries.length > 1 && <span className="work-caption"><History size={14} /> {entries.length}</span>}
                         <ChevronDown size={16} />
                     </button>
-                    {expanded && <CreationDetails entries={entries} />}
+                    {expanded && <CreationDetails key={entries[0].session_id + ':' + entries[0].message_id} entries={entries} lookup={lookup} />}
                 </article>;
             }}
         </WorkList>}

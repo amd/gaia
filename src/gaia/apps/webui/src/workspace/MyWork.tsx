@@ -85,6 +85,7 @@ export function MyWork({ onOpen, onPrepare }: {
 }) {
     const t = useT();
     const { desk, request, saving, loading, problem, load, save, close, held, reveal } = useWorkStore();
+    const ready = useWorkStore((s) => s.sessionsReady);
     const [trail, setTrail] = useState<Page[]>(() => [firstPage(request)]);
     const page = trail[trail.length - 1];
     const index = useSources();
@@ -171,7 +172,7 @@ export function MyWork({ onOpen, onPrepare }: {
     };
     const actions: DeskActions | null = desk && {
         desk, index, active, now, query: text.trim(), save, saving, navigate,
-        dirty: setEditing, cancel: exit, openChat, prepare, schedule, notice: setStatus, learn: memory === true && !privateChat,
+        dirty: setEditing, cancel: exit, openChat, prepare, schedule, notice: setStatus, learn: ready && memory === true && !privateChat,
     };
     const checkingGroup = page.view === 'edit' && page.group && memory === null;
     const select = (tab: WorkTab) => {

@@ -262,7 +262,7 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
             </button>
         </div>}
         {proposal && <p className="work-hint">{t('work.why.group')} {proposal.count > 499 && t('work.onlyThese')}</p>}
-        <div className="work-spread">
+        <fieldset className="work-spread work-fields" disabled={saving}>
             <section>
                 <label className="work-field">{t('work.name')}
                     <input data-focus value={form.name} required maxLength={120} dir="auto"
@@ -326,6 +326,6 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
                     </button>}
                 </WorkList>
             </section>
-        </div>
+        </fieldset>
     </form>;
 }

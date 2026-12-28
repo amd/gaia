@@ -61,6 +61,12 @@ export function toWire(chip: ElementChipState): PageElementWire {
 
 const waiting = new Map<string | null, ElementChipState[]>();
 
+/** New chat selections stay in the original window when its pane is closed. */
+export function hasPickedElements(chat: string | null) {
+    if (chat === useChatStore.getState().currentSessionId) return usePickedElementsStore.getState().chips.length > 0;
+    return !!waiting.get(chat)?.length;
+}
+
 export const usePickedElementsStore = create<PickedElementsStore>((set, get) => {
     const update = (chat: string | null, ref: string, change: Partial<ElementChipState>) => {
         const active = chat === useChatStore.getState().currentSessionId;

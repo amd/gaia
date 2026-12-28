@@ -25,6 +25,7 @@ interface WorkState {
     desk: WorkDesk | null;
     problem: Problem | null;
     unavailable: boolean;
+    sessionsReady: boolean;
     loading: boolean;
     saving: boolean;
     request: WorkRequest | null;
@@ -46,6 +47,10 @@ function checked(desk: WorkDesk | undefined): WorkDesk {
     return desk;
 }
 
+const noAccess = {
+    desk: null, request: null, draftProject: null, jump: null, unavailable: true, problem: null,
+} as const;
+
 const status = (err: unknown) => err instanceof ApiError ? err.httpStatus : 0;
 const refusal = (code: number): Problem =>
     code === 409 ? 'conflict' : code === 413 ? 'full' : code === 422 ? 'invalid' : 'save';
@@ -56,7 +61,7 @@ export const useWorkStore = create<WorkState>((set, get) => {
     let writes = Promise.resolve(true);
     let reads = 0;
     return {
-        desk: null, problem: null, unavailable: false, loading: false, saving: false, request: null,
+        desk: null, problem: null, unavailable: false, sessionsReady: false, loading: false, saving: false, request: null,
         open: (request = {}) => set({ request }),
         close: () => set({ request: null }),
         held: false, jump: null, draftProject: null, drafting: false,
@@ -75,7 +80,7 @@ export const useWorkStore = create<WorkState>((set, get) => {
                 const unavailable = status(err) === 403;
                 if (!unavailable) log.ui.warn('Could not load My work', status(err));
                 set({ loading: false, unavailable, problem: unavailable ? null : 'load',
-                    ...(unavailable && { desk: null, request: null }) });
+                    ...(unavailable && noAccess) });
             }
         },
         save: (change) => {
@@ -94,7 +99,7 @@ export const useWorkStore = create<WorkState>((set, get) => {
                     return true;
                 } catch (err) {
                     log.ui.warn('Could not save My work', status(err));
-                    set({ problem: refusal(status(err)) });
+                    set(status(err) === 403 ? noAccess : { problem: refusal(status(err)) });
                     return false;
                 }
             };

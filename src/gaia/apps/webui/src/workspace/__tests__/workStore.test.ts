@@ -83,6 +83,14 @@ describe('edits shared by windows', () => {
         expect(await getState().save(add('code'))).toBe(false);
     });
 
+    it.each(['read', 'write'])('drops pending workspace targets on a refused %s', async (operation) => {
+        setState({ request: { project: 'p' }, draftProject: 'p', jump: { kind: 'chat', id: 'c', message_id: 43 } });
+        api.mockRejectedValueOnce(reject(403));
+        if (operation === 'read') await getState().load();
+        else expect(await getState().save(add('deck'))).toBe(false);
+        expect(getState()).toMatchObject({ unavailable: true, desk: null, jump: null, draftProject: null, request: null });
+    });
+
     it('does not claim a save succeeded without the next revision', async () => {
         api.mockResolvedValueOnce(blank());
         expect(await getState().save(add('code'))).toBe(false);

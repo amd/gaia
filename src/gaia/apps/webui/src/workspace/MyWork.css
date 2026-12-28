@@ -127,6 +127,7 @@
     border: 0;
 }
 .work-editor-head .work-actions { margin: 0; }
+.work-fields { padding: 0; min-inline-size: 0; margin: 0; border: none; }
 .work-page > form > .work-editor-head {
     position: sticky;
     top: 0;

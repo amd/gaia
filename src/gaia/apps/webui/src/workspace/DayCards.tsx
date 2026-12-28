@@ -31,9 +31,10 @@ interface Props {
 
 export function DayCards(props: Props) {
     const desk = useWorkStore((s) => s.desk);
+    const ready = useWorkStore((s) => s.sessionsReady);
     const { onPick, cards, pending, disabled } = props;
     if (desk?.mode === 'hidden') return null;
-    if (!desk || desk.mode === 'examples' || !props.personal || disabled || pending) {
+    if (!desk || !ready || desk.mode === 'examples' || !props.personal || disabled || pending) {
         return <TryChips onPick={onPick} cards={cards} disabled={disabled} pending={pending} />;
     }
     return <PersonalCards {...props} desk={desk} />;

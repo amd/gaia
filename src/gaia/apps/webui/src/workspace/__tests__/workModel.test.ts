@@ -58,6 +58,20 @@ describe('the hand GAIA deals on return', () => {
         }
     });
 
+    it('withdraws a due file and its project when the last ordinary chat becomes private', () => {
+        const index = workSources([
+            chat('alpha'), chat('former', { private: true, document_ids: ['beta'] }),
+        ], [file('beta')], [], [project]);
+        const watches = [
+            follow(index, { kind: 'document', id: 'beta' }, { due: now }),
+            follow(index, { kind: 'project', id: project.id }, { due: now }),
+        ];
+        for (const set of [watches, []]) {
+            const ideas = suggestions(index, { ...home, projects: [project], watches: set }, quiet, now);
+            expect(ideas.some(s => s.id.includes('beta') || s.id.includes(project.id))).toBe(false);
+        }
+    });
+
     it('keeps private and unattended work and their files out of every automatic suggestion', () => {
         const index = workSources([
             chat('private', { private: true, title: 'School plan', document_ids: ['family'] }),
