@@ -12905,8 +12905,16 @@ TEST(GaiaAgentTest, ForgetEverythingOffersOnlyTheUndoAvailableInThisChat) {
         const auto bodies = mock.receivedBodies();
         ASSERT_EQ(bodies.size(), 2u);
         ASSERT_NE(bodies[1].find("Erased everything GAIA remembered"), std::string::npos);
-        EXPECT_EQ(tools.isListed("undo_skill_changes"), mode == "listed");
-        const bool reachable = mode == "listed" || mode == "on-demand";
+        // With either discovery tool missing, the agent offers the remaining tools directly.
+        const bool listed = mode == "listed" || mode == "no-dispatch" || mode == "no-search";
+        EXPECT_EQ(tools.isListed("undo_skill_changes"), listed);
+        for (const auto& body : bodies) {
+            const auto advertised = advertisedToolNames(body);
+            EXPECT_EQ(advertised.count("undo_skill_changes") != 0, listed);
+            if (mode == "no-dispatch") EXPECT_EQ(advertised.count("call_tool"), 0u);
+            if (mode == "no-search") EXPECT_EQ(advertised.count("search_tools"), 0u);
+        }
+        const bool reachable = listed || mode == "on-demand";
         EXPECT_EQ(bodies[1].find("To undo learned changes to a skill") != std::string::npos, reachable);
         EXPECT_EQ(bodies[1].find("gaia skill deltas"), std::string::npos);
     }
