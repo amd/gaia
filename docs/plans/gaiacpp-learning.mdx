@@ -393,12 +393,43 @@ paired trials and records the executable digest.
 | Can a developer build on earlier work? | Run `learning_coding.py` through `learning_bridge.py` with the public [AI PC Evals repository](https://github.com/amd/ai-pc-evals) and its pinned project fixtures. Checkers run separately from the agent. This is a local paired experiment. |
 | Can a script adapt when the question changes? | Run `learning_projects.py` through the same bridge. Supply public CSVs using `--data`. The fresh copy sees the data, the second sees the same data plus the previous scripts, and the third sees both plus its saved memory. |
 
-The bridge uses Linux with bubblewrap, including Ubuntu under WSL.
+The coding, project and public task drivers use Linux with bubblewrap,
+including Ubuntu under WSL.
 Run `python cpp/benchmarks/learning_bridge.py --port PORT learning_projects.py LINUX_BINARY --data LINUX_DATA --output LINUX_OUTPUT`.
 Use absolute Linux paths after the driver name. The model runs on the
 host. Candidate work runs in a new network-isolated project with no user
 home mounted. Only that disposable experiment grants routine editing and
 shell approvals automatically.
+
+To separate **remembering a preference** from **the cost of a long history**,
+first build an archive from the public records. Start in `cpp/benchmarks` on
+Linux and use new output paths. Keep the original folders and binary in
+place. A replacement folder has a different identity even at the same path.
+
+```bash
+python learning_lifetime.py BINARY --archive PUBLIC_DATA --workspaces 256 --cycles 1 --restart 43 --batch-rows 24 --retain-archive NEW_FOLDER --output history.jsonl
+python learning_loaded.py BINARY --retained NEW_FOLDER --replay history.jsonl --output advice.jsonl
+python learning_bridge.py --port PORT learning_loaded.py BINARY --retained NEW_FOLDER --replay history.jsonl --output answers.jsonl --bridge
+```
+
+The first command keeps the submitted records and chats in a new folder.
+By default a run without `--retain-archive` removes its temporary history.
+The second command checks the advice sent to a scripted responder.
+The third forwards questions to local Qwen4. This read-only question set
+uses native agents with disposable homes and a restricted list of tools.
+On Windows run the first two commands inside Ubuntu, then run the bridge
+on the host with absolute Linux paths for the binary, archive and outputs.
+
+Every question runs three times, each in a new process. One copy starts
+empty. A second has only two teaching chats in each of eight projects.
+The third starts with the archived conversations, including corrections
+and exceptions. The last two should agree. Each gets a working copy, so
+one study cannot alter another's history. The test rotates run order,
+checks the saved text and rejects missing, ambiguous or failed final
+preference checks before starting. SQLite page counts include indexes.
+A missing per-table breakdown means the SQLite build lacks `dbstat`.
+The live timings exclude history preparation. The first two commands
+measure recall and storage and have no live model token cost.
 
 For the local review of public AI PC inputs, keep the measurements out
 of sight while reviewing the shuffled packet. Compare each answer with
@@ -407,7 +438,11 @@ edits and any missing information. Record one JSON line per response
 with its `tag`, `task`, boolean `passed` and a brief `reason`. Call
 `learning_everyday.reviewed(receipts, verdicts, output)` with three
 different `Path` objects. Incomplete or duplicate reviews fail. A correct
-answer cannot rescue an agent failure. This is a local assessment, separate
+answer cannot rescue an agent failure. On requests to run a supplied
+script, also check the packet's invocation and exit status. The recorder
+matches a direct command to the declared relative path. It cannot prove
+which version of a file ran, or infer execution from a command chain.
+Review changed inputs separately. This is a local assessment, separate
 from the official AI PC Evals scoring process. The driver gives each task
 a clean copy at the same workspace path to test both reuse and interference.
 
@@ -1178,6 +1213,16 @@ ordinary text request and a visible, enabled tool. A text-only tool protocol
 can reuse a learned suffix, but leaves dispatch to the model. An approved
 revision affects subsequent sessions. A retirement can change the next turn
 in a pinned chat to remove invalid guidance.
+
+A saved chat keeps the prompt it started with. If it opened with “hello”,
+the first saved user message is enough to remember that the ordinary
+prompt was chosen. A restart can still retrieve a useful workflow for the
+next question. It cannot silently insert a newer system instruction into
+that chat. A specific profile or version gets its own record tied to the
+first user turn. Gaia reads both records in one database snapshot so
+another process cannot show it half a decision. A changed model or
+workspace keeps the original profile out of the new context. Earlier
+explicit records still work. Deleting a chat removes its record.
 
 The order of messages matters. Adding a shortcut tool while hiding two
 existing tools can invalidate the prefix before the first system token.

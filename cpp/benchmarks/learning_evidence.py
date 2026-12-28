@@ -150,6 +150,7 @@ def paired(path, baseline="cold"):
     if expected not in (
         {"cold", "full"},
         {"cold", "files", "full"},
+        {"cold", "short", "full"},
     ) or baseline not in expected - {"full"}:
         raise ValueError("Unrecognized comparison")
     practice = []
@@ -173,6 +174,13 @@ def paired(path, baseline="cold"):
         cold, full = arms[baseline], arms["full"]
         if len({v.get("input_sha256") for v in arms.values()}) != 1:
             raise ValueError(f"Inputs differ for {name} {seed}")
+        if "short" in expected:
+            for item in arms.values():
+                sample(item)
+            if not full.get("input_sha256") or not meta.get("transcript_sha256"):
+                raise ValueError(
+                    "Historical comparisons need matched prompts and verified chat history"
+                )
         if "files" in expected:
             for item in arms.values():
                 sample(item)
@@ -210,6 +218,8 @@ def embed(report, studies):
     data["fields"] = FIELDS
     for name, path in studies:
         data[name] = paired(path)
+        if name == "loaded":
+            data["loadedShort"] = paired(path, baseline="short")
         if name == "projects":
             data["scriptMemory"] = paired(path, baseline="files")
     raw = json.dumps(data, separators=(",", ":"), allow_nan=False).replace(

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <future>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -396,7 +397,10 @@ TEST(PromptMemory, SessionPinIsFirstWriterOwnedAndClearedWithItsSource) {
         ASSERT_GT(s.store.storeExperiencedTurn("shared","user","alpha",std::nullopt,0,early),0);
         ASSERT_GT(s.store.storeExperiencedTurn("shared","user","beta",std::nullopt,0,late),0);
         EXPECT_FALSE(s.store.sessionPrompt("scope-chat","other"));
-        EXPECT_FALSE(s.store.sessionPrompt("unrelated","shared"));
+        const auto differentScope = s.store.sessionPrompt("unrelated", "shared");
+        ASSERT_TRUE(differentScope);
+        EXPECT_TRUE(differentScope->profile.empty());
+        EXPECT_EQ(differentScope->version, 0);
         const auto pinned = s.store.sessionPrompt("scope-chat","shared");
         ASSERT_TRUE(pinned);
         EXPECT_EQ(pinned->profile,"reads");
@@ -409,6 +413,88 @@ TEST(PromptMemory, SessionPinIsFirstWriterOwnedAndClearedWithItsSource) {
         ASSERT_TRUE(stmt.step());
         EXPECT_EQ(stmt.columnInt(0), 0);
     }
+}
+
+TEST(PromptMemory, AnOrdinaryChatNeedsNoPinRowAndCannotBeRetroactivelyRewritten) {
+    Study s;
+    Database db(s.home.memory());
+    const SessionPrompt ordinary{"base", {}, 0}, edit{"base", "reads", 42};
+    EXPECT_FALSE(s.store.sessionPrompt("base", "a"));
+    s.store.storeTurn("a", "assistant", "Welcome.");
+    EXPECT_FALSE(s.store.sessionPrompt("base", "a"));
+    ASSERT_GT(s.store.storeExperiencedTurn("a", "user", "Hi", std::nullopt, 0, ordinary), 0);
+    EXPECT_FALSE(db.tableExists("gaiacpp_prompt_sessions"));
+    MemoryStore reopened(s.home.memory());
+    auto baseline = reopened.sessionPrompt("base", "a");
+    ASSERT_TRUE(baseline);
+    EXPECT_TRUE(baseline->profile.empty());
+    EXPECT_EQ(baseline->version, 0);
+    // A second process finished deciding before the first saved its reply.
+    ASSERT_GT(reopened.storeExperiencedTurn("a", "user", "Late", std::nullopt, 0, edit), 0);
+    ASSERT_GT(s.store.storeExperiencedTurn("b", "user", "Read", std::nullopt, 0,
+                                           SessionPrompt{"other", "reads", 43}), 0);
+    auto next = s.store.sessionPrompt("base", "a");
+    ASSERT_TRUE(next);
+    EXPECT_EQ(next->version, 0);
+    EXPECT_TRUE(next->profile.empty());
+    {
+        auto rows = db.prepare("SELECT count(*) FROM gaiacpp_prompt_sessions");
+        ASSERT_TRUE(rows.step());
+        EXPECT_EQ(rows.columnInt(0), 1);
+    }
+    db.execute("INSERT INTO deleted_sessions VALUES ('a','now')");
+    EXPECT_FALSE(reopened.sessionPrompt("base", "a"));
+    auto live = reopened.sessionPrompt("other", "b");
+    ASSERT_TRUE(live);
+    EXPECT_EQ(live->version, 43);
+}
+
+TEST(PromptMemory, ConcurrentFirstTurnsCannotAppearWithAnInventedBaseline) {
+    Study s;
+    MemoryStore reader(s.home.memory());
+    constexpr int count = 64;
+    std::atomic<int> active{0};
+    auto writer = std::async(std::launch::async, [&] {
+        for (int i = 0; i < count; ++i) {
+            const auto id = "race-" + std::to_string(i);
+            active = i;
+            s.store.storeExperiencedTurn(id, "user", "Read", std::nullopt, 0, SessionPrompt{id, "reads", 42});
+        }
+        active = count;
+    });
+    // A snapshot can see no chat yet, or the chat with its chosen edit.
+    // It can never see the first turn without the edit committed with it.
+    for (int i = 0; i < 4096; ++i) {
+        const int index = active;
+        if (index == count) break;
+        const auto id = "race-" + std::to_string(index);
+        const auto pin = reader.sessionPrompt(id, id);
+        if (pin) EXPECT_EQ(pin->version, 42);
+    }
+    writer.get();
+    for (int i = 0; i < count; ++i) {
+        const auto id = "race-" + std::to_string(i);
+        const auto pin = reader.sessionPrompt(id, id);
+        ASSERT_TRUE(pin);
+        EXPECT_EQ(pin->version, 42);
+    }
+}
+
+TEST(PromptMemory, LegacyExplicitPinsStillApplyWhenTheFirstTurnPredatesLearning) {
+    Study s;
+    s.store.storeTurn("old", "user", "Before learning");
+    const SessionPrompt first{"new", "documents", 4};
+    ASSERT_GT(s.store.storeExperiencedTurn("current", "user", "Question", std::nullopt, 0, first), 0);
+    s.store.storeTurn("old", "user", "Later read");
+    Database db(s.home.memory());
+    db.execute("INSERT INTO gaiacpp_prompt_sessions SELECT 'legacy',max(id),'reads',38 "
+               "FROM conversations WHERE session_id='old'");
+    const auto prior = s.store.sessionPrompt("legacy", "old");
+    ASSERT_TRUE(prior);
+    EXPECT_EQ(prior->profile, "reads");
+    EXPECT_EQ(prior->version, 38);
+    db.execute("DELETE FROM conversations WHERE session_id='old'");
+    EXPECT_FALSE(s.store.sessionPrompt("legacy", "old"));
 }
 
 TEST(PromptMemory, ErasureBetweenCallsCannotRecreateAPinOrUnscoredTurn) {

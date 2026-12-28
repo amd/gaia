@@ -4,29 +4,195 @@
 """Keep high-volume and adverse learning measurements interpretable."""
 
 import copy
+import hashlib
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from learning_archive import FILES, batches, conversations, reply
+from learning_archive import FILES, batches, conversations, digest_message, reply
 from learning_endurance import MARKER
+from learning_eval import ScriptReceipts
+from learning_everyday import EverydayCase
 from learning_evidence import checkpoints
 from learning_interference import BOUNDARIES, CASES, regular, variation
 from learning_lifetime import (
     RULES,
     exception_scenario,
+    identity,
     mixed_scenario,
     scenario,
     signals,
+    storage,
     transfer_scenario,
+    workspace,
 )
+from learning_loaded import archived
+from learning_loaded import schedule as loaded_schedule
 from learning_preferences import classify, expected_advice, schedule
 from learning_public_data import digest, get
 
 
 class Pressure(unittest.TestCase):
+    def test_archive_validates_both_oracles_and_copies_only_matching_history(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
+            root = Path(d)
+            paths = [root / f"project-{i:03d}" for i in range(8)]
+            for path in paths:
+                path.mkdir()
+            meta = dict(
+                type="metadata",
+                model="scripted",
+                archive={"fixture": "1"},
+                binary_sha256="binary",
+                projects=len(paths),
+                project_digest=identity(paths),
+            )
+            rows = [
+                dict(
+                    type="probe",
+                    task=t,
+                    project=i,
+                    passed=True,
+                    leaked=False,
+                    expected=[v],
+                    actual=[v],
+                )
+                for i in range(8)
+                for t, v in [("return-runner", "pytest"), ("return-manager", "npm")]
+            ]
+            last = dict(type="complete", transcript_sha256="1")
+            for corrupt in (
+                rows[1:],
+                rows + [rows[0]],
+                *[
+                    rows[:-1] + [dict(rows[-1], **change)]
+                    for change in (
+                        dict(expected=["npm", "pnpm"]),
+                        dict(passed=False),
+                        dict(leaked=True),
+                        dict(actual=["pnpm"]),
+                        dict(project=-1),
+                    )
+                ],
+            ):
+                p = root / "measured.jsonl"
+                p.write_text(
+                    "\n".join(json.dumps(o) for o in [meta] + corrupt + [last]),
+                    encoding="utf8",
+                )
+                with self.assertRaisesRegex(ValueError, "final preference"):
+                    archived(root, p, "binary", root / "no-copy")
+                self.assertFalse((root / "no-copy").exists())
+
+            home = root / "history"
+            home.mkdir()
+            digest = hashlib.sha256()
+            with closing(sqlite3.connect(home / "memory.db")) as db:
+                db.execute(
+                    "CREATE TABLE conversations (id INTEGER PRIMARY KEY,content TEXT)"
+                )
+                for text in ("user", "reply"):
+                    digest_message(digest, text)
+                    db.execute(
+                        "INSERT INTO conversations (content) VALUES (?)", (text,)
+                    )
+                db.commit()
+            last.update(sessions=1, transcript_sha256=digest.hexdigest())
+            p.write_text(
+                "\n".join(json.dumps(o) for o in [meta] + rows + [last]),
+                encoding="utf8",
+            )
+            relative = root.relative_to(Path.cwd())
+            _, cases = archived(relative, p, "binary", root / "verified")
+            self.assertEqual(
+                [case[1] for case in cases], [path.resolve() for path in paths]
+            )
+            with closing(sqlite3.connect(home / "memory.db")) as db:
+                db.execute("UPDATE conversations SET content='changed'")
+                db.commit()
+            with self.assertRaisesRegex(ValueError, "differs"):
+                archived(relative, p, "binary", root / "failed")
+
+    def test_high_volume_comparisons_keep_both_controls_matched(self):
+        fixtures = [
+            (
+                i,
+                Path(str(i)),
+                "unittest" if i % 2 else "pytest",
+                "npm" if i % 4 < 2 else "pnpm",
+            )
+            for i in range(8)
+        ]
+        cases = list(loaded_schedule(fixtures))
+        self.assertEqual(len(cases), 120)
+        self.assertEqual({r[-1] for r in cases[::3]}, {"cold", "short", "full"})
+        for index in range(0, len(cases), 3):
+            block = cases[index : index + 3]
+            self.assertEqual(len({r[:6] for r in block}), 1)
+            arms = {r[-1]: r[-2] for r in block}
+            self.assertEqual(arms["cold"], [])
+            self.assertEqual(arms["short"], arms["full"])
+            if block[0][2] in {"override", "unrelated"}:
+                self.assertEqual(arms["full"], [])
+            else:
+                self.assertEqual(len(arms["full"]), 1)
+            if block[0][2] == "override":
+                self.assertNotEqual(block[0][5], cases[index + 6][5])
+
+    def test_archive_retention_never_reuses_an_existing_directory(self):
+        with tempfile.TemporaryDirectory() as path:
+            saved = Path(path) / "archive"
+            with self.assertRaisesRegex(ValueError, "public-data"):
+                with workspace(saved, None):
+                    self.fail()
+            with workspace(saved, "fixture") as root:
+                project = root / "project"
+                project.mkdir()
+                key = identity([project])
+                (project / "input").write_text("changed")
+                self.assertEqual(identity([project]), key)
+                project.rename(root / "old")
+                project.mkdir()
+                self.assertNotEqual(identity([project]), key)
+            with self.assertRaises(FileExistsError):
+                with workspace(saved, "fixture"):
+                    self.fail()
+            self.assertTrue(project.is_dir())
+        with workspace(None, None) as default:
+            self.assertTrue(default.is_dir())
+        self.assertFalse(default.exists())
+
+    def test_storage_distinguishes_empty_pins_indexes_and_chat_text(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE conversations (text TEXT)")
+            db.execute("INSERT INTO conversations VALUES (zeroblob(120000))")
+            self.assertEqual(storage(db)["pins"], 0)
+            db.executescript("""
+                CREATE TABLE gaiacpp_prompt_sessions (
+                    chat_key TEXT PRIMARY KEY, turn_id INTEGER NOT NULL UNIQUE,
+                    profile TEXT NOT NULL, version INTEGER NOT NULL);
+                INSERT INTO gaiacpp_prompt_sessions VALUES ('a',1,'',0), ('b',2,'reads',0), ('c',3,'reads',6);
+                CREATE TABLE unrelated_gaiacpp_records (text TEXT);
+                """)
+            stats = storage(db)
+            self.assertEqual((stats["pins"], stats["empty_pins"]), (3, 1))
+            self.assertGreater(stats["allocated_bytes"], 120000)
+            detail = stats["learning_bytes_by_table"]
+            if db.execute(
+                "SELECT 1 FROM pragma_module_list WHERE name='dbstat'"
+            ).fetchone():
+                self.assertEqual(set(detail), {"gaiacpp_prompt_sessions"})
+                self.assertEqual(
+                    detail["gaiacpp_prompt_sessions"],
+                    3 * db.execute("PRAGMA page_size").fetchone()[0],
+                )
+            else:
+                self.assertIsNone(detail)
+
     def test_library_churn_has_distinct_tasks_and_repeats_projects(self):
         from learning_library import contacts
 
@@ -185,6 +351,67 @@ class Pressure(unittest.TestCase):
         self.assertEqual(69, sum(w is not None for _, _, _, w in steps))
         self.assertEqual([w for p, t, _, w in steps if t == "previous"], [["unittest"]])
         self.assertTrue(all(set(w) <= RULES.keys() for _, _, _, w in steps if w))
+
+    def test_supplying_the_right_number_is_not_proof_of_running_a_script(self):
+        ledger = ScriptReceipts()
+        case = EverydayCase(
+            None, "test", ("prompt", {"tools/rollup.py": b"fixture"}, {}, "test"), None
+        )
+
+        def call(name, args):
+            ledger({"type": "tool_call", "tool": name, "args": args})
+
+        def result(name, **data):
+            ledger({"type": "tool_result", "tool": name, "data": data})
+
+        for invalid in (
+            "echo python3 tools/rollup.py",
+            "python3 /tmp/tools/rollup.py",
+            "python3 ../tools/rollup.py",
+            "python3 tools/rollup.py; echo 1",
+            "python3 tools/rollup.py | cat",
+            "python3 'tools/rollup.py",
+        ):
+            call("bash_execute", {"command": invalid})
+            result("bash_execute", exit_code=0)
+        call("run_script", {"path": "tools/rollup.py"})
+        result("run_script", timed_out=True, exit_code=0)
+        call("run_script", {"path": "tools/rollup.py"})
+        result("run_script", error="denied")
+        call("run_script", {"path": "tools/rollup.py"})
+        result("run_script", error="denied", exit_code=1)
+        call("run_script", {"path": "tools/rollup.py"})
+        result("run_script", status="denied", exit_code=1)
+        call("run_script", {"path": "tools/rollup.py"})
+        result("run_script", exit_code=0, executed=False)
+        for _ in range(2):
+            call("run_script", {"path": "tools/rollup.py"})
+        for _ in range(2):
+            result("run_script", exit_code=0)
+        self.assertEqual(ledger.results, [])
+        call(
+            "bash_execute",
+            {"command": "python3 '/project/tools/rollup.py' do_not_copy"},
+        )
+        result("bash_execute", exit_code=0, stdout="not retained")
+        call("run_script", {"path": "./tools/rollup.py"})
+        result(
+            "run_script",
+            exit_code=1,
+            error="Script failed. Address the reported problem before reusing it.",
+        )
+        call("run_script", {"path": "other.py"})
+        result("run_script", exit_code=0)
+        self.assertEqual(len(ledger.results), 3)
+        for text in ("do_not_copy", "not retained", "rollup.py"):
+            self.assertNotIn(text, json.dumps(ledger.results))
+        self.assertEqual(
+            case.invocations({"scripts": ledger.results}),
+            [
+                {"script": "tools/rollup.py", "exit_code": 0},
+                {"script": "tools/rollup.py", "exit_code": 1},
+            ],
+        )
 
     def test_live_personalization_compares_opposite_projects_and_selective_undo(self):
         turns = list(schedule())

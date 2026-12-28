@@ -51,6 +51,8 @@ class LocalModel(BaseHTTPRequestHandler):
         if body.get("model") != MODEL:
             self.send_error(400)
             return
+        if observe := getattr(self.server, "observe", None):
+            observe(body["messages"])
         print(json.dumps(body), flush=True)
         status = int(sys.stdin.buffer.readline())
         self.send_response(status)
@@ -120,7 +122,12 @@ def main():
     parser.add_argument("--distro", default="Ubuntu")
     parser.add_argument(
         "script",
-        choices=["learning_coding.py", "learning_projects.py", "learning_everyday.py"],
+        choices=[
+            "learning_coding.py",
+            "learning_projects.py",
+            "learning_everyday.py",
+            "learning_loaded.py",
+        ],
     )
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()

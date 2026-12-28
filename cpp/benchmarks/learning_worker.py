@@ -19,7 +19,7 @@ from pathlib import Path
 # The worker starts with python -I, never import from the project under test.
 sys.path.insert(0, "/bench")
 from learning_bridge import LocalModel  # noqa: E402
-from learning_eval import query, sidecar  # noqa: E402
+from learning_eval import ScriptReceipts, query, sidecar  # noqa: E402
 from learning_transforms import MODEL, cost  # noqa: E402
 
 ALLOWED = [
@@ -93,6 +93,7 @@ def main():
                 tools=enabled,
             ) as agent:
                 start = time.perf_counter()
+                scripts = ScriptReceipts()
                 event = query(
                     agent,
                     Path("/project"),
@@ -101,17 +102,19 @@ def main():
                     documents=docs,
                     max_steps=job["steps"],
                     on_confirmation=allow,
+                    on_tool_event=scripts,
                     collect_metered_failures=True,
                 )
                 row = cost(event, time.perf_counter() - start)
                 row.update(
                     startup=start - begin,
                     decisions=approvals,
+                    scripts=scripts.results,
                     answer=event.get("answer", ""),
                     learning=event.get("learning", {}),
                     failure=event.get("failure"),
                 )
-                # Store action names, exit codes and sizes, never project text.
+                # Store tool names and step numbers without arguments or file contents.
                 row["trace"] = [
                     dict(name=t["name"], step=i, error=bool(t.get("error")))
                     for i, step in enumerate(event["performance"]["conversation"])

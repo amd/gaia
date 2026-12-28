@@ -16,7 +16,7 @@ import re
 import sqlite3
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from learning_archive import conversations, digest_message, fingerprints, reply
@@ -443,6 +443,69 @@ def transfer_scenario(round_no, width):
             yield project, f"removed-{name}-{i}", related, []
 
 
+def storage(db):
+    """Attribute live SQLite pages, including indexes, after the last restart.
+
+    A SQLite build without dbstat still reports row counts and total pages.
+    Null means the per-table measurement was unavailable, never zero bytes.
+    """
+    pages = db.execute("PRAGMA page_count").fetchone()[0]
+    free = db.execute("PRAGMA freelist_count").fetchone()[0]
+    size = db.execute("PRAGMA page_size").fetchone()[0]
+    names = {
+        name
+        for name, in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'gaiacpp_*'"
+        )
+    }
+    pins = empty = 0
+    if "gaiacpp_prompt_sessions" in names:
+        pins, empty = db.execute(
+            "SELECT count(*),count(CASE WHEN profile='' AND version=0 THEN 1 END) "
+            "FROM gaiacpp_prompt_sessions"
+        ).fetchone()
+    by_table = None
+    if db.execute("SELECT 1 FROM pragma_module_list WHERE name='dbstat'").fetchone():
+        by_table = dict(
+            db.execute(
+                "SELECT s.tbl_name,sum(b.pgsize) FROM dbstat b JOIN sqlite_master s "
+                "ON b.name=s.name WHERE s.tbl_name GLOB 'gaiacpp_*' GROUP BY s.tbl_name"
+            )
+        )
+        for name in names:
+            by_table.setdefault(name, 0)
+    return dict(
+        allocated_bytes=pages * size,
+        spare_bytes=free * size,
+        pins=pins,
+        empty_pins=empty,
+        learning_bytes_by_table=by_table,
+    )
+
+
+@contextmanager
+def workspace(retain, archive):
+    if retain is None:
+        with tempfile.TemporaryDirectory(prefix="gaia-lifetime-") as path:
+            yield Path(path)
+        return
+    if not archive:
+        raise ValueError("Only a public-data archive can be kept for follow-up runs")
+    # Never adopt an existing memory directory, even an apparently empty one.
+    retain.mkdir(mode=0o700)
+    yield retain.resolve(strict=True)
+
+
+def identity(folders):
+    # Gaia deliberately treats an identical path with a replaced directory
+    # as a new project. Do not score such a copy as a failed recall.
+    digest = hashlib.sha256()
+    for folder in folders:
+        info = folder.stat()
+        digest_message(digest, f"{folder.resolve()}:{info.st_dev}:{info.st_ino}")
+    return digest.hexdigest()
+
+
 def run(args):
     if (
         args.rounds < 1
@@ -453,11 +516,10 @@ def run(args):
         raise ValueError("Invalid run size")
     binary = args.binary.resolve(strict=True)
     with (
-        tempfile.TemporaryDirectory(prefix="gaia-lifetime-") as temp,
+        workspace(args.retain_archive, args.archive) as root,
         args.output.open("x", encoding="utf8") as stream,
         serving(None) as (endpoint, capture),
     ):
-        root = Path(temp)
         home = root / "history"
         folders = [root / f"project-{i:03d}" for i in range(args.workspaces)]
         for f in folders:
@@ -477,6 +539,7 @@ def run(args):
             challenges=args.challenges,
             transfer=args.transfer,
             projects=args.workspaces,
+            project_digest=identity(folders) if args.retain_archive else None,
             restart=args.restart,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
             cycles=args.cycles,
@@ -618,6 +681,7 @@ def run(args):
                     startup=startup,
                 )
         with closing(sqlite3.connect(home / "memory.db")) as db:
+            allocation = storage(db)
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise ValueError("Invalid database")
             if args.archive:
@@ -632,6 +696,7 @@ def run(args):
             "complete",
             sessions=index,
             processes=generation,
+            storage=allocation,
             transcript_sha256=transcript.hexdigest() if args.archive else None,
             ended_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         )
@@ -642,6 +707,13 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument(
+        "--retain-archive",
+        type=Path,
+        metavar="NEW_DIRECTORY",
+        help="Keep the replay in a new private directory for matched follow-up probes. "
+        "Includes all submitted data. Default removes temporary chats at exit.",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--archive",

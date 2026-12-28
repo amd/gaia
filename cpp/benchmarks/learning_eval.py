@@ -4,17 +4,19 @@
 
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 import random
 import re
 import secrets
+import shlex
 import statistics
 import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.request import Request, urlopen
 
 
@@ -142,6 +144,97 @@ def sidecar(
             proc.wait(timeout=10)
 
 
+class ScriptReceipts:
+    """Minimal evidence for tasks requiring the supplied script.
+
+    Report a path digest and exit code for direct invocations only. Never
+    copy command arguments, paths, stdout or project text out of the sandbox.
+    A pipeline, multiple commands or ambiguous pairing earns no receipt.
+    """
+
+    def __init__(self):
+        self.pending = {}
+        self.results = []
+
+    @staticmethod
+    def path(tool, args):
+        if not isinstance(args, dict):
+            return None
+        if tool == "call_tool":
+            tool, args = args.get("name"), args.get("arguments")
+            if not isinstance(args, dict):
+                return None
+        if tool == "run_script":
+            name = args.get("path")
+        elif tool == "bash_execute":
+            command = args.get("command")
+            if not isinstance(command, str) or re.search(r"[;|&$<>\n\r\x60]", command):
+                return None
+            try:
+                words = shlex.split(command)
+            except ValueError:
+                return None
+            if not words:
+                return None
+            if re.fullmatch(
+                r"(?:/usr/(?:local/)?bin/)?(?:python(?:3(?:\.\d+)?)?|bash|node|sh)",
+                words[0],
+            ):
+                if len(words) < 2:
+                    return None
+                name = words[1]
+            elif words[0].startswith(("./", "/project/")):
+                name = words[0]
+            else:
+                return None
+        else:
+            return None
+        if not isinstance(name, str):
+            return None
+        path = PurePosixPath(name)
+        if path.is_absolute():
+            if not path.is_relative_to("/project"):
+                return None
+            path = path.relative_to("/project")
+        if ".." in path.parts or path.suffix not in (".py", ".js", ".sh", ".mjs"):
+            return None
+        return hashlib.sha256(str(path).encode()).hexdigest()
+
+    def __call__(self, event):
+        tool = event.get("tool")
+        if tool not in ("run_script", "bash_execute", "call_tool"):
+            return
+        if event["type"] == "tool_call":
+            self.pending[tool] = (
+                self.path(tool, event.get("args")) if tool not in self.pending else None
+            )
+        elif event["type"] == "tool_result":
+            path = self.pending.pop(tool, None)
+            data = event.get("data")
+            if (
+                path
+                and isinstance(data, dict)
+                and type(data.get("exit_code")) is int
+                and not data.get("timed_out")
+                and data.get("executed") is not False
+                and data.get("status") not in ("denied", "cancelled", "timed_out")
+                and (
+                    not data.get("error")
+                    or (
+                        data["exit_code"] != 0
+                        and (
+                            data.get("executed") is True
+                            or data["error"]
+                            == "Script failed. Address the reported problem before reusing it."
+                        )
+                    )
+                )
+            ):
+                self.results.append(
+                    {"path_sha256": path, "exit_code": data["exit_code"]}
+                )
+
+
 def query(
     connection,
     folder,
@@ -153,6 +246,7 @@ def query(
     max_steps=6,
     on_confirmation=None,
     collect_metered_failures=False,
+    on_tool_event=None,
 ):
     url, token = connection
     payload = {
@@ -182,6 +276,11 @@ def query(
             if not line.startswith(b"data: "):
                 continue
             event = json.loads(line[6:])
+            if on_tool_event is not None and event["type"] in (
+                "tool_call",
+                "tool_result",
+            ):
+                on_tool_event(event)
             if (
                 visible is None
                 and event["type"] == "token"

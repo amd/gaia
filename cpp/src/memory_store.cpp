@@ -1255,9 +1255,11 @@ std::int64_t MemoryStore::storeExperiencedTurn(const std::string& sessionId, con
         .bindAll(sessionId, role, firstChars(masked, kMaxTurn), nowIso(), sessionId)
         .execute();
     const auto id = db_->changes() ? db_->lastInsertRowId() : 0;
-    if (id && pin && role == "user" && !pin->key.empty() && !sessionId.empty()) {
-        // A first question can be unrelated to any learned profile. Remember
-        // that choice, too, so a restart cannot change the prefix mid-chat.
+    if (id && pin && role == "user" && !pin->key.empty() && !sessionId.empty() &&
+        (!pin->profile.empty() || pin->version)) {
+        // The first user turn already records that a chat started. Keep an
+        // extra row only for an actual profile or revision. A concurrent late
+        // result cannot replace even an implicit (ordinary prompt) choice.
         if (!db_->tableExists("gaiacpp_prompt_sessions")) {
             db_->execute(R"SQL(
                 CREATE TABLE gaiacpp_prompt_sessions (
@@ -1273,8 +1275,10 @@ std::int64_t MemoryStore::storeExperiencedTurn(const std::string& sessionId, con
                 END;
             )SQL");
         }
-        db_->prepare("INSERT OR IGNORE INTO gaiacpp_prompt_sessions VALUES (?,?,?,?)")
-            .bindAll(pin->key, id, pin->profile, pin->version).execute();
+        db_->prepare("INSERT OR IGNORE INTO gaiacpp_prompt_sessions "
+                     "SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM conversations "
+                     "WHERE session_id=? AND role='user' AND id<?)")
+            .bindAll(pin->key, id, pin->profile, pin->version, sessionId, id).execute();
     }
     if (!experience) {
         if (txn) txn->commit();
@@ -1432,12 +1436,28 @@ bool updatePrompt(Database& db, const std::string& scope, std::int64_t id, const
 std::optional<SessionPrompt> MemoryStore::sessionPrompt(const std::string& key, const std::string& session) {
     if (key.empty() || session.empty()) return std::nullopt;
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!db_->tableExists("gaiacpp_prompt_sessions")) return std::nullopt;
-    auto s = db_->prepare("SELECT p.profile,p.version FROM gaiacpp_prompt_sessions p "
-                          "JOIN conversations c ON c.id=p.turn_id WHERE p.chat_key=? AND c.session_id=? "
-                          "AND NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id=?)");
-    if (!s.bindAll(key, session, session).step()) return std::nullopt;
-    return SessionPrompt{key, s.columnText(0), s.columnInt64(1)};
+    // Read the table, pin and chat from one snapshot. A second writer can
+    // commit a first turn and its explicit choice between any two lookups.
+    Transaction tx(*db_);
+    std::optional<SessionPrompt> selected;
+    // Preserve explicit choices from existing databases, including old zero
+    // pins. Without an exact match, a resumed chat stays on the base prompt,
+    // even if it moved between projects or models. Never borrow the other
+    // scope's profile. Only a new chat may pick up a newly promoted edit.
+    if (db_->tableExists("gaiacpp_prompt_sessions")) {
+        auto s = db_->prepare("SELECT p.profile,p.version FROM gaiacpp_prompt_sessions p "
+                              "JOIN conversations c ON c.id=p.turn_id WHERE p.chat_key=? AND c.session_id=? "
+                              "AND NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id=?)");
+        if (s.bindAll(key, session, session).step())
+            selected = SessionPrompt{key, s.columnText(0), s.columnInt64(1)};
+    }
+    if (!selected) {
+        auto started = db_->prepare("SELECT 1 FROM conversations WHERE session_id=? AND role='user' "
+                                    "AND NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id=?) LIMIT 1");
+        if (started.bindAll(session, session).step()) selected = SessionPrompt{key, {}, 0};
+    }
+    tx.commit();
+    return selected;
 }
 
 PromptHistory MemoryStore::promptHistory(const std::string& scope, const std::string& session) {

@@ -215,7 +215,7 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 'use strict';
 const byId=id=>document.getElementById(id);
 const data=JSON.parse(byId('q4evidence').textContent);
-const titles={combined:'All automatically graded studies',overall:'All studies including local review',publicPC:'AI PC · public tasks with local review',advanced:'Advanced workflows',everyday:'AI PC everyday · local review',developer:'AI PC developer · local review',office:'AI PC documents and data · local review',coding:'AI PC coding projects',repos:'Repository changes',projects:'Public data projects',scriptMemory:'Memory with the same project scripts',tools:'Learning to write tools',suite:'Ten task families',preferences:'Applying preferences in two projects',retest:'Advanced follow-up',prior:'First 85 workflows',toolPilot:'Writing tools · initial test',latency:'First-token retest',early:'Earlier latency run'};
+const titles={combined:'All automatically graded studies',overall:'All studies including local review',publicPC:'AI PC · public tasks with local review',advanced:'Advanced workflows',everyday:'AI PC everyday · local review',developer:'AI PC developer · local review',office:'AI PC documents and data · local review',coding:'AI PC coding projects',repos:'Repository changes',projects:'Public data projects',scriptMemory:'Memory with the same project scripts',tools:'Learning to write tools',suite:'Ten task families',preferences:'Applying preferences in two projects',loaded:'Empty versus long history',loadedShort:'Short versus long history',retest:'Advanced follow-up',prior:'First 85 workflows',toolPilot:'Writing tools · initial test',latency:'First-token retest',early:'Earlier latency run'};
 // Each main study contributes its fresh and experienced arm once. The
 // script-only comparison, intermediate checkpoints, earlier builds and
 // targeted reruns all reuse work and are intentionally outside this sum.
@@ -356,6 +356,7 @@ function draw(){
  if(s.prefix[1]!=null)note+='Largest recorded learned system prompt addition was '+fmt(s.prefix[1])+' bytes. Separate user reminders and tool outputs also count toward input tokens.';
  if(['publicPC','everyday','developer','office'].includes(select.value))note='Public AI PC inputs. An independent local review compared answers with the input files before revealing which copy had experience. These results are separate from automatically checked comparisons and have no official score. '+note;
  if(select.value==='overall')note='This includes '+data.overall.pairs.filter(p=>publicKeys.some(k=>titles[k]===p[0])).length+' public tasks with local review, plus the automatically graded studies. Each input counts once. No official leaderboard score. '+note;
+ if(select.value==='loaded'||select.value==='loadedShort')note=(select.value==='loadedShort'?'The first column has 16 teaching chats, two per project. Both copies know the same current preferences. ':'The first column starts fresh and must guess the hidden preferences. ')+'The second column has the entire public-data replay. Each question uses a new process. History was prepared with a scripted responder before timing. These trials measure personalization separately.';
  if(select.value==='preferences')note='Two projects have opposite defaults. The fresh copy must guess which choice the user prefers. The result measures personalization and stands apart from general task success. Each turn ran in a new process. '+note;
  if(select.value==='retest')note='A separate follow-up deliberately revisits earlier problem areas. It is excluded from totals. '+note;
  if(select.value==='scriptMemory')note='Both copies started with the exact same scripts. Only one had earlier lessons. '+note;
@@ -677,6 +678,17 @@ draw();
 <div><small>When saving</small><b>Record the outcome</b><p>Keep the cost and supporting chat references. A later failure can withdraw a shortcut. On the next task the same checks run again.</p></div>
 </figure>
 <p class="small space"><b>Where it lives.</b> The native agent uses SQLite in the local Gaia profile. The learned part of the system prompt has versions. User preferences, workflow steps and small programs have separate records. Undoing a prompt does not undo a file change or revert the model. Deleting a source chat removes dependent lessons. A full memory wipe invalidates pending writers.</p>
+<article class="box pad space" id="prompt-storage">
+<h3>Why saying “hello” used to cost extra disk space</h3>
+<p class="takeaway">Gaia needs to know which instructions a chat started with. The first saved question already tells Gaia that the chat exists. Now it saves a separate record only when it chooses a particular workflow or prompt version.</p>
+<figure class="lesson-path" aria-label="How Gaia resumes a chat after a prompt change">
+<div><small>1 · Monday</small><b>You say hello</b><p>Gaia saves the chat. No workflow applies.</p></div>
+<div><small>2 · Tuesday</small><b>Another chat teaches a shortcut</b><p>Gaia approves a short instruction for comparing files.</p></div>
+<div><small>3 · After a restart</small><b>You resume Monday’s chat</b><p>The conversation and any saved choice are read together. Monday’s system instructions stay unchanged.</p></div>
+<div><small>4 · New chat</small><b>You ask to compare files</b><p>The new chat can pick the approved version. Gaia keeps a reference so this choice survives the next restart.</p></div>
+</figure>
+<p class="small">A retired instruction stops applying. Changing the project or model cannot import another project’s version. Existing records remain readable. The change saves future writes. It leaves the user’s conversation history alone.</p>
+</article>
 <h3 class="loose">How Gaia makes and maintains a tool</h3>
 <p class="takeaway">When the same structured operation keeps costing time, Gaia can write a small program, check it against previous answers and try it on another input. A wrong answer can still pass if the examples share a mistake.</p>
 <div class="learn-times">

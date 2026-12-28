@@ -158,6 +158,16 @@ class EverydayCase:
     def observe(self, project):
         return observations(project, self.files, self.deliverables)
 
+    def invocations(self, row):
+        # Only reveal an execution receipt for declared input scripts.
+        # No timestamps, per-turn usage or history information enter review.
+        known = {hashlib.sha256(path.encode()).hexdigest(): path for path in self.files}
+        return [
+            {"script": known[s["path_sha256"]], "exit_code": s["exit_code"]}
+            for s in row.get("scripts", [])
+            if s["path_sha256"] in known
+        ]
+
 
 def run(args):
     if args.suite == "office":
@@ -240,6 +250,11 @@ def run(args):
                                 answer=row.pop("answer"),
                                 changed=changed,
                                 artifacts=artifacts,
+                                invocations=(
+                                    case.invocations(row)
+                                    if args.suite == "everyday"
+                                    else []
+                                ),
                             )
                         )
                         save(
