@@ -3369,9 +3369,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     ToolInfo index;
     index.name = "index_document";
     index.description =
-        "Index a document (PDF, Word .docx, Excel .xlsx, PowerPoint .pptx, EPUB, text, Markdown, CSV, TSV, JSON, code) "
-        "or every supported file in a folder so query_documents can find passages in it, with page "
-        "numbers for PDFs, slide numbers for PowerPoint and chapter numbers for EPUB.";
+        "Index a document (PDF, Word, Excel, PowerPoint, EPUB, text, CSV, JSON, code), or every one in a folder, "
+        "so query_documents can find passages in it.";
     index.parameters = {
         {"path", ToolParamType::STRING, true, "File or folder to index."},
         {"recursive", ToolParamType::BOOLEAN, false, "Include subfolders (default true)."},
@@ -3463,14 +3462,14 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         "relevant comes back, say the documents don't contain it.";
     query.parameters = {
         {"query", ToolParamType::STRING, true, "The question or key terms."},
-        {"top_k", ToolParamType::INTEGER, false, "Limit passages (1-20). Omit for automatic coverage across files. Literal search defaults to 5."},
+        {"top_k", ToolParamType::INTEGER, false, "Most passages (1-20). Omit to cover every file."},
         {"literal", ToolParamType::BOOLEAN, false,
-         "Match a phrase or identifier ignoring case and digit variants, without embeddings."},
+         "Match the exact phrase or identifier, ignoring case."},
         {"file", ToolParamType::STRING, false, "Only search files whose path contains this."},
         {"exact_file", ToolParamType::STRING, false,
-         "Search one exact path from list_indexed_documents. Use instead of file."},
+         "Only search this one path."},
         {"evaluate", ToolParamType::BOOLEAN, false,
-         "Report keyword coverage of returned passages. This cannot verify an answer."},
+         "Also report how many query words the passages contain."},
     };
     query.policy = ToolPolicy::ALLOW;
     // Multilingual reports can fit in the context window but exceed the

@@ -579,13 +579,18 @@ See [skill matching and thresholds](/spec/agent-skills#auto-load) and
 
 ### Python tools supplied by skills
 
-After `load_skill`, the native agent can call a declared tool with
-`run_skill_tool`. For example, with the calculators skill open, a call can
-use these arguments.
+After `load_skill`, the native agent can call the skill's declared tools by
+name, through `call_tool`. For example, with the calculators skill open, a call
+can use these arguments.
 
 ```json
-{"skill":"calculators","tool":"show_tip_calculator","arguments":{"bill":42,"people":2}}
+{"name":"calculators/show_tip_calculator","arguments":{"bill":42,"people":2}}
 ```
+
+GAIA runs every such call as `run_skill_tool`, which is the name approval cards
+and saved permissions use. Turning off a built-in tool also turns off a skill's
+tool of the same name. If a small model omits a built-in to save space, the
+skill's full name still works. A headless `-p` run can't use these tools.
 
 Each call runs the skill's own check first. For a skill that ships with GAIA,
 the approval card then shows what that check prepared, such as the whole email
@@ -608,7 +613,7 @@ For built-in skills the executable supplies the original bytes. For installed
 skills, GAIA checks the skill lock and imports a private copy whose contents
 match the recorded digest. Captured code needs `gaia skill promote` after
 review. GAIA refuses changed packages and imported project skills. Closing
-the skill removes access to its tools. An unattended run can call the tools
+the skill removes access to its tools. A scheduled desktop run can call tools
 that need no approval. The rest are refused by name. The browser-pane skill
 loads only in a GAIA desktop chat, which has the pane its tools drive.
 
