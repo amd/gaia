@@ -216,6 +216,45 @@ def test_variants_group_shards_and_set_aside_projectors_and_imatrix():
     assert [p["file"] for p in projectors] == ["mmproj-F32.gguf", "mmproj-F16.gguf"]
 
 
+def _shards(stem):
+    return [f"{stem}-0000{n}-of-00002.gguf" for n in (1, 2)]
+
+
+@pytest.mark.parametrize(
+    "files, others, expected",
+    [
+        (_shards("unsloth/UD-Q2_K_XL/M-UD-Q2_K_XL"), [], "unsloth/UD-Q2_K_XL"),
+        (_shards("UD-IQ4_XS/M-UD-IQ4_XS"), [], "UD-IQ4_XS"),
+        (_shards("weights/M-Q8_0"), [], "weights"),
+        (_shards("M-Q8_0"), [], "Q8_0"),
+        (["unsloth/M-Q8_0.gguf"], [], "unsloth/M-Q8_0.gguf"),
+        # A projector is never loaded as the weights, so it can share the folder.
+        (_shards("a/Q8_0/M-Q8_0"), ["a/Q8_0/mmproj-F16.gguf"], "a/Q8_0"),
+        (_shards("a/Q8_0/M-Q8_0"), _shards("a/Q4_0/M-Q4_0"), "a/Q8_0"),
+        # The folder would bring these along, and could load them instead.
+        (_shards("a/M-Q8_0"), _shards("a/M-Q4_0"), "Q8_0"),
+        (_shards("a/M-Q8_0"), _shards("A/low/M-Q4_0"), "Q8_0"),
+        (_shards("a/M-Q8_0"), ["a/imatrix.gguf"], "Q8_0"),
+    ],
+)
+def test_checkpoint_variant_names_only_the_variants_own_files(files, others, expected):
+    siblings = [{"rfilename": f, "size": 1} for f in [*others, *files]]
+    variants, _ = cm.gguf_variants(siblings)
+    chosen = next(v for v in variants if v.files == tuple(files))
+    assert chosen.checkpoint_variant == expected
+
+
+def test_nested_shards_are_saved_with_their_folder_path(web, config_file):
+    files = _shards("unsloth/UD-Q2_K_XL/Tiny-UD-Q2_K_XL")
+    web["repo"] = _repo(siblings=[{"rfilename": f, "size": 10**9} for f in files])
+    report = _inspect()
+    assert report["ok"], report["error"]
+    entry = cm.add_custom_model(report)
+    checkpoint = "unsloth/Tiny-GGUF:unsloth/UD-Q2_K_XL"
+    assert entry["checkpoint"] == checkpoint
+    assert find_model_requirement(entry["id"]).checkpoint == checkpoint
+
+
 # ── Checking a link ────────────────────────────────────────────────────────
 
 

@@ -203,6 +203,8 @@ class Variant:
     quant: str
     files: Tuple[str, ...]
     size_bytes: int
+    #: The repo folder holding these shards and no other weights, else empty.
+    folder: str = ""
 
     @property
     def size_gb(self) -> float:
@@ -212,10 +214,11 @@ class Variant:
     def checkpoint_variant(self) -> str:
         """What follows ``repo:`` in a Lemonade checkpoint for this variant.
 
-        A single file is named exactly; shards are named by their quantization,
-        which Lemonade expands to every shard.
+        A single file is named exactly. Shards are named by their folder's path
+        from the repo root, or by their quantization at the root or in a folder
+        with other weights, since Lemonade downloads every GGUF in a folder.
         """
-        return self.files[0] if len(self.files) == 1 else self.quant
+        return self.files[0] if len(self.files) == 1 else self.folder or self.quant
 
 
 def quant_of(path: str) -> str:
@@ -231,10 +234,20 @@ def _is_projector(path: str) -> bool:
     return "mmproj" in path.rsplit("/", 1)[-1].lower()
 
 
+def _own_folder(shards: List[str], weights: List[str]) -> str:
+    """The folder *shards* sit in, or empty at the root or beside other *weights*."""
+    folder = shards[0].rpartition("/")[0]
+    # Lemonade matches folder names case-insensitively, subfolders included.
+    prefix = f"{folder}/".lower()
+    inside = [p for p in weights if p.lower().startswith(prefix)]
+    return folder if folder and len(inside) == len(shards) else ""
+
+
 def gguf_variants(siblings: List[Dict[str, Any]]) -> Tuple[List[Variant], List[Dict]]:
     """The repo's weight variants, and its vision projector files."""
     groups: Dict[str, List[Tuple[str, int]]] = {}
     projectors = []
+    weights = []
     for s in siblings:
         path = str(s.get("rfilename") or "")
         if not path.lower().endswith(".gguf"):
@@ -243,6 +256,7 @@ def gguf_variants(siblings: List[Dict[str, Any]]) -> Tuple[List[Variant], List[D
         if _is_projector(path):
             projectors.append({"file": path, "size": size})
             continue
+        weights.append(path)
         if "imatrix" in path.lower():
             continue
         stem = path[: -len(".gguf")]
@@ -253,6 +267,7 @@ def gguf_variants(siblings: List[Dict[str, Any]]) -> Tuple[List[Variant], List[D
             quant=quant_of(key + ".gguf"),
             files=tuple(sorted(p for p, _ in files)),
             size_bytes=sum(n for _, n in files),
+            folder=_own_folder([p for p, _ in files], weights),
         )
         for key, files in groups.items()
     ]
