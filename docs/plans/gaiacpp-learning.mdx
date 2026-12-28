@@ -92,7 +92,43 @@ measure the larger first model request. Older records do not contain TTFT.
 Run the isolated authoring probe against a local Qwen4 server with
 `python cpp/benchmarks/learning_programs.py cpp/build/Release/gaiacpp.exe --port 18163 --output build/programs.jsonl`.
 The simulated reviewer accepts only the specified synthetic changes. Each
-stage starts a new process, and a failure stops the sequence.
+stage starts a new process, and a failure stops the sequence. Inspect both
+`state_passed` and `confirmation_passed`. A successful write alone cannot
+prove that the assistant gave the right answer. The confirmation check is
+a wording heuristic for this specific fixture.
+
+On the first Qwen4 attempt, tool creation took seven calls and 169.2 seconds.
+Returning the version and example count cut calls to one but the final reply
+incorrectly promised to repeat a completed save. The personal-memory checker
+now recognizes an exact, successful calculation receipt for a named program.
+The next attempt needed one call and 31.8 seconds. Editing still took 100.9
+seconds versus 61.4 initially. Three isolated trials with varying cache and
+host load establish feasibility. They do not establish an amortized benefit
+over direct calculation or a reason to generate tools on every request.
+
+### Qwen4 pilot and stress tests
+
+On eight matched requests across cleanup, file moves, changed facts and
+dependencies, the first Qwen4 build solved 6/8 with fresh history and 8/8
+after two examples. Model steps fell from 19 to 12, total tokens from 90,499
+to 58,060 and measured time from 128.36 to 83.65 seconds. Fresh tokens
+fell only 1%. Median first visible text arrived after 7.88 seconds versus
+10.83. Median first model token worsened from 1.125 seconds to 1.715.
+Six requests showed earlier visible text. The HTML report includes all
+eight pairs, including the two slower responses. This run preceded the
+new authoring tools. Use a separate output directory for the new run.
+
+```powershell
+python cpp/benchmarks/learning_advanced.py cpp/build/Release/gaiacpp.exe --port 18163 --tasks dirty moves drift dependency --seed 88051 --repeats 2 --output build/qwen4-ux.jsonl
+python cpp/benchmarks/learning_shared.py cpp/build/Release/gaiacpp.exe --output build/concurrent.jsonl
+```
+
+The second command uses a scripted server and four concurrent workers.
+Repeat with `--upgrade-from` pointing to the previous eligible executable
+and a fresh output file. Each run interleaves 96 chats and injects a format
+failure. The final build passed both runs, including rejection of stale
+observations after rollback. Scripted tests exercise storage and control
+flow. They cannot establish model accuracy.
 
 ## What the completed evaluation shows
 

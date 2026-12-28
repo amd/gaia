@@ -120,7 +120,7 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <body>
 <header class="container top">
 <div class="brand"><svg viewBox="0 0 36 28" aria-hidden="true"><rect x="1" y="3" width="34" height="22" rx="11" fill="#103337"/><path d="M11 11v6m14-6v6" stroke="#80e4bd" stroke-width="4.5" stroke-linecap="round"/></svg>gaiacpp <b>Learning evaluation</b></div>
-<nav aria-label="Report"><a href="#results">Results</a><a href="#architecture">Architecture</a><a href="#edits">Prompt edits</a><a href="#cases">Cases</a><a href="#methods">Methods</a></nav>
+<nav aria-label="Report"><a href="#results">Results</a><a href="#latency">First token</a><a href="#architecture">Architecture</a><a href="#toolLifecycle">Tools</a><a href="#edits">Prompt edits</a><a href="#cases">Cases</a><a href="#methods">Methods</a></nav>
 </header>
 <main class="container">
 <div id="fatal" role="alert" hidden></div>
@@ -140,6 +140,8 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <p class="takeaway">With practice, Gaia answered all eight requests correctly, up from six. The first visible answer arrived 2.95 seconds sooner at the median. The model took 0.59 seconds longer to emit its first token. A tool call or private reasoning can precede the first words a user sees.</p>
 <div class="scroll"><table><thead><tr><th>Measure</th><th>Fresh</th><th>Experienced</th><th>Change</th></tr></thead><tbody id="latencyBody"></tbody></table></div>
 <p class="small space">Four tasks covered record cleanup, file collisions, changing facts and dependent reads. Both recovered answers involved changing facts. All 16 attempts streamed text. The model timer starts with the first metered inference. Visible text and completion start when the client sends the request. These are service timings before screen rendering.</p>
+<details><summary>Eight individual pairs · first visible text arrived sooner on six</summary>
+<div class="scroll" id="pilotPairs"></div><p class="small pad">New history → experience. Timings in seconds. On the second file-move input, both answers passed and the experienced answer arrived later. On the second changing-facts input, Gaia spent longer but recovered the correct answer. The first model token arrived later on six of eight inputs.</p></details>
 <details><summary>What the cache and practice cost</summary><div class="text"><p>First requests averaged 4,552 → 4,730 input tokens, including prepared evidence and instructions. Cache reuse fell from 95.4% to 91.0%. Across all steps, uncached tokens fell only 1.0%. Reusing work saved more total tokens than fresh computation. The two practice turns took 36.4 seconds. Including practice, elapsed time was about 120 seconds versus 128 seconds.</p>
 <p>Local Qwen4 GGUF, one 16K slot, seeds 88051 and 88052, alternating order. The pilot predates the new calculation tools. The sample is too small to generalize to other tasks or cloud models. Historical runs lack first-token measurements.</p></div></details>
 </article>
@@ -409,6 +411,19 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 <div><b>02 · Run and edit</b><p>The current version takes fresh inputs. For 3,081 + 69 − 34 it returns 3,116. To deduct damaged goods, Gaia can propose a revised formula and run two new checks.</p></div>
 <div><b>03 · Retire</b><p>Removing a tool disables execution. The journal keeps prior source for a reviewed restoration. An old approval cannot overwrite a newer revision. Erasing memory deletes the history. Deleting a reviewer chat or pruning its turns also clears later revisions of that tool.</p></div>
 </div>
+<h3 class="space">Live tool maintenance · Qwen4</h3>
+<p class="takeaway">Gaia completed all five requested operations across five fresh processes. It calculated 3,116 units, revised the program to deduct damaged units and then returned 4,768 on a new input. On the latest build the first save used one tool call and took 31.8 seconds, down from seven calls and 169.2 seconds. These are individual trials. This test does not establish savings over doing the arithmetic directly.</p>
+<p class="small space">Original → latest. Across the five operations, calls fell from 15 to 9, steps from 18 to 14, tokens from 89,620 to 63,128 (−29.6%) and elapsed time from 283.1 to 206.2 seconds (−27.2%). Editing and removal took longer. The Calls column includes repeated checks. An unavailable stage is marked with a dash.</p>
+<div class="scroll" id="programRuns"></div>
+<details><summary>Every request and the misleading confirmation</summary>
+<p class="text">On the second attempt, the save receipt reduced the number of tool calls from seven to one. Creation still took 254.5 seconds. The calculation was saved, yet the assistant said it needed to save again. The checker now recognizes a successful, named calculation save separately from a request to remember a personal fact. The benchmark scores the journal and the message separately.</p>
+<div class="scroll" id="programLog"></div></details>
+<script type="application/json" id="programData">[{"name":"Original","rows":[["Create",7,6,34836,134.67569280001044,169.2305313,true,true],["Run",2,3,13245,18.016426499991212,18.2753963,true,true],["Edit",4,5,23821,58.05026770000404,61.4101668,true,true],["Rerun",1,2,9023,25.428472399988095,25.6580068,true,true],["Remove",1,2,8695,7.379694599992945,8.5262667,true,true]]},{"name":"Save receipt","rows":[["Create",1,3,16337,70.39989639999112,254.4982103,false,true],["Run",2,3,13201,13.200660000002244,13.651098,true,true],["Edit",3,4,18580,35.24275309999939,40.5148398,true,true],["Rerun",2,3,13339,20.342682400005287,20.582938,true,true],["Remove",1,2,8674,6.854862100008177,8.0477135,true,true]]},{"name":"Answer check","rows":[["Create",1,2,8972,26.653448500001105,31.7745228,true,true],["Run",2,3,13242,17.865071099993656,18.3438174,true,true],["Edit",3,4,18807,70.54482819999976,100.894466,true,true],["Rerun",1,2,8906,21.392071299997042,21.7277794,true,true],["Remove",2,3,13201,16.10747160000028,33.4529953,true,true]]}]</script>
+<p class="small pad">A simulated reviewer approved only the specified synthetic calculation, revision and removal. The benchmark supplied the version and requested each operation. The model chose the code and examples. This does not establish that Gaia independently spots every opportunity to create a tool. Builds and tests overlapped these trials. Cache state and model sampling varied. Wall times are diagnostic.</p>
+<details><summary>How we tried to break it</summary><div class="text">
+<p>The Windows build passed 242 focused native tests. The benchmark suite passed 111 Python tests and 472 subtests. Tests covered mismatched approvals, duplicate examples, unsupported instructions, extreme integers, stale writers, session deletion, external memory erasure and repeated prompt reuse. Two four-worker scripted runs each exercised 96 chats, including one rolling upgrade and a deliberately injected failure.</p>
+<p>The tests exposed a gap when another client cleared memory before the authoring chat had a saved message. The store now invalidates the calculation journal when the memory erase counter changes. A regression test exercises both an insert and an update from a second database connection.</p>
+</div></details>
 <details><summary>Limits, permissions and prompt growth</summary><div class="text"><p>Learning is off by default. Only supported Qwen4, DeepSeek and selected cloud models qualify. Each new request rechecks the model. The first release supports up to eight named inputs and 32 operations on integers bounded to ±1 billion. Two fixed tool interfaces serve the catalogue. No tool body is appended to the system prompt.</p>
 <p>Gaia pins one workflow note per chat. The text is capped at 256 bytes plus a short heading. Reviewed rewrites are capped at 180 bytes. Other memory, tool descriptions and current evidence still consume tokens. Test examples can miss a wrong formula. Restoring a calculation requires review, while prompt revisions support automatic rollback.</p></div></details>
 </article>
@@ -609,19 +624,40 @@ const label = s => escapeHtml(s.slice(0,1).toUpperCase()+s.slice(1).replaceAll("
 const names = {reads:"Named files",tables:"Table totals",documents:"Indexed documents",lookup:"File lookup",delegation:"Delegated work",preferences:"Answer style",git:"Git",web:"Web",skill:"Skill correction",composition:"Composition",retention:"Retention",recovery:"Recovery",efficiency:"Efficiency",files:"File search",lease:"Lease citations",audit:"Untrusted PDF",buildlog:"Build log",missing:"Missing facts",misquote:"Misquoted data"};
 const groupName = s => names[s]||label(s);
 const table = (heads,rows) => '<table><thead><tr>'+heads.map(h=>'<th scope="col">'+h+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join("")+'</tr>').join("")+'</tbody></table>';
-const badge = (n,positive=false,unit="%") => '<span class="badge '+(Math.abs(n)<.05?"neutral":(n>0)===positive?"good":"bad")+'">'+signed(n,unit)+'</span>';
+const badge = (n,positive=false,unit="%") => '<span class="badge '+(Math.abs(n)<.05?"neutral":(n>0)===positive?"good":"bad")+'">'+signed(Math.abs(n)<.05?0:n,unit)+'</span>';
 const metricPair = (a,b,digits=0) => pair(number(a,digits),number(b,digits));
 const change = (a,b) => a ? badge(delta(a,b)) : b ? '<span class="badge bad">New cost</span>' : badge(0);
 const costCell=(a,b,d=0)=>change(a,b)+'<span class="compare">'+metricPair(a,b,d)+'</span>';
 const solvedCell=(a,b,n)=>badge(100*(b-a)/n,true," pp")+'<span class="compare">'+pair(a+"/"+n,b+"/"+n)+'</span>';
 const resultsRow=(title,a,b)=>[title,solvedCell(a.passed,b.passed,a.n),costCell(a.steps,b.steps),costCell(a.total_tokens,b.total_tokens),costCell(a.elapsed,b.elapsed,1)];
 function executive(){
+ const lifecycle=JSON.parse($("programData").textContent);
+ const baseline=lifecycle[0].rows;
+ $("programRuns").innerHTML=table(["Operation","Confirmation","Calls","Steps","Tokens","First text (s)","Elapsed (s)"],baseline.map(([phase,calls,steps,tokens,visible,elapsed],i)=>{
+  const a=lifecycle[0].rows[i],b=lifecycle[lifecycle.length-1].rows[i];
+  return [phase,b?(b[6]?'<span class="badge good">Correct</span>':'<span class="badge bad">Missed</span>'):"Pending",
+    ...[1,2,3,4,5].map(k=>b?costCell(a[k],b[k],k>3?2:0):"—")];
+ }));
+ $("programLog").innerHTML=table(["Run","Stage","State","Answer","Calls","Steps","Tokens","First text (s)","Elapsed (s)"],lifecycle.flatMap(run=>run.rows.map(([name,calls,steps,tokens,text,elapsed,confirmed,state])=>[run.name,name,state?"Passed":"Failed",confirmed?'<span class="good">Correct</span>':'<span class="bad">Missed</span>',calls,steps,number(tokens),number(text,2),number(elapsed,2)])));
+ const pilot=[{"cold":{"task":"dirty","seed":88051,"passed":true,"steps":2,"total_tokens":9477,"model_ttft_s":0.668,"first_text_s":11.56038890000491,"wall":12.733913300005952,"elapsed":12.7156583,"first_input":4544,"first_cached":4430,"fresh_tokens":507},"full":{"task":"dirty","seed":88051,"passed":true,"steps":1,"total_tokens":4931,"model_ttft_s":1.869,"first_text_s":8.067217499992694,"wall":9.24945979999029,"elapsed":9.2467744,"first_input":4808,"first_cached":4042,"fresh_tokens":889}},{"full":{"task":"dirty","seed":88052,"passed":true,"steps":1,"total_tokens":4937,"model_ttft_s":1.239,"first_text_s":7.302186700006132,"wall":8.43324169999687,"elapsed":8.4308065,"first_input":4814,"first_cached":4474,"fresh_tokens":463},"cold":{"task":"dirty","seed":88052,"passed":true,"steps":2,"total_tokens":9634,"model_ttft_s":1.133,"first_text_s":16.27955700000166,"wall":18.008019500004593,"elapsed":18.0044485,"first_input":4545,"first_cached":4292,"fresh_tokens":801}},{"full":{"task":"moves","seed":88051,"passed":true,"steps":2,"total_tokens":9660,"model_ttft_s":1.715,"first_text_s":10.40853440000501,"wall":13.766627399993013,"elapsed":13.7455705,"first_input":4615,"first_cached":4292,"fresh_tokens":701},"cold":{"task":"moves","seed":88051,"passed":true,"steps":2,"total_tokens":9721,"model_ttft_s":1.117,"first_text_s":14.919572999991942,"wall":18.34415689999878,"elapsed":18.3409134,"first_input":4571,"first_cached":4292,"fresh_tokens":862}},{"cold":{"task":"moves","seed":88052,"passed":true,"steps":2,"total_tokens":9502,"model_ttft_s":1.054,"first_text_s":7.503313799999887,"wall":10.78380130000005,"elapsed":10.7598915,"first_input":4572,"first_cached":4430,"fresh_tokens":448},"full":{"task":"moves","seed":88052,"passed":true,"steps":2,"total_tokens":9632,"model_ttft_s":1.715,"first_text_s":10.962168400001246,"wall":14.36518989999604,"elapsed":14.3391152,"first_input":4616,"first_cached":4292,"fresh_tokens":672}},{"cold":{"task":"drift","seed":88051,"passed":false,"steps":3,"total_tokens":14642,"model_ttft_s":1.593,"first_text_s":8.698887100006687,"wall":20.200707599986345,"elapsed":20.1874166,"first_input":4540,"first_cached":4292,"fresh_tokens":817},"full":{"task":"drift","seed":88051,"passed":true,"steps":1,"total_tokens":4896,"model_ttft_s":1.447,"first_text_s":7.689189400000032,"wall":8.949267999996664,"elapsed":8.9459937,"first_input":4779,"first_cached":4292,"fresh_tokens":604}},{"full":{"task":"drift","seed":88052,"passed":true,"steps":1,"total_tokens":4891,"model_ttft_s":1.099,"first_text_s":11.728880399998161,"wall":17.629696799995145,"elapsed":17.615208,"first_input":4783,"first_cached":4474,"fresh_tokens":417},"cold":{"task":"drift","seed":88052,"passed":false,"steps":2,"total_tokens":9497,"model_ttft_s":2.002,"first_text_s":10.099987800000235,"wall":15.587053700000979,"elapsed":15.5834412,"first_input":4541,"first_cached":4292,"fresh_tokens":563}},{"full":{"task":"dependency","seed":88051,"passed":true,"steps":2,"total_tokens":9552,"model_ttft_s":1.738,"first_text_s":3.8181936999899335,"wall":4.103877100002137,"elapsed":4.1011423,"first_input":4712,"first_cached":4292,"fresh_tokens":517},"cold":{"task":"dependency","seed":88051,"passed":true,"steps":3,"total_tokens":13993,"model_ttft_s":1.461,"first_text_s":5.772896499998751,"wall":6.165165200000047,"elapsed":6.1617382,"first_input":4549,"first_cached":4292,"fresh_tokens":455}},{"cold":{"task":"dependency","seed":88052,"passed":true,"steps":3,"total_tokens":14033,"model_ttft_s":0.795,"first_text_s":19.501808000000892,"wall":26.614090199989732,"elapsed":26.6102086,"first_input":4550,"first_cached":4430,"fresh_tokens":385},"full":{"task":"dependency","seed":88052,"passed":true,"steps":2,"total_tokens":9561,"model_ttft_s":2.329,"first_text_s":6.622979199994006,"wall":7.229592499992577,"elapsed":7.2258664,"first_input":4713,"first_cached":4292,"fresh_tokens":525}}];
+ const names={dirty:"Record cleanup",moves:"File moves",drift:"Changing facts",dependency:"Dependent reads"};
+ $("pilotPairs").innerHTML=table(["Task · seed","Solved","Steps","Tokens","Model TTFT","Visible text","Completion"],pilot.map(({cold:x,full:y})=>[
+   names[x.task]+" · "+x.seed,solvedCell(+x.passed,+y.passed,1),costCell(x.steps,y.steps),costCell(x.total_tokens,y.total_tokens),
+   costCell(x.model_ttft_s,y.model_ttft_s,2),costCell(x.first_text_s,y.first_text_s,2),costCell(x.wall,y.wall,2)
+ ]));
+ const summarizePilot=(side,key,median)=>{
+   const values=pilot.map(p=>+p[side][key]).sort((x,y)=>x-y);
+   return median?(values[3]+values[4])/2:values.reduce((v,n)=>v+n,0);
+ };
  $("latencyBody").innerHTML=[
- ["Correct answers",6,8,0],["Median first model token (s)",1.125,1.715,3],
- ["Median first visible text (s)",10.830,7.878,3],["Median completion (s)",16.798,9.099,3],
- ["Model steps",19,12,0],["Total tokens",90499,58060,0],["Uncached tokens",4838,4788,0],
- ["Total elapsed (s)",128.364,83.650,2]
- ].map(([title,x,y,d],i)=>"<tr><td>"+title+"</td><td>"+number(x,d)+"</td><td>"+number(y,d)+"</td><td>"+(i?change(x,y):badge(25,true," pp"))+"</td></tr>").join("");
+ ["Correct answers","passed",0],["Median first model token (s)","model_ttft_s",3,true],
+ ["Median first visible text (s)","first_text_s",3,true],["Median completion (s)","wall",3,true],
+ ["Model steps","steps",0],["Total tokens","total_tokens",0],["Uncached tokens","fresh_tokens",0],
+ ["Total elapsed (s)","elapsed",2]
+ ].map(([title,key,d,median],i)=>{
+   const x=summarizePilot("cold",key,median),y=summarizePilot("full",key,median);
+   return "<tr><td>"+title+"</td><td>"+number(x,d)+"</td><td>"+number(y,d)+"</td><td>"+(i?change(x,y):badge(100*(y-x)/pilot.length,true," pp"))+"</td></tr>";
+ }).join("");
  const studies=[["Advanced",live.advanced],["Ongoing",live.online],["Core & transfer",live.core]];
  const sum=side=>Object.fromEntries(["n","passed","steps","total_tokens","elapsed"].map(k=>[k,studies.reduce((v,[,r])=>v+r[side][k],0)]));
  const a=sum("before"),b=sum("after");
