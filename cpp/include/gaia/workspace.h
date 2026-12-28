@@ -109,6 +109,8 @@ public:
     struct Outside {
         std::string refusal;
         std::string askPath;
+        /// For a new file in the shared temp folder: its path in the scratch folder, to use instead.
+        std::string instead;
     };
 
     std::vector<std::string> roots() const;
@@ -119,6 +121,17 @@ public:
 
     /// Replace the refusal's closing advice, for a host with no --allow-dir.
     void setRemedy(std::string remedy);
+
+    /// The private folder that stands in for the shared temp folder: a refusal of /tmp/x names <dir>/x.
+    void setScratch(std::string dir);
+
+    /// Where `path`, spelled under /tmp, /var/tmp or $TMPDIR, belongs in the scratch folder. "" when it
+    /// is not such a path or there is no scratch folder.
+    std::string scratchPathFor(const std::string& path) const;
+
+    /// scratchPathFor(), "" when the file, or the folder in temp that holds it, is there already: the
+    /// user may mean that one.
+    std::string scratchPathForNew(const std::string& path) const;
 
     /// Folders the tools may read but never write, asked for at each check (a loaded skill's own
     /// folder). Under GAIA_ALLOWED_PATHS only the part of each inside the setting counts.
@@ -148,8 +161,10 @@ public:
         std::string real;      // every link followed; "" when that can't be worked out
     };
 
+    enum class PathUse { File, PossibleMention };
+
     /// Where `path` leads for a shell standing in `cwd` ("" = the working directory).
-    Place locate(const std::string& path, const std::string& cwd) const;
+    Place locate(const std::string& path, const std::string& cwd, PathUse use = PathUse::File) const;
 
     /// False when the tree under `dir` holds a link that leads outside the roots,
     /// or is too large to tell: a command that follows links would leave through it.
@@ -163,7 +178,8 @@ public:
     std::string sharedFileRefusal(const std::string& path) const;
 
     /// The refusal for a place a shell command names, with `why` added. Public for the shell guard.
-    std::string outsideRefusal(const std::string& word, const std::string& why = "") const;
+    std::string outsideRefusal(const std::string& word, const std::string& why = "",
+                               bool suggestScratch = true) const;
 
     /// Why nothing can run here, when GAIA_ALLOWED_PATHS left this workspace no folder; "" when it has one.
     std::string noFolderRefusal() const;
@@ -220,15 +236,16 @@ public:
         std::function<std::shared_ptr<const Workspace>(const std::string& command)> scopeFor = nullptr);
 
 private:
-    std::string refusal(const std::string& path) const;
+    std::string refusal(const std::string& path, bool suggestScratch = true) const;
     /// The part of `root` (spelled) inside GAIA_ALLOWED_PATHS: itself, the entries it holds, or nothing.
     std::vector<std::string> withinCeiling(const std::string& root) const;
 
     std::optional<std::vector<std::string>> ceiling_;  // GAIA_ALLOWED_PATHS, spelled; set once
 
-    mutable std::mutex mu_;  // guards roots_, remedy_, readOnly_ and readOnlyRoots_
+    mutable std::mutex mu_;  // guards roots_, remedy_, scratch_, readOnly_ and readOnlyRoots_
     std::vector<std::string> roots_;
     std::string remedy_;
+    std::string scratch_;
     std::function<std::vector<std::string>()> readOnly_;
     std::vector<std::string> readOnlyRoots_;  // the roots of a forReading() view that are read-only
 };

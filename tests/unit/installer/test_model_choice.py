@@ -207,13 +207,48 @@ def test_unknown_free_space_is_no_warning():
 def test_short_disk_says_how_much_to_free_and_what_to_skip():
     warning = mc.disk_shortfall(
         [(QWEN, 23.3), (DEFAULT_MODEL_NAME, 6.0), (DEFAULT_EMBEDDING_MODEL, 0.0)],
-        {"free_gb": 11.2, "path": "D:\\hub"},
+        {"free_gb": 25.0, "path": "D:\\hub"},
     )
     assert warning["code"] == "low_disk"
-    assert warning["free_up_gb"] == pytest.approx(18.1)
+    # 29.3 GB to download and 10 GB to keep, less 25 GB free.
+    assert warning["free_up_gb"] == pytest.approx(14.3)
     assert warning["drop"] == [QWEN]
     assert warning["acknowledge"] == "acknowledge_low_disk"
     assert "D:\\hub" in warning["message"] and "skip " + QWEN in warning["message"]
+
+
+def test_a_download_that_nearly_fills_the_drive_warns():
+    """#12032: 37.4 GB onto 37.5 GB free left 100 MB, with no warning."""
+    warning = mc.disk_shortfall([(QWEN, 37.4)], {"free_gb": 37.5, "path": "C:\\hub"})
+    assert warning["code"] == "low_disk"
+    assert warning["free_up_gb"] == pytest.approx(9.9)
+    assert warning["message"] == (
+        "This download leaves only 0.1 GB free on C:\\hub. Free 9.9 GB to keep "
+        f"10 GB spare, or skip {QWEN} (saves 37.4 GB)."
+    )
+
+
+@pytest.mark.parametrize("free, warns", [(47.4, False), (47.3, True)])
+def test_the_reserve_is_the_line(free, warns):
+    warning = mc.disk_shortfall([(QWEN, 37.4)], {"free_gb": free, "path": None})
+    assert (warning is not None) is warns
+
+
+def test_nothing_left_to_download_never_warns():
+    disk = {"free_gb": 0.5, "path": None}
+    assert mc.disk_shortfall([], disk) is None
+    assert mc.disk_shortfall([(QWEN, 0.0), (DEFAULT_MODEL_NAME, None)], disk) is None
+
+
+def test_a_drive_already_short_does_not_suggest_a_skip_that_would_not_help():
+    warning = mc.disk_shortfall(
+        [(DEFAULT_EMBEDDING_MODEL, 0.3)], {"free_gb": 8.0, "path": None}
+    )
+    assert warning["drop"] == []
+    assert warning["message"] == (
+        "This download leaves only 7.7 GB free on the model drive. "
+        "Free 2.3 GB to keep 10 GB spare."
+    )
 
 
 def test_when_no_single_model_is_enough_it_says_skip_more():

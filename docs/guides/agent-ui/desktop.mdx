@@ -133,6 +133,11 @@ The shortcut works while you're typing in a page in the pane too.
   starts with the pane closed and no tabs. Tabs you open on the new-chat
   screen move to the chat your first message starts. Sign-ins are shared by
   every chat.
+- **Switched chats before your first request went out?** If you were using
+  the browser, choose **Open chat** to return to the page. Review the message
+  and any follow-ups in the box, then press **Send**. If the chat couldn't
+  be created, open **An earlier message was not sent** in New chat and choose
+  **Restore draft**.
 - **Other chats' pages keep running** in the background, so going back to a
   chat doesn't reload them. Past 12 open pages across all chats, the pages of
   the chat you looked at longest ago close. Its tabs keep their address and
@@ -147,6 +152,10 @@ The shortcut works while you're typing in a page in the pane too.
   over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC
   open over http, so local dev servers work as typed.
 - **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.
+- **A frozen page doesn't hold you up.** If a page stops answering when you or
+  GAIA open another address in its tab, it is ended after about 10 seconds and
+  the new page loads. Anything typed into the frozen page is lost. Back, Forward
+  and Reload don't end a frozen page; open an address instead.
 - **Developer tools** opens Chromium's DevTools docked at the bottom of the
   page, inspecting that page rather than GAIA.
 - **Responsive** shows the page at a phone, tablet or laptop size, at a width
@@ -182,6 +191,10 @@ page shows as a still picture and comes back live when you close it.
 ### Send page elements to the chat
 
 Point at part of a page and ask about it. Click **Select element** in the pane's toolbar (or press **Cmd+Shift+S** on macOS, **Ctrl+Shift+S** on Windows and Linux), then click an element in the page. A chip such as `button.primary "Save"` appears above the message box, and you ask your question.
+
+Selected elements stay with their chat while the window is open. Wait for
+the chat to open before selecting more. Switching chats won't attach them
+to your next conversation.
 
 <Accordion title="Picking several elements, and what gets sent">
 
@@ -251,8 +264,10 @@ browser tool result says which browser answered.
   prompt, even on a page on this PC. Pressing Enter or Space, or typing and
   pressing Enter, asks the same way on a page that shows such a button.
 - **The prompt names what GAIA will press.** It reads like *Click the button
-  "Open the gate" on http://localhost:5173*. The words in quotes are the page's
-  own name for the button, so check the site after them. If GAIA can't tell
+  "Open the gate" on http://localhost:5173*. When several buttons share a name,
+  it adds the words beside the one GAIA picked, like *Click the button "Add to
+  cart" in "Desk lamp $20"*. The words in quotes come from the page, so check
+  the site after them. If GAIA can't tell
   what it would press, or the page has changed since it looked, the prompt says so.
 - **GAIA doesn't send the same thing twice.** After a press that sent
   something, such as an order, it won't press the same button again while the
@@ -275,12 +290,15 @@ browser tool result says which browser answered.
   GAIA is told only where it went.
 - **Frames from another site ask for that site.** GAIA can read, click and
   type inside frames, including ones from another site, but a frame doesn't
-  inherit the page's approval: before reading or acting in a frame from a
-  site other than the page's own or the chat's dev servers, GAIA asks for that
-  site, with the same **Allow once**, **Always allow** and **Deny**. Until
-  you approve it, the frame is left out of what GAIA reads, and GAIA takes no
-  picture of a page that shows it. A sandboxed or `data:` frame has no site
-  to approve, so GAIA never reads or acts in one.
+  inherit the page's approval. In Fast and light, a click or typing in a frame
+  from another site asks each time, dev servers included, with no
+  **Always allow**, unless you already chose it for that site. The Python agent
+  offers **Always allow** there and doesn't ask for the chat's dev servers.
+  Until a frame's site is approved, the frame is left out of what GAIA reads,
+  and GAIA takes no picture of a page that shows it; a dev server's frame needs
+  no approval for that. In Fast and light, GAIA is told which sites were left
+  out and can ask for the one it needs. A sandboxed or `data:` frame has no
+  site to approve, so GAIA never reads or acts in one.
 
 </Accordion>
 
@@ -296,7 +314,9 @@ browser tool result says which browser answered.
 - **Boxes a page opens show above the page.** When a page shows an `alert` or
   `confirm`, or asks before you leave it, a bar above the page shows the
   message with **OK** and **Cancel** (**Leave** and **Stay**). The page waits
-  until someone answers. A page's `prompt()` box can't open in the desktop app:
+  until someone answers. When a step of GAIA's own makes a page ask before
+  leaving, GAIA stays on it, keeps what you typed, and opens the next address in
+  a new tab. A page's `prompt()` box can't open in the desktop app:
   Electron refuses it, and the page gets an error instead. GAIA can answer too; it
   asks you first before pressing OK on another site's box or on one like
   "Delete account?". If GAIA opened the box and its turn ends without an
@@ -322,11 +342,14 @@ it, and it serves the folder on `127.0.0.1` and `::1`, so nothing else on your
 network can reach it. The server answers only requests addressed to
 `127.0.0.1`, `[::1]` or `localhost` on its port, lists no folders, and serves no dotfiles (`.env`,
 `.git`) and nothing a link leads to outside the folder. Its port is picked at
-random; the folder keeps it until GAIA desktop restarts, so **Always allow**
-keeps covering it until then.
+random. If you restart the server, GAIA reuses the port when it's still
+available. If the folder has no HTML page yet, GAIA tells you what's missing
+without asking to start a server.
 
 An app with its own dev command defines its servers in `.gaia/launch.json` at
-the top of the project. When that file exists, GAIA uses it:
+the top of the project. Check this file before starting a server. If it lists
+several configurations, tell GAIA which one to start by name, such as `web`
+in this example.
 
 ```json
 {
@@ -370,14 +393,14 @@ the top of the project. When that file exists, GAIA uses it:
   when the command has none, and refuses one bound elsewhere; the approval
   shows the command with it. Servers also get `HOST=127.0.0.1`, and `env`
   may set `HOST` or `HOSTNAME` only to a loopback address.
-- **Starting asks first** and shows the exact command, folder and port.
-  **Always allow** covers that exact command for this chat; if the command,
-  folder, port or `env` changes, GAIA asks again. Writing or editing the file
-  approves nothing. Asking for a server that is already running exactly as
-  written reuses it without asking.
-- **One at a time per name.** Asking again for a running server returns it; a
-  changed configuration restarts it. If the server exits before its port
-  answers, GAIA shows its last 30 log lines.
+- **Each new start needs your approval**, even with Full access. Check the
+  command, folder and port on the card. If the server stops or crashes,
+  GAIA asks again before restarting it.
+- **Reopening a running preview** in the same chat needs no new approval
+  if the command, folder, port and `env` still match. If any of them changes,
+  GAIA asks before starting the new configuration.
+- **One server runs at a time per name.** If the server exits before its
+  port answers, GAIA shows its last 30 log lines.
 - **Logs.** Each server's output goes to one log file of at most 1 MB in the
   app's data folder. Ask "any errors in the dev server?" and GAIA reads the
   error lines, or lines holding some text.
@@ -386,12 +409,20 @@ the top of the project. When that file exists, GAIA uses it:
 
 <Accordion title="For developers: who owns a server, and what stops it">
 
-- **Servers start only this way.** A shell command or Python script that
-  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)
-  is refused, because those tools wait for the command to finish and would
-  hang the turn. GAIA is told to use the dev server instead, or, outside the
-  desktop app, to ask you to run it in your own terminal. The browser does not
-  open `file://` pages; GAIA serves the file's folder instead.
+- **Previewing a page.** In Ask and Auto, GAIA refuses a shell command it
+  recognizes as waiting for a server, such as `python -m http.server` or
+  `npm run dev`. It suggests the browser pane's dev server if available.
+  For a short test outside the pane, bind the server to `127.0.0.1`, start
+  it in the background, stop it after the check and keep the check's exit
+  status. To keep it running, use your own terminal. A background
+  server that other computers on your network could reach is refused too.
+  Full access runs the command as requested. Scripts such as `npm run dev:seed` still run.
+  If `npm start` ends by itself, you can run it in your own terminal. On Linux with GNU
+  `timeout`, you can also ask GAIA to run `timeout 120 npm start`.
+  If a shell command times out, GAIA can flag a
+  possible server. Check which step was running before giving it more time.
+  A timed-out check that may have started a server stops polling. The browser
+  serves a page from its folder instead of opening a `file://` link.
 - **Servers belong to the app, not one chat.** Any chat's GAIA can use a
   running server. **Dev servers** names the chat that started each one, and
   deleting a chat stops the servers no other chat has asked for. GAIA in one

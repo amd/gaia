@@ -77,7 +77,7 @@ var toolPhrases = map[string]toolPhrase{
 	// Skill library (the flagship agent's own tools)
 	"list_skills":              {Without: "Checking your installed skills"},
 	"skill_status":             {Without: "Checking which skills are active"},
-	"search_skill_hub":         {With: "Searching the skill hub for %s", Without: "Browsing the skill hub", Arg: "query"},
+	"search_skill_hub":         {With: "Searching skills for %s", Without: "Browsing skills", Arg: "query"},
 	"run_skill_tool":           {With: "Running %s", Without: "Running a skill tool", Arg: "tool"},
 	"review_skill_suggestion":  {Without: "Reviewing a skill correction"},
 	"dismiss_skill_suggestion": {Without: "Dismissing a skill correction"},
@@ -92,7 +92,7 @@ var toolPhrases = map[string]toolPhrase{
 	"sign_in_cli":              {Without: "Signing in to GitHub CLI"},
 	"install_cli":              {With: "Installing %s", Without: "Installing a tool", Arg: "binary"},
 	"search_tools":             {With: "Looking for a tool to %s", Without: "Looking for a tool", Arg: "query"},
-	"call_tool":                {With: "Running the %s tool GAIA looked up", Without: "Running a looked-up tool", Arg: "name"},
+	"call_tool":                {With: "Running %s", Without: "Running a tool", Arg: "name"},
 	"unload_skill":             {With: "Unloading the %s skill", Without: "Unloading a skill", Arg: "name"},
 
 	// Documents / RAG

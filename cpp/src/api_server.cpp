@@ -968,7 +968,7 @@ struct ApiServer::Impl {
     // ---- POST /v1/tools/:name (opt-in) ----
 
     void handleExecuteTool(const httplib::Request& req, const std::string& body, httplib::Response& res) {
-        std::string toolName = req.matches[1].str();
+        const std::string requested = req.matches[1].str();
         json args = json::object();
         if (!body.empty()) {
             try {
@@ -979,17 +979,14 @@ struct ApiServer::Impl {
                 return;
             }
         }
-        if (const std::string off = agent.tools().offNotice(toolName); !off.empty()) {
+        if (const std::string off = agent.tools().offNotice(requested); !off.empty()) {
             sendError(res, 403, off, "tool_off");
             return;
         }
-        if (!agent.tools().hasTool(toolName)) {
-            std::string resolved = agent.tools().resolveName(toolName);
-            if (resolved.empty()) {
-                sendError(res, 404, "Tool not found: " + toolName, "not_found");
-                return;
-            }
-            toolName = resolved;
+        const std::string toolName = agent.tools().resolveName(requested);
+        if (toolName.empty()) {
+            sendError(res, 404, "Tool not found: " + requested, "not_found");
+            return;
         }
         // The agent's tools and shell are one set: not beside a completion that is using them.
         bool expected = false;
@@ -1000,7 +997,8 @@ struct ApiServer::Impl {
         const BusySlot slot(busy);
         json result;
         try {
-            result = agent.toolRegistry().executeTool(toolName, args);
+            // The registry needs the original name to check a guessed call's arguments.
+            result = agent.toolRegistry().executeTool(requested, args);
         } catch (const std::exception& e) {
             const auto why = detail::maskedToolError(e.what());
             sendError(res, 500, why ? "Tool execution error: " + *why : std::string(detail::kToolErrorWithheld),

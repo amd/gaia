@@ -242,6 +242,9 @@ bool GaiaAgent::settlesOutsideFile(const ToolInfo& tool, const json& args) {
     // The older answer, "changes to files in", already opens a new file without a card.
     const std::string changes = standingGrantKey(tool, {{"path", target}});
     if (isNew && !changes.empty() && allowedToolsStore() && allowedToolsStore()->isAlwaysAllowed(changes)) return false;
+    // No saved answer applies. Let the folder check suggest the chat's scratch path before showing
+    // a card for a throwaway file the user never asked to put here.
+    if (isNew && !out.instead.empty() && suggestScratchInstead()) return false;
     outsideFile_ = OutsideFile{target, false, isNew, false};
     return true;
 }

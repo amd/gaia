@@ -36,6 +36,9 @@ def browser_install_hint() -> str:
 class BrowserError(Exception):
     """Base for every browser-use failure."""
 
+    #: The bridge's own code, separate from a message that can quote a page or log.
+    bridge_code: str = ""
+
 
 class BrowserNotInstalled(BrowserError):
     """Playwright, or its browser binary, is missing."""
@@ -305,6 +308,9 @@ class StepUnanswered(StepDone):
     """The step was sent and nobody said what came of it."""
 
     def __init__(self, detail: str) -> None:
+        from gaia.agents.base.tool_outcome import note_change
+
+        note_change("the page", sure=False)
         super().__init__(
             detail, did="The step was sent but not confirmed, so it may have been done."
         )

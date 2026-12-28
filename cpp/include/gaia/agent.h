@@ -438,6 +438,10 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// Throws the "add funds" refusal when cfg's provider says the account is out of credit. A stream
+    /// drops that reason, so it is asked once more with a one-word message.
+    void checkCloudCredit(const AgentConfig& cfg);
+
     /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
     /// dropping the connection, seen directly or through Lemonade, or the like for another network
     /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).
@@ -557,6 +561,12 @@ public:
     void setMaxTokens(int maxTokens);
     void setTemperature(double temperature);
     void setDebug(bool debug);
+
+    /// What a finished tool call did outside the chat.
+    enum class CallOutcome { DidNothing, MayHaveActed, Acted };
+    /// The one reading of a tool's result: "uncertain" and "acted" say it outright, else success or failure does.
+    /// brokeOff: the tool threw partway, so a failure doesn't prove it did nothing.
+    static CallOutcome callOutcome(const json& result, bool brokeOff = false);
 
 protected:
     /// Chat and tools that call the same model share a temporary window through the end of the turn.
@@ -695,9 +705,13 @@ protected:
     virtual void onTurnStart() {}
 
     /// Facts that change every turn (such as the clock), called once after
-    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// onTurnStart(). They go after the user's message, fenced off from it,
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
     virtual std::string turnContext() const { return ""; }
+
+    /// Restore any context omitted because it was in an earlier turn that
+    /// no longer fits. Only the current turn's note should change.
+    virtual void onHistoryTrimmed(std::vector<Message>& /*messages*/, size_t /*turnStart*/) const {}
 
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
@@ -732,6 +746,10 @@ protected:
     /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
     bool turnTokenBudgetSpent() const;
 
+    /// Tokens still available for tool results after reserving the next reply.
+    /// Empty before the model has answered or outside a turn.
+    std::optional<long> roomForToolResults() const { return toolRoom_; }
+
     /// One tool call made during the current query.
     struct ToolCallRecord {
         std::string name;
@@ -755,6 +773,7 @@ protected:
         std::string commandFailure;
         /// Absolute requested file, before resolving symlinks, captured in the tool runner's folder.
         std::filesystem::path readPath;
+        CallOutcome outcome = CallOutcome::Acted;
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };
@@ -1082,6 +1101,7 @@ private:
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
+    std::optional<long> toolRoom_;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in

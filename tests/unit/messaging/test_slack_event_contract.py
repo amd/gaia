@@ -137,6 +137,30 @@ def test_a_real_write_file_event_pair_uploads_the_file(slack, tmp_path):
     assert [u["filename"] for u in web.uploads] == ["notes.md"]
 
 
+def test_wrapped_image_needs_a_matching_approved_result(slack, tmp_path):
+    adapter, web, _ = slack
+    made = tmp_path / "picture.png"
+    made.write_bytes(b"result")
+    target = _target()
+    call = {
+        "type": "tool_call",
+        "tool": "call_tool",
+        "args": {"name": "generate_image", "arguments": {"prompt": "a tree"}},
+    }
+    result = {
+        "type": "tool_result",
+        "tool": "call_tool",
+        "chat_attachment": True,
+        "data": {"status": "success", "image_path": str(made)},
+    }
+    _feed(adapter, [call, dict(result, chat_attachment=False), result], target)
+    _feed(adapter, [dict(call, args={"name": "file_read"}), result], target)
+    assert web.uploads == []
+    _feed(adapter, [call, result], target)
+    assert [u["filename"] for u in web.uploads] == ["picture.png"]
+    assert target.tools == ["generate_image", "file_read"]
+
+
 def test_a_real_confirmation_reaches_slack_with_its_confirm_id(slack):
     a, web, _ = slack
     events = _real_events(

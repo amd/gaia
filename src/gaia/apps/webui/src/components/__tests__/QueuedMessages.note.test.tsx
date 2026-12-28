@@ -18,6 +18,12 @@ function show(items: QueuedMessage[], replying: boolean, busyRetry = false) {
 }
 
 describe('a queued message the running reply refused', () => {
+    it('keeps a refused action visible when other messages are queued', () => {
+        show([refused, { id: 2, text: 'another', state: 'queued' }, { id: 3, text: 'last', state: 'queued' }], true);
+        expect(screen.getByText(NOTE_TEXT)).toBeVisible();
+        expect(screen.getByText('last')).toBeVisible();
+    });
+
     it('says so while that reply runs', () => {
         show([refused], true);
         expect(screen.getByText(NOTE_TEXT)).toBeTruthy();

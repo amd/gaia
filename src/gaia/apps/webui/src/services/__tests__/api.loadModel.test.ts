@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadModelAskingFirst } from '../api';
+import { downloadModel, loadModelAskingFirst, setupConfirmFrom } from '../api';
 
 function jsonResponse(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -11,6 +11,26 @@ function jsonResponse(body: unknown, status = 200): Response {
 const fetchMock = () => fetch as ReturnType<typeof vi.fn>;
 const sentBodies = () => fetchMock().mock.calls.map(([, init]) => JSON.parse(String((init as RequestInit).body)));
 const BUSY = { detail: '1 chat(s) are answering right now.' };
+
+describe('downloadModel', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('returns measured space to the caller and confirms only on an explicit retry', async () => {
+        const detail = {
+            code: 'low_disk', message: 'Low disk', acknowledge: 'acknowledge_low_disk',
+            need_gb: 37.4, free_gb: 37.5, free_up_gb: 9.9, reserve_gb: 10, path: 'C:/models',
+        };
+        vi.stubGlobal('fetch', vi.fn()
+            .mockResolvedValueOnce(jsonResponse({ detail }, 409))
+            .mockResolvedValueOnce(jsonResponse({ status: 'downloading', model: 'M' }, 202)));
+        const warning = await downloadModel('M', true, true).catch(setupConfirmFrom);
+        expect(warning).toEqual(detail);
+        const request = { model_name: 'M', force: true, load_after: true, acknowledge_low_disk: false };
+        expect(sentBodies()).toEqual([request]);
+        await downloadModel('M', true, true, true);
+        expect(sentBodies()[1]).toEqual({ ...request, acknowledge_low_disk: true });
+    });
+});
 
 describe('loadModelAskingFirst', () => {
     beforeEach(() => vi.stubGlobal('fetch', vi.fn()));

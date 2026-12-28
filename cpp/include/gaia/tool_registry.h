@@ -67,6 +67,9 @@ inline bool offersAlways(const ToolInfo& tool, const json& args) { return !stand
 /// The grant a card's "always" records, or "" when it offers none.
 GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
 
+/// "name(param: type, optional?: type)", as the text tool list shows a tool.
+GAIA_API std::string toolSignature(const ToolInfo& tool);
+
 class TurnRecorder;
 
 class GAIA_API ToolRegistry {
@@ -121,10 +124,9 @@ public:
     /// @return Pointer to ToolInfo if found, nullptr otherwise.
     const ToolInfo* findTool(const std::string& name) const;
 
-    /// Resolve an unrecognized tool name to a registered one.
-    /// Handles common LLM mistakes (unprefixed MCP names, case-insensitive match).
-    /// Mirrors Python Agent._resolve_tool_name().
-    /// @return Resolved name, or empty string if no unique match.
+    /// The registered tool a call by this name runs: the exact name first, then the
+    /// same name in another case, then a unique ending (an MCP name without its prefix).
+    /// @return Resolved name, or empty string if none, several, or the name isKeptOut().
     std::string resolveName(const std::string& name) const;
 
     /// *args* without the tool's display-only arguments: what makes two calls the same call.
@@ -172,6 +174,10 @@ public:
     /// Whether withholdTools() or allowOnlyTools() keeps a tool of this name out.
     bool isWithheld(const std::string& name) const;
 
+    /// Whether a call by this name is for a tool that is switched off or withheld, in any case.
+    /// It is refused, never run as a tool with a similar name.
+    bool isKeptOut(const std::string& name) const;
+
     /// Run this CONFIRM tool without asking, as a standing "always allow" grant
     /// would. A DENY policy and a disabled tool still refuse. Forgotten when the
     /// tool is removed, so a tool registered later under the same name doesn't
@@ -184,7 +190,7 @@ public:
     /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
     void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
 
-    /// Why `name` is switched off, "" when it isn't.
+    /// Why `name` is switched off, in any case; "" when it isn't.
     std::string offNotice(const std::string& name) const;
 
     /// Get all registered tools (ordered by name).
@@ -212,6 +218,8 @@ public:
     /// Enforces policy, argument validation, and confirmation before invoking.
     /// @return Tool execution result as JSON.
     json executeTool(const std::string& name, const json& args);
+    /// Whether the last executeTool() on this thread ended in a tool that threw partway, so it may have acted.
+    static bool lastCallBrokeOff();
 
     /// Validate tool arguments against declared ToolParameter schemas.
     /// Called automatically by executeTool() when no custom validateArgs is set.
@@ -295,11 +303,22 @@ public:
     /// Added to the refusal of a call nobody could approve, e.g. the flag that allows it.
     void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
 
+    /// Given the name of a tool that isn't registered, says how to reach it, or "".
+    /// Added to the "not found" answer unless the name already matches more than one registered tool.
+    void setMissingToolHint(std::function<std::string(const std::string&)> hint) { missingToolHint_ = std::move(hint); }
+
 private:
+    /// Why a call that reached `guessed` only by a unique ending must not run: it carries
+    /// arguments that tool does not take. Empty for connector tools, whose prefix models drop.
+    std::string guessRefusal(const std::string& name, const ToolInfo& guessed, const json& args) const;
+
     /// The refusal for a call that repeats or reroutes a declined one, else nullopt.
     std::optional<json> declinedRefusal(const std::string& tool, const json& args) const;
     void noteDeclined(const std::string& tool, const json& args);
     void noteApproved(const std::string& tool, const json& args);
+
+    /// As resolveName, distinguishing several registered matches from no match at all.
+    std::string resolveNameForCall(const std::string& name, bool& ambiguous) const;
 
     std::map<std::string, std::string> declinedCalls_;  // call key -> as shown; kept for the chat
     std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
@@ -308,6 +327,7 @@ private:
     std::string lastDeclinedKey_;                       // its key in declinedCalls_
     std::set<std::string> approvedCalls_;               // calls the user approved in this chat
     std::string unattendedRemedy_;
+    std::function<std::string(const std::string&)> missingToolHint_;
 
     ToolPreCheck preCheck_;
     ToolPreCheck settingsCheck_;

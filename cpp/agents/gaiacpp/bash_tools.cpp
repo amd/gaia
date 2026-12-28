@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "dev_servers.h"
 #include "task_checks.h"
 #include "text_util.h"
 #include "tool_limits.h"
@@ -151,15 +152,17 @@ constexpr std::uintmax_t kMaxScriptBytes = 1024 * 1024;
 class ShellChanges {
 public:
     // Throws FileChangeError when a copy can't be saved: the command must not run.
-    ShellChanges(ShellSession& session, const std::string& command) : command_(command) {
+    ShellChanges(ShellSession& session, const std::string& command) : session_(session), command_(command) {
         const bool posix = !BashTools::detectShell().empty();
         if (!FileChangeScope::current() || isReadOnlyShellCommand(command, posix, session.cwd()) ||
             classifyGhCommand(command, posix).access == GhAccess::Read) {
             return;
         }
         recording_ = true;
+        ranIn_.insert(session.cwd());
         if (!posix) {
-            noteUntrackedWork("shell", command);
+            complete_ = false;
+            watchOutputs();
             return;
         }
         std::vector<ShellScriptInvocation> scripts;
@@ -170,6 +173,7 @@ public:
         const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;
         std::string source = inlineCode ? command : "";
         for (const auto& [language, script, cwd] : scripts) {
+            ranIn_.insert(cwd);
             if (language == "black") {
                 const auto path = hostPath(script);
                 if (!path.empty()) {
@@ -203,8 +207,8 @@ public:
         FileChangeScope::current()->captureShellFiles(files_, "bash_execute", priorWrites_, true);
         for (const auto& folder : folders_) watch(folder);
         if (complete_) return;
-        noteUntrackedWork("shell", command);
         for (const auto& folder : foldersNamedIn(source)) watch(folder);
+        watchOutputs();
     }
 
     // Records what the command made. Returns what to tell the model when that failed.
@@ -241,7 +245,11 @@ public:
                     complete_ = false;
                 }
             }
-            if (!complete_) noteUntrackedWork("shell", command_);
+            if (!complete_) {
+                noteUntrackedWork("shell", command_);
+                ranIn_.insert(session_.cwd());
+                FileChangeScope::current()->noteUntrackedOutputs("shell", command_, before_, outputs());
+            }
             return "";
         } catch (const std::exception& e) {
             return std::string("Undo may not cover what this command changed: ") + e.what();
@@ -343,6 +351,49 @@ private:
         }
     }
 
+    // With a leading literal cd, cmd.exe only reports the destination when the
+    // command has finished. Take its baseline now, but only list where it ran.
+    std::string firstDestination() {
+        const auto first = detail::trim(command_);
+        if (first.size() < 4 || detail::lowerAscii(first.substr(0, 2)) != "cd" ||
+            (first[2] != ' ' && first[2] != '\t')) return "";
+        auto path = detail::trim(first.substr(3));
+        if (path.rfind("-- ", 0) == 0 || detail::lowerAscii(path.substr(0, 3)) == "/d ")
+            path = detail::trim(path.substr(3));
+        if (!path.empty() && (path.front() == '"' || path.front() == '\'')) {
+            const auto end = path.find(path.front(), 1);
+            if (end == std::string::npos) return "";
+            path = path.substr(1, end - 1);
+        } else {
+            path = detail::trim(path.substr(0, path.find_first_of(";&|\r\n")));
+        }
+        if (path.empty()) return "";
+        const auto dest = fs::u8path(hostPath(path));
+        if (dest.empty() || dest.is_absolute()) return dest.u8string();
+        const auto base = hostPath(session_.cwd());
+        return base.empty() ? "" : (fs::u8path(base) / dest).u8string();
+    }
+
+    TurnRecorder::OutputStamps outputs(const std::string& extra = "") {
+        std::vector<std::string> folders;
+        for (const auto& cwd : ranIn_) {
+            if (auto folder = hostPath(cwd); !folder.empty()) folders.push_back(std::move(folder));
+        }
+        if (!extra.empty() && std::find(folders.begin(), folders.end(), extra) == folders.end())
+            folders.push_back(extra);
+        return TurnRecorder::recentOutputs(folders, start_);
+    }
+
+    void watchOutputs() {
+        noteUntrackedWork("shell", command_);
+        // Both cmd.exe and Bash can leave the only chart here. Only GAIA's private
+        // folder gets a snapshot. Other working folders contribute metadata alone.
+        const std::string own = FileChangeScope::current()->ownFolder();
+        std::error_code ec;
+        if (!own.empty() && fs::is_directory(fs::u8path(own), ec)) watch(own);
+        before_ = outputs(firstDestination());
+    }
+
     void watch(const std::string& folder) {
         bool partial = false;
         auto watched = isFileLink(folder) ? std::nullopt : watchFolder(folder, "bash_execute", left_, &partial);
@@ -350,13 +401,18 @@ private:
         if (watched) watches_.push_back(std::move(*watched));
     }
 
+    ShellSession& session_;
     const std::string command_;
+    // File systems stamp a write from a clock that can lag this one by a few milliseconds.
+    const fs::file_time_type start_ = fs::file_time_type::clock::now() - std::chrono::milliseconds(20);
+    std::set<std::string> ranIn_;  // folders a file saved by its bare name lands in
     bool recording_ = false;
     bool complete_ = true;
     FolderWatchLimits left_;
     std::vector<std::string> files_, folders_;
     std::set<std::string> priorWrites_, candidates_, formatters_;
     TurnRecorder::ShellReviews reviews_;
+    TurnRecorder::OutputStamps before_;
     std::vector<FolderWatch> watches_;
     std::vector<std::pair<std::string, std::vector<std::string>>> absent_;
 };
@@ -385,6 +441,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         timeoutMs = detail::kShellTimeoutMs;
     }
 
+    const std::string startedIn = session.cwd();
     std::optional<ShellChanges> changes;
     try {
         changes.emplace(session, command);
@@ -411,12 +468,23 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string note;
     if (result.timedOut) {
         note = "The command was stopped at its time limit of " + durationText(timeoutMs) + ".";
-        if (!result.cancelled && !result.outputCut()) {
-            const auto item = task_checks::pendingPytestItem(command, result.stdoutText());
+        const bool posix = !detectShell().empty();
+        if (!result.cancelled) {
+            // A command may time out before reaching its server step. A test may have already stopped its server.
+            auto server = serverInCommand(command, startedIn, posix);
+            if (server.background) server = {};  // the line did not wait for it
+            const auto item = result.outputCut() ? std::nullopt : task_checks::pendingPytestItem(command, result.stdoutText());
             if (item) {
                 note += " The last test shown by pytest without a result was `" + *item +
                         "`. This alone does not prove the cause.";
-            } else {
+            } else if (server || (!result.outputCut() &&
+                                  (announcesServer(result.stdoutText()) || announcesServer(result.stderrText())))) {
+                out["possible_server"] = true;
+                note += server ? " The command includes " + server.what + "." : " Its output mentions a local server.";
+                note += " If it was waiting for a server to exit, a longer timeout_ms won't help. " +
+                        backgroundServerHint(server, posix) +
+                        " For work that should finish, check which step was running and its progress before allowing more time.";
+            } else if (!result.outputCut()) {
                 note += kRetryLonger;
             }
         }
@@ -439,7 +507,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         };
         if (testImportError(out["stdout"].get_ref<const std::string&>()) ||
             testImportError(out["stderr"].get_ref<const std::string&>())) {
-            note = "Test imports failed. Check the project's documented runner, working directory and environment "
+            note = "Test imports failed. Check the project's documented runner, working folder and environment "
                    "before editing imports. For pytest projects, python -m pytest from the project root puts the "
                    "current directory on the import path. Check missing dependencies if that still fails.";
         }
@@ -571,7 +639,7 @@ ToolInfo BashTools::getShellState(std::shared_ptr<ShellSession> session) {
     ToolInfo info;
     info.name = "get_shell_state";
     info.description =
-        "Read the shell session's state: its current working directory and starting directory. "
+        "Read the shell session's state: its current working folder and the folder it started in. "
         "Runs no command and reports no environment variables. Shell commands share one session, "
         "so a 'cd' from an earlier command stays in effect.";
     info.parameters = {};

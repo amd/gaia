@@ -1374,6 +1374,25 @@ _SERVER_CRASHED_RE = re.compile(
 )
 
 
+def _retryable_backend_unavailable(text: str) -> bool:
+    """Lemonade can report a failed restart without naming the watchdog."""
+    if not text.startswith("Error in chat completions (status 500)"):
+        return False
+    # The first colon followed by a space separates the server address
+    # (which may include a port) from the complete response body.
+    try:
+        error = json.loads(text.partition(": ")[2])["error"]
+        details = error["details"]
+        return (
+            error["type"] == "backend_error"
+            and error.get("status_code", 500) == 500
+            and details["code"] == "backend_unavailable"
+            and details["retryable"] is True
+        )
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
 def _test_error(e: Exception, limit: int = 200) -> str:
     """A failed test's reason; a server that stopped answering is not a broken model."""
     import requests
@@ -1408,7 +1427,7 @@ def _test_error(e: Exception, limit: int = 200) -> str:
             "The model server couldn't get the graphics memory it needed. Another "
             f"program may be using it: {short}"
         )
-    if _SERVER_CRASHED_RE.search(text):
+    if _SERVER_CRASHED_RE.search(text) or _retryable_backend_unavailable(text):
         return ServerCrashed(f"The model server stopped during the test: {short}")
     return short
 
@@ -1815,8 +1834,8 @@ class InitCommand:
             gaia_lemonade: Use GAIA's own Lemonade, and save that choice.
             progress_json: Also print step and download progress as JSON
                 lines (see InitEvents), for the desktop installer.
-            allow_low_disk: Download even when the models need more disk than
-                the model store has free, instead of stopping.
+            allow_low_disk: Download even when it would leave the model store
+                less than DISK_RESERVE_GB free, instead of stopping.
             keep_trying: When a download's connection drops, retry it for up
                 to two minutes before failing.
             extra_models: Models to download beside the profile's, e.g. the
@@ -5438,7 +5457,7 @@ def run_init(
         lemonade_url: Use (and save) the Lemonade Server the user runs here
         gaia_lemonade: Use (and save) GAIA's own Lemonade Server
         progress_json: Also print progress as JSON lines (see InitEvents)
-        allow_low_disk: Download even when the model store looks too small
+        allow_low_disk: Download even when it leaves the model store too little free
         keep_trying: Retry a dropped download for up to two minutes
         extra_models: Models to download beside the profile's
         server_only: Start the model server and stop

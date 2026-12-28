@@ -232,8 +232,8 @@ public:
     /// The returned content_hash anchors later edits; see FileStateTracker.
     /// On error: {"error": string}
     static ToolInfo fileRead();
-    /// `otherReader` says how the host reads a binary file with this lower-case extension
-    /// (".xlsx"); empty when it has no tool for it.
+    /// `otherReader` takes the lower-case extension (".pdf" for a PDF header regardless of name)
+    /// and says how the host reads that format. Empty when it has no tool for it.
     static ToolInfo fileRead(std::function<std::string(const std::string& ext)> otherReader);
 
     /// file_write: Write content to a file (creates parent dirs).

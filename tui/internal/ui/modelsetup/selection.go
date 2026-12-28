@@ -4,6 +4,7 @@
 package modelsetup
 
 import (
+	"math"
 	"sort"
 	"strings"
 
@@ -496,18 +497,19 @@ func (s selection) downloadGB() float64 {
 	return total
 }
 
-// shortfall is the disk warning, or "" when the selection fits or free space
-// is unknown. The model to drop is the largest pending one whose removal alone
-// makes it fit, as the backend's own warning picks it.
-func (s selection) shortfall(free *float64, drive string) string {
-	if free == nil {
+// shortfall is the disk warning, or "" when the selection leaves the drive's
+// reserve free or free space is unknown. The model to drop is the largest
+// pending one whose removal alone clears it, as the backend's own warning picks it.
+func (s selection) shortfall(disk setupapi.Disk, drive string) string {
+	if disk.FreeGB == nil {
 		return ""
 	}
-	need := s.downloadGB()
-	if need <= *free {
+	need, free := s.downloadGB(), *disk.FreeGB
+	// To 0.1 GB, as the backend rounds it.
+	short := math.Round((need+disk.ReserveGB-free)*10) / 10
+	if need <= 0 || short <= 0 {
 		return ""
 	}
-	short := need - *free
 	var largest rowEntry
 	for _, r := range s.pending() {
 		if r.left() > largest.left() {
@@ -515,9 +517,9 @@ func (s selection) shortfall(free *float64, drive string) string {
 		}
 	}
 	if largest.id != "" && largest.left() >= short {
-		return diskShortfall(need, *free, drive, largest.name, largest.left())
+		return diskShortfall(need, free, disk.ReserveGB, drive, largest.name, largest.left())
 	}
-	return diskShortfall(need, *free, drive, "", 0)
+	return diskShortfall(need, free, disk.ReserveGB, drive, "", 0)
 }
 
 // searchChange is a download choice that can change the chat model's fit.

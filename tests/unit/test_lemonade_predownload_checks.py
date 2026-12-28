@@ -19,6 +19,7 @@ from gaia.llm.lemonade_client import (
     LemonadeClient,
     LemonadeClientError,
 )
+from gaia.llm.surface_hints import surface_wording
 
 BASE = "http://localhost:13305/api/v1"
 GIB = 1024**3
@@ -156,6 +157,31 @@ class TestAutoDownloadDiskCheck:
             self._load(client, LemonadeClientError("model not found"))
 
         assert pull.call_count == 0
+
+    def test_refuses_to_nearly_fill_the_drive_and_says_how_to_go_ahead(
+        self, server, client
+    ):
+        _storage(server, 7.4e9)  # 7.29 GB fits, leaving 0.1
+        pull = self._pull(server)
+
+        with pytest.raises(InsufficientDiskSpaceError) as e:
+            self._load(client, LemonadeClientError("model not found"))
+
+        assert "leaves only 0.1 GB free" in str(e.value)
+        assert "--allow-low-disk" in surface_wording(str(e.value), "cli")
+        assert pull.call_count == 0
+
+    def test_keeps_the_same_reserve_as_setup_not_half_the_model_again(
+        self, server, client
+    ):
+        _storage(server, 17.3e9)  # 7.29 GB and the 10 GB reserve
+        pull = self._pull(server)
+
+        self._load(
+            client, LemonadeClientError("model not found"), {"status": "success"}
+        )
+
+        assert pull.call_count == 1
 
     def test_downloads_when_model_storage_fits(self, server, client):
         _storage(server, 100 * GIB)
