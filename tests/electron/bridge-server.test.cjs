@@ -1385,6 +1385,38 @@ describe("the browser's own view of the page's frames", () => {
     ]);
   });
 
+  test("a point is followed through scrolled pages into an embedded page and one inside it", async () => {
+    const NESTED = "https://nested.example";
+    const { cdp } = await browserSees({
+      frames: { main: tree("M", `${PAGE}/`), s1: tree("W", `${WIDGET}/pay`, [], "M"), s2: tree("N", `${NESTED}/`, [], "W") },
+      hits: {
+        main: () => ({ backendNodeId: 101, frameId: "M" }),
+        s1: () => ({ backendNodeId: 102, frameId: "W" }),
+        s2: () => ({ backendNodeId: 5, frameId: "N" }),
+      },
+      boxes: {
+        101: { content: [100, 200, 400, 200, 400, 300, 100, 300], width: 300, height: 100 },
+        102: { content: [10, 20, 210, 20, 210, 80, 10, 80], width: 200, height: 60 },
+      },
+    });
+    const scrolled = { main: 1200, s1: 300, s2: 40 };
+    const inside = { 101: "W", 102: "N" };
+    const send = cdp.wc.debugger.sendCommand.getMockImplementation();
+    cdp.wc.debugger.sendCommand.mockImplementation((method, params = {}, sid) => {
+      if (method === "Page.getLayoutMetrics") return Promise.resolve({ cssLayoutViewport: { pageX: 0, pageY: scrolled[sid || "main"] } });
+      if (method === "DOM.describeNode") return Promise.resolve({ node: { frameId: inside[params.backendNodeId] } });
+      return send(method, params, sid);
+    });
+    await expect(cdp.landingOrigin(150, 250)).resolves.toBe(NESTED);
+    const located = cdp.wc.debugger.sendCommand.mock.calls.filter(([m]) => m === "DOM.getNodeForLocation");
+    // Each frame gets the point inside it, plus only its own scroll.
+    expect(located.map(([, p, sid]) => [sid || "main", p.x, p.y])).toEqual([
+      ["main", 150, 250 + 1200],
+      ["s1", 50, 50 + 300],
+      ["s2", 40, 30 + 40],
+    ]);
+  });
+
   test("a point in a data: frame has no site", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`, [tree("D", "data:text/html,x", [], "M")]) },

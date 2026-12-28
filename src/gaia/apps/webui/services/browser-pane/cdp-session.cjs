@@ -405,8 +405,9 @@ class TabCdp {
       const inner = node.frameId && node.frameId !== hit.frameId ? frames.get(node.frameId) : null;
       if (!inner || inner.sessionId === sessionId) return siteOf(frames, inner ? node.frameId : hit.frameId);
       const { model } = await this.send("DOM.getBoxModel", { backendNodeId: hit.backendNodeId }, sessionId);
-      x = docX - model.content[0];
-      y = docY - model.content[1];
+      // The box is in viewport coordinates, without the scroll the hit test needs.
+      x -= model.content[0];
+      y -= model.content[1];
       sessionId = inner.sessionId;
     }
     return null;
