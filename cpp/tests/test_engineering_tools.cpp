@@ -458,6 +458,18 @@ TEST(EngineeringTools, RepairRequestsAcceptNamedInboxTriageSkill) {
     EXPECT_FALSE(requestsGaiaRepair("use the inbox-triage skill"));
 }
 
+TEST(EngineeringTools, DiscussionAppliesOnlyToTheRepairItIntroduces) {
+    EXPECT_TRUE(requestsGaiaRepair("Fix that in GAIA's inbox-triage skill and show me how to test it."));
+    EXPECT_TRUE(requestsGaiaRepair("Fix GAIA and tell me how I can check it. Don't edit my files."));
+    EXPECT_TRUE(requestsGaiaRepair("Fix GAIA. How can I verify it?"));
+    EXPECT_TRUE(requestsGaiaRepair("How do I use GAIA? Please fix GAIA's sidebar too."));
+    EXPECT_TRUE(requestsGaiaRepair("Explain how to fix GAIA. Then fix GAIA's sidebar."));
+    EXPECT_FALSE(requestsGaiaRepair("Show me how to fix GAIA's sidebar."));
+    EXPECT_FALSE(requestsGaiaRepair("How could we fix GAIA?"));
+    EXPECT_FALSE(requestsGaiaRepair("Please do not fix GAIA or retry anything."));
+    EXPECT_FALSE(requestsGaiaRepair("How should I fix that in GAIA's inbox-triage skill?"));
+}
+
 TEST(EngineeringTools, RepairRequestsAcceptShortFeatureDescriptors) {
     EXPECT_TRUE(requestsGaiaRepair("Fix that search problem in GAIA."));
     EXPECT_TRUE(requestsGaiaRepair("Please fix the inbox sorting bug in GAIA"));

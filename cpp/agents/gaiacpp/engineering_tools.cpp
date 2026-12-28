@@ -135,8 +135,12 @@ static constexpr auto kInboxSkill =
 // shell, inbox and file tools. Ordinary coding tasks keep their usual tools.
 bool requestsGaiaRepair(const std::string& text) {
     if (text.size() > 8192) return false;
+    // Apply a question or negation only to the verb it introduces. An
+    // additional request such as "show me how to test it" cannot reopen
+    // access to personal tools during an explicit repair.
     static const std::regex discussion(
-        R"(\b(?:how (?:to|do|can|could|should|would)|(?:don't|do not|never)\s+(?:fix|repair|debug|edit|modify|improve|patch)|no changes|without editing)\b)");
+        R"(\b(?:how\s+(?:to|do|can|could|should|would)(?:\s+(?!(?:and|then|but)\b)[a-z'-]{1,24}){0,3})"
+        R"(|(?:don't|do\s+not|never)(?:\s+(?:ever|actually|please))?|no changes|without editing)\s+$)");
     // A short feature description may only sit inside the optional defect
     // clause, so it can never precede a bare GAIA or yourself, and it may not
     // swallow a negation such as "without".
@@ -155,8 +159,13 @@ bool requestsGaiaRepair(const std::string& text) {
          pos = lowered.find("\xe2\x80\x99", pos + 1)) {
         lowered.replace(pos, 3, "'");
     }
-    return (std::regex_search(lowered, request) || std::regex_search(lowered, skillRequest)) &&
-           !std::regex_search(lowered, discussion);
+    const auto direct = [&](const std::regex& action) {
+        for (std::sregex_iterator it(lowered.begin(), lowered.end(), action), end; it != end; ++it) {
+            if (!std::regex_search(lowered.cbegin(), (*it)[0].first, discussion)) return true;
+        }
+        return false;
+    };
+    return direct(request) || direct(skillRequest);
 }
 
 bool developerModel(std::string model) {

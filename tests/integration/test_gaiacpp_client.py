@@ -3588,6 +3588,11 @@ def test_native_engineering_keeps_a_self_repair_out_of_personal_files(
         ("start_gaia_fix", {"problem": "Duplicate inbox results"}, None),
         ("start_gaia_fix", {"problem": "Duplicate inbox results"}, "call_tool"),
         ("start_gaia_fix", {"problem": "Duplicate inbox results"}, "file_read"),
+        (
+            "start_gaia_fix",
+            {"problem": "Duplicate inbox results"},
+            "file_read_and_explain",
+        ),
         ("start_gaia_self_test", {"suite": "quick", "repair": True}, None),
         (
             "share_engineering_context",
@@ -3641,11 +3646,15 @@ def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
             },
             {"name": "file_read", "arguments": {"path": "sample.txt"}},
         ]
-    elif first_step == "file_read":
+    elif first_step in ("file_read", "file_read_and_explain"):
         # The documented skill request must be recognized before the first
         # tool, even when the repair call is in a separate, later step.
-        prompt = "Fix duplicate threads in GAIA’s inbox-triage skill."
-        rule["when"] = "duplicate threads in"
+        prompt = (
+            "Fix duplicate threads in GAIA’s inbox-triage skill."
+            if first_step == "file_read"
+            else "Fix that in GAIA’s inbox-triage skill and show me how to test it."
+        )
+        rule["when"] = "inbox-triage skill"
         rule["tool_sequence"].insert(
             0, {"name": "file_read", "arguments": {"path": "sample.txt"}}
         )
@@ -3666,7 +3675,7 @@ def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
     assert "file_read" in [e["tool"] for e in results]
     if first_step == "call_tool":
         assert "call it directly" in str(results[0]["data"])
-    elif first_step == "file_read":
+    elif first_step in ("file_read", "file_read_and_explain"):
         assert results[0]["tool"] == "file_read"
         assert "inbox-skill/duplicate" in asked[0]["summary"]
     assert "Carry on with the task" not in str(results)
