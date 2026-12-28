@@ -131,10 +131,13 @@ feature hint can scope “fix that” on the next turn. Private and cancelled tu
 are excluded. You can dismiss an individual finding.
 
 **Propose fixes for repeated problems** is a second, independent opt-in.
-After two observations of a category GAIA may prepare a local proposal. The
-limit across chats is two per rolling 24 hours, at most one per category.
-Automatic proposals do not run the generated tests or push changes. Turn
-the option off to withdraw that permission.
+After two observations of a category GAIA may prepare one local proposal.
+Repeated reports of that finding still count, but they will not start another
+job each day. Dismissing the finding lets two new observations trigger a fresh
+attempt. You can always request a fix manually. The limit across chats is
+two automatic proposals per rolling 24 hours, at most one per category.
+Dismissal leaves that limit in place. Automatic proposals do not run generated
+tests or push changes. Turn the option off to withdraw that permission.
 
 On **Self-test**, choose quick checks for settings, mock mail and skills, UI
 checks, or both. UI checks capture local screenshots in light and dark themes

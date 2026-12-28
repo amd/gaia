@@ -68,6 +68,38 @@ def test_an_absent_file_keeps_context_but_never_starts_an_automatic_proposal(hos
     assert not host.repairs.list()
 
 
+def test_unresolved_category_does_not_spend_again_when_the_daily_limit_resets(
+    host, monkeypatch
+):
+    jobs = []
+    monkeypatch.setattr(
+        host.repairs, "start", lambda event, *a, **kw: jobs.append(event.code)
+    )
+    auto = Proposals(host.repairs)
+    auto.configure(True)
+    event = native.Finding("inbox", "failed")
+    auto.observe([event])
+    auto.observe([event])
+    tomorrow = time.time() + WINDOW + 1
+    monkeypatch.setattr("gaia.engineering.observations.time.time", lambda: tomorrow)
+    auto = Proposals(host.repairs)
+    auto.observe([event])
+    assert jobs == [event.code]
+    assert auto.status()["remaining"] == 2
+    assert host.findings.list()[0]["count"] == 3
+    auto.dismiss(event.code)
+    assert not host.findings.list()
+    auto.observe([event])
+    assert jobs == [event.code]
+    auto.observe([event])
+    assert jobs == [event.code, event.code]
+    auto.dismiss(event.code)
+    auto.observe([event])
+    auto.observe([event])
+    assert len(jobs) == 2
+    assert auto.status()["remaining"] == 1
+
+
 def test_shared_rate_limit_survives_concurrent_chats(host, monkeypatch):
     auto = Proposals(host.repairs)
     auto.configure(True)
@@ -86,7 +118,7 @@ def test_shared_rate_limit_survives_concurrent_chats(host, monkeypatch):
     monkeypatch.setattr("gaia.engineering.observations.time.time", lambda: tomorrow)
     assert auto.status()["remaining"] == 2
     auto.observe(events)
-    assert len(calls) == 3
+    assert len(set(calls)) == len(calls) == 3
 
 
 def test_a_disabled_or_ineligible_actor_cannot_reuse_a_grant(host, monkeypatch):

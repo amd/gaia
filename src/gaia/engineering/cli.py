@@ -350,6 +350,7 @@ def run(args) -> None:
     ):
         developer_mode.require(explicit=args.developer_mode)
         from gaia.engineering.findings import Finding, Findings
+        from gaia.engineering.observations import Proposals
         from gaia.engineering.repairs import Repairs
         from gaia.engineering.service import EngineeringService
 
@@ -358,8 +359,6 @@ def run(args) -> None:
         if args.engineering_action == "repairs":
             result = Repairs(service, explicit=args.developer_mode).list()
         elif args.engineering_action == "proposals":
-            from gaia.engineering.observations import Proposals
-
             proposals = Proposals(Repairs(service, explicit=args.developer_mode))
             result = (
                 proposals.status()
@@ -370,7 +369,9 @@ def run(args) -> None:
             if args.engineering_action == "report":
                 findings.record([Finding.feedback(_problem(args.problem))])
             elif args.engineering_action == "dismiss":
-                findings.dismiss(args.code)
+                Proposals(Repairs(service, explicit=args.developer_mode)).dismiss(
+                    args.code
+                )
             result = findings.list()
         print(json.dumps(result, indent=2))
         return

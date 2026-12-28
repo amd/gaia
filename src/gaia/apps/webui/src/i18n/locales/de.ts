@@ -2500,7 +2500,7 @@ const messages: Messages = {
     'settings.repair.propose': 'Korrektur vorschlagen',
     'settings.repair.needNative': 'Wähle unten GAIA für verwaltete Korrekturen.',
     'settings.repair.auto': 'Korrekturen bei wiederkehrenden Problemen vorschlagen',
-    'settings.repair.autoHint': 'Nach zwei Meldungen gehen eine künstliche Aufgabe und öffentlicher Code an Fireworks. Bis zu zwei Vorschläge in 24 Stunden. Keine automatischen Tests oder Pushes.',
+    'settings.repair.autoHint': 'Nach zwei Meldungen gehen öffentlicher Code und eine künstliche Aufgabe an Fireworks. Einmal pro offenem Befund, höchstens zweimal in 24 Stunden. Keine automatischen Tests oder Pushes.',
     'settings.repair.budget': 'Verbleibende Vorschläge in 24 Stunden · {count}',
     'settings.repair.testNotice': 'Offiziellen GAIA-Code mit deinen Kontorechten in einem temporären Profil ausführen. UI-Tests installieren Browserabhängigkeiten und erfassen simulierte Ansichten.',
     'settings.repair.quick': 'Einstellungen, Testpostfach und Skills',

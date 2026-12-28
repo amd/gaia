@@ -168,7 +168,7 @@ def feedback(form: DeveloperFeedback, repairs=Depends(_repairs)):
 
 @router.post("/dismiss")
 def dismiss(form: DeveloperFinding, repairs=Depends(_repairs)):
-    Findings(repairs.service.root).dismiss(form.code)
+    Proposals(repairs).dismiss(form.code)
     return {"dismissed": True}
 
 

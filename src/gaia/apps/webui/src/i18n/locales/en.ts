@@ -2800,7 +2800,7 @@ export const enMessages = {
     'settings.repair.propose': 'Propose a fix',
     'settings.repair.needNative': 'Choose GAIA below to use managed fixes.',
     'settings.repair.auto': 'Propose fixes for repeated problems',
-    'settings.repair.autoHint': 'After two reports, send a synthetic task and public code to Fireworks. Up to two proposals per 24 hours. No automatic tests or pushes.',
+    'settings.repair.autoHint': 'After two reports, send public code and a synthetic task to Fireworks. Once per finding until dismissed, up to two per 24 hours. No automatic tests or pushes.',
     'settings.repair.budget': 'Remaining proposals in this 24-hour window · {count}',
     'settings.repair.testNotice': 'Run official GAIA code with your account permissions in a temporary profile. UI checks install browser dependencies and capture synthetic screens.',
     'settings.repair.quick': 'Settings, mock mail and skills',

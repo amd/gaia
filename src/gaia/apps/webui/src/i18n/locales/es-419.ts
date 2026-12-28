@@ -2754,7 +2754,7 @@ const messages: Messages = {
     'settings.repair.propose': 'Proponer corrección',
     'settings.repair.needNative': 'Elige GAIA abajo para usar correcciones administradas.',
     'settings.repair.auto': 'Proponer correcciones para problemas recurrentes',
-    'settings.repair.autoHint': 'Tras dos avisos, envía una tarea simulada y código público a Fireworks. Hasta dos propuestas en 24 horas. Sin pruebas ni envíos automáticos.',
+    'settings.repair.autoHint': 'Tras dos avisos, envía código público y una tarea simulada a Fireworks. Una vez por problema hasta descartarlo, con un máximo de dos en 24 horas. Sin pruebas ni envíos automáticos.',
     'settings.repair.budget': 'Propuestas restantes en 24 horas · {count}',
     'settings.repair.testNotice': 'Ejecuta código oficial de GAIA con tus permisos en un perfil temporal. Las pruebas de interfaz instalan dependencias del navegador y capturan pantallas simuladas.',
     'settings.repair.quick': 'Configuración, correo simulado y habilidades',

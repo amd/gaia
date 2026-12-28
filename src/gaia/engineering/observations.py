@@ -17,7 +17,7 @@ THRESHOLD = 2
 
 
 class Proposals:
-    """One proposal per category and at most two per rolling day across all chats.
+    """One proposal per undismissed category and at most two per rolling day across all chats.
 
     This permission covers a synthetic Fireworks repair only. No builds,
     executable tests, local diagnostics or publication on a background trigger.
@@ -37,6 +37,11 @@ class Proposals:
             recent, dict
         ):
             raise ValueError("Invalid proposal settings")
+        pending = state.get("pending", list(recent))
+        if not isinstance(pending, list):
+            raise ValueError("Invalid pending proposals")
+        for code in pending:
+            Finding.from_code(code)
         now = time.time()
         valid = {}
         for code, when in recent.items():
@@ -45,7 +50,21 @@ class Proposals:
                 raise ValueError("Invalid proposal budget")
             if now - when < WINDOW:
                 valid[code] = when
-        return dict(enabled=state.get("enabled", False), recent=valid)
+        return dict(
+            enabled=state.get("enabled", False),
+            recent=valid,
+            pending=sorted(set(pending)),
+        )
+
+    def dismiss(self, code: str):
+        """Allow a fresh pair of observations without restoring spent daily quota."""
+        self.repairs.require()
+        with repository_lock(self.lock):
+            state = self._read()
+            Findings(self.root).dismiss(code)
+            if code in state["pending"]:
+                state["pending"].remove(code)
+                atomic_json(self.path, state)
 
     def configure(self, enabled: bool):
         self.repairs.require()
@@ -93,11 +112,16 @@ class Proposals:
             for finding in events:
                 if finding.code == "files/missing":
                     continue
-                if finding.code in recent or counts.get(finding.code, 0) < THRESHOLD:
+                if (
+                    finding.code in recent
+                    or finding.code in state["pending"]
+                    or counts.get(finding.code, 0) < THRESHOLD
+                ):
                     continue
                 # Reserve before scheduling. A failed start cannot produce an
                 # unbounded retry loop under repeated provider errors.
                 recent[finding.code] = int(time.time())
+                state["pending"].append(finding.code)
                 atomic_json(self.path, state)
                 return self.repairs.start(
                     finding,
