@@ -1,8 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// A scriptable, misbehaving MCP stdio server for tests. Each tools/call carries a
-// `script` argument: a list of steps the server plays out on stdout before (or
+// A scriptable, misbehaving MCP stdio server for tests. Each tools/call, and any other
+// request with `arguments`, carries a `script` argument: a list of steps the server plays out on stdout before (or
 // instead of) answering, such as garbage lines, huge lines, progress with the
 // right or the wrong token, stale replies, sleeps, or hanging until cancelled.
 // `elicit` sends an elicitation/create, `await_answer` reads the client's reply to
@@ -196,7 +196,7 @@ int main(int argc, char** argv) {
                                                     {"description", "Plays a script"},
                                                     {"inputSchema", {{"type", "object"}}},
                                                     {"annotations", {{"readOnlyHint", true}}}}})}}));
-        } else if (method == "tools/call") {
+        } else if (method == "tools/call" || params.contains("arguments")) {
             const json meta = params.value("_meta", json::object());
             const json token = meta.is_object() ? meta.value("progressToken", json()) : json();
             const json arguments = params.value("arguments", json::object());

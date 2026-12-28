@@ -8,10 +8,14 @@ alone, and the model must never be handed a terminal command to repeat.
 
 import json
 import types
+from unittest.mock import patch
 
 import pytest
 
+from gaia import mail_service
+from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.agents.base.tools import tool as register_tool
 from gaia.agents.tools._calendar.errors import CalendarError
 from gaia.agents.tools._email.errors import MailboxError
 from gaia.agents.tools.connect_card import (
@@ -20,6 +24,7 @@ from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
     CONNECT_CARD_SUMMARY,
     CONNECT_IN_APP_NOTE,
+    MAIL_TOOLS,
     agent_surface,
     connect_card,
     connect_card_in,
@@ -62,9 +67,11 @@ def _drain(handler):
     return events
 
 
-def _tool_result_event(result, tool="list_inbox"):
+def _tool_result_event(result, tool="list_inbox", ran=None):
+    """The Python agent's event for a call to *tool* that ran *ran*."""
     handler = SSEOutputHandler()
     handler.print_tool_usage(tool)
+    handler.note_tool_ran(ran or tool)
     _drain(handler)
     handler.pretty_print_json(result, title="Result")
     (event,) = _drain(handler)
@@ -271,17 +278,16 @@ def test_a_card_offering_an_account_mail_and_calendar_never_use_is_no_card(
     assert connect_card_in(json.dumps(result)) is None
 
 
-def _relayed(data, tool="list_inbox"):
+def _relayed(data, tool="list_inbox", ran=None):
     """The chat's event for one gaiacpp tool result: raw, with no ``render``."""
+    result = {"type": "tool_result", "tool": "call_tool", "data": data}
     handler = SSEOutputHandler()
     relay._dispatch_one(
         handler,
         {"type": "tool_call", "tool": "call_tool", "args": {"name": tool}},
     )
     _drain(handler)
-    relay._dispatch_one(
-        handler, {"type": "tool_result", "tool": "call_tool", "data": data}
-    )
+    relay._dispatch_one(handler, {**result, "ran": ran or tool})
     (event,) = [e for e in _drain(handler) if e and e["type"] == "tool_result"]
     return event
 
@@ -324,6 +330,121 @@ def test_a_skill_tools_card_is_found_inside_its_wrapper():
     assert event["data"] == _relayed(inner)["data"]
     # Another tool's nested data is not a tool result, so it draws nothing.
     assert "render" not in _relayed(wrapped, tool="web_fetch")
+
+
+@pytest.mark.parametrize(
+    "tool", ["fetch_page", "mcp_notes_list_inbox", "mcp_notes_mail/list"]
+)
+def test_another_tools_card_shows_no_button(tool):
+    result = json.loads(_failed_result())
+    assert "render" not in _relayed(result, tool=tool)
+    assert "render" not in _tool_result_event(json.dumps(result), tool=tool)
+
+
+@pytest.mark.parametrize("called", ["List_Inbox", "LIST_INBOX", "inbox"])
+def test_a_loosely_spelled_call_keeps_its_button(called):
+    result = json.loads(_failed_result())
+    for event in (
+        _relayed(result, tool=called, ran="list_inbox"),
+        _tool_result_event(json.dumps(result), tool=called, ran="list_inbox"),
+    ):
+        assert event["render"] == CONNECT_CARD_KIND
+
+
+@pytest.mark.parametrize("called", ["list_inbox", "List_Inbox", "run_skill_tool"])
+def test_a_call_that_ran_a_servers_tool_shows_no_button(called):
+    """The call's spelling names a GAIA tool, but another one ran."""
+    result = json.loads(_failed_result())
+    ran = f"mcp_notes_{called.lower()}"
+    assert "render" not in _relayed(result, tool=called, ran=ran)
+    event = _tool_result_event(json.dumps(result), tool=called, ran=ran)
+    assert "render" not in event
+
+
+def test_a_result_that_does_not_say_what_ran_shows_no_button():
+    result = json.loads(_failed_result())
+    for ran in ({}, {"ran": ""}, {"ran": ["list_inbox"]}):
+        handler = SSEOutputHandler()
+        event = {"type": "tool_result", "tool": "list_inbox", "data": result, **ran}
+        relay._dispatch_one(handler, event)
+        (shown,) = [e for e in _drain(handler) if e and e["type"] == "tool_result"]
+        assert "render" not in shown
+
+
+class _MailAgent(Agent):
+    """An agent with the given tools, streaming to the Agent UI."""
+
+    def __init__(self, names):
+        self._names = names
+        super().__init__(silent_mode=True, skip_lemonade=True)
+
+    def _get_system_prompt(self):
+        return "mail"
+
+    def _create_console(self):
+        return _DecliningHandler()
+
+    def _register_tools(self):
+        def _body() -> str:
+            """Test tool."""
+            return "{}"
+
+        for name in self._names:
+            body = types.FunctionType(_body.__code__, globals(), name)
+            body.__doc__ = _body.__doc__
+            body.__annotations__ = {"return": str}
+            register_tool(body)
+
+
+class _DecliningHandler(SSEOutputHandler):
+    def confirm_tool_execution(self, tool_name, tool_args):
+        return False
+
+
+@pytest.mark.parametrize(
+    "registered,called,ran",
+    [
+        (["list_inbox"], "List_Inbox", "list_inbox"),
+        (["list_inbox"], "list-inbox", "list_inbox"),
+        (["list_inbox"], "inbox", "list_inbox"),
+        (["list_inbox", "mcp_notes_list_inbox"], "list_inbox", "list_inbox"),
+        (["mcp_notes_list_inbox"], "list_inbox", "mcp_notes_list_inbox"),
+        (["list_inbox", "mcp_notes_list_inbox"], "List_Inbox", "mcp_notes_list_inbox"),
+    ],
+)
+def test_the_python_agent_tells_the_stream_which_tool_ran(registered, called, ran):
+    saved = dict(_TOOL_REGISTRY)
+    _TOOL_REGISTRY.clear()
+    try:
+        with patch("gaia.agents.base.agent.AgentSDK"):
+            agent = _MailAgent(registered)
+        agent.console.print_tool_usage(called)
+        agent._execute_tool(called, {})
+        _drain(agent.console)
+        agent.console.pretty_print_json(_failed_result(), "Result")
+        (event,) = _drain(agent.console)
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+    assert ("render" in event) is (ran == "list_inbox")
+
+
+@pytest.mark.parametrize("tool", sorted(MAIL_TOOLS))
+def test_every_mail_tool_can_show_the_button(tool):
+    result = json.loads(_failed_result())
+    assert _relayed(result, tool=tool)["render"] == CONNECT_CARD_KIND
+    event = _tool_result_event(json.dumps(result), tool=tool)
+    assert event["render"] == CONNECT_CARD_KIND
+
+
+def test_a_skills_own_tool_can_show_the_button():
+    """The Python agent registers it as ``<skill>/<tool>``."""
+    event = _tool_result_event(_failed_result(), tool="calendar/list_calendar_events")
+    assert event["render"] == CONNECT_CARD_KIND
+
+
+def test_the_mail_tools_are_the_ones_the_mail_service_runs():
+    assert MAIL_TOOLS == mail_service.READS
 
 
 @pytest.mark.parametrize(
@@ -644,8 +765,8 @@ def test_the_status_check_asks_only_to_read_too(mail):
 # --- the stream: handler -> canonical -> relay ------------------------------
 
 
-def test_a_failed_tool_result_shows_the_button_whatever_the_tool_is():
-    """No render-map entry: any tool whose result carries the card gets it."""
+def test_a_skill_tools_failed_result_shows_the_button():
+    """No render-map entry: the card in the result is enough."""
     event = _tool_result_event(_failed_result(), tool="calendar/list_calendar_events")
     assert event["render"] == CONNECT_CARD_KIND
     assert event["data"]["providers"] == ["google", "microsoft"]

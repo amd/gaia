@@ -49,6 +49,12 @@ public:
     /// written so far: its arguments are incomplete JSON until the stream ends.
     void setToolCallCallback(std::function<void(const ToolCall&)> cb) { toolCallProgress_ = std::move(cb); }
 
+    /// Stop before emitting any later deltas from a reply that must be discarded.
+    void setStopOnMalformed(bool stop) { stopOnMalformed_ = stop; }
+
+    /// Counts already reported by the server, even if the stream stopped early.
+    UsageStats reportedUsage() const;
+
     /// Feed raw HTTP response bytes into the parser.
     ///
     /// May invoke the token callback zero or more times per call. Buffers
@@ -56,7 +62,7 @@ public:
     ///
     /// @param data  Pointer to raw bytes (not NUL-terminated)
     /// @param len   Number of bytes
-    /// @return true to continue receiving; false when [DONE] is received
+    /// @return false on [DONE] or, with setStopOnMalformed(true), the first malformed event.
     bool feed(const char* data, size_t len);
 
     /// Return true if the [DONE] sentinel has been received.
@@ -141,6 +147,7 @@ private:
     bool          hasFinishReason_ = false;
     bool          hasTokens_ = false;
     bool          hasReasoning_ = false;
+    bool          stopOnMalformed_ = false;
     json          errorEvent_;
     size_t        malformedEvents_ = 0;
     std::string   firstMalformed_;
