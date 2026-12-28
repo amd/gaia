@@ -430,6 +430,22 @@ TEST(DocumentIndexTest, EvaluationUsesOnlyReturnedPassagesAndCountsCharacters) {
     EXPECT_EQ(result["evaluation"]["confidence"], "low");
 }
 
+TEST(DocumentIndexTest, KeywordSearchInOneLineFindsTheRecordInTheMiddle) {
+    TempDir d;
+    std::string records = "[";
+    for (int i = 0; i < 8000; ++i) {
+        if (i) records += ",";
+        records += "{\"name\":\"customer" + std::to_string(i) + "\"}";
+    }
+    DocumentIndex idx;
+    idx.indexFile(d.write("customers.json", records + "]"));
+    const auto hits = idx.query("customer3777", 1);
+    ASSERT_EQ(hits.size(), 1u);
+    const auto& passage = hits.front().chunk.text;
+    EXPECT_NE(passage.find("\"customer3777\""), std::string::npos);
+    EXPECT_LE(passage.size(), 2100u);
+}
+
 TEST(DocumentIndexTest, LiteralSearchInAOneLineFileReturnsOnlyThePassageWithTheMatch) {
     TempDir d;
     std::string text = "[";

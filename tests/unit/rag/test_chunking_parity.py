@@ -80,6 +80,28 @@ def test_a_hard_cut_never_parts_a_character_from_its_marks(unit):
         assert piece[0] not in "\u200d\U0001f3fd" and piece[-1] != "\u200d"
 
 
+@pytest.mark.parametrize(
+    "size,overlap,text",
+    [(1, 0, "abcdefghijklmnopqrstuvwx"), (2, 1, "x" * 400), (3, 1, "xx," * 200)],
+)
+def test_tiny_pieces_cannot_regrow_into_a_whole_line(size, overlap, text):
+    chunks = _sdk(size, overlap)._split_text_into_chunks(text)
+    assert len(chunks) > 1
+    assert all(0 < len(part) <= 4 * size and part in text for part in chunks)
+    if overlap == 0:
+        assert "".join(chunks) == text
+
+
+def test_long_middle_row_keeps_both_neighbours():
+    text = "before row\n" + "field," * 4_000 + "uniquevalue\nafter row"
+    chunks = _sdk()._split_text_into_chunks(text)
+    assert len(chunks) > 10
+    assert chunks[0].startswith("before row")
+    assert chunks[-1].endswith("after row")
+    assert "uniquevalue" in chunks[-1]
+    assert max(map(len, chunks)) <= EMBED_MAX_CHARS
+
+
 def test_a_line_that_fits_the_budget_is_not_cut():
     rows = [f"row {i}, alpha; beta, gamma" for i in range(400)]
     chunks = _sdk()._split_text_into_chunks("\n".join(rows))

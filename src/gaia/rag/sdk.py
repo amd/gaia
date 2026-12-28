@@ -3984,7 +3984,9 @@ These positions indicate where to split the text."""
                 sentences = self._split_long_paragraph(para)
 
                 for sentence in sentences:
-                    sentence_tokens = estimate_tokens(sentence)
+                    # Even a one-character cut must use some of the budget.
+                    # Otherwise gluing the pieces can rebuild the entire line.
+                    sentence_tokens = max(1, estimate_tokens(sentence))
 
                     # If adding this sentence exceeds chunk size, save current chunk
                     if (

@@ -290,6 +290,39 @@ TEST_F(ChunkingTest, AFileOfOneLongLineBecomesNormalSizedChunksQuickly) {
     EXPECT_LE(hits, 2u) << "only the overlap may repeat it";
 }
 
+TEST_F(ChunkingTest, TinyCutsCannotReassembleAnEntireLine) {
+    const auto check = [](const std::string& line, ChunkingConfig config) {
+        const auto chunks = splitTextIntoChunks(line, config);
+        ASSERT_GT(chunks.size(), 1u);
+        std::string joined;
+        for (const auto& chunk : chunks) {
+            ASSERT_FALSE(chunk.empty());
+            ASSERT_LE(chunk.size(), config.chunkSize * 4);
+            EXPECT_NE(line.find(chunk), std::string::npos);
+            if (!config.chunkOverlap) joined += chunk;
+        }
+        if (!config.chunkOverlap) EXPECT_EQ(joined, line);
+    };
+    check("abcdefghijklmnopqrstuvwx", {1, 0});
+    check(std::string(400, 'x'), {2, 1});
+    std::string punctuated;
+    for (int i = 0; i < 200; ++i) punctuated += "xx,";
+    check(punctuated, {3, 1});
+}
+
+TEST_F(ChunkingTest, ALongRowKeepsTheTextOnBothSides) {
+    std::string row;
+    for (int i = 0; i < 4000; ++i) row += "field,";
+    for (const std::string prefix : {"before row\n", "It starts here. Then "}) {
+        const auto chunks = splitTextIntoChunks(prefix + row + "uniquevalue\nafter row");
+        ASSERT_GT(chunks.size(), 10u);
+        EXPECT_EQ(chunks.front().find(prefix.substr(0, prefix.size() - 1)), 0u);
+        EXPECT_NE(chunks.back().find("uniquevalue"), std::string::npos);
+        EXPECT_NE(chunks.back().find("after row"), std::string::npos);
+        for (const auto& chunk : chunks) EXPECT_LE(tokens(chunk), 500u);
+    }
+}
+
 TEST_F(ChunkingTest, ALongLineIsNeverCutInsideACharacter) {
     // An accent after its letter, and two people joined into one emoji.
     for (const std::string unit : {"\xE6\xBC\xA2", "e\xCC\x81", "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"}) {

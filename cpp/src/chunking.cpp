@@ -114,7 +114,7 @@ std::size_t utf8Length(const std::string& s) {
     return count;
 }
 
-/// Python's `len(text) // 4` token estimate.
+/// C++ uses the same estimate for every script, four code points per token.
 std::size_t estimateTokens(const std::string& s) {
     return utf8Length(s) / 4;
 }
@@ -651,7 +651,9 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
             // A sentence that fits a chunk stays whole.
             const auto sentences = withinBudget(whole, budget, oneLongLine ? budget : chunkSizeTokens);
             for (const auto& [sentence, glued] : sentences) {
-                const std::size_t sentenceTokens = estimateTokens(sentence);
+                // A cut shorter than four characters rounds down to zero.
+                // Count it so tiny pieces cannot reassemble into one unbounded line.
+                const std::size_t sentenceTokens = std::max<std::size_t>(1, estimateTokens(sentence));
 
                 if (currentSize + sentenceTokens > chunkSizeTokens && !currentChunk.empty()) {
                     const std::string overlapText = detail::join(currentChunk, " ");
