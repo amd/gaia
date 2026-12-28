@@ -159,6 +159,13 @@ app.whenReady().then(async () => {
        <ul><li role="option" value="3">Three</li></ul>${boxes}<input id="qty" aria-label="Quantity" value="0"><button onclick="qty.value++">More</button>`
     );
   });
+  // One frame from the page's own site and one from another, which nothing else here opens.
+  const cardPort = await listen((_req, res) => res.setHeader("Content-Type", "text/html").end("card number, please"));
+  const framesPort = await listen((req, res) => {
+    const frames = `<title>Shop front</title>Welcome<iframe src="/inner"></iframe><iframe src="http://127.0.0.1:${cardPort}/"></iframe>`;
+    const inner = `<p id="p">Booking open</p><button onclick="p.textContent = 'Booking confirmed'">Book</button>`;
+    res.setHeader("Content-Type", "text/html").end(req.url === "/inner" ? inner : frames);
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -306,6 +313,12 @@ app.whenReady().then(async () => {
     flat.end = (await turn(["browser_click", { ref: more }], ["browser_snapshot", {}])).said.at(-1);
   }
   flat.quantity = await pane.getHost().shownTab().view.webContents.executeJavaScript("qty.value");
+  const framed = {};
+  framed.opened = await turn(["browser_open", { url: `http://127.0.0.1:${framesPort}/` }]);
+  const [, book] = /(f\d+g\d+e\d+)\W+button\W+Book/.exec(framed.opened.said.join()) || [];
+  framed.clicked = await turn(["browser_click", { ref: book }]);
+  framed.found = await turn(["browser_find", { text: "confirmed" }]);
+  framed.approved = await turn(["browser_snapshot", { frame_site: `http://127.0.0.1:${cardPort}` }]);
 
   // A page stuck in a script still lets the next one open, and that one works.
   chat = "chat-pane-frozen";
@@ -334,7 +347,7 @@ app.whenReady().then(async () => {
   unsaved.stayed = tabs();
   unsaved.open = (await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/other` }])).said.join();
   unsaved.tabs = tabs();
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, store, flat, unsaved, riskyPort, risky, frozen, slow, slowVisits })}`);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, store, flat, unsaved, riskyPort, risky, frozen, slow, slowVisits, framesPort, cardPort, framed })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

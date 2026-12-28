@@ -1723,6 +1723,12 @@ void GaiaAgent::registerTools() {
                 return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
         }
+        if (browserPane_ && tool.name == "browser_snapshot") {
+            const std::string site = detail::trimAllSpace(args.value("frame_site", ""));
+            if (const std::string why = site.empty() ? "" : browserPane_->frameRefusal(site); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
+            }
+        }
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
             // A card from an earlier ask is not this ask's card.
@@ -12922,7 +12928,11 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         if (!lastFeedback.empty()) {
             userPrompt << "Last action: " << lastFeedback << "\n";
         }
-        userPrompt << "\nLatest snapshot:\n" << latestSnapshot;
+        std::string shownSnapshot = latestSnapshot;
+        // The browsing worker has no browser_snapshot to call.
+        const std::string hint = BrowserPaneSession::kFrameSiteHint;
+        if (const size_t at = shownSnapshot.rfind(hint); at != std::string::npos) shownSnapshot.erase(at, hint.size());
+        userPrompt << "\nLatest snapshot:\n" << shownSnapshot;
 
         const AgentConfig cfg = config();
         const int maxTokens = cfg.maxTokens > 0 ? std::min(cfg.maxTokens, 2048) : 2048;
