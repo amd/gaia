@@ -55,7 +55,7 @@ saved sign-ins back as it opens each site.
 | Tool | What it does | Needs approval |
 |---|---|---|
 | `browser_open(url?)` | Open a page and return its elements; in GAIA desktop, omit `url` to reveal the browser pane | the first time a chat uses a saved sign-in for that site, and when signed in |
-| `browser_snapshot()` | Re-read the current page | no (in the browser pane: other sites, and frames from sites not yet approved) |
+| `browser_snapshot()` | Re-read the current page | no (in the browser pane: other sites and, in the Python agent, frames from sites not yet approved) |
 | `browser_click(ref)` | Click an element; `ref` is a snapshot ref like `g2e5`, or `p1` for an element the user [picked in the pane](/guides/agent-ui/desktop#send-page-elements-to-the-chat) | only when signed in |
 | `browser_type(ref, text, press_enter)` | Fill a field or pick an option | only when signed in |
 | `browser_upload(ref, paths)` | Upload 1 to 10 local workspace files to a file input or upload button (browser pane only; credential files and paths outside the workspace are blocked) | always |
@@ -104,13 +104,17 @@ is lost.
 
 GAIA reads and acts inside frames too, including frames from another site, such
 as a payment or sign-in widget embedded in your app. A frame doesn't inherit
-the page's approval: reading or acting in a frame from a site other than the
-page's own or the chat's dev servers asks for that site first, one site per
-prompt, and **Always allow** covers that site from then on. Until you approve
-it, the frame is left out of what GAIA reads, and GAIA takes no picture of a
-page that shows it. `browser_snapshot` is the read that asks; other tools leave
-such a frame out and say so. A frame with no site of its own (a sandboxed or
-`data:` frame) is never read or acted in.
+the page's approval. In Fast and light, a click or typing in a frame from
+another site asks each time, dev servers included, with no **Always allow**,
+unless you already chose it for that site. The Python agent offers
+**Always allow** there and doesn't ask for the chat's dev servers.
+
+Until a frame's site is approved, the frame is left out of what GAIA reads, and
+GAIA takes no picture of a page that shows it; the chat's dev servers need no
+approval for that. Fast and light leaves the frame out without saying so; open
+that site on its own to approve it. In the Python agent, `browser_snapshot` asks
+for the frame's site, and other tools leave the frame out and say so. A frame
+with no site of its own (a sandboxed or `data:` frame) is never read or acted in.
 
 In Fast and light, GAIA reads up to 4,000 characters of a page's text at a time.
 On a longer page, scrolling reads on from there, also in an app where only a

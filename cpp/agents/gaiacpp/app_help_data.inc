@@ -3637,12 +3637,15 @@ constexpr SectionEntry kSections[] = {
          "  GAIA is told only where it went.\n"
          "- **Frames from another site ask for that site.** GAIA can read, click and\n"
          "  type inside frames, including ones from another site, but a frame doesn't\n"
-         "  inherit the page's approval: before reading or acting in a frame from a\n"
-         "  site other than the page's own or the chat's dev servers, GAIA asks for that\n"
-         "  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n"
-         "  you approve it, the frame is left out of what GAIA reads, and GAIA takes no\n"
-         "  picture of a page that shows it. A sandboxed or `data:` frame has no site\n"
-         "  to approve, so GAIA never reads or acts in one.",
+         "  inherit the page's approval. In Fast and light, a click or typing in a frame\n"
+         "  from another site asks each time, dev servers included, with no\n"
+         "  **Always allow**, unless you already chose it for that site. The Python agent\n"
+         "  offers **Always allow** there and doesn't ask for the chat's dev servers.\n"
+         "  Until a frame's site is approved, the frame is left out of what GAIA reads,\n"
+         "  and GAIA takes no picture of a page that shows it; a dev server's frame needs\n"
+         "  no approval for that. Fast and light leaves the frame out without saying so;\n"
+         "  open that site on its own to approve it. A sandboxed or `data:` frame has no\n"
+         "  site to approve, so GAIA never reads or acts in one.",
      "",
      ""},
     {"agent_ui",

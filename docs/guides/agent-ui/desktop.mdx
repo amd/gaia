@@ -290,12 +290,15 @@ browser tool result says which browser answered.
   GAIA is told only where it went.
 - **Frames from another site ask for that site.** GAIA can read, click and
   type inside frames, including ones from another site, but a frame doesn't
-  inherit the page's approval: before reading or acting in a frame from a
-  site other than the page's own or the chat's dev servers, GAIA asks for that
-  site, with the same **Allow once**, **Always allow** and **Deny**. Until
-  you approve it, the frame is left out of what GAIA reads, and GAIA takes no
-  picture of a page that shows it. A sandboxed or `data:` frame has no site
-  to approve, so GAIA never reads or acts in one.
+  inherit the page's approval. In Fast and light, a click or typing in a frame
+  from another site asks each time, dev servers included, with no
+  **Always allow**, unless you already chose it for that site. The Python agent
+  offers **Always allow** there and doesn't ask for the chat's dev servers.
+  Until a frame's site is approved, the frame is left out of what GAIA reads,
+  and GAIA takes no picture of a page that shows it; a dev server's frame needs
+  no approval for that. Fast and light leaves the frame out without saying so;
+  open that site on its own to approve it. A sandboxed or `data:` frame has no
+  site to approve, so GAIA never reads or acts in one.
 
 </Accordion>
 

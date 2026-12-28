@@ -759,8 +759,8 @@ describe("agent ops", () => {
     const res = await host.agentEvaluate("chat-1", null, "(args) => ({ title: document.title })", { gen: 1 }, "all", ["http://localhost:5173"]);
     expect(wc.mainFrame.executeJavaScript).toHaveBeenCalledWith('((args) => ({ title: document.title }))({"gen":1})', false);
     expect(res.frames).toEqual([
-      { frameId: null, url: "", ok: true, value: { title: "App" } },
-      { frameId: "4:7", url: "http://localhost:5173/frame", ok: false, error: "cross-origin" },
+      { frameId: null, url: "", origin: null, ok: true, value: { title: "App" } },
+      { frameId: "4:7", url: "http://localhost:5173/frame", origin: "http://localhost:5173", ok: false, error: "cross-origin" },
     ]);
   });
 
