@@ -226,6 +226,15 @@ describe('a permission card shows what will run', () => {
         expect(card.textContent).not.toContain('\u202E');
     });
 
+    it('shows the wait folder before opening Details even without a warning', () => {
+        const card = show({
+            tool: 'wait_for_condition', title: 'Wait for the preview?',
+            toolArgs: { command: 'echo ready', working_directory: '/chat/preview' },
+        });
+        expect(card).toHaveTextContent('/chat/preview');
+        expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    });
+
     it('marks hidden characters in the details and the folder a command runs in', () => {
         const card = show({
             toolArgs: { command: 'dir', working_directory: 'C:\\w\\a\u200Bb', _risk_note: 'Not checked.' },

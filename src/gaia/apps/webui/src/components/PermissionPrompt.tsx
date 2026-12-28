@@ -457,9 +457,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const riskNote = !rawNote ? ''
         : forwarded ? riskNoteText(rawNote, t, (s) => markLtr(visibleStrict(s)))
         : riskNoteText(visibleText(rawNote, true), t);
-    // A web read runs in no folder, so its card names none.
-    const folder = riskNote && notification.tool !== 'fetch_page' && typeof args.working_directory === 'string'
-        ? args.working_directory : '';
+    // A wait can name its own folder even when there is no risk note.
+    const showFolder = notification.tool === 'wait_for_condition' || (riskNote && notification.tool !== 'fetch_page');
+    const folder = showFolder && typeof args.working_directory === 'string' ? args.working_directory : '';
     // Code is approved as written, so all of it is one click away, never only a summary.
     // A file is approved on its content too: the path alone does not say what runs.
     const script = shownScript(notification.tool, args);

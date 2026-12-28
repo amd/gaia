@@ -32,7 +32,7 @@ jest.mock('@/ui', () => {
             buttons[p.label] = p;
             return null;
         },
-        Disclosure: ({ children }: { children?: unknown }) => children ?? null,
+        Disclosure: ({ open, children }: { open: boolean; children?: unknown }) => open ? children : null,
         HScroll: Pass,
         Icon: () => null,
         Notice: ({ message }: { message: string }) => <RNText>{message}</RNText>,
@@ -91,6 +91,14 @@ describe('PermissionPrompt', () => {
         await mount(prompt({ tool: 'allow_path_access', toolArgs: { path: '/x', kind: 'folder' } }));
         expect(Object.keys(buttons).some((label) => label.startsWith('Always allow'))).toBe(false);
         expect(buttons['Allow for this chat']).toBeDefined();
+    });
+
+    it('shows the wait folder before opening Details even without a warning', async () => {
+        const { shown } = await mount(prompt({
+            tool: 'wait_for_condition',
+            toolArgs: { command: 'echo ready', working_directory: '/chat/preview' },
+        }));
+        expect(shown()).toContain('/chat/preview');
     });
 
     it('says how far an always for code reaches', async () => {

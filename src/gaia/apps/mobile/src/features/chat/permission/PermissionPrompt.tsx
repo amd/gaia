@@ -258,7 +258,8 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
     const detail = asked ? '' : summarize(prompt).text;
     const riskNote = typeof args._risk_note === 'string' && !asked ? args._risk_note : '';
     const outsidePath = outsideFolderPath(riskNote);
-    const folder = riskNote && typeof args.working_directory === 'string' ? args.working_directory : '';
+    const folder = (tool === 'wait_for_condition' || riskNote) && typeof args.working_directory === 'string'
+        ? args.working_directory : '';
     const code = typeof args.code === 'string' && args.code.trim() ? args.code : '';
     const exactText =
         typeof args._exact_text === 'string'
