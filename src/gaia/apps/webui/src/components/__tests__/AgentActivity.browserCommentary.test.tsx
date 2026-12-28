@@ -39,7 +39,7 @@ describe('browser pre-tool commentary', () => {
         ['browser_open', 'Opening page: example.com', /^Opened 1 page$/, 'Opened page: example.com'],
         ['browser_browse', 'Browsing pages: example.com', /^Browsed pages$/, 'Browsed pages: example.com'],
         ['browser_wait_for_login', 'Waiting for sign-in in browser', /^Paused for sign-in$/, 'Paused for sign-in'],
-        ['browser-pane/browser_screenshot', 'Taking screenshot', /^Used browser screenshot$/, 'Taking screenshot'],
+        ['browser-pane/browser_screenshot', 'Taking screenshot', /^Took a picture of the page$/, 'Taking screenshot'],
     ])('folds commentary before %s out of top-level notes and hides it when collapsed', (tool, narration, summaryPattern, rowText) => {
         const text = "I'll help you navigate to that page now.";
         const rows: ActivityRow[] = [
@@ -87,6 +87,18 @@ describe('browser pre-tool commentary', () => {
         expect(container.querySelector('.flow-note')).toBeNull();
         expect(screen.queryByText('Now let me browse the dashboard.')).toBeNull();
         expect(screen.queryByText('Checking current tab first.')).toBeNull();
+    });
+
+    it.each([
+        ['التقرير.pdf is ready.', 'ltr'],
+        ['**الجدول.xls** is ready.', 'ltr'],
+        ['الجدول.xls جاهز.', 'rtl'],
+        ['الجدول.xls', 'rtl'],
+    ])('reads the caption in a note starting with a filename: %s', (text, dir) => {
+        const rows = [commentary(1, text), toolCall(2, 'file_read', 'Reading file: config.yaml')];
+        const { container } = render(<AgentActivity steps={rows} isActive={false} />);
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
+        expect(container.querySelector('.flow-note')?.matches(':dir(' + dir + ')')).toBe(true);
     });
 
     it.each(['file_read', 'read_file'])('keeps non-browser commentary before web_search and %s as top-level notes', (readTool) => {

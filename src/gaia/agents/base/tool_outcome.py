@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, Optional, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 #: Statuses the agent loop treats as a failed call. ``denied`` is separate there:
 #: a refusal is not a bug to recover from.
@@ -24,6 +26,29 @@ FAILED_STATUSES: Tuple[str, ...] = ("error", "denied")
 #: Status of a call that ran and said no. Not a failure: the loop passes the
 #: result to the model as an ordinary answer, with no error-recovery prompt.
 REFUSED_STATUS = "refused"
+
+
+_changes: ContextVar[Optional[List[Tuple[str, bool]]]] = ContextVar(
+    "tool_changes", default=None
+)
+
+
+@contextmanager
+def watch_changes() -> Iterator[List[Tuple[str, bool]]]:
+    """Collect ``(what, sure)`` for each change made, or possibly made, in this block."""
+    seen: List[Tuple[str, bool]] = []
+    token = _changes.set(seen)
+    try:
+        yield seen
+    finally:
+        _changes.reset(token)
+
+
+def note_change(what: str, *, sure: bool = True) -> None:
+    """Record, for :func:`watch_changes`, that *what* was or may have been changed."""
+    seen = _changes.get()
+    if seen is not None:
+        seen.append((what, sure))
 
 
 def tool_refusal(message: str, **fields: Any) -> Dict[str, Any]:

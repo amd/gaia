@@ -893,15 +893,41 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
         {"Authorization", "Bearer " + disc->token},
         {"Content-Type", "application/json"},
     };
+    // Going back is a step on the page too; a step already done stays done whatever follows.
+    const bool acts = op == "act" || op == "navigate";
+    const Sent before = sent_;
+    if (acts && before == Sent::Nothing) sent_ = Sent::Maybe;
     try {
         HttpResponse res = client.post("/v1/" + op, body.dump(), headers, timeoutSec, connectTimeoutSec);
-        return res.body.empty() ? json::object() : json::parse(res.body);
+        json reply = res.body.empty() ? json::object() : json::parse(res.body);
+        // A batch reports only one outcome to Undo. A reply from the desktop
+        // can still say that it did not hear back from the page.
+        if (acts && reply.is_object() && !reply.empty() && !reply.value("uncertain", false)) sent_ = Sent::All;
+        return reply;
     } catch (const HttpCancelledError&) {
         throw;
     } catch (const HttpError& e) {
+        // The app turned it down, or was never asked; a server error or a lost reply says neither.
+        const bool refused = e.status() > 0 && e.status() < 500;
         const bool reached = e.transport() != TransportFailure::ConnectFailed && e.transport() != TransportFailure::BadAddress;
+        if (acts && (refused || !reached)) sent_ = before;
         throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e), e.status() == 0 && reached);
     }
+}
+
+json BrowserPaneSession::runStep(const std::function<json()>& step) {
+    sent_ = Sent::Nothing;
+    json out;
+    try {
+        out = step();
+    } catch (const std::exception& e) {
+        out = {{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
+    }
+    if (sent_ == Sent::Maybe) out["uncertain"] = true;
+    if (sent_ == Sent::All && out.value("status", "") == "error") out["acted"] = true;
+    // A batch reports the step it stopped at instead of failing.
+    if (sent_ == Sent::Nothing && out.contains("stopped_reason")) out["acted"] = false;
+    return out;
 }
 
 json BrowserPaneSession::postStep(const std::string& op, const json& body) const {
@@ -2281,6 +2307,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         {"total_steps", static_cast<int>(total)},
         {"steps", std::move(stepResults)},
     };
+    // A successful batch of only reads leaves nothing for Undo to report.
+    const auto& completed = out.at("steps");
+    if (std::all_of(completed.begin(), completed.end(), [](const json& step) {
+            return step.at("tool") == "snapshot" || step.at("tool") == "find";
+        })) out["acted"] = false;
     if (!stoppedReason.empty()) {
         out["stopped_reason"] = stoppedReason;
         out["stopped_at_step"] = stoppedAt;
@@ -2430,7 +2461,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
         };
         info.callback = [session](const json& args) -> json {
-            return session->click(args.at("ref").get<std::string>());
+            return session->runStep([&] { return session->click(args.at("ref").get<std::string>()); });
         };
         registry.registerTool(std::move(info));
     }
@@ -2457,9 +2488,10 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
         };
         info.callback = [session](const json& args) -> json {
-            return session->type(args.at("ref").get<std::string>(),
-                                 args.at("text").get<std::string>(),
-                                 args.value("press_enter", false));
+            return session->runStep([&] {
+                return session->type(args.at("ref").get<std::string>(), args.at("text").get<std::string>(),
+                                     args.value("press_enter", false));
+            });
         };
         registry.registerTool(std::move(info));
     }
@@ -2496,7 +2528,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 if (!item.is_string()) throw std::invalid_argument("each entry in paths must be a string.");
                 paths.push_back(item.get<std::string>());
             }
-            return session->upload(ref, paths);
+            return session->runStep([&] { return session->upload(ref, paths); });
         };
         registry.registerTool(std::move(info));
     }
@@ -2543,7 +2575,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         };
         info.policy = ToolPolicy::ALLOW;
         info.callback = [session, isOriginApproved](const json& args) -> json {
-            return session->batch(args.at("steps"), isOriginApproved);
+            return session->runStep([&] { return session->batch(args.at("steps"), isOriginApproved); });
         };
         registry.registerTool(std::move(info));
     }

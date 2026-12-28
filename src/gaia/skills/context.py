@@ -340,6 +340,7 @@ def check_write(path: str | os.PathLike, *, content_size: int = 0) -> Path:
         SkillPermissionError: outside the agent's allowed folders, a protected
             location, or the user declined.
     """
+    from gaia.agents.base.tool_outcome import note_change
     from gaia.agents.tools.path_access import write_access_error
 
     call = current()
@@ -352,6 +353,7 @@ def check_write(path: str | os.PathLike, *, content_size: int = 0) -> Path:
     evidence = getattr(call.agent, "_completion_evidence", None)
     if evidence is not None:
         evidence.expect_skill_write(str(resolved))
+    note_change(str(resolved))
     return resolved
 
 

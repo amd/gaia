@@ -607,7 +607,7 @@ def sample_value():
                         "made": {},
                     }
                     ok = (
-                        replies[0]["result"] == {"asks": False, "shown": {}}
+                        replies[0]["result"] == {"asks": False, "changes": False, "shown": {}}
                         and reply["result"] == expected
                     )
                 else:
