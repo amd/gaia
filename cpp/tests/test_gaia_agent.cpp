@@ -616,7 +616,19 @@ TEST(GaiaAgentTest, PythonPreflightDistinguishesEscapedSourceFromStringLiterals)
     EXPECT_FALSE(pythonEditProblem(req, "", "", true));
 }
 
+// The repair verifier uses a local-only profile. Its loopback mock needs a
+// catalog entry for the scripted model, including when testing a provider ID.
+static void describeLocalMockModel(bench::MockLlmServer& mock, const AgentConfig& config) {
+    const json model{{"id", config.modelId}, {"recipe", "llamacpp"}};
+    mock.setModelsList(json{{"data", json::array({model})}}.dump());
+}
+
 TEST(GaiaAgentTest, RepairRequestsKeepLocalPathsAndWorktreeMetadataOutOfEveryModelCall) {
+    Workdir profile;
+    const auto policy = profile.path / "policy.json";
+    ASSERT_TRUE((std::ofstream(policy) << R"({"network_policy":"local_ai_only"})").good());
+    testsupport::EnvGuard policyFile("GAIA_POLICY_FILE");
+    policyFile.set(policy.u8string());
     Workdir w;
     CwdGuard cwd(w.path);
     fs::create_directory("src");
@@ -637,6 +649,7 @@ TEST(GaiaAgentTest, RepairRequestsKeepLocalPathsAndWorktreeMetadataOutOfEveryMod
                                                       {"content", "AFTER = 2\n"}}, "write"));
     mock.pushResponse(answer("Added the example."));
     auto config = cfgFor(mock);
+    describeLocalMockModel(mock, config);
     config.maxSteps = 12;
     config.headless = true;
     auto options = optionsFor(w);
@@ -654,6 +667,7 @@ TEST(GaiaAgentTest, RepairRequestsKeepLocalPathsAndWorktreeMetadataOutOfEveryMod
     EXPECT_TRUE(fs::is_regular_file("src/added.py"));
     for (size_t i = 0; i < requests.size(); ++i) {
         SCOPED_TRACE(i);
+        EXPECT_EQ(requests[i].find(profile.path.filename().u8string()), std::string::npos);
         EXPECT_EQ(requests[i].find(w.path.filename().u8string()), std::string::npos);
         EXPECT_EQ(requests[i].find("hidden-checkout-7257"), std::string::npos);
         EXPECT_EQ(requests[i].find("hidden-profile-7257"), std::string::npos);
@@ -675,6 +689,7 @@ static void checkInboxBenchmarkSkill(bool expectedCopy) {
     mock.pushResponse(toolCallResponse("load_skill", {{"name", "inbox-triage"}}, "skill"));
     mock.pushResponse(answer("Five conversations."));
     auto config = cfgFor(mock);
+    describeLocalMockModel(mock, config);
     config.headless = true;
     auto options = optionsFor(w);
     options.inboxBenchmark = true;
@@ -8444,6 +8459,7 @@ TEST(GaiaAgentTest, EngineeringToolsVisibleOnlyOnEligibleDynamicChats) {
     auto cfg = cfgFor(mock);
     cfg.nativeToolCalls = NativeToolCalls::Always;
     cfg.modelId = "fireworks.deepseek-v4p1-flash-1214";
+    describeLocalMockModel(mock, cfg);
     auto options = optionsFor(w);
     options.desktop = true;
     options.webOff = false;
@@ -8451,7 +8467,9 @@ TEST(GaiaAgentTest, EngineeringToolsVisibleOnlyOnEligibleDynamicChats) {
     options.memory = false;
     GaiaAgent enabled(cfg, options);
     enabled.processQuery("Fix this issue in GAIA. The sidebar is clipped.");
-    const auto request = json::parse(mock.receivedBodies().back());
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 1u);
+    const auto request = json::parse(requests.front());
     const auto tools = toolNamesIn(request);
     for (const auto* name : {"start_gaia_fix", "gaia_fix_status", "start_gaia_self_test", "engineering_status"}) {
         EXPECT_TRUE(has(tools, name)) << name;
@@ -8459,7 +8477,9 @@ TEST(GaiaAgentTest, EngineeringToolsVisibleOnlyOnEligibleDynamicChats) {
     developer.set("0");
     GaiaAgent disabled(cfg, options);
     disabled.processQuery("Fix this issue in GAIA. The sidebar is clipped.");
-    const auto ordinary = toolNamesIn(json::parse(mock.receivedBodies().back()));
+    const auto after = mock.receivedBodies();
+    ASSERT_EQ(after.size(), 2u);
+    const auto ordinary = toolNamesIn(json::parse(after.back()));
     EXPECT_FALSE(has(ordinary, "start_gaia_fix"));
     EXPECT_TRUE(has(ordinary, "file_read"));
 }

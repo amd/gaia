@@ -95,6 +95,20 @@ def test_normal_env_configuration_and_child_tracking_are_allowed():
     assert "end_with_me.py" not in coder.brief("Fix a missing keyboard shortcut")
 
 
+def test_native_brief_prevents_long_test_names_without_exempting_source():
+    prompt = coder.brief("Fix the inbox skill routing and add C++ tests.")
+    assert "under 40 characters" in prompt
+    assert "MailService._email_call" not in prompt
+    retry = coder.brief("Fix an inbox issue.\n\nFor C++ use an existing suite.")
+    assert "MailService._email_call" in retry
+    assert "MailService._email_call" in coder.brief("Fix C++ and Python inbox tests.")
+    check_patch("TEST(EngineeringTools, PreservesScope) {")
+    name = "Synthetic" * 6
+    with pytest.raises(ValueError, match="private data") as caught:
+        check_patch(f"TEST(EngineeringTools, {name}) {{")
+    assert name not in str(caught.value)
+
+
 @pytest.mark.parametrize("area", ["inbox", "mail-read", "mail-thread", "mail-search"])
 def test_mail_repairs_use_a_fixture_without_contact_or_provider_details(area):
     task = Finding(area, "failed").task()

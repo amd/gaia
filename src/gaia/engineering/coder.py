@@ -130,6 +130,10 @@ def brief(problem: str) -> str:
     # account paths. Give the worker an alternative before it writes a patch.
     mail = ""
     lowered = problem.casefold()
+    # A native routing issue can mention the inbox. Only the task can select
+    # the language here. The generic correction instructions list all three.
+    request = lowered.partition("\n\n")[0]
+    native_only = "c++" in request and "python" not in request
     lifetime = ""
     if any(
         word in lowered
@@ -147,7 +151,7 @@ def brief(problem: str) -> str:
             "before checking phrases with ' '.join(text.split()). Match the actual "
             "wording including punctuation. Do not call a model or edit a connector. "
         )
-    elif "mail" in lowered or "inbox" in lowered:
+    elif not native_only and ("mail" in lowered or "inbox" in lowered):
         fixture = (
             "Use httpx.Client(transport=httpx.MockTransport(handler), trust_env=False) as client. "
             "For Gmail set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "
@@ -191,7 +195,9 @@ def brief(problem: str) -> str:
         "Only if the requested behavior directly contradicts an existing Python == assertion, "
         "update just the expected literal on the right. Protected self-tests and skill-only "
         "repairs allow no such edits. Avoid relying on network access. "
-        "For C++ append a new TEST to an existing cpp/tests/test_*.cpp suite. For UI add a .test.tsx regression. "
+        "For C++ append a new TEST to an existing cpp/tests/test_*.cpp suite. "
+        "Keep C++ test and helper names under 40 characters. The privacy check blocks long "
+        "unbroken tokens even in test names. For UI add a .test.tsx regression. "
         "The new regression must run on the unchanged source and fail an assertion, not fail to build or import. "
         "For a small change aim for 2 reads and 2 edits. Avoid unrelated exploration. "
         "Check assertions and literal error messages against the implementation before finishing. "
