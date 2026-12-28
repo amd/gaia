@@ -50,6 +50,27 @@ def test_allowlisted_host_plans_use_only_matching_test_files():
     )
 
 
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "assert True",
+        "pass",
+        "assert task.count >= 0",
+        "assert other.count == 0",
+        "assert task.count == False",
+        "assert task.count == 0 or True",
+        "return\n    assert task.count == 0",
+    ],
+)
+def test_a_behavior_change_cannot_remove_or_weaken_the_existing_test(replacement):
+    original = "def test_contract():\n    assert task.count == 1"
+    assert (
+        checks._contract(original)[0]
+        != checks._contract("def test_contract():\n    " + replacement)[0]
+    )
+    assert checks._contract(original)[0] == checks._contract(original[:-1] + "0")[0]
+
+
 def test_the_single_correction_uses_categories_not_test_output(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
     repairs = Repairs(EngineeringService(tmp_path / "jobs", developer_mode=True))

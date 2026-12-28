@@ -50,6 +50,13 @@ def _description(record: dict) -> tuple[str, str]:
             lines.append(f"- {suite} passed {passed} checks")
     if not lines:
         raise ValueError("Verification is missing")
+    changed = record.get("changed_expectations", 0)
+    if type(changed) is not int or not 0 <= changed < 1_000_000:
+        raise ValueError("Invalid verification record")
+    if changed:
+        lines.append(
+            f"- Existing expected values changed in {changed} assertions. Review the intended behavior."
+        )
     return (
         f"fix(gaia): correct {area} behavior",
         f"Updates {area} with a focused regression check. The reproduction uses synthetic data.\n\n"

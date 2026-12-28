@@ -89,7 +89,9 @@ def _sample(proc: subprocess.Popen, seen: Dict[int, psutil.Process]) -> None:
     """Add *proc*'s descendants now running to *seen*."""
     try:
         for child in psutil.Process(proc.pid).children(recursive=True):
-            seen.setdefault(child.pid, child)
+            # Long builds can reuse a pid for another compiler descendant.
+            # Retain the identity of the most recently observed child.
+            seen[child.pid] = child
     except psutil.Error:
         pass  # exited since: what was seen before is still killed
 
@@ -128,16 +130,37 @@ def _unspared(
 
 
 def _kill_seen(owner: int, seen: Dict[int, psutil.Process]) -> None:
+    signalled = []
     for child in seen.values():
-        with contextlib.suppress(psutil.Error):
+        try:
             child.kill()  # psutil checks the pid was not reused
-    _, alive = psutil.wait_procs(list(seen.values()), timeout=_REAP_S)
-    for child in alive:
-        log.error(
-            "process %s, started by pid %s, survived a kill; end it by hand",
-            child.pid,
-            owner,
-        )
+        except psutil.NoSuchProcess:
+            # Calling wait on this stale pid can open an unrelated process
+            # on Windows and fail an otherwise successful build.
+            continue
+        except psutil.Error as exc:
+            log.error("could not stop child %s of pid %s: %s", child.pid, owner, exc)
+            continue
+        signalled.append(child)
+    deadline = time.monotonic() + _REAP_S
+    for child in signalled:
+        try:
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.TimeoutExpired:
+            log.error(
+                "process %s, started by pid %s, survived a kill; end it by hand",
+                child.pid,
+                owner,
+            )
+        except psutil.Error as exc:
+            log.error(
+                "could not confirm exit of child %s of pid %s: %s",
+                child.pid,
+                owner,
+                exc,
+            )
 
 
 def taskkill_exe() -> str:

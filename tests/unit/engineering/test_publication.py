@@ -39,7 +39,7 @@ def managed(tmp_path, monkeypatch, request):
         (source / "tests/unit/test_fixture.py").write_text(
             "from pathlib import Path\n"
             "def test_compatibility():\n"
-            "    assert 'VALUE = 1' in Path('src/gaia/fixture.py').read_text()\n"
+            "    assert Path('src/gaia/fixture.py').read_text().strip() == 'VALUE = 1'\n"
         )
     (source / ".gitignore").write_text("scratch/\n")
     git(source, "init", "-b", "main")
@@ -153,6 +153,22 @@ def test_an_existing_suite_can_veto_a_green_new_regression(managed):
     result = checks.verify(m.repairs, m.key, snapshot.tree)
     assert result["status"] == "failed_checks" and result["verified"] is None
     assert result["checks"][0]["status"] == "no_tests"
+
+
+@pytest.mark.parametrize("managed", ["paired"], indirect=True)
+def test_literal_contract_update_is_proven_and_disclosed(managed):
+    m = managed
+    target = m.folder / "tests/unit/test_fixture.py"
+    target.write_text(target.read_text().replace("VALUE = 1", "VALUE = 2"))
+    snapshot = candidate.capture(m.repo, m.key, m.base)
+    m.repairs.save(m.repairs.get(m.key), revision=snapshot.tree)
+    result = checks.verify(m.repairs, m.key, snapshot.tree)
+    assert result["status"] == "verified"
+    assert result["changed_expectations"] == 1
+    assert result["checks"][-1] == dict(
+        suite="regression", status="passed", passed=2, failed=0
+    )
+    assert "1 assertion" in publication._description(result)[1]
 
 
 def test_unexpected_files_changes_and_links_cannot_pass_review(managed):

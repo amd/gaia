@@ -131,7 +131,9 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
     return Check("pytest", status, passed, failed)
 
 
-def build_native(folder: Path, env: dict, target: str) -> tuple[str, Path | None]:
+def build_native(
+    folder: Path, env: dict, target: str, cache: Path | None = None
+) -> tuple[str, Path | None]:
     if target not in ("tests_mock", "gaiacpp"):
         raise ValueError("Unknown native build target")
     cmake = shutil.which("cmake")
@@ -141,6 +143,13 @@ def build_native(folder: Path, env: dict, target: str) -> tuple[str, Path | None
     child = env.copy()
     if os.environ.get("VCPKG_ROOT"):
         child["VCPKG_ROOT"] = os.environ["VCPKG_ROOT"]
+    if cache is not None:
+        # Share only vcpkg's content-addressed packages across local checks
+        # and previews. Each source/build directory and profile stays fresh.
+        from gaia.engineering.store import private_directory
+
+        packages = private_directory(cache / "vcpkg")
+        child["VCPKG_DEFAULT_BINARY_CACHE"] = str(packages)
     configure = [
         cmake,
         "-S",
@@ -198,7 +207,9 @@ def build_native(folder: Path, env: dict, target: str) -> tuple[str, Path | None
     return ("passed", exe) if exe else ("build_failed", None)
 
 
-def native_tests(folder: Path, tests: list[str], env: dict) -> Check:
+def native_tests(
+    folder: Path, tests: list[str], env: dict, cache: Path | None = None
+) -> Check:
     suites = set()
     for path in tests:
         source = (folder / path).read_text(encoding="utf8")
@@ -209,7 +220,7 @@ def native_tests(folder: Path, tests: list[str], env: dict) -> Check:
         )
     if not suites:
         return Check("gtest", "no_tests")
-    status, exe = build_native(folder, env, "tests_mock")
+    status, exe = build_native(folder, env, "tests_mock", cache)
     if exe is None:
         return Check("gtest", status)
     report = Path(env["TMP"]) / "native.json"
@@ -295,6 +306,45 @@ def paired_tests(repo, candidate: Candidate) -> list[str]:
     )
 
 
+def _contract(source: str):
+    """Ignore only expected scalar values in equality checks, never their subject or operator."""
+    tree = ast.parse(source)
+    expected = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        test = node.test
+        if (
+            not isinstance(test, ast.Compare)
+            or len(test.ops) != 1
+            or not isinstance(test.ops[0], ast.Eq)
+            or not isinstance(
+                test.left, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)
+            )
+        ):
+            continue
+        value = test.comparators[0]
+        if isinstance(value, ast.Constant) and type(value.value) in (int, str, bool):
+            expected.append(value.value)
+            value.value = type(value.value).__name__
+    return ast.dump(tree), expected
+
+
+def _expectation_changes(repo, candidate, name):
+    """A changed contract must keep the entire original test logic intact."""
+
+    def read(revision):
+        return repo.git(
+            "--git-dir", str(repo.repo), "show", f"{revision}:{name}", raw=True
+        )
+
+    original, old_values = _contract(read(candidate.base))
+    patched, new_values = _contract(read(candidate.tree))
+    if original != patched:
+        raise ValueError("Preserve the original test and add a separate regression")
+    return sum(a != b for a, b in zip(old_values, new_values))
+
+
 def include_existing(repo, candidate, selected):
     """Preserve previous assertions and run companion suites even for new test files."""
     before = paired_tests(repo, candidate)
@@ -307,16 +357,19 @@ def include_existing(repo, candidate, selected):
             selected["vitest"].append(name[len(UI) :])
     for suite in ("pytest", "gtest", "vitest"):
         selected[suite] = list(dict.fromkeys(selected[suite]))
-    # New tests can be appended to a suite. Removing or replacing existing
-    # assertions is outside the scope of automatic repairs.
+    # Changing an actual behavior sometimes invalidates an old expected value.
+    # That edit is disclosed and still has to fail in the parent checkout.
+    updated = 0
     for section in re.split(r"^diff --git ", candidate.diff, flags=re.MULTILINE)[1:]:
         name = section.splitlines()[0].split(" b/", 1)[-1]
         if any(p.fullmatch(name) for p in (PYTEST, VITEST, GTEST)) and any(
             line.startswith("-") and line[1:].strip()
             for line in section.partition("\n@@ ")[2].splitlines()[1:]
         ):
-            raise ValueError("Existing tests must be preserved")
-    return before
+            if not PYTEST.fullmatch(name):
+                raise ValueError("Existing tests must be preserved")
+            updated += _expectation_changes(repo, candidate, name)
+    return before, updated
 
 
 def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
@@ -366,6 +419,7 @@ def verify(repairs, key: str, revision: str) -> dict:
             checks=[],
             scenes=[],
             paired=[],
+            changed_expectations=0,
         )
         repo = repairs.service.repository
         results = []
@@ -384,7 +438,9 @@ def verify(repairs, key: str, revision: str) -> dict:
                         if CASES[case] in candidate.files or not selected["pytest"]:
                             raise ValueError("Preserve the original failing suite")
                         selected["pytest"].append(CASES[case])
-                record["paired"] = include_existing(repo, candidate, selected)
+                record["paired"], record["changed_expectations"] = include_existing(
+                    repo, candidate, selected
+                )
             except ValueError:
                 results.append(Check("regression", "no_tests"))
             else:
@@ -405,7 +461,11 @@ def verify(repairs, key: str, revision: str) -> dict:
                             results.append(demonstrate(repo, candidate, regressions))
                     if selected["gtest"]:
                         repairs.require()
-                        results.append(native_tests(folder, selected["gtest"], env))
+                        results.append(
+                            native_tests(
+                                folder, selected["gtest"], env, repo.root / "tools"
+                            )
+                        )
                     if selected["ui"]:
                         from gaia.engineering.visual import assessments, check_ui
 

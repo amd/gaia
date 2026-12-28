@@ -101,9 +101,9 @@ def _preview_python(folder, env):
     return str(path)
 
 
-def _preview_agent(folder, env, paths):
+def _preview_agent(folder, env, paths, cache=None):
     if any(p.startswith("cpp/") for p in paths):
-        _, native = checks.build_native(folder, env, "gaiacpp")
+        _, native = checks.build_native(folder, env, "gaiacpp", cache)
         if not native:
             raise RuntimeError("Cannot build the preview agent")
     else:
@@ -239,7 +239,9 @@ class Preview:
                 require()
                 if any(p.startswith("cpp/") for p in candidate.files):
                     self._set("compiling")
-                native = _preview_agent(folder, env, candidate.files)
+                native = _preview_agent(
+                    folder, env, candidate.files, repo.root / "tools"
+                )
                 _verified(repairs, candidate.key, candidate.tree)
                 require()
                 self._set("starting")
