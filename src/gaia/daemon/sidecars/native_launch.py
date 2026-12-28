@@ -189,6 +189,29 @@ def launch_options(argv: Sequence[str]) -> Tuple[Dict[str, str], int]:
     return options, i
 
 
+def print_update_hint(argv: Sequence[str]) -> Optional[str]:
+    """Explain a rejected print command without retrying the prompt."""
+    from gaia.daemon.sidecars.errors import PlatformError
+
+    options, _ = launch_options(argv)
+    if "-p" not in options or "--deny-gated" not in options:
+        return None
+    binary = Path(argv[0])
+    try:
+        if "--deny-gated" in fetch.native_flagship_flags(binary):
+            return None
+    except (PlatformError, UnicodeDecodeError) as exc:
+        raise PlatformError(
+            f"could not check the installed gaiacpp options: {exc}"
+        ) from exc
+    return (
+        f"The gaiacpp at {binary} lacks --deny-gated, required for this run. "
+        "Update it with `gaia agent-program download` or point GAIA_GAIACPP_PATH "
+        "at a matching build. If your Python code passes binary=, change that path "
+        "or omit it."
+    )
+
+
 def _native_settings(
     options: Mapping[str, str], env: Mapping[str, str]
 ) -> Optional[dict]:

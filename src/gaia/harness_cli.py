@@ -503,35 +503,16 @@ def native_command(argv: Sequence[str]) -> Tuple[List[str], Dict[str, str]]:
         raise HarnessLaunchError(str(exc)) from exc
 
 
-def _explain_print_usage_error(argv: Sequence[str]) -> None:
-    """Only probe a rejected command. Never retry the prompt with fewer restrictions."""
-    from gaia.daemon.sidecars import fetch
+def _print_update_hint(argv: Sequence[str]) -> Optional[str]:
+    """A failed help probe must not replace the engine's own usage error."""
     from gaia.daemon.sidecars.errors import PlatformError
-    from gaia.daemon.sidecars.native_launch import launch_options
-    from gaia.print_mode import _emit_failure
+    from gaia.daemon.sidecars.native_launch import print_update_hint
 
-    options, _ = launch_options(argv)
-    if "-p" not in options or "--deny-gated" not in options:
-        return
-    binary = Path(argv[0])
     try:
-        if "--deny-gated" in fetch.native_flagship_flags(binary):
-            return
-    except (PlatformError, UnicodeDecodeError) as exc:
-        print(
-            f"gaia: could not check the installed gaiacpp options: {exc}",
-            file=sys.stderr,
-        )
-        return
-
-    # v0.28.2 exits at argument parsing, before it can print a JSON result.
-    _emit_failure(
-        options.get("--output-format", "text"),
-        f"The gaiacpp at {binary} lacks --deny-gated, required for this run. "
-        "Update it with `gaia agent-program download` or point GAIA_GAIACPP_PATH "
-        "at a matching build.",
-        code=2,
-    )
+        return print_update_hint(argv)
+    except PlatformError as exc:
+        print(f"gaia: {exc}", file=sys.stderr)
+        return None
 
 
 def run_program(argv: Sequence[str]) -> int:
@@ -542,10 +523,7 @@ def run_program(argv: Sequence[str]) -> int:
     except OSError as e:
         raise HarnessLaunchError(f"could not start {argv[0]}: {e}") from e
     try:
-        code = proc.wait()
-        if code == 2 and "--deny-gated" in argv:
-            _explain_print_usage_error(argv)
-        return code
+        return proc.wait()
     except KeyboardInterrupt:
         # Ctrl+C reached the child too; give it a moment to finish its own exit.
         try:
@@ -613,7 +591,11 @@ def run_print(args, harness: str) -> int:
                 print(f"⏳ gaia: {busy}", file=sys.stderr, flush=True)
             else:
                 vision = vision_reader_switch(args, reached or args.base_url)
-        return run_program(print_argv(binary, args, vision))
+        argv = print_argv(binary, args, vision)
+        code = run_program(argv)
+        if code == 2 and (hint := _print_update_hint(argv)):
+            return _emit_failure(output_format, hint, code=code)
+        return code
     except KeyboardInterrupt:
         return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")
     except (HarnessLaunchError, PrintModeError, ValueError) as e:
@@ -705,7 +687,10 @@ def run_chat(args) -> int:
             with Session(binary=binary, args=argv[1:]) as session:
                 session.list_tools()
             return 0
-        return run_program(argv)
+        code = run_program(argv)
+        if code == 2 and (hint := _print_update_hint(argv)):
+            print(f"❌ gaia: {hint}", file=sys.stderr)
+        return code
     except KeyboardInterrupt:
         return 130
     except (GaiacppError, HarnessLaunchError, PrintModeError, ValueError) as e:

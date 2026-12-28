@@ -177,7 +177,8 @@ def test_model_requests_match_step_by_step(tmp_path, surface, selected):
     assert _wire(seen["gaiacpp"]) == _wire(seen["gaiapy"])
 
 
-def test_previous_engine_usage_error_reaches_print_clients(tmp_path):
+@pytest.mark.parametrize("extra, code", [([], 2), (["--attempts", "2"], 1)])
+def test_previous_engine_usage_error_reaches_print_clients(tmp_path, extra, code):
     """v0.28.2 rejected the wrapper's new flag before emitting any JSON."""
     with packaged_world(tmp_path, "gaiapy") as world:
         world.gaiacpp = fixture_command(
@@ -201,10 +202,11 @@ sys.exit("unexpected command")
                 "gaiapy",
                 "--output-format",
                 "json",
+                *extra,
             ],
             PYTHONPATH=source_agent_path(world),
         )
-        assert done.returncode == 2, done.stderr
+        assert done.returncode == code, done.stderr
         result = json.loads(done.stdout)
         assert result["is_error"] and result["error_kind"] == "setup"
         assert "--deny-gated" in result["error"]

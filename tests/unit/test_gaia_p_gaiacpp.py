@@ -317,12 +317,11 @@ def test_supported_engine_keeps_its_own_result(
     "tail", [["--", "--deny-gated"], ["--model", "--deny-gated", "--", "hello"]]
 )
 def test_deny_gated_as_data_does_not_trigger_an_update_check(
-    monkeypatch, gaiacpp, started, tail
+    monkeypatch, gaiacpp, tail
 ):
-    started.code = 2
     flags = MagicMock()
     monkeypatch.setattr(fetch, "native_flagship_flags", flags)
-    assert harness_cli.run_program([str(gaiacpp), "-p", *tail]) == 2
+    assert harness_cli._print_update_hint([str(gaiacpp), "-p", *tail]) is None
     flags.assert_not_called()
 
 
@@ -838,6 +837,19 @@ def test_legacy_skip_permissions_keeps_folder_scope(monkeypatch, gaiacpp, starte
             "hi",
         ]
     ]
+
+
+def test_chat_query_update_hint_names_chat(monkeypatch, gaiacpp, started, capsys):
+    started.code = 2
+    flags = MagicMock(return_value={"--model"})
+    monkeypatch.setattr(fetch, "native_flagship_flags", flags)
+    assert _main(monkeypatch, ["chat", "--query", "hello"]) == 2
+    captured = capsys.readouterr()
+    assert "gaia: The gaiacpp" in captured.err
+    assert "gaia agent-program download" in captured.err
+    assert "gaia -p:" not in captured.err and not captured.out
+    assert len(started) == 1
+    flags.assert_called_once_with(gaiacpp)
 
 
 def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
