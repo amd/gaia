@@ -996,6 +996,14 @@ TEST(LearningRoutine, TheCurrentRequestTakesPriorityOverRecentRepeatedFixes) {
     probe(" You shouldn't change the default value. Fix the cutoff.", "Trace equality");
     probe(" It does not fill nulls.", "Check missing values", "valid = x.fillna(3)\n");
     probe(" Series.fillna changes the result.", "Check missing values", "valid = x.fillna(3)\n");
+    probe(" With skip_header, missing values change.", "Check missing values");
+    probe(" ignore_case loses the default value.", "Check missing values");
+    probe(" The ignore_index option has an off-by-one error.", "Trace equality");
+    probe(" never_cache leaves a cutoff error.", "Trace equality");
+    probe(" ignore_index is on. Leave the cutoff unchanged.", "");
+    probe(" Skip the default value and fix the cutoff.", "Trace equality");
+    probe(" Do not change ignore_index or the cutoff.", "");
+    probe(" Without rewriting the cutoff, fix the default value.", "Check missing values");
     probe(" Fix the UTC conversion for historical dates.", "");
     probe(" Fix the sorting order.", ""); // No relevant learned check.
     probe("\nRelated commit: Fix the boundary check (#123)", "Check missing values");

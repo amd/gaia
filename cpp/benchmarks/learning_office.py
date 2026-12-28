@@ -41,12 +41,15 @@ SUPPORTED = (
 )
 
 
-def tasks(source):
+RESEARCH = "kw-01-multihop-research"
+
+
+def tasks(source, *, research=False):
     public = json.loads(
         (source / "knowledgework/tasks.public.json").read_text(encoding="utf8")
     )
     rows = {r["id"]: r for r in public["tasks"]}
-    return {name: rows[name] for name in SUPPORTED}
+    return {name: rows[name] for name in ((RESEARCH,) if research else SUPPORTED)}
 
 
 def fingerprint(path):
@@ -81,11 +84,15 @@ class OfficeCase:
     surface = "project"
 
     def __init__(self, args, name, case, base):
-        if args.fixtures is None:
+        if name == RESEARCH:
+            if case["inputs"] or case.get("plant"):
+                raise ValueError("The research task never receives files")
+            self.surface = "public_research"
+        elif args.fixtures is None:
             raise ValueError("Supply a folder of public inputs")
         self.source = base / "original"
         self.source.mkdir()
-        if case["id"] != name or name not in SUPPORTED:
+        if case["id"] != name or name not in (*SUPPORTED, RESEARCH):
             raise ValueError("Unsupported public task")
         self.before = {}
         for item in case["inputs"]:

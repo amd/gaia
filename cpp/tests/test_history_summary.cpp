@@ -540,6 +540,159 @@ TEST(HistoryFolding, ATimeLimitCountsTheSummaryAndLeavesTimeToAnswer) {
     EXPECT_NE(rig.warnings[0].find("Couldn't summarize earlier messages"), std::string::npos) << rig.warnings[0];
 }
 
+TEST(HistoryFolding, ReopenedQwenChatFitsNumericTablesAndKeepsTheLatestRequestWhole) {
+    for (const auto& sample : std::vector<std::pair<bool, bool>>{{true, true}, {true, false}, {false, true}}) {
+        const bool qwen = sample.first;
+        const bool numeric = sample.second;
+        Rig rig([qwen](AgentConfig& cfg) {
+            if (qwen) cfg.modelId = "user.Qwen4-35B-A3B-GGUF";
+            cfg.historyCompaction = false;
+        });
+        std::vector<Message> history;
+        std::string csv;
+        for (int i = 0; i < 70; ++i) csv += "2026,12,28,14,57,1028,321,1850\n";
+        const std::string text = numeric ? csv : std::string(csv.size(), 'n');
+        for (int i = 0; i < 12; ++i) {
+            history.push_back(Message{MessageRole::USER, "Import batch " + std::to_string(i) + "\n" + text});
+            history.push_back(Message{MessageRole::ASSISTANT, "Checked " + std::to_string(i)});
+        }
+        rig.agent->setHistory(history);
+        const std::string question = "Use the new units and check batch 11 only.";
+        rig.mock.pushResponse(answer("Done"));
+        rig.turn(question);
+        ASSERT_EQ(rig.mock.receivedBodies().size(), 1u);
+        const auto body = json::parse(rig.mock.receivedBodies().front());
+        const auto& messages = body.at("messages");
+        ASSERT_EQ(messages.back().at("content"), question);
+        EXPECT_NE(messages.dump().find("Import batch 11"), std::string::npos);
+        EXPECT_EQ(messages.dump().find("Import batch 0") == std::string::npos, qwen && numeric);
+        EXPECT_EQ(messages.dump().find(hs::kHiddenTurnsNote) != std::string::npos, qwen && numeric);
+        if (qwen && numeric) EXPECT_LT(messages.dump().size(), 16000u);
+        EXPECT_EQ(summaryCalls(rig.mock), 0u);
+    }
+}
+
+TEST(HistoryFolding, ADiscardedTableCannotSetThePriceOfTheLatestExchangeOrViceVersa) {
+    for (bool numbersLast : {true, false}) {
+        Rig rig([](AgentConfig& cfg) {
+            cfg.modelId = "Qwen4-35B-A3B-GGUF";
+            cfg.historyCompaction = false;
+        });
+        const std::string old(18000, numbersLast ? 'a' : '9');
+        const std::string recent(numbersLast ? 6100 : 14000, numbersLast ? '9' : 'a');
+        std::vector<Message> prior{
+            Message{MessageRole::USER, "archive " + old}, Message{MessageRole::ASSISTANT, "archived"}};
+        if (numbersLast) {
+            prior.push_back(Message{MessageRole::USER, "previous " + recent});
+            prior.push_back(Message{MessageRole::ASSISTANT, "previous result"});
+        }
+        prior.push_back(Message{MessageRole::USER, "latest " + recent});
+        prior.push_back(Message{MessageRole::ASSISTANT, "latest result"});
+        rig.agent->setHistory(prior);
+        rig.mock.pushResponse(answer("Done"));
+        rig.turn("Check just the latest import.");
+        const auto calls = rig.mock.receivedBodies();
+        ASSERT_EQ(calls.size(), 1u);
+        EXPECT_EQ(calls[0].find("archived"), std::string::npos);
+        EXPECT_EQ(calls[0].find("previous result"), std::string::npos);
+        EXPECT_NE(calls[0].find("latest " + recent), std::string::npos);
+        EXPECT_NE(calls[0].find("latest result"), std::string::npos);
+    }
+}
+
+TEST(HistoryFolding, AShortChangingNoteDoesNotDisplaceAWholeExchange) {
+    std::string first;
+    for (const int note : {24, 188}) {
+        Rig rig([](AgentConfig& cfg) {
+            cfg.modelId = "Qwen4-35B-A3B-GGUF";
+            cfg.historyCompaction = false;
+        });
+        rig.agent->context = std::string(note, 'g');
+        std::vector<Message> prior;
+        for (int i = 0; i < 210; ++i) {
+            prior.push_back(Message{MessageRole::USER, std::string(118, 'a')});
+            prior.push_back(Message{MessageRole::ASSISTANT, "result " + std::to_string(i)});
+        }
+        rig.agent->setHistory(prior);
+        rig.mock.pushResponse(answer("Done"));
+        rig.turn("Verify.");
+        const auto body = json::parse(rig.mock.receivedBodies().back());
+        auto messages = body.at("messages");
+        ASSERT_NE(messages.back().at("content").get<std::string>().find(rig.agent->context), std::string::npos);
+        messages.erase(messages.end() - 1);
+        ASSERT_NE(messages.dump().find("result 209"), std::string::npos);
+        ASSERT_EQ(messages.dump().find("result 0"), std::string::npos);
+        if (first.empty()) first = messages.dump();
+        else EXPECT_TRUE(messages.dump() == first);
+    }
+}
+
+TEST(HistoryFolding, ATableAloneForcesACutWithoutDiscardingRecentProse) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.modelId = "Qwen4-35B-A3B-GGUF";
+        cfg.historyCompaction = false;
+    });
+    // All turns would fit as prose. Only the older table must go.
+    rig.agent->setHistory({
+        Message{MessageRole::USER, std::string(rig.sized(0.12).size(), '4')},
+        Message{MessageRole::ASSISTANT, "older table"},
+        Message{MessageRole::USER, rig.sized(0.16)},
+        Message{MessageRole::ASSISTANT, "requirements for this task"},
+        Message{MessageRole::USER, rig.sized(0.66)},
+        Message{MessageRole::ASSISTANT, "first draft"}});
+    rig.mock.pushResponse(answer("Done"));
+    rig.turn("Make the revision.");
+    const auto body = rig.mock.receivedBodies().back();
+    EXPECT_EQ(body.find("older table"), std::string::npos);
+    EXPECT_NE(body.find("requirements for this task"), std::string::npos);
+    EXPECT_NE(body.find("first draft"), std::string::npos);
+}
+
+TEST(HistoryFolding, ADiscardedNumberDoesNotChangeHowMuchRecentProseFits) {
+    for (const char old : {'a', '3'}) {
+        Rig rig([](AgentConfig& cfg) {
+            cfg.modelId = "Qwen4-35B-A3B-GGUF";
+            cfg.historyCompaction = false;
+        });
+        rig.agent->setHistory({
+            Message{MessageRole::USER, rig.sized(0.2)},
+            Message{MessageRole::ASSISTANT, "archive"},
+            Message{MessageRole::USER, std::string(118, old)},
+            Message{MessageRole::ASSISTANT, "old record"},
+            Message{MessageRole::USER, rig.sized(0.10)},
+            Message{MessageRole::ASSISTANT, "older check"},
+            Message{MessageRole::USER, rig.sized(0.16)},
+            Message{MessageRole::ASSISTANT, "middle check"},
+            Message{MessageRole::USER, rig.sized(0.66)},
+            Message{MessageRole::ASSISTANT, "recent check"}});
+        rig.mock.pushResponse(answer("Done"));
+        rig.turn("Verify.");
+        const auto body = rig.mock.receivedBodies().back();
+        EXPECT_NE(body.find("recent check"), std::string::npos);
+        EXPECT_EQ(body.find("middle check"), std::string::npos);
+        EXPECT_EQ(body.find("old record"), std::string::npos);
+    }
+}
+
+TEST(HistoryFolding, LargeNumericAnnotationsAreIncludedInTheWindow) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.modelId = "Qwen4-35B-A3B-GGUF";
+        cfg.historyCompaction = false;
+    });
+    rig.agent->context = std::string(9200, '2');
+    rig.agent->setHistory({
+        Message{MessageRole::USER, "Long ago " + std::string(9000, 'a')},
+        Message{MessageRole::ASSISTANT, "obsolete reply"},
+        Message{MessageRole::USER, "recent question"},
+        Message{MessageRole::ASSISTANT, "recent reply"}});
+    rig.mock.pushResponse(answer("Done"));
+    rig.turn("Continue.");
+    const auto body = rig.mock.receivedBodies().back();
+    EXPECT_EQ(body.find("obsolete reply"), std::string::npos);
+    EXPECT_NE(body.find("recent reply"), std::string::npos);
+    EXPECT_NE(body.find(rig.agent->context), std::string::npos);
+}
+
 TEST(HistoryFolding, OffMeansTheOldestTurnsAreDroppedAsBefore) {
     Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
     rig.turn("My locker code is 4719.");

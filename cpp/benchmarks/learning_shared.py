@@ -126,12 +126,15 @@ class Responder(BaseHTTPRequestHandler):
     def do_GET(self):
         self.reply({"data": [{"id": MODEL, "labels": ["tool-calling"]}]})
 
+    def respond(self, data):
+        return self.server.script.response(data["messages"])
+
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if "messages" not in data:
             self.reply({})
             return
-        msg = self.server.script.response(data["messages"])
+        msg = self.respond(data)
         usage = dict(
             prompt_tokens=5021,
             completion_tokens=40,

@@ -109,11 +109,11 @@ class Capture:
 
 
 @contextmanager
-def serving(port):
+def serving(port, *, handler=Responder):
     if port:
         yield f"http://127.0.0.1:{port}/v1", None
         return
-    with ThreadingHTTPServer(("127.0.0.1", 0), Responder) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         server.script = Capture()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

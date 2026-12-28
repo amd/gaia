@@ -928,7 +928,8 @@ private:
     /// Without a summary: drop the oldest turns until the rest fits `roomBytes`, before the request.
     /// `raw` is the history the turn began with, its first `rawOffset` messages already folded.
     void dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
-                               size_t rawOffset, double roomBytes, size_t& removed);
+                               size_t rawOffset, double roomBytes, size_t& removed,
+                               const std::vector<size_t>& extra = {});
 
     /// Say, once per conversation, that the oldest turns no longer reach the model.
     void tellHistoryDropped(int turns, long tokens);

@@ -48,6 +48,8 @@ ALLOWED = [
 def permissions(surface):
     if surface == "project":
         return list(ALLOWED)
+    if surface == "public_research":
+        return ["web_search", "web_fetch", "file_write"]
     reads = ["file_read", "list_files", "file_search"]
     if surface == "read":
         return reads
@@ -79,10 +81,16 @@ def main():
     )
 
     def allow(card):
-        # Only within the disposable no-network namespace. The user's home,
-        # projects and connectors are never mounted. Personal requests fail.
+        # The user's home, projects and connectors are never mounted.
+        # Only the opt-in public research question can access the web.
         name = card.get("action")
         ok = name in enabled and not card.get("needs_person")
+        if surface == "public_research" and name == "file_write":
+            ok = ok and card.get("args", {}).get("path") in {
+                "/project/research_answers.md",
+                "research_answers.md",
+                "./research_answers.md",
+            }
         approvals.append([name, bool(ok)])
         return bool(ok)
 

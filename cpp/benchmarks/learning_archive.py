@@ -30,10 +30,12 @@ def fingerprints(root):
     }
 
 
-def batches(root, rows=24):
+def batches(root, rows=24, *, source=None):
     if not 1 <= rows <= 48:
         raise ValueError("Expected between 1 and 48 records per batch")
-    for name in FILES:
+    if source is not None and source not in (*FILES, "airports.csv"):
+        raise ValueError("Unknown public data source")
+    for name in FILES if source is None else (source,):
         with (root / name).open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.reader(stream, strict=True)
             header = next(reader)

@@ -170,11 +170,11 @@ class EverydayCase:
 
 
 def run(args):
-    if args.suite == "office":
+    if args.suite in ("office", "research"):
         from learning_office import OfficeCase
         from learning_office import tasks as office_tasks
 
-        tasks = office_tasks(args.source)
+        tasks = office_tasks(args.source, research=args.suite == "research")
         case_type = OfficeCase
         archive = args.packet.with_suffix(".files")
         archive.mkdir()
@@ -239,7 +239,7 @@ def run(args):
                                 steps=args.steps,
                             )
                         tag = secrets.token_hex(10)
-                        if args.suite == "office":
+                        if args.suite in ("office", "research"):
                             changed, artifacts = case.observe(project, archive / tag)
                         else:
                             changed, artifacts = case.observe(project)
@@ -314,7 +314,10 @@ if __name__ == "__main__":
     parser.add_argument("--packet", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=18)
     parser.add_argument(
-        "--suite", choices=("everyday", "developer", "office"), default="everyday"
+        "--suite",
+        choices=("everyday", "developer", "office", "research"),
+        default="everyday",
+        help="research enables public web access for one file-free prompt. The other suites run offline.",
     )
     parser.add_argument("--fixtures", type=Path)
     parser.add_argument("--tools")

@@ -2817,6 +2817,36 @@ constexpr size_t kExcerptChars = 2000, kMinExcerptChars = 300;
 constexpr int kSummaryReplyHeadroom = 2048;
 constexpr int kSummaryTimeoutSeconds = 300;
 
+// Qwen4 splits digits individually. Keep a running surcharge in prose
+// bytes for each possible suffix so a discarded table cannot price later
+// prose, or vice versa. Only scan text that could fit even as prose.
+std::vector<size_t> qwenHistoryExtra(const std::vector<Message>& messages, size_t room, size_t frameBytes) {
+    std::vector<size_t> extra;
+    // Allow 128 tokens for the clock and a short reminder. Charge larger
+    // notes in full. Keeping this allowance steady preserves the same cut.
+    constexpr size_t kNoteBytes = 384;
+    size_t premium = frameBytes && frameBytes < kNoteBytes ? kNoteBytes - frameBytes : 0;
+    room -= (std::min)(premium, room);
+    for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+        const auto bytes = it->content.size() + 16;
+        if (bytes > room) break;
+        room -= bytes;
+        std::string_view text(it->content);
+        if (it == messages.rbegin() && frameBytes <= kNoteBytes && frameBytes <= text.size())
+            text.remove_suffix(frameBytes);
+        const size_t digits = std::count_if(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+        // One token per three bytes up to 1/8 digits. Interpolate to
+        // three times that cost for a message made entirely of digits.
+        if (digits * 8 > text.size()) premium += 2 * (digits * 8 - text.size()) / 7;
+        extra.push_back(premium);
+    }
+    return extra;
+}
+
+size_t suffixExtra(const std::vector<size_t>& extra, size_t count) {
+    return extra.empty() || !count ? 0 : extra[(std::min)(count, extra.size()) - 1];
+}
+
 size_t bytesBetween(const std::vector<Message>& messages, size_t from, size_t to) {
     return historyBytes(std::vector<Message>(messages.begin() + static_cast<std::ptrdiff_t>(from),
                                              messages.begin() + static_cast<std::ptrdiff_t>(to)));
@@ -2889,13 +2919,18 @@ bool noteHiddenTurns(std::vector<Message>& messages) {
 // Index of the oldest turn start kept whole so the turns from it cost at most `goalBytes`;
 // the newest turn is always kept, and nothing at or after `limit` is ever cut.
 size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>& starts, double goalBytes,
-                size_t limit) {
+                size_t limit, const std::vector<size_t>& extra = {}, double adjustedGoal = 0) {
     size_t keep = messages.size();
     double kept = 0;
     for (size_t t = starts.size(); t-- > 0;) {
         const size_t to = t + 1 < starts.size() ? starts[t + 1] : messages.size();
         const double cost = static_cast<double>(bytesBetween(messages, starts[t], to));
-        if (keep < messages.size() && kept + cost > goalBytes) break;
+        // Apply both limits to this suffix only. An older number that we
+        // discard must never buy more room for newer prose.
+        const double next = kept + cost;
+        const double base = next + (extra.empty() ? 0 : extra.front());
+        const double adjusted = next + suffixExtra(extra, messages.size() - starts[t]);
+        if (keep < messages.size() && (base > goalBytes || adjusted > (std::max)(goalBytes, adjustedGoal))) break;
         kept += cost;
         keep = starts[t];
     }
@@ -2951,8 +2986,10 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
 }
 
 void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
-                                  size_t rawOffset, double roomBytes, size_t& removed) {
-    if (static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+                                  size_t rawOffset, double roomBytes, size_t& removed,
+                                  const std::vector<size_t>& extra) {
+    const auto plainBytes = historyBytes(messages);
+    if (static_cast<double>(plainBytes + suffixExtra(extra, messages.size())) <= roomBytes) return;
     // A summary written for a larger window can fill a small one by itself.
     const size_t blockRoom = static_cast<size_t>((std::max)(roomBytes, 0.0) / 2);
     const std::string written = hs::blockOf(openingText(messages.front()));
@@ -2966,7 +3003,7 @@ void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnSt
             tellHistoryDropped(parts ? static_cast<int>(parts->requests.size()) : 1,
                                std::lround(static_cast<double>(written.size()) * cost));
         }
-        if (static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+        if (static_cast<double>(historyBytes(messages) + suffixExtra(extra, messages.size())) <= roomBytes) return;
     }
     if (turnStart == 0) return;
     size_t drop = 0;
@@ -2976,7 +3013,9 @@ void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnSt
         if (block.empty()) block = hs::shrinkBlock(failedPrefix_->block, blockRoom);
         // Cut where the last turn did while that still fits, so the prompt cache holds.
         const size_t same = failedPrefix_->drop - rawOffset;
-        if (static_cast<double>(bytesBetween(messages, same, messages.size()) + block.size()) <= roomBytes) drop = same;
+        const auto added = suffixExtra(extra, messages.size() - same);
+        if (static_cast<double>(bytesBetween(messages, same, messages.size()) + block.size() + added) <= roomBytes)
+            drop = same;
     }
     if (drop == 0) {
         std::vector<size_t> starts;
@@ -2984,7 +3023,14 @@ void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnSt
             if (startsTurn(messages[i])) starts.push_back(i);
         }
         const double left = (std::max)(0.0, roomBytes - static_cast<double>(block.size()));
-        drop = keepFrom(messages, starts, left * 3 / 4, turnStart);
+        // A table can force a cut even when all the text would fit as
+        // prose. In that case leave the usual fold margin. When the
+        // transcript itself is too long, keep the larger trimming margin.
+        const bool tableOnly = !extra.empty() && static_cast<double>(plainBytes + extra.front()) <= roomBytes;
+        const double target = left * (tableOnly ? kFoldFraction : 0.75);
+        drop = keepFrom(messages, starts, target, turnStart, extra, left * kFoldFraction);
+        // Leave the latest exchange visible if it fits the full budget.
+        if (!extra.empty() && drop == turnStart) drop = keepFrom(messages, starts, left, turnStart, extra);
     }
     if (drop == 0 || drop >= messages.size()) return;
     const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
@@ -4520,8 +4566,9 @@ std::string summarizeUserInput(const std::vector<Message>& userMessages) {
 
 // After the user's text: an app resends it without the note next turn, and a note in front would
 // make the model server read the whole message again.
-void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const std::string& context) {
-    if (context.empty()) return;
+// Return the number of bytes added to the last message's text.
+size_t frameTurnContext(std::vector<Message>& messages, size_t turnStart, const std::string& context) {
+    if (context.empty()) return 0;
     for (size_t i = messages.size(); i > turnStart; --i) {
         Message& m = messages[i - 1];
         if (m.role != MessageRole::USER) continue;
@@ -4533,11 +4580,12 @@ void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const st
             context + "\n[End GAIA Memory Context]";
         if (!m.parts) {
             m.content += fence;
-            return;
+            return i == messages.size() ? fence.size() : 0;
         }
         m.parts->push_back(ContentPart::makeText(fence));
-        return;
+        return 0;
     }
+    return 0;
 }
 
 using ToolCallWindow = std::deque<std::pair<std::string, json>>;
@@ -5473,7 +5521,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             break;
         }
     }
-    frameTurnContext(messages, turnStart, turnContext());
+    const size_t frameBytes = frameTurnContext(messages, turnStart, turnContext());
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // A hosted model has its provider's window, not a local one.
@@ -5509,6 +5557,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             budget = historyBudget(cfg, evictWindow, promptOverheadBytes);
         }
     }
+    std::vector<size_t> extra;
+    if (fitHistory && !cfg.historyCompaction && tokensPerByte_ <= 0 && history > static_cast<size_t>(budget) &&
+        modelIdsMatch(cfg.modelId, "Qwen4-35B-A3B-GGUF") &&
+        std::none_of(messages.begin(), messages.end(), isToolResultMessage)) {
+        extra = qwenHistoryExtra(messages, static_cast<size_t>(budget / perByte), frameBytes);
+        historyTokens += suffixExtra(extra, messages.size()) * perByte;
+    }
     if (carryReasoning) {
         // Fit the visible transcript first. The next fold, history drop or oversized
         // request must not be triggered solely by a previous reply's optional fields.
@@ -5518,7 +5573,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                          static_cast<double>(initialTokens(history, promptOverheadBytes) - room));
         if (excess > 0) {
             const size_t freed = shedReasoning(messages, static_cast<size_t>(std::ceil(excess / perByte)));
-            historyTokens = static_cast<double>(history - freed) * perByte;
+            historyTokens = static_cast<double>(history - freed + suffixExtra(extra, messages.size())) * perByte;
         }
     }
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
@@ -5530,11 +5585,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     if (cfg.historyCompaction) {
         foldsHistory = foldOlderTurns(messages, turnStart, cfg, evictWindow, promptOverheadBytes, removedFront);
-    } else if (fitHistory && historyTokens > budget && std::none_of(messages.begin(), messages.end(), isToolResultMessage)) {
-        // A new question can put a previously fitting conversation over
-        // budget. Keep tool histories intact for the result evictor below.
+    } else if (fitHistory && historyTokens > budget &&
+               std::none_of(messages.begin(), messages.end(), isToolResultMessage)) {
         const std::vector<Message> raw(messages.begin(), messages.begin() + turnStart);
-        dropTurnsThatDoNotFit(messages, turnStart, raw, 0, budget / perByte, removedFront);
+        dropTurnsThatDoNotFit(messages, turnStart, raw, 0, budget / perByte, removedFront, extra);
     }
     if (removedFront) onHistoryTrimmed(messages, turnStart);
     // A small local window can reserve half its tokens for a default reply.
@@ -5545,7 +5599,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                            baseCost + evictWindow / 8 > historyRoom(evictWindow, cfg.maxTokens);
     const bool crowded = automaticReply && baseCost + evictWindow / 8 > requestRoom(evictWindow, cfg.replyTokenLimit());
     if (!hostedAtStart && (borrowing || crowded) && cfg.replyTokenLimit() > kMinReplyRoom) {
-        const long left = evictWindow - initialTokens(historyBytes(messages), promptOverheadBytes);
+        const auto bytes = historyBytes(messages) + suffixExtra(extra, messages.size());
+        const long left = evictWindow - initialTokens(bytes, promptOverheadBytes);
         if (left < cfg.replyTokenLimit()) cfg.maxTokens = static_cast<int>((std::max)(kMinReplyRoom, left));
     }
     // The evictor keys results by position, so a shorter history needs a fresh index.

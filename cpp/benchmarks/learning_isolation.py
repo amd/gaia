@@ -141,6 +141,27 @@ def staged_project(project, base):
             child.rename(target)
 
 
+def public_research_args(project, home, prompt):
+    """The sole networked trial uses a fixed public question and no input files."""
+    import hashlib
+
+    expected = "f83fbd62bb00048ac515d0fd893e6719f1b3807759adf3eddc9d0508e7f41a9f"
+    if (
+        hashlib.sha256(prompt.encode()).hexdigest() != expected
+        or any(project.iterdir())
+        or any(home.iterdir())
+    ):
+        raise ValueError(
+            "Only the public v0.9.0 research prompt in empty folders can use the web"
+        )
+    # The worker enables web search, fetch and a single Markdown output.
+    # All code and document workloads keep their isolated network namespace.
+    args = ["--share-net"]
+    for name in ("/etc/resolv.conf", "/etc/ssl/certs"):
+        args += ["--ro-bind", name, name]
+    return args
+
+
 def agent_turn(
     binary,
     project,
@@ -188,6 +209,10 @@ def agent_turn(
         )
         receipt.touch()
         args = sandbox_args(tools=tools)
+        if surface == "public_research":
+            if tools or python_env or python_path:
+                raise ValueError("Do not mount tools for a public web task")
+            args += public_research_args(project, home, prompt)
         # The sandbox starts with an empty environment. Pass only the window
         # advertised by the selected model, never host configuration or paths.
         if window := os.environ.get("GAIA_BENCH_WINDOW"):

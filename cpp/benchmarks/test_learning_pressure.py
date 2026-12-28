@@ -50,6 +50,336 @@ from learning_public_data import digest, get
 
 
 class Pressure(unittest.TestCase):
+    def test_reopened_chat_preserves_current_question_last_batch_and_latest_preference(
+        self,
+    ):
+        from learning_archive import PYTHON
+        from learning_context import RESERVE, verify
+
+        prior = [
+            dict(role="user", content="old"),
+            dict(role="assistant", content="old answer"),
+            dict(role="user", content="most recent"),
+            dict(role="assistant", content=MARKER),
+        ]
+        current = dict(role="user", content=PYTHON + RULES["unittest"])
+        sent = [
+            dict(role="user", content="Earlier messages hidden. most recent"),
+            prior[-1],
+            current,
+        ]
+        at = verify(sent, prior, True, 16384 - RESERVE, 16384)
+        self.assertTrue(at["intact"] and at["correct"] and at["reserve"])
+        self.assertEqual(at["prior_replies"], 1)
+        over = verify(sent, prior, False, 16385, 16384)
+        self.assertFalse(over["correct"] or over["fits"] or over["reserve"])
+        for context in [[], prior[:2], prior[-2:-1], prior[-1:], [prior[0], prior[-1]]]:
+            res = verify([*context, current], prior, True, 16384, 16384)
+            self.assertFalse(res["intact"] or res["reserve"])
+            self.assertTrue(res["fits"])
+        for extra in [MARKER, RULES["pytest"]]:
+            changed = dict(role="user", content=current["content"] + extra)
+            self.assertFalse(
+                verify([*prior, changed], prior, True, 1, 16384)["correct"]
+            )
+        with self.assertRaisesRegex(ValueError, "question"):
+            verify(
+                [*prior, dict(role="user", content="changed")], prior, True, 1, 16384
+            )
+
+    def test_mixed_histories_can_select_only_named_public_inputs(self):
+        from learning_context import cases
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in FILES:
+                (root / name).write_text(
+                    "id,name\n" + ("42," + name + "\n") * 1000, encoding="utf8"
+                )
+            using = list(batches(root, 48, source=FILES[1]))
+            self.assertEqual({x[0] for x in using}, {FILES[1]})
+            with self.assertRaisesRegex(ValueError, "Unknown public"):
+                list(batches(root, source="../unknown.csv"))
+            mixed = [
+                (family, rows, hist)
+                for family, rows, hist in cases(root)
+                if " to " in family
+            ]
+            self.assertEqual(len(mixed), 96)
+            for family, size, history in mixed:
+                before, after = family.split(" to ")
+                self.assertIn(before, history[0][0]["content"])
+                self.assertIn(after, history[-1][0]["content"])
+                self.assertIn(size, (6, 31, 48))
+
+    def test_context_pairing_counts_each_payload_only_once(self):
+        from learning_context import distinct
+
+        batch = [(dict(content="ab"), dict(content="c"))]
+        changed = [(dict(content="a"), dict(content="bc"))]
+        with (
+            patch("learning_context.cases", return_value=[("first", 2, batch)]),
+            patch(
+                "learning_context.near_cutoff",
+                return_value=[("again", 3, batch), ("different", 4, changed)],
+            ),
+        ):
+            cases = list(distinct(None, True))
+            self.assertEqual([row[1] for row in cases], ["first", "different"])
+            self.assertEqual(list(distinct(None, False)), cases[:1])
+
+    def test_cache_prefix_ends_at_the_first_mismatch_even_if_later_text_agrees(self):
+        from learning_context import compare_prefix
+
+        self.assertEqual(
+            compare_prefix([4, 5, 6], [4, 1, 6, 7]),
+            dict(shared_tokens=1, changed_from_fresh=2, experienced_suffix=3),
+        )
+        self.assertEqual(compare_prefix([4, 5], [4, 5, 6])["experienced_suffix"], 1)
+        self.assertEqual(compare_prefix([4, 5], [4, 5])["shared_tokens"], 2)
+        self.assertEqual(compare_prefix([4, 5], [5, 4])["shared_tokens"], 0)
+
+    def test_context_comparison_rejects_duplicate_or_different_baselines(self):
+        from learning_context import MODEL, RESERVE, previous_run
+
+        header = dict(
+            type="manifest",
+            model=MODEL,
+            files={"a": "hash"},
+            window=16384,
+            reserve=RESERVE,
+            generation=False,
+            edges=True,
+            binary="old",
+        )
+        probe = dict(
+            type="probe",
+            input_sha256="h",
+            learning=True,
+            depth=4,
+            prior_replies=3,
+            input_tokens=14500,
+            passed=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "earlier.jsonl"
+
+            def read(*probes, window=16384):
+                rows = [header, *probes, dict(type="complete", requests=len(probes))]
+                path.write_text("\n".join(map(json.dumps, rows)), encoding="utf8")
+                return previous_run(path, header["files"], window, True)
+
+            pair = [probe, dict(probe, learning=False)]
+            self.assertEqual(read(*pair)[0][("h", True)], probe)
+            with self.assertRaises(ValueError):
+                read(probe, probe)
+            with self.assertRaises(ValueError):
+                read(*pair, window=8192)
+            with self.assertRaises(ValueError):
+                read(dict(probe, prior_replies=5))
+
+    def test_prefill_requires_a_single_slot_for_paired_generation(self):
+        from unittest.mock import patch
+
+        from learning_prefill import require_one_slot
+
+        with patch("learning_prefill.HTTPConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 200
+            for slots in ({}, {"total_slots": 2}, {"total_slots": 0}):
+                response.read.return_value = json.dumps(slots)
+                with self.assertRaisesRegex(ValueError, "single-slot"):
+                    require_one_slot(1)
+            response.read.return_value = json.dumps({"total_slots": 1})
+            require_one_slot(1)
+            connection.return_value.request.assert_called_with("GET", "/props")
+
+    def test_prefill_matches_once_within_sources_and_skips_oversized_inputs(self):
+        from learning_prefill import sample
+
+        ref = {}
+        for k, family, a, b, size, ok in [
+            ("a", "A", 3, 2, 314, True),
+            ("b", "A", 3, 2, 309, True),
+            ("c", "B", 3, 3, 314, True),
+            ("d", "A", 3, 3, 311, True),
+            ("e", "A", 4, 4, 315, True),
+            ("f", "A", 4, 3, 315, False),
+        ]:
+            for enabled, n in ((False, a), (True, b)):
+                ref[k, enabled] = dict(
+                    family=family,
+                    depth=6,
+                    prior_replies=n,
+                    input_tokens=size,
+                    passed=ok or not enabled,
+                )
+        self.assertEqual(
+            sample(ref),
+            [
+                ("a", True, True),
+                ("e", False, False),
+                ("b", True, False),
+                ("d", False, True),
+            ],
+        )
+        del ref["d", True]
+        with self.assertRaisesRegex(ValueError, "both settings"):
+            sample(ref)
+        del ref["d", False]
+        with self.assertRaisesRegex(ValueError, "same-source control"):
+            sample(ref)
+
+    def test_prefill_times_reasoning_and_never_treats_missing_cache_counts_as_zero(
+        self,
+    ):
+        import time
+
+        from learning_prefill import read_stream
+
+        def event(data):
+            return b"data: " + json.dumps(data).encode()
+
+        start = event(dict(choices=[dict(delta={"role": "assistant"})]))
+        thought = event(dict(choices=[dict(delta={"reasoning_content": "A"})]))
+        usage = dict(prompt_tokens=511, completion_tokens=1)
+        end = b"data: [DONE]"
+        stream = [
+            start,
+            thought,
+            event(dict(usage=usage, timings=dict(cache_n=461, prompt_n=50))),
+            end,
+        ]
+        r = read_stream(stream, time.perf_counter())
+        self.assertIsNotNone(r["first_delta_s"])
+        self.assertEqual((r["cached_tokens"], r["processed"]), (461, 50))
+        with self.assertRaisesRegex(ValueError, "Interrupted"):
+            read_stream(stream[:-1], time.perf_counter())
+        with self.assertRaisesRegex(ValueError, "one generated"):
+            read_stream([start, end], time.perf_counter())
+        empty = read_stream([start, event(dict(usage=usage)), end], time.perf_counter())
+        self.assertIsNone(empty["first_delta_s"])
+        self.assertIsNone(empty["cached_tokens"])
+
+    def test_reopened_chat_rejects_approval_requests_and_retries(self):
+        from learning_context import captured_request
+
+        single = [{"messages": ["request"]}]
+        self.assertEqual(captured_request({"failed": False}, single), single[0])
+        for result, requests in (
+            ({"unexpected_approvals": ["write"]}, single),
+            ({"failed": True}, single),
+            ({}, []),
+            ({}, single + single),
+        ):
+            with self.assertRaises(ValueError):
+                captured_request(result, requests)
+
+    def test_public_cutoff_chats_preserve_rows_and_include_each_ordered_transition(
+        self,
+    ):
+        from learning_context import CATALOG, distinct, public_batches
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_file = root / CATALOG[0]
+            csv_file.write_text("a,b\n1\n", encoding="cp1252")
+            with self.assertRaisesRegex(ValueError, "Ragged"):
+                list(public_batches(csv_file, 2))
+            with self.assertRaisesRegex(ValueError, "history budget"):
+                csv_file.write_text("a,b\n1," + "A" * 4000, encoding="cp1252")
+                list(public_batches(csv_file, 2))
+            for name in CATALOG[:-1]:
+                content = "id,location\n" + "".join(
+                    f'{i},"District, {name}"\n' for i in range(350)
+                )
+                (root / name).write_text(content, encoding="utf8")
+            (root / CATALOG[-1]).write_text(
+                json.dumps(
+                    dict(features=[{"type": "Feature", "id": i} for i in range(350)])
+                ),
+                encoding="utf8",
+            )
+            first = next(public_batches(csv_file, 2))
+            self.assertEqual(first[0], 2)
+            self.assertIn('"District, ', first[1])
+            data = list(distinct(root, False, records=True))
+            labels = {r[1] for r in data}
+            self.assertEqual(
+                labels,
+                set(CATALOG)
+                | {f"{a} to {b}" for a in CATALOG for b in CATALOG if a != b},
+            )
+            self.assertEqual(len(data), len({r[0] for r in data}))
+            for _, _, _, history in data:
+                for k, v in history:
+                    self.assertLessEqual(len(k["content"]), 4000)
+                    self.assertIn(MARKER, v["content"])
+
+    def test_airport_holdout_uses_only_the_new_input_and_distinct_serializations(self):
+        from learning_context import PYTHON, distinct, verify
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csvfile = root / "airports.csv"
+            csvfile.write_text("id,name\n1,missing\n", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                list(distinct(root, False, True))
+            csvfile.write_text(
+                "id,name\n" + "".join(f'{i},"A, B"\n' for i in range(900)),
+                encoding="utf8",
+            )
+            families = set()
+            keys = set()
+            for key, family, _, history in distinct(root, False, True):
+                self.assertNotIn(key, keys)
+                self.assertIn("A, B", history[0][0]["content"])
+                q, r = history[0]
+                self.assertIn(MARKER, r["content"])
+                note = dict(role="user", content=PYTHON + r["content"])
+                self.assertFalse(
+                    verify([q, r, note], [q, r], False, 1, 16384)["correct"]
+                )
+                keys.add(key)
+                families.add(family)
+            self.assertEqual(
+                families, {"airports-csv", "airports-table", "airports-jsonl"}
+            )
+
+    def test_public_web_mode_is_separate_from_offline_suites_and_private_projects(self):
+        from learning_isolation import public_research_args, sandbox_args
+        from learning_office import RESEARCH, SUPPORTED, tasks
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            here = root / "knowledgework"
+            here.mkdir()
+            grid = [dict(id=k) for k in (*SUPPORTED, RESEARCH)]
+            (here / "tasks.public.json").write_text(
+                json.dumps({"tasks": grid}), encoding="utf8"
+            )
+            self.assertNotIn(RESEARCH, tasks(root))
+            self.assertEqual(list(tasks(root, research=True)), [RESEARCH])
+            self.assertNotIn("--share-net", sandbox_args())
+            project, home = root / "work", root / "home"
+            project.mkdir()
+            home.mkdir()
+            with self.assertRaisesRegex(ValueError, "public"):
+                public_research_args(project, home, "A private or unrecognized task")
+            with patch("hashlib.sha256") as digest:
+                digest.return_value.hexdigest.return_value = (
+                    "f83fbd62bb00048ac515d0fd893e6719f1b3807759adf3eddc9d0508e7f41a9f"
+                )
+                self.assertIn(
+                    "--share-net", public_research_args(project, home, "fixture")
+                )
+                for folder in (project, home):
+                    existing = folder / "sample.txt"
+                    existing.write_text("private", encoding="utf8")
+                    with self.assertRaisesRegex(ValueError, "empty"):
+                        public_research_args(project, home, "fixture")
+                    existing.unlink()
+
     def test_initial_prompt_reuse_is_separate_from_whole_turn_cache_hits(self):
         from learning_transforms import cost
 

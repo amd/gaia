@@ -436,7 +436,6 @@ int namedChecks(const std::string& text) {
 std::optional<int> requestedChecks(const std::string& request) {
     auto subject = UserPractice::codingSubject(request);
     if (subject.empty()) return 0;
-    std::replace(subject.begin(), subject.end(), '_', ' ');
     // "It does not sort" describes a failure. "Do not sort" is a constraint.
     // Keep identifiers such as table.sort_values in the same clause.
     static const std::regex clause(
@@ -447,7 +446,11 @@ std::optional<int> requestedChecks(const std::string& request) {
     size_t start = 0;
     auto accept = [&](size_t end) {
         auto text = trimmed(subject.substr(start, end - start));
-        if (negative || text.rfind("not ", 0) == 0)
+        // Match directives before separating words in identifiers. In
+        // "skip_header loses empty values", skip_header is an option.
+        const bool excludedClause = negative || text.rfind("not ", 0) == 0;
+        std::replace(text.begin(), text.end(), '_', ' ');
+        if (excludedClause)
             excluded |= namedChecks(text);
         else
             wanted |= namedChecks(text);
@@ -459,6 +462,7 @@ std::optional<int> requestedChecks(const std::string& request) {
     }
     accept(subject.size());
     if (wanted || excluded) return wanted & ~excluded;
+    std::replace(subject.begin(), subject.end(), '_', ' ');
     // Allow generic file and test instructions, or one qualifier such
     // as "scoring". A longer, unrecognized description takes precedence.
     static const std::regex word(R"(\b[a-z][a-z0-9]{3,}\b)");
