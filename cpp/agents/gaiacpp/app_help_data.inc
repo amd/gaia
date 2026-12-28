@@ -3520,12 +3520,14 @@ constexpr SectionEntry kSections[] = {
          "  GAIA is told only where it went.\n"
          "- **Frames from another site ask for that site.** GAIA can read, click and\n"
          "  type inside frames, including ones from another site, but a frame doesn't\n"
-         "  inherit the page's approval: before reading or acting in a frame from a\n"
-         "  site other than the page's own or the chat's dev servers, GAIA asks for that\n"
-         "  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n"
-         "  you approve it, the frame is left out of what GAIA reads, and GAIA takes no\n"
-         "  picture of a page that shows it. A sandboxed or `data:` frame has no site\n"
-         "  to approve, so GAIA never reads or acts in one.",
+         "  inherit the page's approval. Before a click or typing in a frame from a site\n"
+         "  other than the page's own, GAIA asks for that site, with **Allow once** or\n"
+         "  **Deny**. That prompt has no **Always allow**, and a frame from one of the\n"
+         "  chat's dev servers asks too. It doesn't ask for a site you already chose\n"
+         "  **Always allow** for on a page of its own. Until its site is approved, the\n"
+         "  frame is left out of what GAIA reads, and GAIA takes no picture of a page\n"
+         "  that shows it; a dev server's frame needs no approval for that. A sandboxed\n"
+         "  or `data:` frame has no site to approve, so GAIA never reads or acts in one.",
      "",
      ""},
     {"agent_ui",

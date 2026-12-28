@@ -1749,6 +1749,7 @@ class PaneHost {
         try {
           const read = await this.raceDialog(tab, withTimeout(frame.executeJavaScript(code, false), EVAL_TIMEOUT_MS, "Reading the page"));
           if (read.dialog) throw this.dialogError(read.dialog, allowedOrigins);
+          if (frame !== main && frameOriginOf(frame) !== origin) throw new Error("Not read: the frame moved to another site while GAIA was reading it.");
           results.push({ frameId, url: frame.url, origin, ok: true, value: read.value });
         } catch (err) {
           if (err instanceof BridgeError && err.code === "dialog_open") throw err;
