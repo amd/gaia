@@ -140,6 +140,63 @@
     from { opacity: 0; translate: 0 -5px; }
 }
 
+.sb-work-entry { display: flex; align-items: stretch; }
+.sb-work-entry > .sb-nav-item { flex: 1; min-width: 0; }
+.sb.is-collapsed .sb-work-entry { flex-direction: column; }
+
+/* A folded slip for explicit follow-ups. The rest of the row always
+   opens My work. Keep both targets usable when the rail is collapsed. */
+.sb-follow {
+    flex: none;
+    min-width: 38px;
+    min-height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-lg);
+}
+.sb-follow:hover { background: var(--tint-hover); }
+.sb-follow > span {
+    position: relative;
+    display: block;
+    min-width: 21px;
+    padding: 3px 6px;
+    line-height: 1.35;
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    color: var(--text-primary);
+    border: 1px solid var(--accent-light);
+    border-radius: 3px;
+    background: var(--accent-dim);
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+    transform: rotate(4deg);
+}
+.sb-follow > span:dir(rtl) {
+    clip-path: polygon(6px 0, 100% 0, 100% 100%, 0 100%, 0 6px);
+}
+.sb-follow > span::after {
+    content: '';
+    position: absolute;
+    inset-inline-end: -1px;
+    top: -1px;
+    width: 6px;
+    height: 6px;
+    background: var(--accent-solid);
+    border-end-start-radius: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .sb-follow > span {
+        transition: transform var(--duration) var(--ease);
+        animation: sb-follow-return var(--duration-spring) var(--ease) backwards;
+    }
+    .sb-follow:is(:hover, :focus-visible) > span { transform: translateY(-2px); }
+    .sb-follow:active > span { transform: scale(.93); }
+}
+@keyframes sb-follow-return {
+    from { opacity: 0; transform: translateY(-6px) rotate(-8deg); }
+    62% { transform: translateY(2px) rotate(7deg); }
+}
+
 .sb-nav-item {
     display: flex;
     align-items: center;

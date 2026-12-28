@@ -139,6 +139,7 @@ test('a family file never flashes while the first chat list is late', async ({ p
     sessions.release();
     await expect(face(page, 'Volunteer list')).toBeVisible();
     await expect(page.locator('.day-desk')).not.toContainText(/School forms|Private planning/);
+    await expect(page.locator('.sb-follow')).toHaveCount(0);
     expect(app.issues).toEqual([]);
 });
 
@@ -661,5 +662,49 @@ test('tomorrow hides a pinned chat even when an active project also uses it', as
     await panel.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(face(page, project.name)).toBeVisible();
     await expect(face(page, chats[0].title)).toHaveCount(0);
+    expect(app.issues).toEqual([]);
+});
+
+test('a requested follow-up is reachable while writing even with personal cards off and the sidebar folded', async ({ page }) => {
+    const chats = [chat(0, 'Competition signup')];
+    const watch = { id: chats[0].id, kind: 'chat' as const, note: 'Get a race number', due: NOW.valueOf() - day,
+        seen: '2/', paused: false, shelved: true };
+    const app = await desktop(page, { memory: false, chats, desk: { ...empty(), mode: 'hidden', watches: [watch] } });
+    const draft = 'Can you draft a packing list?';
+    await composer(page).fill(draft);
+    await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
+    const shortcut = page.getByRole('button', { name: 'Follow-ups to review (1)' });
+    await expect(shortcut).toBeVisible();
+    await expect(shortcut).toHaveText('1');
+    await expect(shortcut).not.toContainText(watch.note);
+    await shortcut.press('Enter');
+    const panel = pane(page);
+    await panel.getByRole('button', { name: /Competition signup/ }).click();
+    await expect(panel.locator('.work-follow-note')).toHaveText(watch.note);
+    await panel.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(panel).toContainText('Reminder completed');
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(composer(page)).toHaveValue(draft);
+    await expect(shortcut).toHaveCount(0);
+    expect(app.issues).toEqual([]);
+});
+
+test('a library watch checks for a re-index on return without a scheduled job', async ({ page }) => {
+    const report = file('monthly', 'Fees.pdf', 'Accounts');
+    const watch = { kind: 'document' as const, id: report.id, due: null, seen: [report.indexed_at, 'complete', report.file_size].join('/'),
+        note: 'Any update to the fees?', paused: false, shelved: false };
+    const app = await desktop(page, { docs: [report], desk: { ...empty(), watches: [watch] } });
+    await expect(face(page, report.filename)).toBeVisible();
+    await expect(page.locator('.sb-follow')).toHaveCount(0);
+    app.docs[0] = { ...report, file_size: 9854 };
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await expect(page.locator('.day-paper[data-reason=changed]')).toContainText(report.filename);
+    await page.getByRole('button', { name: 'Follow-ups to review (1)' }).click();
+    const panel = pane(page);
+    await panel.getByRole('button', { name: /Fees.pdf/ }).click();
+    await expect(panel).toContainText(watch.note);
+    await panel.getByRole('button', { name: 'Mark reviewed' }).click();
+    await expect(panel).toContainText('keep watching');
+    expect(app.desk.watches).toMatchObject([{ seen: [report.indexed_at, 'complete', 9854].join('/') }]);
     expect(app.issues).toEqual([]);
 });

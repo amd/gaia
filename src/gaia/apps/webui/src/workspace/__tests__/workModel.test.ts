@@ -10,7 +10,7 @@ import { groupCreations } from '../Creations';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
 import {
-    DAY, changedLink, changedLinks, completedKey, folderOf, observed, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
+    DAY, changedLink, changedLinks, completedKey, folderOf, observed, readyFollowUps, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
     type Activity, type Source, type Sources,
 } from '../workModel';
 
@@ -227,6 +227,19 @@ describe('follow-up state and project lifecycle', () => {
         expect(withWatch(desk, timed).watches).toHaveLength(0);
     });
 
+    it('only shows actionable, public follow-ups outside the folder', () => {
+        const due = { ...wake, due: now };
+        const privateFiles = workSources([chat('alpha'), chat('s', { private: true, document_ids: ['beta'] })],
+            [file('beta')], [], [project]);
+        const watches = [due, follow(initial, project.links[1], { due: now }),
+            follow(initial, project.links[0], { due: now, paused: true })];
+        const desk = { ...home, watches };
+        expect(readyFollowUps(desk, initial, now - 1)).toBe(0);
+        expect(readyFollowUps(desk, initial, now)).toBe(2);
+        expect(readyFollowUps(desk, privateFiles, now)).toBe(0);
+        expect(readyFollowUps(desk, workSources([chat('alpha')], [], [], [project]), now)).toBe(0);
+    });
+
     it('keeps an explicit snooze even when another project is active, unless an answer is needed', () => {
         const chats = [chat('alpha', { pinned: true })];
         const second = { ...project, id: 'second', archived: true };
@@ -284,6 +297,8 @@ describe('finding outputs by their actual origin', () => {
         ['Climbing in Index', 'climb'], ['Ski weekend', 'ski'], ['Expenses', 'invoice'], ['Plan the school trip', 'family'],
         ['Website launch', 'code'], ['PR #123', 'code'], ['Design sprint', 'product'],
         ['Q3.pptx', 'deck'], ['table.csv', 'data-analysis'], ['Rezept', 'cards.try.recipe'],
+        ['Quarterly plan', 'planner'], ['Supplier quotes', 'shop'], ['Opening party', 'celebration'],
+        ['Political party', 'conversation'], ['Unit tests for inventory', 'code'], ['Project meeting', 'planner'],
         ['Grocery checkout', 'conversation'], ['Flu test', 'conversation'], ['فاتورة', 'invoice'],
     ])('uses a relevant print for %s', (title, art) => expect(topic(title)).toBe(art));
 });

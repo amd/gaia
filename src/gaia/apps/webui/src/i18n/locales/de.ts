@@ -280,6 +280,8 @@ const messages: Messages = {
     'work.watchDue': 'Du wolltest das noch einmal sehen.',
     'work.watchReviewAll': 'Alle {count} als geprüft markieren',
     'work.watchMany': 'Mehrere verknüpfte Quellen haben sich geändert.',
+    'work.readyReviews': 'Offene Nachverfolgungen ({count})',
+    'work.sourceChanges': '{count} Quellen geändert',
     'sidebar.memory': 'Gedächtnis',
     'sidebar.usage': 'Nutzung',
     'sidebar.schedules': 'Geplant',

@@ -280,6 +280,8 @@ const messages: Messages = {
     'work.watchDue': 'Você pediu para ver isso de novo.',
     'work.watchReviewAll': 'Marcar os {count} como revisados',
     'work.watchMany': 'Várias fontes vinculadas mudaram.',
+    'work.readyReviews': 'Acompanhamentos para revisar ({count})',
+    'work.sourceChanges': '{count} fontes mudaram',
     'sidebar.memory': 'Memória',
     'sidebar.schedules': 'Agendadas',
     'sidebar.documents': 'Documentos',

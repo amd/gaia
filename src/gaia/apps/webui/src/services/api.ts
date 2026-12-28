@@ -744,8 +744,8 @@ export function attachToRun(
 
 // -- Documents -----------------------------------------------------------------
 
-export async function listDocuments(): Promise<{ documents: Document[]; total: number; total_size_bytes: number; total_chunks: number }> {
-    return apiFetch('GET', '/documents');
+export async function listDocuments(signal?: AbortSignal): Promise<{ documents: Document[]; total: number; total_size_bytes: number; total_chunks: number }> {
+    return apiFetch('GET', '/documents', undefined, undefined, signal);
 }
 
 export async function uploadDocumentByPath(filepath: string): Promise<Document> {

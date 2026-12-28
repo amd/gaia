@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useWorkStore } from '../stores/workStore';
+import { useSources, useWorkTime } from '../workspace/useWork';
+import { readyFollowUps } from '../workspace/workModel';
 import { useChatStore } from '../stores/chatStore';
 import { ChatIcon, useIconArrival } from './ChatIcon';
 import { IconPicker } from './IconPicker';
@@ -374,6 +376,20 @@ const SessionRow = memo(function SessionRow({ session, active, hasDraft, phone, 
         </li>
     );
 });
+
+function FollowUpShortcut({ onOpen }: { onOpen: () => void }) {
+    const t = useT();
+    const desk = useWorkStore(s => s.desk);
+    const index = useSources();
+    const now = useWorkTime(desk);
+    const count = useMemo(() => desk && readyFollowUps(desk, index, now), [desk, index, now]);
+    if (!count) return null;
+    const label = t('work.readyReviews', { count });
+    return <button type="button" className="sb-follow" aria-label={label} title={label}
+        onClick={onOpen}>
+        <span key={count} aria-hidden="true">{count}</span>
+    </button>;
+}
 
 export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tunnelActive }: SidebarProps) {
     // Shown whenever paired devices can reach this PC, so the open port is never a secret.
@@ -804,6 +820,9 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
 
     const readingDocs = useChatStore((s) => s.documents.some((d) => isIndexing(d.indexing_status)));
 
+    const watching = useWorkStore(s => s.sessionsReady && !s.problem && !!s.desk?.watches.length);
+    const privateDraft = useChatStore(s => s.draftPrivate);
+    const followUps = watching && !privateDraft && !sessions.find(s => s.id === currentSessionId)?.private;
     const workOpen = useWorkStore((s) => !!s.request);
     const workAvailable = useWorkStore((s) => !s.unavailable);
     const everyday = [
@@ -905,7 +924,15 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
                     {!isCollapsed && newChatDraft && <span className="sb-draft" title={t('row.draft')} aria-hidden="true">{t.bare('row.draft')}</span>}
                 </button>
-                {everyday.map(navItem)}
+                {everyday.map(item => item.key !== 'my-work' ? navItem(item) : (
+                    <div key={item.key} className="sb-work-entry">
+                        {navItem(item)}
+                        {followUps && <FollowUpShortcut onOpen={() => {
+                            useWorkStore.getState().open({ tab: 'watching' });
+                            closeOnMobile();
+                        }} />}
+                    </div>
+                ))}
                 {!isCollapsed && (
                     <button type="button" className="sb-nav-item sb-tools-toggle" aria-expanded={showTools} onClick={(event) => toggleTools(event.currentTarget)}>
                         <LayoutGrid size={18} aria-hidden="true" />

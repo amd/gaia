@@ -6,6 +6,50 @@ import { StarterPrint } from '../components/StarterPrint';
 /** Inks come from the same print set as the starter examples. */
 function subject(name: string) {
     switch (name) {
+        case 'planner': return <>
+                <path opacity=".13" d="M0 92V46L117 0h112L72 92Zm116 0L266 11v81Z"/>
+                <path d="M29 92 98 17l105 55 24 20Z" opacity=".25"/>
+                <g transform="rotate(-7 120 47)">
+                    <rect x="74" y="17" width="97" height="62" rx="5" fill="var(--print-ivory)"/>
+                    <path d="M74 32V17h97v15Z"/>
+                    <path stroke="currentColor" strokeWidth="5" strokeLinecap="round" d="M88 11v11m24-11v11m23-11v11m21-11v11"/>
+                    <path opacity=".54" stroke="currentColor" strokeWidth="6" strokeDasharray="9 6" d="M84 44h73M84 56h73M84 68h42"/>
+                    <circle r="7" cx="118" cy="56" fill="none" className="ink-stroke" pathLength="1"
+                        strokeWidth="3" stroke="var(--print-honey)"/>
+                </g>
+                <circle cx="173" cy="59" r="26"/>
+                <circle cx="173" cy="59" r="21" fill="var(--print-sun)"/>
+                <path d="M173 43v16l12 5" stroke="currentColor" strokeWidth="3" fill="none" strokeLinecap="round"/>
+                <path d="M201 34l9-10m-4 18 12-3" fill="none" stroke="currentColor" strokeWidth="2"/>
+            </>;
+        case 'shop': return <>
+                <circle cx="47" cy="31" r="19" fill="var(--print-sun)"/>
+                <path opacity=".16" d="M0 39h58v43h11V7h38v75h77V28h26v18h56v46H0Z"/>
+                <path opacity=".35" d="M0 78h266v14H0Z"/>
+                <path d="M77 27h111v53H77Z"/>
+                <path d="M84 41h57v30H84Zm65 0h30v39h-30Z" fill="var(--print-ivory)"/>
+                <path d="M93 70v-9h19v9m6 0V54h15v16m19-4v-3h6v3Z"/>
+                <path d="M97 61V49h13v12m9-7h13v3h-13Z" fill="var(--print-honey)"/>
+                <path d="m70 32 10-19h104l10 19q0 13-15.5 5-7 8-15.5 0-7 8-15.5 0-7 8-15.5 0-7 8-15.5 0-7 8-15.5 0-7 8-15.5 0Q70 45 70 32"/>
+                <path fill="var(--print-ivory)" d="m70 32 10-19h13l-7.5 19c0 13-15.5 13-15.5 0m31 0 5-19h13l-2.5 19c0 13-15.5 13-15.5 0m31 0V13h13l2.5 19c0 13-15.5 13-15.5 0m31 0-5-19h13l7.5 19c0 13-15.5 13-15.5 0"/>
+                <path className="ink-lift" d="m155 53 19-2 1 10-19 2Z" fill="var(--print-honey)"/>
+                <path d="M58 64h23v16H58Zm-9 16h142v4H45Z"/>
+                <path d="M67 64h5v9h-5Z" fill="var(--print-honey)"/>
+                <path d="M197 61q-17-25 4-18 12-13 13 4 20 18-7 17v17h-4V62Z"/>
+            </>;
+        case 'celebration': return <>
+                <path opacity=".14" d="M0 0h68l65 88-120-38H0Zm175 92 62-92h29v72Z"/>
+                <path d="M0 0q135 53 266 0" fill="none" stroke="currentColor" strokeWidth="2"/>
+                <path d="m30 10 18 5-13 13zm55 13 17 2-10 15zm56 3 17-1-7 16zm57-5 17-3-5 16z"/>
+                <path d="m58 19 17 3-11 14zm55 7h17l-9 15zm56-1 17-2-6 16z" fill="var(--print-honey)"/>
+                <path d="M0 80q118-7 266-1v13H0Z" opacity=".4"/>
+                <path d="M105 81V62q0-9 10-9h48q9 0 9 9v19ZM90 81h96v5H90Z"/>
+                <path d="M139 55V40" stroke="currentColor" strokeWidth="4"/>
+                <path d="M91 81h95v4H91zm14-19q0-9 10-9h48q9 0 9 9-6 10-13 0-7 10-13 0-6 10-13 0-7 10-13 0-8 10-15 0Z" fill="var(--print-ivory)"/>
+                <path fill="var(--print-honey)" d="M105 72h67v4h-67Z"/>
+                <path className="ink-lift" fill="var(--print-sun)" d="M139 29c-17 13 10 19 0 0"/>
+                <path d="m78 63 7 5m104-15 9-8M83 49l8 8m109 9 9 3" fill="none" stroke="currentColor" strokeWidth="3"/>
+            </>;
         case 'climb': return <>
                 <circle fill="var(--print-sun)" cx="64" cy="32" r="21"/>
                 <path opacity=".17" d="M0 44 34 33l36 18 51-14 67 17 78-19v57H0Z"/>

@@ -283,6 +283,8 @@ const messages: Messages = {
     'work.watchDue': 'طلبت أن ترى هذا مجددًا.',
     'work.watchReviewAll': 'تحديد الكل كمراجَع ({count})',
     'work.watchMany': 'تغيّرت عدة مصادر مرتبطة.',
+    'work.readyReviews': 'متابعات للمراجعة ({count})',
+    'work.sourceChanges': 'مصادر تغيّرت ({count})',
     'sidebar.memory': 'الذاكرة',
     'sidebar.usage': 'الاستخدام',
     'sidebar.schedules': 'المجدولة',

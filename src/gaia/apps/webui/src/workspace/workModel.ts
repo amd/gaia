@@ -9,7 +9,7 @@ import type { WorkDesk, WorkLink, WorkProject, WorkWatch } from '../types/api.ge
 export type Source = Pick<WorkWatch, 'kind' | 'id'>;
 export type Print = 'product' | 'deck' | 'code' | 'invoice' | 'family' | 'ski' | 'climb' | 'travel' |
     'inbox-triage' | 'cards.try.recipe' | 'data-analysis' | 'document-brief' | 'cards.try.checklist' |
-    'research-report' | 'check-in' | 'conversation';
+    'research-report' | 'check-in' | 'conversation' | 'planner' | 'shop' | 'celebration';
 export type Reason = 'input' | 'draft' | 'finished' | 'failed' | 'pinned' | 'resume' | 'file' |
     'group' | 'next' | 'changed' | 'due' | 'repeat' | 'continueProject' | 'running';
 export interface Suggestion {
@@ -177,6 +177,21 @@ export function watchState(watch: WorkWatch, index: Sources, now: number) {
     return 'watching';
 }
 
+/** A count is enough in the sidebar. Suppress private or unresolved links
+ * here, just as on the home screen. No titles or notes outside My work. */
+export function readyFollowUps(desk: WorkDesk, index: Sources, now: number) {
+    const visible = (link: WorkLink) => link.kind === 'document'
+        ? index.publicFiles.has(link.id) : index.chats.has(link.id);
+    let count = 0;
+    for (const item of desk.watches) {
+        if (item.kind === 'document' && !index.publicFiles.has(item.id)) continue;
+        if (item.kind === 'project' && !index.projects.get(item.id)?.links.every(visible)) continue;
+        const state = watchState(item, index, now);
+        if (state === 'changed' || state === 'due') count++;
+    }
+    return count;
+}
+
 function previousLinks(watch: WorkWatch): string[] | undefined {
     if (watch.kind !== 'project' || watch.due !== null) return;
     try {
@@ -224,6 +239,9 @@ export function topic(name: string, icon?: string): Print {
     if (/\b(slides?|deck|presentation|pptx?|keynote|präsentation|apresentação)\b|عرض تقديمي/i.test(name)) return 'deck';
     if (/\b(github|git|debug|unit tests?|compiler|pull request|website|repo|commit|pr #?\d+)\b|\.(tsx?|jsx?|cpp|py|html|go|rs|java|css|sql)$/i.test(name)) return 'code';
     if (/\b(school|kids|family|daycare|pickup|escuela|schule|fam[ií]lia)\b|المدرسة/i.test(name)) return 'family';
+    if (/\b(quarterly plan(?:ning)?|annual plan|planning (day|session)|meetings?|agenda|schedules?|appointments?|calendar|reuni[oó]n|reunião|termine?|quartalsplan)\b|اجتماع|مواعيد/i.test(name)) return 'planner';
+    if (/\b(shops?|storefront|supplier[s]?|stockroom|inventory|vendors?|purchase orders?|proveedores?|tienda|fornecedores?|loja|lieferanten?|lagerbestand)\b|متجر|المورّد/i.test(name)) return 'shop';
+    if (/\b(birthdays?|weddings?|anniversary|(?:opening|launch|dinner|office|surprise) party|celebration|fiesta|cumpleaños|aniversário|geburtstag|hochzeit)\b|عيد ميلاد|حفل/i.test(name)) return 'celebration';
     if (/\b(launch|roadmap|sprint|rollout|product|milestone|beta)\b/i.test(name)) return 'product';
     if (/\b(trip|travel|itinerary|flight|viaje|reise|viagem)\b/i.test(name)) return 'travel';
     if (/\b(email|inbox|mail)\b/i.test(name)) return 'inbox-triage';

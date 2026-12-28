@@ -82,7 +82,7 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
             offer({ kind: 'watch', id: key, key: 'watch:' + key, reason: state,
                 title, detail, print: watch.kind === 'document' ? filePrint(index.docs.get(watch.id)!)
                     : topic(title, watch.kind === 'chat' ? index.chats.get(watch.id)?.icon : undefined),
-                rank: 112, at: watch.due ?? now });
+                count: changes.length, rank: 112, at: watch.due ?? now });
         } else if (watch.shelved && !watch.paused && state !== 'missing') away.add(sourceKey(watch));
     }
 

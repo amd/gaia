@@ -102,11 +102,13 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
     const more = useRef<HTMLButtonElement>(null);
     const deck: Card[] = ideas.map((s, i) => ({
         id: s.key,
-        topic: s.kind === 'group' ? 'collection' :
+        topic: s.kind === 'group' || (s.print === 'conversation' &&
+            (s.kind === 'project' || (s.kind === 'watch' && s.id.startsWith('project:')))) ? 'collection' :
             s.print === 'invoice' && i % 2 && ideas[i - 1].print === 'invoice' ? 'ledger' : s.print,
         title: s.kind === 'repeat' ? t.bare(('work.again.' + s.print) as MessageKey) : s.title,
         prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.print) as MessageKey) : undefined,
-        label: s.weekly ? t.bare('work.weekly') :
+        label: s.kind === 'watch' && s.count && s.count > 1 ? t('work.sourceChanges', { count: s.count }) :
+            s.weekly ? t.bare('work.weekly') :
             s.reason === 'due' && new Date(s.at).toDateString() !== new Date(now).toDateString()
                 ? t.bare('work.state.due') : t.bare(`work.reason.${s.reason}`),
         why: s.weekly ? t.bare('work.why.weekly') : t.bare(`work.why.${s.reason}`),
@@ -249,7 +251,8 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
                     const follow = size === 1 && s && (s.kind === 'chat' || s.kind === 'project' || s.kind === 'document')
                         ? { kind: s.kind, id: s.id } : null;
                     const repeated = s?.kind === 'chat' && index.repeatedTitles.has(s.id);
-                    const detail = s && repeated ? '#' + s.id.slice(-6) : s?.kind === 'group' ? s.detail || t.plural('work.chatCount', s.count ?? 0) : s?.detail || (s?.at && s.kind !== 'repeat'
+                    const detail = s?.kind === 'watch' && s.count && s.count > 1 ? '' :
+                        s && repeated ? '#' + s.id.slice(-6) : s?.kind === 'group' ? s.detail || t.plural('work.chatCount', s.count ?? 0) : s?.detail || (s?.at && s.kind !== 'repeat'
                         ? new Date(s.at).toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric' }) : '');
                     const watch = s?.kind === 'watch' ? desk.watches.find(w => sourceKey(w) === s.id) : undefined;
                     const file = watch?.kind === 'document' ? watch.id
