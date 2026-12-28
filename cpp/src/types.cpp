@@ -157,8 +157,8 @@ ToolCall ToolCall::fromJson(const json& j) {
     }
     if (fn.contains("arguments") && fn["arguments"].is_string()) {
         tc.arguments = fn["arguments"].get<std::string>();
-    } else if (fn.contains("arguments") && fn["arguments"].is_object()) {
-        // Some OpenAI-compatible servers send arguments pre-decoded.
+    } else if (fn.contains("arguments") && !fn["arguments"].is_null()) {
+        // Some servers send the object pre-decoded. Any other type is kept for parsedArgs() to refuse.
         tc.arguments = fn["arguments"].dump();
     }
     return tc;

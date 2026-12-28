@@ -65,6 +65,7 @@ On long code changes, a short plan stays in ordinary message text when old reaso
 | The server's TLS certificate fails verification (untrusted, expired, self-signed or for another host) | Ends the turn on the first attempt with that reason: retrying can't change a certificate |
 | A malformed tool call | The error goes back to the model to resend; three in a row end the turn |
 | An empty reply | Asked once more; a second ends the turn with `stop_reason: "empty"` |
+| A reply the model finished with nothing in it | Asked again at once, at most twice |
 | A reply cut off at its limit | The turn ends saying so; the closing answer gets at most 4096 tokens |
 | A tool that fails | The model gets the error and a reminder of the task |
 

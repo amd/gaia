@@ -26,6 +26,8 @@ A model call that fails transiently is retried, then the run ends with an error 
 Call LLM → fails → wait, retry (up to llmRetries) → still failing → return error result
 ```
 
+A reply the model finished with nothing in it is asked for again at once, at most twice.
+
 The return value on LLM failure:
 ```json
 {
