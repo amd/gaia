@@ -592,6 +592,33 @@
 .work-file { border-bottom: 1px solid var(--border); }
 .work-file > button[aria-expanded=true] > svg { rotate: 180deg; }
 .work-file-detail { padding: 7px 18px 13px; border-radius: var(--radius-lg); background: var(--bg-card); margin-bottom: 12px; }
+.work-comparison {
+    margin-block: 6px 12px;
+    min-width: 0;
+    user-select: text;
+}
+.work-comparison .render-diff { padding-inline: 0; overflow: hidden; }
+.work-comparison .render-diff__title,
+.work-comparison .render-diff__note { padding-inline: 12px; }
+.work-comparison .render-diff__body {
+    max-height: min(34vh, 320px);
+    padding-block: 3px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    direction: ltr;
+    text-align: start;
+    line-height: 1.58;
+    font-size: 13px;
+}
+.work-comparison .render-diff__line {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding-inline: 12px;
+    tab-size: 4;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .work-comparison { animation: work-page-in var(--duration) var(--ease); }
+}
 .work-preview {
     background: var(--bg-code);
     color: var(--text-code);

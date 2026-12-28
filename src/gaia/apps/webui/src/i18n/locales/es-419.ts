@@ -315,6 +315,7 @@ const messages: Messages = {
     'work.moreRuns.one': '{n} ejecución más',
     'work.moreRuns.other': '{n} ejecuciones más',
     'work.runError': 'Hubo un error en una ejecución',
+    'work.hideChanges': 'Ocultar cambios',
     'sidebar.memory': 'Memoria',
     'sidebar.schedules': 'Programadas',
     'sidebar.documents': 'Documentos',

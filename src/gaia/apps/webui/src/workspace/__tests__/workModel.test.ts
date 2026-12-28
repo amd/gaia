@@ -8,7 +8,7 @@ import type { WorkCreation, WorkDesk, WorkProject, WorkWatch } from '../../types
 import { translator } from '../../i18n/translator';
 import { activityDetail } from '../Watching';
 import { chatDraftKey } from '../../utils/savedDraft';
-import { groupCreations } from '../Creations';
+import { groupCreations, recordedDiff } from '../Creations';
 import { matches, matchTerms } from '../WorkParts';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
@@ -260,6 +260,21 @@ describe('follow-up state and project lifecycle', () => {
         expect(suggestions(index, desk, quiet, now).map(s => s.id)).toEqual([project.id]);
         expect(suggestions(index, desk, { ...quiet, awaiting: { alpha: {} } }, now)[0].reason).toBe('input');
         expect(suggestions(index, { ...desk, watches: [] }, quiet, now).map(s => s.id)).toContain('alpha');
+    });
+
+    it('bounds recorded comparisons and distinguishes unavailable, non-text and shortened changes', () => {
+        const t = translator('en');
+        const file = { path: 'src/api.ts', change: 'edited' as const, binary: false, too_large: false,
+            truncated: false, unified: '-before\n+after', before_size: 124, after_size: 116 };
+        expect(recordedDiff(undefined, t).note).toBe(t('work.noDiff'));
+        expect(recordedDiff(file, t)).toMatchObject({ unified: file.unified, badge: t('changes.edited') });
+        expect(recordedDiff({ ...file, binary: true }, t)).toMatchObject({ unified: '', note: expect.stringContaining('124') });
+        expect(recordedDiff({ ...file, too_large: true }, t).unified).toBe('');
+        expect(recordedDiff({ ...file, truncated: true }, t).note).toBe(t('changes.truncated'));
+        const lines = recordedDiff({ ...file, unified: '+x\n'.repeat(2000) }, t);
+        expect(lines.unified.split('\n')).toHaveLength(180);
+        expect(lines.note).toBe(t('changes.truncated'));
+        expect(recordedDiff({ ...file, unified: '+'.repeat(25000) }, t).unified).toHaveLength(16000);
     });
 
     it('keeps project metadata searchable for deleted sources but hides private and unverified ownership', () => {

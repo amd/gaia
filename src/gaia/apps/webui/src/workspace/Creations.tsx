@@ -1,10 +1,14 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { visibleName } from '../utils/calendarApproval.core';
+import { visibleName, visibleText } from '../utils/calendarApproval.core';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, FileText, FolderOpen, FolderPlus, History, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
+import type { Translate } from '../i18n/translator';
+import type { FileDiff } from '../types/changes';
+import { DiffCard } from '../components/render/DiffCard';
+import '../components/render/render.css';
 import * as api from '../services/api';
 import { historyLookup } from './historyLookup';
 import { creationPage } from '../stores/workStore';
@@ -32,6 +36,20 @@ export function groupCreations(items: WorkCreation[], index: Sources, scope?: Sc
     return [...byPath.values()];
 }
 
+/** One recorded change at a time. Keep the size and line limits separate
+ * so an edit containing thousands of blank lines cannot flood the list. */
+export function recordedDiff(file: FileDiff | undefined, t: Translate) {
+    if (!file) return { unified: '', note: t('work.noDiff') };
+    const sizes = { before: file.before_size, after: file.after_size };
+    const badge = t(`changes.${file.change}`);
+    if (file.too_large || file.binary) return {
+        badge, unified: '', note: t(file.too_large ? 'changes.tooLarge' : 'changes.binary', sizes),
+    };
+    const excerpt = file.unified.slice(0, 16000).split('\n', 180).join('\n');
+    const partial = file.truncated || excerpt.length < file.unified.length;
+    return { badge, unified: excerpt, note: partial ? t('changes.truncated') : !excerpt ? t('work.noDiff') : undefined };
+}
+
 type Lookup = ReturnType<typeof historyLookup>;
 
 function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup: Lookup }) {
@@ -44,7 +62,7 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [preview, setPreview] = useState<string>();
-    const [diff, setDiff] = useState<{ id: number; code: string }>();
+    const [diff, setDiff] = useState<{ id: number; revision: string; data: ReturnType<typeof recordedDiff> }>();
     const run = async (action: () => Promise<unknown>) => {
         setError('');
         setBusy(true);
@@ -62,17 +80,18 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
     }, [latest, lookup, revision]);
     const showFile = () => run(async () => {
         const file = await api.previewFile(path, 35, session_id);
-        setPreview(file.is_text ? file.preview_lines.join('\n').slice(0, 12000) || t('work.blank')
+        const text = file.is_text ? file.preview_lines.join('\n') : '';
+        const partial = text.length > 12000 || (file.is_text && file.total_lines != null && file.total_lines > file.preview_lines.length);
+        setPreview(file.is_text ? visibleText(text.slice(0, 12000), true) + (partial ? '\n…' : '') || t('work.blank')
             : [file.size_display, file.extension, t('work.noPreview')].join(' · '));
     });
     const compare = (entry: WorkCreation) => run(async () => {
-        const turnId = await lookup.turn(entry, chatRevision(index, entry.session_id));
-        if (!turnId) return setDiff({ id: entry.message_id, code: t('work.noDiff') });
-        const result = await api.getTurnDiff(entry.session_id, turnId);
-        const file = result.files.find((f) => f.path === entry.path);
-        const code = file?.unified ? file.unified.slice(0, 16000) +
-            (file.truncated || file.unified.length > 16000 ? '\n…' : '') : t('work.noDiff');
-        setDiff({ id: entry.message_id, code });
+        setDiff(undefined);
+        const version = chatRevision(index, entry.session_id);
+        const turnId = await lookup.turn(entry, version);
+        const files = turnId ? (await api.getTurnDiff(entry.session_id, turnId)).files : [];
+        const file = files.find(f => f.path === entry.path);
+        setDiff({ id: entry.message_id, revision: version, data: recordedDiff(file, t) });
     });
     const live = output && output.state === 'present' && output.change !== 'deleted';
     return <div className="work-file-detail">
@@ -81,8 +100,9 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
         {busy && <p role="status">{t('work.loading')}</p>}
         {output !== undefined && !live && <p role="status">{t(output?.state === 'undone' ? 'work.undone' : 'work.gone')}</p>}
         {live && <div className="work-actions">
-            {output.revealable && <button type="button" className="work-secondary" disabled={busy} onClick={showFile}>
-                <Search size={14} />{t('work.preview')}
+            {output.revealable && <button type="button" className="work-secondary" disabled={busy} aria-expanded={!!preview}
+                onClick={() => preview ? setPreview(undefined) : void showFile()}>
+                <Search size={14} />{t(preview ? 'fileBrowser.closePreview' : 'work.preview')}
             </button>}
             {output.openable && <button type="button" className="work-secondary" disabled={busy}
                 onClick={() => void run(() => api.openFileInApp(path, session_id))}>
@@ -99,6 +119,7 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
         <WorkList items={entries} page={10}>
             {(item) => {
                 const link = { kind: 'chat', id: item.session_id, message_id: item.message_id } as const;
+                const shown = diff?.id === item.message_id && diff.revision === chatRevision(index, item.session_id);
                 return <section key={item.message_id}>
                     <div className="work-row work-record">
                         <button className="work-main" onClick={() => openChat(link)} title={t('work.openSource')}>
@@ -108,11 +129,16 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
                                 <small>{when(recorded(item.created_at), t)} · {t('work.openSource')}</small>
                             </span>
                         </button>
-                        <button className="work-secondary" disabled={busy} onClick={() => void compare(item)}>{t('work.diff')}</button>
+                        <button className="work-secondary" disabled={busy} aria-expanded={shown}
+                            onClick={() => shown ? setDiff(undefined) : void compare(item)}>
+                            {t(shown ? 'work.hideChanges' : 'work.diff')}
+                        </button>
                         <button title={t('work.saveExchange')} aria-label={t('work.saveExchange')} className="btn-icon"
                             onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={16} /></button>
                     </div>
-                    {diff?.id === item.message_id && <pre className="work-preview" dir="ltr">{diff.code}</pre>}
+                    {shown && <div className="work-comparison" role="region" aria-label={t('work.diff')}>
+                        <DiffCard data={diff.data} />
+                    </div>}
                 </section>;
             }}
         </WorkList>

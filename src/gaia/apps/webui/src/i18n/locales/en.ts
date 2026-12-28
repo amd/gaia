@@ -319,6 +319,7 @@ export const enMessages = {
     'work.moreRuns.one': '{n} more run',
     'work.moreRuns.other': '{n} more runs',
     'work.runError': 'A run had an error',
+    'work.hideChanges': 'Hide changes',
     'sidebar.memory': 'Memory',
     'sidebar.usage': 'Usage',
     'sidebar.schedules': 'Scheduled',

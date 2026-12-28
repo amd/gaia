@@ -254,7 +254,7 @@ test('an executive distinguishes two board reports and returns to the origin eve
     await pane(page).getByRole('button', { name: 'Creations' }).click();
     await expect(pane(page).locator('.work-file')).toHaveCount(2);
     const board = pane(page).locator('.work-file').filter({ hasText: 'Board' });
-    const toggle = board.locator('button[aria-expanded]');
+    const toggle = board.locator(':scope > button[aria-expanded]');
     await toggle.click();
     await expect(board).toContainText('read the original answer');
     await expect(board.getByRole('button', { name: 'Open current file' })).toHaveCount(0);
@@ -375,6 +375,12 @@ test('an engineer checks a diff then jumps to its answer in a long chat with a d
     await page.route(u => u.pathname === base + '/messages', r => r.fulfill({ json: { messages, total: messages.length } }));
     await page.route(u => u.pathname === '/api/my-work/creations', r =>
         r.fulfill({ json: { items: [creation], before: null, unreadable: 0 } }));
+    await page.route(u => u.pathname === base + '/outputs', r => r.fulfill({ json: { items: [{
+        path, change: 'edited', state: 'present', revealable: true, openable: true,
+    }] } }));
+    await page.route(u => u.pathname === '/api/files/preview', r => r.fulfill({ json: {
+        is_text: true, total_lines: 6, preview_lines: ['function checkout() {', '  return compatible()', '}'],
+    } }));
     await page.route(u => u.pathname === base + '/changes', r =>
         r.fulfill({ json: { turns: [{
             turn_id: 'six', session_id: ANSWER_SESSION, message_id: 6, files: [{ path, change: 'edited', tool: 'edit_file' }],
@@ -391,7 +397,14 @@ test('an engineer checks a diff then jumps to its answer in a long chat with a d
     await panel.getByRole('button', { name: 'Creations' }).press('Enter');
     await panel.locator('.work-file [aria-expanded]').press('Enter');
     await panel.getByRole('button', { name: 'See changes' }).press('Enter');
-    await expect(panel.locator('.work-preview')).toContainText('+return compatible()');
+    await expect(panel.locator('.render-diff__line--removed')).toHaveText('-return next()');
+    await expect(panel.locator('.render-diff__line--added')).toHaveText('+return compatible()');
+    await panel.getByRole('button', { name: 'Hide changes' }).press('Enter');
+    await expect(panel.locator('.work-comparison')).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Preview current file' }).press('Enter');
+    await expect(panel.locator('.work-preview')).toHaveText(/return compatible\(\)[\s\S]*…/);
+    await panel.getByRole('button', { name: 'Close preview', exact: true }).press('Enter');
+    await expect(panel.locator('.work-preview')).toHaveCount(0);
     await panel.getByTitle('Go to source').press('Enter');
     const target = page.getByText('Keep the old API until the migration finishes.').first();
     await expect(target).toBeInViewport({ timeout: 12_000 });
