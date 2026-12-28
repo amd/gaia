@@ -74,12 +74,15 @@ Then call `office-docs/verify_workbook(file_path=path)`.
   formulas, or say in your answer that they were computed in Python.
 - `computed_values` holds the recalculated results when LibreOffice is
   installed, totals and aggregates first. Report numbers from it.
-- `next` appears when nothing was recalculated (LibreOffice is not installed,
-  or the workbook reads data from another file or the web; `recalc_skipped`
-  says which).
-  There are no `computed_values` then: compute the same figures with pandas in
-  `run_python`, report those, and say the workbook's formulas were not
-  recalculated.
+- When GAIA cannot recalculate the workbook, `next` explains why.
+  For example, LibreOffice may be missing, or the workbook may read
+  outside data. In the latter case, `recalc_skipped` names the source.
+  Fix any errors first. Use pandas in `run_python` to compute the figures
+  from the source data or the original input cells. For example, multiply
+  quantity by price on each line and add the products. Reading the line
+  totals from formula cells can give you saved zeros or outdated amounts.
+  Report only figures you can verify and say the workbook's formulas were
+  not recalculated.
 
 ## Large data
 
