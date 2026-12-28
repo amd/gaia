@@ -61,9 +61,11 @@ On long code changes, a short plan stays in ordinary message text when old reaso
 
 | Problem | What the loop does |
 |---|---|
-| The model server fails (no connection, HTTP 408, 409, 425, 429 or 5xx) | Tries again after 2, 4, 8, 16 and 30 s: `llmRetries` times (3; 6 in `-p`), at most 3 when nothing answers at all or a cloud provider drops the connection, once when it times out or the PC looks offline. In an app, a reply whose text had started showing is never sent again |
+| The model server fails (no connection, unreadable reply, HTTP 408, 409, 425, 429 or 5xx) | Tries again after 2, 4, 8, 16 and 30 seconds, up to `llmRetries` times (3 by default, 6 in `-p`). The limit is 3 when nothing answers or a cloud provider drops the connection, once when it times out or the PC looks offline |
+| A streamed event is damaged or a tool call ends without `[DONE]` | Discards the calls. Retries up to 3 times within `llmRetries` if no answer text or file draft appeared in the chat. After a tool succeeded, the model can still give one closing answer with tools disabled |
+| The server sends a web page | Stops immediately and suggests checking the base URL and proxy sign-in. A valid reply labeled `text/html` still works |
 | The server's TLS certificate fails verification (untrusted, expired, self-signed or for another host) | Ends the turn on the first attempt with that reason: retrying can't change a certificate |
-| A malformed tool call | The error goes back to the model to resend; three in a row end the turn |
+| A malformed tool call | Asks the model for a correction, including when a tool name is missing. Keeps any text already shown. A visible file draft prevents replay. After three malformed replies in a row, reports the problem or asks for a closing answer using earlier results |
 | An empty reply | Asked once more; a second ends the turn with `stop_reason: "empty"` |
 | A reply cut off at its limit | The turn ends saying so; the closing answer gets at most 4096 tokens |
 | A tool that fails | The model gets the error and a reminder of the task |

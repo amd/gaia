@@ -174,6 +174,13 @@ def test_every_launch_uses_saved_settings_and_a_private_key(
     assert "LEMONADE_API_KEY" not in os.environ
 
 
+@pytest.mark.parametrize("name", ["GAIA_BASE_URL", "GAIA_CPP_BASE_URL"])
+def test_external_launch_checks_the_named_server(monkeypatch, saved, name):
+    monkeypatch.setenv(name, "https://other.example/v1")
+    assert native_launch.external_key_env() == {}
+    assert not saved
+
+
 def test_api_listener_does_not_authorize_an_unrelated_model_server(monkeypatch, saved):
     from gaia.api.native_agent import NativeApiAgent
 
@@ -419,6 +426,57 @@ def test_explicit_flags_win_and_prompts_cannot_change_the_target(monkeypatch):
     argv, env = native_launch.prepare_launch(args)
     assert argv == args
     assert env["LEMONADE_API_KEY"] == KEY
+
+
+def test_explicit_document_or_media_choice_overrides_saved_off_switch(monkeypatch):
+    config.GAIA_CONFIG_FILE.write_text(
+        json.dumps(
+            {
+                "harness_mode": "full",
+                "harness_parts": {
+                    "memory": False,
+                    "helpers": False,
+                    "web": False,
+                    "image_reading": False,
+                    "document_search": False,
+                    "media": False,
+                },
+                "developer_mode": True,
+                "feature_tier": "compact",
+                "lemonade_mode": "external",
+                "lemonade_base_url": URL,
+                "lemonade_api_key_stored": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        native_launch.fetch,
+        "native_flagship_flags",
+        lambda _: {
+            "--no-web",
+            "--no-vision",
+            "--max-helpers",
+            "--no-memory",
+            "--no-skills",
+            "--no-documents",
+            "--no-media",
+        },
+    )
+
+    base_argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio"])
+    assert "--no-documents" in base_argv
+    assert "--no-media" in base_argv
+
+    for option in ("--index", "--watch", "--library-document", "--embedding-model"):
+        argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio", option, "x"])
+        assert "--no-documents" not in argv
+        assert "--no-media" in argv
+
+    for option in ("--image-model", "--transcribe-model"):
+        argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio", option, "x"])
+        assert "--no-media" not in argv
+        assert "--no-documents" in argv
 
 
 @pytest.mark.parametrize(

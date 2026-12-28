@@ -581,7 +581,12 @@ public:
     /// The tool records its own writes or explicitly reports missing copies.
     static bool recordsOwnFileChanges(const std::string& tool);
     /// Possible writes by tools without dedicated undo hooks.
-    std::set<std::string> untrackedFileTools() const;
+    /// Each with whether it is only possible that it happened.
+    std::set<std::pair<std::string, bool>> untrackedFileTools() const;
+    /// Whether what a native tool changed stays after an undo, with nothing else noting it.
+    static bool changesOutsideUndo(const std::string& tool, const json& args);
+    /// A memory GAIA saved on its own: a note for each would sit under most answers.
+    static bool savedUnasked(const std::string& tool, const std::string& request);
 
     /// The answer claims a shell command, script, or test ran, but no bash_execute call succeeded.
     static std::optional<std::string> unrunCommandNote(const std::string& request,

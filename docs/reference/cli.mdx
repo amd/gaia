@@ -115,7 +115,8 @@ alone does not approve such a fetch.
 **Another model server.** On `gaiacpp`, a run that names a model server other
 than GAIA's own starts nothing of GAIA's: no background service, and no check
 of the address. That is a `--base-url` that isn't GAIA's own server,
-`GAIA_BASE_URL` in the environment, a `baseUrl` (or a `provider` other than
+`GAIA_BASE_URL` in the environment (or `GAIA_CPP_BASE_URL` when the current
+name is unset), a `baseUrl` (or a `provider` other than
 `lemonade`) in the `--config` settings file, or `--provider` with anything but
 `lemonade`. `gaiacpp` reaches that server itself and says so when it doesn't
 answer, so any OpenAI-compatible endpoint works. This includes a Lemonade
@@ -2073,7 +2074,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `skipped_models` | _(empty)_ | Models you chose not to download; `gaia init` and first-run setup leave them out. Comma-separated with `gaia config set`; also set by `gaia init --skip-model` and the setup screens. See [Choosing models](#choosing-models) |
 | `full_access` | `false` | Launch `gaia-cli` with fewer confirmation prompts — see [Full access](#full-access) |
 | `device_pairing` | `false` | Let phones and tablets pair with this PC over the home network (in development). Read only from this file, never from an environment variable or `.env` — see [Phone App](/guides/mobile) and [Paired devices](/sdk/sdks/agent-ui#paired-devices) |
-| `ask_mode` | `false` | Start new Agent UI chats in Ask, where every action that changes something asks. Off, they start in Auto, where GAIA asks only before actions that could do lasting harm. `full_access` wins when both are set; the terminal UI ignores it. See [Auto mode](/guides/agent-ui/control#auto-mode) |
+| `ask_mode` | `false` | Start new Agent UI chats in Ask, where every action that changes something asks. Off, they start in Auto, where GAIA asks only before actions that could do lasting harm. `full_access` wins when both are set. The terminal UI also starts in Ask when it is on, and otherwise in [accept edits](/guides/tui#permission-modes). See [Auto mode](/guides/agent-ui/control#auto-mode) |
 | `llamacpp_backend` | _(unset = auto)_ | llama.cpp backend GAIA asks Lemonade for when it loads a local chat model: `vulkan`, the one GAIA has tested, or `auto` to let Lemonade choose. Any other runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`) is accepted only with `experimental_backends` on; one saved earlier still loads. Applies on the next load; the embedding model keeps its own. See [Which server and which GPU backend](/guides/agent-ui/settings#which-server-and-which-gpu-backend) |
 | `experimental_backends` | `false` | Offer backends GAIA hasn't tested: llama.cpp on ROCm, Metal or the CPU, and models on Lemonade engines such as gufo and Loom (other than `Qwen4-35B-A3B-Loom`, which GAIA has tested), each tagged Untested backend. Off, a backend or model already chosen still loads. See [Try backends GAIA hasn't tested](/guides/install#try-backends-gaia-hasnt-tested) |
 | `hybrid_cheap_model` | `amd.DeepSeek-V4.1-Flash` | Model the `hybrid` model id runs routine turns on. `""` restores the default. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
@@ -2169,6 +2170,10 @@ GAIA versions released before this setting existed ignore the file.
 
 ### Full access
 
+The terminal normally starts in [accept edits](/guides/tui#permission-modes).
+It can save ordinary files in the starting folder without asking and still asks
+about commands, Python and protected files.
+
 In the terminal app (`gaia-cli`), you can approve a file deletion in `ask`.
 When the native agent (`gaiacpp`) proposes a shell command (`bash_execute`)
 to delete a file in your working folder, check the file name. Press `y` to
@@ -2184,12 +2189,13 @@ script. Some actions, such as installing a skill, still need your approval.
 For unattended commands, see the [defaults for `gaia -p` and `gaiapy -p`](/reference/harnesses#on-the-command-line).
 
 Full access is one of four permission modes. `Shift+Tab` in the TUI cycles
-them, and the status bar shows the one that is on:
+them, and the status bar shows the one that is on. A new session starts in `accept edits`,
+or in `ask` [in some folders](/guides/tui#permission-modes) and with `ask_mode` on:
 
 | Mode | What still asks |
 |---|---|
-| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, a project's `mcp_servers.json`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
+| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |
+| `accept edits` (default) | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, a project's `mcp_servers.json`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
 | `workspace` | Python, and shell commands that start outside that folder or name a path outside it, install into the system, push or reach the local network. Edits run unasked as under `accept edits`, and so do the other shell commands, inside an OS sandbox (bubblewrap, Linux) with no network that can write only the folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config, a project's `mcp_servers.json`). A command that needs the internet (`pip install`, `git fetch`) asks. Without bubblewrap, and on Windows and macOS, commands ask. See [Workspace mode](/guides/tui#workspace-mode) |
 | `full access` | Access outside the chat’s folders, commands GAIA cannot check and actions that require a person |
 
@@ -2285,6 +2291,8 @@ gaia project trust <subcommand> [OPTIONS]
 ```
 
 _Alias:_ `gaia trust <subcommand> [OPTIONS]` — `gaia trust list`, `gaia trust add`, `gaia trust decline` and `gaia trust forget` behave exactly like their `gaia project trust` forms.
+
+In the terminal app, `/trust` does the same as `gaia trust add` for the project you started in.
 
 Only you can trust a folder. The agent cannot run `gaia trust` or `gaia project trust` from its tools, with or without your approval, and a `trusted` answer saved by an agent, or by a process it started, is refused.
 
@@ -3076,11 +3084,11 @@ Skills are discovered from these roots, highest precedence first:
 | `import <source>` | Copy a skill folder, `.zip`, or URL into `~/.gaia/skills/` |
 | `export <name>` | Export a skill to a `.zip` bundle |
 | `migrate <source>` | Convert an OpenClaw or Hermes skill to GAIA format |
-| `search [query]` | Search GAIA's skill catalog |
+| `search [query]` | Search published GAIA skills |
 | `install <name[@range]>` | Install a published skill into `~/.gaia/skills/` |
 | `remove <name>` | Delete an installed skill and drop its lock entry |
 | `promote <name>` | Trust a **captured** skill's code after a clean audit — until then its `tools.py` stays inert |
-| `publish <dir>` | Validate, audit, sign, and publish a skill to the hub |
+| `publish <dir>` | Validate, audit, sign, and publish a skill |
 | `keygen` | Generate an Ed25519 publisher key for signing |
 | `trust {list,add,remove}` | Manage the public keys whose signatures this machine trusts |
 
@@ -3178,11 +3186,11 @@ Skills are discovered from these roots, highest precedence first:
     | `--force` | Overwrite an existing installed skill |
     | `--allow-experimental` | Required when the skill ships code (`tools.py` or `scripts/`) |
 
-    Copies into `~/.gaia/skills/` after the same checks a hub install runs. **Imported skills re-earn trust:** the security tier is reset to `experimental` regardless of what the source claims, and the reset is reported.
+    Copies into `~/.gaia/skills/` after the same checks used for published skills. **Imported skills re-earn trust:** the security tier is reset to `experimental` regardless of what the source claims, and the reset is reported.
 
     - **https only.** A plain `http://` URL, or an https URL that redirects to one, is refused. Download the `.zip` yourself and pass the path if the publisher has no https link.
     - **Audited before anything is written.** A bundle containing symlinks, or one the security audit blocks, is refused. `.zip` bundles are checked for path traversal.
-    - **Held to the `experimental` ceiling.** Only `network:read` and `scratch:write` are allowed; a skill asking for `network:write`, `mcp:connect`, `program:run`, or `shell:execute:<binary>` is refused. Install it from the hub so its signature can earn a higher tier.
+    - **Held to the `experimental` ceiling.** Only `network:read` and `scratch:write` are allowed; a skill asking for `network:write`, `mcp:connect`, `program:run`, or `shell:execute:<binary>` is refused. Install a published copy signed at a higher tier.
     - **Code needs consent.** A skill that ships code is refused without `--allow-experimental`, because that code runs in your agent's own process. If the audit returns REVIEW, the skill lands with its code inert until you run `gaia skill promote <name>`.
   </Tab>
 
@@ -3251,7 +3259,7 @@ Skills are discovered from these roots, highest precedence first:
 
     | Option | Description |
     |--------|-------------|
-    | `--json` | Emit the machine-readable report on stdout — the payload the hub publish path attaches as its `audit` part |
+    | `--json` | Emit the machine-readable report on stdout — the `audit` part of the publish request |
     | `--output FILE` | Also write the JSON report to `FILE` |
     | `--sarif FILE` | Write SARIF 2.1.0 for upload to GitHub code scanning |
     | `--path-prefix DIR` | Repo-relative prefix for SARIF paths (default: the audited path) |
@@ -3288,7 +3296,7 @@ Skills are discovered from these roots, highest precedence first:
     The foreign `metadata.<vendor>` namespace becomes a `metadata.gaia` block. Fields GAIA models fully are consumed; anything partially or un-modeled stays under `metadata.<vendor>` and is listed in the report, so nothing is dropped silently. **Every migrated skill lands at the `experimental` tier**, whatever the source claimed — the same trust reset `import` applies. It then goes through every `import` check (the `experimental` permission ceiling, the symlink refusal, the security audit, `--allow-experimental` for code) and is recorded in `skill-lock.json` as `source: migrated`, so it is held to that tier every time it loads.
 
     <Warning>
-    **A source needing a local capability is refused, not downgraded.** `requires.bins` maps to `shell:execute:<bin>` and `requires.config` to `filesystem:read:<path>`. Neither fits the `experimental` ceiling (and `filesystem` needs the deferred permission sandbox, [#2863](https://github.com/amd/gaia/issues/2863)), so the skill is reported unmigratable with the same reason `import` gives rather than quietly stripped of the permission. To use a skill that runs a CLI, install a signed copy from the hub. Other skills in the same batch still migrate — exit code is `4` when any were refused.
+    **A source needing a local capability is refused, not downgraded.** `requires.bins` maps to `shell:execute:<bin>` and `requires.config` to `filesystem:read:<path>`. Neither fits the `experimental` ceiling (and `filesystem` needs the deferred permission sandbox, [#2863](https://github.com/amd/gaia/issues/2863)), so the skill is reported unmigratable with the same reason `import` gives rather than quietly stripped of the permission. To use a skill that runs a CLI, install a published copy signed at `community` or higher. Other skills in the same batch still migrate — exit code is `4` when any were refused.
     </Warning>
   </Tab>
 
@@ -3298,25 +3306,26 @@ Skills are discovered from these roots, highest precedence first:
     ```
 
     Matches each word of the query against each published skill's name,
-    description, and the tools it provides; skills that match more of the words are
-    listed first. Omit the query to list the whole skills lane.
+    description, and the tools it provides. Skills that match more words appear
+    first. Omit the query to list all published skills.
 
     ```
     NAME                         VERSION    TIER          TOOLS  DESCRIPTION
     web-research                 1.2.0      community     1      Search the web and summarize results
     incident-review              0.3.1      experimental  0      Structure a postmortem from an incident log
 
-    Catalog: hub, fetched just now
+    Results fetched just now.
+    Install one with: gaia skill install <name>
     ```
 
-    The trailing line is the catalog's age. Offline still works — GAIA serves the
-    cached catalog rather than refusing — but it says how old that copy is, and
-    warns loudly once it passes a week:
+    If GAIA can't refresh the list, it shows the last saved copy and its age.
+    After a week, it also warns that security tiers may have changed.
 
     ```
-    ⚠ This catalog was last refreshed 93 days ago — over 7 days old. The hub is
-      unreachable, so skills published since are missing and skills unpublished
-      since are still listed, including any whose security tier changed.
+    ⚠ This offline copy was last refreshed 93 days ago — over 7 days old.
+      New skills may be missing, listed skills may no longer be available,
+      and a skill's security tier may have changed. Reconnect and try again,
+      or check GAIA_HUB_URL.
     ```
 
     `--json` carries the same facts as `age_seconds`, `age_text`, and `stale`.
@@ -3332,7 +3341,7 @@ Skills are discovered from these roots, highest precedence first:
     | `--allow-experimental` | Required when the skill's **effective** tier is `experimental` |
     | `--force` | Replace an already-installed copy |
     | `--yes` | Grant dangerous permissions without prompting (CI) |
-    | `--hub-url` | Hub origin override |
+    | `--hub-url` | Skill download server URL |
     | `--json` | Emit JSON instead of text |
 
     The version is a SemVer range — `web-research@^1.2`, `@>=1.0.0, <2.0.0`,
@@ -3343,7 +3352,7 @@ Skills are discovered from these roots, highest precedence first:
     release; only when none exists does it select the highest prerelease.
     `any` and an empty range behave the same way.
 
-    Install verifies the artifact's SHA-256 against the hub manifest, verifies the
+    Install verifies the artifact's SHA-256 against the published manifest, verifies the
     bundle's `SIGNATURE.json` over every file, then installs at
     `min(claimed tier, tier the signature earned)`. Nothing is written until every
     gate passes.
@@ -3439,7 +3448,7 @@ Skills are discovered from these roots, highest precedence first:
     call it, so a chat approval can never enable captured code.
 
     Not to be confused with `gaia skill trust`, which manages the **signing
-    keys** this machine accepts for hub installs. `promote` trusts one local
+    keys** this machine accepts for published skills. `promote` trusts one local
     captured skill's code, audit-gated — nothing else.
   </Tab>
 
@@ -3450,7 +3459,7 @@ Skills are discovered from these roots, highest precedence first:
 
     | Option | Description |
     |--------|-------------|
-    | `--hub-url` | Hub origin override (default: `GAIA_HUB_URL`) |
+    | `--hub-url` | Publishing server URL (default: `GAIA_HUB_URL`) |
     | `--key-name` | Signing key to use (default: `publisher`) |
     | `--publisher` | Publisher identity recorded in the signature |
     | `--unsigned` | Publish without a signature — only valid for `experimental` |
@@ -3523,7 +3532,7 @@ provenance claim, not a runtime sandbox.
 
 ### `skill-lock.json`
 
-Hub installs are tracked in `~/.gaia/skills/skill-lock.json`. Discovery answers
+Installs of published skills are tracked in `~/.gaia/skills/skill-lock.json`. Discovery answers
 *what is on disk*; the lock answers what was **requested**, what **resolved**, what
 the artifact and the installed files **hashed** to, who **signed** it, and which
 tier it was installed at after the ceiling was applied:
@@ -3616,7 +3625,7 @@ gaia skill migrate ~/clawhub-skills --dry-run     # whole collection, no writes
 gaia skill migrate ~/clawhub-skills --json | jq '.skills[] | select(.migrated == false)'
 ```
 
-```bash Install from the hub
+```bash Install a published skill
 gaia skill search "web search"
 gaia skill install web-research@^1.2
 gaia skill info web-research               # tier the signature actually earned
@@ -3675,7 +3684,7 @@ skills:
 ```
 
 Every `Agent` subclass resolves this block at construction, so a **custom agent**
-under `~/.gaia/agents/<id>/` consumes an installed hub skill by dropping a
+under `~/.gaia/agents/<id>/` uses an installed skill by dropping a
 `gaia-agent.yaml` beside its `agent.py` — no code change, no registration call.
 Resolution checks the installed version against the range, orders tool providers
 before their consumers, and fails loudly on a conflict or a dependency cycle.

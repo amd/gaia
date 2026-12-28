@@ -2051,7 +2051,7 @@ TEST_F(GaiacppSidecar, NativeToolsAlwaysSendsToolsAndRunsStreamedNativeCalls) {
     EXPECT_TRUE(offersNativeTools(sent[2])) << sent[2].dump().substr(0, 800);
 }
 
-TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheClosingAnswer) {
+TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheCorrection) {
     mock().enableSseStreaming(true);
     const json search = {{"index", 0}, {"id", "search"}, {"type", "function"},
                          {"function", {{"name", "search_tools"}, {"arguments", R"({"query":"time"})"}}}};
@@ -2072,7 +2072,11 @@ TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheClosingAnswer
     EXPECT_EQ(events.back()["answer"], "Ready now.");
     const auto sent = modelRequests();
     ASSERT_EQ(sent.size(), 3u);
-    EXPECT_TRUE(!sent.back().contains("tools") || sent.back().value("tool_choice", "") == "none");
+    EXPECT_FALSE(sent.back().at("tools").empty());
+    EXPECT_EQ(sent.back().at("tool_choice"), "auto");
+    const auto& note = sent.back().at("messages").back();
+    EXPECT_EQ(note.at("role"), "user");
+    EXPECT_NE(note.at("content").get<std::string>().find("function.name"), std::string::npos);
 }
 
 // --native-tools never: fireworks.* would normally get native tools; this forces the text JSON protocol.
@@ -8010,6 +8014,155 @@ TEST_F(GaiacppSidecar, AttachingValidXlsxAndPptxIndexesAndAnswersViaQueryDocumen
     const std::string qDump = (*qRes)["data"].dump();
     EXPECT_NE(qDump.find("275000"), std::string::npos) << qDump;
     EXPECT_NE(qDump.find("Slide 1"), std::string::npos) << qDump;
+}
+
+// The app can remove an index_document result before sending the next list of
+// attachments. The original file still exists in the working folder.
+TEST_F(GaiacppSidecar, RemovingANewlyIndexedDocumentBeforeTheNextMessageDropsItsPassages) {
+    const auto file = work_ / "exhibit.txt";
+    std::ofstream(file) << "The larch exhibit has code VXQ417.\n";
+    const auto image = work_ / "chart.png";
+    std::ofstream(image) << "placeholder";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-vision"}));
+    const auto chat = [&](const std::string& id) {
+        // Keep the same readable roots for early-exit and failed-read cases. A rebuilt
+        // agent would start with an empty index and mask stale passages.
+        json allowed = json::array({work_.string()});
+        if (id == "interrupted" || id == "missing") allowed = json::array({work_.string(), file.string(), image.string()});
+        return json{{"session_id", id}, {"surface", id == "terminal" ? "cli" : "agent_ui"},
+                    {"working_directory", work_.string()}, {"allowed_paths", allowed},
+                    {"documents", json::array()}};
+    };
+    const auto index = [&](const std::string& id) {
+        mock().pushResponse(toolReply("index_document", {{"path", "exhibit.txt"}}));
+        mock().pushResponse(answerReply("Indexed the exhibit."));
+        Turn t(port_, queryBody("index-" + id, "Index exhibit.txt.", chat(id)));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int i = indexOf(events, "tool_result", 0,
+                              [](const json& e) { return e.value("tool", "") == "index_document"; });
+        ASSERT_GE(i, 0) << t.describe();
+        ASSERT_TRUE(events[i]["data"].contains("indexed")) << events[i].dump();
+        ASSERT_EQ(events[i]["data"]["indexed"].size(), 1u) << events[i].dump();
+    };
+    const auto search = [&](const std::string& run, const json& body, bool present) {
+        mock().pushResponse(toolReply("query_documents", {{"query", "larch exhibit"}}));
+        mock().pushResponse(answerReply(present ? "Found the exhibit." : "No documents are attached."));
+        Turn t(port_, queryBody(run, "Check for the larch exhibit.", body));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int i = indexOf(events, "tool_result", 0,
+                              [](const json& e) { return e.value("tool", "") == "query_documents"; });
+        ASSERT_GE(i, 0) << t.describe();
+        const auto& result = events[i]["data"];
+        EXPECT_EQ(result.dump().find("VXQ417") != std::string::npos, present) << result.dump();
+        if (!present) EXPECT_EQ(result.value("status", ""), "error") << result.dump();
+    };
+
+    ASSERT_NO_FATAL_FAILURE(index("removed"));
+    ASSERT_NO_FATAL_FAILURE(search("removed-now", chat("removed"), false));
+    ASSERT_NO_FATAL_FAILURE(index("pending"));
+    // Omitting the list leaves the index alone and does not consume the next sync.
+    auto omitted = chat("pending");
+    omitted.erase("documents");
+    ASSERT_NO_FATAL_FAILURE(search("omitted", omitted, true));
+    ASSERT_NO_FATAL_FAILURE(search("removed-later", chat("pending"), false));
+    ASSERT_NO_FATAL_FAILURE(index("kept"));
+    auto kept = chat("kept");
+    kept["documents"].push_back(file.string());
+    ASSERT_NO_FATAL_FAILURE(search("still-attached", kept, true));
+#ifdef _WIN32
+    // The index compares Windows filenames case-insensitively. Reindexing the
+    // attached file as EXHIBIT.TXT must not drop the still attached entry.
+    mock().pushResponse(toolReply("index_document", {{"path", "EXHIBIT.TXT"}}));
+    mock().pushResponse(answerReply("Indexed the exhibit again."));
+    {
+        Turn t(port_, queryBody("index-case", "Index EXHIBIT.TXT.", kept));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int i = indexOf(events, "tool_result", 0,
+                              [](const json& e) { return e.value("tool", "") == "index_document"; });
+        ASSERT_GE(i, 0) << t.describe();
+        ASSERT_EQ(events[i]["data"].value("status", ""), "success") << events[i].dump();
+    }
+    ASSERT_NO_FATAL_FAILURE(search("same-file", kept, true));
+#endif
+    ASSERT_NO_FATAL_FAILURE(index("interrupted"));
+    auto blocked = chat("interrupted");
+    blocked["documents"].push_back(file.string());
+    {
+        // This turn stops before the first attachment read.
+        Turn t(port_, queryBody("no-image", "Read [chart.png](" + image.string() + ")", blocked));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        ASSERT_TRUE(events.back().value("failed", false)) << t.describe();
+    }
+    // The old run must not exempt a file from retry after an interrupted turn.
+    const json late = {{"run_id", "index-interrupted"}, {"files", json::array({file.string()})}};
+    const auto stale = send("POST", "/v1/gaia/sessions/interrupted/unlisted-documents", bearer(), late.dump());
+    ASSERT_TRUE(stale);
+    EXPECT_EQ(stale->status, 409) << stale->body;
+    ASSERT_NO_FATAL_FAILURE(search("after-stop", chat("interrupted"), false));
+    ASSERT_NO_FATAL_FAILURE(index("terminal"));
+    ASSERT_NO_FATAL_FAILURE(search("independent-index", chat("terminal"), true));
+    ASSERT_NO_FATAL_FAILURE(index("missing"));
+    ASSERT_TRUE(fs::remove(file));
+    auto missing = chat("missing");
+    missing["documents"].push_back(file.string());
+    ASSERT_NO_FATAL_FAILURE(search("failed-read", missing, false));
+}
+
+TEST_F(GaiacppSidecar, OnlyRejectedLibraryAdditionsStaySearchableAfterImmediateRemoval) {
+    const auto unlisted = work_ / "README";
+    const auto removed = work_ / "accepted.md";
+    std::ofstream(unlisted) << "The project identifier is VXQ417.\n";
+    std::ofstream(removed) << "The project identifier is BAD852.\n";
+    mock().pushResponse(toolReply("index_document", {{"path", unlisted.string()}}));
+    mock().pushResponse(toolReply("index_document", {{"path", removed.string()}}));
+    mock().pushResponse(answerReply("Indexed both files."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "project identifier"}}));
+    mock().pushResponse(answerReply("I found one identifier."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto version = send("GET", "/v1/gaia/version", bearer());
+    ASSERT_TRUE(version);
+    EXPECT_TRUE(json::parse(version->body).at("capabilities").value("unlisted_documents", false));
+    const json chat = {{"session_id", "unlisted"}, {"surface", "agent_ui"}, {"documents", json::array()},
+                       {"allowed_paths", json::array({work_.string()})}, {"working_directory", work_.string()}};
+    {
+        Turn t(port_, queryBody("index-pair", "Index README and accepted.md.", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(std::count_if(events.begin(), events.end(), [](const json& e) {
+            return e.value("type", "") == "tool_result" && e.value("tool", "") == "index_document" &&
+                   e.at("data").value("status", "") == "success";
+        }), 2) << t.describe();
+    }
+    const auto report = [&](const std::string& run, const json& files, int status) {
+        const json body = {{"run_id", run}, {"files", files}};
+        const auto r = send("POST", "/v1/gaia/sessions/unlisted/unlisted-documents", bearer(), body.dump());
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, status) << r->body;
+    };
+    ASSERT_NO_FATAL_FAILURE(report("prior", json::array({removed.string()}), 409));
+    ASSERT_NO_FATAL_FAILURE(report("index-pair", json::array({removed.string(), 17}), 422));
+    ASSERT_NO_FATAL_FAILURE(report("index-pair", json::array({unlisted.string()}), 200));
+    ASSERT_NO_FATAL_FAILURE(report("index-pair", json::array({unlisted.string()}), 200));
+    Turn t(port_, queryBody("after-pair", "Check the project identifier.", chat));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int i = indexOf(events, "tool_result", 0,
+                          [](const json& e) { return e.value("tool", "") == "query_documents"; });
+    ASSERT_GE(i, 0) << t.describe();
+    const auto data = events[i]["data"].dump();
+    EXPECT_NE(data.find("VXQ417"), std::string::npos) << data;
+    EXPECT_EQ(data.find("BAD852"), std::string::npos) << data;
+    ASSERT_NO_FATAL_FAILURE(report("index-pair", json::array({removed.string()}), 409));
 }
 
 TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {

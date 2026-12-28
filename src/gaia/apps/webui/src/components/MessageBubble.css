@@ -386,6 +386,13 @@
     margin-bottom: 0;
 }
 
+/* Leave the name visible to dir="auto" on the paragraph or list item. A dir
+   attribute on this span would hide it and move an Arabic bullet to the left. */
+.md-filename-line {
+    direction: ltr;
+    unicode-bidi: isolate;
+}
+
 /* Paragraphs */
 .md-p {
     margin-bottom: 1em;

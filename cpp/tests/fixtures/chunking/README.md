@@ -14,6 +14,7 @@ The documents cover the branches that decide chunk boundaries:
 | `parity_prose.txt` | Paragraph fallback, sentence splitting, abbreviations |
 | `parity_mixed.txt` | Title-line heuristic, the 100-character line limit |
 | `parity_unicode.md` | Non-ASCII capitals, non-breaking space, CRLF |
+| `parity_long_line.txt` | One line longer than a chunk: cuts at spaces, at punctuation, and between accents and emoji |
 | `parity_three_sections.txt` / `parity_four_sections.txt` | The `sections <= 3` branch, from either side |
 
 Each case records `file_has_crlf`, the line endings its chunks were generated
@@ -40,8 +41,9 @@ def chunk(text, size, overlap):
         config=SimpleNamespace(chunk_size=size, chunk_overlap=overlap,
                                use_llm_chunking=False, show_stats=False),
     )
-    stub._split_into_sentences = lambda t: RAGSDK._split_into_sentences(stub, t)
-    stub._get_last_n_tokens = lambda t, n: RAGSDK._get_last_n_tokens(stub, t, n)
+    for name in ("_split_into_sentences", "_get_last_n_tokens", "_split_long_paragraph",
+                 "_group_lines", "_split_long_line", "_fit_chunks_to_embedder"):
+        setattr(stub, name, getattr(RAGSDK, name).__get__(stub))
     return RAGSDK._split_text_into_chunks(stub, text)
 
 # For each {"file", "chunk_size", "chunk_overlap"} case in parity_expected.json.
@@ -55,3 +57,4 @@ def chunk(text, size, overlap):
 
 A regenerated file that changes existing chunks means the Python algorithm moved;
 the C++ port must move with it in the same change.
+`tests/unit/rag/test_chunking_parity.py` holds the Python splitter to the same file.
