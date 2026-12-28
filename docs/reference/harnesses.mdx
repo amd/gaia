@@ -950,10 +950,13 @@ for the database.
 ### Developer mode
 
 Start an interactive session with `GAIA_DEVELOPER_MODE=1` or turn on Developer
-mode in Settings and restart. The chat must use
-`fireworks.deepseek-v4p1-flash-1214` with web access enabled. The chat and its tool
-results go to a cloud provider. Changing to another model disables the tools
-on the next turn.
+mode in Settings and restart. The chat must use DeepSeek V4.1 Flash 1214 on
+Fireworks with web access enabled. Both the standard model
+(`fireworks.deepseek-v4p1-flash-1214`) and the exact Ultra-fast route
+(`fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast`) qualify.
+The repair worker defaults to Ultra-fast and respects a saved standard route.
+The chat and its tool results go to a cloud provider. Changing to an unsupported
+model disables the tools on the next turn.
 
 The Python SDK, CLI and daemon pass the interpreter that runs the installed
 core. For a direct terminal or frozen launch, set `GAIA_ENGINEERING_PYTHON`

@@ -145,7 +145,8 @@ bool requestsGaiaRepair(const std::string& text) {
 bool developerModel(std::string model) {
     model = detail::lowerAscii(detail::trim(model));
     return model == "fireworks.deepseek-v4p1-flash-1214" ||
-           model == "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214";
+           model == "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214" ||
+           model == "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast";
 }
 
 std::string engineeringModelId(const std::string& model, const std::string& baseUrl) {

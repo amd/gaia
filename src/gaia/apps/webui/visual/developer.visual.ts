@@ -117,6 +117,12 @@ for (const [locale, width] of [['en', 1280], ['ar', 960], ['de', 820]] as const)
         await expect(page.locator('.sb-icon-btn').first()).toBeAttached();
         await page.keyboard.press('Control+,');
         await page.locator('.settings-nav [data-section="advanced"]').click();
+        const routes = page.locator('.developer-coder-models');
+        await expect(routes.getByRole('radio')).toHaveCount(2);
+        await expect(routes.getByRole('radio', { checked: true })).toContainText('Ultra-fast');
+        await routes.scrollIntoViewIfNeeded();
+        expect(await routes.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await page.screenshot({ path: info.outputPath('coding-routes.png'), animations: 'disabled' });
         const panel = page.locator('.repair-workspace');
         await panel.locator('textarea').fill(feedback);
         await panel.locator('button[type="submit"]').click();

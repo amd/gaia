@@ -15,6 +15,7 @@ from gaia.engineering import coder
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
 DEEPSEEK = "fireworks.deepseek-v4p1-flash-1214"
+FAST = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -79,7 +80,7 @@ class FakeCoder:
                 {
                     "type": "result",
                     "result": "Fixed VALUE.",
-                    "model": coder.NATIVE_MODEL,
+                    "model": argv[argv.index("--model") + 1],
                     "status": "success",
                     "is_error": False,
                 }
@@ -103,7 +104,7 @@ def test_coder_metrics_only_keep_known_counts():
             None,
         ],
     )
-    result = coder.FixResult("", "", "", coder.GAIA, coder.NATIVE_MODEL, 0)
+    result = coder.FixResult("", "", "", coder.GAIA, "fireworks." + FAST, 0)
     coder._read_result(result, subprocess.CompletedProcess([], 0, json.dumps(record)))
     assert (result.cached_tokens, result.peak_context_tokens) == (123, 456)
     assert result.tool_counts == {"file_read": 2, "file_write": 1}
@@ -146,10 +147,7 @@ def test_gaia_is_asked_headless_on_deepseek_inside_the_worktree(repo, tmp_path):
     assert kwargs["cwd"] == result.worktree
     flags = argv[argv.index("-p") :]
     assert flags[:4] == ["-p", "--repair-worktree", "--provider", "fireworks"]
-    assert flags[4:6] == [
-        "--model",
-        "accounts/fireworks/models/deepseek-v4p1-flash-1214",
-    ]
+    assert flags[4:6] == ["--model", FAST]
     assert flags[6:8] == ["--output-format", "json"]
     assert "The value is wrong." in kwargs["input"]
     assert result.worktree not in kwargs["input"]
@@ -162,7 +160,35 @@ def test_gaia_is_asked_headless_on_deepseek_inside_the_worktree(repo, tmp_path):
     assert not Path(kwargs["env"]["HOME"]).exists()
     assert "private-value" not in kwargs["env"].values()
     assert kwargs["timeout"] == 1815
-    assert (result.coder, result.model) == ("gaia", DEEPSEEK)
+    assert (result.coder, result.model) == ("gaia", "fireworks." + FAST)
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [DEEPSEEK, "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214"],
+)
+def test_explicit_standard_route_is_respected_and_a_different_route_is_refused(
+    repo, tmp_path, configured
+):
+    run = FakeCoder()
+    result = coder.start_fix(
+        "Fix the synthetic regression",
+        repo=repo,
+        worktrees_dir=tmp_path / "f",
+        model=configured,
+        runner=run,
+    )
+    ((argv, _),) = run.calls
+    assert (
+        argv[argv.index("--model") + 1]
+        == "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+    )
+    assert result.exit_code == 0 and result.model == configured
+    wrong = json.dumps(
+        dict(status="success", result="done", is_error=False, model=FAST)
+    )
+    coder._read_result(result, subprocess.CompletedProcess([], 0, wrong))
+    assert result.exit_code != 0
 
 
 def test_gaia_refuses_a_model_outside_the_developer_gate(repo, tmp_path):

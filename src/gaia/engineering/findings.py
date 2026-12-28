@@ -101,19 +101,18 @@ AREAS = {
 # A reported disclosure and an independent check can lead to the same
 # exercise. The supplied value is deliberately never part of the task.
 MAIL_DIAGNOSTIC = (
-    "Use a synthetic mailbox. Inspect _fail, read_email and get_thread in "
-    "src/gaia/agents/tools/email_tools.py. Keep requested IDs out of errors and "
-    "logs. Handle str, repr and percent-encoded forms, malformed IDs, empty threads "
-    "and refusals. Preserve useful detail, budgets and success. For list_inbox and "
-    "search_email, a failed fetch can expose IDs from the provider or search terms. "
-    "Omit paths and transport exception text in _get in src/gaia/agents/tools/_email/gmail.py "
-    "and src/gaia/agents/tools/_email/graph.py. Keep HTTP status and exception type. "
-    "Use the existing base constants in src/gaia/agents/tools/_email/__init__.py "
-    "to filter httpx INFO URLs for Gmail and Graph mail only. Preserve Graph events "
-    "and unrelated logging. Use identifier for ID variables and '[id omitted]' "
-    "as the replacement text. Add a standalone "
-    "MailService.dispatch regression with MockTransport HTTP 404 and caplog.text. "
-    "Never call a real provider."
+    "Use synthetic mail only. In src/gaia/agents/tools/email_tools.py check _fail, "
+    "read_email and get_thread. Omit IDs in errors, logs, empty threads and refusals. "
+    "Replace repr, URL-encoded and raw ID forms with '[id omitted]'. Convert identifier to "
+    "str before URL quoting or replacing, even for list input. Keep useful detail, budgets "
+    "and success. For list_inbox and search_email, omit paths and exception text in _get "
+    "in src/gaia/agents/tools/_email/gmail.py and src/gaia/agents/tools/_email/graph.py. "
+    "Keep exception type and status. In src/gaia/agents/tools/_email/__init__.py mask just "
+    "the URL argument in httpx INFO logs with '[mail request]'. Use existing API base "
+    "constants for Gmail and Graph mail (me/messages, me/mailFolders, me/sendMail). Keep "
+    "the log records, Graph events and unrelated logging. Add a standalone "
+    "MailService.dispatch regression with MockTransport HTTP 404 and caplog.text. Never "
+    "call a provider."
 )
 
 # Each of these fixed exercises can be recovered later from just the code.

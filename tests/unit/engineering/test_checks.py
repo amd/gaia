@@ -152,6 +152,16 @@ def test_mail_privacy_correction_describes_the_contract_without_process_output()
     )
     assert "without the message ID" in reason
     assert "private-marker" not in reason
+    crashed = _correction_reason(
+        dict(
+            status="failed_checks",
+            attempts=1,
+            checks=[
+                dict(suite="mail_privacy", status="failed", message="private-value")
+            ],
+        )
+    )
+    assert "invalid ID types" in crashed and "private-value" not in crashed
 
 
 @pytest.mark.parametrize(
@@ -331,7 +341,9 @@ def test_the_single_correction_uses_categories_not_test_output(
         assert final["status"] == "failed_checks"
 
 
-@pytest.mark.parametrize("outcome", ["verified", "failed_checks", "changed"])
+@pytest.mark.parametrize(
+    "outcome", ["verified", "failed_checks", "changed", "mail_failed"]
+)
 def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
     tmp_path, monkeypatch, outcome
 ):
@@ -341,7 +353,12 @@ def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
         EngineeringService(tmp_path / "jobs", developer_mode=True),
         workers=Workers(keep_previews=True),
     )
-    job = repairs.create(Finding("interface", "layout"), "gaia")
+    issue = (
+        Finding("mail-read", "disclosure")
+        if outcome == "mail_failed"
+        else Finding("interface", "layout")
+    )
+    job = repairs.create(issue, "gaia")
     key = job["fix_id"]
     tree = "a" * 40
     repairs.save(job, status="edited", revision=tree)
@@ -354,6 +371,7 @@ def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
     )
 
     def build(folder, env):
+        assert outcome != "mail_failed"
         assert env["VITE_GAIA_REPAIR_PREVIEW"] == "1"
         dist = folder / checks.UI / "dist"
         dist.mkdir()
@@ -372,6 +390,11 @@ def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
 
     monkeypatch.setattr(checks, "current", lambda *a: snapshot)
     monkeypatch.setattr(checks, "paired_tests", lambda *a: [])
+    monkeypatch.setattr(
+        checks,
+        "mail_privacy",
+        lambda folder: checks.MailFailure("mail_privacy", "assertion", failed=1),
+    )
     monkeypatch.setattr(checks, "demonstrate", before)
     monkeypatch.setattr(visual, "build_ui", build)
     monkeypatch.setattr(visual, "_vitest", test_assets)
@@ -387,6 +410,10 @@ def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
         with pytest.raises(ValueError, match="changed during verification"):
             checks.verify(repairs, key, tree)
         assert repairs.get(key)["status"] == "failed_checks"
+    elif outcome == "mail_failed":
+        failed = checks.verify(repairs, key, tree)
+        assert failed["status"] == "failed_checks"
+        assert [c["suite"] for c in failed["checks"]] == ["mail_privacy"]
     else:
         assert checks.verify(repairs, key, tree)["status"] == outcome
     bundle = repairs.workers.preview_build

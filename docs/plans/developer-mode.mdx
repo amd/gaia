@@ -33,7 +33,7 @@ try it in a separate local preview.
 | Piece | What it does |
 |---|---|
 | `developer_mode` in `~/.gaia/config.json` | One saved setting both apps write. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it for a launch and locks the switch. |
-| Model gate | The current native chat requires DeepSeek V4.1 Flash 1214 on Fireworks. The terminal UI, core service and native engine check the same two model ID spellings. See [developer mode setup](/reference/harnesses#developer-mode) for the interpreter requirement. |
+| Model gate | The current native chat requires DeepSeek V4.1 Flash 1214 on Fireworks. The terminal UI, core service and native engine accept the short and full standard IDs and the exact Ultra-fast router ID. New repairs default to Ultra-fast. See [developer mode setup](/reference/harnesses#developer-mode) for the interpreter requirement. |
 | Agent UI | **Settings → Advanced** contains the switch, an info bubble that says what it does, and what holds it back (the chat model, or Fast and light) with a button to the fix. Saving stops the idle agent, so the next message picks it up. |
 | Terminal UI | `/developer`: the same switch and explanation, and this launch's diagnostics, trace and control API. A change applies when GAIA is restarted. |
 | `gaia engineering fix` | Fetch official main into the managed cache and run the selected coder in a dedicated worktree. With GAIA selected, `--test` authorizes independent execution of focused checks. |

@@ -229,14 +229,17 @@ class SelfTests:
                 else:
                     task = finding.task() + "\n" + regression(finding, record["scenes"])
                 job = self.repairs.create(finding, developer_mode.CODER_GAIA)
-                self.repairs.save(job, case=finding.area, expected_base=record["base"])
+                # search_email lives in the message suite. Preserve the
+                # specific finding without inventing a separate test path.
+                suite = "mail-read" if finding.area == "mail-search" else finding.area
+                self.repairs.save(job, case=suite, expected_base=record["base"])
                 record["fix_id"] = job["fix_id"]
                 atomic_json(self.path(key), record)
                 try:
                     self.repairs.repair(
                         job,
                         task,
-                        model=developer_mode.RECOMMENDED_MODEL,
+                        model=developer_mode.saved_coder_model(),
                         run_tests=True,
                     )
                 except Exception:

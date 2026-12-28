@@ -40,6 +40,11 @@ _FIREWORKS_PATH = "accounts/fireworks/models/"
 DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash-1214"})
 #: What the apps offer to switch to for developer mode, not the Cloud default.
 RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash-1214"
+# Ultra-fast serves the same evaluated Flash model on a separate route.
+# Keep the normal chat selection independent of the coding worker.
+ULTRAFAST_MODEL = (
+    "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+)
 REQUIRED_MODEL_LABEL = "DeepSeek on Fireworks"
 
 #: Why developer mode is not running, for the apps to word.
@@ -56,23 +61,31 @@ DEFAULT_CODER = CODER_GAIA
 CODER_MODEL_CONFIG_KEY = "developer_coder_model"
 #: Models offered for it: only those with a ``gaia-fixes`` result that clears
 #: the bar in ``docs/plans/developer-mode.mdx``. Full Lemonade ids.
-CODER_MODELS = ("fireworks.deepseek-v4p1-flash-1214",)
+CODER_MODELS = (ULTRAFAST_MODEL, RECOMMENDED_MODEL)
 
 
-def is_developer_model(model_id: Optional[str]) -> bool:
-    """True for a model in ``DEVELOPER_MODELS``, in either id spelling.
+def developer_path(model_id: Optional[str]) -> Optional[str]:
+    """Resolve a supported id to the exact native Fireworks model or router path.
 
     Lemonade lists ``fireworks.deepseek-v4p1-flash-1214`` and also accepts
     ``fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214``. Another
-    account's deployment of the same name is a different model.
+    account's deployment of the same name is a different model. The router
+    must match in full and is never inferred from a suffix.
     """
     name = (model_id or "").strip().lower()
+    if name == ULTRAFAST_MODEL:
+        return name[len(_PROVIDER_PREFIX) :]
     if not name.startswith(_PROVIDER_PREFIX):
-        return False
+        return None
     name = name[len(_PROVIDER_PREFIX) :]
     if name.startswith(_FIREWORKS_PATH):
         name = name[len(_FIREWORKS_PATH) :]
-    return name in DEVELOPER_MODELS
+    return _FIREWORKS_PATH + name if name in DEVELOPER_MODELS else None
+
+
+def is_developer_model(model_id: Optional[str]) -> bool:
+    """True only for a supported Fireworks model or its exact Ultra-fast route."""
+    return developer_path(model_id) is not None
 
 
 def env_override(environ: Optional[Mapping[str, str]] = None) -> Optional[bool]:
@@ -171,17 +184,17 @@ def check_coder_model(model_id: object) -> str:
         raise ValueError(
             f"{CODER_MODEL_CONFIG_KEY} must be one of {', '.join(CODER_MODELS)}. "
             "Choose one in Settings › Advanced, or with "
-            f"`gaia config set {CODER_MODEL_CONFIG_KEY} {RECOMMENDED_MODEL}`."
+            f"`gaia config set {CODER_MODEL_CONFIG_KEY} {ULTRAFAST_MODEL}`."
         )
     return str(model_id)
 
 
 def saved_coder_model() -> str:
-    """The model GAIA fixes on; ``RECOMMENDED_MODEL`` when none was chosen."""
+    """Use the user's saved coding route, with Ultra-fast for new setups."""
     from gaia.config import GaiaConfig
 
     chosen = GaiaConfig.load().developer_coder_model
-    return RECOMMENDED_MODEL if chosen is None else check_coder_model(chosen)
+    return ULTRAFAST_MODEL if chosen is None else check_coder_model(chosen)
 
 
 @dataclass(frozen=True)

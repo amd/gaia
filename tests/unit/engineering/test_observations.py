@@ -23,9 +23,11 @@ def host(tmp_path, monkeypatch):
     return native.EngineeringHost()
 
 
+@pytest.mark.parametrize("model", developer_mode.CODER_MODELS)
 def test_background_trigger_uses_only_categories_and_never_executes_the_patch(
-    host, monkeypatch
+    host, monkeypatch, model
 ):
+    monkeypatch.setattr(developer_mode, "saved_coder_model", lambda: model)
     calls = []
 
     def collect(*args, **kwargs):
@@ -45,7 +47,7 @@ def test_background_trigger_uses_only_categories_and_never_executes_the_patch(
     host.observe([b, a])
     assert calls == [
         (
-            (b, "gaia", developer_mode.RECOMMENDED_MODEL),
+            (b, "gaia", model),
             {"run_tests": False, "automatic": True},
         )
     ]
@@ -125,18 +127,20 @@ def test_shared_rate_limit_survives_concurrent_chats(host, monkeypatch):
 
 def test_a_disabled_or_ineligible_actor_cannot_reuse_a_grant(host, monkeypatch):
     auto = Proposals(host.repairs)
+    model = developer_mode.ULTRAFAST_MODEL
+    monkeypatch.setattr(developer_mode, "saved_coder_model", lambda: model)
     task = native.Finding("files", "failed")
     with pytest.raises(PermissionError):
-        host.repairs.start(
-            task, "gaia", developer_mode.RECOMMENDED_MODEL, automatic=True
-        )
+        host.repairs.start(task, "gaia", model, run_tests=False, automatic=True)
     auto.configure(True)
+    with pytest.raises(PermissionError):
+        host.repairs.start(task, "gaia", model, run_tests=True, automatic=True)
     with pytest.raises(PermissionError):
         host.repairs.start(
             task,
             "gaia",
             developer_mode.RECOMMENDED_MODEL,
-            run_tests=True,
+            run_tests=False,
             automatic=True,
         )
     monkeypatch.setattr(developer_mode, "saved_coder", lambda: "claude-code")

@@ -45,9 +45,9 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Before v9, mail checks missed encoded IDs and failed secondary requests.
+# Before v10, a UI-only change for mail could miss the independent probe.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 9
+VERIFICATION_VERSION = 10
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
@@ -576,21 +576,25 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
                     for name in candidate.files:
                         if name.endswith(".py"):
                             ast.parse((folder / name).read_text(encoding="utf-8-sig"))
-                    if selected["pytest"]:
+                    # A mail finding can lead to a UI or native edit too.
+                    # Stop at a failed host probe before running generated
+                    # tests, installing dependencies or building a preview.
+                    finding = record.get("finding", "")
+                    if (
+                        _mail_sources(candidate.files)
+                        or finding in MAIL_HTTP
+                        or finding.startswith(("mail-read/", "mail-thread/"))
+                    ):
                         repairs.require()
-                        finding = record.get("finding", "")
-                        if (
-                            _mail_sources(candidate.files)
-                            or finding in MAIL_HTTP
-                            or finding.startswith(("mail-read/", "mail-thread/"))
-                        ):
-                            results.append(mail_privacy(folder))
-                            repairs.require()
+                        results.append(mail_privacy(folder))
+                    privacy_ok = all(item.status == "passed" for item in results)
+                    if privacy_ok and selected["pytest"]:
+                        repairs.require()
                         results.append(python_tests(folder, selected["pytest"], env))
                         if results[-1].status == "passed":
                             repairs.require()
                             results.append(demonstrate(repo, candidate, regressions))
-                    if selected["gtest"]:
+                    if privacy_ok and selected["gtest"]:
                         repairs.require()
                         results.append(
                             native_tests(
@@ -606,7 +610,7 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
                             results.append(
                                 demonstrate(repo, candidate, native_regressions)
                             )
-                    if selected["ui"]:
+                    if privacy_ok and selected["ui"]:
                         repairs.require()
                         evidence = repairs.root / key / candidate.tree
                         results.extend(

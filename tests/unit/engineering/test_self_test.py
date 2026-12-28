@@ -118,16 +118,16 @@ def test_failed_thread_suite_targets_threads_when_the_message_probe_passes(
 
 
 @pytest.mark.parametrize(
-    ("code", "operation"),
+    ("code", "operation", "case"),
     [
-        ("mail-thread/disclosure", "get_thread"),
-        ("mail-thread/http-404", "get_thread"),
-        ("inbox/disclosure", "list_inbox"),
-        ("mail-search/disclosure", "search_email"),
+        ("mail-thread/disclosure", "get_thread", "mail-thread"),
+        ("mail-thread/http-404", "get_thread", "mail-thread"),
+        ("inbox/disclosure", "list_inbox", "inbox"),
+        ("mail-search/disclosure", "search_email", "mail-read"),
     ],
 )
 def test_http_diagnosis_reaches_the_worker_without_request_details(
-    tests, monkeypatch, code, operation
+    tests, monkeypatch, code, operation, case
 ):
     calls = []
     monkeypatch.setattr(
@@ -147,7 +147,7 @@ def test_http_diagnosis_reaches_the_worker_without_request_details(
     )
     result = tests.run("quick", repair=True)
     assert result["findings"] == [code]
-    assert len(calls) == 1 and calls[0][0] == code.split("/")[0]
+    assert len(calls) == 1 and calls[0][0] == case and case in checks.CASES
     assert "httpx" in calls[0][1] and "private-8934" not in calls[0][1]
     assert "404" in calls[0][1] and operation in calls[0][1]
     assert "returns None" not in calls[0][1]

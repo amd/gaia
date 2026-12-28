@@ -126,7 +126,7 @@ class Proposals:
                 return self.repairs.start(
                     finding,
                     developer_mode.CODER_GAIA,
-                    developer_mode.RECOMMENDED_MODEL,
+                    developer_mode.saved_coder_model(),
                     run_tests=False,
                     automatic=True,
                 )

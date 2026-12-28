@@ -19,8 +19,12 @@ workflow, including local feedback, verification and publication.
 
 - Use the GAIA agent with **DeepSeek V4.1 Flash 1214 on Fireworks**
   (`fireworks.deepseek-v4p1-flash-1214`). Connect Fireworks in Settings or set
-  `FIREWORKS_API_KEY`. The repair worker uses the Fireworks API directly.
-  Cloud repairs need network access and use your Fireworks quota.
+  `FIREWORKS_API_KEY`. New repairs use the **Ultra-fast** route for that model
+  (`fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast`).
+  To use the standard route, select **DeepSeek V4.1 Flash 1214** under
+  **Model GAIA fixes with**. This choice leaves your chat model alone.
+  The worker uses the Fireworks API directly. Cloud repairs need network
+  access and use your Fireworks quota.
 - Install Git. Use a trusted Python installation with GAIA and its development
   and UI dependencies. For the packaged app, set `GAIA_ENGINEERING_PYTHON`
   to the absolute path of that environment's Python executable. Make sure
@@ -41,8 +45,8 @@ For a single terminal launch, use `gaia-cli --developer-mode`. Diagnostics
 
 `GAIA_DEVELOPER_MODE=1` enables and locks the switch for the launch.
 `GAIA_DEVELOPER_MODE=0` locks it off, including for nested engineering commands.
-Select the supported chat model and allow web access. Switching to another
-model disables the engineering tools. The CLI below assumes a saved opt-in.
+Select either supported chat route and allow web access. Switching to an
+unsupported model disables the engineering tools. The CLI below assumes a saved opt-in.
 For an individual command, you can use `gaia engineering --developer-mode doctor`.
 The access check verifies that your native agent understands the managed repair
 command. If an older agent is installed, update it or set `GAIA_GAIACPP_PATH`
@@ -151,13 +155,14 @@ GAIA checks replies and logs for synthetic IDs, including encoded IDs,
 IDs fetched while listing an inbox and search terms. Unrelated HTTP logs
 must still work. A failed read must leave the budget intact and allow the
 next read. Message and thread suites report failures separately.
-If you choose to fix an
-HTTP error later, **Findings** keeps the operation and failure category.
+If you choose to fix an HTTP error later, **Findings** keeps the operation
+and failure category.
 GAIA uses the same synthetic example in the repair and the draft PR.
 It stores no request URL, mailbox ID or error text in the finding.
-GAIA repeats the privacy check in a separate process for repairs to the
-mail service and tools. A failing privacy check blocks publication even
-when the generated tests pass. A change in verification requirements can
+GAIA repeats the privacy check in a separate process for mail diagnostics
+and for repairs to the mail service or tools, including a UI change proposed
+for a reported disclosure. A failed check stops verification before GAIA
+runs generated tests or starts a build. A change in verification requirements can
 return an older fix to **Needs testing** until you review and test it again.
 
 ## Daily observations and self-tests
@@ -218,8 +223,9 @@ gaia engineering self-test --suite all --repair
 gaia engineering benchmark --allow-code --trials 1
 ```
 
-The benchmark spends Fireworks tokens and runs code from three historical
-GAIA revisions. It reproduces the original failures, checks the published
+The benchmark uses the saved repair route and reports its ID with each result.
+It spends Fireworks tokens and runs code from three historical GAIA revisions.
+It reproduces the original failures, checks the published
 solutions, then grades GAIA's fixes against the held-out tests. It cannot
 publish benchmark worktrees.
 

@@ -30,9 +30,7 @@ CODERS = developer_mode.CODERS
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 DEFAULT_TIME_LIMIT_S = 1800
 BRANCH_PREFIX = "gaia/fix-"
-NATIVE_MODEL = (
-    "accounts/fireworks/models/" + developer_mode.RECOMMENDED_MODEL.split(".", 1)[1]
-)
+NATIVE_MODEL = developer_mode.ULTRAFAST_MODEL.removeprefix("fireworks.")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -146,7 +144,7 @@ def brief(problem: str) -> str:
             "Use httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(404, json={}))) "
             "as client. Set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "
             "Dispatch read_email with message_id='m1' and get_thread with thread_id='t1'. "
-            "Let the backend build its URLs. Do not call _get or construct or match any literal routes. "
+            "In tests let the backend build its URLs. Do not call _get or construct URLs in tests. "
             if "httpx" in lowered
             else "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
         )
@@ -154,7 +152,8 @@ def brief(problem: str) -> str:
             fixture
             + 'Use service.dispatch(method, {"turn": 1, "surface": "cli", "args": args}) on that instance. '
             "Its tools are private to the service. Do not use the global tool registry. "
-            "Omit contact fields, headers, addresses and provider routes, even invented ones. "
+            "In tests omit contact fields, headers, addresses and provider routes, even invented ones. "
+            "Never include account paths. "
             "Treat message and thread IDs as private. Never echo them in diagnostics or logs. "
             "Keep the test at the tool boundary unless the defect is in a specific backend. "
         )
@@ -183,10 +182,11 @@ def brief(problem: str) -> str:
 
 
 def gaia_command(model: str, time_limit_s: int) -> List[str]:
-    if not developer_mode.is_developer_model(model):
+    path = developer_mode.developer_path(model)
+    if not path:
         raise CoderError(
             f"GAIA fixes its own code only on {developer_mode.REQUIRED_MODEL_LABEL}. Use --model "
-            f"{developer_mode.RECOMMENDED_MODEL}, or --coder {CLAUDE_CODE}."
+            f"{developer_mode.ULTRAFAST_MODEL}, or --coder {CLAUDE_CODE}."
         )
     # The developer models are cloud models; refuse before a worktree exists.
     assert_provider_permitted("Fireworks")
@@ -197,7 +197,7 @@ def gaia_command(model: str, time_limit_s: int) -> List[str]:
         "--provider",
         "fireworks",
         "--model",
-        NATIVE_MODEL,
+        path,
         "--output-format",
         "json",
         "--quiet",
@@ -271,10 +271,12 @@ def _read_result(result: FixResult, proc: subprocess.CompletedProcess) -> None:
         return
     result.answer = record["result"]
     if result.coder == GAIA:
+        expected = developer_mode.developer_path(result.model)
         if (
             record.get("is_error") is not False
             or record.get("status") != "success"
-            or record.get("model") != NATIVE_MODEL
+            or not expected
+            or record.get("model") != expected
             or record.get("step_limit_reached")
         ):
             result.exit_code = result.exit_code or 1

@@ -123,7 +123,7 @@ def grade(repo, task, source=None):
         return checks.python_tests(folder, tests, env)
 
 
-def trial(repo, task, explicit: bool):
+def trial(repo, task, explicit: bool, model: str):
     started = time.monotonic()
     with temporary_directory("gaia-trial-") as tmp:
         service = EngineeringService(Path(tmp) / "profile", developer_mode=True)
@@ -134,13 +134,14 @@ def trial(repo, task, explicit: bool):
         result = manager.repair(
             record,
             task.prompt,
-            model=developer_mode.RECOMMENDED_MODEL,
+            model=model,
             time_limit_s=150,
             run_tests=True,
         )
         job = manager.get(record["fix_id"])
         row = dict(
             task=task.id,
+            model=model,
             status=job["status"],
             attempts=job["attempts"],
             model_s=job["duration_s"],
@@ -192,6 +193,7 @@ def run(service, *, explicit=False, trials=1, only=None, emit=None):
     if type(trials) is not int or not 1 <= trials <= 5:
         raise ValueError("Choose one to five trials per task")
     rows = []
+    model = developer_mode.saved_coder_model()
     with while_enabled(require):
         for task in tasks(only):
             require()
@@ -209,7 +211,7 @@ def run(service, *, explicit=False, trials=1, only=None, emit=None):
                 )
             for number in range(1, trials + 1):
                 require()
-                row = trial(repo, task, explicit)
+                row = trial(repo, task, explicit, model)
                 row.update(
                     trial=number, before=asdict(before), reference=asdict(reference)
                 )

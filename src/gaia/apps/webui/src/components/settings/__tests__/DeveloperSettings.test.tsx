@@ -76,6 +76,24 @@ describe('DeveloperSettings', () => {
         expect(screen.getByText('Claude Code uses its own sign-in and its own usage.')).toBeInTheDocument();
     });
 
+    it('distinguishes both Flash routes and changes only the repair worker', async () => {
+        const fast = 'fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast';
+        const standard = 'fireworks.deepseek-v4p1-flash-1214';
+        const models = { developer_coder_models: [fast, standard] };
+        mockedApi.getSettings.mockResolvedValue(settings({ ...models, developer_coder_model: fast }));
+        mockedApi.updateSettings.mockResolvedValue(settings({ ...models, developer_coder_model: standard }));
+        render(<DeveloperSettings />);
+        const group = await screen.findByRole('radiogroup', { name: 'Model GAIA fixes with' });
+        const fastButton = within(group).getByRole('radio', { name: 'DeepSeek V4.1 Flash 1214 · Ultra-fast' });
+        const standardButton = within(group).getByRole('radio', { name: 'DeepSeek V4.1 Flash 1214' });
+        expect(fastButton).toBeChecked();
+        expect(fastButton).toHaveAttribute('title', fast);
+        fireEvent.click(standardButton);
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ developer_coder_model: standard }));
+        expect(standardButton).toBeChecked();
+        expect(developer.status).not.toHaveBeenCalled();
+    });
+
     it('keeps GAIA as the coder where Claude Code is not installed, and says why', async () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_coder_claude_code_installed: false }));
         render(<DeveloperSettings />);

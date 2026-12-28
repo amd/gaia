@@ -1423,8 +1423,12 @@ class TestDeveloperModeSetting:
 
     def test_gaia_fixes_on_the_recommended_model_until_one_is_chosen(self, client):
         data = client.get("/api/settings").json()
-        assert data["developer_coder_model"] == "fireworks.deepseek-v4p1-flash-1214"
-        assert data["developer_coder_models"] == ["fireworks.deepseek-v4p1-flash-1214"]
+        fast = "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+        assert data["developer_coder_model"] == fast
+        assert data["developer_coder_models"] == [
+            fast,
+            "fireworks.deepseek-v4p1-flash-1214",
+        ]
 
     def test_a_coder_model_without_an_eval_result_is_refused(self, client):
         from gaia.config import GaiaConfig

@@ -125,3 +125,14 @@ def test_the_coder_models_match_the_terminal_ui_list():
     )
     assert list(developer_mode.CODER_MODELS) == shared
     assert developer_mode.RECOMMENDED_MODEL in developer_mode.CODER_MODELS
+
+
+def test_unset_repair_route_uses_ultrafast_without_changing_chat():
+    fast = "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+    standard = "fireworks.deepseek-v4p1-flash-1214"
+    assert developer_mode.saved_coder_model() == fast
+    assert developer_mode.RECOMMENDED_MODEL == standard
+    assert GaiaConfig.load().developer_coder_model is None
+    for model in (standard, fast):
+        GaiaConfig.save_key("developer_coder_model", model)
+        assert developer_mode.saved_coder_model() == model

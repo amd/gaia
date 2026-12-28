@@ -1439,7 +1439,7 @@ def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, A
     try:
         coder_model = developer_mode.saved_coder_model()
     except ValueError as e:
-        coder_model = developer_mode.RECOMMENDED_MODEL
+        coder_model = developer_mode.ULTRAFAST_MODEL
         problems.append(str(e))
     env_tier = os.environ.get("GAIA_FEATURE_TIER", "").strip().lower()
     tier, tier_locked = (

@@ -104,7 +104,10 @@ func (c choice) label() string {
 	if c.coder == CoderClaudeCode {
 		return "Claude Code"
 	}
-	return "GAIA on " + strings.TrimPrefix(c.model, "fireworks.")
+	if c.model == UltraFastModel {
+		return "GAIA on DeepSeek V4.1 Flash 1214 (Ultra-fast)"
+	}
+	return "GAIA on DeepSeek V4.1 Flash 1214"
 }
 
 // choices are GAIA on each model it may fix with, then Claude Code.
@@ -148,7 +151,7 @@ func newWith(store Store, session Session, width, height int) Model {
 	if m.cfg.Err != nil {
 		m.note, m.failed = m.cfg.Err.Error(), true
 	}
-	m.coder = choice{CoderGaia, RecommendedModel}
+	m.coder = choice{CoderGaia, UltraFastModel}
 	if store.ClaudeInstalled != nil {
 		m.claude = store.ClaudeInstalled()
 	}
@@ -164,7 +167,7 @@ func newWith(store Store, session Session, width, height int) Model {
 // savedChoice is the saved coder with defaults filled in, or why it is not
 // one GAIA can run: a bad value is shown, never swapped for another coder.
 func savedChoice(cfg preflight.DeveloperCoderConfig) (choice, string) {
-	c := choice{CoderGaia, RecommendedModel}
+	c := choice{CoderGaia, UltraFastModel}
 	if cfg.Err != nil {
 		return c, cfg.Err.Error()
 	}
@@ -247,7 +250,7 @@ func (m Model) nextCoder() Model {
 	if next.coder != CoderClaudeCode || m.claude {
 		return m.saveCoder(next)
 	}
-	// Claude Code is next and not installed: GAIA is the only choice left.
+	// Skip the unavailable CLI and wrap to GAIA's first route.
 	if m.coder != all[0] || m.coderErr != "" {
 		m = m.saveCoder(all[0])
 		if m.failed {

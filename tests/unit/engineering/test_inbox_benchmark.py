@@ -105,8 +105,14 @@ def test_comparison_alternates_order_and_never_emits_answers(
     repairs, _ = comparison
     trials = []
 
-    def answer(text, require, binary, python):
+    selected = inbox.developer_mode.RECOMMENDED_MODEL
+    monkeypatch.setattr(inbox.developer_mode, "saved_coder_model", lambda: selected)
+
+    def answer(text, require, binary, python, model):
+        nonlocal selected
         require()
+        assert model == "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+        selected = inbox.developer_mode.ULTRAFAST_MODEL
         (tmp_path / "installed").write_bytes(b"replacement")
         assert Path(binary).read_bytes() == b"original"
         trials.append(text)
@@ -117,6 +123,7 @@ def test_comparison_alternates_order_and_never_emits_answers(
     inbox.run(repairs, "1" * 32, 2, emit=rows.append)
     assert trials == ["before", "after", "after", "before"]
     assert len(rows) == 2
+    assert all(row["model"] == inbox.developer_mode.RECOMMENDED_MODEL for row in rows)
     assert all(row["passed"] and not row["original"]["passed"] for row in rows)
     assert not any(
         t in json.dumps(rows)

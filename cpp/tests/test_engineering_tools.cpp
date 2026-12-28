@@ -253,6 +253,13 @@ TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
     EXPECT_FALSE(developerModel("deepseek-v4p1-flash-1214"));
     EXPECT_FALSE(developerModel("fireworks.deepseek-v4p1-flash"));
     EXPECT_FALSE(developerModel("fireworks.accounts/fireworks/models/deepseek-v4p1-flash"));
+    const std::string fast = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast";
+    EXPECT_TRUE(developerModel("fireworks." + fast));
+    EXPECT_TRUE(developerModel(engineeringModelId(fast, "https://api.fireworks.ai/inference/v1")));
+    EXPECT_FALSE(developerModel(engineeringModelId(fast, "http://localhost:8000/v1")));
+    EXPECT_FALSE(developerModel("fireworks.accounts/elsewhere/routers/deepseek-v4p1-flash-1214-ultrafast"));
+    EXPECT_FALSE(developerModel("fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214-ultrafast"));
+    EXPECT_FALSE(developerModel("fireworks.deepseek-v4p1-flash-1214-ultrafast"));
     ToolRegistry tools;
     int invoked = 0;
     std::string model = "local";

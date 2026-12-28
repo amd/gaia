@@ -65,6 +65,12 @@ def _correction_reason(record: dict) -> str | None:
     if "no_tests" in failures:
         return "The host found no runnable focused regression test. Add one."
     for check in record["checks"]:
+        if check["suite"] == "mail_privacy" and check["status"] == "failed":
+            return (
+                "The independent mail check could not complete. Handle invalid ID types such as a list "
+                "without raising in the error handler. Check the mock transport and preserve HTTP logs "
+                "for non-mail requests. Do not include account paths or example URLs."
+            )
         if check["suite"] == "mail_privacy" and check["status"] == "assertion":
             if "finding" in check:
                 code = check["finding"]
@@ -311,7 +317,7 @@ class Repairs:
             task += "\nReview the proposed edits in " + ", ".join(snapshot.files) + "."
             try:
                 self._correct(
-                    record, task, developer_mode.RECOMMENDED_MODEL, 180, started
+                    record, task, developer_mode.saved_coder_model(), 180, started
                 )
             except Exception:
                 if record.get("attempts") == 2:
@@ -395,7 +401,7 @@ class Repairs:
             if (
                 run_tests
                 or chosen != coder.GAIA
-                or model != developer_mode.RECOMMENDED_MODEL
+                or model != developer_mode.saved_coder_model()
             ):
                 raise PermissionError(
                     "Automatic proposals only allow file edits by GAIA"

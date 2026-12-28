@@ -201,7 +201,9 @@ def test_an_older_verdict_requires_new_checks_before_a_contribution(managed):
 @pytest.mark.parametrize(
     "diagnostic", ["return dict(success=False, error=key)", "print(key)"]
 )
-def test_mail_identifier_in_a_new_error_or_log_blocks_a_green_fix(managed, diagnostic):
+def test_mail_identifier_in_an_error_or_log_stops_before_generated_tests(
+    managed, diagnostic, monkeypatch
+):
     m = managed
     package = m.folder / "src/gaia"
     (package / "__init__.py").write_text("")
@@ -217,12 +219,17 @@ def test_mail_identifier_in_a_new_error_or_log_blocks_a_green_fix(managed, diagn
     )
     snapshot = candidate.capture(m.repo, m.key, m.base)
     m.repairs.save(m.repairs.get(m.key), revision=snapshot.tree, attempts=1)
+    monkeypatch.setattr(
+        checks,
+        "python_tests",
+        lambda *a: pytest.fail(
+            "Run generated tests only after the privacy check passes"
+        ),
+    )
     job = checks.verify(m.repairs, m.key, snapshot.tree)
     assert job["status"] == "failed_checks" and can_correct(job)
     assert [(c["suite"], c["status"]) for c in job["checks"]] == [
         ("mail_privacy", "assertion"),
-        ("pytest", "passed"),
-        ("regression", "passed"),
     ]
     assert "msg-" not in str(job)
     with pytest.raises(ValueError, match="verified"):

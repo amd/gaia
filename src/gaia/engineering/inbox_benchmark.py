@@ -113,7 +113,9 @@ def _check_mail(env) -> str:
     return python
 
 
-def exercise(skill: str, require, binary, python: str) -> dict:
+def exercise(
+    skill: str, require, binary, python: str, model: str = coder.NATIVE_MODEL
+) -> dict:
     """Run the installed binary with just the reviewed Markdown and synthetic mail."""
     require()
     started = time.monotonic()
@@ -139,7 +141,7 @@ def exercise(skill: str, require, binary, python: str) -> dict:
             "--provider",
             "fireworks",
             "--model",
-            coder.NATIVE_MODEL,
+            model,
             "--effort",
             "low",
             "--quiet",
@@ -166,7 +168,7 @@ def exercise(skill: str, require, binary, python: str) -> dict:
                 c["name"] for c in record.get("tool_calls", []) if c.get("ok") is True
             }
             if (
-                record.get("model") != coder.NATIVE_MODEL
+                record.get("model") != model
                 or record.get("status") != "success"
                 or record.get("is_error") is not False
                 or not isinstance(record.get("result"), str)
@@ -222,16 +224,22 @@ def run(repairs, key: str, trials: int, emit=None):
                 ("candidate", candidate.tree),
             )
         }
-        # Keep the same installed binary even if an updater runs mid-comparison.
+        # Pin the binary and route across all pairs, even if settings change.
+        route = developer_mode.saved_coder_model()
+        model = developer_mode.developer_path(route)
+        if not model:
+            raise ValueError("Choose a supported Fireworks coding route.")
         binary = shutil.copy2(preflight.inbox_binary(), env["HOME"])
         python = _check_mail(env)
         for trial in range(1, trials + 1):
             order = tuple(texts) if trial % 2 else tuple(reversed(texts))
             pair = {
-                name: exercise(texts[name], require, binary, python) for name in order
+                name: exercise(texts[name], require, binary, python, model)
+                for name in order
             }
             row = dict(
                 task="inbox-triage",
+                model=route,
                 trial=trial,
                 revision=candidate.tree,
                 passed=pair["candidate"]["passed"],
