@@ -697,6 +697,28 @@ TEST(MediaToolsTest, ExportRecreatesAFileDeletedEarlierInTheTurnKeepingItsOrigin
     EXPECT_EQ(entry.at("after_sha256"), MediaUndo::checksum(published));
 }
 
+TEST(MediaToolsTest, UndoListsPublishedCopiesAndTranscriptsEvenWithoutNamesInTheAnswer) {
+    Dir d;
+    ToolRegistry tools;
+    MediaUndo undo(tools, d.path);
+    const auto scratch = d.path / "scratch";
+    fs::create_directories(scratch);
+    undo.turn->setOwnFolder(scratch.u8string());
+    const auto save = [&](const fs::path& path, const std::string& tool, const std::string& bytes) {
+        std::ofstream(path, std::ios::binary) << bytes;
+        undo.turn->notePublished(path.u8string(), tool, {bytes.size(), MediaUndo::checksum(bytes), ""});
+    };
+    save(d.path / "cached.wav", "generate_music", "clip");
+    save(scratch / "intro.wav", "generate_music", "clip");
+    save(scratch / "talk.srt", "export_transcript", "subtitles");
+    undo.turn->finish("Your music and subtitles are ready.");
+    const auto folder = fs::u8path(undo.turn->directory());
+    const auto manifest = json::parse(MediaUndo::bytes(folder / "manifest.json"));
+    ASSERT_EQ(manifest.at("files").size(), 3u);
+    for (const auto& file : manifest.at("files"))
+        EXPECT_FALSE(file.value("temporary", false)) << file;
+}
+
 TEST(MediaToolsTest, UndoChecksTheFinalizedHeaderAndTheStreamedPayload) {
     Dir d;
     ToolRegistry tools;

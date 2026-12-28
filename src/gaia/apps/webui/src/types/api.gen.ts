@@ -3228,7 +3228,7 @@ export interface OpenFileResponse {
   [k: string]: unknown | undefined;
 }
 /**
- * Something the chat produced, tied to the answer that made it.
+ * A chat output or a file seen changing during a command.
  */
 export interface OutputItem {
   change: ("edited" | "created" | "deleted") | null;
@@ -3238,6 +3238,7 @@ export interface OutputItem {
   kind: "file" | "export" | "image" | "audio" | "document" | "memory" | "schedule";
   message_id: number | null;
   name: string;
+  observed_only?: boolean;
   openable: boolean;
   path: string | null;
   revealable: boolean;
@@ -3943,7 +3944,7 @@ export interface SessionResponse {
   updated_at: string;
 }
 /**
- * Everything the chat produced, newest first.
+ * Chat outputs and files seen during commands, newest first.
  */
 export interface SessionOutputs {
   items: OutputItem[];

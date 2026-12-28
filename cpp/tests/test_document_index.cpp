@@ -1542,6 +1542,150 @@ TEST(DocumentIndexTest, PptxDoesNotAttachNotesSlide1ToSlide1WhenRelsLinkItToSlid
     EXPECT_NE(pages[1].second.find("Slide 2 private runway note."), std::string::npos) << pages[1].second;
 }
 
+std::string mathRun(const std::string& text) { return "<m:r><m:t>" + text + "</m:t></m:r>"; }
+
+std::string mathArg(const std::string& tag, const std::string& text) {
+    return "<m:" + tag + ">" + mathRun(text) + "</m:" + tag + ">";
+}
+
+std::string slideEquation(const std::string& omml) { return "<a14:m><m:oMath>" + omml + "</m:oMath></a14:m>"; }
+
+std::string slideRun(const std::string& text) { return "<a:r><a:t>" + text + "</a:t></a:r>"; }
+
+const std::string kXSquared = "<m:sSup>" + mathArg("e", "x") + mathArg("sup", "2") + "</m:sSup>";
+
+// The text of a one-slide deck, without its "Slide 1" heading.
+std::string slideText(const TempDir& d, const std::string& shapes, const std::string& notes = "") {
+    std::vector<std::pair<std::string, std::string>> entries = {
+        {"ppt/slides/slide1.xml", "<p:sld><p:cSld><p:spTree>" + shapes + "</p:spTree></p:cSld></p:sld>"}};
+    if (!notes.empty()) {
+        entries.emplace_back("ppt/notesSlides/notesSlide1.xml", "<p:notes><p:cSld>" + notes + "</p:cSld></p:notes>");
+    }
+    const auto pages = DocumentIndex::extractPages(writeBinary(d.path / "equation.pptx", buildStoredZip(entries)));
+    const std::string heading = "Slide 1\n";
+    EXPECT_EQ(pages.at(0).second.rfind(heading, 0), 0u) << pages.at(0).second;
+    return pages.at(0).second.substr(heading.size());
+}
+
+TEST(PptxEquationTest, AnEquationIsPartOfItsSentence) {
+    TempDir d;
+    const std::string limit =
+        "<m:limLow>" + mathArg("e", "lim") + mathArg("lim", u8"x\u2192" "0") + "</m:limLow>";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {kXSquared, "x^2"},
+        {"<m:f><m:fPr><m:ctrlPr><a:rPr i='1'/></m:ctrlPr></m:fPr><m:num>" +
+             std::string("<m:sSup>") + mathArg("e", "v") + mathArg("sup", "2") + "</m:sSup></m:num>" +
+             mathArg("den", "2a") + "</m:f>",
+         "(v^2)/(2a)"},
+        {"<m:f>" + mathArg("num", "1") + mathArg("den", "2") + "</m:f>", "1/2"},
+        {"<m:sSup>" + mathArg("e", u8"\U0001D465") + mathArg("sup", "2") + "</m:sSup>", u8"\U0001D465^2"},
+        {"<m:sSup>" + mathArg("e", "(a)+(b)") + mathArg("sup", "2") + "</m:sSup>", "((a)+(b))^2"},
+        {"<m:sSubSup>" + mathArg("e", "x") + mathArg("sub", "i+1") + mathArg("sup", "2") + "</m:sSubSup>",
+         "x_(i+1)^2"},
+        {"<m:rad><m:deg/>" + mathArg("e", "x") + "</m:rad>", u8"\u221A(x)"},
+        {"<m:rad>" + mathArg("deg", "3") + mathArg("e", "x") + "</m:rad>", "root 3 of (x)"},
+        {u8"<m:nary><m:naryPr><m:chr m:val='\u2211'/></m:naryPr>" + mathArg("sub", "i=1") + mathArg("sup", "n") +
+             mathArg("e", "i") + "</m:nary>",
+         u8"\u2211_(i=1)^n i"},
+        {"<m:func><m:fName>" + limit + "</m:fName>" + mathArg("e", "f") + "</m:func>", u8"lim_(x\u2192" "0)(f)"},
+        {"<m:d>" + mathArg("e", "a") + mathArg("e", "b") + "</m:d>", "(a|b)"},
+        {"<m:d><m:dPr><m:begChr m:val='['/><m:endChr m:val=''/></m:dPr>" + mathArg("e", "a") + "</m:d>", "[a"},
+        {"<m:m><m:mr>" + mathArg("e", "1") + mathArg("e", "2") + "</m:mr><m:mr>" + mathArg("e", "3") +
+             mathArg("e", "4") + "</m:mr></m:m>",
+         "[1, 2; 3, 4]"},
+        {mathRun("a &lt; b"), "a < b"},
+    };
+    for (const auto& [omml, expected] : cases) {
+        EXPECT_EQ(slideText(d, "<p:sp><a:p>" + slideRun("It grows with ") + slideEquation(omml) +
+                                   slideRun(" per lap") + "</a:p></p:sp>"),
+                  "It grows with " + expected + " per lap")
+            << omml;
+    }
+    EXPECT_EQ(slideText(d, "<p:sp><a:p><a14:m><m:oMathPara><m:oMath>" + mathRun("a=1") + "</m:oMath><m:oMath>" +
+                               mathRun("b=2") + "</m:oMath></m:oMathPara></a14:m></a:p></p:sp>"),
+              "a=1\nb=2");
+}
+
+TEST(PptxEquationTest, TableCellsAndSpeakerNotesKeepTheirEquations) {
+    TempDir d;
+    EXPECT_EQ(slideText(d,
+                        "<a:tbl><a:tr><a:tc><a:p>" + slideRun("Area") + "</a:p></a:tc><a:tc><a:p>" +
+                            slideEquation(kXSquared) + "</a:p></a:tc></a:tr></a:tbl>",
+                        "<p:sp><a:p>" + slideRun("Explain ") + slideEquation(kXSquared) + "</a:p></p:sp>"),
+              "Area | x^2\n\nSpeaker Notes:\nExplain x^2");
+}
+
+TEST(PptxEquationTest, OnlyTheFallbackCopyOfAnEquationShapeIsSkipped) {
+    TempDir d;
+    const auto wrapped = [](const std::string& choice, const std::string& other) {
+        return "<mc:AlternateContent><mc:Choice Requires=\"a14\"><p:sp><a:p>" + choice +
+               "</a:p></p:sp></mc:Choice><mc:Fallback><p:sp><a:p>" + other +
+               "</a:p></p:sp></mc:Fallback></mc:AlternateContent>";
+    };
+    EXPECT_EQ(slideText(d, wrapped(slideRun("Grows with ") + slideEquation(kXSquared), slideRun("Grows with x2")) +
+                               wrapped("", slideRun("Only here")) + "<p:sp><a:p>" + slideRun("Last") + "</a:p></p:sp>"),
+              "Grows with x^2\nOnly here\nLast");
+}
+
+TEST(PptxEquationTest, ADamagedOrVeryDeepEquationKeepsTheSlide) {
+    TempDir d;
+    EXPECT_EQ(slideText(d, "<p:sp><a:p>" + slideRun("A ") + "<m:oMath><m:f>" + mathRun("x") + slideRun(" B") +
+                               "</a:p><a:p>" + slideRun("After ") + slideEquation(kXSquared) + "</a:p></p:sp>"),
+              "A x B\nAfter x^2");
+    std::string open, close, many;
+    for (int i = 0; i < 100000; ++i) {
+        open += "<m:d><m:e>";
+        close += "</m:e></m:d>";
+        many += "<m:oMath>";
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const std::string deep =
+        slideText(d, "<a:p>" + slideEquation(open + mathRun("x") + close) + slideRun(" End") + "</a:p>");
+    EXPECT_NE(deep.find("(x)"), std::string::npos);
+    EXPECT_NE(deep.find(" End"), std::string::npos);
+    EXPECT_EQ(slideText(d, "<a:p>" + many + slideRun("End") + "</a:p>"), "End");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
+TEST(PptxEquationTest, ManyUnclosedFallbacksKeepTheSlide) {
+    TempDir d;
+    std::string many;
+    for (int i = 0; i < 100000; ++i) many += "<mc:Choice><m:oMath/></mc:Choice><mc:Fallback>";
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(slideText(d, many + "<p:sp><a:p>" + slideRun("End") + "</a:p></p:sp>"), "End");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
+// An equation whose 1 MiB separator stands between each of its `parts` parts.
+std::string longEquation(int parts) {
+    std::string omml = "<m:d><m:dPr><m:sepChr m:val='" + std::string(size_t{1} << 20, '-') + "'/></m:dPr>";
+    for (int i = 0; i < parts; ++i) omml += mathArg("e", "a");
+    return slideEquation(omml + "</m:d>");
+}
+
+TEST(PptxEquationTest, AnEquationTooLongForOneLineKeepsItsCharactersAndTheSlide) {
+    TempDir d;
+    EXPECT_EQ(slideText(d, "<p:sp><a:p>" + slideRun("A ") + longEquation(70) + slideRun(" B") + "</a:p><a:p>" +
+                               slideRun("After ") + slideEquation(kXSquared) + "</a:p></p:sp>"),
+              "A " + std::string(70, 'a') + " B\nAfter x^2");
+}
+
+TEST(PptxEquationTest, EquationTextCountsTowardTheDecksSizeLimit) {
+    TempDir d;
+    const std::string shape = "<p:sp><a:p>" + longEquation(41) + "</a:p></p:sp>";
+    EXPECT_GT(slideText(d, shape).size(), size_t{40} << 20);
+    const std::string slide = "<p:sld><p:cSld><p:spTree>" + shape + "</p:spTree></p:cSld></p:sld>";
+    const std::string deck = writeBinary(
+        d.path / "long.pptx", buildStoredZip({{"ppt/slides/slide1.xml", slide}, {"ppt/slides/slide2.xml", slide}}));
+    try {
+        DocumentIndex::extractPages(deck);
+        FAIL() << "two slides with 40 MB of equation text each were read";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("long.pptx: it holds more than 64 MB of text"), std::string::npos)
+            << e.what();
+    }
+}
+
 TEST(DocumentIndexTest, CorruptAndPasswordProtectedXlsxAndPptxFailLoudly) {
     TempDir d;
     const std::string corruptXlsx = writeBinary(d.path / "corrupt.xlsx", std::string("PK\x03\x04\x00\x00truncated", 15));
@@ -2288,12 +2432,6 @@ TEST(DocxTextTest, UnmatchedMoveMarkersRejectTheDocumentWithoutPartialText) {
     const auto deep = docxBodyFile(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom");
     EXPECT_EQ(extractError(deep), "Invalid Word document structure.");
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
-}
-
-std::string mathRun(const std::string& text) { return "<m:r><m:t>" + text + "</m:t></m:r>"; }
-
-std::string mathArg(const std::string& tag, const std::string& text) {
-    return "<m:" + tag + ">" + mathRun(text) + "</m:" + tag + ">";
 }
 
 std::string noteRef(const std::string& kind, int id) {
