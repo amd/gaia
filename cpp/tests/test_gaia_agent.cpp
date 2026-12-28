@@ -9304,6 +9304,36 @@ TEST(GaiaAgentTest, ReadingAWorkbookAsTextNamesTheToolThatReadsIt) {
     }
 }
 
+TEST(GaiaAgentTest, ReadingAPdfAsTextNamesOnlyAvailableDocumentTools) {
+    Workdir w;
+    const auto path = w.path / "renamed.txt";
+    std::ofstream(path, std::ios::binary) << test::pdfWithBlankPages();
+    bench::MockLlmServer mock;
+    for (const bool full : {false, true}) {
+        for (const bool off : {false, true}) {
+            auto options = optionsFor(w);
+            options.fullAccess = full;
+            options.documentsOff = off;
+            GaiaAgent agent(cfgFor(mock), options);
+            auto& tools = agent.toolRegistry();
+            const auto read = [&] { return tools.executeTool("file_read", {{"path", path.string()}}).value("error", ""); };
+            auto error = read();
+            EXPECT_NE(error.find("not a text file"), std::string::npos) << error;
+            EXPECT_EQ(error.find("query_documents") != std::string::npos, !off) << error;
+            EXPECT_EQ(error.find("index_document") != std::string::npos, !off) << error;
+            if (off) continue;
+            EXPECT_NE(error.find(".pdf extension"), std::string::npos) << error;
+            tools.setEnabled("index_document", false);
+            error = read();
+            EXPECT_EQ(error.find("index_document"), std::string::npos) << error;
+            EXPECT_NE(error.find("query_documents"), std::string::npos) << error;
+            tools.setEnabled("query_documents", false);
+            error = read();
+            EXPECT_EQ(error.find("query_documents"), std::string::npos) << error;
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ReadingABinaryOrEmptyFileSaysSo) {
     Workdir w;
     std::string bytes;

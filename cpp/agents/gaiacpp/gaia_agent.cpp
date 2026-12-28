@@ -1051,6 +1051,12 @@ void GaiaAgent::registerTools() {
         };
     }
     const ToolInfo read = FileIOTools::fileRead([this](const std::string& ext) -> std::string {
+        if (ext == ".pdf" && !options_.documentsOff && featureAvailable("query_documents")) {
+            if (featureAvailable("index_document"))
+                return "Document search needs a .pdf extension. Use index_document if the PDF isn't indexed yet, "
+                       "then query_documents to read it.";
+            return "Use query_documents if this PDF is already indexed with a .pdf extension.";
+        }
         if (ext == ".xlsx" && featureAvailable("analyze_data_file"))
             return "Use analyze_data_file: it returns a small table's rows, and totals for a large one.";
         return "";

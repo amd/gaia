@@ -1192,8 +1192,9 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
         const std::string hash = sha.hex();
         FileStateTracker::instance().recordHash(path, hash, totalBytes);
 
-        // Binary bytes shown as text are noise a small model can loop on.
-        const TextKind kind = textKind(head);
+        // A PDF can be entirely ASCII, even when its contents are compressed.
+        const bool pdf = metadata::hasPdfHeader(head);
+        const TextKind kind = pdf ? TextKind::Binary : textKind(head);
         bool decodedUtf16 = false;
         if (kind == TextKind::Utf16) {
             constexpr std::uint64_t kMaxDecoded = 256 * 1024;
@@ -1232,8 +1233,8 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                         {"path", path}};
         }
         if (kind == TextKind::Binary) {
-            const std::string reader =
-                otherReader ? otherReader(gaia::detail::lowerAscii(fs::u8path(path).extension().u8string())) : "";
+            const auto ext = gaia::detail::lowerAscii(fs::u8path(path).extension().u8string());
+            const std::string reader = otherReader ? otherReader(pdf ? ".pdf" : ext) : "";
             return json{{"error", path + " is not a text file (" + std::to_string(totalBytes) +
                                       " bytes of binary data). " +
                                       (!reader.empty() ? reader
