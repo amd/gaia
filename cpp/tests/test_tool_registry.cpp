@@ -171,6 +171,48 @@ TEST_F(ToolRegistryTest, ResolveNameSuffix) {
     EXPECT_EQ(registry.resolveName("Shell"), "mcp_windows_Shell");
 }
 
+TEST_F(ToolRegistryTest, AGuessedNameNeverDropsWhatTheModelSent) {
+    int listed = 0;
+    registry.registerTool("list_automations", "List", [&](const json&) -> json { ++listed; return json{{"count", 0}}; });
+    registry.registerTool("create_automation", "Create", [](const json&) -> json { return json{}; },
+                          {{"name", ToolParamType::STRING, true, ""}, {"at", ToolParamType::STRING, false, ""}});
+
+    const json refused = registry.executeTool("automations", {{"message", "Remind me at 9 to water the garden"}});
+    EXPECT_EQ(refused["status"], "error");
+    EXPECT_EQ(refused["executed"], false);
+    const auto error = refused["error"].get<std::string>();
+    EXPECT_NE(error.find("nothing was done"), std::string::npos) << error;
+    EXPECT_NE(error.find("create_automation(name, [at])"), std::string::npos) << error;
+    EXPECT_NE(error.find("list_automations()"), std::string::npos) << error;
+    EXPECT_EQ(listed, 0);
+
+    EXPECT_EQ(registry.executeTool("automations", json::object())["count"], 0) << "nothing sent, nothing lost";
+    EXPECT_EQ(registry.executeTool("List_Automations", {{"message", "x"}})["count"], 0) << "its own name is no guess";
+}
+
+TEST_F(ToolRegistryTest, ADisabledGuessKeepsTheDisabledNotice) {
+    registry.registerTool("delegate_task", "Delegate", [](const json&) -> json {
+        ADD_FAILURE() << "A disabled tool must not run";
+        return json{};
+    });
+    ASSERT_TRUE(registry.setEnabled("delegate_task", false));
+
+    const json result = registry.executeTool("task", {{"brief", "Read the report"}});
+    EXPECT_EQ(result.at("status"), "error");
+    EXPECT_EQ(result.at("error"), "Tool 'delegate_task' is disabled");
+}
+
+TEST_F(ToolRegistryTest, AConnectorToolStillRunsWithoutItsPrefix) {
+    ToolInfo tool;
+    tool.name = "mcp_notes_search";
+    tool.mcpServer = "notes";
+    tool.mcpToolName = "search";
+    tool.policy = ToolPolicy::ALLOW;
+    tool.callback = [](const json& args) -> json { return json{{"got", args}}; };
+    registry.registerTool(std::move(tool));
+    EXPECT_EQ(registry.executeTool("search", {{"undeclared", 1}})["got"]["undeclared"], 1);
+}
+
 TEST_F(ToolRegistryTest, ResolveNameCaseInsensitive) {
     registry.registerTool("mcp_windows_Shell", "Windows shell",
         [](const json&) -> json { return json{}; });

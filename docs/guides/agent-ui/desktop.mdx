@@ -147,6 +147,10 @@ The shortcut works while you're typing in a page in the pane too.
   over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC
   open over http, so local dev servers work as typed.
 - **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.
+- **A frozen page doesn't hold you up.** If a page stops answering when you or
+  GAIA open another address in its tab, it is ended after about 10 seconds and
+  the new page loads. Anything typed into the frozen page is lost. Back, Forward
+  and Reload don't end a frozen page; open an address instead.
 - **Developer tools** opens Chromium's DevTools docked at the bottom of the
   page, inspecting that page rather than GAIA.
 - **Responsive** shows the page at a phone, tablet or laptop size, at a width
@@ -251,8 +255,10 @@ browser tool result says which browser answered.
   prompt, even on a page on this PC. Pressing Enter or Space, or typing and
   pressing Enter, asks the same way on a page that shows such a button.
 - **The prompt names what GAIA will press.** It reads like *Click the button
-  "Open the gate" on http://localhost:5173*. The words in quotes are the page's
-  own name for the button, so check the site after them. If GAIA can't tell
+  "Open the gate" on http://localhost:5173*. When several buttons share a name,
+  it adds the words beside the one GAIA picked, like *Click the button "Add to
+  cart" in "Desk lamp $20"*. The words in quotes come from the page, so check
+  the site after them. If GAIA can't tell
   what it would press, or the page has changed since it looked, the prompt says so.
 - **GAIA doesn't send the same thing twice.** After a press that sent
   something, such as an order, it won't press the same button again while the
@@ -329,7 +335,9 @@ available. If the folder has no HTML page yet, GAIA tells you what's missing
 without asking to start a server.
 
 An app with its own dev command defines its servers in `.gaia/launch.json` at
-the top of the project. When that file exists, GAIA uses it:
+the top of the project. Check this file before starting a server. If it lists
+several configurations, tell GAIA which one to start by name, such as `web`
+in this example.
 
 ```json
 {
@@ -389,12 +397,20 @@ the top of the project. When that file exists, GAIA uses it:
 
 <Accordion title="For developers: who owns a server, and what stops it">
 
-- **Servers start only this way.** A shell command or Python script that
-  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)
-  is refused, because those tools wait for the command to finish and would
-  hang the turn. GAIA is told to use the dev server instead, or, outside the
-  desktop app, to ask you to run it in your own terminal. The browser does not
-  open `file://` pages; GAIA serves the file's folder instead.
+- **Previewing a page.** In Ask and Auto, GAIA refuses a shell command it
+  recognizes as waiting for a server, such as `python -m http.server` or
+  `npm run dev`. It suggests the browser pane's dev server if available.
+  For a short test outside the pane, bind the server to `127.0.0.1`, start
+  it in the background, stop it after the check and keep the check's exit
+  status. To keep it running, use your own terminal. A background
+  server that other computers on your network could reach is refused too.
+  Full access runs the command as requested. Scripts such as `npm run dev:seed` still run.
+  If `npm start` ends by itself, you can run it in your own terminal. On Linux with GNU
+  `timeout`, you can also ask GAIA to run `timeout 120 npm start`.
+  If a shell command times out, GAIA can flag a
+  possible server. Check which step was running before giving it more time.
+  A timed-out check that may have started a server stops polling. The browser
+  serves a page from its folder instead of opening a `file://` link.
 - **Servers belong to the app, not one chat.** Any chat's GAIA can use a
   running server. **Dev servers** names the chat that started each one, and
   deleting a chat stops the servers no other chat has asked for. GAIA in one
