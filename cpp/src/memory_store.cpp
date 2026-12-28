@@ -2000,6 +2000,22 @@ RoutineSnapshot MemoryStore::routine(const std::string& scope, const std::string
         "WHERE r.scope=? AND r.task=? AND r.example=1 AND r.request>=? ORDER BY r.id DESC LIMIT ?");
     samples.bindAll(scope, key, out.state.value("start", 0LL), std::clamp(out.state.value("window", 6), 2, 6));
     while (samples.step()) out.examples.push_back({samples.columnText(0), samples.columnText(1), samples.columnText(2)});
+    if (out.state.value("kind", "").rfind("code-", 0) == 0) {
+        // Only use surviving records. A deleted chat cannot cast a vote
+        // via an aggregate copied to later turns. The journal is capped
+        // at twelve examples and eight ordinary uses.
+        auto recent = db_->prepare(
+            "SELECT session,state FROM gaiacpp_routines WHERE scope=? AND task=? AND request>=? "
+            "ORDER BY id DESC LIMIT 20");
+        recent.bindAll(scope, key, out.state.value("start", 0LL));
+        std::set<std::string> seen;
+        while (out.recentChecks.size() < 3 && recent.step()) {
+            const auto item = json::parse(recent.columnText(1));
+            const auto flags = item.find("review_sample");
+            if (flags != item.end() && flags->is_number_integer() && seen.insert(recent.columnText(0)).second)
+                out.recentChecks.push_back(flags->get<int>());
+        }
+    }
     tx.commit();
     return out;
 }

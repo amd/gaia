@@ -805,6 +805,117 @@ TEST(LearningRoutine, AReviewCheckWaitsForTheSourceInsteadOfMatchingProseAndType
     EXPECT_NE(reads.back().find("Check missing values"), std::string::npos);
 }
 
+TEST(LearningRoutine, TheCurrentRequestTakesPriorityOverRecentRepeatedFixes) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    int n = 0;
+    const auto edit = [&](bool limit) {
+        const auto id = "case" + std::to_string(++n);
+        const auto file = id + ".py";
+        const auto question = "Fix the bug in " + file + ".";
+        const std::string from = limit ? "x > 2" : "x or 3";
+        std::ofstream(file) << "value = " << from << "\n";
+        auto agent = x.agent(id);
+        agent->setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        x.mock.pushResponse(requestTool("file_read", {{"path", file}}));
+        x.mock.pushResponse(requestTool("file_edit", {{"path", file}, {"old_string", from},
+            {"new_string", limit ? "x >= 2" : "3 if x is None else x"}}));
+        x.mock.pushResponse(answer("Done."));
+        const auto reply = agent->processQuery(question);
+        ASSERT_EQ(reply.at("status"), "success");
+        agent->rememberTurn(id, question, reply.at("result"), {{"steps", 3}, {"tokens", 250}, {"elapsed", 2}});
+    };
+    const auto probe = [&](const std::string& task, const std::string& check,
+                           const char* source = "valid = (x or 3) > 2\n") {
+        std::ofstream("defaults.py") << "value = x or 3\n";
+        std::ofstream("threshold.py") << source;
+        auto agent = x.agent("probe-" + std::to_string(++n));
+        const auto first = x.mock.receivedBodies().size();
+        if (task.find("bounds") != task.npos)
+            x.mock.pushResponse(requestTool("file_read", {{"path", "defaults.py"}}));
+        x.mock.pushResponse(requestTool("file_read", {{"path", "threshold.py"}}));
+        x.mock.pushResponse(answer("Checked."));
+        ASSERT_EQ(agent->processQuery("Fix the bug in threshold.py." + task).at("status"), "success");
+        const auto bodies = x.mock.receivedBodies();
+        ASSERT_GT(bodies.size(), first + 1);
+        for (size_t i = first; i < bodies.size(); ++i) {
+            const auto messages = json::parse(bodies[i]).at("messages").dump();
+            EXPECT_EQ(messages.find("review_check") != messages.npos, !check.empty() && i + 1 == bodies.size());
+        }
+        if (!check.empty()) EXPECT_NE(bodies.back().find(check), std::string::npos);
+    };
+    edit(true);
+    edit(true);
+    edit(false);
+    probe("", "Trace equality"); // One unrelated change cannot reverse the pattern.
+    probe("", "", "value = x or 3\n"); // One incidental fix cannot set a general habit.
+    probe(" Inspect default values.", "Check missing values");
+    edit(false);
+    probe("", "Check missing values"); // The filename is not a request about a threshold.
+    probe(" Check both bounds.", "Trace equality");
+    probe(" Check both bounds. Do not change the default value.", "Trace equality");
+    probe(" Fix the cutoff without changing default values.", "Trace equality");
+    probe(" Fix the default value, not the boundary.", "Check missing values");
+    probe(" The cutoff mishandles NaN.", "Trace equality");
+    probe(" Fix how table.sort_values orders null.", "");
+    probe(" It does not sort.", "");
+    probe(" Correct the cutoff. Don't change table.fillna.", "Trace equality");
+    probe(" Keep the cutoff and the default values consistent.", ""); // Unresolved tie.
+    probe(" Don't change the default value.", "");
+    probe(" You must not change the threshold.", "");
+    probe(" You should not change default values.", "");
+    probe(" We mustn't change the boundary.", "");
+    probe(" It does not preserve the default value.", "Check missing values");
+    probe(" You shouldn't change the default value. Fix the cutoff.", "Trace equality");
+    probe(" It does not fill nulls.", "Check missing values", "valid = x.fillna(3)\n");
+    probe(" Series.fillna changes the result.", "Check missing values", "valid = x.fillna(3)\n");
+    probe(" Fix the UTC conversion for historical dates.", "");
+    probe(" Fix the sorting order.", ""); // No relevant learned check.
+    probe("\nRelated commit: Fix the boundary check (#123)", "Check missing values");
+}
+
+TEST(LearningRoutine, ACodeLessonNeedsEvidenceInTheChangedLines) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    int n = 0;
+    const auto edit = [&](const std::string& focus, const std::string& from,
+                          const std::string& to, int expected) {
+        const auto id = "patch" + std::to_string(++n);
+        const auto file = id + ".py";
+        const auto question = "Fix the bug in " + file + ". " + focus;
+        std::ofstream(file) << from << "\n";
+        auto agent = x.agent(id);
+        agent->setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        x.mock.pushResponse(requestTool("file_read", {{"path", file}}));
+        x.mock.pushResponse(requestTool("file_edit", {{"path", file}, {"old_string", from}, {"new_string", to}}));
+        x.mock.pushResponse(answer("Done."));
+        const auto reply = agent->processQuery(question);
+        ASSERT_EQ(reply.at("status"), "success");
+        agent->rememberTurn(id, question, reply.at("result"), {{"steps", 3}, {"tokens", 250}, {"elapsed", 1}});
+        Database db(x.home.memory());
+        auto q = db.prepare("SELECT state FROM gaiacpp_routines WHERE session=?");
+        ASSERT_TRUE(q.bindAll(id).step());
+        const auto state = json::parse(q.columnText(0));
+        EXPECT_EQ(state.at("review_sample"), expected) << focus;
+    };
+    edit("", "start()", "reset(resort())", 0);
+    edit("Use the README.", "return x", "return sorted(x)", 16);
+    edit("Follow the project guide.", "return a", "return set(a)", 32);
+    edit("Using the README.", "return x", "return sorted(x)", 16);
+    edit("Fix the sorting order.", "x = 1\nrows.sort()", "x = 2\nrows.sort()", 0);
+    edit("Fix sorting.", "x = 1\nrows.sort()\ny = 1", "x = 2\nrows.sort()\ny = 2", 0);
+    edit("Fix sorting.", "rows.sort()", "rows.sort()  # explanatory note", 0);
+    edit("Fix sorting.", "rows.sort()", "rows.sort( )", 0);
+    edit("Fix sorting.", "rows.sort()\nx = 1", "x = 1\nrows.sort()", 0);
+    edit("Fix the default value.", "return x", "return x  # None", 0);
+    edit("Fix time zone conversion.", "stamp = read()", "stamp = None", 0);
+    edit("", "if x is None or y > 1:", "if x is None or y >= 1:", 4);
+    edit("Fix the default value.", "x = data.fillna(1)", "x = data.fillna(0)", 8);
+    edit("Fix sorting.", "rows.sort_values(k)", "rows.sort_values(k, stable=True)", 16);
+    edit("Fix the boundary.", "data = x", "data = sorted(x) if n >= 1 else []", 4);
+    edit("Do not change sorting.", "return data", "return sorted(data)", 0);
+}
+
 TEST(LearningRoutine, CommandTimeoutTeachesOnlyAShortLivedVerificationReminder) {
     LiveAgent x;
     x.options.autoSkills = true;
@@ -2135,6 +2246,38 @@ TEST(LearningRoutine, WorkspaceOptOutOutlivesEvictionAndSkillUpdatesAreCompareAn
     writer.execute("INSERT INTO deleted_sessions VALUES('session520','now')");
     EXPECT_FALSE(db.routine("workspace", "task520", 0).id);
     EXPECT_FALSE(record("task520", "session520"));
+}
+
+TEST(LearningRoutine, RecentCodingChecksCountEachSurvivingChatOnce) {
+    Study s;
+    auto& db = s.store;
+    const auto record = [&](const std::string& session, int flags) {
+        const auto head = db.routine("project", "fix", 0).id;
+        const auto request = db.storeExperiencedTurn(session, "user", "fix", std::nullopt);
+        const auto reply = db.storeExperiencedTurn(session, "assistant", "done", std::nullopt);
+        json state{{"kind", "code-fix"}, {"revision", 1}};
+        if (flags >= 0) state["review_sample"] = flags;
+        ASSERT_TRUE(db.saveRoutine("project", "fix", head, session, request, reply, 0, state, head == 0));
+    };
+    const auto recent = [&] { return db.routine("project", "fix", 0).recentChecks; };
+    record("first", 4);
+    record("second", 4);
+    record("third", 8);
+    record("third", 8);
+    EXPECT_EQ(recent(), (std::vector<int>{8, 4, 4}));
+    record("third", 16);
+    record("no-signal", -1);
+    EXPECT_EQ(recent(), (std::vector<int>{16, 4, 4}));
+    record("fourth", 0);
+    EXPECT_EQ(recent(), (std::vector<int>{0, 16, 4}));
+    Database writer(s.home.memory());
+    writer.execute("DELETE FROM conversations WHERE session_id='third'");
+    // Deleting a contributing conversation invalidates the entire
+    // dependent routine. A new generation must start from scratch.
+    EXPECT_TRUE(recent().empty());
+    EXPECT_EQ(db.routine("project", "fix", 0).id, 0);
+    record("replacement", 8);
+    EXPECT_EQ(recent(), (std::vector<int>{8}));
 }
 
 TEST(LearningRoutine, DurabilityCountsIndependentChatsBeyondEightReceiptsWithoutNewHistory) {

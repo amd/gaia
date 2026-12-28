@@ -126,6 +126,7 @@ def measure(agent, folder, case, row):
             cached_tokens=cached,
             fresh_tokens=tokens - cached,
             first_text_s=event.get("first_text_s"),
+            first_tool_s=event.get("first_tool_s"),
             final_only=event.get("final_only", False),
             model_ttft_s=next(
                 (

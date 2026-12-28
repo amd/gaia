@@ -345,28 +345,6 @@ bool hasComparison(const std::string& code, bool python) {
     return false;
 }
 
-// Infer reusable review questions from the *difference* between before and
-// after. No identifiers, snippets, paths or tool results are carried forward.
-int codePattern(const json& args) {
-    if (!args.contains("old_string") || !args["old_string"].is_string() ||
-        !args.contains("new_string") || !args["new_string"].is_string()) return 0;
-    const auto& oldText = args["old_string"].get_ref<const std::string&>();
-    const auto& newText = args["new_string"].get_ref<const std::string&>();
-    if (oldText.size() + newText.size() > 32768) return 0;
-    const auto ext = sourceExtension(args);
-    const auto before = reviewCode(ext, oldText);
-    const auto after = reviewCode(ext, newText);
-    int flags = ExactEdit;
-    const auto changed = [&](const std::string& s) {
-        return (before.find(s) == before.npos) != (after.find(s) == after.npos);
-    };
-    if (changed("<=") || changed(">=") || changed("+ 1") || changed("- 1")) flags |= Boundaries;
-    if (changed("None") || changed("null") || changed("undefined") || changed(".get(")) flags |= Missing;
-    if (changed("sort") || changed("key=") || changed("reverse")) flags |= StableOrder;
-    if (changed("set(") || changed("dict(") || changed("map[") || changed("Set(")) flags |= LinearScan;
-    return flags;
-}
-
 std::string guidance(int tactics, const std::string& kind) {
     std::string s;
     if (tactics & Parallel) s += " Read independent files together.";
@@ -403,8 +381,169 @@ bool testPath(const json& args) {
            path.find("/tests/") != path.npos;
 }
 
-std::string specificHint(int tactics, const json& file) {
-    if (!(tactics & (Missing | Boundaries | StableOrder | LinearScan))) return {};
+constexpr int reviewChecks = Missing | Boundaries | StableOrder | LinearScan;
+
+// A request can name the problem in prose or in an API identifier.
+// Use the same vocabulary on both sides. In particular, a learner that
+// has seen a sort fix should recognize sort_by or argsort, not resort.
+int namedChecks(const std::string& text) {
+    static const std::regex boundary(
+        R"(\b(?:boundar(?:y|ies)|bounds?|off[- ]by[- ]one|thresholds?|cut[- ]?offs?|inclusive|exclusive)\b)");
+    static const std::regex missing(
+        R"(\b(?:(?:missing|default|null|empty) (?:strings?|values?|fields?|results?)|falsy|falsey|undefined|)"
+        R"((?:is|not|fill|drop)(?:na|nan|nat|null)|nulls)\b)");
+    static const std::regex literal(R"(\b(?:na|nan|nat|null)\b)");
+    static const std::regex ordering(
+        R"(\b(?:(?:un|arg)?sort(?:ing|ed)?|(?:re)?ordering|out[- ]of[- ]order|equal keys|tie[- ]?break(?:er|ing)?|stable order)\b)");
+    static const std::regex scans(
+        R"(\b(?:(?:nested|inner|outer) loops?|quadratic|(?:linear|repeated|nested) scans?)\b|\bo\(n\^2\))");
+    int found = 0;
+    if (std::regex_search(text, boundary)) found |= Boundaries;
+    if (std::regex_search(text, missing)) found |= Missing;
+    if (std::regex_search(text, ordering)) found |= StableOrder;
+    if (std::regex_search(text, scans)) found |= LinearScan;
+    // A value in a problem description need not be the problem. For
+    // example, "the cutoff for NaN" asks about the cutoff.
+    if (!found && std::regex_search(text, literal)) found |= Missing;
+    return found;
+}
+
+// No preference means the user left the diagnosis open. An empty mask
+// means stay quiet. Never fill in a specific but unfamiliar problem with
+// the most common habit in the project.
+std::optional<int> requestedChecks(const std::string& request) {
+    auto subject = UserPractice::codingSubject(request);
+    if (subject.empty()) return 0;
+    std::replace(subject.begin(), subject.end(), '_', ' ');
+    // "It does not sort" describes a failure. "Do not sort" is a constraint.
+    // Keep identifiers such as table.sort_values in the same clause.
+    static const std::regex clause(
+        R"([,;!?\n]|\.(?![a-z0-9])|\b(?:but|and (?=fix|inspect|focus|check|repair)|also)\b|)"
+        R"(\b((?:do|must|should) not|(?:do|must|should)n't|never|without|ignore|skip|leave|except|rather than|instead of|avoid changing)\b)");
+    int wanted = 0, excluded = 0;
+    bool negative = false;
+    size_t start = 0;
+    auto accept = [&](size_t end) {
+        auto text = trimmed(subject.substr(start, end - start));
+        if (negative || text.rfind("not ", 0) == 0)
+            excluded |= namedChecks(text);
+        else
+            wanted |= namedChecks(text);
+    };
+    for (std::sregex_iterator it(subject.begin(), subject.end(), clause), end; it != end; ++it) {
+        accept(it->position());
+        negative = (*it)[1].matched;
+        start = it->position() + it->length();
+    }
+    accept(subject.size());
+    if (wanted || excluded) return wanted & ~excluded;
+    // Allow generic file and test instructions, or one qualifier such
+    // as "scoring". A longer, unrecognized description takes precedence.
+    static const std::regex word(R"(\b[a-z][a-z0-9]{3,}\b)");
+    static const std::set<std::string> generic{
+        "please", "this", "that", "then", "with", "from", "here", "file", "files", "read",
+        "code", "inspect", "review", "check", "test", "tests", "repair", "issue", "function",
+        "implementation", "module", "update", "change", "failing", "broken", "debug",
+        "using", "follow", "readme", "docs", "guide"};
+    int details = 0;
+    for (std::sregex_iterator it(subject.begin(), subject.end(), word), end; it != end; ++it)
+        if (!generic.count(it->str()) && ++details >= 2) return 0;
+    return std::nullopt;
+}
+
+// A replacement can contain unchanged lines between edits. Compare
+// masked lines independently, ignoring whitespace left by comments.
+// Keep the original spelling for matching. Skipping duplicates is
+// intentional: moving a line alone should not teach a review habit.
+std::pair<std::string, std::string> changedLines(const std::string& before, const std::string& after) {
+    struct Line { std::string text; unsigned sides = 0; };
+    std::map<std::string, Line> lines;
+    const auto collect = [&](const std::string& source, unsigned side) {
+        for (size_t start = 0; start < source.size();) {
+            const auto end = source.find('\n', start);
+            auto text = source.substr(start, end - start);
+            auto key = text;
+            key.erase(std::remove_if(key.begin(), key.end(), [](char ch) {
+                return ch == ' ' || ch == '\t' || ch == '\r';
+            }), key.end());
+            if (!key.empty()) {
+                auto& line = lines[key];
+                line.text = std::move(text);
+                line.sides |= side;
+            }
+            if (end == source.npos) break;
+            start = end + 1;
+        }
+    };
+    collect(before, 1);
+    collect(after, 2);
+    std::pair<std::string, std::string> result;
+    for (const auto& entry : lines) {
+        const auto& line = entry.second;
+        if (line.sides == 1) result.first += line.text + '\n';
+        if (line.sides == 2) result.second += line.text + '\n';
+    }
+    return result;
+}
+
+int sourceNames(std::string source) {
+    source = lower(std::move(source));
+    std::replace(source.begin(), source.end(), '_', ' ');
+    return namedChecks(source);
+}
+
+// Infer reusable review questions from the *difference* between before and
+// after. No identifiers, snippets, paths or tool results are carried forward.
+int codePattern(const json& args, const std::optional<int>& focus) {
+    if (!args.contains("old_string") || !args.at("old_string").is_string() ||
+        !args.contains("new_string") || !args.at("new_string").is_string()) return 0;
+    const auto& oldText = args.at("old_string").get_ref<const std::string&>();
+    const auto& newText = args.at("new_string").get_ref<const std::string&>();
+    if (oldText.size() + newText.size() > 32768) return 0;
+    const auto ext = sourceExtension(args);
+    const auto before = reviewCode(ext, oldText);
+    const auto after = reviewCode(ext, newText);
+    if (before == after || (focus && !*focus)) return ExactEdit;
+    const auto diff = changedLines(before, after);
+    const auto& oldLines = diff.first;
+    const auto& newLines = diff.second;
+    if (oldLines.empty() && newLines.empty()) return ExactEdit;
+    // A reset() or resort() call does not teach a set or sort operation.
+    static const std::regex limit(R"([<>]=|[+-] 1\b)");
+    static const std::regex absent(R"(\b(?:None|null|undefined)\b|\.get\()");
+    static const std::regex ordering(R"(\b(?:(?:sort|sorted|toSorted|reverse)\(|key=))");
+    static const std::regex index(R"(\b(?:(?:set|Set|dict)\(|map\[))");
+    const auto changed = [&](const std::regex& marker) {
+        return std::regex_search(oldLines, marker) != std::regex_search(newLines, marker);
+    };
+    int flags = 0;
+    if (changed(limit)) flags |= Boundaries;
+    if (changed(absent)) flags |= Missing;
+    if (changed(ordering)) flags |= StableOrder;
+    if (changed(index)) flags |= LinearScan;
+    // The same operation can appear on both sides of a patch. It can
+    // support the user's diagnosis but never supply an unrelated lesson.
+    if (focus) flags = (flags | sourceNames(oldLines) | sourceNames(newLines)) & *focus;
+    return ExactEdit | flags;
+}
+
+// One exceptional edit cannot establish a new default. Require two
+// matching edits among the three most recent distinct supporting chats.
+int repeatedChecks(const RoutineSnapshot& skill) {
+    int seen = 0, repeated = 0;
+    for (int flags : skill.recentChecks) {
+        repeated |= seen & flags;
+        seen |= flags;
+    }
+    return repeated;
+}
+
+std::string specificHint(const RoutineSnapshot& skill, const std::string& request, const json& file) {
+    int tactics = skill.state.value("tactics", 0) & reviewChecks;
+    if (!tactics) return {};
+    const auto focus = requestedChecks(request);
+    tactics &= focus.value_or(reviewChecks);
+    if (!tactics) return {};
     const auto ext = sourceExtension(file);
     const auto source = reviewCode(ext, file.at("content").get_ref<const std::string&>());
     if (source.empty()) return {};
@@ -412,15 +551,23 @@ std::string specificHint(int tactics, const json& file) {
     static const std::regex sortCall(R"(\b(?:sorted|sort|toSorted)\s{0,8}\()");
     static const std::regex loop(R"(\bfor\b)");
     static const std::regex jsLoop(R"(\bfor(?:\s{1,8}await)?\s{0,8}\()");
+    int matches = 0;
     if ((tactics & Missing) && (javascriptSource(ext) ? source.find("||") != source.npos
-                                                      : std::regex_search(source, fallback)))
-        return "Check missing values separately from zero, false or an empty string.";
-    if ((tactics & Boundaries) && hasComparison(source, pythonSource(ext)))
-        return "Trace equality and one value on either side of each boundary.";
-    if ((tactics & StableOrder) && std::regex_search(source, sortCall))
-        return "Check equal keys, tie-breaking and preservation of input order.";
+                                                      : std::regex_search(source, fallback))) matches |= Missing;
+    if ((tactics & Boundaries) && hasComparison(source, pythonSource(ext))) matches |= Boundaries;
+    if ((tactics & StableOrder) && std::regex_search(source, sortCall)) matches |= StableOrder;
     if ((tactics & LinearScan) && std::regex_search(source, javascriptSource(ext) ? jsLoop : loop))
-        return "Check nested scans. Consider a keyed index while preserving duplicates and order.";
+        matches |= LinearScan;
+    // API names alone are weak evidence. Require a matching request too.
+    if (focus && !matches) matches = sourceNames(source) & tactics;
+    // A direct request may revive an older habit. Without a request,
+    // require recent repetition even if only one operation fits this file.
+    if (!focus) matches &= repeatedChecks(skill);
+    if (matches == Missing) return "Check missing values vs zero, false and empty strings.";
+    if (matches == Boundaries) return "Trace equality and both sides of each boundary.";
+    if (matches == StableOrder) return "Check equal keys for stable tie order.";
+    if (matches == LinearScan)
+        return "Check nested scans. Can an index keep order and duplicates?";
     return {};
 }
 
@@ -464,7 +611,7 @@ json rankedSkills(json skills, const std::string& sortBy, size_t offset) {
         item["rating"] = static_cast<int>(std::round(rank));
         item["reliability_lower_bound"] = checks ? json(static_cast<int>(std::round(100 * confidence))) : json(nullptr);
         item["usefulness"] = static_cast<int>(std::round(100 * utility));
-        for (const char* field : {"start", "source", "tactics", "named", "costly", "baseline_tokens",
+        for (const char* field : {"start", "source", "tactics", "review_sample", "named", "costly", "baseline_tokens",
                                   "baseline_seconds", "prepare", "uses"}) item.erase(field);
     }
     const auto metric = sortBy == "frequency" ? "reuses" : sortBy == "reliability" ? "reliability_lower_bound" :
@@ -754,7 +901,7 @@ void GaiaAgent::adviseRoutine(const std::string& name, json& result) {
     if (t.event != "matched" || t.advised || name != "file_read" ||
         !result.contains("content") || !result["content"].is_string() || result.contains("error") ||
         !routineLive() || hasTurnMaterial()) return;
-    const auto hint = specificHint(t.prior.state.value("tactics", 0), result);
+    const auto hint = specificHint(t.prior, routineText_, result);
     if (!hint.empty()) {
         result["review_check"] = hint;
         t.advised = true;
@@ -1099,6 +1246,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
     }
     state.erase("name");  // Older snapshots cached a task-only display name.
     state["kind"] = t.kind;
+    state.erase("review_sample");  // An edit votes only for its own turn.
     const auto& calls = turnToolCalls();
     bool verifiedRun = false;
     const bool rebuilding = t.event == "relearning";
@@ -1272,6 +1420,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         int reads = 0, flags = 0, writes = 0;
         bool ok = complete, prepared = false, attemptedEdit = false, timedOut = false;
         const bool coding = t.kind.rfind("code-", 0) == 0;
+        const auto focus = coding ? requestedChecks(routineText_) : std::nullopt;
         std::set<std::string> seen, failedTests, passingTests;
         for (const auto& call : calls) {
             if (coding && call.name == "bash_execute" && call.executed) {
@@ -1314,7 +1463,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                 ++writes;
                 passingTests.clear();
                 verifiedRun = false;
-                flags |= codePattern(call.args);
+                if (coding) flags |= codePattern(call.args, focus);
             } else if (call.name == "file_write" && call.executed && call.ok()) {
                 ++writes;
                 passingTests.clear();
@@ -1328,6 +1477,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         verifiedRun = verifiedRun && ok && !timedOut;
         if (verifiedRun) flags |= Recheck;
         const bool success = ok && !timedOut && reads && (coding ? (writes || t.kind == "code-review") : named);
+        if (coding && writes && fresh && success) state["review_sample"] = flags & reviewChecks;
         // A timeout alone is never a positive example. The reminder
         // expires after two successful edits in this project and task kind.
         if (coding && !rebuilding && complete && reads && writes) {

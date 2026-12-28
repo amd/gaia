@@ -234,6 +234,7 @@ def cost(event, wall):
         first_input=opening.get("prompt_tokens"),
         first_cached=opening.get("cached_tokens"),
         first_text_s=event.get("first_text_s"),
+        first_tool_s=event.get("first_tool_s"),
         final_only=event.get("final_only", False),
         routine=learning.get("routine", {}),
         system_load=event.get("system_load", {}),

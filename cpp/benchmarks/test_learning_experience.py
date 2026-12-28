@@ -39,6 +39,38 @@ def log(path, *rows):
     return path
 
 
+def test_new_tool_clock_preserves_missing_legacy_data(tmp_path):
+    file = tmp_path / "report.html"
+    tag = '<script type="application/json" id="q4evidence">'
+    old = sample(trial())[:-1]
+    history = dict(
+        fields=FIELDS[:-1],
+        old=dict(
+            pairs=[["reads", "probe", 1, old, old]], practice=[old], middle={"2": [old]}
+        ),
+    )
+    file.write_text(tag + json.dumps(history) + "</script>", encoding="utf8")
+    current = log(
+        tmp_path / "fresh",
+        trial(first_tool_s=0.02),
+        trial(arm="full", first_tool_s=0.001),
+    )
+    for _ in range(2):
+        embed(file, [("new", current)])
+        packed = json.loads(
+            file.read_text(encoding="utf8").split(tag)[1].split("</script>")[0]
+        )
+        for r in [
+            *packed["old"]["pairs"][0][3:],
+            packed["old"]["practice"][0],
+            packed["old"]["middle"]["2"][0],
+        ]:
+            assert r == old + [None]
+        assert packed["new"]["pairs"][0][4][FIELDS.index("first_tool_s")] == 0.001
+    with pytest.raises(ValueError):
+        sample(trial(first_tool_s=-1))
+
+
 def test_offline_page_preserves_misses_and_excludes_user_content(tmp_path):
     html = tmp_path / "page"
     html.write_text(

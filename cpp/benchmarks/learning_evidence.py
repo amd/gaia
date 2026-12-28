@@ -29,6 +29,7 @@ FIELDS = (
     "local",
     "failed",
     "final_only",
+    "first_tool_s",
 )
 
 
@@ -213,7 +214,21 @@ def embed(report, studies):
     start = text.index(marker) + len(marker)
     end = text.index("</script>", start)
     data = json.loads(text[start:end])
-    if data.get("fields", list(FIELDS)) != list(FIELDS):
+    # Preserve older timings, leaving an unavailable measurement empty.
+    previous = data.get("fields", list(FIELDS))
+    if previous == list(FIELDS[:-1]):
+        for key, study in data.items():
+            if key == "fields":
+                continue
+            samples = [row for pair in study["pairs"] for row in pair[3:]]
+            samples.extend(study["practice"])
+            for group in study.get("middle", {}).values():
+                samples.extend(group)
+            for row in samples:
+                if len(row) != len(previous):
+                    raise ValueError("Inconsistent previous measurement")
+                row.append(None)
+    elif previous != list(FIELDS):
         raise ValueError("Incompatible report schema")
     data["fields"] = FIELDS
     for name, path in studies:

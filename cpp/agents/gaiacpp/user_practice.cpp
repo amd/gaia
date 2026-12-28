@@ -295,6 +295,12 @@ const Rule* ruleFor(const UserSignal& item) {
 
 // Select a previous method only when the user is asking for that type
 // of work. This classification never authorizes a tool or an edit.
+std::string UserPractice::codingSubject(const std::string& request) {
+    if (request.empty() || request.size() > 4096) return {};
+    const auto focus = focusRequest(request);
+    return focus.copyEdit ? "" : proseOnly(focus.text);
+}
+
 std::string UserPractice::codingTask(const std::string& request) {
     if (request.empty() || request.size() > 4096) return {};
     const auto focus = focusRequest(request);

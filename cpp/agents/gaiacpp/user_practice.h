@@ -11,6 +11,7 @@ namespace gaia {
 // authorized task is approached. It can never authorize another task or tool.
 struct UserPractice {
     static std::string codingTask(const std::string& request);
+    static std::string codingSubject(const std::string& request);
     static std::vector<UserSignal> extract(const std::string& request);
     static std::vector<UserSignal> withdraw(const std::string& request, const std::vector<UserSignal>& history,
                                             const std::vector<std::string>& pending = {});

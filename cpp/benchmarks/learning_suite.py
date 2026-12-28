@@ -487,6 +487,7 @@ def run_turn(
         row["total_tokens"] = row["input_tokens"] + row["tokens"]
         row["fresh_tokens"] = row["total_tokens"] - row.get("cached_tokens", 0)
         row["first_text_s"] = event.get("first_text_s")
+        row["first_tool_s"] = event.get("first_tool_s")
         row["final_only"] = event.get("final_only", False)
         row["failed"] = bool(event.get("failed"))
         first = next(

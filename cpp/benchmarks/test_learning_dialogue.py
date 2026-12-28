@@ -15,6 +15,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import patch
 
+import learning_changes as changes
 import learning_checks as checks
 import learning_dialogue as dialogue
 import learning_intent as intent
@@ -26,6 +27,70 @@ from learning_eval import query
 
 
 class CodeReviewChecks(unittest.TestCase):
+    def test_mixed_checks_always_use_a_supported_alternative_on_the_same_code(self):
+        examples = [
+            ("a", 1, "sample", {"missing"}),
+            ("b", 10, "other", {"limits", "missing", "sort"}),
+        ]
+        cases = list(checks.competing(examples, "missing", 20))
+        self.assertEqual(len(cases), 1)
+        path, line, code, recent, other, focus = cases[0]
+        self.assertEqual((path, line, code, recent), ("b", 10, "other", "missing"))
+        self.assertIn(other, {"sort", "limits"})
+        self.assertIn(focus, checks.FOCUS[other])
+        for i in range(2):
+            default, direct, excluded = checks.alternatives(recent, other, focus, i)
+            self.assertEqual(default, ("recent", recent, ""))
+            self.assertEqual(direct, ("direct", other, focus + " "))
+            self.assertEqual(excluded[:2], ("exclude", other))
+            self.assertIn(focus, excluded[2])
+            self.assertIn(checks.RESTRICTED[recent], excluded[2])
+            self.assertEqual(excluded[2].startswith(focus), bool(i))
+        for key, count in [("missing", 0), ("scan", 1), ("unknown", 1)]:
+            with self.assertRaises(ValueError):
+                list(checks.competing(examples, key, count))
+        with self.assertRaises(ValueError):
+            checks.alternatives("sort", "sort", focus, 0)
+        self.assertIsNone(checks.check_name(""))
+        for label, (_, _, prefix) in checks.PATCHES.items():
+            self.assertEqual(checks.check_name(prefix + "…"), label)
+        with self.assertRaises(RuntimeError):
+            checks.check_name("unknown")
+
+    def test_extracting_pre_change_code_uses_only_affected_functions(self):
+        def body(name):
+            return f"def {name}(a):\n    # {'x'*111}\n    return a\n"
+
+        code = body("clean") + body("one") + body("two") + "def tiny(): pass\n"
+        diff = "@@ -6 +6 @@\n@@ -8,2 +8 @@\n@@ -10,0 +11 @@"
+        matches = list(changes.fragments(code, diff, "sample.py"))
+        self.assertEqual([m[0] for m in matches], [1, 2])
+        self.assertEqual(max(matches)[2:], ("sample.py", 7, body("two")))
+        self.assertFalse(list(changes.fragments(code, "@@ -3,0 +4,3 @@", "sample.py")))
+        inside = list(changes.fragments(code, "@@ -2,0 +3,1 @@", "sample.py"))
+        self.assertEqual([row[2:] for row in inside], [("sample.py", 1, body("clean"))])
+        cases = [v for group in changes.CASES.values() for v in group]
+        self.assertEqual(len(set(cases)), 60)
+        self.assertFalse(set(cases) & set(changes.CONTROLS[None]))
+
+    def test_real_edit_must_match_one_nearby_function(self):
+        old = "def update():\n    return 0\n"
+        new = "def update():\n    return 1\n"
+        item = dict(code=old, line=1)
+        self.assertEqual(changes.replacement(item, new), new)
+        for source in [
+            old,
+            new + new,
+            "\n" * 32 + new,
+            new.replace("update", "edit"),
+            new + "    # " + "x" * 8010 + "\n    return 2\n",
+        ]:
+            self.assertIsNone(changes.replacement(item, source))
+        self.assertEqual(
+            changes.replacement(dict(code="async " + old, line=1), "async " + new),
+            "async " + new,
+        )
+
     def test_labels_require_python_syntax_including_inside_formatted_strings(self):
         self.assertEqual(
             checks.constructs(

@@ -308,11 +308,22 @@ def query(
     before = load_sample()
     sent = time.perf_counter()
     visible = None
+    first_tool = None
     with urlopen(req, timeout=180) as response:
         for line in response:
             if not line.startswith(b"data: "):
                 continue
             event = json.loads(line[6:])
+            # Time the first real dispatch notification at the client,
+            # before any receipt handling or approval work. This can precede
+            # inference on prepared reads. Keep it distinct from both clocks
+            # for model generation and the first visible answer text.
+            if (
+                first_tool is None
+                and event["type"] == "tool_call"
+                and event.get("tool")
+            ):
+                first_tool = time.perf_counter() - sent
             if on_tool_event is not None and event["type"] in (
                 "tool_call",
                 "tool_result",
@@ -359,6 +370,8 @@ def query(
                     and event.get("performance", {}).get("conversation")
                 ):
                     raise RuntimeError(event.get("failure", "turn failed"))
+                if first_tool is not None:
+                    event["first_tool_s"] = first_tool
                 if visible is not None:
                     event["first_text_s"] = visible
                 elif event.get("answer", "").strip():

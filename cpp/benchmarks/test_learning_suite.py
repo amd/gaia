@@ -108,7 +108,31 @@ class Evaluation(unittest.TestCase):
             ):
                 result = query(("http://127.0.0.1:1", "fake"), Path("."), "test")
             self.assertEqual(result["first_text_s"], 2)
+            self.assertNotIn("first_tool_s", result)
             self.assertEqual(result.get("final_only", False), not streamed)
+
+    def test_first_tool_clock_is_distinct_from_reasoning_text_and_completion(self):
+        for first, second in [("tool_call", "token"), ("token", "tool_call")]:
+            events = [
+                dict(type="reasoning", delta="thinking"),
+                dict(type="tool_call", tool=""),
+                dict(type="token", delta=" "),
+                dict(type=first, tool="file_read", delta="answer"),
+                dict(type=second, tool="file_read", delta="answer"),
+                dict(type="tool_result", tool="file_read"),
+                dict(type="tool_call", tool="another"),
+                dict(type="final", answer="answer"),
+            ]
+            stream = io.BytesIO(
+                "".join("data: " + json.dumps(e) + "\n" for e in events).encode()
+            )
+            with (
+                patch("learning_eval.urlopen", return_value=stream),
+                patch("learning_eval.time.perf_counter", side_effect=[3, 4, 8]),
+            ):
+                row = query(("http://127.0.0.1:1", "fake"), Path("."), "check")
+            self.assertEqual(row["first_tool_s"], 1 if first == "tool_call" else 5)
+            self.assertEqual(row["first_text_s"], 1 if first == "token" else 5)
 
     def test_metered_native_failure_survives_and_incomplete_usage_is_rejected(self):
         event = dict(

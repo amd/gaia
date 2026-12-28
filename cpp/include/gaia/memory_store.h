@@ -65,6 +65,8 @@ struct RoutineSnapshot {
         std::string session, request, answer;
     };
     std::vector<Example> examples;
+    // One set of observed code changes per chat, newest first.
+    std::vector<int> recentChecks;
 };
 
 /// One stored conversation turn.

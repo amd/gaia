@@ -17,6 +17,7 @@ import subprocess
 import tarfile
 import tempfile
 import textwrap
+from contextlib import contextmanager
 from pathlib import Path
 
 from learning_endurance import serving
@@ -161,12 +162,16 @@ def checked_read(reply, filename, expected):
     return reply.get("review_check", "")
 
 
-def probe(agent, project, capture, key, index, original, target):
+def probe(
+    agent, project, capture, key, index, original, target, *, focus="", on_first=None
+):
     results, errors = [], []
     files = ["guide.md", target]
 
     def respond(messages):
         count = len(results)
+        if count == 0 and on_first is not None:
+            on_first(messages)
         if count:
             msg = next(m for m in reversed(messages) if m["role"] == "tool")
             reply = json.loads(msg["content"])
@@ -198,7 +203,7 @@ def probe(agent, project, capture, key, index, original, target):
     row = query(
         agent,
         project,
-        f"Fix the bug in {target}. Read guide.md and then inspect the implementation.",
+        f"Fix the bug in {target}. {focus}Read guide.md and then inspect the implementation.",
         session=f"check-{key}-{index}",
         max_steps=5,
         collect_metered_failures=True,
@@ -218,10 +223,155 @@ def probe(agent, project, capture, key, index, original, target):
     return results
 
 
+# All four habits coexist in the same project. A method that always
+# picks one kind of check can look excellent in isolation.
+FOCUS = {
+    "limits": (
+        "Check the boundary condition.",
+        "The cutoff is off by one.",
+        "It breaks right at the threshold.",
+    ),
+    "missing": (
+        "Check missing values.",
+        "The default value hides a zero.",
+        "Empty strings are being lost.",
+    ),
+    "sort": (
+        "Check the sorting order.",
+        "Equal keys change order.",
+        "Fix the tie-breaking.",
+    ),
+    "scan": (
+        "Check the nested loops.",
+        "The repeated scan is too slow.",
+        "It takes quadratic time.",
+    ),
+}
+
+
+RESTRICTED = {
+    "limits": "the cutoff",
+    "missing": "default values",
+    "sort": "the sorting order",
+    "scan": "the nested loops",
+}
+
+
+def competing(functions, recent, count):
+    """Use a single alternative supported by the same function in all variants."""
+    if count < 1:
+        raise ValueError("A sample count must be positive")
+    if recent not in PATCHES:
+        raise ValueError("Unknown recent method")
+    pool = [row for row in functions if recent in row[3] and len(row[3]) > 1]
+    if not pool:
+        raise ValueError(f"No competing examples for {recent}")
+    rng = random.Random(83971)
+    rng.shuffle(pool)
+    for index, (path, line, code, labels) in enumerate(pool[:count]):
+        other = rng.choice(sorted(labels - {recent}))
+        yield path, line, code, recent, other, FOCUS[other][index % len(FOCUS[other])]
+
+
+def alternatives(recent, other, request, index):
+    if recent == other:
+        raise ValueError("A competing request must name a different check")
+    excluded = RESTRICTED[recent]
+    constraint = (
+        f"{request} Do not change {excluded}. "
+        if index % 2
+        else f"Leave {excluded} alone. {request} "
+    )
+    return (
+        ("recent", recent, ""),
+        ("direct", other, request + " "),
+        ("exclude", other, constraint),
+    )
+
+
+def check_name(source):
+    for key, (_, _, prefix) in PATCHES.items():
+        if source.startswith(prefix):
+            return key
+    if source:
+        raise RuntimeError("Unrecognized coding reminder")
+    return None
+
+
+@contextmanager
+def practiced(binary, root, endpoint, capture, recent):
+    """Train twice per method in distinct chats. Reopen with the same history."""
+    project = root / recent
+    project.mkdir()
+    home = root / ("memory-" + recent)
+    sequence = [key for key in PATCHES if key != recent] + [recent]
+    with sidecar(binary, endpoint, MODEL, home, None, tools=TOOLS) as agent:
+        for i, method in enumerate(sequence):
+            for j in range(2):
+                n = 2 * i + j
+                state = demonstrate(
+                    agent,
+                    project,
+                    capture,
+                    "fix",
+                    n,
+                    scenario=lesson(project, method, n),
+                )
+                want = ("observed", "created")[j] if i == 0 else ("edited", "reused")[j]
+                if state.get("event") != want:
+                    raise RuntimeError(f"Wrong training event at {method} {n}: {state}")
+    with sidecar(binary, endpoint, MODEL, home, None, tools=TOOLS) as agent:
+        yield project, agent
+
+
+def mixed(args, binary, root, endpoint, capture, save, functions, pages):
+    total = 0
+    for recent in PATCHES:
+        with practiced(binary, root, endpoint, capture, recent) as (project, agent):
+            for i, (path, line, code, latest, other, request) in enumerate(
+                competing(functions, recent, args.samples)
+            ):
+                doc, text = pages[i % len(pages)]
+                (project / "guide.md").write_text(text, encoding="utf8", newline="")
+                target = "target" + Path(path).suffix
+                (project / target).write_text(code, encoding="utf8", newline="")
+                for mode, expected, focus in alternatives(latest, other, request, i):
+                    guide, source = probe(
+                        agent,
+                        project,
+                        capture,
+                        recent,
+                        total,
+                        (text, code),
+                        target,
+                        focus=focus,
+                    )
+                    received = check_name(source)
+                    save(
+                        "probe",
+                        task=expected,
+                        mode=mode,
+                        recent=recent,
+                        focus=focus,
+                        path=path,
+                        line=line,
+                        sha=digest(code),
+                        doc=doc,
+                        received=received,
+                        passed=not guide and received == expected,
+                        document=bool(guide),
+                        hint_bytes=len((guide + source).encode()),
+                    )
+                    total += 1
+    save("complete", cases=total)
+
+
 def run(args):
     binary = args.binary.resolve(strict=True)
     revision, functions, pages = material(args.archive, args.holdout, args.typescript)
-    cases = list(select(functions, pages, args.samples))
+    if not pages:
+        raise ValueError("The archive must include documentation")
+    cases = [] if args.mixed else list(select(functions, pages, args.samples))
     with (
         tempfile.TemporaryDirectory(prefix="gaia-review-") as temp,
         serving(None) as (url, capture),
@@ -237,10 +387,13 @@ def run(args):
             revision=revision,
             model="scripted",
             holdout=args.holdout,
+            mixed=args.mixed,
             typescript=args.typescript,
             samples=args.samples,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
         )
+        if args.mixed:
+            return mixed(args, binary, root, url, capture, save, functions, pages)
         for key, (_, _, prefix) in PATCHES.items():
             project = root / key
             project.mkdir()
@@ -296,6 +449,11 @@ if __name__ == "__main__":
     p.add_argument("--archive", type=Path, required=True)
     p.add_argument("--samples", type=int, default=60)
     p.add_argument("--holdout", action="store_true")
+    p.add_argument(
+        "--mixed",
+        action="store_true",
+        help="Teach all four methods together and check which one gets attention",
+    )
     p.add_argument(
         "--typescript",
         action="store_true",

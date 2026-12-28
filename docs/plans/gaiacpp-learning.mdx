@@ -460,7 +460,124 @@ provided 1,304 cases and [Playwright](https://github.com/microsoft/playwright/tr
 provided 1,440. Correct placement or silence rose from 1,310 to 2,741,
 with two lost successes. Reminder text fell 41.8%. The test uses Python
 and Babel to label the code and a scripted responder to request the files.
-It does not measure bug fixes or live model speed.
+It does not measure bug fixes or live model speed. Shortening the four
+questions later cut the same hint text from 80,180 to 60,285 bytes, a
+further 24.8% reduction. All 2,744 decisions stayed the same, including
+the three mistakes.
+
+### What does the user wait for?
+
+**Starting work, generating language and showing the answer are different events.**
+A learned workflow can read a file before it asks Qwen4 anything. That can get
+work started sooner. It also gives Qwen4 more to read before generating its
+first token. The full answer can arrive sooner even when that first token takes
+longer.
+
+The client starts its clock just before sending the request. A tool notice
+is the first message naming a tool that Gaia is about to call. First visible
+text excludes thinking, tool messages and blank text. When a reply only
+arrives at the end, that is when it counts. Time to first model token (TTFT)
+comes from the model server. It can include the start of a tool call. Older
+measurements without a tool clock stay empty. The report compares each
+metric only on inputs where both sides recorded it.
+
+### What if three old fixes all look relevant?
+
+**The question you ask now comes first.** Imagine a checkout function that
+applies a discount to orders over $50. Yesterday Gaia fixed two bugs where
+a discount of zero was treated as missing. Today you ask, “Does a $50 order
+qualify? Fix the cutoff and leave the default value alone.” Gaia should check
+$49.99, $50 and $50.01. Another reminder about zero would be distracting.
+
+```mermaid
+flowchart TD
+  A[You describe the problem] --> B{Does it match a learned check?}
+  B -->|Specific and familiar| C[Keep only the checks you asked about]
+  B -->|Specific but unfamiliar| F[Keep working without a reminder]
+  B -->|No diagnosis yet| D[Look for the same fix in two of the last three chats]
+  C --> E{Does the current file support one clear check?}
+  D --> E
+  E -->|Yes| G[Add one short question when Gaia reads the file]
+  E -->|No| F
+```
+
+**How the example becomes a lesson.** When a saved coding task finishes,
+Gaia compares the old and new lines in successful edits. Moving unchanged
+lines, adding a comment or calling `reset()` should never count as learning
+how to build a set. If your description names an issue, the edit must support
+that issue. A successful tool call is evidence that an edit happened.
+It cannot establish that the edit fixed the bug.
+
+The coding skill stores four yes-or-no signals per contributing edit in
+the existing local history. They cover cutoffs, missing data, how to sort
+equal items and repeated searches through a list. The current request may
+call back an older signal. Otherwise the agent checks the newest qualifying
+edit from each of up to three different saved chats. It looks at no more than
+20 retained entries for that method. Two edits in a single conversation
+count once. A change with no matching signal also takes up one of the three
+places, so a habit can fade.
+
+**Where this can go wrong.** These are short language and code patterns.
+“The results do not sort” describes a failure. “You must not change
+sorting” rules out a change. Unfamiliar wording, several changes on the same
+line, and formatting across multiple lines can still confuse the detector.
+The original request goes to the model either way. The check arrives in a
+file result and adds nothing to the opening instructions. Deleting a retained
+teaching message can invalidate the entire dependent skill, which then
+needs new examples.
+
+**What happened in tests?** We used 707 distinct pieces of real Python
+and TypeScript code from GAIA, pytest and Playwright. In 1,021 situations
+several of the four checks fit. We asked three ways, including naming
+one problem and ruling out another. Correct choices rose from 1,401 to
+3,060 of 3,063. All three remaining misses involved the same sort. We
+used these request patterns during development. Moving a short question
+to a file result avoids changing the opening instructions. The extra
+field takes 12 to 16 tokens when counted separately with Qwen4's tokenizer.
+
+Real bug titles are harder. Using four different practice histories on
+the same 27 reserved pandas issues gave 108 trials. Relevant checks rose
+from 24 to 72, wrong checks fell from 44 to zero and missed checks fell
+from 40 to 36. On nine unrelated titles with the same four histories,
+correct silence rose from 12 to 36 of 36. Each title had one label
+assigned before the test. The four repetitions per issue are related.
+The next experiment asks whether Gaia can pick up the same habits from
+real edits.
+
+### Did heavy use make Gaia mix up coding advice?
+
+**The same 36 issues got the same reminders after 28,610 older chats.**
+We began with an empty profile or a copy of an earlier stress test covering
+256 projects and 370,213 public records. In each profile Gaia made the same
+36 actual edits from [pandas](https://github.com/pandas-dev/pandas/tree/e398c4f39b69f77267604d3497d8a5d25175c459),
+one per saved chat. It restarted before seeing 36 different issue titles
+and the code from before those fixes. A scripted reader opened each file.
+The reader never received the label we used to grade it.
+
+| What Gaia did | Earlier detector | Revised detector | Revised with old chats |
+| --- | ---: | ---: | ---: |
+| Recorded the right topic during practice | 3 of 28 | 15 of 28 | 15 of 28 |
+| Recorded a stray topic across all 36 edits | 5 | 0 | 0 |
+| Gave a relevant reminder on a new issue | 5 of 27 | 18 of 27 | 18 of 27 |
+| Gave the wrong reminder on those issues | 3 | 0 | 0 |
+| Missed a useful reminder | 19 | 9 | 9 |
+| Stayed quiet on unrelated work | 4 of 9 | 9 of 9 | 9 of 9 |
+| Chose the right reminder or correctly stayed quiet | 9 of 36 | 27 of 36 | 27 of 36 |
+
+The large profile also switched to an older project before each new issue.
+It used the right saved preference on all 36 visits. We detected none of
+the tracked preference markers on return. Both profiles sent 620,189 bytes
+of opening messages across the 36 cases, with a maximum system message of
+16,043 bytes. This measures text at the model boundary. It excludes tool
+schemas and later messages. The archive still takes up space on disk.
+
+The old detector could mistake `reset()` for a call to `set()` or give
+credit for an unchanged sort between two edits. Gaia now compares lines
+after masking common comments and strings, and ignores whitespace-only
+changes. We still missed useful checks on five missing-value issues,
+three cutoff issues and one sorting issue. There were no new examples of
+repeated scans in this split. This comparison measures advice selection. The live coding
+trials separately grade completed work.
 
 ### What if Gaia remembers the opposite?
 
@@ -688,6 +805,7 @@ paired trials and records the executable digest.
 | When is a tool name just part of a quotation? | From a full checkout, run `learning_subjects.py gaia titles.txt` or use `learning_subjects.py upstream other.txt` for six pinned public histories through the GitHub CLI. Then run `learning_references.py BINARY --subjects titles.txt --cohort first --output first.jsonl` and repeat with `second` and a separate output. Run both cohorts on each file. GAIA first is the development set. The three other groups use fresh titles. |
 | When does a coding reminder belong? | Run `learning_intent.py BINARY --source AI_PC_EVALS --noise-rounds 12 --output coding-intent.jsonl`. This inspects the first request on 197 inputs and checks four learned methods before and after 1,200 unrelated requests. |
 | Is the reminder attached to source code or prose? | Run `learning_checks.py BINARY --archive files.tar --holdout --samples 200 --output checks.jsonl` from `cpp/benchmarks`. Create the tar with `git archive` at the linked pytest revision for `:(glob)src/**/*.py`, `:(glob)testing/**/*.py` and `:(glob)**/*.md`. For Playwright, use the same documentation pattern with `:(glob)packages/**/*.ts` and `:(glob)packages/**/*.tsx`. Add `--typescript` with Node and the installed Agent UI dependencies. We used Python 3.14.4 and Node 22.18.0. Other parser versions can change the sample. This tool reads archived text and never imports it. |
+| Which reminder wins when methods compete? | Use the same archives with `--mixed --holdout --samples 128`. For each qualifying function the driver asks an open question, names an alternative problem, then asks for that problem while excluding the recent habit. A scripted reader checks the advice on the document and the source separately. |
 | Do corrections survive an old conversation, a new session and undo? | Run `learning_dialogue.py BINARY --data PUBLIC_DATA --depth 7 --rounds 4 --withdrawals --output dialogue.jsonl` with data from `learning_public_data.py`. Each of 192 projects starts three native processes. Only the note added to the current message counts. |
 | Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |
 | What if 14 preferences compete? | Run `learning_lifetime.py BINARY --rounds 14 --workspaces 8 --cycles 1 --restart 17 --crowded initial --output first.jsonl`. Repeat separately with `--crowded alternate`. Use one round for `--commands` or `--public-requests REPOSITORY` in place of `--crowded initial`. |
@@ -806,6 +924,43 @@ With `pyreadr` and `pandas` available, run
 `python cpp/benchmarks/learning_public_data.py DIRECTORY` to fetch and
 export UTF-8 CSV with blanks for missing fields.
 Each run records input digests because the public records can change.
+
+### Replaying edits and unfamiliar issue descriptions
+
+**This replay checks which lesson Gaia chooses.** A scripted reader handles the replies.
+It uses Git objects from [a pinned pandas revision](https://github.com/pandas-dev/pandas/tree/e398c4f39b69f77267604d3497d8a5d25175c459).
+The script never imports or builds pandas. Run these commands from
+`cpp/benchmarks` with the path to a built gaiacpp executable in place
+of `BINARY`. Use an empty location for the bare repository and new output
+filenames on each run.
+
+```bash
+git init --bare pandas-issues.git
+git --git-dir=pandas-issues.git fetch --depth=2500 https://github.com/pandas-dev/pandas.git e398c4f39b69f77267604d3497d8a5d25175c459
+python learning_changes.py BINARY --repo pandas-issues.git --holdout --output issues.jsonl
+python learning_changes.py BINARY --repo pandas-issues.git --holdout --controls --output unrelated.jsonl
+python learning_changes.py BINARY --repo pandas-issues.git --patches --output patches.jsonl
+```
+
+The first two runs teach four habits in different orders, each in a fresh
+profile, and use a scripted reader. Omit `--holdout` to inspect the
+development cases. Labels were assigned by hand from the commit subjects.
+We used 60 subjects related to one of the four checks and 17 about other
+work, including dates and text encoding. For each subject the script picks
+one eligible Python function from the parent revision. Functions with more
+changed lines come first. The first hexadecimal digit of the revision
+separates the groups by parity. They can share source files. Different
+histories of the same issue are repeated measurements.
+
+The last run uses 36 actual before-and-after edits in separate chats.
+Only changes with one matching function near the original location
+qualify. The script checks a fingerprint of the text and verifies every
+file edit. It then restarts the agent and tests all 36 reserved issues.
+Add `--retained PATH --replay ARCHIVE.jsonl --source-binary WRITER` to
+use a copy of a measured profile from `learning_lifetime.py`. The driver
+checks the original binary and transcript, alternates between old projects
+and the new work, and records how much text reaches the model. It leaves
+the original database alone.
 
 ## What can run today
 
