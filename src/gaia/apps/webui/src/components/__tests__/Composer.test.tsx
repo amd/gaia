@@ -86,6 +86,86 @@ describe('Composer file shelf', () => {
         expect(onSubmit).not.toHaveBeenCalled();
     });
 
+    it('summarizes identical failures once and lets the user review or clear just those files', async () => {
+        mockedApi.uploadFile.mockImplementation(async (file) => {
+            if (file.name !== 'keep.pdf') throw new Error('Try a smaller file.');
+            return { url: '/api/files/uploads/keep.pdf' } as Awaited<ReturnType<typeof api.uploadFile>>;
+        });
+        render(<Harness initial="Keep this draft" />);
+        const files = ['keep.pdf', 'one.pdf', 'two.pdf', 'three.pdf'].map((name) => new File(['x'], name));
+        fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files } });
+        const remove = await screen.findByRole('button', { name: 'Remove failed uploads (3)' });
+        const batch = screen.getByRole('button', { name: /4 files.*1 ready/ });
+        expect(batch).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getByRole('alert')).toHaveTextContent('Try a smaller file.');
+        expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+        expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+        fireEvent.click(batch);
+        expect(screen.getAllByRole('listitem')).toHaveLength(4);
+        expect(screen.getByRole('alert')).toHaveTextContent('Try a smaller file.');
+        expect(screen.getAllByText('Try a smaller file.', { selector: '.composer-attachment-state' })).toHaveLength(3);
+        expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('one.pdf');
+        fireEvent.click(remove);
+        const draft = screen.getByRole('textbox', { name: 'Message' });
+        expect(draft).toHaveFocus();
+        expect(draft).toHaveValue('Keep this draft');
+        expect(screen.getByText('keep.pdf')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    });
+
+    it('keeps the individual reasons when failures differ and returns focus after removing one', async () => {
+        mockedApi.uploadFile.mockImplementation(async (file) => {
+            throw new Error(file.name === 'bad.bin' ? 'Unsupported type' : 'File too big');
+        });
+        render(<Harness initial="My question" />);
+        const files = ['bad.bin', 'two.pdf', 'three.pdf'].map((name) => new File(['x'], name));
+        fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files } });
+        const batch = await screen.findByRole('button', { name: /3 files.*0 ready/ });
+        expect(screen.getByRole('alert')).toHaveTextContent('Open the file list');
+        fireEvent.click(batch);
+        expect(screen.getByText('Unsupported type')).toBeVisible();
+        expect(screen.getAllByText('File too big')).toHaveLength(2);
+        const remove = screen.getByRole('button', { name: 'Remove bad.bin' });
+        remove.focus();
+        fireEvent.click(remove);
+        expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus();
+        expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+        expect(screen.queryByText('Unsupported type')).toBeNull();
+    });
+
+    it('announces one failure after a retry with the shelf expanded', async () => {
+        mockedApi.uploadFile.mockRejectedValue(new TypeError('Failed to fetch'));
+        render(<Harness initial="Keep this draft" />);
+        const files = Array.from({ length: 6 }, (_, i) => new File(['x'], `part-${i}.txt`));
+        fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files } });
+        const retry = await screen.findByRole('button', { name: 'Retry uploads (6)' });
+        const batch = screen.getByRole('button', { name: /6 files.*0 ready/ });
+        fireEvent.click(batch);
+        fireEvent.click(retry);
+        await screen.findByRole('button', { name: 'Retry uploads (6)' });
+        expect(batch).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getAllByRole('listitem')).toHaveLength(6);
+        expect(screen.getByRole('alert')).toHaveTextContent('GAIA couldn’t confirm the upload.');
+        expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus();
+        expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+        expect(mockedApi.uploadFile).toHaveBeenCalledTimes(12);
+    });
+
+    it('offers a short choice for one interrupted transfer without losing the draft on a double click', async () => {
+        mockedApi.uploadFile.mockRejectedValueOnce(new TypeError('Network failure'))
+            .mockResolvedValueOnce({ url: '/api/files/uploads/map.pdf' } as Awaited<ReturnType<typeof api.uploadFile>>);
+        render(<Harness initial="Find the trailhead" />);
+        const files = [new File(['x'], 'map.pdf')];
+        fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files } });
+        const retry = await screen.findByRole('button', { name: 'Try again' });
+        fireEvent.click(screen.getByRole('button', { name: 'Remove' }), { detail: 2 });
+        expect(screen.getByText('map.pdf')).toBeVisible();
+        fireEvent.click(retry);
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+        expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Find the trailhead');
+        expect(mockedApi.uploadFile).toHaveBeenCalledTimes(2);
+    });
+
     it('does not accept a file drop when the composer is unavailable', () => {
         const { container } = render(<Harness disabledReason="Starting" />);
         fireEvent.drop(container.querySelector('.composer')!, { dataTransfer: { files: [new File(['x'], 'a.txt')] } });

@@ -164,7 +164,13 @@ for (const locale of ['en', 'ar']) {
         await draft.fill('Keep this text');
         const advanced = page.locator('.run-mode-customize');
         await advanced.click();
-        await page.locator('.composer-options button').nth(2).click();
+        const choices = page.locator('.composer-options button');
+        await expect(choices.first()).toBeFocused();
+        await page.keyboard.press('End');
+        await expect(choices.last()).toBeFocused();
+        await page.keyboard.press('ArrowUp');
+        await expect(choices.nth(2)).toBeFocused();
+        await page.keyboard.press('Enter');
         const shortcuts = page.locator('details[data-settings-target="shortcuts"]');
         await expect(shortcuts).toHaveAttribute('open', '');
         await expect(shortcuts.locator('summary')).toBeInViewport();
@@ -738,6 +744,71 @@ for (const locale of ['en', 'ar']) {
         expect(await composerOverlaps(page)).toEqual([]);
     });
 }
+
+test('retry repairs an interrupted attachment and recording without resending good or unsupported files', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 720 });
+    await open(page, '', 'en');
+    const calls = new Map<string, number>();
+    await page.route('**/api/files/upload*', (route) => {
+        const req = route.request();
+        const name = new URL(req.url()).searchParams.get('name') ?? req.postData()?.match(/filename="([^"]+)"/)?.[1] ?? '';
+        const attempt = (calls.get(name) ?? 0) + 1;
+        calls.set(name, attempt);
+        if (name === 'bad.xyz') return route.fulfill({ status: 400, json: { detail: 'Unsupported file' } });
+        if (attempt === 1 && name === 'notes.pdf') return route.fulfill({ json: { filename: name } });
+        if (attempt === 1 && name === 'talk.wav') return route.fulfill({ status: 200, body: '{"url":' });
+        return route.fulfill({ json: { filename: name, original_name: name, url: '/api/files/uploads/' + name, size: 4, is_image: false } });
+    });
+    const draft = page.locator('.composer-input');
+    const send = page.locator('.composer-send');
+    await draft.fill('Compare the transcript with these notes.');
+    await page.locator('.composer input[type=file]').first().setInputFiles(['notes.pdf', 'good.pdf', 'talk.wav', 'bad.xyz'].map((name) => ({
+        name, mimeType: name.endsWith('.wav') ? 'audio/wav' : 'application/octet-stream', buffer: Buffer.from('data'),
+    })));
+    const retry = page.getByRole('button', { name: 'Retry uploads (2)' });
+    await expect(page.locator('.composer-batch')).toContainText('1 ready');
+    await expect(retry).toBeInViewport({ ratio: 1 });
+    await expect(send).toBeDisabled();
+    await retry.click();
+    await expect(draft).toBeFocused();
+    await expect(page.locator('.composer-attachment.has-error')).toHaveCount(1);
+    await expect(page.locator('.composer-attachment.has-error')).toContainText('bad.xyz');
+    await expect(retry).toHaveCount(0);
+    await expect(send).toBeDisabled();
+    await page.getByRole('button', { name: 'Remove bad.xyz' }).click();
+    await expect(send).toBeEnabled();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue('Compare the transcript with these notes.');
+    expect(Object.fromEntries(calls)).toEqual({ 'notes.pdf': 2, 'good.pdf': 1, 'talk.wav': 2, 'bad.xyz': 1 });
+});
+
+test('a hundred identical upload errors stay compact and the draft survives recovery', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await open(page, '', 'en');
+    await page.route('**/api/files/upload', (route) => route.fulfill({
+        status: 413, json: { detail: 'This file is over 50 MB. Try a smaller copy.' },
+    }));
+    const draft = page.locator('.composer-input');
+    const send = page.locator('.composer-send');
+    await draft.fill('Compare these expense reports and show the gaps.');
+    await page.locator('.composer input[type=file]').first().setInputFiles(
+        Array.from({ length: 100 }, (_, i) => ({
+            name: `international-travel-expenses-for-November-${i}.pdf`, mimeType: 'application/pdf', buffer: Buffer.from('data'),
+        })));
+    const clear = page.getByRole('button', { name: 'Remove failed uploads (100)' });
+    await expect(clear).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('.composer-batch-error')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('.composer-attachment')).toHaveCount(0);
+    await expect(send).toBeDisabled();
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await page.locator('.composer-batch').click();
+    await expect(page.locator('.composer-attachment.has-error')).toHaveCount(100);
+    await clear.click();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue('Compare these expense reports and show the gaps.');
+    await expect(send).toBeEnabled();
+    expect(await composerOverlaps(page)).toEqual([]);
+});
 
 test('a rejected attachment keeps its message whole and leaves the other chips alone', async ({ page }) => {
     await open(page, '', 'en');

@@ -14,6 +14,7 @@ import userEvent from '@testing-library/user-event';
 import { useAppOverlayOpen } from '../../../hooks/useAppOverlayOpen';
 import { useEscapeToClose } from '../../../hooks/useEscapeToClose';
 import { Popover } from '../../Popover';
+import { usePanelDialog } from '../../session-panel/usePanelDialog';
 import { BrowserPane } from '../BrowserPane';
 import { OPEN_CHATS_LIMIT, isPaneOpen, useBrowserPaneStore } from '../../../stores/browserPaneStore';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
@@ -56,6 +57,22 @@ describe('useAppOverlayOpen', () => {
         expect(result.current).toBe(false);
     });
 
+    it('keeps the page hidden while a panel dialog becomes busy and returns', async () => {
+        const { result } = renderHook(() => useAppOverlayOpen());
+        const close = vi.fn();
+        const dialog = renderHook((canClose) => usePanelDialog(close, canClose), { initialProps: true });
+        expect(result.current).toBe(true);
+        dialog.rerender(false);
+        await userEvent.keyboard('{Escape}');
+        expect(close).not.toHaveBeenCalled();
+        expect(result.current).toBe(true);
+        dialog.rerender(true);
+        await userEvent.keyboard('{Escape}');
+        expect(close).toHaveBeenCalledTimes(1);
+        dialog.unmount();
+        expect(result.current).toBe(false);
+    });
+
     it('follows a popover menu', async () => {
         const { result } = renderHook(() => useAppOverlayOpen());
         render(<MenuButton />);
@@ -68,7 +85,7 @@ describe('useAppOverlayOpen', () => {
 
 /**
  * Every component that draws a dialog, menu, listbox or fixed overlay must
- * join the escape-layer registry, directly or through Popover. A component
+ * join the escape-layer registry, directly or through Popover or usePanelDialog. A component
  * listed here is exempt only for the reason given.
  */
 const NOT_OVER_THE_PANE: Record<string, string> = {
@@ -90,7 +107,7 @@ const OVERLAY_MARKERS = [
     /position: 'fixed'/,
 ];
 
-const JOINS_REGISTRY = /useEscapeToClose\(|useEscapeLayer\(|<Popover\b/;
+const JOINS_REGISTRY = /useEscapeToClose\(|useEscapeLayer\(|usePanelDialog\(|<Popover\b/;
 
 describe('every app overlay hides the browser page', () => {
     const sources = import.meta.glob('/src/**/*.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;

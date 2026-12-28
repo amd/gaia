@@ -23,6 +23,8 @@ export interface UseAttachments {
     /** A later pick with matching metadata might be a different file. */
     similar: File[];
     resolveSimilar: (include: boolean) => void;
+    /** Try only interrupted uploads, preserving file order and completed transfers. */
+    retryFailed: () => void;
     /** Takes pasted files of any type; returns true when it consumed the paste. */
     handlePaste: (e: React.ClipboardEvent) => boolean;
     remove: (id: string | string[]) => void;
@@ -39,6 +41,9 @@ export interface UseAttachments {
 
 /** The upload refusal in the chosen language; a refusal this build doesn't know shows the server's own words. */
 function uploadErrorText(err: unknown, t: Translate): string {
+    if (err instanceof SyntaxError || err instanceof TypeError || (err instanceof api.ApiError && err.httpStatus === 0)) {
+        return t('composer.upload.unconfirmed');
+    }
     if (!(err instanceof api.ApiError)) return err instanceof Error ? err.message : t('composer.uploadFailed');
     return uploadRefusalText(err.reason, err.body, err.message, t);
 }
@@ -90,8 +95,11 @@ export function useAttachments(): UseAttachments {
             log.chat.error(`Upload failed: ${attachment.name}`, err);
             if (!mounted.current) return;
             const message = uploadErrorText(err, t);
+            const retryable = err instanceof api.ApiError
+                ? [0, 408, 429, 500, 502, 503, 504].includes(err.httpStatus)
+                : err instanceof SyntaxError || err instanceof TypeError;
             setAttachments((prev) => prev.map((a) =>
-                a.id === attachment.id ? { ...a, uploading: false, error: message } : a,
+                a.id === attachment.id ? { ...a, uploading: false, error: message, retryable } : a,
             ));
         } finally {
             // A cleared batch must never release a slot belonging to the next draft.
@@ -102,9 +110,29 @@ export function useAttachments(): UseAttachments {
         }
     }, [t]);
 
+    const schedule = useCallback((items: Attachment[]) => {
+        for (const item of items) {
+            if (uploads.current.size < PARALLEL_UPLOADS) void upload(item);
+            else waiting.current.push(item);
+        }
+    }, [upload]);
+
+    const retryFailed = useCallback(() => {
+        const retries = current.current.filter((a) => a.retryable && a.error)
+            .map((a) => ({ ...a, uploading: true, error: undefined, progress: undefined, retryable: false }));
+        if (!retries.length) return;
+        const byId = new Map(retries.map((a) => [a.id, a]));
+        const reset = (items: Attachment[]) => items.map((a) => byId.get(a.id) ?? a);
+        // A second activation before React paints must not queue these files twice.
+        current.current = reset(current.current);
+        setAttachments(reset);
+        schedule(retries);
+    }, [schedule]);
+
     const enqueue = useCallback((files: File[], confirmed = false) => {
         const key = (file: File) => JSON.stringify([file.webkitRelativePath, file.name, file.size, file.lastModified]);
-        const picked = new Set(current.current.filter((a) => !a.error).map((a) => a.file));
+        // Files still available to retry can become links without a new pick.
+        const picked = new Set(current.current.filter((a) => !a.error || a.retryable).map((a) => a.file));
         const previous = new Set([...picked].map(key));
         const added: Attachment[] = [];
         const check: File[] = [];
@@ -134,11 +162,8 @@ export function useAttachments(): UseAttachments {
         if (!added.length) return;
         current.current = [...current.current, ...added];
         setAttachments((prev) => [...prev, ...added]);
-        for (const attachment of added) {
-            if (uploads.current.size < PARALLEL_UPLOADS) void upload(attachment);
-            else waiting.current.push(attachment);
-        }
-    }, [upload]);
+        schedule(added);
+    }, [schedule]);
 
     const addFiles = useCallback((files: File[]) => enqueue(files), [enqueue]);
     const resolveSimilar = (include: boolean) => {
@@ -187,6 +212,7 @@ export function useAttachments(): UseAttachments {
         addFiles,
         similar,
         resolveSimilar,
+        retryFailed,
         handlePaste,
         remove,
         clear,

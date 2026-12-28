@@ -57,7 +57,24 @@
 }
 .composer-batch span { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; }
 .composer-batch svg, .composer-batch::after { flex: none; }
-.composer-remove-failed.link-btn { align-self: flex-start; font-size: var(--fs-ui); text-align: start; }
+.composer-recovery { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.composer-recovery .link-btn { font-size: var(--fs-ui); text-align: start; }
+.composer-recovery .composer-retry { display: inline-flex; align-items: center; gap: 5px; }
+.composer-retry + .composer-remove-failed { color: var(--text-secondary); }
+/* One announcement while reviewing the list, without announcing every rejected row. */
+.composer-batch-announcement {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+.composer .composer-batch-error {
+    margin: 0;
+    max-height: min(96px, 15vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
 .composer-batch::after { content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; rotate: 45deg; }
 .composer-batch[aria-expanded="true"]::after { rotate: 225deg; }
 @media (prefers-reduced-motion: no-preference) {
@@ -229,6 +246,11 @@
 .composer-options { width: min(268px, 100vw - 32px); min-width: 0; }
 .composer-options .popover-item { align-items: center; gap: 10px; padding-block: 10px; }
 .composer-options svg { flex: none; color: var(--text-secondary); }
+/* Keep the choices still so the next click can land as soon as the menu opens. */
+.popover.composer-options { animation: fadeIn var(--duration-fast) var(--ease); }
+@media (prefers-reduced-motion: no-preference) {
+    .composer-options .popover-item > svg { animation: popoverIn var(--duration) var(--ease); }
+}
 
 @container composer-status (max-width: 540px) {
     .composer-meters { margin-inline-start: 0; }

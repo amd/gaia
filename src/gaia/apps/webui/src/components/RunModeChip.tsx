@@ -1032,6 +1032,20 @@ function AdvancedMenu() {
         { section: 'general', Icon: Keyboard, title: 'settings.shortcuts', target: 'shortcuts' },
         { section: 'advanced', Icon: Wrench, title: 'composer.advanced.server', target: null },
     ] as const;
+    const move = (e: KeyboardEvent<HTMLButtonElement>) => {
+        if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        const item = e.currentTarget;
+        let next: Element | null | undefined;
+        switch (e.key) {
+            case 'ArrowDown': next = item.nextElementSibling; break;
+            case 'ArrowUp': next = item.previousElementSibling; break;
+            case 'Home': next = item.parentElement?.firstElementChild; break;
+            case 'End': next = item.parentElement?.lastElementChild; break;
+            default: return;
+        }
+        e.preventDefault();
+        if (next instanceof HTMLButtonElement) next.focus();
+    };
     return (
         <div className="composer-chip-wrap composer-advanced">
             <button type="button" ref={anchor} className="composer-chip run-mode-customize"
@@ -1039,10 +1053,11 @@ function AdvancedMenu() {
                 aria-label={label} title={label}>
                 <SlidersHorizontal size={13} aria-hidden="true" />
                 <span className="run-mode-customize-word">{label}</span>
+                <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={label} placement="below" className="composer-options">
                 {choices.map(({ section, Icon, title, target }) => (
-                    <button key={section} type="button" className="popover-item" onClick={() => {
+                    <button key={section} type="button" className="popover-item" onKeyDown={move} onClick={() => {
                         close();
                         anchor.current?.focus();
                         if (target) jumpToSetting({ section, target: `[data-settings-target="${target}"]` });

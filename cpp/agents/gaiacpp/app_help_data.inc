@@ -974,19 +974,19 @@ constexpr SectionEntry kSections[] = {
          "  tools. Scripts can still use the network. Choose **Turn on** above the box\n"
          "  to remove the filter.\n"
          "- **Attached files** fold into a count when you add five or more. Open it to see each file and remove any you don\342\200\231t want.\n"
-         "  You can keep typing during uploads. Failed files stay visible, even with the list closed. Remove them individually or choose **Remove failed uploads**. GAIA keeps the rest and waits for you to press **Send**.\n"
+         "  Keep typing while files upload. If three or more fail, open the file count to see each error. Choose **Try again** for one interrupted upload or **Retry uploads** for several. GAIA keeps the files that already arrived. You can also remove failed uploads and send the rest. Your draft stays in the box until you press **Send**.\n"
          "  If a later selection matches a file's name, size and date, choose **Attach anyway** to keep both or **Skip** to keep only the first.\n"
          "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
          "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
          "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
-         "- **Under the box** you can choose the permission mode, where chat runs and\n"
-         "  which model answers. **Advanced** opens run modes, features, keyboard\n"
-         "  shortcuts or the model server and logs. After the first reply, **Context**",
+         "- **Under the box** you can choose the permission mode, where chat runs and",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
-     "  shows how full the model's view of the chat is. A priced cloud model adds\n"
+     "  which model answers. **Advanced** opens run modes, features, keyboard\n"
+         "  shortcuts or the model server and logs. Use \342\206\221 and \342\206\223 to move between choices, Enter to open one and Escape to return to the draft. After the first reply, **Context**\n"
+         "  shows how full the model's view of the chat is. A priced cloud model adds\n"
          "  what the chat has cost. A new chat also says whether it will\n"
          "  be remembered (**Memory \302\267 On**). Click it to choose **Private\n"
          "  chat**, or, when memory is off, to open the setting.\n"

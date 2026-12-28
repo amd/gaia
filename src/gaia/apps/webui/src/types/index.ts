@@ -635,6 +635,8 @@ export interface Attachment {
     /** Upload progress of a recording, 0 to 100. */
     progress?: number;
     error?: string;
+    /** A connection or server problem for which the same file can be tried again. */
+    retryable?: boolean;
 }
 
 export interface ModelStatus {

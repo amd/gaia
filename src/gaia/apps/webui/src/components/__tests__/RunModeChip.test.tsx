@@ -150,6 +150,27 @@ describe('RunModeChip', () => {
         expect(trigger).toHaveAttribute('aria-expanded', 'false');
     });
 
+    it('moves through Advanced from the keyboard without changing a setting', () => {
+        render(<RunModeChip />);
+        const trigger = screen.getByRole('button', { name: 'Advanced' });
+        fireEvent.click(trigger);
+        const first = screen.getByRole('button', { name: 'Customize run modes' });
+        const last = screen.getByRole('button', { name: 'Model server and logs' });
+        expect(first).toHaveFocus();
+        fireEvent.keyDown(first, { key: 'End' });
+        expect(last).toHaveFocus();
+        fireEvent.keyDown(last, { key: 'ArrowUp' });
+        const shortcuts = screen.getByRole('button', { name: 'Keyboard shortcuts' });
+        expect(shortcuts).toHaveFocus();
+        fireEvent.keyDown(shortcuts, { key: 'ArrowDown' });
+        expect(last).toHaveFocus();
+        fireEvent.keyDown(last, { key: 'Home' });
+        expect(first).toHaveFocus();
+        fireEvent.keyDown(first, { key: 'Escape' });
+        expect(trigger).toHaveFocus();
+        expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    });
+
     it('does not claim Local when the backend cannot tell where chat runs', () => {
         useChatStore.setState({ sessions: [{ ...SESSION, inference_remote: null }] });
         render(<RunModeChip />);

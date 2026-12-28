@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, BookOpen, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Globe, Loader2, Paperclip, Presentation, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Globe, Loader2, Paperclip, Presentation, RotateCw, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
 import { useT } from '../i18n/useT';
@@ -96,7 +96,12 @@ export function Composer({
     const [dropReady, setDropReady] = useState(false);
     const [expandedBatch, setExpandedBatch] = useState<Set<string>>(() => new Set());
     const batchSize = attachments.attachments.length;
-    const largeBatch = batchSize > 4;
+    // One or two errors fit on the shelf. Beyond that, give the reason once
+    // and keep the full list one click away, even for a small selection.
+    const refused = attachments.attachments.filter((a) => a.error);
+    const retryCount = refused.filter((a) => a.retryable).length;
+    const manyErrors = refused.length > 2;
+    const largeBatch = batchSize > 4 || manyErrors;
     const batchOpen = !largeBatch || attachments.attachments.some((a) => expandedBatch.has(a.id));
     const hasContent = value.trim().length > 0 || attachments.hasUploaded;
     // What is sent: the text plus a link for each attached file.
@@ -104,9 +109,8 @@ export function Composer({
     const tooLong = sentLength > MAX_MESSAGE_CHARS;
     const chipsBlock = useElementChipsBlock(streaming || starting);
     // A refused file would silently vanish on send, so it must be removed first.
-    const refused = attachments.attachments.filter((a) => a.error);
-    // A failed file stays in reach even if it's the last of a hundred. Preserve
-    // selection order in the message and within each part of the shelf.
+    const showSummary = manyErrors && !batchOpen;
+    // Put failures first on the shelf without changing the order sent to GAIA.
     const visibleFiles = !batchOpen ? refused : largeBatch && refused.length
         ? [...refused, ...attachments.attachments.filter((a) => !a.error)] : attachments.attachments;
     const { similar } = attachments;
@@ -304,12 +308,20 @@ export function Composer({
                     {t.plural('chg.files', batchSize)}
                     {attachments.uploading ? (
                         <span>{t('composer.uploading')} <bdi dir="ltr">{attachments.attachments.filter((a) => !a.uploading).length} / {batchSize}</bdi></span>
+                    ) : refused.length ? (
+                        <span>{t.plural('docGroup.ready', batchSize - refused.length)}</span>
                     ) : (
                         <span dir="auto">{middleTruncate(attachments.attachments[0].name)}</span>
                     )}
                 </button>
             )}
-            {visibleFiles.length > 0 && (
+            {manyErrors && (
+                <p className={batchOpen ? 'composer-batch-announcement' : 'composer-limit-error composer-batch-error'} role="alert">
+                    {refused.every((a) => a.error === refused[0].error) ? refused[0].error :
+                        batchOpen ? t('composer.uploadFailed') : t('composer.checkFailures')}
+                </p>
+            )}
+            {!showSummary && visibleFiles.length > 0 && (
                 <ul className="composer-attachments" aria-label={t('composer.attached')}>
                     {visibleFiles.map((a) => {
                         const Icon = attachmentIcon(a);
@@ -327,11 +339,11 @@ export function Composer({
                                 </span>
                             )}
                             {a.uploaded && a.isMedia && <span className="composer-attachment-state">{t('composer.mediaReady')}</span>}
-                            {a.error && <span className="composer-attachment-state" role="alert" title={a.error}>{a.error}</span>}
+                            {a.error && <span className="composer-attachment-state" role={manyErrors ? undefined : 'alert'} title={a.error}>{a.error}</span>}
                             <button
                                 type="button"
                                 className="composer-icon-btn"
-                                onClick={() => attachments.remove(a.id)}
+                                onClick={() => { attachments.remove(a.id); focusBox(); }}
                                 aria-label={t('composer.remove', { name: a.name })}
                             >
                                 <X size={12} />
@@ -340,6 +352,23 @@ export function Composer({
                         );
                     })}
                 </ul>
+            )}
+            {(largeBatch || retryCount > 0) && refused.length > 0 && (
+                <div className="composer-recovery">
+                    {retryCount > 0 && (
+                        <button type="button" className="composer-retry link-btn" disabled={disabled || starting}
+                            onClick={() => { attachments.retryFailed(); focusBox(); }}>
+                            <RotateCw size={13} aria-hidden="true" />
+                            {refused.length === 1 ? t('newChat.tryAgain') : t('composer.retryUploads', { n: retryCount })}
+                        </button>
+                    )}
+                    <button type="button" className="composer-remove-failed link-btn" onClick={(e) => {
+                        // A double click on Retry can land here after the buttons move.
+                        if (e.detail > 1) return;
+                        attachments.remove(refused.map((a) => a.id));
+                        focusBox();
+                    }}>{retryCount === 1 && refused.length === 1 ? t('queue.remove') : t('composer.removeFailed', { n: refused.length })}</button>
+                </div>
             )}
             {similar.length > 0 && (
                 <div className="composer-paste-offer composer-similar">
@@ -401,12 +430,7 @@ export function Composer({
                     {' '}{t('composer.tooLongHint')}
                 </p>
             )}
-            {largeBatch && refused.length > 0 ? (
-                <button type="button" className="composer-remove-failed link-btn" onClick={() => {
-                    attachments.remove(refused.map((a) => a.id));
-                    focusBox();
-                }}>{t('composer.removeFailed', { n: refused.length })}</button>
-            ) : refused.length > 0 && hasContent && (
+            {!largeBatch && !retryCount && refused.length > 0 && hasContent && (
                 <p className="composer-limit-error" role="alert">{t.plural('composer.removeRefused', refused.length, { names: refused.map((a) => middleTruncate(a.name)).join(', ') })}</p>
             )}
             <div className="composer-row">

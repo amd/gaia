@@ -88,6 +88,25 @@ describe('useAttachments the same file twice', () => {
         expect(api.uploadFile).toHaveBeenCalledTimes(2);
     });
 
+    it('asks about a second pick while the first copy is available for retry', async () => {
+        vi.mocked(api.uploadFile).mockRejectedValueOnce(new api.ApiError('Busy', 503, '', null))
+            .mockResolvedValue({ url: '/api/files/uploads/notes.txt' } as Awaited<ReturnType<typeof api.uploadFile>>);
+        const { result } = renderHook(() => useAttachments());
+        const pick = () => new File(['a'], 'notes.txt', { lastModified: 4 });
+        const original = pick();
+        const duplicate = pick();
+        act(() => result.current.addFiles([original]));
+        await waitFor(() => expect(result.current.attachments[0].retryable).toBe(true));
+        act(() => result.current.addFiles([original, duplicate]));
+        expect(result.current.similar).toEqual([duplicate]);
+        expect(api.uploadFile).toHaveBeenCalledTimes(1);
+        await act(async () => result.current.retryFailed());
+        expect(result.current.similar).toEqual([duplicate]);
+        act(() => result.current.resolveSimilar(false));
+        expect(result.current.compose('')).toBe('[notes.txt](/api/files/uploads/notes.txt)');
+        expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    });
+
     it('drops unconfirmed files with the rest of a cleared draft', async () => {
         vi.mocked(api.uploadFile).mockResolvedValue({ url: '/files/x' } as Awaited<ReturnType<typeof api.uploadFile>>);
         const { result } = renderHook(() => useAttachments());
@@ -112,6 +131,33 @@ describe('useAttachments large selections', () => {
         return finish;
     }
     const files = Array.from({ length: 100 }, (_, i) => new File(['x'], `receipt-${i}.txt`));
+
+    it('retries only interrupted uploads, once per activation, in their original slots', async () => {
+        vi.mocked(api.uploadFile).mockImplementation(async (file) => {
+            if (file === files[1]) return { url: '/uploads/kept' } as Awaited<ReturnType<typeof api.uploadFile>>;
+            if (file === files[2]) throw refusal('too_large', 413, { size_mb: 21, max_mb: 20 });
+            if (file === files[3]) throw new TypeError('Failed to fetch');
+            throw new api.ApiError('Temporarily unavailable', 503, '', null);
+        });
+        const { result } = renderHook(() => useAttachments());
+        act(() => result.current.addFiles(files.slice(0, 8)));
+        await waitFor(() => expect(result.current.uploading).toBe(false));
+        expect(result.current.attachments.filter((a) => a.retryable)).toHaveLength(6);
+        const ids = result.current.attachments.map((a) => a.id);
+        const finish = holdUploads();
+        act(() => {
+            result.current.retryFailed();
+            result.current.retryFailed();
+        });
+        expect([...finish.keys()]).toEqual([0, 3, 4, 5].map((i) => files[i].name));
+        await act(async () => { for (const done of [...finish.values()].reverse()) done(); });
+        await act(async () => { finish.get(files[7].name)!(); finish.get(files[6].name)!(); });
+        expect(api.uploadFile).toHaveBeenCalledTimes(14);
+        expect(result.current.attachments.map((a) => a.id)).toEqual(ids);
+        expect(result.current.attachments.filter((a) => a.error).map((a) => a.id)).toEqual([ids[2]]);
+        expect(result.current.attachments[1].serverUrl).toBe('/uploads/kept');
+        expect(result.current.compose('Read')).toMatch(/receipt-0.*receipt-1.*receipt-3.*receipt-4.*receipt-5.*receipt-6.*receipt-7/s);
+    });
 
     it('limits in-flight uploads across drops, skips a removed file and composes in selection order', async () => {
         const finish = holdUploads();
