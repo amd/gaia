@@ -77,7 +77,7 @@ TEST(SearchToolsTest, AFourthSearchInOneTurnIsRefused) {
     int searches = kMaxToolSearches - 1;
     std::vector<std::string> collected;
     ToolInfo t = searchToolsTool(
-        r, nullptr, [&] { return searches; },
+        r, nullptr, [&] { return searches; }, nullptr,
         [&](const std::string& query) {
             collected.push_back(query);
             return "Still starting: tracker";
@@ -90,6 +90,22 @@ TEST(SearchToolsTest, AFourthSearchInOneTurnIsRefused) {
     EXPECT_EQ(out["executed"], false);
     EXPECT_FALSE(out.contains("mcp_servers"));
     EXPECT_EQ(collected, std::vector<std::string>{"screenshot"});
+}
+
+TEST(SearchToolsTest, SearchReturnsBothOpenSkillToolsAndConnectorStatus) {
+    ToolRegistry r = sampleRegistry();
+    r.registerTool(tool("run_skill_tool", "Run an action from an open skill."));
+    const json before = r.buildOpenAiToolSchemas();
+    ToolInfo search = searchToolsTool(
+        r, nullptr, nullptr,
+        [] { return std::vector<ToolInfo>{tool("office/check_book", "Recalculate workbook totals.")}; },
+        [](const std::string&) { return "Still starting: tracker"; });
+    const json found = search.callback(json{{"query", "recalculate workbook"}});
+
+    EXPECT_EQ(found.at("tools"), json::array({"office/check_book"}));
+    EXPECT_NE(found.at("next_step").get<std::string>().find("run_skill_tool"), std::string::npos);
+    EXPECT_EQ(found.at("mcp_servers"), "Still starting: tracker");
+    EXPECT_EQ(r.buildOpenAiToolSchemas(), before);
 }
 
 TEST(SearchToolsTest, AHeldBackToolIsFoundAndRunThroughCallTool) {

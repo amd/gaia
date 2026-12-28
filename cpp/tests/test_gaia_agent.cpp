@@ -9033,6 +9033,8 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     const json compactBody = json::parse(mock.receivedBodies().back());
     const auto compactTools = toolNamesIn(compactBody);
     EXPECT_FALSE(has(compactTools, "git_status"));
+    EXPECT_FALSE(agent.toolRegistry().isEnabled("git_status"));
+    EXPECT_TRUE(agent.toolRegistry().offReason("git_status").empty());
     EXPECT_FALSE(has(compactTools, "generate_image"));
     EXPECT_FALSE(has(compactTools, "list_sd_models"));
     EXPECT_FALSE(has(compactTools, "search_code"));
@@ -9043,10 +9045,14 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     // The prompt never sends a compact model to a tool it isn't offered.
     EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("env_inspect"), std::string::npos);
 
+    // An explicit disable outlives the model that first hid the built-in.
+    ASSERT_TRUE(agent.toolRegistry().setEnabled("git_log", false));
     AgentConfig full = compact;
     full.featureTier = "full";
     agent.setConfig(full);
     agent.processQuery("hello again");
+    EXPECT_FALSE(agent.toolRegistry().isEnabled("git_log"));
+    EXPECT_FALSE(agent.toolRegistry().offReason("git_log").empty());
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
     // A held-back tool the tier switches on stays held back: listing it here
@@ -13648,8 +13654,11 @@ TEST(GaiaAgentTest, MemorySwitchesDoNotUndoTheCompactTierOrOtherTools) {
     GaiaAgent agent(cfg, o);
 
     agent.processQuery("First turn.");
+    EXPECT_FALSE(agent.toolRegistry().offReason("update_memory").empty());
     o.memoryPrivate->store(false);
     agent.processQuery("Second turn.");
+    EXPECT_FALSE(agent.toolRegistry().isEnabled("update_memory"));
+    EXPECT_TRUE(agent.toolRegistry().offReason("update_memory").empty());
 
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u);
