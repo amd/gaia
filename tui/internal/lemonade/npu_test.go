@@ -164,6 +164,24 @@ func TestQwen4NPUDownloadIsCheckedAt45GB(t *testing.T) {
 	}
 }
 
+// #12032: a download that fits but nearly fills the drive stays selectable, with a warning.
+func TestADownloadThatNearlyFillsTheDriveIsNoted(t *testing.T) {
+	for _, c := range []struct {
+		freeGB float64
+		want   string
+	}{
+		{45.1, "Downloading it leaves only 100 MB free on the model drive. Free 9.9 GB to keep 10 GB spare."},
+		{55, ""},
+		{-1, ""},
+	} {
+		pc := Capacity{MemoryGB: 64, MemorySource: "AMD iGPU", DiskFreeGB: c.freeGB, NPUMemoryGB: 62.4}
+		e := entriesByID(BuildEntries("local", qwen4NPUListed(), pc, nil, verdict(true, true, true)))[qwen4NPU]
+		if !e.Selectable() || e.LowDisk != c.want {
+			t.Errorf("%.1f GB free: selectable = %v, note = %q, want %q", c.freeGB, e.Selectable(), e.LowDisk, c.want)
+		}
+	}
+}
+
 func TestSmallNPULaptopIsOfferedGemmaOnly(t *testing.T) {
 	by := entriesByID(BuildEntries("local", flmCatalog(), capacityOf(t, laptopNPU), nil, verdict(true, true, true)))
 	if !by["gemma4-it-e4b-FLM"].Selectable() {

@@ -9,58 +9,32 @@ turn hung for minutes and the folder was served to the whole network.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from gaia.agents.base.tools import get_tool_metadata
 from gaia.agents.tools import shell_tools
 from gaia.agents.tools.shell_tools import ShellToolsMixin
+from gaia.browser import dev_servers
 from gaia.browser.dev_servers import server_in_command, server_in_python
 
+# gaiacpp runs these too (cpp/tests/test_dev_servers.cpp).
+REPO = Path(__file__).resolve().parents[2]
+_SHARED = json.loads(
+    (REPO / "tests/fixtures/dev_server_commands.json").read_text(encoding="utf-8")
+)
+
 SHELL_SERVERS = [
-    "python3 -m http.server 8000",
-    "python -m SimpleHTTPServer",
-    'cd "Projects/Browser Test Gaia" && python3 -m http.server 8000',
-    "python3 -m http.server --directory site 9000",
-    "npm run dev",
-    "npm start",
-    "pnpm dev",
-    "yarn preview",
-    "bun run serve",
+    *_SHARED["servers"],
+    # gaiacpp lets a server go to the background; this shell refuses it.
     "NODE_ENV=development nohup npm run dev &",
-    "npx serve -s dist",
-    "npx vite",
-    "npx --yes http-server .",
-    "npx live-server",
-    "vite",
-    "vite --port 3000",
-    "next dev",
-    "flask --app app run",
-    "python -m flask run",
-    "uvicorn main:app --reload",
-    "php -S localhost:8000",
-    "python manage.py runserver",
-    "bundle exec jekyll serve",
-    'bash -c "python3 -m http.server"',
-    'python3 -c "import http.server; http.server.test()"',
 ]
 
-NOT_SERVERS = [
-    "grep vite package.json",
-    "npm run build",
-    "npm test",
-    "npm install",
-    "npx vite build",
-    "vite build",
-    "python3 -m pytest tests",
-    "python3 build.py",
-    "pip install flask uvicorn",
-    "cat server.py",
-    "ls; echo serve",
-    "git log --grep http.server",
-    "next build",
-]
+NOT_SERVERS = _SHARED["not_servers"]
 
 
 @pytest.mark.parametrize("command", SHELL_SERVERS)
@@ -81,29 +55,13 @@ def test_the_folder_a_server_would_serve_is_read_from_the_line():
 
 
 PYTHON_SERVERS = [
-    "import socketserver, http.server\n"
-    "with socketserver.TCPServer(('', 8000), http.server.SimpleHTTPRequestHandler) as s:\n"
-    "    s.serve_forever()",
+    *_SHARED["python_servers"],
+    # gaiacpp waits for the call that serves: making a server alone ends at once.
     "from http.server import HTTPServer\nHTTPServer(('', 8000), H)",
     "from http.server import ThreadingHTTPServer\nThreadingHTTPServer(('', 8000), H)",
-    "from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)",
-    "import uvicorn\nuvicorn.run(app)",
-    "import subprocess\nsubprocess.run(['python3', '-m', 'http.server'])",
-    "from aiohttp import web\nweb.run_app(app)",
-    "import os\nos.system('python3 -m http.server 8000')",
-    "import http.server\nhttp.server.test(HandlerClass=H)",
 ]
 
-NOT_PYTHON_SERVERS = [
-    "print(6 * 7)",
-    "import requests\nprint(requests.get('http://localhost:8000').status_code)",
-    "from http import HTTPStatus\nprint(HTTPStatus.OK)",
-    "result = pipeline.run(data)",
-    "code = '''\nfrom flask import Flask\napp.run(port=5000)\n'''\nopen('app.py', 'w').write(code)",
-    "# start it later with app.run()\nprint('ready')",
-    "print('run python3 -m http.server to preview')",
-    "this is not python app.run(",
-]
+NOT_PYTHON_SERVERS = _SHARED["not_python_servers"]
 
 
 @pytest.mark.parametrize("source", PYTHON_SERVERS)
@@ -163,6 +121,27 @@ def test_the_refusal_comes_before_the_approval_prompt(tmp_path):
         {"command": "npm run dev", "working_directory": str(tmp_path)},
     )
     assert refusal is not None and "dev_server" in refusal["error"]
+
+
+@pytest.mark.parametrize(
+    ("platform", "os_name", "suggest_timeout"),
+    [("linux", "posix", True), ("darwin", "posix", False), ("win32", "nt", False)],
+)
+def test_a_package_script_that_ends_has_a_way_to_run(
+    platform, os_name, suggest_timeout, monkeypatch
+):
+    monkeypatch.setattr(dev_servers, "os", SimpleNamespace(name=os_name))
+    monkeypatch.setattr(dev_servers, "sys", SimpleNamespace(platform=platform))
+    found = dev_servers.server_in_command("npm start")
+    refusal = dev_servers.server_refusal(found.what, None, False)
+    assert "which usually keeps running" in refusal and "never exits" not in refusal
+    assert ("timeout 120" in refusal) == suggest_timeout
+
+
+def test_gaiacpp_knows_the_same_script_names():
+    source = (REPO / "cpp/agents/gaiacpp/dev_servers.cpp").read_text(encoding="utf-8")
+    listed = re.search(r"SERVER_SCRIPT_PARTS in dev_servers\.py(.*?)};", source, re.S)
+    assert tuple(re.findall(r'"(\w+)"', listed[1])) == dev_servers.SERVER_SCRIPT_PARTS
 
 
 def test_outside_gaia_desktop_the_refusal_says_to_ask_the_user(no_process, tmp_path):

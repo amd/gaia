@@ -51,6 +51,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "connect_card.h"
 #include "daemon_watch.h"
 #include "delegation.h"
 #include "embedded_skills.h"
@@ -59,6 +60,7 @@
 #include "gaia_setup.h"
 #include "model_turns.h"
 #include "path_utils.h"
+#include "pdf_text.h"
 #include "stdio_server.h"
 #include "workspace_command.h"
 #include "question.h"
@@ -359,8 +361,10 @@ public:
             const auto masked = agent_.maskedMemoryCall(call);
             emit(masked ? *masked : call);
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},
-                  {"preview", toolResultPreview(ranTool, data)}});
+            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
+                          {"preview", toolResultPreview(ranTool, data)}};
+            nameConnectCardTool(event, agent_.tools(), ranTool);
+            emit(event);
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -3343,6 +3347,7 @@ private:
         bool announced = false;
         json indexed = json::array();
         json failed = json::array();
+        std::string damaged;
         size_t totalChunks = 0;
         DocumentIndex* docs = s.agent->documents();
         for (const auto& d : pending) {
@@ -3380,6 +3385,10 @@ private:
                 const size_t chunks = r.value("chunks", size_t{0});
                 totalChunks += chunks;
                 indexed.push_back({{"document", name}, {"file", d}, {"chunks", chunks}});
+                if (const auto pages = docs ? docs->damagedPages(d) : std::vector<int>(); !pages.empty()) {
+                    indexed.back()["pages_damaged"] = gaia::detail::pageRanges(pages);
+                    damaged += "\n- " + name + ": " + gaia::detail::damagedPagesText(pages);
+                }
                 continue;
             }
             std::string err = r.value("error", "");
@@ -3455,6 +3464,7 @@ private:
                        (failed.size() == 1 ? " document:" : " documents:");
             for (const auto& f : failed) summary += bulletDetail(f);
         }
+        summary += damaged;
         json data = {{"status", status}, {"indexed", indexed}, {"failed", failed},
                      {"summary", summary}, {"display_message", summary}};
         data["search_mode"] = docs && docs->usesEmbeddings() ? "hybrid" : "keyword";

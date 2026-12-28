@@ -27,6 +27,7 @@
 #include "gaia/secrets.h"
 #include "gaia/visible_text.h"
 #include "gaia/web_tools.h"
+#include "html_text.h"
 #include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
@@ -323,6 +324,8 @@ public:
         if (totalExtracted_ >= kMaxExtractBytes || part.size >= kMaxExtractBytes - totalExtracted_) {
             fail("decompressed content exceeds " + std::to_string(kMaxExtractBytes >> 20) + " MB.");
         }
+        // Optional parts can fail without stopping the reader, so charge each attempt.
+        totalExtracted_ += part.size;
         // Stored or deflated only, and deflate never grows data by more than a few bytes per block.
         const bool stored = part.method == 0;
         if ((!stored && part.method != 8) || (stored && part.packed != part.size) ||
@@ -354,7 +357,6 @@ public:
             }
         }
         if (data.size() != part.size || zipCrc32(data) != part.crc) fail("it is not a valid " + ext_ + " file.");
-        totalExtracted_ += data.size();
         if (declaresDtd(data, html) || (ext_ == ".epub" && data.find('\0') != std::string::npos))
             fail("it is not a valid " + ext_ + " file.");
         return data;
@@ -777,18 +779,33 @@ int parseCellColumn(const std::string& cellRef) {
     return any ? (col - 1) : -1;
 }
 
-std::string extractFirstV(std::string_view cellBody) {
+std::string extractFirst(std::string_view cellBody, std::string_view name, bool* found = nullptr) {
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(cellBody, pos, tag)) {
         pos = tag.end;
-        if (tag.closing || tag.local != "v" || tag.selfClosing) continue;
+        if (tag.closing || tag.local != name) continue;
+        if (found) *found = true;
+        if (tag.selfClosing) continue;
         size_t after = pos;
-        const size_t closeStart = findMatchingClose(cellBody, pos, "v", after);
+        const size_t closeStart = findMatchingClose(cellBody, pos, name, after);
         if (closeStart == std::string_view::npos) return "";
         return decodeXmlEntities(cellBody.substr(pos, closeStart - pos));
     }
     return "";
+}
+
+std::string extractFirstV(std::string_view cellBody) { return extractFirst(cellBody, "v"); }
+
+constexpr std::string_view kNotCalculated = " (not calculated)";
+
+// What a formula with no saved result shows, or "" when the cell holds no formula.
+std::string uncalculatedFormula(std::string_view cellBody) {
+    bool found = false;
+    const std::string formula = detail::trim(extractFirst(cellBody, "f", &found));
+    if (!found) return "";
+    // Cells that share a formula hold its text only once.
+    return (formula.empty() ? "formula" : "=" + formula) + std::string(kNotCalculated);
 }
 
 enum class CellNumKind { Plain, Date, Percent };
@@ -960,6 +977,9 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 }
             }
 
+            // openpyxl saves formulas with an empty <v/>. An empty t="str" is a real empty result.
+            if (value.empty() && cellType != "str") value = uncalculatedFormula(cellBody);
+
             // A cell past the column cap, or with no usable reference past it, is dropped and the sheet says so.
             const size_t col = parsedCol >= 0 ? static_cast<size_t>(parsedCol) : cells.size();
             if (col >= kMaxSpreadsheetColumns) {
@@ -992,6 +1012,11 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
 bool isNumericCell(const std::string& cell) {
     const std::string t = detail::trim(cell);
     if (t.empty()) return false;
+    // A formula stands where its number would be, so it never makes a row a header.
+    if (t.size() > kNotCalculated.size() &&
+        t.compare(t.size() - kNotCalculated.size(), kNotCalculated.size(), kNotCalculated) == 0) {
+        return true;
+    }
     bool digit = false;
     for (unsigned char c : t) {
         if (std::isdigit(c)) {
@@ -1353,13 +1378,13 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
 }
 
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
-std::string builtinPdfText(const std::string& path) {
+std::string builtinPdfText(const std::string& path, std::vector<int>* damaged) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
     if (!in) throw std::runtime_error("Can't read PDF " + path + ": the file can't be opened.");
     std::ostringstream bytes;
     bytes << in.rdbuf();
     try {
-        return detail::pdfText(bytes.str(), kMaxExtractBytes);
+        return detail::pdfText(bytes.str(), kMaxExtractBytes, damaged);
     } catch (const detail::PdfTextTooLong&) {
         throw std::runtime_error("PDF " + path + " has more than " + std::to_string(kMaxExtractBytes >> 20) +
                                  " MB of text; split it before indexing.");
@@ -1511,7 +1536,10 @@ public:
 };
 
 // Namespace bindings can change in a nested content control. Restore them on close.
-enum class WordTag { Other, Word, Math, DeletedRow, Deletion };
+enum class WordTag { Other, Word, Math, Relationship, PageReference, DeletedRow, Deletion };
+
+constexpr std::string_view kWordRels = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+constexpr std::string_view kStrictWordRels = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
 class WordElements {
     struct Element {
@@ -1519,10 +1547,15 @@ class WordElements {
         size_t bindings;
         WordTag kind;
         bool hidden;
+
+        bool isWord(std::string_view local) const {
+            return kind == WordTag::Word && name.substr(name.find(':') + 1) == local;
+        }
     };
     std::vector<Element> open_;
-    // Keep support for documents with undeclared conventional w and m prefixes.
-    std::vector<std::pair<std::string_view, WordTag>> aliases_{{"w", WordTag::Word}, {"m", WordTag::Math}};
+    // Keep support for documents with undeclared conventional prefixes.
+    std::vector<std::pair<std::string_view, WordTag>> aliases_{
+        {"w", WordTag::Word}, {"m", WordTag::Math}, {"r", WordTag::Relationship}};
     std::string_view root_;
     bool document_ = false;
 
@@ -1545,10 +1578,29 @@ class WordElements {
                               value == "http://purl.oclc.org/ooxml/wordprocessingml/main";
             const bool math = value == "http://schemas.openxmlformats.org/officeDocument/2006/math" ||
                               value == "http://purl.oclc.org/ooxml/officeDocument/math";
-            aliases_.emplace_back(name == "xmlns" ? std::string_view{} : name.substr(6),
-                                  word ? WordTag::Word : math ? WordTag::Math : WordTag::Other);
+            WordTag kind = WordTag::Other;
+            if (word) kind = WordTag::Word;
+            else if (math) kind = WordTag::Math;
+            else if (value == kWordRels || value == kStrictWordRels) kind = WordTag::Relationship;
+            aliases_.emplace_back(name == "xmlns" ? std::string_view{} : name.substr(6), kind);
         }
         return resolve(tag.fullName);
+    }
+
+    // Only unwrap live body paragraphs, never historical settings under *PrChange.
+    bool inSection() const {
+        const size_t depth = open_.size();
+        if (root_ != "document" || depth < 3 || !open_[1].isWord("body") || !open_.back().isWord("sectPr"))
+            return false;
+        if (depth == 3) return true;  // Final section, directly under the body.
+        if (depth < 5 || !open_[depth - 3].isWord("p") || !open_[depth - 2].isWord("pPr")) return false;
+        size_t i = 2;
+        while (i < depth - 3) {
+            if (open_[i].isWord("customXml")) ++i;
+            else if (open_[i].isWord("sdt") && open_[i + 1].isWord("sdtContent")) i += 2;
+            else return false;
+        }
+        return true;
     }
 
     // A note and its reference use the Word namespace's decimal id. Other
@@ -1580,7 +1632,7 @@ public:
             const auto last = open_.back();
             open_.pop_back();
             aliases_.resize(last.bindings);
-            return last.kind;
+            return last.hidden ? WordTag::Other : last.kind;
         }
         if (tag.local.empty() || open_.size() >= 256) throw std::runtime_error("Invalid Word document structure.");
         const auto before = aliases_.size();
@@ -1591,14 +1643,21 @@ public:
             document_ = true;
         }
         const bool deletion = word && tag.local == "del" && !open_.empty() && !open_.back().hidden;
-        const auto parent = open_.empty() ? std::string_view{} : open_.back().name;
-        const bool deletedRow = deletion && open_.back().kind == WordTag::Word &&
-                                parent.substr(parent.find(':') + 1) == "trPr";
+        const bool deletedRow = deletion && open_.back().isWord("trPr");
         // Skip fallback shapes, old locations of tracked moves and formatting runs.
         const bool hidden = (!open_.empty() && open_.back().hidden) || tag.local == "Fallback" ||
                             (word && (tag.local == "pPr" || tag.local == "rPr" ||
                                       tag.local == "sdtPr" || tag.local == "del" || tag.local == "moveFrom"));
-        const WordTag visible = hidden ? WordTag::Other : kind;
+        WordTag visible = hidden ? WordTag::Other : kind;
+        if (word && id && (tag.local == "headerReference" || tag.local == "footerReference") && inSection()) {
+            visible = WordTag::PageReference;
+            size_t pos = 0;
+            std::string_view name, value;
+            while (nextXmlAttribute(tag.attrs, pos, name, value)) {
+                if (detail::endsWith(name, ":id") && resolve(name) == WordTag::Relationship)
+                    *id = decodeXmlEntities(value);
+            }
+        }
         if (visible == WordTag::Math && mathValue) {
             size_t pos = 0;
             std::string_view name, value;
@@ -1614,7 +1673,7 @@ public:
             *id = noteId(tag);
         }
         if (tag.selfClosing) aliases_.resize(before);
-        else open_.push_back({tag.fullName, before, visible, hidden});
+        else open_.push_back({tag.fullName, before, kind, hidden});
         if (deletion) return deletedRow ? WordTag::DeletedRow : WordTag::Deletion;
         return visible;
     }
@@ -1637,9 +1696,14 @@ struct WordNotes {
     }
 };
 
+struct WordPageRef {
+    bool header;
+    std::string id;
+};
+
 // The text of one part of a Word file. A footnotes or endnotes part fills `notes`; the document takes from it.
 std::string wordPartText(std::string_view xml, std::string_view root, WordNotes& notes, OfficeBudget& budget,
-                         const std::string& name) {
+                         const std::string& name, std::vector<WordPageRef>* pageRefs = nullptr) {
     const auto invalid = [&] { throw std::runtime_error("Can't read Word file " + name + ": invalid document XML."); };
     struct Block {
         std::string_view kind;
@@ -1668,8 +1732,13 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
     size_t pos = 0;
     while (nextXmlTag(xml, pos, tag)) {
         pos = tag.end;
-        std::string mathValue, noteId;
-        const auto kind = elements.read(tag, &mathValue, &noteId);
+        std::string mathValue, id;
+        const auto kind = elements.read(tag, &mathValue, &id);
+        if (kind == WordTag::PageReference && pageRefs) {
+            budget.parsed(sizeof(WordPageRef) + id.size());
+            pageRefs->push_back({tag.local == "headerReference", std::move(id)});
+            continue;
+        }
         if (kind == WordTag::DeletedRow && blocks.back().kind == "tr") blocks.back().deleted = true;
         if (kind == WordTag::Deletion) equation.deleted();
         if (kind == WordTag::Word && (tag.local == "footnoteReference" || tag.local == "endnoteReference")) {
@@ -1677,7 +1746,7 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
             // A tracked deletion marks the row, not its contents. Leave the
             // note for its first visible reference, including in a nested cell.
             if (std::any_of(blocks.begin(), blocks.end(), [](const Block& b) { return b.deleted; })) continue;
-            std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", noteId);
+            std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", id);
             budget.parsed(line.size());
             blocks.back().appendBlock(blocks.back().after, std::move(line));
             continue;
@@ -1696,13 +1765,14 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
             continue;
         }
         if (kind != WordTag::Word || equation.active()) continue;
-        const bool note = root != "document" && (tag.local == "footnote" || tag.local == "endnote");
+        const bool note = (root == "footnotes" || root == "endnotes") &&
+                          (tag.local == "footnote" || tag.local == "endnote");
         if (note || tag.local == "p" || tag.local == "tr" || tag.local == "tc" || tag.local == "txbxContent") {
             if (!tag.closing) {
                 if (blocks.size() >= 128) invalid();
                 blocks.push_back({tag.local, {}, tag.local == "tc" ? ' ' : blocks.back().separator});
-                if (note && !noteId.empty() && tag.local == root.substr(0, root.size() - 1))
-                    blocks.back().noteKey = std::string(tag.local) + " " + noteId;
+                if (note && !id.empty() && tag.local == root.substr(0, root.size() - 1))
+                    blocks.back().noteKey = std::string(tag.local) + " " + id;
                 if (!tag.selfClosing) continue;
             }
             if (blocks.size() == 1 || blocks.back().kind != tag.local) invalid();
@@ -1759,25 +1829,29 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
     return std::move(blocks.front().text);
 }
 
+bool wordRelationship(const OoxmlRel& rel, std::string_view kind) {
+    const std::string_view type = rel.type;
+    const auto slash = type.rfind('/');
+    return slash != std::string_view::npos && type.substr(slash + 1) == kind &&
+           (type.substr(0, slash) == kWordRels || type.substr(0, slash) == kStrictWordRels);
+}
+
 // The notes `document` refers to. A notes part that can't be read costs its notes, never the document:
 // each reference to it then says so, beside the sentence the note belongs to.
-WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::string& name) {
+WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::string& name,
+                        const std::optional<std::vector<OoxmlRel>>& rels) {
     WordNotes notes;
     for (const std::string kind : {"footnote", "endnote"}) {
         if (document.find(kind + "Reference") == std::string_view::npos) continue;
         const std::string part = "the file's " + kind + "s part ";
         std::string& problem = notes.problem[kind];
-        problem = part + "is missing";
+        problem = part + (rels ? "is missing" : "is damaged or too large");
+        if (!rels) continue;
         try {
-            const std::string relsEntry = zip.resolve("word/_rels/document.xml.rels");
-            if (relsEntry.empty()) continue;
-            const auto rels = parseRelationships(zip.readEntry(relsEntry), "word/");
-            const auto transitional = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/" + kind + "s";
-            const auto strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/" + kind + "s";
-            const auto rel = std::find_if(rels.begin(), rels.end(), [&](const OoxmlRel& r) {
-                return r.type == transitional || r.type == strict;
+            const auto rel = std::find_if(rels->begin(), rels->end(), [&](const OoxmlRel& r) {
+                return wordRelationship(r, kind + "s");
             });
-            const std::string entry = rel == rels.end() ? "" : zip.resolve(rel->target);
+            const std::string entry = rel == rels->end() ? "" : zip.resolve(rel->target);
             if (entry.empty()) continue;
             problem = part + "is damaged or too large";
             WordNotes read;
@@ -1792,18 +1866,86 @@ WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::s
     return notes;
 }
 
+// A scan with only page numbers still has no readable text.
+bool hasWordPageText(const std::string& value) {
+    static const std::regex number(R"((?:page )?[0-9]{1,4}(?: ?(?:of|/) ?[0-9]{1,4})?)", std::regex::icase);
+    std::istringstream lines(value);
+    for (std::string line; std::getline(lines, line);) {
+        const auto normalized = cellOnOneLine(line);
+        if (!normalized.empty() && !std::regex_match(normalized, number)) return true;
+    }
+    return false;
+}
+
 // Keep paragraphs, their notes and nested table cells in document order, as in docx_utils.py.
-std::string docxText(const std::string& path) {
+std::string docxText(const std::string& path, bool bodyOnly) {
     ZipArchive zip(path, "Word", ".docx");
     const auto name = fs::u8path(path).filename().u8string();
     const std::string entry = zip.resolve("word/document.xml");
     if (entry.empty()) throw std::runtime_error("Can't read Word file " + name + ": it is not a valid .docx file.");
     const std::string xml = zip.readEntry(entry);  // before the notes, which may be larger than the reader allows
-    WordNotes notes = readWordNotes(zip, xml, name);
+    std::optional<std::vector<OoxmlRel>> rels(std::in_place);
+    const auto links = zip.resolve("word/_rels/document.xml.rels");
+    if (!links.empty() && xml.find("Reference") != std::string::npos) {
+        try {
+            rels = parseRelationships(zip.readEntry(links), "word/");
+        } catch (const std::runtime_error&) {
+            rels.reset();  // Warn at each affected reference, as for a damaged part.
+        }
+    }
+    WordNotes notes = readWordNotes(zip, xml, name, rels);
     OfficeBudget budget("Word", name);
-    std::string text = wordPartText(xml, "document", notes, budget, name);
+    std::vector<WordPageRef> refs;
+    std::string text = wordPartText(xml, "document", notes, budget, name, bodyOnly ? nullptr : &refs);
     budget.text(text.size());
-    return text;
+    if (refs.empty()) return text;
+    bool hasText = !text.empty();
+
+    std::map<std::string_view, const OoxmlRel*> byId;
+    if (rels) {
+        for (const auto& rel : *rels) byId.emplace(rel.id, &rel);
+    }
+    std::string result;
+    const auto append = [&](std::string_view label, const std::string& value) {
+        if (value.empty()) return;
+        budget.text(label.size() + (result.empty() ? 0 : 1));
+        if (!result.empty()) result += '\n';
+        result += label;
+        result += value;
+    };
+    const auto appendPageParts = [&](bool header) {
+        const std::string kind = header ? "header" : "footer";
+        const std::string warning = "[not readable: the file's " + kind + " part is ";
+        std::set<std::string_view> seenIds;
+        std::set<std::string> seenParts;
+        for (const auto& ref : refs) {
+            if (ref.header != header || !seenIds.insert(ref.id).second) continue;
+            const auto link = byId.find(ref.id);
+            std::string target;
+            if (link != byId.end() && wordRelationship(*link->second, kind)) target = link->second->target;
+            const auto member = zip.resolve(target);
+            // Different relationship IDs can name the same archive member.
+            if (!target.empty() && !seenParts.insert(member.empty() ? target : member).second) continue;
+            std::string value;
+            if (member.empty()) {
+                value = warning + (rels ? "missing]" : "damaged or too large]");
+            } else {
+                try {
+                    value = wordPartText(zip.readEntry(member), header ? "hdr" : "ftr", notes, budget, name);
+                    if (!hasText) hasText = hasWordPageText(value);
+                } catch (const std::runtime_error&) {
+                    value = warning + "damaged or too large]";
+                }
+            }
+            budget.text(value.size());
+            append(header ? "Header: " : "Footer: ", value);
+        }
+    };
+    appendPageParts(true);
+    append("", text);
+    appendPageParts(false);
+    if (!hasText) return {};
+    return result;
 }
 
 constexpr std::uintmax_t kMaxTextBytes = std::uintmax_t{1} << 20;
@@ -1840,25 +1982,6 @@ std::string epubMember(const std::string& base, std::string href) {
     const auto member = normalizeZipTarget(base, path, true);
     if (member.empty() || member.size() > 4096) invalid();
     return member;
-}
-
-// Normalize XHTML before using the HTML reader. An empty <script/> in
-// XHTML must not conceal the rest of a chapter as an unclosed HTML script.
-std::string epubChapterText(std::string_view markup) {
-    std::string html;
-    XmlTag tag;
-    for (size_t pos = 0; nextXmlTag(markup, pos, tag, &html); pos = tag.end) {
-        if (tag.local.empty()) continue;
-        html += tag.closing ? "</" : "<";
-        html += tag.local;
-        html += '>';
-        if (tag.selfClosing) {
-            html += "</";
-            html += tag.local;
-            html += '>';
-        }
-    }
-    return detail::trim(WebTools::htmlToText(html));
 }
 
 std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& path) {
@@ -1934,7 +2057,7 @@ std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& 
         tagsLeft -= tags;
         // In HTML a script can contain literal '<' characters. Only the
         // XHTML media type has XML quoting and self-closing element rules.
-        auto text = item->second.xhtml ? epubChapterText(markup) : detail::trim(WebTools::htmlToText(markup));
+        auto text = detail::trim(detail::htmlPageText(markup, item->second.xhtml));
         if (!text.empty()) chapters.emplace_back(static_cast<int>(chapters.size()) + 1, std::move(text));
     }
     if (chapters.empty()) throw std::runtime_error("The EPUB contains no readable text chapters.");
@@ -2118,7 +2241,15 @@ DocumentIndex::DocumentIndex(EmbedFunction embed, std::string embeddingModel,
 }
 
 std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path,
-                                                                    std::vector<int>* withoutText) {
+                                                                    std::vector<int>* withoutText,
+                                                                    bool docxBodyOnly) {
+    return extractPages(path, withoutText, docxBodyOnly, nullptr);
+}
+
+std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path,
+                                                                    std::vector<int>* withoutText,
+                                                                    bool docxBodyOnly,
+                                                                    std::vector<int>* damaged) {
     std::error_code ec;
     if (!fs::is_regular_file(fs::u8path(path), ec)) throw std::runtime_error("No such file: " + path);
     const std::string ext = lowerExt(path);
@@ -2161,10 +2292,11 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             noPdftotext = false;
         }
 #endif
+        std::vector<int> unread;
         if (noPdftotext) {
             // No reader program on this PC (a clean Windows or Linux): GAIA's own.
             r = ProcessResult{};
-            r.stdout_output = builtinPdfText(path);
+            r.stdout_output = builtinPdfText(path, damaged ? &unread : nullptr);
             r.exitCode = 0;
         }
         if (r.cancelled || r.timedOut || r.exitCode != 0) {
@@ -2184,13 +2316,18 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             const std::string body = t.substr(start, ff == std::string::npos ? std::string::npos : ff - start);
             if (body.find_first_not_of(" \t\r\n") != std::string::npos) {
                 pages.emplace_back(page, body);
-            } else if (withoutText && ff != std::string::npos) {
+            } else if (withoutText && ff != std::string::npos && !std::binary_search(unread.begin(), unread.end(), page)) {
                 withoutText->push_back(page);  // each page ends in a form feed; what follows the last is no page
             }
             if (ff == std::string::npos) break;
             start = ff + 1;
             ++page;
         }
+        if (pages.empty() && !unread.empty()) {
+            throw std::runtime_error("Can't read PDF " + path + ": " + detail::damagedPagesText(unread) +
+                                     ", and the other pages have no text.");
+        }
+        if (damaged) *damaged = std::move(unread);
         if (pages.empty()) {
             throw std::runtime_error("PDF " + path +
                                      " has no text layer (scanned pages?). Read it with an OCR "
@@ -2199,7 +2336,7 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         return pages;
     }
     if (ext == ".docx") {
-        pages.emplace_back(0, docxText(path));
+        pages.emplace_back(0, docxText(path, docxBodyOnly));
         return pages;
     }
     if (ext == ".xlsx") {
@@ -2368,21 +2505,16 @@ struct PassageCoverage {
 
 // The old evaluate_retrieval heuristic measures word overlap, not factual accuracy.
 // Only use passages actually returned to the caller, without filenames or hidden hits.
-// "3, 5-9"
-std::string pageRanges(const std::vector<int>& pages) {
-    std::string out;
-    for (size_t i = 0; i < pages.size(); ++i) {
-        const size_t first = i;
-        while (i + 1 < pages.size() && pages[i + 1] == pages[i] + 1) ++i;
-        out += (out.empty() ? "" : ", ") + std::to_string(pages[first]);
-        if (i > first) out += "-" + std::to_string(pages[i]);
-    }
-    return out;
-}
-
 constexpr const char* kNoTextNote =
     "The pages in pages_without_text hold no text, so they are blank or scanned images and were not searched. Tell "
     "the user when their question may depend on those pages.";
+constexpr const char* kDamagedNote =
+    "The pages in pages_damaged are damaged in the file, so they could not be read and were not searched. They are not "
+    "blank. Tell the user which pages are missing when their question may depend on them.";
+
+void addNote(json& out, const char* note) {
+    out["note"] = out.contains("note") ? out.value("note", "") + " " + note : note;
+}
 
 json retrievalResult(const json& args, const std::string& mode, json results) {
     json response = {{"status", "success"}, {"retrieval", mode}};
@@ -2557,6 +2689,7 @@ void DocumentIndex::clear() {
     lastUsed_.clear();
     extracts_.clear();
     pagesWithoutText_.clear();
+    damagedPages_.clear();
     if (vectors_) vectors_->clear();
 }
 
@@ -2592,6 +2725,7 @@ void DocumentIndex::removeFileLocked(const std::string& path) {
     lastUsed_.erase(found);
     extracts_.erase(file);
     pagesWithoutText_.erase(file);
+    damagedPages_.erase(file);
     std::vector<DocumentChunk> chunks;
     std::vector<std::vector<TermCount>> tf;
     std::vector<size_t> lens;
@@ -2644,8 +2778,8 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     Extract extracted{};
     // Other readers number chapters or slides, which are not PDF page numbers.
     const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
-    std::vector<int> withoutText;
-    for (const auto& [page, text] : extractPages(file, &withoutText)) {
+    std::vector<int> withoutText, damaged;
+    for (const auto& [page, text] : extractPages(file, &withoutText, /*docxBodyOnly=*/false, &damaged)) {
         if (retainText_) {
             if (!extracted.text.empty()) extracted.text += "\n\n";
             extracted.text += text;
@@ -2719,6 +2853,7 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     if (!fresh.empty()) {
         lastUsed_[file] = ++accessOrder_;
         if (!withoutText.empty()) pagesWithoutText_[file] = std::move(withoutText);
+        if (!damaged.empty()) damagedPages_[file] = std::move(damaged);
         if (retainText_) {
             extracted.revision = ++nextRevision_;
             extracts_[file] = std::move(extracted);
@@ -2739,6 +2874,13 @@ std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const 
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = pagesWithoutText_.find(file);
     return it == pagesWithoutText_.end() ? std::vector<int>{} : it->second;
+}
+
+std::vector<int> DocumentIndex::damagedPages(const std::string& path) const {
+    const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = damagedPages_.find(file);
+    return it == damagedPages_.end() ? std::vector<int>{} : it->second;
 }
 
 std::string DocumentIndex::exportText(const std::string& file, uint64_t revision) const {
@@ -2767,8 +2909,10 @@ DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file,
         previous = end;
     }
     const auto blank = pagesWithoutText_.find(file);
-    return {pageRanges(covered), pageRanges(partial), pageRanges(missing),
-            blank == pagesWithoutText_.end() ? "" : pageRanges(blank->second)};
+    const auto damaged = damagedPages_.find(file);
+    return {detail::pageRanges(covered), detail::pageRanges(partial), detail::pageRanges(missing),
+            blank == pagesWithoutText_.end() ? "" : detail::pageRanges(blank->second),
+            damaged == damagedPages_.end() ? "" : detail::pageRanges(damaged->second)};
 }
 
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
@@ -3159,7 +3303,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json done = json::array(), failed = json::array();
         std::vector<std::string> evicted;
         size_t total = 0;
-        bool pagesMissed = false;
+        bool pagesMissed = false, pagesDamaged = false;
         for (const auto& t : targets) {
             // Each file too: a folder inside the granted one can be a junction to elsewhere.
             std::string why = checkPath && t != path ? checkPath(t) : "";
@@ -3177,8 +3321,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 total += n;
                 json entry = {{"file", file}, {"chunks", n}};
                 if (const auto blank = pagesWithoutText(t); !blank.empty()) {
-                    entry["pages_without_text"] = pageRanges(blank);
+                    entry["pages_without_text"] = detail::pageRanges(blank);
                     pagesMissed = true;
+                }
+                if (const auto damaged = damagedPages(t); !damaged.empty()) {
+                    entry["pages_damaged"] = detail::pageRanges(damaged);
+                    pagesDamaged = true;
                 }
                 done.push_back(std::move(entry));
             } catch (const MissingDocumentReader& e) {
@@ -3189,7 +3337,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         }
         json out = {{"status", done.empty() ? "error" : "success"}, {"indexed", done},
                     {"chunks", total}, {"retrieval", mode}};
-        if (pagesMissed) out["note"] = kNoTextNote;
+        if (pagesMissed) addNote(out, kNoTextNote);
+        if (pagesDamaged) addNote(out, kDamagedNote);
         if (!evicted.empty()) out["evicted"] = evicted;
         if (!failed.empty()) out["failed"] = failed;
         if (skipped.total() != 0) {
@@ -3247,6 +3396,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
         if (maxChunks) k = std::min(k, maxChunks);
         std::vector<DocumentHit> hits;
+        json damaged = json::object();
+        const auto addDamaged = [&damaged](json& response) {
+            if (damaged.empty()) return;
+            response["pages_damaged"] = damaged;
+            addNote(response, kDamagedNote);
+        };
         try {
             const bool exact = args.contains("exact_file");
             const auto filter = args.value(exact ? "exact_file" : "file", "");
@@ -3254,6 +3409,13 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 return {{"status", "error"}, {"error", "Supply a nonempty exact_file without file."}};
             }
             const auto text = args.value("query", "");
+            {
+                // Every file searched, not just those with a hit: the answer may be on the damaged page.
+                std::lock_guard<std::mutex> lock(mutex_);
+                for (const auto& [file, pages] : damagedPages_) {
+                    if (matchesDocument(file, filter, exact)) damaged[file] = detail::pageRanges(pages);
+                }
+            }
             if (args.value("literal", false)) {
                 const auto pattern = searchLower(text);
                 if (pattern.find_first_not_of(" \t\r\n") == std::string::npos) {
@@ -3273,6 +3435,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 }
                 auto response = retrievalResult(args, "literal", std::move(results));
                 response["count"] = count;
+                addDamaged(response);
                 return response;
             }
             hits = rank(text, args.contains("top_k") ? k : 0, filter, exact, true, maxChunks, embed_);
@@ -3291,12 +3454,13 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json response = retrievalResult(args, mode, std::move(results));
         json missed = json::object();
         for (const auto& file : cited) {
-            if (const auto blank = pagesWithoutText(file); !blank.empty()) missed[file] = pageRanges(blank);
+            if (const auto blank = pagesWithoutText(file); !blank.empty()) missed[file] = detail::pageRanges(blank);
         }
         if (!missed.empty()) {
             response["pages_without_text"] = std::move(missed);
-            response["note"] = kNoTextNote;
+            addNote(response, kNoTextNote);
         }
+        addDamaged(response);
         return response;
     };
     registry.registerTool(std::move(query));
@@ -3310,7 +3474,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json items = json::array();
         for (const auto& [f, n] : files()) {
             json item = {{"file", f}, {"chunks", n}};
-            if (const auto blank = pagesWithoutText(f); !blank.empty()) item["pages_without_text"] = pageRanges(blank);
+            if (const auto blank = pagesWithoutText(f); !blank.empty()) item["pages_without_text"] = detail::pageRanges(blank);
+            if (const auto damaged = damagedPages(f); !damaged.empty()) item["pages_damaged"] = detail::pageRanges(damaged);
             items.push_back(std::move(item));
         }
         return {{"status", "success"}, {"documents", items}, {"retrieval", mode},

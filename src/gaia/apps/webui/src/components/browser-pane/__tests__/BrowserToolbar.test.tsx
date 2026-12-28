@@ -88,6 +88,16 @@ function renderToolbar(
 }
 
 describe('BrowserToolbar', () => {
+    it('moves keyboard focus and selection together across the ends of the tab strip', async () => {
+        const { api } = renderToolbar(pane([tab(), tab({ id: id('last'), title: 'Last' })]));
+        screen.getAllByRole('tab')[0].focus();
+        await userEvent.keyboard('{ArrowLeft}');
+        expect(api.selectTab).toHaveBeenCalledWith('last');
+        expect(screen.getByRole('tab', { name: 'Last' })).toHaveFocus();
+        await userEvent.keyboard('{Home}');
+        expect(api.selectTab).toHaveBeenLastCalledWith('tab-1');
+    });
+
     it('a new tab page has nothing to go back to, reload or inspect', () => {
         renderToolbar(pane([tab({ url: null, title: 'New tab' })]));
         expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled();

@@ -190,9 +190,37 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
         tool.policy = modifiesSkillLibrary(name) ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
         tool.allowAlways = false;
         tool.atomic = true;
-        tool.callback = [host, name, context, &skills](const json& args) -> json {
+        // The version the check found, kept for the install that follows its card.
+        auto checked = std::make_shared<std::weak_ptr<std::string>>();
+        if (name == "install_skill") {
+            // Checked before anyone is asked, so a skill that can't be installed is refused with its reason.
+            tool.preview = [host, context, checked](const json& args) {
+                auto params = context();
+                params["args"] = args;
+                json found;
+                try {
+                    found = host->request("check_skill_install", params);
+                } catch (const ServiceUnansweredError&) {
+                    throw std::runtime_error("GAIA couldn't finish checking this skill, so nothing was installed. "
+                                             "Try again.");
+                }
+                ToolPreview preview;
+                if (found.contains("refused")) {
+                    preview.refused = found["refused"];
+                    return preview;
+                }
+                const auto version = std::make_shared<std::string>(found.at("version").get<std::string>());
+                preview.shown["version"] = *version;
+                *checked = version;
+                preview.held = version;
+                return preview;
+            };
+        }
+        tool.callback = [host, name, context, checked, &skills](const json& args) -> json {
             auto params = context();
             params["args"] = args;
+            // A range could resolve to a newer version than the one the card showed.
+            if (const auto version = checked->lock()) params["args"]["version"] = *version;
             const auto skill = detail::trim(args.value("name", ""));
             if (name == "remove_skill" && skills.isLoaded(skill)) {
                 return {{"status", "error"}, {"error", "Cannot remove a skill pinned by the user or the active role."}};

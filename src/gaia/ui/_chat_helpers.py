@@ -2315,13 +2315,23 @@ def _index_rag_with_progress(
                 else:
                     size_str = f"{file_size_bytes} B"
                 from_cache = result.get("from_cache", False)
+                damaged = result.get("damaged_pages_note")
                 doc_stats.append(
                     (
                         fpath,
                         f"  {doc_name} — {n_chunks} chunks, {size_str}"
-                        + (" (cached)" if from_cache else ""),
+                        + (" (cached)" if from_cache else "")
+                        + (f". {damaged}" if damaged else ""),
                     )
                 )
+                if damaged:
+                    sse_handler._emit(
+                        {
+                            "type": "status",
+                            "status": "warning",
+                            "message": f"{doc_name}: {damaged}",
+                        }
+                    )
                 if rebuild_per_doc:
                     agent.rebuild_system_prompt()
         except Exception as idx_err:
@@ -2402,7 +2412,7 @@ def evict_all_session_agents() -> int:
 
 
 def _append_index_failures(answer: str, failures: list[str]) -> str:
-    """Tell the user when an attached document could not be indexed."""
+    """Tell the user when an attached document could not be read, or only in part."""
     if not failures:
         return answer
     notice = "\n".join(failures)
@@ -5925,6 +5935,9 @@ async def _get_chat_response(
                             )
                             agent.indexed_files.add(fpath)
                             agent.rebuild_system_prompt()
+                            damaged = result_idx.get("damaged_pages_note")
+                            if damaged:
+                                index_failures.append(f"{doc_name}: {damaged}")
                         else:
                             error = result_idx.get("error", "Unknown error")
                             logger.warning("Failed to index %s: %s", fpath, error)

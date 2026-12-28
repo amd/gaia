@@ -122,7 +122,6 @@ def _written_keys(db: ChatDatabase, session_id: str) -> set:
         for f in turn["files"]:
             if f["change"] in ("created", "edited"):
                 keys.add(_key(f["path"]))
-        keys.update(_key(path) for path in session_outputs.command_outputs(turn))
     keys.update(_key(path) for path in active_turn_written_files(session_id))
     return keys
 
@@ -135,7 +134,9 @@ def _recorded_documents(db: ChatDatabase, session_id: str) -> List[Dict[str, Any
         path = out.get("path")
         if out["kind"] != "file" or not path or out.get("change") == "deleted":
             continue
-        if _key(path) not in written:
+        # A command can coincide with a save from another app. A folder
+        # observation alone must not put that document in the chat editor.
+        if out.get("observed_only") or _key(path) not in written:
             continue
         kind = kind_of(path)
         # Undoing a later edit leaves the earlier version on disk: still a document.

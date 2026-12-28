@@ -97,6 +97,28 @@ class TestExtraction:
         assert "Date: Average LDL | LDL: 117.666" in text
         assert "=B3/C3" not in text
 
+    def test_a_formula_with_no_saved_result_reads_as_the_formula(self, rag, tmp_path):
+        wb = openpyxl.Workbook()
+        wb.active.append(["Month", "Rent", "Food", "Total"])
+        wb.active.append(["Jan", 900, 302, "=B2+C2"])
+        wb.active.append(["Sum", "=SUM(B2:B2)", None, "=SUM(D2:D2)"])
+        raw = wb.create_sheet("Raw")
+        raw.append([1, "=A1*2"])
+        raw.append([3, 4])
+        path = tmp_path / "budget.xlsx"
+        wb.save(path)
+
+        assert rag._extract_text_from_xlsx(str(path)).splitlines() == [
+            "Sheet: Sheet",
+            "Columns: Month, Rent, Food, Total",
+            "Month: Jan | Rent: 900 | Food: 302 | Total: =B2+C2 (not calculated)",
+            "Month: Sum | Rent: =SUM(B2:B2) (not calculated)"
+            " | Total: =SUM(D2:D2) (not calculated)",
+            "Sheet: Raw",
+            "1 | =A1*2 (not calculated)",
+            "3 | 4",
+        ]
+
     def test_every_sheet_is_read(self, rag):
         text = rag._extract_text_from_xlsx(str(FIXTURES / "lab_results.xlsx"))
 

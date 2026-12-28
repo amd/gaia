@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""An unchanged Office document is read again after its reader changes."""
+"""Version changes refresh Office files and check saved PDFs for page damage."""
 
 from __future__ import annotations
 
@@ -42,6 +42,13 @@ def _xlsx(path):
     workbook.save(str(path))
 
 
+def _pdf(path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    page = canvas.Canvas(str(path))
+    page.drawString(72, 720, NEW_TEXT)
+    page.save()
+
+
 def _image_pptx(path, slides, titled=True):
     """A deck with one picture on each slide."""
     _picture_deck(path, [1] * slides, titled=titled)
@@ -64,7 +71,7 @@ def _picture_deck(path, counts, titled=True):
     deck.save(str(path))
 
 
-_WRITERS = {".docx": _docx, ".pptx": _pptx, ".xlsx": _xlsx}
+_WRITERS = {".docx": _docx, ".pdf": _pdf, ".pptx": _pptx, ".xlsx": _xlsx}
 
 
 @pytest.fixture(params=sorted(_WRITERS))
@@ -137,18 +144,22 @@ def _cache_older_text(tmp_path, path, text="Old text.", **metadata):
 
 @pytest.mark.parametrize("method", ["index_document", "reindex_document"])
 @pytest.mark.parametrize("older", [{}, {"reader_version": 0}], ids=["none", "older"])
-def test_text_from_an_older_reader_is_read_again(tmp_path, document, older, method):
+def test_text_from_an_older_reader_is_checked_once(tmp_path, document, older, method):
     _cache_older_text(tmp_path, document, **older)
 
     result, served = _index(tmp_path, document, method=method)
 
-    assert not result.get("from_cache")
-    assert NEW_TEXT in served
-    assert "Old text" not in served
-    # The entry was replaced, so the next session loads it.
-    result, served = _index(tmp_path, document)
+    if document.suffix == ".pdf":
+        # Reader 1 only changed the handling of damaged pages.
+        assert result["from_cache"]
+        assert "Old text" in served
+    else:
+        assert not result.get("from_cache")
+        assert NEW_TEXT in served
+        assert "Old text" not in served
+    result, again = _index(tmp_path, document)
     assert result["from_cache"]
-    assert NEW_TEXT in served
+    assert again == served
 
 
 def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path):
@@ -160,6 +171,21 @@ def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path):
     assert not result.get("from_cache")
     assert NEW_TEXT in served
     assert _index(tmp_path, workbook)[0]["from_cache"]
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_docx_cache_without_headers_is_replaced(tmp_path, version):
+    docx = pytest.importorskip("docx")
+    path = tmp_path / "invoice.docx"
+    doc = docx.Document()
+    doc.sections[0].header.paragraphs[0].text = "Invoice GAIA11880"
+    doc.save(path)
+    _cache_older_text(tmp_path, path, reader_version=version)
+
+    result, served = _index(tmp_path, path)
+    assert not result.get("from_cache")
+    assert "Invoice GAIA11880" in served
+    assert _index(tmp_path, path)[0]["from_cache"]
 
 
 def test_raising_a_reader_version_reads_the_file_again(tmp_path, document):

@@ -695,6 +695,12 @@ class OutputHandler(ABC):
         """
         ...
 
+    def note_tool_ran(self, tool_name: str):  # pylint: disable=unused-argument
+        """The registered name of the tool about to run. Optional — no-op.
+
+        ``print_tool_usage`` gets the name as the model wrote it.
+        """
+
     def print_skill_use(  # pylint: disable=unused-argument
         self, name: str, loaded: List[str], how: str
     ):

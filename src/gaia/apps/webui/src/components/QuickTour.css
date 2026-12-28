@@ -1,0 +1,86 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.tour-open, .tour-controls button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    font-size: var(--fs-ui);
+    padding: 4px 9px;
+    border-radius: var(--radius-md);
+}
+.tour-open { color: var(--text-secondary); -webkit-app-region: no-drag; }
+.tour-open:is(:hover, [aria-expanded="true"]), .tour-back:hover { background: var(--tint-hover); color: var(--text-primary); }
+.quick-tour {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    max-width: 100%;
+    margin-top: 14px;
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-light);
+    container-type: inline-size;
+}
+.tour-art {
+    position: relative;
+    width: 25%;
+    flex: none;
+    border-start-start-radius: inherit;
+    border-end-start-radius: inherit;
+    overflow: hidden;
+    background: var(--print-sage);
+    color: var(--print-pine);
+}
+.tour-art svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.new-chat[data-tour="files"] .tour-art { background: var(--print-sand); color: var(--print-clay); }
+.new-chat[data-tour="privacy"] .tour-art { background: var(--print-mist); color: var(--print-navy); }
+.tour-body { flex: 1; padding: 12px 14px 10px; min-width: 0; }
+.tour-body h2 {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding-inline-end: 30px;
+    color: var(--text-primary);
+    font-family: var(--font-greeting);
+    font-size: var(--fs-title);
+    font-weight: var(--fw-text);
+    line-height: 1.3;
+}
+.tour-body h2 bdi {
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    color: var(--text-secondary);
+}
+.tour-body p { margin-top: 4px; font-size: var(--fs-ui); color: var(--text-secondary); line-height: 1.45; }
+.tour-close { position: absolute; top: 6px; inset-inline-end: 6px; }
+.tour-controls { display: flex; flex-wrap: wrap; align-items: center; margin-top: 8px; gap: 6px; }
+.tour-controls .link-btn { padding-inline: 0; }
+.tour-next { margin-inline-start: auto; background: var(--action-fill); color: var(--action-fill-text); }
+.tour-next:hover { background: var(--action-fill-hover); }
+.tour-controls:dir(rtl) svg { scale: -1 1; }
+
+.new-chat[data-tour="files"] .composer-add,
+.new-chat[data-tour="privacy"] :is(.composer-chip-memory, .run-mode-chip-wrap > button),
+.new-chat[data-tour="tools"] .run-mode-customize {
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: var(--tint-hover);
+    color: var(--text-primary);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .tour-art svg { animation: tour-page var(--duration-slow) var(--ease); }
+}
+@keyframes tour-page {
+    from { transform: translateY(-12%) rotate(-3deg); opacity: .45; }
+    78% { transform: translateY(1%) rotate(.25deg); opacity: 1; }
+}
+@container (width < 570px) {
+    .tour-art { display: none; }
+}
+@media (max-width: 740px), (max-height: 590px) {
+    .tour-open span { display: none; }
+}

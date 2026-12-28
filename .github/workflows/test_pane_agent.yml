@@ -69,7 +69,9 @@ jobs:
           cmake -B cpp/build -S cpp -DCMAKE_BUILD_TYPE=Release -DGAIA_BUILD_INTEGRATION_TESTS=OFF
           cmake --build cpp/build --target gaiacpp --parallel 4
 
+      # The first run also downloads Electron, which the test's own limit does not cover.
       - name: Open pages and refuse addresses
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           bin="$(find cpp/build -type f -name gaiacpp | head -n1)"

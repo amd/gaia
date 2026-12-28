@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import uuid
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, field_validator
@@ -30,6 +30,7 @@ from gaia.agents.base.memory_store import (
 from gaia.agents.base.memory_store import VALID_CATEGORIES as _VALID_CATEGORIES
 from gaia.agents.base.memory_store import (
     MemoryContentError,
+    MemoryCountChanged,
     MemoryScrubError,
     check_memory_content,
     is_about_user,
@@ -1380,15 +1381,28 @@ def prune_memory(days: int = Query(90, ge=7, le=365)) -> Dict:
     dependencies=[Depends(_require_ui_header)],
     response_model=MemoryClearCounts,
     response_model_exclude_unset=True,
+    responses={409: {"description": "Memory count changed. Nothing was deleted."}},
 )
-def clear_all_memory() -> Dict:
+def clear_all_memory(
+    expected_count: Annotated[Optional[int], Query(ge=0)] = None,
+) -> Dict:
     """Permanently delete all knowledge, tool history, and conversation data.
 
-    This is irreversible.  Returns counts of deleted rows per table:
-    ``{knowledge: int, tool_history: int, conversations: int}``.
+    Pass the unfiltered knowledge total as ``expected_count`` to require
+    confirmation of any change. A mismatch returns 409 with the new total
+    in ``detail.current_count``. Deletion is irreversible.
     """
     try:
-        return _get_store().clear_all()
+        return _get_store().clear_all(expected_count=expected_count)
+    except MemoryCountChanged as exc:
+        raise HTTPException(
+            409,
+            detail={
+                "status": "memory_count_changed",
+                "message": str(exc),
+                "current_count": exc.current_count,
+            },
+        ) from exc
     except MemoryScrubError as exc:
         logger.error("[memory router] clear_all scrub failed: %s", exc)
         raise HTTPException(500, str(exc)) from exc

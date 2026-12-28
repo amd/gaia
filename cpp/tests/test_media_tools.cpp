@@ -21,6 +21,8 @@
 #include "../src/sha256.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/pdf_with_damaged_pages.h"
+#include "support/stored_zip.h"
 #include "support/wait_until.h"
 
 using namespace gaia;
@@ -1119,6 +1121,29 @@ protected:
 };
 
 #if defined(_WIN32) || defined(__linux__)
+TEST_F(AudioGenerationTest, DictatesWordBodyWithoutLetterheadOrPageNumber) {
+    const auto source = home.path / "letter.docx";
+    std::ofstream(source, std::ios::binary) << testsupport::buildStoredZip({
+        {"word/document.xml", R"(<w:document><w:body><w:p><w:r><w:t>Header: Welcome.</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Footer: Goodbye.</w:t></w:r></w:p><w:sectPr>
+            <w:headerReference w:type="default" r:id="h"/>
+            <w:footerReference w:type="default" r:id="f"/></w:sectPr></w:body></w:document>)"},
+        {"word/_rels/document.xml.rels", R"(<Relationships>
+            <Relationship Id="h" Target="h.xml"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"/>
+            <Relationship Id="f" Target="f.xml"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"/>
+            </Relationships>)"},
+        {"word/h.xml", "<w:hdr><w:p><w:r><w:t>https://example.org INV-487</w:t></w:r></w:p></w:hdr>"},
+        {"word/f.xml", "<w:ftr><w:p><w:r><w:t>1</w:t></w:r></w:p></w:ftr>"}});
+    approve();
+    auto result = tools.executeTool("dictate_document", {{"file_path", source.u8string()}, {"audio_format", "wav"}});
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["form"], "as_written");
+    EXPECT_TRUE(passage.empty());
+    EXPECT_EQ(sent["input"], "Header: Welcome.\nFooter: Goodbye.");
+}
+
 TEST_F(AudioGenerationTest, DictatesAsWrittenOnlyAfterApprovalAndRejectsBadSelections) {
     const auto source = home.path / "report.txt";
     std::ofstream(source) << "The total is 42.";
@@ -1144,6 +1169,25 @@ TEST_F(AudioGenerationTest, DictatesAsWrittenOnlyAfterApprovalAndRejectsBadSelec
     EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
     EXPECT_EQ(requests, 1);
 }
+
+#ifdef __linux__
+TEST_F(AudioGenerationTest, DictationSaysWhichDamagedPagesAreNotInTheRecording) {
+    testsupport::EnvGuard path("PATH");
+    path.set("/nonexistent-gaia-test");
+    approve();
+    const auto source = home.path / "report.pdf";
+    std::ofstream(source, std::ios::binary) << gaia::test::pdfWithDamagedPages(4, {3});
+    json args = {{"file_path", source.u8string()}, {"audio_format", "wav"}, {"form", "as_written"}};
+    auto result = tools.executeTool("dictate_document", args);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_NE(result.value("pages_left_out", "").find("page 3 is damaged"), std::string::npos) << result;
+    args["pages"] = "1-2";
+    EXPECT_FALSE(tools.executeTool("dictate_document", args).contains("pages_left_out"));
+    args["pages"] = "3";
+    result = tools.executeTool("dictate_document", args);
+    EXPECT_NE(result.value("error", "").find("page 3 is damaged"), std::string::npos) << result;
+}
+#endif
 
 TEST_F(AudioGenerationTest, DictationRewritesTablesAndReportsOmittedFigures) {
     MediaUndo undo(tools, home.path);

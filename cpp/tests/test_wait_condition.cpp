@@ -147,6 +147,24 @@ TEST(WaitForConditionTest, AStopBeforeTheFirstProbeRunsNothing) {
     EXPECT_EQ(calls, 0);
 }
 
+TEST(WaitForConditionTest, AServerTimeoutKeepsTheNoteAndStopsAfterOneProbe) {
+    int calls = 0;
+    auto timedOut = exited(-1);
+    timedOut["timed_out"] = true;
+    timedOut["possible_server"] = true;
+    timedOut["note"] = "Check which step was running.";
+    ToolInfo wait = waitForConditionTool(fakeShell({timedOut, exited(0)}, &calls), [] { return false; });
+    const auto r = wait.callback({{"command", "npm run dev"}, {"timeout", 2}});
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(r.at("polls"), 1);
+    EXPECT_EQ(r.at("status"), "error");
+    EXPECT_EQ(r.at("condition_met"), false);
+    EXPECT_EQ(r.at("timed_out"), true);
+    EXPECT_EQ(r.at("note"), timedOut.at("note"));
+    EXPECT_EQ(r.at("stdout"), timedOut.at("stdout"));
+    EXPECT_NE(r.at("error").get<std::string>().find("Polling stopped"), std::string::npos);
+}
+
 TEST(WaitForConditionTest, ACommandThatCannotRunStopsTheWaitInsteadOfSpinning) {
     int calls = 0;
     ToolInfo wait = waitForConditionTool(

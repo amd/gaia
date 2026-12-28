@@ -67,7 +67,7 @@ describe('every mutating request carries x-gaia-ui', () => {
     });
 
     it('uploading a chat attachment', async () => {
-        fetchMock.mockResolvedValue(jsonResponse({ filename: 'notes.txt' }));
+        fetchMock.mockResolvedValue(jsonResponse({ filename: 'notes.txt', url: '/api/files/uploads/notes.txt' }));
         await uploadFile(new File(['x'], 'notes.txt'));
         expect(uiHeaderOf(fetchMock)).toBe('1');
     });
@@ -100,7 +100,7 @@ describe('every mutating request carries x-gaia-ui', () => {
         const sent: Record<string, string> = {};
         class FakeRequest {
             status = 200;
-            responseText = '{}';
+            responseText = '{"url":"/api/files/uploads/caf%C3%A9%20talk.wav"}';
             upload = { onprogress: null };
             onload: (() => void) | null = null;
             onerror: (() => void) | null = null;
@@ -115,7 +115,8 @@ describe('every mutating request carries x-gaia-ui', () => {
             abort() {}
         }
         vi.stubGlobal('XMLHttpRequest', FakeRequest);
-        await uploadMedia(new File(['x'], 'talk.wav'), () => {}).catch(() => {});
+        const uploaded = await uploadMedia(new File(['x'], 'café talk.wav'), () => {});
+        expect(uploaded.url).toBe('/api/files/uploads/caf%C3%A9%20talk.wav');
         expect(sent['x-gaia-ui']).toBe('1');
     });
 

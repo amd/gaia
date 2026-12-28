@@ -115,7 +115,7 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
     const hasActiveConversation = !!currentSessionId && messages.length > 0;
 
     const modelName = systemStatus?.default_model_name ?? DEFAULT_MODEL_NAME;
-    const { isDownloadingModel, downloadError, downloadModel } = useModelActions(modelName);
+    const { isDownloadingModel, downloadError, downloadPrompt, downloadModel } = useModelActions(modelName);
     const pickLoad = useModelStore((s) => s.pickLoad);
     const retryPickLoad = useModelStore((s) => s.retryPickLoad);
     const dismissPickLoad = useModelStore((s) => s.dismissPickLoad);
@@ -185,6 +185,7 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
             // The server still holds the failure; keep the warning until a retry works.
         }
     };
+    if (downloadPrompt) return downloadPrompt;
     if (isActiveDownload || activeProgress?.state === 'error') {
         const shownName = displayModelName(downloadName);
         const sizeHint = activeProgress?.total_bytes
