@@ -4,6 +4,9 @@
 #include "gaia/sse_parser.h"
 #include "gaia/json_utils.h"
 
+#include <algorithm>
+#include <limits>
+
 namespace gaia {
 
 namespace {
@@ -13,8 +16,22 @@ struct UnusableArguments {};
 
 SseParser::SseParser(TokenCallback cb) : callback_(std::move(cb)) {}
 
+UsageStats SseParser::reportedUsage() const {
+    // A repeated usage event reports the same work. Don't add it twice.
+    const auto count = [](double n) {
+        constexpr double maxCount = (std::numeric_limits<int>::max)();
+        return static_cast<int>(std::clamp(n, 0.0, maxCount));
+    };
+    UsageStats usage;
+    usage.promptTokens = count(highestUsage_[0]);
+    usage.completionTokens = count(highestUsage_[1]);
+    usage.peakContextTokens = count(double(usage.promptTokens) + usage.completionTokens);
+    usage.totalTokens = (std::max)(count(highestUsage_[2]), usage.peakContextTokens);
+    return usage;
+}
+
 bool SseParser::feed(const char* data, size_t len) {
-    if (done_) return false;
+    if (done_ || (stopOnMalformed_ && malformedEvents_)) return false;
 
     buffer_.append(data, len);
 
@@ -31,6 +48,10 @@ bool SseParser::feed(const char* data, size_t len) {
         }
 
         processLine(line);
+        if (stopOnMalformed_ && malformedEvents_) {
+            buffer_.clear();
+            return false;
+        }
         pos = nl + 1;
 
         if (done_) break;
