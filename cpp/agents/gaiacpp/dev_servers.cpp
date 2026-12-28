@@ -260,11 +260,17 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
         Names serverPids;
     };
     std::vector<Shell> shells{{cwd, {}, {}}};
-    for (const auto& step : shellSteps(line)) {
-        if (step.shell == shells.size()) shells.push_back({shells.at(step.parent).folder, {}, {}});
+    const auto parsed = parseShellLine(line);
+    for (const auto& step : parsed.steps) {
+        // Opening parentheses number parents before children, even in ( (command) & ).
+        while (shells.size() <= step.shell) {
+            const auto parent = parsed.parents.at(shells.size());
+            shells.push_back({shells.at(parent).folder, {}, {}});
+        }
         auto& [folder, behind, serverPids] = shells.at(step.shell);
         const std::string program = step.words[0];
         const bool waits = !step.background || !posix;
+        if (posix && step.startsJob) shells.at(step.jobOwner).serverPids.erase("$!");
         if (program == "cd" || program == "pushd") {
             const size_t at = !posix && step.words.size() > 2 && detail::lowerAscii(step.words[1]) == "/d" ? 2 : 1;
             folder = folderFrom(folder, at < step.words.size() ? step.words[at] : "~");
@@ -272,10 +278,12 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
         }
         // A targeted wait can be for a different job. Follow $! and saved
         // server PIDs, and leave ambiguous waits to the normal time limit.
-        if (behind && waits) {
-            if (program == "fg" || (program == "wait" && step.words.size() == 1)) return behind;
+        ServerMatch found;
+        // In (server & wait) & the inner wait keeps the outer job alive.
+        if (behind && (waits || step.jobOwner != step.shell)) {
+            if (program == "fg" || (program == "wait" && step.words.size() == 1)) found = behind;
             if (program == "wait") {
-                for (const auto& word : step.words) if (serverPids.count(word)) return behind;
+                for (const auto& word : step.words) if (serverPids.count(word)) found = behind;
             }
             if (const auto eq = program.find('='); eq != std::string::npos && step.words.size() == 1) {
                 const auto variable = "$" + program.substr(0, eq);
@@ -287,11 +295,12 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
                 serverPids.clear();
             }
         }
-        ServerMatch found = inStep(step.words, step.input, folder, posix, depth);
+        if (!found) {
+            found = inStep(step.words, step.input, folder, posix, depth);
+            if (!found) continue;
+            found.folder = folderFrom(folder, found.folder);
+        }
         // (server) & starts a job in the outer shell. (server &) does not.
-        if (!waits) shells.at(step.jobOwner).serverPids.erase("$!");
-        if (!found) continue;
-        found.folder = folderFrom(folder, found.folder);
         if (waits) return found;
         auto& owner = shells.at(step.jobOwner);
         owner.behind = found;

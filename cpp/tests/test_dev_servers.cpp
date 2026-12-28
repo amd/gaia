@@ -160,6 +160,8 @@ TEST(DevServerTest, NamesTheFolderServed) {
     EXPECT_EQ(folder("(cd web && npm install) && python -m http.server"), base);
     EXPECT_EQ(folder("cd project && (cd web) && (python -m http.server)"), base / "project");
     EXPECT_EQ(folder("(cd web && npm run dev)"), base / "web");
+    EXPECT_EQ(folder("cd project && ( (cd web) && npm run dev )"), base / "project");
+    EXPECT_EQ(folder("cd project && ( (cd web && npm run dev) )"), base / "project" / "web");
     EXPECT_EQ(folder("npm --prefix web run dev"), base / "web");
     EXPECT_EQ(folder("cd \"$SITE\" && python -m http.server"), fs::path());
 }
@@ -173,14 +175,26 @@ TEST(DevServerTest, ReadsALineAsCmdDoes) {
 }
 
 TEST(DevServerTest, StepsSayWhatTheShellWaitsFor) {
-    const auto steps = shellSteps("a 'x y' && b & (c; d) & e <<'EOF' | f\nbody\nEOF");
+    const auto steps = parseShellLine("a 'x y' && b & (c; d) & e <<'EOF' | f\nbody\nEOF").steps;
     ASSERT_EQ(steps.size(), 6u);
     EXPECT_EQ(steps[0].words, (std::vector<std::string>{"a", "x y"}));
     for (size_t i = 0; i < 4; ++i) EXPECT_TRUE(steps[i].background) << i;
     EXPECT_FALSE(steps[4].background);
     EXPECT_EQ(steps[4].input, "body\n");
     EXPECT_FALSE(steps[5].background);
-    EXPECT_TRUE(shellSteps("echo 'open").empty());
+    EXPECT_TRUE(parseShellLine("echo 'open").steps.empty());
+}
+
+TEST(DevServerTest, NestedGroupsIdentifyTheShellThatCanWaitForAJob) {
+    const auto line = parseShellLine("( (cd web && npm install) && npm test & )");
+    ASSERT_EQ(line.steps.size(), 3u);
+    EXPECT_EQ(line.parents, (std::vector<std::size_t>{0, 0, 1}));
+    EXPECT_EQ(line.steps[0].shell, 2u);
+    EXPECT_EQ(line.steps[2].shell, 1u);
+    for (const auto& step : line.steps) {
+        EXPECT_TRUE(step.background);
+        EXPECT_EQ(step.jobOwner, 1u);
+    }
 }
 
 TEST(DevServerTest, RefusesBeforeTheCardAndSaysWhatWorks) {

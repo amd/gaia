@@ -3217,7 +3217,7 @@ ShellJudgement judgeShellCommandWithScripts(
     return out;
 }
 
-std::vector<ShellStep> shellSteps(const std::string& command) {
+ShellLine parseShellLine(const std::string& command) {
     std::vector<Token> tokens;
     if (command.size() > kMaxCommandBytes || !Lexer(command).run(tokens)) return {};
     static const Names opens = {"{", "if", "while", "until", "for", "select", "case"};
@@ -3228,20 +3228,23 @@ std::vector<ShellStep> shellSteps(const std::string& command) {
         for (const Part& p : w.parts) text += (p.kind == Part::Lit ? "" : "$") + p.text;
         return text;
     };
-    std::vector<ShellStep> steps;
-    // Allocate a shell number only when a subshell actually runs a command.
-    std::vector<std::size_t> shells{0};
-    std::size_t nextShell = 1;
+    ShellLine line;
+    auto& steps = line.steps;
+    std::size_t shell = 0;
     std::vector<std::pair<bool, size_t>> groups;  // {opened by `(`, first step of the list around it}
     size_t listStart = 0;                         // first step a `&` here would put in the background
     const auto open = [&](bool paren) {
-        if (paren) shells.push_back(shells.back());
+        if (paren) {
+            // A nested group can start a job before its parent runs its first command.
+            line.parents.push_back(shell);
+            shell = line.parents.size() - 1;
+        }
         groups.emplace_back(paren, listStart);
         listStart = steps.size();
     };
     const auto close = [&](bool paren) {
         if (groups.empty() || groups.back().first != paren) return;
-        if (paren) shells.pop_back();
+        if (paren) shell = line.parents[shell];
         listStart = groups.back().second;
         groups.pop_back();
     };
@@ -3253,10 +3256,13 @@ std::vector<ShellStep> shellSteps(const std::string& command) {
             } else if (op == ")") {
                 close(true);
             } else if (op == "&") {
+                bool first = true;
                 for (size_t s = listStart; s < steps.size(); ++s) {
                     if (steps[s].background) continue;
+                    steps[s].startsJob = first;
+                    first = false;
                     steps[s].background = true;
-                    steps[s].jobOwner = shells.back();
+                    steps[s].jobOwner = shell;
                 }
                 listStart = steps.size();
             } else if (op == ";" || op == "\n" || op == ";;") {
@@ -3295,14 +3301,10 @@ std::vector<ShellStep> shellSteps(const std::string& command) {
             if (redir.text == "<<<") step.input = plain(tokens[i].word);
         }
         if (step.words.empty()) continue;
-        if (shells.size() > 1) {
-            step.parent = shells[shells.size() - 2];
-            if (shells.back() == step.parent) shells.back() = nextShell++;
-        }
-        step.shell = shells.back();
+        step.shell = shell;
         steps.push_back(std::move(step));
     }
-    return steps;
+    return line;
 }
 
 }  // namespace gaia

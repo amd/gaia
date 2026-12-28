@@ -127,13 +127,19 @@ struct ShellStep {
     std::vector<std::string> words;  // quotes removed; settings and wrappers kept; an expansion reads as $TEXT
     std::string input;               // the text a here-doc or here-string feeds it
     bool background = false;         // it, or a group around it, ends in `&`
-    std::size_t shell = 0;           // commands inside ( ) share a new shell, numbered in first-use order
-    std::size_t parent = 0;          // it inherits this shell's directory, but not its jobs
+    std::size_t shell = 0;           // commands inside ( ) share a new shell
     std::size_t jobOwner = 0;        // the shell that ran the trailing & can wait for the job
+    bool startsJob = false;          // only the first step of that job replaces the owner's $!
+};
+
+struct ShellLine {
+    std::vector<ShellStep> steps;
+    // Shell 0 is the caller. Each ( opens a subshell that inherits its parent's directory, not its jobs.
+    std::vector<std::size_t> parents{0};
 };
 
 /// The commands of `command` as bash reads them. What `sh -c`, `$( )` or a here-doc holds is
-/// not listed. Empty when the line can't be read.
-GAIA_API std::vector<ShellStep> shellSteps(const std::string& command);
+/// not listed. No steps when the line can't be read.
+GAIA_API ShellLine parseShellLine(const std::string& command);
 
 }  // namespace gaia
