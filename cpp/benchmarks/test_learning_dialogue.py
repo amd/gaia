@@ -3,16 +3,19 @@
 
 """Tests for selecting coding workflows and replaying a user's corrections."""
 
+import ast
 import io
 import itertools
 import json
 import sqlite3
+import tarfile
 import tempfile
 import unittest
 from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import patch
 
+import learning_checks as checks
 import learning_dialogue as dialogue
 import learning_intent as intent
 import learning_interruptions as interruptions
@@ -20,6 +23,88 @@ import learning_references as references
 import learning_subjects as subjects
 import learning_windows as windows
 from learning_eval import query
+
+
+class CodeReviewChecks(unittest.TestCase):
+    def test_labels_require_python_syntax_including_inside_formatted_strings(self):
+        self.assertEqual(
+            checks.constructs(
+                ast.parse('def plain(x) -> str:\n    return "for a or b > sorted(x)"')
+            ),
+            set(),
+        )
+        self.assertEqual(
+            checks.constructs(
+                ast.parse('return f"rows {sorted(v or [] for v in data if v >= 4)}"')
+            ),
+            set(checks.PATCHES),
+        )
+        self.assertEqual(checks.constructs(ast.parse("items.sort()")), {"sort"})
+        self.assertEqual(checks.constructs(ast.parse("x = resort(order)")), set())
+
+    def test_grading_rejects_incomplete_stale_or_misrouted_reads(self):
+        reply = dict(path="/working/doc.md", content="same", review_check="hint")
+        self.assertEqual(checks.checked_read(reply, "doc.md", "same"), "hint")
+        self.assertEqual(checks.checked_read(reply, "doc.md", "same\r\n"), "hint")
+        for bad in (
+            dict(content="old"),
+            dict(path="target.py"),
+            dict(truncated=True),
+            dict(error="blocked"),
+        ):
+            with self.assertRaises(RuntimeError):
+                checks.checked_read({**reply, **bad}, "doc.md", "same")
+
+    def test_archive_split_uses_files_not_individual_functions(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "code.tar"
+            with tarfile.open(path, "w", pax_headers={"comment": "fixed"}) as tar:
+                for index in range(40):
+                    for suffix, content in (
+                        (
+                            ".py",
+                            "@config(sorted(items))\ndef f(x):\n    return x >= 0  #"
+                            + "a" * 165
+                            + "\n"
+                            + "def g(x):\n    return x  #"
+                            + "b" * 165,
+                        ),
+                        (".md", "Only text. " * 25),
+                    ):
+                        info = tarfile.TarInfo(f"example-{index}{suffix}")
+                        info.size = len(content)
+                        tar.addfile(info, io.BytesIO(content.encode()))
+            first, second = (
+                checks.material(path, holdout) for holdout in (False, True)
+            )
+            for revision, functions, pages in (first, second):
+                self.assertEqual(revision, "fixed")
+                self.assertTrue(functions and pages)
+                self.assertEqual({line for _, line, _, _ in functions}, {2, 4})
+                self.assertFalse(any("sort" in row[3] for row in functions))
+            self.assertEqual(len(first[1]) + len(second[1]), 80)
+            for i in (1, 2):
+                self.assertTrue(
+                    set(v[0] for v in first[i]).isdisjoint(v[0] for v in second[i])
+                )
+
+    def test_equal_group_sizes_when_enough_real_examples_exist(self):
+        examples = [
+            ("x.py", i, "code", set(checks.PATCHES) if i % 2 else set())
+            for i in range(10)
+        ]
+        docs = [("guide.md", "guide")]
+        a = list(checks.select(examples, docs, 4))
+        self.assertEqual(a, list(checks.select(examples, docs, 4)))
+        self.assertEqual(len(a), 4 * 2 * 4)
+        for tag in checks.PATCHES:
+            group = [r for r in a if r[0] == tag]
+            self.assertEqual(len(set(row[2] for row in group)), 8)
+            self.assertEqual(sum(row[-1] for row in group), 4)
+        with self.assertRaises(ValueError):
+            list(checks.select(examples, [], 2))
+        with self.assertRaises(ValueError):
+            list(checks.select(examples[:1], docs, 2))
 
 
 class ReferenceMaterial(unittest.TestCase):

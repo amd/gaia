@@ -44,6 +44,50 @@ from learning_public_data import digest, get
 
 
 class Pressure(unittest.TestCase):
+    def test_initial_prompt_reuse_is_separate_from_whole_turn_cache_hits(self):
+        from learning_transforms import cost
+
+        def step(tokens, hit, ttft):
+            return {
+                "content": {
+                    "tools": [],
+                    "ttft_seconds": ttft,
+                    "performance_stats": {
+                        "prompt_tokens": tokens,
+                        "cached_tokens": hit,
+                    },
+                }
+            }
+
+        event = dict(
+            usage=dict(
+                steps=2, elapsed=3, tokens=30, input_tokens=1000, cached_tokens=720
+            ),
+            performance=dict(
+                conversation=[
+                    {"content": {"tools": []}},
+                    step(300, 20, 0.5),
+                    step(700, 700, 0.1),
+                ]
+            ),
+        )
+        row = cost(event, 3.2)
+        self.assertEqual(
+            (row["first_input"], row["first_cached"], row["model_ttft_s"]),
+            (300, 20, 0.5),
+        )
+        self.assertEqual(row["fresh_tokens"], 310)
+        local = cost(
+            dict(
+                usage=dict(steps=0, elapsed=0.01),
+                learning={"routine": {"local": True}},
+                performance=dict(conversation=[], timing_summary={"llm_calls": 0}),
+            ),
+            0.02,
+        )
+        for key in ("model_ttft_s", "first_input", "first_cached"):
+            self.assertIsNone(local[key])
+
     def test_negative_preference_controls_revisit_the_original_after_undo(self):
         first, second = [list(correction_scenario(0, 8, alt)) for alt in (False, True)]
         for cases in (first, second):
@@ -355,6 +399,31 @@ class Pressure(unittest.TestCase):
                     "SELECT COUNT(DISTINCT session_id) FROM conversations"
                 ).fetchone(),
                 (4,),
+            )
+
+    def test_long_thread_setup_pads_only_retained_chats_before_the_next_turn(self):
+        from learning_endurance import MARKER
+        from learning_library import older_messages
+
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(
+                "CREATE TABLE conversations (session_id, role, content, timestamp)"
+            )
+            self.assertEqual(older_messages(db, [32, 16], 2), 23)
+            counts = db.execute(
+                "SELECT session_id,COUNT(*),SUM(role='user') FROM conversations GROUP BY session_id"
+            ).fetchall()
+            self.assertEqual({(n, u) for s, n, u in counts}, {(4, 2)})
+            seen = {s for s, _, _ in counts}
+            self.assertEqual(
+                seen, {f"turn-{i}" for i in [1, 2, 3, *range(24, 36), *range(40, 48)]}
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM conversations WHERE instr(content,?)>0",
+                    (MARKER,),
+                ).fetchone()[0],
+                46,
             )
 
     def test_skill_page_rejects_repetition_cursor_errors_and_unranked_output(self):

@@ -218,6 +218,9 @@ def cost(event, wall):
             raise ValueError("Local result reported hidden model work")
         usage = {"input_tokens": 0, "tokens": 0, **usage}
     tokens = usage["input_tokens"] + usage["tokens"]
+    # Count the first measured step separately. A warm prompt cache on
+    # later calls must not make the initial wait look artificially cheap.
+    opening = first.get("performance_stats", {})
     return dict(
         steps=usage["steps"] + learning.get("helpers", {}).get("steps", 0),
         calls=calls,
@@ -228,6 +231,8 @@ def cost(event, wall):
         wall=wall,
         elapsed=usage["elapsed"],
         model_ttft_s=first.get("ttft_seconds"),
+        first_input=opening.get("prompt_tokens"),
+        first_cached=opening.get("cached_tokens"),
         first_text_s=event.get("first_text_s"),
         final_only=event.get("final_only", False),
         routine=learning.get("routine", {}),

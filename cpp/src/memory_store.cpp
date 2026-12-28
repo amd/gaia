@@ -1856,6 +1856,13 @@ void createRoutineLinks(Database& db) {
             anchor INTEGER NOT NULL, revision INTEGER NOT NULL);
         CREATE INDEX routine_link_anchor ON gaiacpp_routine_links(anchor);
         CREATE INDEX routine_link_answer ON gaiacpp_routine_links(answer);
+        -- saveRoutine removes older links first. A late write from the
+        -- same chat must not install a second pointer beside a newer one.
+        CREATE TRIGGER routine_link_once_per_chat BEFORE INSERT ON gaiacpp_routine_links
+        WHEN EXISTS(SELECT 1 FROM conversations c CROSS JOIN gaiacpp_routine_links l
+                    WHERE c.session_id=(SELECT session_id FROM conversations WHERE id=NEW.request)
+                      AND l.request=c.id)
+        BEGIN SELECT RAISE(IGNORE); END;
         CREATE TRIGGER routine_link_deleted AFTER DELETE ON gaiacpp_routines BEGIN
             DELETE FROM gaiacpp_routine_links WHERE anchor=OLD.id;
         END;
@@ -2100,18 +2107,35 @@ json MemoryStore::listRoutines(const std::string& scope, std::int64_t epoch) {
     Transaction tx(*db_);
     json result = json::array();
     if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_routines")) return result;
-    // Count distinct chats with surviving evidence, including uses whose
-    // full receipt aged out. Feedback links point to the original example
-    // and disappear on deletion. A chat may occur in both sets. Older
-    // databases and new libraries may have no feedback links yet.
-    const std::string linked = db_->tableExists("gaiacpp_routine_links")
-        ? " UNION ALL SELECT c.session_id FROM gaiacpp_routine_links l "
-          "JOIN conversations c ON c.id=l.request WHERE l.anchor=h.origin"
-        : "";
+    // Count distinct chats, including older uses whose detailed records
+    // have expired. For a small group of links it is cheaper to look up
+    // their requests than to walk the messages of each supporting chat.
+    std::string sessions = "(SELECT COUNT(DISTINCT session) FROM gaiacpp_routines "
+                           "WHERE scope=r.scope AND task=r.task)";
+    if (db_->tableExists("gaiacpp_routine_links")) {
+        sessions =
+            "(SELECT COUNT(DISTINCT session) FROM ("
+            "SELECT session FROM gaiacpp_routines WHERE scope=r.scope AND task=r.task "
+            "UNION ALL SELECT c.session_id FROM gaiacpp_routine_links l "
+            "JOIN conversations c ON c.id=l.request WHERE l.anchor=h.origin))";
+        // New libraries guarantee a single link per chat. At 256 or more
+        // links use just the anchor index plus the retained chats. Both
+        // paths give the same count. Older libraries always deduplicate.
+        if (db_->prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' "
+                         "AND name='routine_link_once_per_chat'").step()) {
+            sessions =
+                "CASE WHEN EXISTS (SELECT 1 FROM gaiacpp_routine_links "
+                "WHERE anchor=h.origin LIMIT 1 OFFSET 255) THEN "
+                "(SELECT COUNT(*) FROM gaiacpp_routine_links WHERE anchor=h.origin) + "
+                "(SELECT COUNT(DISTINCT j.session) FROM gaiacpp_routines j "
+                "WHERE j.scope=r.scope AND j.task=r.task AND NOT EXISTS ("
+                "SELECT 1 FROM conversations c CROSS JOIN gaiacpp_routine_links l "
+                "WHERE c.session_id=j.session AND l.request=c.id AND l.anchor=h.origin)) "
+                "ELSE " + sessions + " END";
+        }
+    }
     auto q = db_->prepare(
-        "SELECT r.state,(SELECT COUNT(DISTINCT session) FROM ("
-        "SELECT session FROM gaiacpp_routines WHERE scope=r.scope AND task=r.task" + linked +
-        ")),r.task,r.id,h.origin FROM gaiacpp_routines r JOIN (SELECT MAX(id) AS head, "
+        "SELECT r.state," + sessions + ",r.task,r.id,h.origin FROM gaiacpp_routines r JOIN (SELECT MAX(id) AS head, "
         "COALESCE(MIN(CASE WHEN example=1 THEN id END),MIN(id)) AS origin "
         "FROM gaiacpp_routines WHERE scope=? GROUP BY task) h "
         "ON r.id=h.head WHERE revision>0 ORDER BY r.id DESC LIMIT 512");

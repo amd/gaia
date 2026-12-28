@@ -12,7 +12,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from learning_endurance import READ, payload, serving
+from learning_endurance import MARKER, READ, payload, serving
 from learning_eval import query, sidecar
 from learning_interference import CASES, regular
 from learning_transforms import MODEL, decode
@@ -122,6 +122,10 @@ def rankings(agent, folder, capture, save, total):
                 or len(calls) != 2
             ):
                 raise RuntimeError("Skill inspection unavailable")
+            if MARKER in json.dumps(calls):
+                raise RuntimeError(
+                    "Unrelated saved conversation entered a ranking request"
+                )
             payload = next(
                 m["content"] for m in reversed(calls[-1]) if m["role"] == "tool"
             )
@@ -173,15 +177,44 @@ def add_usage_links(db, counts):
             )
 
 
-def longevity(binary, endpoint, home, project, capture, turn, save, peak, synthetic):
+def older_messages(db, counts, turns):
+    """Lengthen the chats that will support retained teaching and use records."""
+    first = 0
+    sessions = []
+    for count in counts:
+        # The first native turn initializes the schema. Leave that chat alone.
+        indexes = set(range(4)) | set(range(count - 8, count))
+        sessions.extend(f"turn-{first+n}" for n in sorted(indexes) if first + n)
+        first += count
+    db.executemany(
+        "INSERT INTO conversations(session_id,role,content,timestamp) VALUES(?,?,?,datetime('now'))",
+        (
+            (session, role, text)
+            for i, session in enumerate(sessions)
+            for j in range(turns)
+            for role, text in zip(("user", "assistant"), payload(i * turns + j, 2))
+        ),
+    )
+    return len(sessions)
+
+
+def longevity(
+    binary, endpoint, home, project, capture, turn, save, peak, synthetic, depth, source
+):
     """Independent session counts, even after the full receipts have aged out."""
     expected = lifespans(peak)
     starts = 0
     for i, count in enumerate(expected):
         for first in range(0, count, 64):
             starts += 1
-            with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+            with sidecar(
+                source or binary, endpoint, MODEL, home, None, tools=READ
+            ) as agent:
                 for phase in range(first, min(first + 64, count)):
+                    if i == 0 and phase == 1 and depth:
+                        with closing(sqlite3.connect(home / "memory.db")) as db, db:
+                            padded = older_messages(db, expected, depth)
+                        save("thread_history", sessions=padded, turns=padded * depth)
                     event = turn(agent, "practice", *practice(i, phase))
                     if event in (None, "retired", "ignored", "failed"):
                         raise RuntimeError(
@@ -404,6 +437,12 @@ def run(args):
             noise=0 if args.replacements or args.longevity else args.noise,
             longevity=args.longevity,
             simulated=args.simulated,
+            thread_turns=args.thread_turns,
+            source_sha256=(
+                hashlib.sha256(args.source_binary.read_bytes()).hexdigest()
+                if args.source_binary
+                else None
+            ),
             practiced=0 if args.replacements else args.practiced,
             frequent=args.frequent,
             replacements=args.replacements,
@@ -423,6 +462,8 @@ def run(args):
                 save,
                 args.longevity,
                 args.simulated,
+                args.thread_turns,
+                args.source_binary,
             )
 
         if args.replacements:
@@ -534,7 +575,24 @@ if __name__ == "__main__":
         default=0,
         help="For --longevity only, directly insert extra uses for the oldest skill and half as many for each newer skill",
     )
+    parser.add_argument(
+        "--thread-turns",
+        type=int,
+        default=0,
+        help="For --longevity, seed earlier message pairs inside the supporting chats",
+    )
+    parser.add_argument(
+        "--source-binary",
+        type=lambda name: Path(name).resolve(strict=True),
+        help="Use a previous build to create the --longevity profile, then rank with BINARY",
+    )
     args = parser.parse_args()
+    if not 0 <= args.thread_turns <= 8192 or (
+        (args.thread_turns or args.source_binary) and not args.longevity
+    ):
+        parser.error(
+            "Thread depth and previous builds require --longevity and at most 8,192 earlier turns per chat"
+        )
     if not 0 <= args.simulated <= 524288 or (args.simulated and not args.longevity):
         parser.error("--simulated requires --longevity and at most 524,288 extra uses")
     if args.longevity:

@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <regex>
+#include <string_view>
 
 #include <gaia/json_utils.h>
 
@@ -226,14 +227,135 @@ enum Tactic {
     StableOrder = 16, LinearScan = 32, Contracts = 64, Recheck = 128
 };
 
+std::string sourceExtension(const json& file) {
+    if (!file.contains("path") || !file["path"].is_string()) return {};
+    const auto& path = file["path"].get_ref<const std::string&>();
+    const auto dot = path.find_last_of('.');
+    if (dot == path.npos || path.size() - dot > 7) return {};
+    return lower(path.substr(dot));
+}
+
+bool pythonSource(const std::string& ext) {
+    return ext == ".py" || ext == ".pyw" || ext == ".pyi";
+}
+
+bool javascriptSource(const std::string& ext) {
+    static const std::set<std::string> script{".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"};
+    return script.count(ext) != 0;
+}
+
+// Skip common strings, comments and preprocessor lines. These bounded
+// hints help the model review code. They cannot establish correctness.
+std::string reviewCode(const std::string& ext, const std::string& text, bool embedded = false) {
+    if (text.size() > 65536) return {};
+    const bool python = pythonSource(ext);
+    static const std::set<std::string> cLike{
+        ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cs", ".go", ".java", ".kt",
+        ".rs", ".swift"};
+    const bool script = javascriptSource(ext);
+    if (!python && !script && !cLike.count(ext)) return {};
+    static const std::set<std::string> directives{".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cs"};
+    const auto preprocessor = [&](size_t i) {
+        if (!directives.count(ext)) return false;
+        while (i && (text[i - 1] == ' ' || text[i - 1] == '\t')) --i;
+        return !i || text[i - 1] == '\n';
+    };
+    const auto startsRegex = [&](size_t i) {
+        if (!i) return true;
+        const auto prev = text.find_last_not_of(" \t", i - 1);
+        return prev == text.npos || std::string_view("(=,:![?").find(text[prev]) != std::string_view::npos;
+    };
+    auto code = text;
+    for (size_t i = 0; i < text.size();) {
+        const char ch = text[i];
+        size_t end;
+        if ((ch == '#' && (python || preprocessor(i))) || (!python && text.compare(i, 2, "//") == 0)) {
+            end = text.find('\n', i);
+        } else if (!python && text.compare(i, 2, "/*") == 0) {
+            end = text.find("*/", i + 2);
+            if (end != text.npos) end += 2;
+        } else if (script && ch == '/' && startsRegex(i)) {
+            // A regular expression can include quotes and slashes in a
+            // character class. Handle typical assignments and calls.
+            bool group = false;
+            end = i + 1;
+            while (end < text.size() && text[end] != '\n') {
+                const auto c = text[end++];
+                if (c == '\\') ++end;
+                else if (c == '[') group = true;
+                else if (c == ']') group = false;
+                else if (c == '/' && !group) break;
+            }
+        } else if (ch == '"' || ch == '\'' || ch == '`') {
+            const size_t width = python && i + 2 < text.size() && text[i + 1] == ch && text[i + 2] == ch ? 3 : 1;
+            const auto delimiter = text.substr(i, width);
+            end = i + width;
+            while (end < text.size()) {
+                if (script && ch != '`' && text[end] == '\n') break;
+                if (text[end] == '\\') end += 2;
+                else if (text.compare(end, width, delimiter) == 0) {
+                    end += width;
+                    break;
+                } else ++end;
+            }
+        } else {
+            ++i;
+            continue;
+        }
+        end = (std::min)(end, code.size());
+        std::fill(code.begin() + i, code.begin() + end, ' ');
+        // Simple f-strings and template strings can contain real calls.
+        // Look inside one level only. Never evaluate the expression.
+        const bool formatted = python && i && (ch == '"' || ch == '\'') &&
+                               (text[i - 1] == 'f' || text[i - 1] == 'F');
+        if (!embedded && (formatted || (script && ch == '`'))) {
+            const auto literal = text.substr(i, end - i);
+            for (auto pos = literal.find('{'); pos != literal.npos; pos = literal.find('{', pos + 1)) {
+                if (script && (!pos || literal[pos - 1] != '$' || (pos >= 2 && literal[pos - 2] == '\\')))
+                    continue;
+                if (python && pos + 1 < literal.size() && literal[pos + 1] == '{') {
+                    ++pos;
+                    continue;
+                }
+                const auto stop = literal.find('}', pos + 1);
+                if (stop == literal.npos) break;
+                const auto expr = literal.substr(pos + 1, stop - pos - 1);
+                code.replace(i + pos + 1, expr.size(), reviewCode(ext, expr, true));
+                pos = stop;
+            }
+        }
+        i = end;
+    }
+    return code;
+}
+
+bool hasComparison(const std::string& code, bool python) {
+    for (auto i = code.find_first_of("<>"); i != code.npos; i = code.find_first_of("<>", i + 1)) {
+        const char left = i ? code[i - 1] : ' ', right = i + 1 < code.size() ? code[i + 1] : ' ';
+        if (left == '-' || left == '=' || left == '<' || left == '>' || right == '<' || right == '>') continue;
+        // Avoid reading a tag, closing slash or generic type as a boundary.
+        if (python || right == '=' || (right >= '0' && right <= '9')) return true;
+        if ((left == ' ' || left == '\t') && (right == ' ' || right == '\t')) {
+            const auto prev = code.find_last_not_of(" \t", i - 1);
+            const auto next = code.find_first_not_of(" \t", i + 1);
+            if (prev != code.npos && next != code.npos && code[prev] != '/' &&
+                code[next] != '/' && code[next] != '{') return true;
+        }
+    }
+    return false;
+}
+
 // Infer reusable review questions from the *difference* between before and
 // after. No identifiers, snippets, paths or tool results are carried forward.
 int codePattern(const json& args) {
     if (!args.contains("old_string") || !args["old_string"].is_string() ||
         !args.contains("new_string") || !args["new_string"].is_string()) return 0;
-    const auto& before = args["old_string"].get_ref<const std::string&>();
-    const auto& after = args["new_string"].get_ref<const std::string&>();
-    if (before.size() + after.size() > 32768) return 0;
+    const auto& oldText = args["old_string"].get_ref<const std::string&>();
+    const auto& newText = args["new_string"].get_ref<const std::string&>();
+    if (oldText.size() + newText.size() > 32768) return 0;
+    const auto ext = sourceExtension(args);
+    const auto before = reviewCode(ext, oldText);
+    const auto after = reviewCode(ext, newText);
     int flags = ExactEdit;
     const auto changed = [&](const std::string& s) {
         return (before.find(s) == before.npos) != (after.find(s) == after.npos);
@@ -281,14 +403,23 @@ bool testPath(const json& args) {
            path.find("/tests/") != path.npos;
 }
 
-std::string specificHint(int tactics, const std::string& source) {
-    if ((tactics & Missing) && (source.find(" or ") != source.npos || source.find("||") != source.npos))
+std::string specificHint(int tactics, const json& file) {
+    if (!(tactics & (Missing | Boundaries | StableOrder | LinearScan))) return {};
+    const auto ext = sourceExtension(file);
+    const auto source = reviewCode(ext, file.at("content").get_ref<const std::string&>());
+    if (source.empty()) return {};
+    static const std::regex fallback(R"(\bor\b|\|\|)");
+    static const std::regex sortCall(R"(\b(?:sorted|sort|toSorted)\s{0,8}\()");
+    static const std::regex loop(R"(\bfor\b)");
+    static const std::regex jsLoop(R"(\bfor(?:\s{1,8}await)?\s{0,8}\()");
+    if ((tactics & Missing) && (javascriptSource(ext) ? source.find("||") != source.npos
+                                                      : std::regex_search(source, fallback)))
         return "Check missing values separately from zero, false or an empty string.";
-    if ((tactics & Boundaries) && source.find_first_of("<>") != source.npos)
+    if ((tactics & Boundaries) && hasComparison(source, pythonSource(ext)))
         return "Trace equality and one value on either side of each boundary.";
-    if ((tactics & StableOrder) && source.find("sort") != source.npos)
+    if ((tactics & StableOrder) && std::regex_search(source, sortCall))
         return "Check equal keys, tie-breaking and preservation of input order.";
-    if ((tactics & LinearScan) && source.find("for ") != source.npos)
+    if ((tactics & LinearScan) && std::regex_search(source, javascriptSource(ext) ? jsLoop : loop))
         return "Check nested scans. Consider a keyed index while preserving duplicates and order.";
     return {};
 }
@@ -623,7 +754,7 @@ void GaiaAgent::adviseRoutine(const std::string& name, json& result) {
     if (t.event != "matched" || t.advised || name != "file_read" ||
         !result.contains("content") || !result["content"].is_string() || result.contains("error") ||
         !routineLive() || hasTurnMaterial()) return;
-    const auto hint = specificHint(t.prior.state.value("tactics", 0), result["content"].get_ref<const std::string&>());
+    const auto hint = specificHint(t.prior.state.value("tactics", 0), result);
     if (!hint.empty()) {
         result["review_check"] = hint;
         t.advised = true;

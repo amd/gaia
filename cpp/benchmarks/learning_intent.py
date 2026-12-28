@@ -66,8 +66,8 @@ def example(folder, kind, variant):
     return question, actions, limit
 
 
-def demonstrate(agent, project, capture, kind, variant):
-    question, actions, limit = example(project, kind, variant)
+def demonstrate(agent, project, capture, kind, variant, *, scenario=None):
+    question, actions, limit = scenario or example(project, kind, variant)
     remaining = list(actions)
 
     def respond(messages):

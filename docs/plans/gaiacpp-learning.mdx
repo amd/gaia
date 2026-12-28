@@ -305,6 +305,24 @@ sorts was 61 ms before and 67 ms after. Recounting existing links takes
 place during inspection and named removal. Normal task selection still
 looks up one method.
 
+**What happens when you have a lot of history?** New libraries allow
+one feedback link per chat, even if an earlier answer arrives late.
+For at least 256 links per skill, Gaia counts them using the database
+index and adds any distinct teaching or recent chats without a link.
+With fewer links it looks up those messages directly. That avoids walking
+thousands of messages in a few long chats. The cutoff changes the work
+needed to count. It does not change the definition of durability. An
+older library can have duplicate links, so Gaia counts distinct chats
+explicitly and leaves that library intact.
+
+With 1,016,284 links in short chats, the median of five scripted ranking
+requests fell from 2,492 to 116 ms. The test created 496 practice chats
+through Gaia and added 1,015,808 pairs of messages and their links in
+SQLite. When 59 of the 496 original chats each had 8,192 earlier turns,
+the first optimization took 233 ms. Switching how we count took
+52 ms. Combining those long chats with 127,452 total links took
+258 ms. These are local inspection costs, separate from model time.
+
 Ask “Rank my skills by reliability” or “Rank my skills by frequency.”
 Each page contains up to twelve entries. The inspection tool also accepts
 `durability`, `usefulness` or `overall` and returns a position for the
@@ -418,6 +436,31 @@ verify the fix”, then replayed 77 original AI PC requests. Both hints
 reached the responder on 29 of 29 coding prompts, up from three. Neither
 leaked into any of 48 other prompts, down from two mistakes. This checks
 the wording alone. It loads no task files and awards no task credit.
+
+### How can a lesson help in the middle of an edit?
+
+**A code check travels with the file it concerns.** If a past fix stopped
+a missing price from being confused with zero, Gaia can attach a short
+reminder to the next relevant read. The word “or” in a guide should not
+consume it. The JavaScript expression `price || 10` is a better occasion.
+A check is a question to investigate. It cannot establish that a line is wrong.
+
+Gaia compares the old and new text of successful edits. It keeps a small
+set of categories for boundaries, missing values, stable order and repeated
+scans. The saved method contains no patch or variable names. On a subsequent
+read it inspects up to 64 KiB of recognized source, ignores common comments
+and quoted text and looks inside simple formatted strings. It adds at most
+one matching question to a file result. This leaves the main system prompt
+unchanged. It is a limited pattern check. Nested strings and uncommon syntax
+can still fool it.
+
+We refined the check on GAIA. Two outside projects supplied 2,744 further
+cases over 419 files. The [pytest source](https://github.com/pytest-dev/pytest/tree/7e39deb2c29710126057a64899e0770f433b6822)
+provided 1,304 cases and [Playwright](https://github.com/microsoft/playwright/tree/854ed017757ddb4c8f064fbc8360e1f6e2c8921e)
+provided 1,440. Correct placement or silence rose from 1,310 to 2,741,
+with two lost successes. Reminder text fell 41.8%. The test uses Python
+and Babel to label the code and a scripted responder to request the files.
+It does not measure bug fixes or live model speed.
 
 ### What if Gaia remembers the opposite?
 
@@ -644,6 +687,7 @@ paired trials and records the executable digest.
 | Does an abandoned change consume an undo? | Run `learning_interruptions.py BINARY --rounds 6 --output interruptions.jsonl`. Check both preferences before and after undo in each recovered copy, database integrity and expiry of unfinished entries. |
 | When is a tool name just part of a quotation? | From a full checkout, run `learning_subjects.py gaia titles.txt` or use `learning_subjects.py upstream other.txt` for six pinned public histories through the GitHub CLI. Then run `learning_references.py BINARY --subjects titles.txt --cohort first --output first.jsonl` and repeat with `second` and a separate output. Run both cohorts on each file. GAIA first is the development set. The three other groups use fresh titles. |
 | When does a coding reminder belong? | Run `learning_intent.py BINARY --source AI_PC_EVALS --noise-rounds 12 --output coding-intent.jsonl`. This inspects the first request on 197 inputs and checks four learned methods before and after 1,200 unrelated requests. |
+| Is the reminder attached to source code or prose? | Run `learning_checks.py BINARY --archive files.tar --holdout --samples 200 --output checks.jsonl` from `cpp/benchmarks`. Create the tar with `git archive` at the linked pytest revision for `:(glob)src/**/*.py`, `:(glob)testing/**/*.py` and `:(glob)**/*.md`. For Playwright, use the same documentation pattern with `:(glob)packages/**/*.ts` and `:(glob)packages/**/*.tsx`. Add `--typescript` with Node and the installed Agent UI dependencies. We used Python 3.14.4 and Node 22.18.0. Other parser versions can change the sample. This tool reads archived text and never imports it. |
 | Do corrections survive an old conversation, a new session and undo? | Run `learning_dialogue.py BINARY --data PUBLIC_DATA --depth 7 --rounds 4 --withdrawals --output dialogue.jsonl` with data from `learning_public_data.py`. Each of 192 projects starts three native processes. Only the note added to the current message counts. |
 | Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |
 | What if 14 preferences compete? | Run `learning_lifetime.py BINARY --rounds 14 --workspaces 8 --cycles 1 --restart 17 --crowded initial --output first.jsonl`. Repeat separately with `--crowded alternate`. Use one round for `--commands` or `--public-requests REPOSITORY` in place of `--crowded initial`. |
@@ -654,6 +698,7 @@ paired trials and records the executable digest.
 | What if all 512 places are full? | Run `learning_library.py BINARY --projects 1 --practiced 540 --noise 1024 --output filled.jsonl`. Repeat with `--frequent` and a fresh output file to revisit each of the ten oldest tools two extra times before adding 540 more. |
 | Does a skill used in thousands of chats look new? | Run `learning_library.py BINARY --longevity 4096 --output ranking.jsonl`. Five different skills have successively half as many supporting chats. The test verifies the counts after restart, all five ranking orders and database integrity. |
 | How much does ranking a very long history cost? | With `learning_library.py`, pass `--longevity 256 --simulated 524288` and a fresh output path. This adds 1,015,808 simulated uses to 496 actual practice turns. The first five rankings after restart measure lookup performance. The seeded rows exercise retrieval only. |
+| Can long threads slow down a ranking? | Use `learning_library.py BINARY --longevity 256 --thread-turns 8192 --output deep.jsonl`. Add `--simulated 65536` for long and short threads together. Use `--source-binary OLD_BINARY` to build the profile on a previous release and inspect it after upgrading. Earlier messages are seeded on disk. |
 | Do summary requests transfer without opening unrelated files? | Run `learning_projection.py BINARY --data PUBLIC_DATA --whole-files --output reads.jsonl` and inspect the first call for exact content, including the 18 requests that should prepare nothing. |
 | Can a shorter summary still support the answer? | Run `learning_projection.py BINARY --data PUBLIC_DATA --output flights.jsonl`. Use the directory from `learning_public_data.py`. A scripted responder captures twelve complete tables and a missing-value control. Count only the returned tool text when comparing projections. |
 | Can frequent corrections overwhelm old choices? | Add `--mixed --rounds 200 --workspaces 64 --restart 37 --cycles 48` to `learning_lifetime.py BINARY --output heavy.jsonl` for the 12,199-chat replay. |

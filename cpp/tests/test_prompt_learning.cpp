@@ -745,6 +745,66 @@ TEST(LearningRoutine, OnlyEditsToTestsTeachTheTestWritingSkill) {
     }
 }
 
+TEST(LearningRoutine, AReviewCheckWaitsForTheSourceInsteadOfMatchingProseAndTypeHints) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    for (int i = 0; i < 2; ++i) {
+        const auto file = "case" + std::to_string(i) + ".py";
+        const auto id = "teach" + std::to_string(i);
+        const auto query = "Fix the bug in " + file + ".";
+        std::ofstream(file) << "valid = n > 0\n";
+        auto agent = x.agent(id);
+        agent->setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        x.mock.pushResponse(requestTool("file_read", {{"path", file}}));
+        x.mock.pushResponse(requestTool("file_edit", {{"path", file}, {"old_string", "n > 0"},
+                                                      {"new_string", "n is not None and n >= 0"}}));
+        x.mock.pushResponse(answer("Updated."));
+        const auto reply = agent->processQuery(query);
+        ASSERT_EQ(reply.at("status"), "success");
+        agent->rememberTurn(id, query, reply.at("result"), {{"steps", 3}, {"tokens", 180}, {"elapsed", 4}});
+        ASSERT_EQ(agent->routineStats().value("event", ""), i ? "created" : "observed");
+    }
+    x.config.maxSteps = 7;  // Six separate reads followed by the final answer.
+    std::ofstream("notes.md") << "<div>Can x > y?</div>\n";
+    std::ofstream("helper.py") << "def name(x) -> str:\n    \"\"\"x >= 10\"\"\"\n"
+                                  "    return f'{{a > b}} {x}'  # use x < y instead\n";
+    std::ofstream("types.ts") << "/* score > 4 */ const f = (x: number) => x >> 1; // threshold < 3\n";
+    std::ofstream("row.tsx") << "function title(): Pick<T, 'title'> { return <Row />; }\n"
+                                "const row = (x: Record<string, string> | null) => <Row data={x} />;\n";
+    std::ofstream("score.h") << "  #include <vector>\n\t#include <algorithm>\n";
+    std::ofstream("score.py") << "def label(n,minimum):\n    return f'passed={n<minimum}'\n";
+    auto agent = x.agent("probe");
+    const auto start = x.mock.receivedBodies().size();
+    for (const auto* file : {"notes.md", "helper.py", "types.ts", "score.h", "row.tsx", "score.py"})
+        x.mock.pushResponse(requestTool("file_read", {{"path", file}}));
+    x.mock.pushResponse(answer("Read the files."));
+    ASSERT_EQ(agent->processQuery("Fix the scoring bug in score.py.").at("status"), "success");
+    const auto bodies = x.mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), start + 7);
+    for (size_t i = start; i < bodies.size(); ++i) {
+        const auto messages = json::parse(bodies[i]).at("messages").dump();
+        EXPECT_EQ(messages.find("Trace equality") != std::string::npos, i == start + 6) << i - start;
+    }
+    std::ofstream("bucket.ts") << "class Bucket { #count = 0; full() { return `full=${this.#count >= 10}`; } }\n";
+    auto again = x.agent("private-field");
+    x.mock.pushResponse(requestTool("file_read", {{"path", "bucket.ts"}}));
+    x.mock.pushResponse(answer("Checked."));
+    ASSERT_EQ(again->processQuery("Fix the bug in bucket.ts.").at("status"), "success");
+    EXPECT_NE(x.mock.receivedBodies().back().find("Trace equality"), std::string::npos);
+
+    std::ofstream("title.tsx") << "const title = <header>Look for a file or sort the table before saving.</header>;\n";
+    std::ofstream("amount.js") << "const quotes = /['`\\/]/g; function read(x) { return x || 7; }\n";
+    auto fallback = x.agent("default-value");
+    x.mock.pushResponse(requestTool("file_read", {{"path", "title.tsx"}}));
+    x.mock.pushResponse(requestTool("file_read", {{"path", "amount.js"}}));
+    x.mock.pushResponse(answer("Checked."));
+    ASSERT_EQ(fallback->processQuery("Fix the bug in amount.js.").at("status"), "success");
+    const auto reads = x.mock.receivedBodies();
+    ASSERT_GE(reads.size(), 3u);
+    EXPECT_EQ(reads[reads.size() - 2].find("Check missing values"), std::string::npos);
+    EXPECT_NE(reads.back().find("Check missing values"), std::string::npos);
+}
+
 TEST(LearningRoutine, CommandTimeoutTeachesOnlyAShortLivedVerificationReminder) {
     LiveAgent x;
     x.options.autoSkills = true;
@@ -2091,10 +2151,14 @@ TEST(LearningRoutine, DurabilityCountsIndependentChatsBeyondEightReceiptsWithout
     EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 1);
     record("elsewhere", "unrelated", true);
     record("elsewhere", "one", false);
-    for (int i = 0; i < 64; ++i) record("project", "chat" + std::to_string(i), false);
+    // Cross the lookup threshold in both directions. Count the returning
+    // chat and the original teacher only once, even at exactly 256 links.
+    for (int i = 0; i < 255; ++i) record("project", "chat" + std::to_string(i), false);
+    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 256);
     for (int i = 0; i < 16; ++i) record("project", "returning", false);
+    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 257);
     record("project", "first", false);
-    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 66);
+    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 257);
     EXPECT_EQ(db.listRoutines("elsewhere", 0).at(0).at("sessions"), 2);
     Database writer(s.home.memory());
     auto count = writer.prepare("SELECT COUNT(*) FROM gaiacpp_routines WHERE scope='project'");
@@ -2105,11 +2169,38 @@ TEST(LearningRoutine, DurabilityCountsIndependentChatsBeyondEightReceiptsWithout
     // should leave a vote behind or destroy the other chats' evidence.
     writer.execute("DELETE FROM conversations WHERE session_id='chat4'");
     writer.execute("INSERT INTO deleted_sessions VALUES('chat12','now')");
-    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 64);
+    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 255);
     EXPECT_TRUE(db.rejectLastRoutine("project", "chat1", 0));
     EXPECT_TRUE(db.listRoutines("project", 0).empty());
     record("project", "replacement", true);
     EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 1);
+}
+
+TEST(LearningRoutine, OutOfOrderFeedbackCannotInflateSupportEvenOnAnOlderLibrary) {
+    for (const bool legacy : {false, true}) {
+        Study s;
+        auto& db = s.store;
+        const auto origin = db.storeExperiencedTurn("first", "user", "ask", std::nullopt);
+        const auto answer = db.storeExperiencedTurn("first", "assistant", "answer", std::nullopt);
+        ASSERT_TRUE(db.saveRoutine("project", "export", 0, "first", origin, answer, 0, {{"revision", 1}}, true));
+        const auto old = db.storeExperiencedTurn("busy", "user", "early", std::nullopt);
+        const auto early = db.storeExperiencedTurn("busy", "assistant", "done", std::nullopt);
+        const auto recent = db.storeExperiencedTurn("busy", "user", "new", std::nullopt);
+        const auto latest = db.storeExperiencedTurn("busy", "assistant", "done", std::nullopt);
+        auto save = [&](std::int64_t request, std::int64_t reply) {
+            const auto head = db.routine("project", "export", 0).id;
+            return db.saveRoutine("project", "export", head, "busy", request, reply, 0, {{"revision", 1}}, false);
+        };
+        ASSERT_TRUE(save(recent, latest));
+        Database other(s.home.memory());
+        if (legacy) other.execute("DROP TRIGGER routine_link_once_per_chat");
+        ASSERT_TRUE(save(old, early));
+        EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 2);
+        auto q = other.prepare("SELECT COUNT(*),MAX(request) FROM gaiacpp_routine_links");
+        ASSERT_TRUE(q.step());
+        EXPECT_EQ(q.columnInt(0), legacy ? 2 : 1);
+        EXPECT_EQ(q.columnInt64(1), recent);
+    }
 }
 
 TEST(LearningRoutine, OldSessionFeedbackStillWithdrawsTheSameRevisionAfterHeavyUse) {

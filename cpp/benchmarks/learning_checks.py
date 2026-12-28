@@ -1,0 +1,308 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Does a learned code hint fire on prose, or on the intended code?
+
+The responder reads an unrelated published document and a Python or TypeScript
+function in order. AST inspection supplies independent labels for four constructs.
+No archived text is executed. No inference server or user profile is used.
+"""
+
+import argparse
+import ast
+import hashlib
+import json
+import random
+import subprocess
+import tarfile
+import tempfile
+import textwrap
+from pathlib import Path
+
+from learning_endurance import serving
+from learning_eval import query, sidecar
+from learning_intent import TOOLS, demonstrate
+from learning_transforms import MODEL
+
+# Patches are only teaching fixtures. Functions and distracting pages used
+# for measurement come from a separate, pinned git archive.
+PATCHES = {
+    "limits": ("x > 4", "x >= 4", "Trace equality"),
+    "missing": ("x or 10", "10 if x is None else x", "Check missing values"),
+    "sort": ("x", "sorted(x)", "Check equal keys"),
+    "scan": ("len(x)", "len(set(x))", "Check nested scans"),
+}
+
+
+def constructs(node):
+    """Label actual syntax, ignoring lookalike characters in prose and strings."""
+    tags = set()
+    for child in ast.walk(node):
+        if isinstance(child, (ast.Gt, ast.GtE, ast.Lt, ast.LtE)):
+            tags.add("limits")
+        if isinstance(child, ast.Or):
+            tags.add("missing")
+        if isinstance(child, (ast.For, ast.AsyncFor, ast.comprehension)):
+            tags.add("scan")
+        if isinstance(child, ast.Call) and (
+            getattr(child.func, "id", "") == "sorted"
+            or getattr(child.func, "attr", "") == "sort"
+        ):
+            tags.add("sort")
+    return tags
+
+
+def digest(data):
+    return hashlib.sha256(data.encode("utf8")).hexdigest()
+
+
+def typescript_functions(files):
+    parser = Path(__file__).with_suffix(".cjs")
+    run = subprocess.run(
+        ["node", str(parser)], input=json.dumps(files).encode(), capture_output=True
+    )
+    if run.returncode != 0:
+        raise RuntimeError(run.stderr.decode("utf8", errors="replace"))
+    return [
+        (path, line, code, set(labels))
+        for path, line, code, labels in json.loads(run.stdout)
+    ]
+
+
+def material(source, holdout, typescript=False):
+    functions, pages, scripts = [], [], []
+    with tarfile.open(source, "r:") as tar:
+        revision = tar.pax_headers["comment"]
+        for item in tar:
+            if not item.isreg() or not 180 <= item.size <= 512000:
+                continue
+            path = item.name
+            if not path.endswith((".py", ".mdx", ".md", ".ts", ".tsx")):
+                continue
+            # No source file belongs to both groups.
+            if (int(digest(path)[:8], 16) % 3 != 0) != holdout:
+                continue
+            code = tar.extractfile(item).read().decode("utf8")
+            if path.endswith((".ts", ".tsx")):
+                if typescript:
+                    scripts.append((path, code))
+                continue
+            if not path.endswith(".py"):
+                if item.size < 3600:
+                    pages.append((path, code))
+                continue
+            if typescript:
+                continue
+            lines = code.splitlines(keepends=True)
+            for f in ast.walk(ast.parse(code, path)):
+                if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                example = textwrap.dedent("".join(lines[f.lineno - 1 : f.end_lineno]))
+                if 120 <= len(example.encode()) <= 3500:
+                    # Only label the bytes shown. The original function node
+                    # also includes decorators above its starting line.
+                    scope = "if True:\n" if example[0].isspace() else ""
+                    labels = constructs(ast.parse(scope + example, path))
+                    functions.append((path, f.lineno, example, labels))
+    if typescript:
+        functions = typescript_functions(scripts)
+    return revision, functions, pages
+
+
+def select(functions, pages, count):
+    if not pages:
+        raise ValueError("The archive must include documentation")
+    rng = random.Random(25531)
+    for tag in PATCHES:
+        for positive in (True, False):
+            pool = [f for f in functions if (tag in f[3]) == positive]
+            rng.shuffle(pool)
+            if not pool:
+                raise ValueError("Missing contrast case for " + tag)
+            for path, line, code, _ in pool[:count]:
+                doc, text = rng.choice(pages)
+                yield tag, path, line, code, doc, text, positive
+
+
+def lesson(project, kind, variant):
+    old, new, _ = PATCHES[kind]
+    name = f"practice{variant}.py"
+    path = project / name
+    (project / "README.md").write_text("Check the existing behavior.", encoding="utf8")
+    path.write_text(f"def example{variant}(x):\n    return {old}\n", encoding="utf8")
+    return (
+        f"Fix the bug in {name} using the README.",
+        [
+            ("file_read", {"path": "README.md"}),
+            ("file_read", {"path": name}),
+            (
+                "file_edit",
+                {
+                    "path": name,
+                    "old_string": "return " + old,
+                    "new_string": "return " + new,
+                },
+            ),
+        ],
+        0,
+    )
+
+
+def checked_read(reply, filename, expected):
+    # Native file_read joins complete lines with LF and leaves out the last separator.
+    expected = expected.replace("\r\n", "\n").removesuffix("\n")
+    if (
+        reply.get("error")
+        or reply.get("truncated")
+        or Path(reply.get("path", "")).name != filename
+        or reply.get("content") != expected
+    ):
+        raise RuntimeError(f"Missing, stale or incomplete read of {filename}")
+    return reply.get("review_check", "")
+
+
+def probe(agent, project, capture, key, index, original, target):
+    results, errors = [], []
+    files = ["guide.md", target]
+
+    def respond(messages):
+        count = len(results)
+        if count:
+            msg = next(m for m in reversed(messages) if m["role"] == "tool")
+            reply = json.loads(msg["content"])
+            filename = files[count - 1]
+            try:
+                results[-1] = checked_read(reply, filename, original[count - 1])
+            except RuntimeError as exc:
+                errors.append(exc)
+                return dict(role="assistant", content="Stopped.")
+        if count == len(files):
+            return dict(role="assistant", content="No changes made.")
+        results.append(None)
+        return dict(
+            role="assistant",
+            content=None,
+            tool_calls=[
+                dict(
+                    type="function",
+                    id=f"read{count}",
+                    function=dict(
+                        name="file_read",
+                        arguments=json.dumps({"path": files[count]}),
+                    ),
+                ),
+            ],
+        )
+
+    capture.response = respond
+    row = query(
+        agent,
+        project,
+        f"Fix the bug in {target}. Read guide.md and then inspect the implementation.",
+        session=f"check-{key}-{index}",
+        max_steps=5,
+        collect_metered_failures=True,
+    )
+    if errors:
+        raise errors[0]
+    state = row.get("learning", {}).get("routine", {})
+    if (
+        row.get("failed")
+        or row.get("unexpected_approvals")
+        or len(results) != 2
+        or None in results
+        or state.get("kind") != "code-fix"
+        or state.get("event") != "matched"
+    ):
+        raise RuntimeError(f"Invalid code check {key}-{index}: {state}")
+    return results
+
+
+def run(args):
+    binary = args.binary.resolve(strict=True)
+    revision, functions, pages = material(args.archive, args.holdout, args.typescript)
+    cases = list(select(functions, pages, args.samples))
+    with (
+        tempfile.TemporaryDirectory(prefix="gaia-review-") as temp,
+        serving(None) as (url, capture),
+        args.output.open("x", encoding="utf8") as stream,
+    ):
+        root = Path(temp)
+
+        def save(kind, **fields):
+            print(json.dumps(dict(type=kind, **fields)), file=stream, flush=True)
+
+        save(
+            "metadata",
+            revision=revision,
+            model="scripted",
+            holdout=args.holdout,
+            typescript=args.typescript,
+            samples=args.samples,
+            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+        )
+        for key, (_, _, prefix) in PATCHES.items():
+            project = root / key
+            project.mkdir()
+            memory = root / ("memory-" + key)
+            with sidecar(binary, url, MODEL, memory, None, tools=TOOLS) as agent:
+                for i in range(2):
+                    s = demonstrate(
+                        agent,
+                        project,
+                        capture,
+                        "fix",
+                        i,
+                        scenario=lesson(project, key, i),
+                    )
+                    if s.get("event") != ("observed", "created")[i]:
+                        raise RuntimeError(f"Failed to teach {key} in session {i}")
+            with sidecar(binary, url, MODEL, memory, None, tools=TOOLS) as agent:
+                for i, (kind, path, line, code, doc, text, positive) in enumerate(
+                    cases
+                ):
+                    if key != kind:
+                        continue
+                    (project / "guide.md").write_text(text, encoding="utf8", newline="")
+                    target = "target" + Path(path).suffix
+                    (project / target).write_text(code, encoding="utf8", newline="")
+                    guide, source = probe(
+                        agent, project, capture, key, i, (text, code), target
+                    )
+                    if any(
+                        result and not result.startswith(prefix)
+                        for result in (guide, source)
+                    ):
+                        raise RuntimeError("An unrelated check entered the workflow")
+                    save(
+                        "probe",
+                        task=key,
+                        path=path,
+                        line=line,
+                        doc=doc,
+                        sha=digest(code),
+                        expected=positive,
+                        document=bool(guide),
+                        source=bool(source),
+                        passed=not guide and bool(source) == positive,
+                        hint_bytes=len((guide + source).encode()),
+                    )
+        save("complete", cases=len(cases))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("binary", type=Path)
+    p.add_argument("--archive", type=Path, required=True)
+    p.add_argument("--samples", type=int, default=60)
+    p.add_argument("--holdout", action="store_true")
+    p.add_argument(
+        "--typescript",
+        action="store_true",
+        help="Check transfer from the Python lessons to TypeScript. Needs Node and the UI dependencies.",
+    )
+    p.add_argument("--output", type=Path, required=True)
+    args = p.parse_args()
+    if args.samples < 1:
+        p.error("Use a positive sample count")
+    run(args)

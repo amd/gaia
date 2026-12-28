@@ -173,7 +173,11 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 #stability .q4grid th:first-child{width:22%}
 #stability .q4grid th:nth-child(2){width:29%}
 #stability span.loss{font-weight:700;color:var(--bad)}
-#interruptions .path,#overlap .path,#commit-titles .path{margin-bottom:18px}
+#ranking-cost>p:not(.kicker),#code-hints>p:not(.kicker){max-width:89ch}
+#ranking-cost p+p,#ranking-cost .scroll+p,#code-hints .scroll+p{margin-top:15px}
+#ranking-cost details,#code-hints details{margin-top:15px}
+#code-hints .path>div{align-self:stretch}
+#interruptions .path,#overlap .path,#commit-titles .path,#code-hints .path{margin-bottom:18px}
 @media(max-width:760px){
  #stability .q4grid,#stability .q4grid :is(tbody,tr,td){display:block;width:auto}
  #stability .q4grid thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -494,13 +498,15 @@ draw();
 <tr><td><a href="#overlap">A slow reply reverses a correction</a></td><td class="gain">551 mistakes → 0 in 1,728 checks</td><td>Four chats changed the same project. We checked the choice again after a full restart and after undo.</td></tr>
 <tr><td><a href="#interruptions">An unfinished change takes the next undo</a></td><td class="gain">48 mistakes → 0 in 384 checks</td><td>If a chat closes before a preference is saved, Gaia can clear the unfinished request without losing your last real change.</td></tr>
 <tr><td><a href="#commit-titles">Pasted text triggers the wrong skill</a></td><td class="gain">30.4% → 96.7% correct on 415 fresh titles</td><td>Rewriting a headline did not trigger coding advice. Some wording in older titles still suppressed useful reminders on code tasks.</td></tr>
+<tr><td><a href="#code-hints">A coding reminder appears on the wrong file</a></td><td class="gain">47.7% → 99.9% correct in two other projects</td><td>Gaia stopped spending the reminder on documentation. It missed two sorts and gave one unnecessary reminder on code.</td></tr>
 <tr><td><a href="#field-confusion">A familiar file changes meaning</a></td><td class="gain">72 wrong shortcuts → 0</td><td>Gaia rechecks a suspect shortcut when previously linked columns stop agreeing. A different kind of change can still escape that check.</td></tr>
 <tr><td><a href="#skill-evidence">A well-used skill looks like a new one</a></td><td class="gain">0 of 5 → 5 of 5 counts correct</td><td>All five used to show 12 supporting chats. The ranking now distinguishes 4,096 chats from 256 with no extra history saved.</td></tr>
+<tr><td><a href="#ranking-cost">Counting old uses gets slow</a></td><td class="gain">2,492 ms → 116 ms (95.3% less time)</td><td>With a million links between chats and skills, a new library can count the links directly. Older libraries need to check for duplicates.</td></tr>
 <tr><td><a href="#overflow">New work crowds out useful skills</a></td><td class="gain">480 of 550 available, up from 384</td><td>Recent reuse helps a skill survive. The library holds 512 entries. A missing method means doing the work again.</td></tr>
 <tr><td><a href="#extreme">History fills the prompt or the disk</a></td><td>1 million simulated sessions, <span class="loss">3.76 GB on disk</span></td><td>The longest system message stayed the same size in this run. Chat storage still grows. The profile contained about 523 million tokens of saved text.</td></tr>
 <tr><td><a href="#history-live">The model ignores the right reminder</a></td><td>Live Qwen4 scored <b>35 / 40</b> with long history and <b>30 / 40</b> with a short history</td><td>The longer history gained five successes overall, lost three earlier successes and used <span class="loss">9.2% more tokens</span>. Visible answers began 1.96 seconds later at the median.</td></tr>
 </tbody></table></div>
-<p class="small">These tests ask different questions. The first eight rows check the native memory and tool logic with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
+<p class="small">These tests ask different questions. All rows except the last check memory and tool decisions with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
 </article>
 <p class="kicker">Heavy use · memory and restarts</p>
 <h2>Does a year of work drown out a new instruction?</h2>
@@ -718,6 +724,22 @@ draw();
 <p>These were scripted sessions, each practicing one skill. We exercised all five rankings. Both databases contained 15,882 messages and occupied 3,432,448 bytes. Both peaked at 16,009 system bytes in practice. The five inspection replies grew by eight bytes each to 2,411. Median local inspection took 61 ms before and 67 ms after. A page of results must look up more records as the history grows. These five timings per build are too few to predict the typical wait.</p>
 </details>
 </article>
+<article class="box pad space" id="ranking-cost">
+<p class="kicker">Stress test · many short chats and a few very long ones</p>
+<h3>Will I wait longer for my list of skills?</h3>
+<p class="takeaway"><b>At a million links, asking for the same five skills took 116 ms, down from 2.49 seconds.</b> A first attempt to speed it up made long chats slower. Gaia now chooses how to count based on the number of links for each skill. All five counts matched in each run.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>History used to rank the skills</th><th>Before</th><th>Revised</th><th>Time change</th></tr></thead><tbody>
+<tr><td>127,452 links across short chats</td><td>335 ms</td><td>74 ms</td><td class="gain">−78.0%</td></tr>
+<tr><td>1,016,284 links across short chats</td><td>2,492 ms</td><td>116 ms</td><td class="gain">−95.3%</td></tr>
+<tr><td>59 chats with 8,192 extra turns each<small>First speedup → revised approach</small></td><td>233 ms</td><td>52 ms</td><td class="gain">−77.6%</td></tr>
+</tbody></table></div>
+<p><b>What changed?</b> A link identifies a chat that used the skill. If you ask for a sales total 20 times in one chat, that chat should count once. With a million chats, reading the messages to check for duplicates takes time.</p>
+<p>For a new library, Gaia keeps at most one such link per chat. At 256 links or more for a skill, it counts the links, then adds any other chats from its small set of saved examples and recent uses. Below that cutoff it looks up the linked messages directly. Older libraries may have duplicates, so Gaia looks up each linked chat and counts it once. We measured 321 ms on the older library with 127,452 links and 61 ms on the older long-chat profile. No upgrade rewrites saved messages.</p>
+<details><summary>What these timings include</summary>
+<p>Each build did 496 scripted practice turns. For the largest run, the test inserted 1,015,808 more pairs of user and assistant messages and added their links directly. This database occupied 1.40 GB. The long-chat profile had 966,656 extra messages. It measures the cost of looking up evidence in saved conversations. No one sent those messages to the model in a single request.</p>
+<p>We restarted Gaia and timed one request for each of five ways of sorting the list, including sending the result to a scripted responder. The table shows medians. Combining the long chats with 127,452 links took 258 ms. These small timing samples do not measure ordinary questions or live model speed. The largest history and longest conversations can still cost more together.</p>
+</details>
+</article>
 <article class="box pad space" id="project-swap">
 <p class="kicker">Mix-ups between teams · 312 project replacements</p>
 <h3>What if a new project takes the old project’s address?</h3>
@@ -831,6 +853,28 @@ draw();
 <p>The first revision fixed many coding mistakes but still let saved format preferences into a single headline. The expanded study taught five preferences, including bullets and detail, and demonstrated four coding methods twice. It checked the exact set of preferences and the kind of method offered. The method score groups fixes and features. Of 518 requests to edit words, 369 initially received a coding preference. None did after the change. Of 518 requests to write tests without running them, seven initially received a coding preference and none did afterward.</p>
 <p>Each group replayed across new sessions and full process restarts. No example marker appeared in any probe, and no action preceded the first request to the responder. The longest system message stayed at 16,043 bytes. The total text added after the user question fell by 5.1%. This reduced total request bytes by only 0.16%. It is too small to predict a visible speedup.</p>
 <p>The titles came from public histories of <a href="https://github.com/amd/gaia/commits/e3675c9bdcaaa465773a9e5836de6a131e4cc084">GAIA</a>, <a href="https://github.com/nodejs/node/commits/9f4a64fbfc6ceeace5b06f794530b8af88bafca1">Node.js</a>, <a href="https://github.com/pandas-dev/pandas/commits/e398c4f39b69f77267604d3497d8a5d25175c459">pandas</a>, <a href="https://github.com/pnpm/pnpm/commits/08991043ca02981f4050808795716e2282fe3bf9">pnpm</a>, <a href="https://github.com/pytest-dev/pytest/commits/7e39deb2c29710126057a64899e0770f433b6822">pytest</a>, <a href="https://github.com/astral-sh/uv/commits/26bb5c78b06c26b55bf29f766eeb5ab703ad0f1d">uv</a>, and <a href="https://github.com/microsoft/vscode/commits/97b635a8255ca02a193f0b871d14739430fa1589">VS Code</a>. The four surrounding requests were written for this study. We split GAIA titles by digest before making changes. The 103 development titles are excluded from the 415 fresh titles. The independent projects repeat the request patterns on new, sometimes ambiguous material. The study treats each reference as background. A user may intend it to be a genuine constraint.</p>
+</details>
+</article>
+<article class="box pad space" id="code-hints">
+<p class="kicker">Learning during a task · real code from four projects · controlled responses</p>
+<h3>Can a reminder arrive too early?</h3>
+<p class="takeaway"><b>Gaia sometimes used its one coding reminder on a sentence in the manual.</b> On 2,744 new checks from two outside projects, correct placement or silence rose from 1,310 to 2,741. The reminders themselves used 41.8% fewer bytes. We measured where the advice appeared, separately from whether a model could fix a bug.</p>
+<div class="path" aria-label="Why the same word can call for different behavior">
+<div><h3>Learn from edits</h3><p>Gaia has twice fixed code that treated zero as a missing price. Gaia can remember the question to check, without copying either patch.</p></div><span aria-hidden="true">→</span>
+<div><h3>Read a guide</h3><p>“Look for the quantity or price.” The word “or” is ordinary English. The reminder used to arrive here.</p></div><span aria-hidden="true">→</span>
+<div><h3>Read the code</h3><p>In JavaScript, <code>price || 10</code> replaces a zero with 10. This is where the check for missing values belongs.</p></div><span aria-hidden="true">→</span>
+<div><h3>Leave room for the task</h3><p>Gaia adds at most one short code check to a file result. If it sees no relevant operation, it can stay silent.</p></div>
+</div>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Where the code came from</th><th>Before</th><th>Revised</th><th>Accuracy change</th><th>Reminder bytes</th></tr></thead><tbody>
+<tr><td>GAIA · Python</td><td>653 / 1,280</td><td class="gain">1,280 / 1,280</td><td class="gain">+49.0 points</td><td class="gain">−34.9%</td></tr>
+<tr><td>GAIA · TypeScript and JSX</td><td>572 / 1,153</td><td class="gain">1,153 / 1,153</td><td class="gain">+50.4 points</td><td class="gain">−36.7%</td></tr>
+<tr><td>pytest · Python</td><td>659 / 1,304</td><td class="gain">1,304 / 1,304</td><td class="gain">+49.5 points</td><td class="gain">−44.2%</td></tr>
+<tr><td>Playwright · TypeScript and JSX</td><td>651 / 1,440</td><td class="gain">1,437 / 1,440</td><td class="gain">+54.6 points</td><td class="gain">−39.8%</td></tr>
+</tbody></table></div>
+<p><b>What transferred?</b> We used GAIA while developing the check. Seven TypeScript errors in its larger sample led to another change, so those results include retesting. We then tested the unchanged approach on <a href="https://github.com/pytest-dev/pytest/tree/7e39deb2c29710126057a64899e0770f433b6822">pytest</a> and <a href="https://github.com/microsoft/playwright/tree/854ed017757ddb4c8f064fbc8360e1f6e2c8921e">Playwright</a>. Across 419 files it gained 1,433 correct decisions, lost two and still got one other case wrong. The lost cases both sorted values inside a string that contained another formatted string.</p>
+<details><summary>Which decisions did the test actually check?</summary>
+<p>The native agent practiced one method twice, saved it and restarted. Each test opened an unrelated public document, then a real function. We checked both reads against their original text. A separate program used Python or Babel to identify comparisons, choices of a fallback value, sorting calls or loops. A correct response waited for the relevant operation or stayed quiet when it was absent. None of the sampled functions ran.</p>
+<p>The outside set contained 2,419 distinct function texts. A function can support more than one test. Reminders on the documents fell from 1,232 to zero. Total reminder text fell from 137,872 to 80,180 bytes. These are separate projects for each lesson. Recognizing a loop does not establish that it is slow, or that it matters more than a different issue in the same function.</p>
 </details>
 </article>
 <article class="box pad space" id="coding-advice">
