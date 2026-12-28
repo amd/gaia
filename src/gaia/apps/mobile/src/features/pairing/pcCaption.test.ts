@@ -41,11 +41,11 @@ describe('pcCaption', () => {
         expect(caption(b, [a, b])).toBe('Paired Nov 10, 2020');
     });
 
-    it('wraps the date in a first-strong isolate in both halves of the Arabic caption', () => {
+    it('wraps the date in a right-to-left isolate around its first-strong one in both halves of the Arabic caption', () => {
         const a = pc('a', 4243, '2020-11-10T09:00:00');
         const text = pcCaption(a, [a], translator('ar'));
-        expect(text.match(/\u2068\u2068[^\u2068\u2069]*\u2069\u2069/g)).toHaveLength(2);
-        expect(text).toContain('\u2068\u2068Nov\u00A010,\u00A02020\u2069\u2069');
+        expect(text.match(/\u2067\u2068[^\u2067\u2068\u2069]*\u2069\u2069/g)).toHaveLength(2);
+        expect(text).toContain('\u2067\u2068Nov\u00A010,\u00A02020\u2069\u2069');
     });
 
     it('writes the Arabic half in Arabic and its English gloss with the English date', () => {

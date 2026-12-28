@@ -27,7 +27,7 @@ export function pcCaption(pc: PairedPc, all: PairedPc[], t: Translate): string {
     const address = isolate(homeAddress(pc), 'ltr');
     if (!pc.pairedAt || Number.isNaN(Date.parse(pc.pairedAt))) return address;
     const paired = t.compose((say, code) => {
-        // compose's `say` wraps the date in a first-strong isolate, so each half keeps it whole.
+        // compose's `say` wraps the already-isolated date in a right-to-left isolate, so each half keeps it whole.
         return say('mobileApp.pairing.pcs.pairedOn', { date: keepTogether(formatDate(pc.pairedAt!, dateLocale(translator(code)))) });
     });
     const sameDay = all.some((o) => o.id !== pc.id && o.pairedAt && !Number.isNaN(Date.parse(o.pairedAt)) && dayKey(o.pairedAt) === dayKey(pc.pairedAt!));
