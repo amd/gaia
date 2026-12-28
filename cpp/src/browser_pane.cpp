@@ -273,7 +273,8 @@ constexpr const char* kSnapshotJs = R"JS(
   // What a page is known by must not change with where it is scrolled to.
   const known = found.slice(0, 10 * maxElements).map(({ el, name }) =>
     name + '\t' + (el.type === 'password' ? '' : clean(String(el.value ?? ''))) + (el.checked || el.getAttribute('aria-checked') === 'true' ? 'x' : ''));
-  // What tells one of several same-named controls from the rest, or '' when nothing on the page surely does.
+)JS"  // MSVC allows 16 KB in one piece.
+R"JS(  // What tells one of several same-named controls from the rest, or '' when nothing on the page surely does.
   const ROW = 'tr,li,article,[role=row],[role=listitem]';
   const contextOf = ({ el, role, name, same }) => {
     if (same.length < 2) return '';
