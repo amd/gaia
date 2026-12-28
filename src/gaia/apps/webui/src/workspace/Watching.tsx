@@ -1,0 +1,184 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { useState } from 'react';
+import { ArrowUpRight, CalendarClock, Check, Eye, Pause, Play, X } from 'lucide-react';
+import { useT } from '../i18n/useT';
+import { useScheduleStore } from '../stores/scheduleStore';
+import type { WorkWatch } from '../types/api.gen';
+import { useDesk } from './deskContext';
+import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
+import { changedLink, observed, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
+
+function localDay(time: number): string {
+    const d = new Date(time);
+    return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+}
+
+function tomorrow() {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return localDay(d.valueOf());
+}
+
+export function Watching() {
+    const t = useT();
+    const { desk, index, query, navigate, now, schedule } = useDesk();
+    const [choosing, setChoosing] = useState(false);
+    const watches = desk.watches.filter((w) => matches(query, titleOf(w, index), w.note));
+    const schedules = [...index.schedules.values()].filter((s) => matches(query, s.name));
+    const list: Source[] = choosing ? [
+        ...desk.projects.filter((p) => !p.archived).map(({ id }) => ({ kind: 'project' as const, id })),
+        ...[...index.chats.keys()].map((id) => ({ kind: 'chat' as const, id })),
+        ...[...index.docs.keys()].map((id) => ({ kind: 'document' as const, id })),
+    ].filter((s) => matches(query, titleOf(s, index))) : [];
+    const due = (w: WorkWatch) => ['changed', 'due'].includes(watchState(w, index, now));
+    return <>
+        <div className="work-editor-head">
+            <h2>{t('work.tab.watching')}</h2>
+            <button className="work-primary" onClick={() => setChoosing(!choosing)}>
+                <Eye size={16} />{t(choosing ? 'work.cancel' : 'work.newWatch')}
+            </button>
+        </div>
+        <p className="work-hint">{t('work.watchHelp')}</p>
+        {choosing ? <WorkList items={list} key={query}>
+            {(s) => <Forward title={titleOf(s, index) ?? t('work.unavailable')} key={sourceKey(s)}
+                detail={s.kind === 'document' ? index.docs.get(s.id)?.filepath : t(`work.kind.${s.kind}`)}
+                go={() => navigate({ view: 'watch', source: s })} />}
+        </WorkList> : <>
+            <WorkList items={watches.sort((a, b) => Number(due(b)) - Number(due(a)) || (a.due ?? Infinity) - (b.due ?? Infinity))}
+                empty={query ? undefined : t('work.noWatches')}>
+                {(w) => {
+                    const state = watchState(w, index, now);
+                    const next = changedLink(w, index);
+                    const title = titleOf(w, index);
+                    return <div className="work-row" key={sourceKey(w)}>
+                        <button type="button" className="work-main" onClick={() => navigate({ view: 'watch', source: w })}>
+                            <Eye size={17} />
+                            <span className="work-row-text">
+                                <bdi>{title || t('work.unavailable')}</bdi>
+                                <small>{[w.shelved && t('work.away'), w.note, next && titleOf(next, index), when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
+                            </span>
+                            <span className={due(w) ? 'work-changed' : 'work-caption'}>{t(`work.state.${state}`)}</span>
+                        </button>
+                    </div>;
+                }}
+            </WorkList>
+            <div className="work-row work-section">
+                <h3>{t('work.scheduled')}</h3>
+                <button className="work-secondary" onClick={() => schedule()}>{t('work.manageSchedules')}<ArrowUpRight size={14} /></button>
+            </div>
+            <p className="work-hint">{t('work.scheduleHelp')}</p>
+            <WorkList items={schedules} empty={query ? undefined : t('work.noSchedules')}>
+                {(s) => <Forward key={s.id} title={s.name}
+                    detail={s.status !== 'active' ? t('work.state.inactive')
+                        : s.last_error ? t('work.reason.failed') : when(s.next_run_at, t)}
+                    go={() => navigate({ view: 'watch', source: { kind: 'schedule', id: s.id } })} />}
+            </WorkList>
+        </>}
+    </>;
+}
+
+export function WatchEditor({ source, shelve }: { source: Source; shelve?: boolean }) {
+    const t = useT();
+    const { desk, index, navigate, now, save, saving, dirty, cancel, openChat, schedule } = useDesk();
+    const existing = desk.watches.find((w) => sourceKey(w) === sourceKey(source));
+    const title = titleOf(source, index);
+    const scheduled = source.kind === 'schedule' ? index.schedules.get(source.id) : undefined;
+    const [note, setNote] = useState(existing?.note ?? '');
+    const [away, setAway] = useState(shelve || !!existing?.shelved);
+    const [day, setDay] = useState(() => existing?.due ? localDay(existing.due) : tomorrow());
+    const empty = source.kind === 'project' && !index.projects.get(source.id)?.links.length;
+    const [dated, setDated] = useState(!!existing?.due || empty || !!shelve);
+    const [edited, setEdited] = useState(false);
+    // A suggestion click also saves a new desk revision. Conflict only
+    // with another edit to this particular follow-up.
+    const current = JSON.stringify(existing ?? null);
+    const [version, confirmVersion] = useState(current);
+    const pendingSchedule = useScheduleStore((s) => s.draft);
+    const state = existing && watchState(existing, index, now);
+    const ready = state === 'due' || state === 'changed';
+    const seen = observed(source, index);
+    const change = existing && changedLink(existing, index);
+    const due = dated ? new Date(day + 'T00:00:00').valueOf() : null;
+    const invalid = dated ? !due || due <= Date.now() : seen === null || empty;
+    const stale = edited && version !== current;
+    const mark = () => { dirty(true); setEdited(true); };
+    const finish = async (next?: WorkWatch) => {
+        if (await save((d) => withWatch(d, source, next))) {
+            navigate({ view: 'list', tab: 'watching' });
+        }
+    };
+    const submit = () => {
+        if (invalid || saving || stale || !title || (due && due <= Date.now())) return;
+        void finish({ kind: source.kind, id: source.id, seen: seen ?? '', due, note: note.trim(), paused: false, shelved: away });
+    };
+    return <section className="work-sheet">
+        <span className="work-caption">{t(away ? 'work.shelve' : 'work.watch')}</span>
+        <h2><bdi>{title || t('work.unavailable')}</bdi></h2>
+        {source.kind === 'document' && <small><bdi>{index.docs.get(source.id)?.filepath}</bdi></small>}
+        {existing && <div className="work-status">
+            <span>{t(`work.state.${state!}`)} {when(existing.due, t)}</span>
+            {ready && !edited && <button type="button" className="work-secondary" disabled={saving}
+                onClick={() => void finish(existing.due ? undefined : { ...existing, seen: seen!, shelved: false })}>
+                <Check size={15} />{t(existing.due ? 'work.complete' : 'work.acknowledge')}
+            </button>}
+        </div>}
+        {change && <LinkedRow link={change} watch={false} />}
+        {!edited && title && <div className="work-actions">
+            {source.kind === 'project' && <button className="work-secondary"
+                onClick={() => navigate({ view: 'project', id: source.id })}>{t('work.reason.continueProject')}</button>}
+            {source.kind === 'chat' && <button className="work-secondary"
+                onClick={() => openChat({ id: source.id, kind: 'chat', message_id: null })}>{t('work.openChat')}</button>}
+            {scheduled && <button className="work-secondary" onClick={() => schedule()}>{t('work.manageSchedules')}</button>}
+        </div>}
+        {title && <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
+            <label className="work-choice">
+                <input type="radio" name="watch-type" checked={!dated} disabled={!!empty || seen === null}
+                    onChange={() => { setDated(false); mark(); }} />
+                <span>{t(`work.monitor.${source.kind}`)}<small>{t('work.watchHelp')}</small></span>
+            </label>
+            <label className="work-choice">
+                <input type="radio" name="watch-type" checked={dated} onChange={() => { setDated(true); mark(); }} />
+                <span>{t('work.byDate')}<small>{t('work.dateHelp')}</small></span>
+            </label>
+            {dated && <label className="work-field">{t('work.date')}
+                <input type="date" value={day} min={tomorrow()} required onChange={(e) => { setDay(e.target.value); mark(); }} />
+            </label>}
+            {source.kind !== 'schedule' && <label className="work-choice">
+                <input type="checkbox" checked={away} onChange={(e) => { setAway(e.target.checked); mark(); }} />
+                <span>{t('work.hideUntil')}</span>
+            </label>}
+            <label className="work-field">{t('work.watchNote')}
+                <input value={note} maxLength={300} onChange={(e) => { setNote(e.target.value); mark(); }} />
+            </label>
+            {stale && <div role="alert" className="work-status">
+                <div><p>{t('work.watchChanged')}</p>
+                    {existing && state && <p>{t(`work.state.${state}`)} · {when(existing.due, t)} <bdi>{existing.note}</bdi></p>}
+                </div>
+                <button type="button" className="work-secondary" onClick={() => confirmVersion(current)}>
+                    {t('work.useEdits')}
+                </button>
+            </div>}
+            <div className="work-actions">
+                <button className="work-primary" type="submit" disabled={saving || !!invalid || stale || (!!existing && !edited && !shelve)}>
+                    {t('work.save')}
+                </button>
+                <button type="button" className="work-secondary" onClick={cancel}>{t('work.cancel')}</button>
+            </div>
+        </form>}
+        {existing && !edited && <div className="work-actions">
+            {title && <button className="work-secondary" disabled={saving} onClick={() => void finish({ ...existing, paused: !existing.paused })}>
+                {existing.paused ? <Play size={14} /> : <Pause size={14} />}{t(existing.paused ? 'work.resumeWatch' : 'work.pauseWatch')}
+            </button>}
+            <button className="work-secondary" disabled={saving} onClick={() => void finish()}><X size={14} />{t('work.stopWatch')}</button>
+        </div>}
+        {title && !scheduled && !edited && <>
+            <p className="work-hint">{t('work.scheduleHelp')}</p>
+            <button type="button" className="work-secondary" onClick={() =>
+                schedule(t.bare('work.schedulePrompt', { name: title }), title)}>
+                <CalendarClock size={16} />{t(pendingSchedule ? 'work.scheduleDraft' : 'work.chooseSchedule')}
+            </button>
+        </>}
+    </section>;
+}

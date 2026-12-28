@@ -1,0 +1,187 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowUpRight, ChevronDown, FileText, FolderOpen, FolderPlus, History, Search } from 'lucide-react';
+import { useT } from '../i18n/useT';
+import * as api from '../services/api';
+import { getOutputs } from '../services/sessionPanelApi';
+import { creationPage } from '../stores/workStore';
+import type { WorkCreation, WorkLink } from '../types/api.gen';
+import type { OutputItem } from '../types/sessionPanel';
+import { useDesk } from './deskContext';
+import { WorkList, when } from './WorkParts';
+import { folderOf, topic, type Sources } from './workModel';
+import { WorkPrint } from './WorkPrint';
+
+interface Scope { id: string; wholeChats: string[]; exchanges: WorkLink[] }
+const filename = (path: string) => path.split(/[\\/]/).pop() || path;
+const recorded = (time: string) => time.includes('T') ? time : time.replace(' ', 'T') + 'Z';
+
+export function groupCreations(items: WorkCreation[], index: Sources, scope?: Scope) {
+    const byPath = new Map<string, WorkCreation[]>();
+    const chats = new Set(scope?.wholeChats);
+    const turns = new Set(scope?.exchanges.map((l) => l.id + ':' + l.message_id));
+    for (const item of items) {
+        if (!index.chats.has(item.session_id)) continue;
+        if (scope && !chats.has(item.session_id) && !turns.has(item.session_id + ':' + item.message_id)) continue;
+        const list = byPath.get(item.key) ?? [];
+        list.push(item);
+        byPath.set(item.key, list);
+    }
+    return [...byPath.values()];
+}
+
+function CreationDetails({ entries }: { entries: WorkCreation[] }) {
+    const { index, openChat, navigate } = useDesk();
+    const t = useT();
+    const latest = entries[0];
+    const { path, session_id } = latest;
+    const [output, setOutput] = useState<OutputItem | null>();
+    const [error, setError] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [preview, setPreview] = useState<string>();
+    const [diff, setDiff] = useState<{ id: number; code: string }>();
+    const run = async (action: () => Promise<unknown>) => {
+        setError('');
+        setBusy(true);
+        try { await action(); }
+        catch (err) { setError(err instanceof Error ? err.message : t('work.unavailable')); }
+        finally { setBusy(false); }
+    };
+    useEffect(() => {
+        let stopped = false;
+        void run(async () => {
+            const res = await getOutputs(session_id);
+            if (!stopped) setOutput(res.items.find((f) => f.path === path) ?? null);
+        });
+        return () => { stopped = true; };
+    }, [path, session_id]);
+    const showFile = () => run(async () => {
+        const file = await api.previewFile(path, 35, session_id);
+        setPreview(file.is_text ? file.preview_lines.join('\n').slice(0, 12000) || t('work.blank')
+            : [file.size_display, file.extension, t('work.noPreview')].join(' · '));
+    });
+    const compare = (entry: WorkCreation) => run(async () => {
+        const { turns } = await api.listTurnChanges(entry.session_id);
+        const turn = turns.find((v) => v.message_id === entry.message_id && v.files.some((f) => f.path === entry.path));
+        if (!turn) return setDiff({ id: entry.message_id, code: t('work.noDiff') });
+        const result = await api.getTurnDiff(entry.session_id, turn.turn_id);
+        const file = result.files.find((f) => f.path === entry.path);
+        const code = file?.unified ? file.unified.slice(0, 16000) +
+            (file.truncated || file.unified.length > 16000 ? '\n…' : '') : t('work.noDiff');
+        setDiff({ id: entry.message_id, code });
+    });
+    const live = output && output.state === 'present' && output.change !== 'deleted';
+    return <div className="work-file-detail">
+        <p className="work-path" dir="ltr">{path}</p>
+        {error && <p role="alert" className="work-hint">{error}</p>}
+        {busy && <p role="status">{t('work.loading')}</p>}
+        {output !== undefined && !live && <p role="status">{t(output?.state === 'undone' ? 'work.undone' : 'work.gone')}</p>}
+        {live && <div className="work-actions">
+            {output.revealable && <button type="button" className="work-secondary" disabled={busy} onClick={showFile}>
+                <Search size={14} />{t('work.preview')}
+            </button>}
+            {output.openable && <button type="button" className="work-secondary" disabled={busy}
+                onClick={() => void run(() => api.openFileInApp(path, session_id))}>
+                <ArrowUpRight size={14} />{t('work.openFile')}
+            </button>}
+            {output.revealable && <button type="button" className="work-secondary" disabled={busy}
+                onClick={() => void run(() => api.openFileOrFolder(path, true, session_id))}>
+                <FolderOpen size={14} />{t('work.folder')}
+            </button>}
+        </div>}
+        {preview && <pre className="work-preview" dir="auto">{preview}</pre>}
+        <h3>{t('work.history')}</h3>
+        <small>{t('work.historyHelp')}</small>
+        <WorkList items={entries} page={10}>
+            {(item) => {
+                const link = { kind: 'chat', id: item.session_id, message_id: item.message_id } as const;
+                return <section key={item.message_id}>
+                    <div className="work-row work-record">
+                        <button className="work-main" onClick={() => openChat(link)} title={t('work.openSource')}>
+                            <History size={15} />
+                            <span className="work-row-text">
+                                <bdi>{index.chats.get(item.session_id)?.title}</bdi>
+                                <small>{when(recorded(item.created_at), t)} · {t('work.openSource')}</small>
+                            </span>
+                        </button>
+                        <button className="work-secondary" disabled={busy} onClick={() => void compare(item)}>{t('work.diff')}</button>
+                        <button title={t('work.saveExchange')} aria-label={t('work.saveExchange')} className="btn-icon"
+                            onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={16} /></button>
+                    </div>
+                    {diff?.id === item.message_id && <pre className="work-preview" dir="ltr">{diff.code}</pre>}
+                </section>;
+            }}
+        </WorkList>
+    </div>;
+}
+
+export function Creations({ scope }: { scope?: Scope }) {
+    const { query } = useDesk();
+    const text = scope ? '' : query;
+    return <CreationList key={scope?.id ?? text} scope={scope} query={text} />;
+}
+
+function CreationList({ scope, query }: { scope?: Scope; query: string }) {
+    const { index } = useDesk();
+    const t = useT();
+    const [items, setItems] = useState<WorkCreation[]>([]);
+    const [cursor, setCursor] = useState<number | null>(null);
+    const [next, setNext] = useState<number | null>(null);
+    const [error, setError] = useState(false);
+    const [bad, setBad] = useState(0);
+    const [loading, setLoading] = useState(true);
+    const [attempt, retry] = useState(0);
+    const [open, setOpen] = useState<string>();
+    const project = scope?.id ?? null;
+    useEffect(() => {
+        const controller = new AbortController();
+        setLoading(true);
+        setError(false);
+        const timer = window.setTimeout(() => {
+            creationPage(cursor, controller.signal, query, project).then((page) => {
+                if (controller.signal.aborted) return;
+                setItems((rows) => cursor ? [...rows, ...page.items] : page.items);
+                setNext(page.before);
+                setBad((n) => (cursor ? n : 0) + page.unreadable);
+            }).catch(() => { if (!controller.signal.aborted) setError(true); })
+                .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+        }, query && !cursor ? 200 : 0);
+        return () => { window.clearTimeout(timer); controller.abort(); };
+    }, [cursor, attempt, project, query]);
+
+    const rows = useMemo(() => groupCreations(items, index, scope), [items, index, scope]);
+    return <div>
+        {!scope && <div className="work-row work-section"><h2>{t('work.tab.creations')}</h2></div>}
+        <p className="work-hint">{t('work.creationsHelp')}</p>
+        {bad > 0 && <p role="alert">{t('work.partial')}</p>}
+        {(rows.length > 0 || (!error && !loading)) && <WorkList items={rows} key={scope ? 'project' : query}
+            empty={next ? t('work.noRecent') : query && !scope ? undefined : t('work.noCreations')}>
+            {(entries) => {
+                const { key, path, created_at } = entries[0];
+                const expanded = open === key;
+                return <article className="work-file" key={key}>
+                    <button type="button" className="work-main" aria-expanded={expanded}
+                        onClick={() => setOpen(expanded ? undefined : key)}>
+                        <span className="work-mini-print">
+                            {topic(filename(path)) === 'conversation' ? <FileText size={22} /> : <WorkPrint name={topic(filename(path))} />}
+                        </span>
+                        <span className="work-row-text"><bdi>{filename(path)}</bdi>
+                            <small><bdi>{folderOf(path)}</bdi> · {when(recorded(created_at), t)}</small>
+                        </span>
+                        {entries.length > 1 && <span className="work-caption"><History size={14} /> {entries.length}</span>}
+                        <ChevronDown size={16} />
+                    </button>
+                    {expanded && <CreationDetails entries={entries} />}
+                </article>;
+            }}
+        </WorkList>}
+        {loading ? <p role="status">{t('work.loading')}</p> : error ? (
+            <div className="work-status" role="alert">
+                <span>{t('work.problem.load')}</span>
+                <button className="work-secondary" onClick={() => retry(attempt + 1)}>{t('work.reload')}</button>
+            </div>
+        ) : next && <button type="button" className="work-secondary work-more" onClick={() => setCursor(next)}>{t('work.older')}</button>}
+    </div>;
+}

@@ -3,10 +3,11 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, LayoutGrid, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, FolderOpen, LayoutGrid, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { useWorkStore } from '../stores/workStore';
 import { useChatStore } from '../stores/chatStore';
 import { ChatIcon, useIconArrival } from './ChatIcon';
 import { IconPicker } from './IconPicker';
@@ -325,6 +326,7 @@ const SessionRow = memo(function SessionRow({ session, active, hasDraft, phone, 
                         <SessionRowMenuItems
                             session={session}
                             variant="popover"
+                            closeForWork={closeMenu}
                             onRename={() => { closeMenu(); startEdit(); }}
                             onChangeIcon={() => { closeMenu(); onChangeIcon(session.id, moreRef.current); }}
                             onPin={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}
@@ -802,7 +804,11 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
 
     const readingDocs = useChatStore((s) => s.documents.some((d) => isIndexing(d.indexing_status)));
 
+    const workOpen = useWorkStore((s) => !!s.request);
+    const workAvailable = useWorkStore((s) => !s.unavailable);
     const everyday = [
+        ...(workAvailable ? [{ key: 'my-work', hue: 'teal', label: t('work.title'), icon: FolderOpen, on: workOpen,
+            onClick: () => { useWorkStore.getState().open(); closeOnMobile(); } }] : []),
         { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, atWork: readingDocs ? t('docs.indexingLabel') : undefined, on: showDocuments, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
         { key: 'memory', hue: 'violet', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
     ];

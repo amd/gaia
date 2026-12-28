@@ -1,0 +1,231 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, ArrowLeft, BookOpen, Eye, Files, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react';
+import { useDialogFocus } from '../hooks/useDialogFocus';
+import { useEscapeToClose } from '../hooks/useEscapeToClose';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useT } from '../i18n/useT';
+import { getMemorySettings } from '../services/memoryApi';
+import { useChatStore } from '../stores/chatStore';
+import { useScheduleStore } from '../stores/scheduleStore';
+import { useWorkStore, type WorkRequest, type WorkTab } from '../stores/workStore';
+import { log } from '../utils/logger';
+import { DeskContext, useDesk, type DeskActions, type Page } from './deskContext';
+import { useActivity, useSources, useWorkTime } from './useWork';
+import { isChat, watchState } from './workModel';
+import { ChooseProject, ProjectBook, ProjectEditor, Projects } from './Projects';
+import { WatchEditor, Watching } from './Watching';
+import { WorkChats } from './WorkChats';
+import { Creations } from './Creations';
+import { Brief } from './Brief';
+import './MyWork.css';
+
+const tabs = [
+    ['projects', BookOpen], ['creations', Files], ['chats', MessagesSquare], ['watching', Eye], ['archive', Archive],
+] as const;
+
+function firstPage(request: WorkRequest | null): Page {
+    if (request?.project) return { view: 'project', id: request.project };
+    if (request?.group) return { view: 'edit', group: request.group };
+    if (request?.add) return { view: 'choose', link: request.add };
+    if (request?.watch) return { view: 'watch', source: request.watch };
+    if (request?.preferences) return { view: 'options' };
+    return { view: 'list', tab: request?.tab ?? 'projects' };
+}
+
+function Preferences() {
+    const { desk, learn, save, saving, notice } = useDesk();
+    const t = useT();
+    return (
+        <section className="work-sheet">
+            <h2>{t('work.options')}</h2>
+            <p>{t('work.explain')}</p>
+            {(['personal', 'examples', 'hidden'] as const).map((mode) => (
+                <label className="work-choice" key={mode}>
+                    <input type="radio" name="ideas" checked={desk.mode === mode} disabled={saving}
+                        onChange={() => void save((d) => ({ ...d, mode }))} />
+                    <span>{t(`work.mode.${mode}`)}
+                        {mode === 'personal' && !learn && <small>{t('work.noMemory')}</small>}
+                    </span>
+                </label>
+            ))}
+            <p>{t('work.resetHelp')}</p>
+            <button type="button" className="work-secondary" disabled={saving || !desk.choices.length && !desk.dismissed.length}
+                onClick={async () => {
+                    if (await save((d) => ({ ...d, choices: [], dismissed: [] }))) notice(t('work.resetDone'));
+                }}>{t('work.reset')}</button>
+        </section>
+    );
+}
+
+function content(page: Page) {
+    switch (page.view) {
+        case 'project': return <ProjectBook id={page.id} />;
+        case 'edit': return <ProjectEditor page={page} />;
+        case 'choose': return <ChooseProject link={page.link} />;
+        case 'watch': return <WatchEditor source={page.source} shelve={page.shelve} />;
+        case 'options': return <Preferences />;
+        case 'brief': return <Brief page={page} />;
+        case 'list':
+            switch (page.tab) {
+                case 'archive': return <Projects archived />;
+                case 'projects': return <Projects />;
+                case 'chats': return <WorkChats />;
+                case 'creations': return <Creations />;
+                case 'watching': return <Watching />;
+            }
+    }
+}
+
+export function MyWork({ onOpen, onPrepare }: {
+    onOpen: (id: string) => void;
+    onPrepare: (text: string, docs: string[], project?: string) => boolean;
+}) {
+    const t = useT();
+    const { desk, request, saving, loading, problem, load, save, close, held, reveal } = useWorkStore();
+    const [trail, setTrail] = useState<Page[]>(() => [firstPage(request)]);
+    const page = trail[trail.length - 1];
+    const index = useSources();
+    const active = useActivity();
+    const now = useWorkTime(desk);
+    const dialog = useRef<HTMLDivElement>(null);
+    const body = useRef<HTMLDivElement>(null);
+    const search = useRef<HTMLInputElement>(null);
+    const [text, setText] = useState('');
+    const [status, setStatus] = useState('');
+    const [editing, setEditing] = useState(false);
+    const [confirm, setConfirm] = useState<{ go: () => void } | null>(null);
+    const [memory, setMemory] = useState<boolean | null>(null);
+    const privateChat = useChatStore((s) => s.draftPrivate || !!s.sessions.find((c) => c.id === s.currentSessionId)?.private);
+    const changed = useMemo(() => desk?.watches.some((w) => {
+        const state = watchState(w, index, now);
+        return state === 'changed' || state === 'due';
+    }), [desk, index, now]);
+    useEffect(() => {
+        let left = false;
+        if (!useWorkStore.getState().desk) void load();
+        getMemorySettings().then((s) => { if (!left) setMemory(s.memory_enabled); },
+            () => {
+                if (!left) setMemory(false);
+                log.ui.warn('Skipping automatic groups because Memory could not be read');
+            });
+        return () => { left = true; };
+    }, [load]);
+    const guard = (go: () => void) => {
+        if (saving) return;
+        if (editing) setConfirm({ go });
+        else go();
+    };
+    const navigate = useCallback((next: Page, replace = false) => {
+        setEditing(false);
+        setConfirm(null);
+        setStatus('');
+        if (next.view === 'list') setText('');
+        setTrail((old) => {
+            if (next.view === 'list') return [next];
+            const path = replace ? old.slice(0, -1) : old;
+            if (next.view === 'project') {
+                const existing = path.findIndex((p) => p.view === 'project' && p.id === next.id);
+                if (existing !== -1) return path.slice(0, existing + 1);
+            }
+            return [...path, next];
+        });
+    }, []);
+    const back = () => {
+        setEditing(false);
+        setStatus('');
+        if (trail.length === 1) close();
+        else setTrail(trail.slice(0, -1));
+    };
+    const exit = () => confirm ? setConfirm(null) : guard(back);
+    useFocusTrap(dialog, true);
+    useDialogFocus(dialog, true, () => search.current);
+    useEscapeToClose(true, exit);
+    const first = useRef(true);
+    useEffect(() => {
+        if (first.current) { first.current = false; return; }
+        body.current?.scrollTo?.({ top: 0 });
+        const focus = search.current ?? body.current?.querySelector<HTMLElement>('[data-focus]') ?? body.current;
+        focus?.focus({ preventScroll: true });
+    }, [page]);
+    const openChat: DeskActions['openChat'] = (link) => {
+        const store = useChatStore.getState();
+        if (held && link.id !== store.currentSessionId) return setStatus(t('work.holdFiles'));
+        if (!store.sessions.some((s) => s.id === link.id && isChat(s))) return setStatus(t('work.unavailable'));
+        reveal(link.message_id ? link : null);
+        close();
+        onOpen(link.id);
+    };
+    const prepare: DeskActions['prepare'] = (prompt, docs, project) => {
+        if (held) return setStatus(t('work.holdFiles'));
+        if (onPrepare(prompt, docs, project)) close();
+        else setStatus(t('work.occupied'));
+    };
+    const schedule: DeskActions['schedule'] = (prompt, name) => {
+        const schedules = useScheduleStore.getState();
+        if (prompt && !schedules.draft) schedules.setDraft({ prompt, when: '', name: name ?? '' });
+        close();
+        useChatStore.getState().setShowSchedules(true);
+    };
+    const actions: DeskActions | null = desk && {
+        desk, index, active, now, query: text.trim(), save, saving, navigate,
+        dirty: setEditing, cancel: exit, openChat, prepare, schedule, notice: setStatus, learn: memory === true && !privateChat,
+    };
+    const checkingGroup = page.view === 'edit' && page.group && memory === null;
+    const select = (tab: WorkTab) => {
+        setStatus('');
+        setTrail([{ view: 'list', tab }]);
+    };
+    return (
+        <div ref={dialog} className="modal-overlay work-overlay" role="dialog" aria-modal="true"
+            aria-label={t('work.title')} onClick={(e) => { if (e.target === e.currentTarget) guard(close); }}>
+            <div className="modal-panel work-panel">
+                <header className="work-head">
+                    {page.view !== 'list' && <button className="btn-icon" aria-label={t('work.back')} onClick={exit}>
+                        <ArrowLeft className="work-back" size={18} />
+                    </button>}
+                    <h1>{t('work.title')}</h1>
+                    {page.view === 'list' && <label className="work-search">
+                        <Search size={16} />
+                        <input ref={search} aria-label={t('work.search')} placeholder={t.bare('work.search')}
+                            type="search" maxLength={240} value={text} onChange={(e) => setText(e.target.value)} />
+                    </label>}
+                    {page.view !== 'options' && <button className="btn-icon" onClick={() => guard(() => navigate({ view: 'options' }))}
+                        aria-label={t('work.options')} title={t('work.options')}><SlidersHorizontal size={17} /></button>}
+                    <button className="btn-icon" aria-label={t('work.close')} onClick={() => guard(close)}><X size={18} /></button>
+                </header>
+                {page.view === 'list' && <nav className="work-tabs" aria-label={t('work.title')}>
+                    {tabs.map(([tab, Icon]) => <button type="button" key={tab} aria-current={page.tab === tab ? 'page' : undefined}
+                        onClick={() => select(tab)}>
+                        <Icon size={16} />{t.bare(`work.tab.${tab}`)}
+                        {tab === 'watching' && changed && <span className="work-dot" role="img" aria-label={t('work.reason.changed')} />}
+                    </button>)}
+                </nav>}
+                {problem && <div role="alert" className="work-status">
+                    <span>{t(`work.problem.${problem}`)}</span>
+                    <button type="button" className="work-secondary" onClick={() => void load()} disabled={loading}>{t('work.reload')}</button>
+                </div>}
+                {status && <div role="status" className="work-status">
+                    <span>{status}</span>
+                    <button className="btn-icon-sm" onClick={() => setStatus('')} aria-label={t('work.dismiss')}><X size={15} /></button>
+                </div>}
+                {confirm && <div className="work-status" role="alert">
+                    <span>{t('work.unsaved')}</span>
+                    <button type="button" className="work-secondary" onClick={() => setConfirm(null)}>{t('work.keepEditing')}</button>
+                    <button type="button" className="work-secondary" onClick={() => {
+                        setEditing(false);
+                        setConfirm(null);
+                        confirm.go();
+                    }}>{t('work.discard')}</button>
+                </div>}
+                <div className="work-body" ref={body} tabIndex={-1}>
+                    {checkingGroup ? <p role="status">{t('work.loading')}</p> : actions ? <DeskContext.Provider value={actions}>
+                        <div className="work-page" key={page.view === 'list' ? page.tab : page.view}>{content(page)}</div>
+                    </DeskContext.Provider> : loading && <p role="status">{t('work.loading')}</p>}
+                </div>
+            </div>
+        </div>
+    );
+}

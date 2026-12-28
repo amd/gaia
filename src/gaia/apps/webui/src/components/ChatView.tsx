@@ -66,6 +66,9 @@ import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
+import { useWorkStore } from '../stores/workStore';
+import { isChat } from '../workspace/workModel';
+import { useHoldComposer, useWorkJump } from '../workspace/composer';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
 import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
 import { useLiveSpeedStore } from '../stores/liveSpeedStore';
@@ -195,7 +198,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const [isDragOver, setIsDragOver] = useState(false);
     const [showScrollBtn, setShowScrollBtn] = useState(false);
     // Store agent steps snapshot for completed messages
+    const canCollect = useWorkStore((s) => !!s.desk && !s.unavailable);
     const attach = useAttachments();
+    useHoldComposer(attach.attachments.length > 0);
     const { policyToast, showPolicyToast, dismissPolicyToast } = usePolicyToast();
     const [pendingReceiptScroll, setPendingReceiptScroll] = useState<string | null>(null);
     const { exportChat, exportError, clearExportError } = useChatExport(sessionId, session?.title);
@@ -427,6 +432,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         isPrivate: session?.private, consumeOpening,
     });
     const { allRows, firstShown, shownRows, jumpToMessage } = useTranscriptRows(rows, messagesScrollRef, isNearBottomRef);
+    useWorkJump(sessionId, historyLoaded, jumpToMessage, setActionError);
 
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
@@ -2067,6 +2073,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             <TranscriptRow
                                 key={openingKey(msg) ?? rowKey}
                                 message={msg}
+                                collectLabel={canCollect && session && isChat(session) && !temporaryRepliesRef.current.has(msg) ? t('work.saveExchange') : undefined}
                                 className={deletingMsgId === msg.id ? 'msg-deleting' : settledIdsRef.current.has(rowKey) ? 'msg-settled' : undefined}
                                 earlierKept={msg.role === 'assistant' && messages[idx - 1]?.retryOf != null}
                                 notice={msg.role === 'assistant' ? msg.historyNotice ?? historyNotices.get(msg.id) : undefined}

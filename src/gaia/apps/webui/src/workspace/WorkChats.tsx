@@ -1,0 +1,80 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowUpRight, Eye, FilePenLine, FolderPlus, Search } from 'lucide-react';
+import { useT } from '../i18n/useT';
+import { searchSessions } from '../services/api';
+import type { SessionSearchResponse } from '../types/api.gen';
+import { chatDraftKey } from '../utils/savedDraft';
+import { useDesk } from './deskContext';
+import { SourceInfo, WorkList, matches, when } from './WorkParts';
+import { stamp } from './workModel';
+
+export function WorkChats() {
+    const t = useT();
+    const { active, query, index, navigate, openChat } = useDesk();
+    const [filter, setFilter] = useState('all');
+    const [hits, setHits] = useState<SessionSearchResponse>();
+    const [failed, setFailed] = useState(false);
+    useEffect(() => {
+        setFailed(false);
+        setHits(undefined);
+        if (!query) return;
+        const abort = new AbortController();
+        const timer = window.setTimeout(() => {
+            searchSessions(query, false, abort.signal).then((results) => {
+                if (!abort.signal.aborted) setHits(results);
+            }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
+        }, 200);
+        return () => { window.clearTimeout(timer); abort.abort(); };
+    }, [query]);
+
+    const drafts = active.drafts;
+    const rows = useMemo(() => {
+        const found = new Map((hits?.query === query ? hits.results : []).map((r) => [r.session_id, r]));
+        return [...index.chats.values()].flatMap((chat) => {
+            const draft = drafts.has(chatDraftKey(chat.id));
+            const input = !!active.awaiting[chat.id];
+            const hit = found.get(chat.id);
+            if ((filter === 'drafts' && !draft) || (filter === 'unread' && !chat.unread) ||
+                (filter === 'input' && !input) || (!hit && !matches(query, chat.title))) return [];
+            const snippet = hit?.field === 'message' ? hit.snippet : null;
+            return [{ chat, draft, input, at: stamp(chat.updated_at),
+                detail: snippet && [snippet.before, snippet.match, snippet.after].join('') }];
+        }).sort((a, b) => Number(b.input) - Number(a.input) || b.at - a.at);
+    }, [index.chats, active.awaiting, hits, query, drafts, filter]);
+
+    return <>
+        <div className="work-editor-head">
+            <h2>{t('work.tab.chats')}</h2>
+            <div className="work-actions">
+                {(['all', 'drafts', 'input', 'unread'] as const).map((key) =>
+                    <button key={key} type="button" className="work-secondary" aria-pressed={key === filter}
+                        onClick={() => setFilter(key)}>{t(`work.filter.${key}`)}</button>)}
+            </div>
+        </div>
+        <p className="work-hint">{t('work.chatHelp')}</p>
+        {failed && <p role="alert">{t('work.searchFailed')}</p>}
+        {query && !hits && !failed && <p role="status" className="work-caption"><Search size={14} />{t('work.loading')}</p>}
+        {hits?.truncated && <p className="work-hint">{t('work.narrow')}</p>}
+        <WorkList items={rows} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
+            {({ chat, input, draft, detail }) => {
+                const link = { id: chat.id, kind: 'chat', message_id: null } as const;
+                return <div key={chat.id} className="work-row">
+                    <button className="work-main" title={chat.title} onClick={() => openChat(link)}>
+                        <SourceInfo link={link} detail={detail || when(chat.updated_at, t)} />
+                        {input ? <span className="work-changed">{t('work.reason.input')}</span>
+                            : draft ? <FilePenLine size={16} aria-label={t('work.reason.draft')} />
+                                : chat.unread && <span className="work-dot" role="img" aria-label={t('work.filter.unread')} />}
+                        <ArrowUpRight size={15} />
+                    </button>
+                    <button type="button" className="btn-icon" title={t('work.add')} aria-label={t('work.add') + ' · ' + chat.title}
+                        onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={17} /></button>
+                    <button type="button" className="btn-icon" title={t('work.watch')} aria-label={t('work.watch') + ' · ' + chat.title}
+                        onClick={() => navigate({ view: 'watch', source: link })}><Eye size={17} /></button>
+                </div>;
+            }}
+        </WorkList>
+    </>;
+}

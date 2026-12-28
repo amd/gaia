@@ -25,6 +25,9 @@ import { NotificationPopover } from './components/NotificationPopover';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
+import { useWorkStore } from './stores/workStore';
+import { collectNewChat } from './workspace/projectLink';
+import { useWorkAccess } from './workspace/useWork';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
@@ -81,6 +84,7 @@ const MemoryDashboard = lazyPage(() => import('./components/MemoryDashboard').th
 const UsageDashboard = lazyPage(() => import('./components/UsageDashboard').then((m) => m.UsageDashboard));
 const ScheduleManager = lazyPage(() => import('./components/ScheduleManager').then((m) => m.ScheduleManager));
 const DocumentLibrary = lazyPage(() => import('./components/DocumentLibrary').then((m) => m.DocumentLibrary));
+const MyWork = lazyPage(() => import('./workspace/MyWork').then((m) => m.MyWork));
 const FileBrowser = lazyPage(() => import('./components/FileBrowser').then((m) => m.FileBrowser));
 const MobileAccessModal = lazyPage(() => import('./components/MobileAccessModal').then((m) => m.MobileAccessModal));
 
@@ -231,6 +235,7 @@ function App() {
     const addSession = useChatStore((s) => s.addSession);
     const setMessages = useChatStore((s) => s.setMessages);
     const showDocLibrary = useChatStore((s) => s.showDocLibrary);
+    const showMyWork = useWorkStore((s) => !!s.request);
     const showFileBrowser = useChatStore((s) => s.showFileBrowser);
     const showMemoryDashboard = useChatStore((s) => s.showMemoryDashboard);
     const showUsageDashboard = useChatStore((s) => s.showUsageDashboard);
@@ -628,7 +633,7 @@ function App() {
                     listedIds.current = ids;
                     // Includes the model and inference location, so a model change reaches the indicators.
                     const fp = list
-                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
+                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}|${s.private}|${s.message_count}|${s.document_ids?.join(',')}`)
                         .join('\n');
                     if (fp === sessionFingerprint.current) return;
                     sessionFingerprint.current = fp;
@@ -883,6 +888,11 @@ function App() {
             moveNewChatDraft(session.id, privateDraft || !!origin.memoryOnly, held, origin.departed);
         } else if (modeError) keepDraft(chatDraftKey(session.id), text, privateDraft);
         addSession(session);
+        if (origin?.project && !privateDraft) {
+            void collectNewChat(origin.project, session.id).then((saved) => {
+                if (!saved) setCreateError(getT()('work.notCollected'));
+            });
+        }
         if (left) {
             if (choices.researchOn && isResearchMessage(text)) store.setResearch(session.id, true);
             if (modeError) setCreateError(getT()(internetUnset ? 'newChat.internetFailed' : 'newChat.modeFailed', { error: requestErrorParam(modeError) }));
@@ -1011,6 +1021,19 @@ function App() {
         setShowNotificationPanel(false);
         openChatFromTray(id);
     }, [openChatFromTray]);
+    const prepareProject = useCallback((text: string, docs: string[], project?: string) => {
+        const store = useChatStore.getState();
+        const work = useWorkStore.getState();
+        if (work.held || work.drafting || openingChat.current || store.pendingPrompt ||
+            readDraft(NEW_CHAT_DRAFT_KEY) || store.draftDocumentIds.length || store.unsentDrafts.length ||
+            useBrowserPaneStore.getState().draftOpen) return false;
+        newChat();
+        store.addDraftDocuments(docs);
+        useWorkStore.setState({ draftProject: project ?? null });
+        setDraftText(text);
+        setNewChatSeed((n) => n + 1);
+        return true;
+    }, [newChat]);
     const newChatFromTray = useCallback(() => {
         useChatStore.getState().closeSettings();
         newChat();
@@ -1192,6 +1215,7 @@ function App() {
     const mainUiUp = !showStartup && setup.state !== 'needed' && setup.state !== 'backendDown';
     if (mainUiUp) mainUiShownRef.current = true;
     useEffect(() => { if (mainUiUp) void warmPages(); }, [mainUiUp]);
+    useWorkAccess(mainUiUp && !damagedFile && !signInRequired);
 
     // A remount on the same screen can already belong to a newer request.
     // Release only on navigation or an explicit New chat.
@@ -1286,7 +1310,7 @@ function App() {
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={newChatSeed} onSend={startChat} onFilesAdded={keepAttachedDraft} initialText={draftText} onPrefillUsed={consumePrefill} focusRequest={newChatFocus}
+        <NewChat key={newChatSeed} onSend={startChat} onWorkChat={openChatFromNotification} onFilesAdded={keepAttachedDraft} initialText={draftText} onPrefillUsed={consumePrefill} focusRequest={newChatFocus}
             clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent}
             tourRequest={tourRequested ? consumeTourRequest : undefined} />
     );
@@ -1410,6 +1434,7 @@ function App() {
             {paneApi && <BrowserPane api={paneApi} />}
             {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
+            {showMyWork && <Suspense fallback={null}><MyWork onOpen={openChatFromNotification} onPrepare={prepareProject} /></Suspense>}
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={(prompt, ids) => startChat(prompt, undefined, ids)} /></Suspense>}

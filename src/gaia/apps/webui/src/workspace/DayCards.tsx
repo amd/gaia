@@ -1,0 +1,270 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { ArrowUpRight, Bell, Check, ChevronLeft, Eye, FolderPlus, MoreHorizontal, Shuffle, SlidersHorizontal, Undo2, X } from 'lucide-react';
+import { TryChips, starterChoices } from '../components/TryChips';
+import { useCardOrder } from '../hooks/useCardOrder';
+import { useT } from '../i18n/useT';
+import type { MessageKey } from '../i18n/registry';
+import { dateLocale } from '../i18n/translator';
+import { useChatStore } from '../stores/chatStore';
+import { useWorkStore } from '../stores/workStore';
+import type { StartCard } from '../types';
+import type { WorkDesk } from '../types/api.gen';
+import { durationMs, prefersReducedMotion } from '../utils/motion';
+import { WorkPrint } from './WorkPrint';
+import { isChat, readyFile, sourceKey, type Suggestion } from './workModel';
+import { suggestions } from './suggestions';
+import { useActivity, useSources, useWorkTime } from './useWork';
+import './DayCards.css';
+
+interface Props {
+    cards?: StartCard[];
+    onPick: (prompt: string) => void;
+    onOpen: (id: string) => void;
+    personal: boolean;
+    blocked: boolean;
+    disabled: boolean;
+    pending: boolean;
+}
+
+export function DayCards(props: Props) {
+    const desk = useWorkStore((s) => s.desk);
+    const { onPick, cards, pending, disabled } = props;
+    if (desk?.mode === 'hidden') return null;
+    if (!desk || desk.mode === 'examples' || !props.personal || disabled || pending) {
+        return <TryChips onPick={onPick} cards={cards} disabled={disabled} pending={pending} />;
+    }
+    return <PersonalCards {...props} desk={desk} />;
+}
+
+interface Card {
+    id: string;
+    title: string;
+    topic: string;
+    label: string;
+    why: string;
+    suggestion?: Suggestion;
+    prompt?: string;
+}
+
+/** Hand the paper to the composer or open it into the conversation. The
+ * animation never holds up navigation, sends text or touches a real file. */
+function takeCard(button: HTMLElement, opening: boolean) {
+    const paper = button.querySelector('svg');
+    if (prefersReducedMotion() || !paper?.animate) return;
+    const rect = paper.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return;
+    const ghost = paper.cloneNode(true) as SVGElement;
+    const style = getComputedStyle(paper);
+    const start = { width: rect.width + 'px', height: rect.height + 'px', left: rect.left + 'px', top: rect.top + 'px' };
+    Object.assign(ghost.style, start, { position: 'fixed', pointerEvents: 'none', zIndex: '2', borderRadius: '8px',
+        color: style.color, backgroundColor: style.backgroundColor, boxShadow: 'var(--shadow-md)' });
+    ghost.setAttribute('aria-hidden', 'true');
+    document.body.append(ghost);
+    const input = button.closest('.new-chat')?.querySelector('textarea')?.getBoundingClientRect();
+    const dx = (input ? input.left + input.width / 2 : innerWidth / 2) - rect.left - rect.width / 2;
+    const dy = (input ? input.bottom : rect.top - 120) - rect.top - rect.height / 2;
+    const fly = ghost.animate([
+        { transform: 'none', opacity: 1 },
+        { transform: 'translateY(-10px) rotate(-3deg)', opacity: .96, offset: .21 },
+        { transform: 'translate(' + dx + 'px, ' + dy + 'px) scale(' + (opening ? 1.26 : .32) + ')', opacity: 0 },
+    ], { duration: durationMs('--duration-slow'), easing: 'cubic-bezier(.26,.03,.16,1)' });
+    fly.onfinish = fly.oncancel = () => ghost.remove();
+}
+
+function PersonalCards({ desk, cards = [], onPick, onOpen, blocked }: Props & { desk: WorkDesk }) {
+    const t = useT();
+    const index = useSources();
+    const activity = useActivity();
+    const now = useWorkTime(desk);
+    const open = useWorkStore((s) => s.open);
+    const save = useWorkStore((s) => s.save);
+    const problem = useWorkStore((s) => s.problem);
+    const [offset, setOffset] = useState(0);
+    const [flip, setFlip] = useState<string>();
+    const [undo, setUndo] = useState<string>();
+    const [notice, setNotice] = useState<MessageKey>();
+    const [choices] = useState(desk.choices);
+    // Let the choice influence the next visit. Keep this hand steady while composing.
+    const ideas = useMemo(() => suggestions(index, { ...desk, choices }, activity, now),
+        [index, activity, desk, now, choices]);
+    const defaults = starterChoices(cards, t);
+    const more = useRef<HTMLButtonElement>(null);
+    const { order, cardEvents, reset } = useCardOrder();
+    const deck: Card[] = ideas.map((s) => ({
+        id: s.key,
+        topic: s.print,
+        title: s.kind === 'repeat' ? t.bare(('work.again.' + s.print) as MessageKey) : s.title,
+        prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.print) as MessageKey) : undefined,
+        label: s.weekly ? t.bare('work.weekly') : t.bare(`work.reason.${s.reason}`),
+        why: s.weekly ? t.bare('work.why.weekly') : t.bare(`work.why.${s.reason}`),
+        suggestion: s,
+    }));
+    defaults.forEach((d, i) => deck.push({
+        id: 'example:' + i + ':' + d.topic, topic: d.topic, title: d.title, prompt: d.prompt,
+        label: t.bare('work.reason.example'), why: d.preview,
+    }));
+    // Complete the last hand with examples. Never wrap to a card the user
+    // just put away. Going back reverses exactly one deal.
+    const hands = Math.ceil(ideas.length / 3) + 1;
+    const hand = Math.min(offset, hands - 1);
+    const start = Math.min(hand * 3, ideas.length);
+    const shown = order.map((i) => deck[start + i]);
+    const reasons = shown.map((c) => c.suggestion?.reason);
+    const observation = () => {
+        if (hand > 0) return t('work.anotherDeal');
+        if (reasons.includes('input')) return t('work.today.input');
+        if (reasons.includes('due')) return t('work.today.due');
+        if (reasons.includes('changed')) return t('work.today.changed');
+        if (reasons.includes('draft')) return t(reasons.includes('finished') ? 'work.today.resultDraft' : 'work.today.draft');
+        if (reasons.includes('finished')) return t('work.today.finished');
+        if (reasons.includes('next')) return t('work.today.next');
+        if (shown.some((c) => c.suggestion?.weekly)) {
+            const day = new Date(now).toLocaleDateString(dateLocale(t), { weekday: 'long' });
+            return t('work.today.weekly', { day });
+        }
+        if (reasons.includes('group')) return t('work.today.group');
+        return t('work.ideas');
+    };
+    function deal(delta: number) {
+        setOffset((hand + delta + hands) % hands);
+        setFlip(undefined);
+        setNotice(undefined);
+        reset();
+    }
+
+    function pick(event: MouseEvent<HTMLButtonElement>, card: Card) {
+        const s = card.suggestion;
+        const store = useChatStore.getState();
+        if (s?.kind === 'chat') {
+            if (blocked) return setNotice('work.holdFiles');
+            if (!store.sessions.some((c) => c.id === s.id && isChat(c))) return setNotice('work.unavailable');
+            takeCard(event.currentTarget, true);
+            onOpen(s.id);
+        } else if (s?.kind === 'project' || s?.kind === 'group') {
+            takeCard(event.currentTarget, true);
+            open(s.kind === 'project' ? { project: s.id } : { group: s.id });
+        }
+        else if (s?.kind === 'watch') {
+            const watch = desk.watches.find((w) => sourceKey(w) === s.id);
+            if (watch) open(watch.kind === 'project' ? { project: watch.id } : { tab: 'watching', watch });
+        } else if (s?.kind === 'document') {
+            if (!store.documents.some((d) => d.id === s.id && readyFile(d))) return setNotice('work.unavailable');
+            takeCard(event.currentTarget, false);
+            store.addDraftDocuments([s.id]);
+            onPick(t.bare('work.filePrompt'));
+        } else if (card.prompt) {
+            takeCard(event.currentTarget, false);
+            onPick(card.prompt);
+        }
+        setNotice(undefined);
+        if (s) void save((d) => ({ ...d, choices: [s.print, ...d.choices].slice(0, 40) }));
+    }
+
+    async function dismiss(key: string) {
+        const ok = await save((d) => ({ ...d, dismissed: [key, ...d.dismissed.filter((k) => k !== key)].slice(0, 200) }));
+        if (!ok) return;
+        setFlip(undefined);
+        setOffset(0);
+        reset();
+        setUndo(key);
+        setNotice(undefined);
+        more.current?.focus({ preventScroll: true });
+    }
+
+    function actions(s?: Suggestion): ReactNode {
+        if (!s) return null;
+        const link = s.kind === 'document' || s.kind === 'chat' ? { kind: s.kind, id: s.id, message_id: null } as const : null;
+        const watch = s.kind === 'watch' ? desk.watches.find((w) => sourceKey(w) === s.id) : undefined;
+        return <>
+            {watch && <button type="button" data-no-drag onClick={() => open({ watch })}>
+                <Eye size={15} />{t('work.manageWatch')}
+            </button>}
+            {s.kind === 'project' && <button type="button" data-no-drag
+                onClick={() => open({ watch: { kind: 'project', id: s.id } })}>
+                <Eye size={15} />{t('work.watch')}
+            </button>}
+            {link && <>
+                <button type="button" data-no-drag onClick={() => open({ watch: link })} aria-label={t('work.watch')} title={t('work.watch')}><Eye size={16} /></button>
+                <button type="button" data-no-drag onClick={() => open({ add: link })} aria-label={t('work.add')} title={t('work.add')}><FolderPlus size={16} /></button>
+            </>}
+            {s.kind !== 'watch' && s.reason !== 'input' && (
+                <button type="button" data-no-drag onClick={() => void dismiss(s.key)}><X size={14} />{t.bare('work.dismiss')}</button>
+            )}
+        </>;
+    }
+    if (!ideas.length && !undo) return <TryChips cards={cards} onPick={onPick} />;
+    return (
+        <section className="day-desk" aria-label={t('work.ideas')} onKeyDown={(e) => {
+            if (e.key === 'Escape' && flip) {
+                e.stopPropagation();
+                setFlip(undefined);
+                e.currentTarget.querySelector<HTMLButtonElement>('[aria-expanded=true]')?.focus();
+            }
+        }}>
+            <div className="day-heading">
+                <h2>{observation()}</h2>
+                {hand > 0 && <button type="button" onClick={() => deal(-1)} title={t('work.previousDeal')} aria-label={t('work.previousDeal')}>
+                    <ChevronLeft size={15} className="day-back" />
+                </button>}
+                {hands > 1 && <button type="button" ref={more} onClick={() => deal(1)}>
+                    <Shuffle size={14} />{t('work.more')}
+                </button>}
+                <button type="button" onClick={() => open({ preferences: true })} title={t('work.options')} aria-label={t('work.options')}>
+                    <SlidersHorizontal size={15} />
+                </button>
+            </div>
+            <div key={offset} className="day-hand" role="group" aria-label={t('newChat.cardsLabel')} data-deal={offset > 0 || undefined}>
+                {shown.map((card, pos) => {
+                    const s = card.suggestion;
+                    const back = flip === card.id;
+                    const detail = s?.kind === 'group' ? t.plural('work.chatCount', s.count ?? 0) : s?.detail || (s?.at && s.kind !== 'repeat'
+                        ? new Date(s.at).toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric' }) : '');
+                    const hint = [card.title, card.label, detail, card.why].filter(Boolean).join(' · ');
+                    return (
+                        <article key={card.id} className="day-paper" data-scene={order[pos]} data-kind={s?.kind} data-topic={card.topic} data-reason={s?.reason}
+                            data-flip={back || undefined} {...cardEvents(pos)}>
+                            <button className="day-face" type="button" title={hint} onClick={(event) => pick(event, card)}
+                                aria-label={[card.label, card.title, detail].filter(Boolean).join(' · ')} inert={back || undefined}>
+                                <span className="day-art"><WorkPrint name={card.topic} /></span>
+                                <span className="day-title"><bdi>{card.title}</bdi></span>
+                                <span className="day-label">
+                                    {s?.kind === 'watch' ? <Bell size={13} /> : <ArrowUpRight size={14} />}
+                                    <span>{card.label}</span>
+                                    {detail && <bdi>{detail}</bdi>}
+                                </span>
+                            </button>
+                            <button type="button" data-no-drag className="day-turn" aria-expanded={back}
+                                title={t(back ? 'work.back' : 'work.why')} aria-label={t(back ? 'work.back' : 'work.why') + ' · ' + card.title}
+                                onClick={() => setFlip(back ? undefined : card.id)}>
+                                {back ? <ChevronLeft size={16} /> : <MoreHorizontal size={17} />}
+                            </button>
+                            <div className="day-reverse" inert={!back || undefined}>
+                                <div className="day-clue">
+                                    <bdi>{card.title}</bdi>
+                                    <p>{card.why}</p>
+                                    {detail && <small><bdi>{detail}</bdi></small>}
+                                </div>
+                                <div className="day-tools">{actions(s)}</div>
+                            </div>
+                        </article>
+                    );
+                })}
+            </div>
+            <div role="status" className="day-status">
+                {problem ? <button type="button" onClick={() => open()}>{t('work.problem.' + problem as MessageKey)}</button>
+                    : notice ? t(notice) : undo && <>
+                        <Check size={14} />{t('work.dismissed')}
+                        <button type="button" onClick={async () => {
+                            if (await save((d) => ({ ...d, dismissed: d.dismissed.filter((k) => k !== undo) }))) {
+                                setUndo(undefined);
+                                more.current?.focus({ preventScroll: true });
+                            }
+                        }}><Undo2 size={14} />{t('work.undo')}</button>
+                    </>}
+            </div>
+        </section>
+    );
+}

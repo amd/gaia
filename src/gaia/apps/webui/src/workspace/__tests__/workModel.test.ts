@@ -1,0 +1,218 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+
+import { describe, expect, it, vi } from 'vitest';
+import type { Document, Schedule, Session } from '../../types';
+import type { WorkCreation, WorkDesk, WorkProject, WorkWatch } from '../../types/api.gen';
+import { chatDraftKey } from '../../utils/savedDraft';
+import { groupCreations } from '../Creations';
+import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
+import { suggestions } from '../suggestions';
+import {
+    DAY, changedLink, folderOf, observed, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
+    type Activity, type Source, type Sources,
+} from '../workModel';
+
+const now = new Date(2026, 9, 16, 10).getTime();
+const time = (days: number) => new Date(now - DAY * days).toISOString();
+const home: WorkDesk = { revision: 0, mode: 'personal', watches: [], projects: [], choices: [], dismissed: [] };
+const quiet: Activity = { drafts: new Set(), awaiting: {}, busy: new Set() };
+const chat = (id: string, fields: Partial<Session> = {}) => ({
+    id, title: id, kind: 'chat', private: false, document_ids: [], updated_at: time(1), message_count: 3, ...fields,
+} as Session);
+const file = (id: string, fields: Partial<Document> = {}) => ({
+    id, filename: 'May.pdf', filepath: 'C:/Invoices/' + id + '/May.pdf', indexed_at: time(0),
+    indexing_status: 'complete', file_size: 100, ...fields,
+} as Document);
+const project: WorkProject = {
+    id: 'launch', name: 'Orion launch', next_step: 'Review the beta date', updated: now - DAY, notes: '', archived: false,
+    links: [{ kind: 'chat', id: 'alpha', message_id: null }, { kind: 'document', id: 'beta', message_id: null }],
+};
+function follow(index: Sources, target: Source, fields: Partial<WorkWatch> = {}): WorkWatch {
+    return { ...target, note: '', seen: observed(target, index) ?? '', due: null, paused: false, shelved: false, ...fields };
+}
+
+describe('the hand GAIA deals on return', () => {
+    it('gives a real decision priority even when the chat was put away or already has an update', () => {
+        const sources = workSources([chat('alpha'), chat('draft'), chat('run'), chat('slides', {
+            unread: true, last_run_status: 'done',
+        })], [], [], []);
+        const watch = follow(sources, { kind: 'chat', id: 'alpha' }, { due: now });
+        const ideas = suggestions(sources, { ...home, dismissed: ['chat:alpha'], watches: [watch] }, {
+            awaiting: { alpha: {} }, drafts: new Set([chatDraftKey('draft')]), busy: new Set(['run']),
+        }, now);
+        expect(ideas.map((s) => s.reason)).toEqual(['input', 'draft', 'finished', 'running']);
+        expect(ideas[0].id).toBe('alpha');
+    });
+
+    it('uses an unsent marker without reading any draft text', () => {
+        const index = workSources([chat('family'), chat('test', { message_count: 0 })], [], [], []);
+        const spy = vi.spyOn(Storage.prototype, 'getItem');
+        try {
+            const ideas = suggestions(index, home, { ...quiet, drafts: new Set([chatDraftKey('family')]) }, now);
+            expect(ideas.map((s) => s.reason)).toEqual(['draft']);
+            expect(spy).not.toHaveBeenCalled();
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('keeps private and unattended work and their files out of every automatic suggestion', () => {
+        const index = workSources([
+            chat('private', { private: true, title: 'School plan', document_ids: ['family'] }),
+            chat('evaluation', { kind: 'eval' as Session['kind'], document_ids: ['secret', 'shared'] }),
+            chat('normal', { document_ids: ['shared'] }),
+        ], [file('family'), file('secret'), file('shared')], [], []);
+        expect([...index.publicFiles]).toEqual(['shared']);
+        const ideas = suggestions(index, home, { ...quiet, awaiting: { private: true } }, now);
+        expect(ideas.map((s) => s.id).sort()).toEqual(['normal', 'shared']);
+        expect(proposedGroups(home, index, now)).toEqual([]);
+        for (const mode of ['hidden', 'examples'] as const) {
+            expect(suggestions(index, { ...home, mode }, quiet, now)).toEqual([]);
+        }
+    });
+
+    it('uses a distinct recent weekday twice before proposing a routine and retires it for today', () => {
+        const older = chat('a', { title: 'Invoice', updated_at: time(7) });
+        const twice = chat('b', { title: 'Expenses', updated_at: time(7) });
+        const week = chat('c', { title: 'Ledger', updated_at: time(14) });
+        const repeat = (...sessions: Session[]) => suggestions(workSources(sessions, [], [], []), home, quiet, now)
+            .find((s) => s.kind === 'repeat');
+        expect(repeat(older, twice)).toBeUndefined();
+        expect(repeat(older, twice, week)).toMatchObject({ count: 2, weekly: true, print: 'invoice' });
+        expect(repeat(older, { ...week, updated_at: time(15) })).toMatchObject({ weekly: false });
+        expect(repeat(older, week, chat('today', { title: 'Invoice', updated_at: time(0) }))).toBeUndefined();
+        expect(repeat(older, { ...week, private: true })).toBeUndefined();
+    });
+
+    it('lets choices influence comparable suggestions without overriding dismissals', () => {
+        const index = workSources([chat('Deck'), chat('Family')], [], [], []);
+        expect(suggestions(index, home, quiet, now)[0].id).toBe('Deck');
+        const desk = { ...home, choices: ['family'] };
+        expect(suggestions(index, desk, quiet, now)[0].id).toBe('Family');
+        expect(suggestions(index, { ...desk, dismissed: ['chat:Family'] }, quiet, now).map((s) => s.id)).toEqual(['Deck']);
+    });
+
+    it('ranks the complete collection while keeping a small fixed number of candidates', () => {
+        const sessions = Array.from({ length: 5000 }, (_, i) => chat(String(i)));
+        const docs = Array.from({ length: 3000 }, (_, i) => file(String(i)));
+        const index = workSources(sessions, docs, [], []);
+        const ideas = suggestions(index, home, { ...quiet, awaiting: { 4999: true } }, now);
+        expect(ideas).toHaveLength(30);
+        expect(ideas[0]).toMatchObject({ id: '4999', reason: 'input' });
+        expect(new Set(ideas.map((s) => s.key)).size).toBe(30);
+    });
+});
+
+describe('shared-file groups', () => {
+    const index = workSources([
+        chat('a', { document_ids: ['east', 'east'] }), chat('b', { document_ids: ['east'] }),
+        chat('c', { document_ids: ['west'] }), chat('d', { document_ids: ['east'], private: true }),
+    ], [file('west'), file('east')], [], []);
+
+    it('uses identity even when filenames match and attaches only the chosen sources', () => {
+        const proposals = proposedGroups(home, index, now);
+        expect(proposals.map((g) => [g.id, g.count])).toEqual([['east', 2]]);
+        expect(proposals[0].links.map((l) => l.id)).toEqual(['a', 'b']);
+        expect(sourceChoices(index, proposals[0].links).map(sourceKey).sort()).toEqual(['chat:c', 'document:east', 'document:west']);
+        const ideas = suggestions(index, home, quiet, now);
+        expect(ideas.find((s) => s.kind === 'group')).toMatchObject({ id: 'east', count: 2 });
+        expect(ideas.find((s) => s.id === 'west')?.detail).toBe('Invoices / west');
+        expect(folderOf('C:\\Projects\\Acme\\review.docx')).toBe('Projects / Acme');
+    });
+
+    it.each(['chat:a', 'group:east', 'document:east'])('does not suggest a group after dismissing %s', (dismissed) => {
+        const desk = { ...home, dismissed: [dismissed] };
+        expect(proposedGroups(desk, index, now)).toEqual([]);
+        expect(suggestions(index, desk, quiet, now).some((s) => s.kind === 'group')).toBe(false);
+    });
+
+    it('leaves shelved sources out of group previews until the chosen date', () => {
+        const watch = follow(index, { kind: 'chat', id: 'a' }, { due: now + DAY, shelved: true });
+        const desk = withWatch(home, watch, watch);
+        expect(proposedGroups(desk, index, now)).toEqual([]);
+        expect(proposedGroups(desk, index, now + DAY)).toHaveLength(1);
+    });
+});
+
+describe('follow-up state and project lifecycle', () => {
+    const initial = workSources([chat('alpha')], [file('beta')], [], [project]);
+    const target = { kind: 'project' as const, id: project.id };
+    const wake = follow(initial, target, { shelved: true });
+    const workspace = { ...home, projects: [project], watches: [wake] };
+
+    it('puts the whole project aside then names the actual source of a change once', () => {
+        expect(shelvedProjects(workspace, initial, now)).toEqual(new Set([project.id]));
+        expect(suggestions(initial, workspace, quiet, now)).toEqual([]);
+        const newer = workSources([chat('alpha', { message_count: 5, unread: true, last_run_status: 'done' })],
+            [file('beta')], [], [project]);
+        expect(watchState(wake, newer, now)).toBe('changed');
+        expect(changedLink(wake, newer)).toEqual(project.links[0]);
+        expect(suggestions(newer, workspace, quiet, now)).toMatchObject([{ kind: 'watch', detail: 'alpha', reason: 'changed' }]);
+        expect(shelvedProjects(workspace, newer, now).size).toBe(0);
+        expect(watchState(follow(newer, target), newer, now)).toBe('watching');
+    });
+
+    it('ignores a rename, identifies a re-index, and never treats an unreadable source as a new answer', () => {
+        const same = workSources([chat('alpha', { title: 'Different', unread: true })], [file('beta')], [], [project]);
+        const edited = workSources([chat('alpha')], [file('beta', { file_size: 101 })], [], [project]);
+        const gone = workSources([chat('alpha', { private: true })], [file('beta')], [], [project]);
+        expect(watchState(wake, same, now)).toBe('watching');
+        expect(changedLink(wake, edited)).toEqual(project.links[1]);
+        expect(watchState(wake, gone, now)).toBe('missing');
+        expect(changedLink(wake, gone)).toBeUndefined();
+        expect(watchState({ ...wake, seen: '{' }, initial, now)).toBe('missing');
+    });
+
+    it('brings a family project back with the actual next step on or after the date', () => {
+        const timed = { ...wake, due: now };
+        const desk = withWatch(workspace, timed, timed);
+        expect(watchState(timed, initial, now - 1)).toBe('later');
+        expect(suggestions(initial, desk, quiet, now + DAY)).toMatchObject([{ reason: 'due', detail: project.next_step }]);
+        expect(watchState({ ...timed, paused: true }, initial, now)).toBe('paused');
+        expect(withWatch(desk, timed).watches).toHaveLength(0);
+    });
+
+    it('archives without removing original sources and avoids treating added links as activity', () => {
+        const archived = withProject(workspace, { ...project, archived: true }, initial);
+        expect(archived.watches).toEqual([]);
+        expect(initial.chats.size).toBe(1);
+        expect(initial.docs.size).toBe(1);
+        const shorter = { ...project, links: project.links.slice(0, 1) };
+        const modified = withProject(workspace, shorter, initial);
+        const current = workSources([chat('alpha')], [file('beta')], [], [shorter]);
+        expect(watchState(modified.watches[0], current, now)).toBe('watching');
+    });
+
+    it('distinguishes an inactive schedule from a completed check', () => {
+        const schedule = { id: 'mail', name: 'Gmail', status: 'active', run_count: 1, error_count: 0 } as Schedule;
+        const start = workSources([], [], [schedule], []);
+        const watch = follow(start, { kind: 'schedule', id: schedule.id });
+        const paused = workSources([], [], [{ ...schedule, status: 'paused' }], []);
+        expect(watchState(watch, paused, now)).toBe('inactive');
+        const done = workSources([], [], [{ ...schedule, run_count: 2 }], []);
+        expect(watchState(watch, done, now)).toBe('changed');
+    });
+});
+
+describe('finding outputs by their actual origin', () => {
+    it('separates same-name files and keeps only collected turns when a chat was partially saved', () => {
+        const made = (session_id: string, message_id: number, folder: string): WorkCreation => ({
+            session_id, message_id, created_at: time(0), path: folder + '/Q3.pdf', key: folder + '/Q3.pdf',
+        });
+        const index = workSources([chat('one'), chat('two'), chat('gone', { private: true })], [], [], []);
+        const rows = [made('one', 8, 'Board'), made('two', 7, 'Staff'), made('two', 6, 'Board'), made('gone', 5, 'Board')];
+        expect(groupCreations(rows, index)).toEqual([[rows[0], rows[2]], [rows[1]]]);
+        expect(groupCreations(rows, index, { id: 'one', wholeChats: ['one'], exchanges: [
+            { kind: 'chat', id: 'two', message_id: 6 },
+        ] })).toEqual([[rows[0], rows[2]]]);
+        expect(stamp('2026-01-01 01:02:03')).toBe(Date.parse('2026-01-01T01:02:03Z'));
+    });
+    it.each([
+        ['Climbing in Index', 'ski'], ['Expenses', 'invoice'], ['Plan the school trip', 'family'],
+        ['Website launch', 'code'], ['PR #123', 'code'], ['Design sprint', 'product'],
+        ['Q3.pptx', 'deck'], ['table.csv', 'data-analysis'], ['Rezept', 'cards.try.recipe'],
+        ['Grocery checkout', 'conversation'], ['Flu test', 'conversation'], ['فاتورة', 'invoice'],
+    ])('uses a relevant print for %s', (title, art) => expect(topic(title)).toBe(art));
+});

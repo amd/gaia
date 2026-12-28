@@ -1,0 +1,188 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+/** Only metadata already listed by GAIA. No transcript reads, network calls or file access. */
+import type { Document, Schedule, Session } from '../types';
+import type { WorkDesk, WorkLink, WorkProject, WorkWatch } from '../types/api.gen';
+
+export type Source = Pick<WorkWatch, 'kind' | 'id'>;
+export type Print = 'product' | 'deck' | 'code' | 'invoice' | 'family' | 'ski' | 'travel' |
+    'inbox-triage' | 'cards.try.recipe' | 'data-analysis' | 'document-brief' | 'cards.try.checklist' |
+    'research-report' | 'check-in' | 'conversation';
+export type Reason = 'input' | 'draft' | 'finished' | 'failed' | 'pinned' | 'resume' | 'file' |
+    'group' | 'next' | 'changed' | 'due' | 'repeat' | 'continueProject' | 'running';
+export interface Suggestion {
+    key: string;
+    kind: 'chat' | 'document' | 'project' | 'watch' | 'group' | 'repeat';
+    id: string;
+    title: string;
+    print: Print;
+    reason: Reason;
+    detail?: string;
+    count?: number;
+    weekly?: boolean;
+    at: number;
+    rank: number;
+}
+export interface Sources {
+    chats: Map<string, Session>;
+    docs: Map<string, Document>;
+    schedules: Map<string, Schedule>;
+    projects: Map<string, WorkProject>;
+    publicFiles: Set<string>;
+}
+export interface Activity {
+    drafts: ReadonlySet<string>;
+    awaiting: Readonly<Record<string, unknown>>;
+    busy: ReadonlySet<string>;
+}
+export const sourceKey = (s: Source) => s.kind + ':' + s.id;
+export const linkKey = (link: WorkLink) => sourceKey(link) + ':' + (link.message_id ?? '');
+export const isChat = (s: Session) => !s.private && (!s.kind || s.kind === 'chat');
+export const readyFile = (doc: Document) => !doc.indexing_status || doc.indexing_status === 'complete';
+export function stamp(time: string | null) {
+    if (!time) return 0;
+    // SQLite records UTC without an offset. Use local time for weekday patterns.
+    const utc = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(time) ? time.replace(' ', 'T') + 'Z' : time;
+    return Date.parse(utc) || 0;
+}
+export const DAY = 86400000;
+
+export function workSources(sessions: Session[], documents: Document[], schedules: Schedule[], projects: WorkProject[]): Sources {
+    const chats = new Map<string, Session>();
+    const hidden = new Set<string>();
+    const shared = new Set<string>();
+    for (const s of sessions) {
+        const visible = isChat(s);
+        if (visible) chats.set(s.id, s);
+        for (const id of s.document_ids ?? []) (visible ? shared : hidden).add(id);
+    }
+    const docs = new Map<string, Document>();
+    const publicFiles = new Set<string>();
+    for (const doc of documents) {
+        docs.set(doc.id, doc);
+        if (!hidden.has(doc.id) || shared.has(doc.id)) publicFiles.add(doc.id);
+    }
+    return { chats, docs, publicFiles, schedules: new Map(schedules.map((s) => [s.id, s])),
+        projects: new Map(projects.map((p) => [p.id, p])) };
+}
+
+export function titleOf(source: Source, index: Sources): string | undefined {
+    switch (source.kind) {
+        case 'chat': return index.chats.get(source.id)?.title;
+        case 'document': return index.docs.get(source.id)?.filename;
+        case 'schedule': return index.schedules.get(source.id)?.name;
+        case 'project': return index.projects.get(source.id)?.name;
+    }
+}
+
+export function folderOf(path: string) {
+    return path.split(/[\\/]/).slice(0, -1).filter(Boolean).slice(-2).join(' / ');
+}
+
+/** Keep ids, counts and server timestamps. A rename or read receipt alone
+ * does not mean an answer arrived. A missing source cannot signal a change. */
+export function observed(source: Source, index: Sources): string | null {
+    const id = source.id;
+    switch (source.kind) {
+        case 'chat': {
+            const s = index.chats.get(id);
+            return s ? [s.message_count, s.last_run_status ?? ''].join('/') : null;
+        }
+        case 'document': {
+            const d = index.docs.get(id);
+            return d ? [d.indexed_at, d.indexing_status, d.file_size].join('/') : null;
+        }
+        case 'schedule': {
+            const s = index.schedules.get(id);
+            return s ? [s.run_count, s.last_run_at, s.error_count].join('/') : null;
+        }
+        case 'project': {
+            const p = index.projects.get(id);
+            if (!p || p.archived) return null;
+            const seen = p.links.map((link) => observed(link, index));
+            return seen.some((v) => v === null) ? null : JSON.stringify(seen);
+        }
+    }
+}
+
+export function watchState(watch: WorkWatch, index: Sources, now: number) {
+    if (watch.paused) return 'paused';
+    if (!titleOf(watch, index) || (watch.kind === 'project' && index.projects.get(watch.id)?.archived)) return 'missing';
+    if (watch.due !== null) return now >= watch.due ? 'due' : 'later';
+    const latest = observed(watch, index);
+    if (latest === null) return 'missing';
+    if (latest !== watch.seen) {
+        if (watch.kind === 'project' && !changedLink(watch, index)) return 'missing';
+        return 'changed';
+    }
+    if (watch.kind === 'schedule' && index.schedules.get(watch.id)?.status !== 'active') return 'inactive';
+    return 'watching';
+}
+
+function previousLinks(watch: WorkWatch): string[] | undefined {
+    if (watch.kind !== 'project' || watch.due !== null) return;
+    try {
+        const old: unknown = JSON.parse(watch.seen);
+        if (Array.isArray(old) && old.every((v) => typeof v === 'string')) return old;
+    } catch (err) {
+        // A broken checkpoint is unavailable, never evidence for a new reply.
+        if (!(err instanceof SyntaxError)) throw err;
+    }
+}
+
+export function changedLink(watch: WorkWatch, index: Sources): WorkLink | undefined {
+    const old = previousLinks(watch);
+    const links = index.projects.get(watch.id)?.links;
+    if (!old || !links || old.length !== links.length) return;
+    return links.find((link, i) => {
+        const current = observed(link, index);
+        return current !== null && current !== old[i];
+    });
+}
+
+const art: Record<string, Print> = {
+    spreadsheet: 'data-analysis', chart: 'data-analysis', presentation: 'deck', document: 'document-brief',
+    legal: 'document-brief', writing: 'document-brief', code: 'code', bug: 'code',
+    tasks: 'cards.try.checklist', work: 'product', mail: 'inbox-triage', travel: 'travel',
+    money: 'invoice', family: 'family', home: 'family', food: 'cards.try.recipe',
+    search: 'research-report', calendar: 'check-in',
+};
+
+/** A neutral conversation print for unknown subjects. Never guess who a person is. */
+export function topic(name: string, icon?: string): Print {
+    if (/\b(ski(?:ing|s)?|climb(?:ing)?|snowboard|crags?|alpine|hiking|esqu[ií]|escalada|klettern)\b/i.test(name)) return 'ski';
+    if (/\b(invoice[s]?|expenses?|receipts?|bills?|facturas?|rechnung|faturas?|ledger)\b|فاتورة/i.test(name)) return 'invoice';
+    if (/\b(slides?|deck|presentation|pptx?|keynote|präsentation|apresentação)\b|عرض تقديمي/i.test(name)) return 'deck';
+    if (/\b(github|git|debug|unit tests?|compiler|pull request|website|repo|commit|pr #?\d+)\b|\.(tsx?|jsx?|cpp|py|html|go|rs|java|css|sql)$/i.test(name)) return 'code';
+    if (/\b(school|kids|family|daycare|pickup|escuela|schule|fam[ií]lia)\b|المدرسة/i.test(name)) return 'family';
+    if (/\b(launch|roadmap|sprint|rollout|product|milestone|beta)\b/i.test(name)) return 'product';
+    if (/\b(trip|travel|itinerary|flight|viaje|reise|viagem)\b/i.test(name)) return 'travel';
+    if (/\b(email|inbox|mail)\b/i.test(name)) return 'inbox-triage';
+    if (/\b(recipe|dinner|meal|receta|rezept)\b/i.test(name)) return 'cards.try.recipe';
+    if (/\b(research|compare|investigate|investigar|recherche)\b/i.test(name)) return 'research-report';
+    if (/\b(analysis|analytics|spreadsheet|dashboard|tables?|statistik|planilha)\b/i.test(name)) return 'data-analysis';
+    if (/\b(checklist|to-do|tasks?|packing list|pendientes)\b/i.test(name)) return 'cards.try.checklist';
+    if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return 'data-analysis';
+    if (/\.(pdf|md|txt|docx?|odt)$/i.test(name)) return 'document-brief';
+    return icon && Object.prototype.hasOwnProperty.call(art, icon) ? art[icon] : 'conversation';
+}
+
+export function withWatch(desk: WorkDesk, source: Source, value?: WorkWatch): WorkDesk {
+    const rest = desk.watches.filter((w) => sourceKey(source) !== sourceKey(w));
+    return { ...desk, watches: value ? [value, ...rest] : rest };
+}
+
+export function withProject(desk: WorkDesk, project: WorkProject, index: Sources): WorkDesk {
+    const old = desk.projects.find((p) => p.id === project.id);
+    const projects = [project, ...desk.projects.filter((p) => p.id !== project.id)];
+    const target = { kind: 'project', id: project.id } as const;
+    const watch = desk.watches.find((w) => sourceKey(w) === sourceKey(target));
+    const next = { ...desk, projects };
+    if (!watch) return next;
+    if (project.archived) return withWatch(next, target);
+    const changed = JSON.stringify(old?.links) !== JSON.stringify(project.links);
+    if (!changed) return next;
+    const seen = observed(target, { ...index, projects: new Map([[project.id, project]]) });
+    return withWatch(next, target, { ...watch, seen: seen ?? watch.seen });
+}

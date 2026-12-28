@@ -1,0 +1,130 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import type { WorkDesk } from '../types/api.gen';
+import { chatDraftKey } from '../utils/savedDraft';
+import { proposedGroups } from './groups';
+import {
+    changedLink, DAY, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
+    type Activity, type Print, type Sources, type Suggestion,
+} from './workModel';
+
+export const canRepeat = (print: Print) =>
+    ['invoice', 'deck', 'code', 'travel', 'family', 'ski', 'inbox-triage', 'product'].includes(print);
+
+/** Ranking is explainable, bounded and local. No file or message reads, even
+ * for large accounts. No automatic return is allowed to preempt a real ask. */
+export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, now: number): Suggestion[] {
+    if (desk.mode !== 'personal') return [];
+    const hidden = new Set(desk.dismissed);
+    const away = new Set<string>();
+    const attached = new Set<string>();
+    const active = new Set<string>();
+    const watching = new Set<string>();
+    const habits = new Map<Print, { days: Set<string>; weekly: number }>();
+    const today = new Date(now);
+    const groups = new Map(proposedGroups(desk, index, now, true).map((g) => [g.id, g]));
+    const recent = new Map<string, number>();
+    desk.choices.slice(0, 20).forEach((key, i) => recent.set(key, (recent.get(key) ?? 0) + (i < 6 ? 3 : 1)));
+
+    // Keep just the next few deals, independent of the total number of sessions.
+    const ideas: Suggestion[] = [];
+    function offer(item: Suggestion) {
+        if (hidden.has(item.key) && !['input', 'changed', 'due'].includes(item.reason)) return;
+        const age = Math.max(0, now - item.at);
+        const rank = item.rank + Math.min(8, recent.get(item.print) ?? 0) + Math.max(0, 10 - age / DAY);
+        if (ideas.length >= 30 && rank < ideas[29].rank) return;
+        item.rank = rank;
+        const before = ideas.findIndex((x) => rank > x.rank || (rank === x.rank && item.at > x.at));
+        if (before === -1) ideas.push(item);
+        else ideas.splice(before, 0, item);
+        if (ideas.length > 30) ideas.pop();
+    }
+
+    for (const watch of desk.watches) {
+        const state = watchState(watch, index, now);
+        if (state === 'due' || state === 'changed') {
+            const title = titleOf(watch, index);
+            if (!title) continue;
+            const link = changedLink(watch, index);
+            const project = watch.kind === 'project' ? index.projects.get(watch.id) : undefined;
+            if (watch.kind === 'chat' && activity.awaiting[watch.id]) continue;
+            if (link) watching.add(sourceKey(link));
+            const detail = (link && titleOf(link, index)) || watch.note || project?.next_step;
+            const key = sourceKey(watch);
+            watching.add(key);
+            offer({ kind: 'watch', id: key, key: 'watch:' + key, reason: state,
+                title, detail, print: topic(title, watch.kind === 'chat' ? index.chats.get(watch.id)?.icon : undefined),
+                rank: 112, at: watch.due ?? now });
+        } else if (watch.shelved && !watch.paused && state !== 'missing') away.add(sourceKey(watch));
+    }
+
+    for (const p of index.projects.values()) {
+        const key = 'project:' + p.id;
+        const shelved = p.archived || away.has(key);
+        for (const link of p.links) {
+            if (shelved) away.add(sourceKey(link));
+            else active.add(sourceKey(link));
+            if (link.kind === 'document') attached.add(link.id);
+        }
+        if (shelved || watching.has(key)) continue;
+        if (now - p.updated > 45 * DAY && !p.next_step) continue;
+        offer({ key, kind: 'project', id: p.id, title: p.name, print: topic(p.name),
+            reason: p.next_step ? 'next' : 'continueProject', detail: p.next_step,
+            count: p.links.length, at: p.updated, rank: p.next_step ? 79 : 52 });
+    }
+    for (const key of active) away.delete(key);
+
+    for (const s of index.chats.values()) {
+        const key = 'chat:' + s.id;
+        const input = !!activity.awaiting[s.id];
+        if (!input && (away.has(key) || watching.has(key))) continue;
+        const draft = activity.drafts.has(chatDraftKey(s.id));
+        if (!input && !draft && !s.message_count && !activity.busy.has(s.id)) continue;
+        const at = stamp(s.updated_at);
+        const age = now - at;
+        const busy = activity.busy.has(s.id);
+        const reason = input ? 'input' : busy ? 'running' : draft ? 'draft' :
+            s.unread && s.last_run_status === 'failed' ? 'failed' :
+            s.unread && s.last_run_status === 'done' ? 'finished' : s.pinned ? 'pinned' : 'resume';
+        const print = topic(s.title, s.icon);
+        if (!hidden.has(key) && age >= 0 && age < 56 * DAY && s.message_count > 0 && canRepeat(print)) {
+            // A hundred threads on one afternoon do not make a weekly routine.
+            const date = new Date(at);
+            const day = date.toDateString();
+            let habit = habits.get(print);
+            if (!habit) {
+                habit = { days: new Set<string>(), weekly: 0 };
+                habits.set(print, habit);
+            }
+            if (!habit.days.has(day) && date.getDay() === today.getDay() && day !== today.toDateString()) habit.weekly++;
+            habit.days.add(day);
+        }
+        if (reason === 'resume' && age > 21 * DAY) continue;
+        if (reason === 'resume' && active.has(key)) continue;
+        const rank = { input: 145, running: 63, draft: 91, failed: 88, finished: 83, pinned: 48, resume: 35 }[reason];
+        offer({ key, kind: 'chat', id: s.id, title: s.title, print, reason, at, rank });
+    }
+
+    for (const [id, doc] of index.docs) {
+        const key = 'document:' + id;
+        if (!index.publicFiles.has(id) || !readyFile(doc) || away.has(key) || watching.has(key)) continue;
+        const at = stamp(doc.last_accessed_at || doc.indexed_at);
+        const group = groups.get(id);
+        if (group && now - group.at <= 60 * DAY) {
+            offer({ key: 'group:' + id, kind: 'group', id, title: doc.filename, count: group.count,
+                print: topic(doc.filename), reason: 'group', at: group.at, rank: 65 });
+        } else if (now - at < 30 * DAY && !attached.has(id)) {
+            offer({ key, kind: 'document', id, title: doc.filename, print: topic(doc.filename),
+                reason: 'file', at, rank: 40, detail: folderOf(doc.filepath) });
+        }
+    }
+    for (const [print, habit] of habits) {
+        if (habit.days.size < 2 || habit.days.has(today.toDateString())) continue;
+        const weekly = habit.weekly >= 2;
+        const count = weekly ? habit.weekly : habit.days.size;
+        offer({ key: 'repeat:' + print, kind: 'repeat', id: print, title: '', count, print, weekly,
+            reason: 'repeat', at: now, rank: weekly ? 71 : Math.min(57, 44 + count) });
+    }
+    return ideas;
+}

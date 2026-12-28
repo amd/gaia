@@ -380,6 +380,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /setup/plan': VISION_PLAN,
     // Settings opens Connectors on the way to Messaging and Devices.
     'GET /connectors/agent-mcps': { agent_mcps: [] },
+    // The starter examples have their own scenes. Returning users exercise personal mode separately.
+    'GET /my-work': { revision: 0, mode: 'examples', projects: [], watches: [], dismissed: [], choices: [] },
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
     'GET /sessions/search': { query: '', results: [], truncated: false },
