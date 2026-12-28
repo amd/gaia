@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "dev_servers.h"
 #include "task_checks.h"
 #include "text_util.h"
 #include "tool_limits.h"
@@ -386,6 +387,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         timeoutMs = detail::kShellTimeoutMs;
     }
 
+    const std::string startedIn = session.cwd();
     std::optional<ShellChanges> changes;
     try {
         changes.emplace(session, command);
@@ -412,12 +414,23 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string note;
     if (result.timedOut) {
         note = "The command was stopped at its time limit of " + durationText(timeoutMs) + ".";
-        if (!result.cancelled && !result.outputCut()) {
-            const auto item = task_checks::pendingPytestItem(command, result.stdoutText());
+        const bool posix = !detectShell().empty();
+        if (!result.cancelled) {
+            // A command may time out before reaching its server step. A test may have already stopped its server.
+            auto server = serverInCommand(command, startedIn, posix);
+            if (server.background) server = {};  // the line did not wait for it
+            const auto item = result.outputCut() ? std::nullopt : task_checks::pendingPytestItem(command, result.stdoutText());
             if (item) {
                 note += " The last test shown by pytest without a result was `" + *item +
                         "`. This alone does not prove the cause.";
-            } else {
+            } else if (server || (!result.outputCut() &&
+                                  (announcesServer(result.stdoutText()) || announcesServer(result.stderrText())))) {
+                out["possible_server"] = true;
+                note += server ? " The command includes " + server.what + "." : " Its output mentions a local server.";
+                note += " If it was waiting for a server to exit, a longer timeout_ms won't help. " +
+                        backgroundServerHint(server, posix) +
+                        " For work that should finish, check which step was running and its progress before allowing more time.";
+            } else if (!result.outputCut()) {
                 note += kRetryLonger;
             }
         }
