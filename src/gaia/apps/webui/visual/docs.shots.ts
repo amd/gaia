@@ -96,6 +96,7 @@ test('documents', async ({ page }) => {
 
 test('scheduled tasks', async ({ page }) => {
     await open(page);
+    await page.getByRole('button', { name: 'More tools' }).click();
     await page.getByRole('button', { name: 'Scheduled' }).click();
     await expect(page.getByText('Morning brief')).toBeVisible();
     await shot(page, 'scheduled-tasks');
@@ -163,6 +164,7 @@ test('tour video', async ({ browser }, info) => {
     await pause(2500);
     await page.keyboard.press('Escape');
 
+    await page.getByRole('button', { name: 'More tools' }).click();
     await nav.getByRole('button', { name: 'Scheduled', exact: true }).click();
     await expect(page.getByText('Morning brief')).toBeVisible();
     await pause(2500);

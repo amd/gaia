@@ -724,7 +724,7 @@ class EmailToolsMixin:
 
             `alternatives` non-empty means another usable mailbox lost on
             precedence; the user switches by removing GAIA's access to the
-            active one under Connectors in the sidebar.
+            active one under Settings > Connectors.
 
             Returns the address and folder counts, or an error naming what
             to fix.

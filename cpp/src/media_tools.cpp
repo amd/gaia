@@ -951,7 +951,7 @@ std::string documentPassage(const fs::path& source, const std::string& pages, js
     std::string text;
     size_t chars = 0;
     int from = 0, to = 0;
-    for (const auto& [page, body] : DocumentIndex::extractPages(source.u8string())) {
+    for (const auto& [page, body] : DocumentIndex::extractPages(source.u8string(), nullptr, /*docxBodyOnly=*/true)) {
         if (page < first || page > last || trim(body).empty()) continue;
         if (!text.empty()) text += "\n\n";
         for (unsigned char c : body) {

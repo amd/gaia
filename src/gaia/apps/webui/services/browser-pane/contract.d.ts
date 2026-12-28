@@ -9,6 +9,14 @@ export type TabId = string & { readonly __brand: "TabId" };
 /** Whose tabs: a chat's session id, or null for the new-chat screen until its first message makes the chat. */
 export type ChatKey = string | null;
 
+/** A first send can outlive the new-chat page. A ticket holds that page's tabs
+ * until the chat exists, the user restores the draft (null), or discards it. */
+export type DraftClaim =
+  | string
+  | { action: "hold"; ticket: number }
+  | { action: "claim"; ticket: number; sessionId: ChatKey }
+  | { action: "discard"; ticket: number };
+
 /** Why the pane refused or could not show something; cleared by the tab's next navigation. */
 export type PaneNotice =
   | { kind: "blocked"; url: string; message: string }
@@ -281,6 +289,8 @@ export interface PageElementWire extends Omit<PickedElement, "crop" | "outerHTML
 
 /** The current selection of one picking run. A later event for the same run replaces it. */
 export interface PickEvent {
+  /** Reject selections still in transit from a different chat. */
+  chat?: ChatKey;
   run: number;
   elements: PickedElement[];
 }
@@ -296,9 +306,9 @@ export interface GaiaBrowserPaneAPI {
   onCommand(cb: (command: PaneCommand) => void): () => void;
   setBounds(rect: CssRect): void;
   /** The chat this window shows and whether its pane is open. Only that chat's agent may use the pane. */
-  setView(chat: ChatKey, visible: boolean): void;
+  setView(chat: ChatKey, visible: boolean, pickingPaused?: boolean): void;
   /** The new-chat screen's first message made this chat: its tabs become the chat's. */
-  claimDraft(sessionId: string): void;
+  claimDraft(claim: DraftClaim): void;
   /** The user deleted this chat: its tabs close, its dev servers stop, and its id is refused from now on. */
   forgetChat(sessionId: string): void;
   /** Hides the live page under an app overlay. Resolves with a still frame of it, or null when no page shows. */
