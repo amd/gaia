@@ -3768,7 +3768,6 @@ struct RefusalRig {
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
             if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}, {"context", buttonContext}});
-            if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}});
             if (scrolledTo.is_object()) value.update(scrolledTo);
             if (blankPage) value["elements"] = gaia::json::array();
             gaia::json body = {{"tabId", "t"}, {"url", tabUrl},
