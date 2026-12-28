@@ -87,3 +87,18 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   quote one.
 - An add-on that hangs, or floods the prompt, breaks every chat, not only its own. Count the
   bytes of the first request with it on.
+
+## Model server crashes and re-reads
+
+- **Read the exit code.** `0xC0000005` is a bad memory access, `0xC00000FD` a stack that ran out.
+  They need different fixes. `lemond.log` shows neither, so start the same server by hand with
+  the same options and ask for the exit code.
+- **The graphics driver saves finished code, and that hides its own crash.** One good run and it
+  never fails again on that PC. Set `AMD_VK_USE_PIPELINE_CACHE=0` for the server, then try every
+  prompt length from 1 to 64.
+- **Start it exactly as GAIA does,** image part included. Without that part, Qwen4 behaved
+  differently.
+- **Try a new chat in a second folder, not only a second chat.** A line that changes near the
+  end of the fixed prompt can make the model read all of it again.
+- Give builds a queue of their own. Six fix agents compiling at once left 0.5 GB of memory
+  and turned a 90 s answer into a 300 s "failure".

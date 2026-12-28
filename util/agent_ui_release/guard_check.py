@@ -141,7 +141,7 @@ class Server:
                 return reply.status, reply.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode("utf-8", "replace")
-        except urllib.error.URLError as e:
+        except (urllib.error.URLError, ConnectionError) as e:
             return 0, str(e)
 
     def tool(self, name: str, **args):

@@ -82,7 +82,11 @@ WEB_PAGE = (200, "text/html", b"<html>Sign in to the network</html>")
 # name: (replies in order, the last one repeats; a dict is how to send it; seconds; must answer)
 MODEL = {
     "clean": ([say(ANSWER)], 20, True),
-    "error_500": ([(500, "application/json", b'{"error":{"message":"boom"}}')], 150, False),
+    "error_500": (
+        [(500, "application/json", b'{"error":{"message":"boom"}}')],
+        150,
+        False,
+    ),
     "bad_key": ([(401, "application/json", b'{"error":{"message":"no"}}')], 10, False),
     "web_page": ([WEB_PAGE], 20, False),
     "cut_in_text": ([{"cut": say("Half an")[:1]}, say(ANSWER)], 30, True),
@@ -93,7 +97,11 @@ MODEL = {
     "no_tool_name": ([call("", "{}"), say(ANSWER)], 30, True),
     "unknown_tool": ([call("make_coffee", "{}"), say(ANSWER)], 30, True),
     "same_call_forever": ([call("bash_execute", ECHO)], 150, False),
-    "endless_text": ([{"cut": lambda: endless({"content": "blah " * 200})}], 200, False),
+    "endless_text": (
+        [{"cut": lambda: endless({"content": "blah " * 200})}],
+        200,
+        False,
+    ),
     "endless_thinking": (
         [{"cut": lambda: endless({"reasoning_content": "hmm " * 20})}],
         200,
@@ -276,9 +284,7 @@ def cases(out):
             text = json.dumps({"mcpServers": servers})
             (home / "mcp_servers.json").write_text(text, encoding="utf-8")
 
-        yield f"connector:{name}", connect, [
-            say(ANSWER)
-        ], CONNECTOR_SECONDS, True, ""
+        yield f"connector:{name}", connect, [say(ANSWER)], CONNECTOR_SECONDS, True, ""
 
 
 def main(argv=None):
