@@ -576,6 +576,7 @@ def test_real_cli_help_lists_the_authoring_and_marketplace_verbs(tmp_path):
     (tmp_path / "fake-home").mkdir()
     result = _real_cli("--help", home=tmp_path, cwd=tmp_path)
     assert result.returncode == 0, result.stderr
+    assert "Agent Hub" not in result.stdout
     for verb in (
         # Local authoring (#888)
         "list",
@@ -620,4 +621,31 @@ def test_the_staleness_banner_a_user_reads_is_a_sentence(monkeypatch, capsys):
         argparse.Namespace(skill_action="search", query="", hub_url=None, as_json=False)
     )
 
-    assert "was last refreshed 93 days ago — over 7 days old" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert "was last refreshed 93 days ago — over 7 days old" in err
+    assert "security tier" in err and "GAIA_HUB_URL" in err
+    assert "hub" not in out.lower() and "the hub" not in err.lower()
+    assert "catalog" not in (out + err).lower()
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_search_reports_when_the_list_was_fetched(run, monkeypatch, offline):
+    from gaia.skills.hub import SkillSearchResult
+
+    result = SkillSearchResult(
+        entries=[{"id": "notes"}], offline=offline, age_seconds=180 if offline else 0
+    )
+    monkeypatch.setattr("gaia.skills.hub.search_skills", lambda *a, **k: result)
+    rc, out, err = run("search", "notes")
+    assert rc == 0 and "notes" in out
+    assert "hub" not in (out + err).lower() and "catalog" not in (out + err).lower()
+    if offline:
+        assert "3 minutes ago" in out
+        assert "offline" in err and "stale" in err
+    else:
+        assert "fetched just now" in out and err == ""
+
+    rc, out, err = run("search", "notes", "--json")
+    assert rc == 0 and err == ""
+    assert json.loads(out)["offline"] is offline
+    assert json.loads(out)["age_seconds"] == result.age_seconds

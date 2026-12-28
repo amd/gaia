@@ -150,7 +150,9 @@ function fill(locale: Locale, key: MessageKey, params: Params | undefined, isola
             if (typeof value.ref !== 'string') throw new Error(`UI message "${key}" got an object for {${name}} that is not a message reference.`);
             return fill(locale, value.ref, value.params, isolateText);
         }
-        return isolateText && typeof value === 'string' ? `${FSI}${value}${PDI}` : String(value);
+        if (!isolateText || typeof value !== 'string') return String(value);
+        // A list GAIA built is only isolates and commas, which FSI would lay out left to right.
+        return `${value.startsWith(FSI) ? RLI : FSI}${value}${PDI}`;
     });
 }
 

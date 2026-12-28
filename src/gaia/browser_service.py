@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from gaia.agents.tools.browser_use_tools import browser_allows_private
 from gaia.browser import session
 from gaia.browser.driver import PlaywrightDriver
-from gaia.browser.errors import StepDone
+from gaia.browser.errors import StepDone, StepUnanswered
 from gaia.browser.snapshot import render
 from gaia.browser.untrusted import fence
 from gaia.native_service import run_service, serve_requests
@@ -132,6 +132,8 @@ class BrowserService:
             elif method in ("browser_back", "browser_click", "browser_type"):
                 try:
                     snap = _step(driver, method, args)
+                except StepUnanswered as e:
+                    return {"site": site, "page": str(e), "uncertain": True}
                 except StepDone as e:
                     return {"site": site, "page": str(e)}
                 try:
