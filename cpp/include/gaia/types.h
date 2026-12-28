@@ -315,6 +315,9 @@ struct ToolPreview {
 struct ToolInfo {
     std::string name;
     std::string description;
+    /// A shorter description for the model's tool list, where room is short. Empty sends
+    /// `description`, which tool search always reads.
+    std::string listedDescription;
     std::vector<ToolParameter> parameters;
     ToolCallback callback;
     bool atomic = false;

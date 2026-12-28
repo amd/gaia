@@ -47,6 +47,11 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   `--no-full-model-server` the model server keeps one conversation in memory, and
   `gaiacpp`'s own question about whether a job needs a list of stages pushed it out
   before every message. It now asks that only before a chat's first reply.
+- **A large MCP server no longer breaks every chat.** Servers' tools now share about an
+  eighth of the context window. Long descriptions are shortened first, and tools past the
+  share are found with `search_tools` and run with `call_tool`, with the same approvals. A
+  tool a server describes wrongly is skipped by name instead of dropping the whole server,
+  and a request that still doesn't fit names the server to turn off.
 - **A long paste no longer delays the first reply twice.** That question about stages
   read the whole message. It now gets the first and last 1,500 characters, in every mode.
 - **`gaia serve` reports an agent that stopped on its own.** It ended silently with
@@ -55,6 +60,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.
+- **A slow MCP server no longer holds up the first answer.** `gaiacpp` started servers one
+  after another and waited up to 30 seconds for each. They now start side by side, and a
+  chat waits 4 seconds at most. A slower one joins at the next message, or in the same one
+  when the model searches for it by name.
 - **`analyze_data_file` keeps columns that share a name.** Only the last one was read.
   Repeats are now numbered, as in `Amount (2)`. Spreadsheet text goes through the same
   check as other files.

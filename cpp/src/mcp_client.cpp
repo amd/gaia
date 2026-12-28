@@ -424,10 +424,20 @@ std::string modelSafeToolName(const std::string& serverName, const std::string& 
 
 }  // namespace
 
+namespace {
+// Long enough for any description worth reading; a runaway one would fill the model's window.
+constexpr size_t kMaxToolDescription = 4000;
+constexpr size_t kMaxParamDescription = 1000;
+
+std::string clipped(const std::string& text, size_t most) {
+    return text.size() <= most ? text : utf8Clip(text, most) + "…";
+}
+}  // namespace
+
 ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
     ToolInfo info;
     info.name = modelSafeToolName(serverName, name);
-    info.description = "[MCP:" + serverName + "] " + description;
+    info.description = "[MCP:" + serverName + "] " + clipped(description, kMaxToolDescription);
     info.atomic = true;
     info.mcpServer = serverName;
     info.mcpToolName = name;
@@ -451,7 +461,9 @@ ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
             if (schema.is_object()) {
                 const auto description = schema.find("description");
                 if (description != schema.end()) {
-                    if (description->is_string()) param.description = description->get<std::string>();
+                    if (description->is_string()) {
+                        param.description = clipped(description->get<std::string>(), kMaxParamDescription);
+                    }
                     schema.erase(description);  // sent from param.description
                 }
             }
@@ -1872,6 +1884,13 @@ bool MCPClient::isConnected() const {
     return transport_ && transport_->isConnected();
 }
 
+namespace {
+std::string stringField(const json& o, const char* key) {
+    const auto it = o.find(key);
+    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+}  // namespace
+
 std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
     if (cachedTools_.has_value() && !refresh) {
         return cachedTools_.value();
@@ -1892,11 +1911,23 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
     }
 
     std::vector<MCPToolSchema> tools;
+    skippedTools_.clear();
+    size_t position = 0;
     for (const auto& toolJson : toolsData) {
+        ++position;
         MCPToolSchema tool;
-        tool.name = toolJson.value("name", "");
-        tool.description = toolJson.value("description", "");
+        if (toolJson.is_object()) tool.name = stringField(toolJson, "name");
+        if (tool.name.empty()) {
+            skippedTools_.push_back("number " + std::to_string(position) + " (it has no name)");
+            continue;
+        }
+        tool.description = stringField(toolJson, "description");
         tool.inputSchema = toolJson.value("inputSchema", json::object());
+        if (!tool.inputSchema.is_object() && !tool.inputSchema.is_null()) {
+            skippedTools_.push_back(utf8Clip(visible(utf8Clip(tool.name, 100), Shown::Name), 100) +
+                                    " (its inputSchema is not an object)");
+            continue;
+        }
 
         // A missing or non-object `annotations` degrades to {} — which the
         // classifier reads as "unproven", not as "trusted".
@@ -1913,11 +1944,6 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
 }
 
 namespace {
-std::string stringField(const json& o, const char* key) {
-    const auto it = o.find(key);
-    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
-}
-
 std::string contentBlockText(const json& block) {
     if (!block.is_object()) return block.dump(-1, ' ', false, json::error_handler_t::replace);
     const std::string type = stringField(block, "type");

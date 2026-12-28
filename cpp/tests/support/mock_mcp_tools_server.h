@@ -42,6 +42,9 @@ public:
         if (thread_.joinable()) thread_.join();
     }
 
+    /// Answer tools/list with exactly `tools`, right or wrong. Call before anything connects.
+    void setToolList(nlohmann::json tools) { toolList_ = std::move(tools); }
+
     MockMcpToolsServer(const MockMcpToolsServer&) = delete;
     MockMcpToolsServer& operator=(const MockMcpToolsServer&) = delete;
 
@@ -83,7 +86,7 @@ private:
             for (const auto& n : names_) {
                 tools.push_back({{"name", n}, {"description", "Does " + n}, {"inputSchema", {{"type", "object"}}}});
             }
-            result = {{"tools", tools}};
+            result = {{"tools", toolList_.is_null() ? tools : toolList_}};
         } else if (method == "tools/call") {
             const std::string tool = body["params"].value("name", "");
             {
@@ -104,6 +107,7 @@ private:
     }
 
     std::vector<std::string> names_;
+    nlohmann::json toolList_;
     std::unique_ptr<httplib::Server> server_;
     std::thread thread_;
     int port_ = 0;

@@ -395,6 +395,18 @@ public:
     /// Whether this session uses the small conversational tool set.
     bool fastMode() const;
 
+    /// The longest a chat waits for the user's MCP servers before it starts without the slow
+    /// ones. Those join at the next message, or sooner through search_tools.
+    static constexpr std::chrono::milliseconds kMcpStartWait{4000};
+
+    /// Names the file that servers started outside connectUserMcpServers() came from, for the
+    /// notice when one fails after launch.
+    void setMcpServersPath(const std::string& path) { mcpServersPath_ = path; }
+
+    /// Waits for each server still starting whose tools one of `globs` may name, when it names
+    /// none yet: a list of tools to allow or withhold is checked against the real names.
+    void awaitMcpServersNamedBy(const std::vector<std::string>& globs);
+
     /// True once either file connectUserMcpServers() read has changed since it read them.
     bool mcpSettingsChanged() const;
 
@@ -933,6 +945,23 @@ private:
     std::string mcpNoticeKey_;  // the Agent UI's translation of mcpNotice_, and its fill-ins
     json mcpNoticeParams_;
     std::string mcpNoticeShown_;
+    std::string mcpServersPath_;
+    std::map<std::string, std::string> mcpFailed_;  // server -> why, all this session
+    bool mcpStartingSaid_ = false;
+    // Tools a search took in mid-turn: off the sent list until the next message, which keeps it unchanged.
+    std::vector<std::string> lateMcpTools_;
+    void noteMcpFailures(const std::map<std::string, std::string>& failed);
+    void takeInStartedMcpServers();
+    /// search_tools' part: waits for the starting servers `query` names, and says which are not ready.
+    std::string takeInMcpServersFor(const std::string& query);
+    // Connector tools over their share of the prompt: off the sent list, reached by search_tools.
+    std::set<std::string> overBudgetTools_;
+    std::map<std::string, std::vector<std::string>> mcpToolsSkipped_;  // server -> tools, not told yet
+    void fitConnectorTools();
+    std::string overBudgetNote() const;
+    void onMcpToolsSkipped(const std::string& server, const std::vector<std::string>& skipped) override {
+        mcpToolsSkipped_[server] = skipped;
+    }
     std::vector<std::string> mcpSettingsPaths_;
     std::string mcpSettingsAtConnect_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every

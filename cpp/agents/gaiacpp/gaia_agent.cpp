@@ -100,6 +100,17 @@ std::string memoryPrompt(MemoryStore& store) {
     }
 }
 
+// Whether `glob` could match a tool of `server`, whose tools aren't known yet.
+bool mayNameToolsOf(const std::string& glob, const std::string& server) {
+    std::string prefix = "mcp_" + server + "_";
+    for (char& c : prefix) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-') c = '_';
+    }
+    const std::string fixed = glob.substr(0, glob.find_first_of("*?["));
+    const size_t n = std::min(fixed.size(), prefix.size());
+    return fixed.compare(0, n, prefix, 0, n) == 0;
+}
+
 }  // namespace
 
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
@@ -235,6 +246,12 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         }
         loadSkillSet();
     }
+    awaitMcpServersNamedBy(flagAllowed);
+    awaitMcpServersNamedBy(flagDisallowed);
+    if (!unmatched) {
+        awaitMcpServersNamedBy(cfg.allowedTools);
+        awaitMcpServersNamedBy(cfg.disallowedTools);
+    }
     std::set<std::string> withheld;
     const auto withhold = [&](const std::vector<std::string>& patterns, bool mustMatch, const std::string& from) {
         if (patterns.empty()) return;
@@ -276,6 +293,17 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         if (!cfg.disallowedTools.empty()) rebuildSystemPrompt();
     } else {
         withhold(cfg.disallowedTools, true, fromConfig);
+    }
+    if (unmatched) {
+        // It may yet match: the registry applies the list to a late server's tools too.
+        const auto starting = startingMcpServers();
+        unmatched->erase(std::remove_if(unmatched->begin(), unmatched->end(),
+                                        [&](const std::string& glob) {
+                                            return std::any_of(starting.begin(), starting.end(), [&](const auto& s) {
+                                                return mayNameToolsOf(glob, s);
+                                            });
+                                        }),
+                         unmatched->end());
     }
     withhold(flagDisallowed, true, "--disallowed-tools");
     enforceMcpToolLimit();
@@ -860,6 +888,28 @@ bool steersShellPrograms(std::string name) {
     return steering.count(name) > 0;
 }
 
+std::vector<std::string> lowerWords(const std::string& text) {
+    std::vector<std::string> out(1);
+    for (const unsigned char c : text) {
+        if (std::isalnum(c)) out.back() += static_cast<char>(std::tolower(c));
+        else if (!out.back().empty()) out.emplace_back();
+    }
+    if (out.back().empty()) out.pop_back();
+    return out;
+}
+
+// Whether `query` names `server`: "list my github issues" names mcp-github.
+bool namesServer(const std::string& query, const std::string& server) {
+    const auto asked = lowerWords(query);
+    const auto has = [&](const std::string& w) { return std::find(asked.begin(), asked.end(), w) != asked.end(); };
+    std::vector<std::string> telling;
+    for (auto& w : lowerWords(server)) {
+        if (w != "mcp" && w != "server") telling.push_back(std::move(w));
+    }
+    if (telling.empty()) return query.find(server) != std::string::npos;
+    return std::any_of(telling.begin(), telling.end(), has);
+}
+
 }  // namespace
 
 std::string GaiaAgent::connectUserMcpServers() {
@@ -883,6 +933,8 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
     mcpNotice_.clear();
     mcpNoticeKey_.clear();
     mcpNoticeParams_ = json::object();
+    mcpFailed_.clear();
+    mcpServersPath_ = serversPath;
     mcpSettingsPaths_ = {serversPath, activationsPath};
     mcpSettingsAtConnect_ = fileStamps(mcpSettingsPaths_);
     std::error_code ec;
@@ -892,36 +944,12 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
     try {
         names = registry.listServers();
         const json ledger = loadMcpActivations(activationsPath);
-        const auto failed = connectMcpServers(
+        noteMcpFailures(connectMcpServers(
             registry, [this, &ledger](const std::string& id) {
                 if (fastMode() && (id != "context7" || !options_.webTools || options_.webOff)) return false;
                 return isMcpServerActive(id, kFlagshipAgentId, ledger);
-            });
+            }, kMcpStartWait));
         if (!options_.webOff) context7::registerSearch(toolRegistry(), fastMode());
-        if (failed.empty()) return "";
-        // Worded as the Python flagship words it (chat_agent.py), so the user reads one message on either agent.
-        std::string reasons;
-        std::vector<std::string> connectors, handAdded;
-        const auto& catalog = connectorCatalogIds();
-        for (const auto& [id, why] : failed) {
-            reasons += (reasons.empty() ? "" : "; ") + id + " (" + (why.empty() ? "it did not answer" : why) + ")";
-            (std::find(catalog.begin(), catalog.end(), id) != catalog.end() ? connectors : handAdded).push_back(id);
-        }
-        mcpNotice_ = "MCP servers that could not start: " + reasons + ".";
-        if (!connectors.empty()) mcpNotice_ += " Check " + joinNames(connectors) + " in Settings > Connectors.";
-        if (!handAdded.empty()) {
-            mcpNotice_ += " " + joinNames(handAdded) + (handAdded.size() == 1 ? " is" : " are") + " set up in " +
-                          serversPath + ": check the command and settings there.";
-        }
-        // The same keys the Python flagship sends (chat_agent.py _mcp_failed_key).
-        const std::string many = handAdded.size() == 1 ? "One" : "Many";
-        mcpNoticeKey_ = handAdded.empty()    ? "chat.mcpFailedConnectors"
-                        : connectors.empty() ? "chat.mcpFailedHandAdded" + many
-                                             : "chat.mcpFailedBoth" + many;
-        mcpNoticeParams_ = {{"reasons", reasons},
-                            {"connectors", joinNames(connectors)},
-                            {"handAdded", joinNames(handAdded)},
-                            {"configPath", serversPath}};
     } catch (const MCPRegistryError& e) {
         const std::string suffix = names.empty() ? std::string() : ": " + joinNames(names);
         mcpNotice_ = "MCP servers not loaded" + suffix + ". Loading them failed: " + e.what();
@@ -929,6 +957,97 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
         mcpNoticeParams_ = {{"namesSuffix", suffix}, {"error", e.what()}};
     }
     return mcpNotice_;
+}
+
+void GaiaAgent::noteMcpFailures(const std::map<std::string, std::string>& failed) {
+    if (failed.empty()) return;
+    for (const auto& [id, why] : failed) mcpFailed_[id] = why;
+    // Worded as the Python flagship words it (chat_agent.py), so the user reads one message on either agent.
+    std::string reasons;
+    std::vector<std::string> connectors, handAdded;
+    const auto& catalog = connectorCatalogIds();
+    for (const auto& [id, why] : mcpFailed_) {
+        reasons += (reasons.empty() ? "" : "; ") + id + " (" + (why.empty() ? "it did not answer" : why) + ")";
+        (std::find(catalog.begin(), catalog.end(), id) != catalog.end() ? connectors : handAdded).push_back(id);
+    }
+    mcpNotice_ = "MCP servers that could not start: " + reasons + ".";
+    if (!connectors.empty()) mcpNotice_ += " Check " + joinNames(connectors) + " in Settings > Connectors.";
+    if (!handAdded.empty()) {
+        mcpNotice_ += " " + joinNames(handAdded) + (handAdded.size() == 1 ? " is" : " are") + " set up in " +
+                      mcpServersPath_ + ": check the command and settings there.";
+    }
+    // The same keys the Python flagship sends (chat_agent.py _mcp_failed_key).
+    const std::string many = handAdded.size() == 1 ? "One" : "Many";
+    mcpNoticeKey_ = handAdded.empty()    ? "chat.mcpFailedConnectors"
+                    : connectors.empty() ? "chat.mcpFailedHandAdded" + many
+                                         : "chat.mcpFailedBoth" + many;
+    mcpNoticeParams_ = {{"reasons", reasons},
+                        {"connectors", joinNames(connectors)},
+                        {"handAdded", joinNames(handAdded)},
+                        {"configPath", mcpServersPath_}};
+}
+
+void GaiaAgent::takeInStartedMcpServers() {
+    const bool wereStarting = !startingMcpServers().empty();
+    if (!wereStarting && lateMcpTools_.empty()) return;
+    for (const auto& name : std::exchange(lateMcpTools_, {})) {
+        toolRegistry().setListed(name, true);
+        heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name), heldBackTools_.end());
+    }
+    noteMcpFailures(finishMcpServers(std::chrono::milliseconds(0)));
+    if (!options_.webOff) context7::registerSearch(toolRegistry(), fastMode());
+    enforceMcpToolLimit();
+    rebuildSystemPrompt();
+}
+
+std::string GaiaAgent::takeInMcpServersFor(const std::string& query) {
+    const auto starting = startingMcpServers();
+    if (starting.empty()) return "";
+    std::set<std::string> known;
+    for (const auto& [name, tool] : toolRegistry().allTools()) known.insert(name);
+    std::set<std::string> named;
+    for (const auto& server : starting) {
+        if (namesServer(query, server)) named.insert(server);
+    }
+    auto failed = finishMcpServers(std::chrono::milliseconds(0));
+    const auto waiting = [&] {
+        const auto left = startingMcpServers();
+        return std::any_of(left.begin(), left.end(), [&](const auto& s) { return named.count(s) > 0; });
+    };
+    while (!isCancelled() && waiting()) failed.merge(finishMcpServers(std::chrono::milliseconds(100), named));
+    for (const auto& [name, tool] : toolRegistry().allTools()) {
+        if (!known.count(name)) lateMcpTools_.push_back(name);
+    }
+    for (const auto& name : lateMcpTools_) {
+        if (toolRegistry().setListed(name, false) &&
+            std::find(heldBackTools_.begin(), heldBackTools_.end(), name) == heldBackTools_.end()) {
+            heldBackTools_.push_back(name);
+        }
+    }
+    noteMcpFailures(failed);
+    std::string note;
+    for (const auto& [id, why] : failed) note += (note.empty() ? "" : " ") + id + " could not start: " + why;
+    if (const auto left = startingMcpServers(); !left.empty()) {
+        note += (note.empty() ? "" : " ") + ("Still starting: " + joinNames(left)) +
+                ". A search that names one waits for it.";
+    }
+    return note;
+}
+
+void GaiaAgent::awaitMcpServersNamedBy(const std::vector<std::string>& globs) {
+    const auto starting = startingMcpServers();
+    if (starting.empty()) return;
+    std::set<std::string> named;
+    for (const auto& glob : globs) {
+        const auto& tools = toolRegistry().allTools();
+        if (std::any_of(tools.begin(), tools.end(), [&](const auto& t) { return globMatch(glob, t.first); })) continue;
+        for (const auto& server : starting) {
+            if (mayNameToolsOf(glob, server)) named.insert(server);
+        }
+    }
+    if (named.empty()) return;
+    noteMcpFailures(finishMcpServers(std::nullopt, named));
+    if (!options_.webOff) context7::registerSearch(toolRegistry(), fastMode());
 }
 
 // Count the tools left after launch policy. As in the reference agent, an
@@ -967,6 +1086,108 @@ void GaiaAgent::enforceMcpToolLimit() {
     rebuildSystemPrompt();
 }
 
+namespace {
+
+// The characters connector tools may take of a request: about an eighth of the window, at four
+// characters a token. The cap is for a hosted model, which charges for every one of them.
+size_t connectorToolBudget(int window) {
+    return std::clamp<size_t>(static_cast<size_t>(std::max(window, 0)) / 2, 12000, 64000);
+}
+
+// Enough to choose a tool by. search_tools gives the whole description.
+constexpr size_t kBriefDescription = 300;
+
+std::string briefDescription(const std::string& text) {
+    return text.size() <= kBriefDescription ? "" : utf8Clip(text, kBriefDescription) + "…";
+}
+
+}  // namespace
+
+void GaiaAgent::fitConnectorTools() {
+    const AgentConfig cfg = config();
+    const bool native = cfg.useNativeToolCalls();
+    struct Server {
+        std::string name;
+        std::vector<std::pair<std::string, size_t>> tools;  // name, characters
+        size_t chars = 0;
+    };
+    const auto measure = [&](bool brief) {
+        std::map<std::string, Server> byName;
+        size_t total = 0;
+        for (const auto& [name, tool] : toolRegistry().allTools()) {
+            // A tool something else keeps off the list (Context7's endpoints) is not this budget's.
+            if (!tool.mcpServer || !tool.enabled || (!tool.listed && !overBudgetTools_.count(name))) continue;
+            ToolInfo sent = tool;
+            sent.listedDescription = brief ? briefDescription(tool.description) : "";
+            const size_t chars = ToolRegistry::listedChars(sent, native);
+            Server& server = byName[*tool.mcpServer];
+            server.name = *tool.mcpServer;
+            server.tools.emplace_back(name, chars);
+            server.chars += chars;
+            total += chars;
+        }
+        std::vector<Server> servers;
+        for (auto& [name, server] : byName) servers.push_back(std::move(server));
+        return std::make_pair(std::move(servers), total);
+    };
+    const size_t budget = connectorToolBudget(cfg.contextSize);
+    auto [servers, total] = measure(false);
+    if (servers.empty()) return;
+    const bool brief = total > budget;
+    if (brief) std::tie(servers, total) = measure(true);
+
+    std::set<std::string> over;
+    // Without both of these nothing could reach a tool that isn't listed.
+    if (total > budget && canReachTool("search_tools") && canReachTool("call_tool")) {
+        // Smallest first: what one connector leaves of its share goes to the larger ones.
+        std::stable_sort(servers.begin(), servers.end(), [](const auto& a, const auto& b) { return a.chars < b.chars; });
+        size_t left = budget;
+        for (size_t i = 0; i < servers.size(); ++i) {
+            size_t share = left / (servers.size() - i);
+            for (const auto& [name, chars] : servers[i].tools) {
+                if (chars > share) {
+                    over.insert(name);
+                    continue;
+                }
+                share -= chars;
+                left -= chars;
+            }
+        }
+    }
+
+    bool changed = false;
+    for (const auto& server : servers) {
+        for (const auto& [name, chars] : server.tools) {
+            const ToolInfo* tool = toolRegistry().findTool(name);
+            const std::string text = brief ? briefDescription(tool->description) : "";
+            const bool listed = !over.count(name);
+            if (tool->listed == listed && tool->listedDescription == text) continue;
+            toolRegistry().setListed(name, listed);
+            toolRegistry().setListedDescription(name, text);
+            changed = true;
+        }
+    }
+    if (over != overBudgetTools_) {
+        heldBackTools_.erase(std::remove_if(heldBackTools_.begin(), heldBackTools_.end(),
+                                            [&](const auto& name) { return overBudgetTools_.count(name) > 0; }),
+                             heldBackTools_.end());
+        heldBackTools_.insert(heldBackTools_.end(), over.begin(), over.end());
+        overBudgetTools_ = std::move(over);
+        changed = true;
+    }
+    if (changed) rebuildSystemPrompt();
+}
+
+std::string GaiaAgent::overBudgetNote() const {
+    std::set<std::string> servers;
+    for (const auto& name : overBudgetTools_) {
+        if (const ToolInfo* tool = tools().findTool(name); tool && tool->mcpServer) servers.insert(*tool->mcpServer);
+    }
+    if (servers.empty()) return "";
+    return " These MCP servers have more tools than your list shows: " +
+           joinNames({servers.begin(), servers.end()}) + ". Search with the server's name and what you need.";
+}
+
 bool GaiaAgent::mcpSettingsChanged() const {
     return !mcpSettingsPaths_.empty() && fileStamps(mcpSettingsPaths_) != mcpSettingsAtConnect_;
 }
@@ -975,6 +1196,7 @@ void GaiaAgent::registerTools() {
     // A new registration starts a new run: whatever the last run held back is
     // listed again, and its starting set is picked afresh on its first turn.
     heldBackTools_.clear();
+    overBudgetTools_.clear();
     startingSetPicked_ = false;
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
@@ -1585,7 +1807,7 @@ void GaiaAgent::registerTools() {
     if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
     if (automations_) automations_->registerTools(toolRegistry());
     toolRegistry().registerTool(callToolTool(toolRegistry()));
-    toolRegistry().registerTool(searchToolsTool(
+    ToolInfo search = searchToolsTool(
         toolRegistry(),
         [this] {
             std::map<std::string, std::string> unloaded;
@@ -1602,7 +1824,14 @@ void GaiaAgent::registerTools() {
             int n = 0;
             for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
             return n;
-        }));
+        });
+    search.callback = [this, find = std::move(search.callback)](const json& args) -> json {
+        const std::string servers = takeInMcpServersFor(args.value("query", ""));
+        json found = find(args);
+        if (!servers.empty()) found["mcp_servers"] = servers;
+        return found;
+    };
+    toolRegistry().registerTool(std::move(search));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
@@ -2736,7 +2965,8 @@ Answer any question about your provider, model, or whether you are local or clou
                 : std::string()) +
            (!heldBackTools_.empty() && featureAvailable("search_tools") && featureAvailable("call_tool")
                 ? " If a tool you need is absent, find it with search_tools. Use call_tool(name, arguments) for "
-                  "a found tool outside the list. The same permissions apply."
+                  "a found tool outside the list. The same permissions apply." +
+                      overBudgetNote()
                 : "") +
            R"(
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with )" + writeMethod + R"(, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
@@ -3834,6 +4064,14 @@ void GaiaAgent::onTurnStart() {
         lastShellChange_ = 0;
     }
     if (foldersChanged) rebuildSystemPrompt();
+    takeInStartedMcpServers();
+    if (const auto starting = startingMcpServers(); !starting.empty() && !mcpStartingSaid_) {
+        mcpStartingSaid_ = true;
+        const std::string names = joinNames(starting);
+        console().printKeyedWarning("MCP servers still starting: " + names +
+                                        ". GAIA goes on without waiting and uses their tools once they are ready.",
+                                    "chat.mcpStillStarting", {{"names", names}});
+    }
     // Pick the run's starting set once, from its first request, before anything
     // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
     // run finds mid-task is reached through call_tool, so the sent list (and
@@ -3854,6 +4092,11 @@ void GaiaAgent::onTurnStart() {
         } else if (!picked.empty()) {
             rebuildSystemPrompt();
         }
+    }
+    fitConnectorTools();
+    for (const auto& [server, skipped] : std::exchange(mcpToolsSkipped_, {})) {
+        console().printKeyedWarning(mcpToolsSkippedText(server, skipped), "chat.mcpToolsSkipped",
+                                    {{"server", server}, {"tools", skippedToolList(skipped)}});
     }
     {
         std::lock_guard<std::mutex> lock(egressMu_);
@@ -4163,6 +4406,13 @@ std::string GaiaAgent::turnContext() const {
     if (!mcpNotice_.empty()) {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
                    mcpNotice_;
+    }
+    if (const auto starting = startingMcpServers(); !starting.empty()) {
+        context += "\nMCP servers the user set up that are still starting: " + joinNames(starting) + ". " +
+                   (canReachTool("search_tools") && canReachTool("call_tool")
+                        ? "If this request needs one, name it in a search_tools query: that waits until its tools are "
+                          "ready, and call_tool runs them."
+                        : "Their tools come with the next message.");
     }
     if (browserPane_) {
         const std::string tab = browserPane_->activeTabSummary();

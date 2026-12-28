@@ -1333,7 +1333,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Connectors › MCP servers › Slow responses from MCP servers",
-        "Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See Troubleshooting for details.",
+        "The first answer of a chat waits a few seconds at most for your MCP servers. A slower one joins at your next message, and one that can't start is named in the chat. Misconfigured servers can still cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See Troubleshooting for details.",
+    ),
+    (
+        "agent_ui",
+        "Connect and extend › Connectors › MCP servers › Many tools, or very long descriptions",
+        "Your MCP servers share a fixed part of what GAIA sends the model, so one server with thousands of tools doesn't crowd out your chat. Tools past that share still work: GAIA searches for them when a request needs one, and asks for your approval in the same way. If the chat warns that a server's tools take too much room, turn that server off in **Settings → Connectors**.",
     ),
     (
         "agent_ui",

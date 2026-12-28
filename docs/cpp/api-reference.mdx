@@ -453,10 +453,20 @@ public:
     // never sees the agent's console.
     bool connectMcpServer(const std::string& name, const json& config, std::string& why);
     bool connectMcpServerById(const std::string& id);  // resolves via MCPRegistry
-    // Each server in the registry that `active` accepts, skipping disabled ones;
-    // returns why each one that failed isn't connected, by id.
+    // Each server in the registry that `active` accepts, side by side, skipping disabled
+    // ones; returns why each one that failed isn't connected, by id. After `wait`, one still
+    // starting is left to finish in the background (unset: until its own timeout).
     std::map<std::string, std::string> connectMcpServers(
-        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active,
+        std::optional<std::chrono::milliseconds> wait = std::nullopt);
+    // The two halves of that. startMcpServers() returns at once, with why each wrong entry
+    // was not started; finishMcpServers() registers the tools of the servers that have
+    // answered (waiting only for those in `only`, when given). Call it between turns.
+    std::map<std::string, std::string> startMcpServers(const std::map<std::string, json>& servers);
+    std::map<std::string, std::string> finishMcpServers(
+        std::optional<std::chrono::milliseconds> wait, const std::set<std::string>& only = {});
+    std::vector<std::string> startingMcpServers() const;
+    void stopStartingMcpServers();  // from any thread; ends their processes
     // Also removes the server's tools, their "alwaysAllow" grants and its config.
     void disconnectMcpServer(const std::string& name);
     void disconnectAllMcp();

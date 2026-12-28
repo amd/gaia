@@ -17,6 +17,7 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
@@ -167,13 +168,36 @@ public:
     /// user never sees the agent's console.
     bool connectMcpServer(const std::string& name, const json& config, std::string& why);
 
-    /// Connect every server in `registry` that `active` accepts, skipping the
-    /// ones marked `"disabled": true`. A server that can't be configured or
-    /// reached doesn't stop the others.
+    /// Connect every server in `registry` that `active` accepts, side by side,
+    /// skipping the ones marked `"disabled": true`. A server that can't be
+    /// configured or reached doesn't stop the others.
+    /// @param wait  The longest to wait. A server still starting then stays in
+    ///              startingMcpServers(). Unset: until each answers or its own
+    ///              timeout passes.
     /// @return Why each server that failed is not connected, by id.
     /// @throws MCPRegistryError when the registry's files can't be read at all.
     std::map<std::string, std::string> connectMcpServers(
-        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active,
+        std::optional<std::chrono::milliseconds> wait = std::nullopt);
+
+    /// Start `servers` (name -> config) side by side and return at once. Their tools
+    /// are registered by finishMcpServers().
+    /// @return Why each entry that is itself wrong was not started, by name.
+    std::map<std::string, std::string> startMcpServers(const std::map<std::string, json>& servers);
+
+    /// Register the tools of the started servers that have answered, in name order,
+    /// waiting up to `wait` (unset: as connectMcpServers()) for those in `only` (empty: all).
+    /// A server still starting after that keeps starting; call this again to take it in.
+    /// Not thread-safe, like connectMcpServer().
+    /// @return Why each server that failed is not connected, by name.
+    std::map<std::string, std::string> finishMcpServers(std::optional<std::chrono::milliseconds> wait,
+                                                        const std::set<std::string>& only = {});
+
+    /// The started servers finishMcpServers() has not taken in yet, sorted.
+    std::vector<std::string> startingMcpServers() const;
+
+    /// Give up on those servers and stop their processes. Safe from any thread.
+    void stopStartingMcpServers();
 
     /// Connect to an MCP server named by its configured id, resolving the
     /// launch config through MCPRegistry (`$GAIA_HOME`, else
@@ -770,6 +794,12 @@ protected:
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
 
+    /// Tools `server` describes wrongly were left out (MCPClient::skippedTools()). The default
+    /// warns on the console.
+    virtual void onMcpToolsSkipped(const std::string& server, const std::vector<std::string>& skipped);
+    static std::string skippedToolList(const std::vector<std::string>& skipped);
+    static std::string mcpToolsSkippedText(const std::string& server, const std::vector<std::string>& skipped);
+
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 
@@ -963,9 +993,17 @@ private:
     void registerMcpResourceTools();
     void registerMcpPromptTools();
 
+    /// One server from launch to registration. `worker` owns the rest until `done`.
+    struct StartingMcpServer;
+    std::shared_ptr<StartingMcpServer> prepareMcpServer(const std::string& name, const json& config);
+    /// The calling thread's half: registers what the handshake brought back.
+    bool registerMcpServer(const std::string& name, StartingMcpServer& server, std::string& why);
+
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
+    /// The MCP server whose listed tools take the most of a request, and their characters.
+    std::pair<std::string, size_t> largestMcpServer(bool native) const;
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.
@@ -1188,6 +1226,9 @@ private:
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;
     std::map<std::string, json> mcpServerConfigs_;
     std::set<std::string> pausedMcpServers_;  // stopped by pauseMcpServers(), not lost
+    mutable std::mutex startingMcpMu_;  // guards startingMcp_ and each entry's `done`
+    std::condition_variable mcpAnswered_;
+    std::map<std::string, std::shared_ptr<StartingMcpServer>> startingMcp_;
     // The client for `name`, its server started again if it was paused; null when unknown.
     MCPClient* mcpClient(const std::string& name);
 

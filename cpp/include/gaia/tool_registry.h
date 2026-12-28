@@ -248,6 +248,13 @@ public:
     /// Whether a tool is in the sent tool list. False when not registered.
     bool isListed(const std::string& name) const;
 
+    /// Set a tool's ToolInfo::listedDescription ("" clears it). @return false if it isn't registered.
+    bool setListedDescription(const std::string& name, const std::string& text);
+
+    /// The characters `tool` takes in a request that lists it, as an OpenAI function (`native`)
+    /// or as a line of the prompt.
+    static size_t listedChars(const ToolInfo& tool, bool native);
+
     /// Run the tool `call_tool` names, through every check executeTool
     /// applies. The stopgap that lets a held-back tool run without changing
     /// the sent list mid-run, which would break prompt caching.

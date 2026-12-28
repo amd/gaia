@@ -158,7 +158,8 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
     const std::vector<std::string> wanted = words(firstRequest);
     std::vector<std::pair<std::string, size_t>> hits;
     for (const auto& [name, tool] : registry.allTools()) {
-        if (!tool.enabled || tool.listed || name == "search_tools" || name == "call_tool") continue;
+        // A connector's tools have a budget of their own, the same in every chat.
+        if (!tool.enabled || tool.listed || tool.mcpServer || name == "search_tools" || name == "call_tool") continue;
         size_t best = 0;
         for (const auto& part : [&] {
                  std::vector<std::string> parts;

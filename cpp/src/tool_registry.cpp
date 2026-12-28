@@ -350,6 +350,13 @@ bool ToolRegistry::isListed(const std::string& name) const {
     return tool && tool->listed;
 }
 
+bool ToolRegistry::setListedDescription(const std::string& name, const std::string& text) {
+    auto it = tools_.find(name);
+    if (it == tools_.end()) return false;
+    it->second.listedDescription = text;
+    return true;
+}
+
 json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
     // A tool that is already listed needs no detour: the model can call it
     // directly, and saying so keeps one route per tool rather than two. An
@@ -362,27 +369,36 @@ json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
     return executeTool(name, args);
 }
 
-std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
+namespace {
+const std::string& listedDescription(const ToolInfo& tool) {
+    return tool.listedDescription.empty() ? tool.description : tool.listedDescription;
+}
+
+std::string promptLine(const ToolInfo& tool, bool withDescription) {
     std::ostringstream oss;
-    for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled || !tool.listed) continue;
-        oss << "- " << name << "(";
+    oss << "- " << tool.name << "(";
+    bool first = true;
+    for (const auto& param : tool.parameters) {
+        if (!first) oss << ", ";
+        first = false;
 
-        bool first = true;
-        for (const auto& param : tool.parameters) {
-            if (!first) oss << ", ";
-            first = false;
-
-            oss << param.name;
-            if (!param.required) oss << "?";
-            oss << ": " << paramTypeToString(param.type);
-        }
-
-        oss << ")";
-        if (withDescriptions) oss << ": " << tool.description;
-        oss << "\n";
+        oss << param.name;
+        if (!param.required) oss << "?";
+        oss << ": " << paramTypeToString(param.type);
     }
+    oss << ")";
+    if (withDescription) oss << ": " << listedDescription(tool);
+    oss << "\n";
     return oss.str();
+}
+}  // namespace
+
+std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
+    std::string out;
+    for (const auto& [name, tool] : tools_) {
+        if (tool.enabled && tool.listed) out += promptLine(tool, withDescriptions);
+    }
+    return out;
 }
 
 namespace {
@@ -399,7 +415,44 @@ bool isValidOpenAiFunctionName(const std::string& name) {
     }
     return true;
 }
+
+json openAiSchema(const ToolInfo& tool) {
+    json properties = json::object();
+    json required = json::array();
+    for (const auto& param : tool.parameters) {
+        json prop;
+        // UNKNOWN maps to "string" — the same coercion Python's
+        // _python_to_json_type applies to an unrecognized annotation.
+        prop["type"] = (param.type == ToolParamType::UNKNOWN)
+                           ? "string"
+                           : paramTypeToString(param.type);
+        if (param.schema.is_object()) prop = param.schema;
+        if (!param.description.empty()) {
+            prop["description"] = param.description;
+        }
+        properties[param.name] = prop;
+        if (param.required) {
+            required.push_back(param.name);
+        }
+    }
+
+    return json{
+        {"type", "function"},
+        {"function",
+         {{"name", tool.name},
+          {"description", listedDescription(tool)},
+          {"parameters",
+           {{"type", "object"},
+            {"properties", properties},
+            {"required", required}}}}}};
+}
 } // namespace
+
+size_t ToolRegistry::listedChars(const ToolInfo& tool, bool native) {
+    // A native request names each tool in the prompt as well.
+    return promptLine(tool, !native).size() +
+           (native ? openAiSchema(tool).dump(-1, ' ', false, json::error_handler_t::replace).size() + 1 : 0);
+}
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
     json schemas = json::array();
@@ -415,34 +468,7 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
                 "instead, set AgentConfig::nativeToolCalls = NativeToolCalls::Never.");
         }
 
-        json properties = json::object();
-        json required = json::array();
-        for (const auto& param : tool.parameters) {
-            json prop;
-            // UNKNOWN maps to "string" — the same coercion Python's
-            // _python_to_json_type applies to an unrecognized annotation.
-            prop["type"] = (param.type == ToolParamType::UNKNOWN)
-                               ? "string"
-                               : paramTypeToString(param.type);
-            if (param.schema.is_object()) prop = param.schema;
-            if (!param.description.empty()) {
-                prop["description"] = param.description;
-            }
-            properties[param.name] = prop;
-            if (param.required) {
-                required.push_back(param.name);
-            }
-        }
-
-        schemas.push_back(json{
-            {"type", "function"},
-            {"function",
-             {{"name", name},
-              {"description", tool.description},
-              {"parameters",
-               {{"type", "object"},
-                {"properties", properties},
-                {"required", required}}}}}});
+        schemas.push_back(openAiSchema(tool));
     }
     return schemas;
 }

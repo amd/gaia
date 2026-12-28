@@ -2173,6 +2173,7 @@ private:
     // Withhold the tools a one-shot's disallowed_tools globs match, as the Python agent's deny_tools does.
     static std::vector<std::string> withholdTools(GaiaAgent& agent, const std::vector<std::string>& patterns) {
         try {
+            agent.awaitMcpServersNamedBy(patterns);
             return agent.toolRegistry().withholdTools(patterns);
         } catch (const std::invalid_argument& e) {
             throw BadRequest(400, std::string("disallowed_tools: ") + e.what());
@@ -2182,6 +2183,7 @@ private:
     // Keep only the tools a one-shot's allowed_tools globs match.
     static std::vector<std::string> allowOnlyTools(GaiaAgent& agent, const std::vector<std::string>& patterns) {
         try {
+            agent.awaitMcpServersNamedBy(patterns);
             return agent.toolRegistry().allowOnlyTools(patterns);
         } catch (const std::invalid_argument& e) {
             throw BadRequest(400, std::string("allowed_tools: ") + e.what());

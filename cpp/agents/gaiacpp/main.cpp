@@ -1598,7 +1598,10 @@ void pinConfig(gaia::Agent& agent, const gaia::AgentConfig& cfg) {
     agent.setConfig(cfg);
 }
 
-void connectMcp(gaia::Agent& agent, const std::string& path) {
+// Servers this file requires are waited for until each answers or its own timeout passes; an
+// "optional" one for `optionalWait` at most (unset: as long), after which it joins at a later message.
+void connectMcp(gaia::GaiaAgent& agent, const std::string& path,
+                std::optional<std::chrono::milliseconds> optionalWait) {
     std::ifstream in(path);
     if (!in) throw std::runtime_error("Cannot open MCP config " + path);
     gaia::json doc;
@@ -1612,6 +1615,8 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
         throw std::runtime_error("MCP config " + path +
                                  " has no \"mcpServers\" object naming the servers to connect");
     }
+    std::map<std::string, gaia::json> specs;
+    std::set<std::string> required;
     for (auto& [name, server] : doc[key].items()) {
         if (!server.is_object()) continue;
         for (const char* flag : {"disabled", "optional"}) {
@@ -1625,18 +1630,25 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
         }
         if (server.value("disabled", false)) continue;
         // "optional" is this file's own word for "start without it"; the server never sees it.
-        const bool optional = server.value("optional", false);
-        gaia::json spec = server;
-        spec.erase("optional");
-        bool connected = false;
-        try {
-            connected = agent.connectMcpServer(name, spec);
-        } catch (const std::invalid_argument& e) {
-            // A wrong entry stops the agent even when optional: it is a typo, not a server that is down.
-            throw std::runtime_error(std::string(e.what()) + " (MCP config " + path + ")");
-        }
-        if (connected) continue;
-        if (!optional) {
+        if (!server.value("optional", false)) required.insert(name);
+        specs[name] = server;
+        specs[name].erase("optional");
+    }
+    const auto start = std::chrono::steady_clock::now();
+    for (const auto& [name, why] : agent.startMcpServers(specs)) {
+        // A wrong entry stops the agent even when optional: it is a typo, not a server that is down.
+        throw std::runtime_error(why + " (MCP config " + path + ")");
+    }
+    std::map<std::string, std::string> failed;
+    if (!required.empty()) failed = agent.finishMcpServers(std::nullopt, required);
+    if (optionalWait) {
+        const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+        optionalWait = std::max(std::chrono::milliseconds(0), *optionalWait - spent);
+    }
+    failed.merge(agent.finishMcpServers(optionalWait));
+    agent.setMcpServersPath(path);
+    for (const auto& [name, why] : failed) {
+        if (required.count(name)) {
             throw std::runtime_error("Could not connect MCP server '" + name + "' from " + path +
                                      " (details above). Fix or disable it, or mark it "
                                      "\"optional\": true to start without it, then retry.");
@@ -1650,7 +1662,7 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
 // An explicit MCP config replaces the servers the user set up in GAIA, as an explicit file does for the Python agent.
 void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings, bool noWeb) {
     if (!settings.mcpConfig.empty()) {
-        connectMcp(agent, settings.mcpConfig);
+        connectMcp(agent, settings.mcpConfig, gaia::GaiaAgent::kMcpStartWait);
         if (!noWeb) gaia::context7::registerSearch(agent.toolRegistry(), agent.fastMode());
         return;
     }
@@ -1814,7 +1826,7 @@ int runMcp(const Cli& cli) {
         "Use your MCP client's own file tools, or, if you configured gaiacpp manually, "
         "add --dangerously-skip-permissions to that server's arguments.");
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
-    if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig, std::nullopt);
     applyLaunchConfig(agent, cli, settings);
     writeStepLog(agent, cli);
     gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
@@ -2002,6 +2014,7 @@ int runStdio(const Cli& cli) {
         g_agent = nullptr;
         // The reader may still be blocked on stdin, which a normal exit would wait for.
         if (code != 0 || server.hostGone()) {
+            agent.stopStartingMcpServers();
             gaia::releaseAllScratchDirs();
             std::cerr.flush();
             std::_Exit(code);
@@ -2681,7 +2694,7 @@ int runServe(const Cli& cli) {
     agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
         return gaia::ToolConfirmResult::ALLOW_ONCE;
     });
-    if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig, std::nullopt);
     applyLaunchConfig(agent, cli, settings);
 
     gaia::ServerOptions opts;

@@ -311,9 +311,13 @@ public:
     /// Check connection status.
     bool isConnected() const;
 
-    /// List available tools from the server.
+    /// List available tools from the server. One the server describes wrongly (no name, a
+    /// schema that isn't an object) is left out and named in skippedTools().
     /// @param refresh Force refresh from server (default: use cache).
     std::vector<MCPToolSchema> listTools(bool refresh = false);
+
+    /// The tools the last listTools() left out, each with why, safe to show.
+    const std::vector<std::string>& skippedTools() const { return skippedTools_; }
 
     /// Call a tool on the MCP server.
     /// @return Tool response as JSON.
@@ -365,6 +369,7 @@ private:
     /// method when not connected or the server answers with an error.
     json request(const std::string& method, const json& params);
     std::optional<std::vector<MCPToolSchema>> cachedTools_;
+    std::vector<std::string> skippedTools_;
     std::string lastError_;
 };
 

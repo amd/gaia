@@ -160,8 +160,10 @@ int main(int argc, char** argv) {
         const std::string method = message.value("method", "");
         const json params = message.value("params", json::object());
         if (method == "initialize") {
-            // A second argument names a file: while it exists, the server never answers the handshake.
-            if (argc > 2 && std::ifstream(argv[2]).good()) std::this_thread::sleep_for(std::chrono::seconds(60));
+            // A second argument names a file: while it exists (a minute at most), the handshake waits.
+            for (int i = 0; i < 3000 && argc > 2 && std::ifstream(argv[2]).good(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
             emit(reply(id, {{"protocolVersion", "2025-11-25"},
                             {"capabilities", {{"tools", json::object()}}},
                             {"serverInfo", {{"name", "hostile"}}}}));
