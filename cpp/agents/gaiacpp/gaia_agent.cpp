@@ -12790,7 +12790,8 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const std::string text = cmd.value("text", "");
                 const bool pressEnter = cmd.value("press_enter", false);
                 const std::string curOrigin = browserPane_->currentOrigin();
-                const bool needsGate = !curOrigin.empty() && !isOriginApproved(curOrigin);
+                const bool needsGate = (pressEnter && !browserPane_->enterRisk(ref).empty()) ||
+                                       (!curOrigin.empty() && !isOriginApproved(curOrigin));
                 const std::string pill = shortCursorPill(thoughtLine, "Typing");
                 json res = needsGate
                                ? toolRegistry().executeTool(
