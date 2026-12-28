@@ -43,6 +43,8 @@ from gaia.agents.base.history_compaction import (
     with_summary,
 )
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND
+from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.disk_full import (
@@ -2314,13 +2316,23 @@ def _index_rag_with_progress(
                 else:
                     size_str = f"{file_size_bytes} B"
                 from_cache = result.get("from_cache", False)
+                damaged = result.get("damaged_pages_note")
                 doc_stats.append(
                     (
                         fpath,
                         f"  {doc_name} — {n_chunks} chunks, {size_str}"
-                        + (" (cached)" if from_cache else ""),
+                        + (" (cached)" if from_cache else "")
+                        + (f". {damaged}" if damaged else ""),
                     )
                 )
+                if damaged:
+                    sse_handler._emit(
+                        {
+                            "type": "status",
+                            "status": "warning",
+                            "message": f"{doc_name}: {damaged}",
+                        }
+                    )
                 if rebuild_per_doc:
                     agent.rebuild_system_prompt()
         except Exception as idx_err:
@@ -2401,7 +2413,7 @@ def evict_all_session_agents() -> int:
 
 
 def _append_index_failures(answer: str, failures: list[str]) -> str:
-    """Tell the user when an attached document could not be indexed."""
+    """Tell the user when an attached document could not be read, or only in part."""
     if not failures:
         return answer
     notice = "\n".join(failures)
@@ -4287,6 +4299,26 @@ def _dispatch_sidecar_query(
             )
             document_status = None
 
+    # One agent program serves every GAIA window, so each turn names its own browser.
+    browser_pane_file = os.environ.get(DISCOVERY_ENV, "").strip() or None
+    if browser_pane_file:
+        try:
+            if proxy.capabilities().get("browser_pane_file") is not True:
+                browser_pane_file = None
+        except SidecarError as exc:
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": (
+                        f"Couldn't ask the {profile.display_name} agent whether it "
+                        "can use this window's browser, so this turn was stopped: "
+                        f"{plain_error(exc)}. Send the message again; if it keeps "
+                        "failing, restart the agent from its card."
+                    ),
+                }
+            )
+            return
+
     from gaia.ui.sidecar.profiles import workspace_supported
 
     # A native peer advertises just this feature without claiming every
@@ -4347,6 +4379,14 @@ def _dispatch_sidecar_query(
                     )
                     return
                 sse_handler.relay_ignores_internet = True
+        if (
+            session_id
+            and relayed_documents is not None
+            and profile.agent_id == FLAGSHIP_AGENT_ID
+        ):
+            sse_handler.report_unlisted_documents = (
+                lambda files: proxy.report_unlisted_documents(session_id, run_id, files)
+            )
         relay_query(
             sse_handler,
             proxy,
@@ -4399,6 +4439,7 @@ def _dispatch_sidecar_query(
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
             ctx_size=ctx_size,
+            browser_pane_file=browser_pane_file,
             max_steps=max_steps,
             turns=relayed_turns,
             turns_complete=turns_complete,
@@ -4689,7 +4730,7 @@ _EMPTY_MODEL_ANSWER_MSG = (
 #: Card kinds that record what a tool did, or point somewhere, rather than
 #: answer the user, so a turn that shows only these and no text still ends as
 #: "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help", CONNECT_CARD_KIND})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "
@@ -5279,6 +5320,20 @@ async def _add_indexed_documents_to_library(
         added = await asyncio.to_thread(add_indexed_documents, db, session_id, indexed)
         rows += added.documents
         notices = added.notices
+        report = getattr(sse_handler, "report_unlisted_documents", None)
+        if added.unlisted and report is not None:
+            from gaia.daemon.sidecars.errors import SidecarError
+
+            try:
+                await asyncio.to_thread(report, added.unlisted)
+            except SidecarError as exc:
+                logger.warning(
+                    "Could not report unlisted documents to the agent: %s", exc
+                )
+                notices.append(
+                    "GAIA couldn't keep the unlisted files in this chat. "
+                    "You may need to ask it to index them again."
+                )
     unique = {doc["id"]: doc for doc in rows if doc}
     return (
         [doc_to_response(doc).model_dump(mode="json") for doc in unique.values()],
@@ -5902,6 +5957,9 @@ async def _get_chat_response(
                             )
                             agent.indexed_files.add(fpath)
                             agent.rebuild_system_prompt()
+                            damaged = result_idx.get("damaged_pages_note")
+                            if damaged:
+                                index_failures.append(f"{doc_name}: {damaged}")
                         else:
                             error = result_idx.get("error", "Unknown error")
                             logger.warning("Failed to index %s: %s", fpath, error)

@@ -361,6 +361,35 @@ TEST_F(FileWriteDraft, AStreamedFileWriteShowsItsTextBeforeTheFileIsSaved) {
     EXPECT_EQ(saved, "# Plan\n\nFirst stop.\n") << r.dump();
 }
 
+TEST_F(FileWriteDraft, ADamagedBatchDoesNotRepeatAShownDraftOrWriteTheFile) {
+    const std::string path = (work_ / "plan.md").u8string();
+    const auto args = json{{"path", path}, {"content", "Already visible"}}.dump();
+    std::string broken = sse({callStart("file_write", args)});
+    broken.resize(broken.find("data: [DONE]"));
+    auto missing = callStart("", "{}");
+    missing["tool_calls"][0]["index"] = 1;
+    missing["tool_calls"][0]["id"] = "c2";
+    for (const auto& reply : {broken, sse({callStart("file_write", args), missing})}) {
+        SCOPED_TRACE(reply);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(reply);
+        mock.pushSseStream(sse({json{{"content", "Unexpected retry."}}}));
+        auto cfg = streamingCfg(mock);
+        cfg.llmRetries = 1;
+        std::vector<Emitted> drafts;
+        WritingAgent agent(cfg);
+        agent.setOutputHandler(std::make_unique<DraftConsole>(drafts));
+        agent.initForTest();
+        const auto r = agent.processQuery("write the plan");
+        ASSERT_EQ(drafts.size(), 1u);
+        EXPECT_EQ(drafts.front().text, "Already visible");
+        EXPECT_FALSE(fs::exists(work_ / "plan.md"));
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_EQ(r["status"], "error") << r.dump();
+    }
+}
+
 TEST_F(FileWriteDraft, AStreamedCallToAToolWithNoDraftArgumentShowsNothing) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);

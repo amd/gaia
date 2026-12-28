@@ -320,9 +320,8 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
-    // false = held back from the sent tool list, so it costs prompt room only
-    // when a run picks it into the starting set or reaches it through
-    // call_tool. Still searchable, still runnable, still permission-checked.
+    // A held-back tool stays out of the sent list. A turn can name it beside
+    // the request or find it by search. The same permission checks apply.
     bool listed = true;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 

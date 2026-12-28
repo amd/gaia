@@ -118,6 +118,22 @@ async function openBrowserAndTick() {
 const sendsTo = (id: string) => mocked.sendMessageStream.mock.calls.filter((c) => c[0] === id);
 
 describe('Ask Agent from the new-chat screen', () => {
+    it('keeps an interrupted file question in its own chat when New chat already has a draft', async () => {
+        mocked.getMessages.mockImplementation(() => new Promise(() => { /* hold the file prompt */ }));
+        render(<App />);
+        fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'plan a trip' } });
+        fireEvent.click(await openBrowserAndTick());
+        await waitFor(() => expect(useChatStore.getState().pendingPrompt?.sessionId).toBe(NEW.id));
+        fireEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('plan a trip');
+        expect(mocked.deleteSession).not.toHaveBeenCalled();
+        const row = await within(screen.getByRole('navigation', { name: 'Recent chats' })).findByRole('button', { name: 'New chat' });
+        expect(row).toHaveAccessibleDescription('Draft');
+        fireEvent.click(row);
+        expect(screen.getByLabelText('Message')).toHaveValue(PROMPT);
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+    });
+
     it('starts one new chat with the file attached and sends the prompt there only', async () => {
         render(<App />);
         fireEvent.click(await openBrowserAndTick());

@@ -341,6 +341,23 @@ describe("who may call", () => {
   });
 });
 
+test.each([
+  [{ beforeInput: true }, 409],
+  [{ beforeInput: false }, 504],
+  [{}, 504],
+])("only a timeout known to precede input is a refusal (%j)", async (data, status) => {
+  const { bridge, auth } = await running({
+    act: async () => { throw new BridgeError("timeout", "The page took too long.", data); },
+  });
+  try {
+    const res = await post(bridge.port, "act", fixture("requests.json").act_click, auth);
+    expect(res.status).toBe(status);
+    expect(res.body.error).toMatchObject({ code: "timeout", data });
+  } finally {
+    await bridge.close();
+  }
+});
+
 describe("byte caps", () => {
   const { MAX_BODY_BYTES, MAX_SCRIPT_CHARS, MAX_TYPED_CHARS, MAX_EXPRESSION_CHARS, MAX_ARGV } = LIMITS;
   const requests = fixture("requests.json");
@@ -742,8 +759,8 @@ describe("agent ops", () => {
     const res = await host.agentEvaluate("chat-1", null, "(args) => ({ title: document.title })", { gen: 1 }, "all", ["http://localhost:5173"]);
     expect(wc.mainFrame.executeJavaScript).toHaveBeenCalledWith('((args) => ({ title: document.title }))({"gen":1})', false);
     expect(res.frames).toEqual([
-      { frameId: null, url: "", ok: true, value: { title: "App" } },
-      { frameId: "4:7", url: "http://localhost:5173/frame", ok: false, error: "cross-origin" },
+      { frameId: null, url: "", origin: null, ok: true, value: { title: "App" } },
+      { frameId: "4:7", url: "http://localhost:5173/frame", origin: "http://localhost:5173", ok: false, error: "cross-origin" },
     ]);
   });
 

@@ -94,17 +94,22 @@ TEST(SearchToolsTest, AHeldBackToolIsFoundAndRunThroughCallTool) {
     EXPECT_FALSE(r.isListed("take_screenshot"));
 }
 
-TEST(SearchToolsTest, StartingSetPicksLongNameMatchesFromTheFirstRequest) {
-    ToolRegistry r = sampleRegistry();
-    ASSERT_TRUE(r.setListed("take_screenshot", false));
-    ASSERT_TRUE(r.setListed("web_search", false));
-    const auto picked = startingToolSet(r, "take screenshots of my screen and search the web");
-    EXPECT_EQ(picked, std::vector<std::string>({"take_screenshot", "web_search"}));
-    EXPECT_TRUE(r.isListed("take_screenshot"));
-    // A short or unrelated request picks nothing.
-    ToolRegistry quiet = sampleRegistry();
-    ASSERT_TRUE(quiet.setListed("take_screenshot", false));
-    EXPECT_TRUE(startingToolSet(quiet, "hello there").empty());
+TEST(SearchToolsTest, ARequestPicksTheToolsWhoseNamesItUses) {
+    const std::vector<std::string> heldBack = {"file_read", "take_screenshot", "web_search"};
+    EXPECT_EQ(toolsForRequest(heldBack, "take screenshots of my screen and search the web"),
+              std::vector<std::string>({"take_screenshot", "web_search"}));
+    EXPECT_TRUE(toolsForRequest(heldBack, "hello there").empty());
+    const std::vector<std::string> files = {"list_files", "get_generation_history"};
+    EXPECT_TRUE(toolsForRequest(files, "He loves his garden").empty());
+    EXPECT_EQ(toolsForRequest(files, "list his files"), std::vector<std::string>{"list_files"});
+}
+
+TEST(SearchToolsTest, AToolHintIsItsSignatureAndOneSentence) {
+    ToolInfo t = tool("read_page", "Read a page, e.g. a report.pdf. Costs a request.\nMore.");
+    t.parameters.push_back({"pages", ToolParamType::ARRAY, false, "Which pages"});
+    EXPECT_EQ(toolHintLine(t), "- read_page(target: string, pages?: array): Read a page, e.g. a report.pdf.");
+    t.description = std::string(100, 'a') + " " + std::string(100, 'b');
+    EXPECT_EQ(toolHintLine(t), "- read_page(target: string, pages?: array): " + std::string(100, 'a') + "...");
 }
 
 TEST(SearchToolsTest, TheGaiaAgentOffersIt) {

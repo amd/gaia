@@ -174,6 +174,13 @@ def test_every_launch_uses_saved_settings_and_a_private_key(
     assert "LEMONADE_API_KEY" not in os.environ
 
 
+@pytest.mark.parametrize("name", ["GAIA_BASE_URL", "GAIA_CPP_BASE_URL"])
+def test_external_launch_checks_the_named_server(monkeypatch, saved, name):
+    monkeypatch.setenv(name, "https://other.example/v1")
+    assert native_launch.external_key_env() == {}
+    assert not saved
+
+
 def test_api_listener_does_not_authorize_an_unrelated_model_server(monkeypatch, saved):
     from gaia.api.native_agent import NativeApiAgent
 

@@ -141,6 +141,27 @@ TEST_F(ToolRegistryTest, ExecuteToolException) {
     EXPECT_TRUE(result["error"].get<std::string>().find("intentional failure") != std::string::npos);
 }
 
+TEST_F(ToolRegistryTest, AnExactNameComesBeforeAUniqueEnding) {
+    registry.registerTool("remember", "Save", [](const json&) -> json { return "own"; });
+    registry.registerTool("mcp_notes_remember", "Save elsewhere", [](const json&) -> json { return "other"; });
+    EXPECT_EQ(registry.resolveName("remember"), "remember");
+    EXPECT_EQ(registry.resolveName("Remember"), "remember");
+    EXPECT_EQ(registry.resolveName("notes_remember"), "mcp_notes_remember");
+    registry.withholdTools({"remember"});
+    EXPECT_EQ(registry.resolveName("remember"), "") << "a withheld name is not another tool's short name";
+}
+
+TEST_F(ToolRegistryTest, ASwitchedOffToolIsRecognizedInAnyCase) {
+    registry.registerTool("mcp_x_web_fetch", "Fetch elsewhere", [](const json&) -> json { return "other"; });
+    registry.setOffNotice("web_fetch", "Web access is off.");
+    EXPECT_TRUE(registry.isKeptOut("Web_Fetch"));
+    EXPECT_EQ(registry.resolveName("Web_Fetch"), "");
+    EXPECT_EQ(registry.executeTool("Web_Fetch", json::object())["error"], "Web access is off.");
+
+    registry.registerTool("web_fetch", "Fetch", [](const json&) -> json { return "own"; });
+    EXPECT_EQ(registry.resolveName("Web_Fetch"), "web_fetch") << "a registered tool is not switched off";
+}
+
 TEST_F(ToolRegistryTest, ResolveNameSuffix) {
     // Register an MCP-style tool name
     registry.registerTool("mcp_windows_Shell", "Windows shell",
@@ -148,6 +169,48 @@ TEST_F(ToolRegistryTest, ResolveNameSuffix) {
 
     // Resolve unprefixed name (common LLM mistake)
     EXPECT_EQ(registry.resolveName("Shell"), "mcp_windows_Shell");
+}
+
+TEST_F(ToolRegistryTest, AGuessedNameNeverDropsWhatTheModelSent) {
+    int listed = 0;
+    registry.registerTool("list_automations", "List", [&](const json&) -> json { ++listed; return json{{"count", 0}}; });
+    registry.registerTool("create_automation", "Create", [](const json&) -> json { return json{}; },
+                          {{"name", ToolParamType::STRING, true, ""}, {"at", ToolParamType::STRING, false, ""}});
+
+    const json refused = registry.executeTool("automations", {{"message", "Remind me at 9 to water the garden"}});
+    EXPECT_EQ(refused["status"], "error");
+    EXPECT_EQ(refused["executed"], false);
+    const auto error = refused["error"].get<std::string>();
+    EXPECT_NE(error.find("nothing was done"), std::string::npos) << error;
+    EXPECT_NE(error.find("create_automation(name, [at])"), std::string::npos) << error;
+    EXPECT_NE(error.find("list_automations()"), std::string::npos) << error;
+    EXPECT_EQ(listed, 0);
+
+    EXPECT_EQ(registry.executeTool("automations", json::object())["count"], 0) << "nothing sent, nothing lost";
+    EXPECT_EQ(registry.executeTool("List_Automations", {{"message", "x"}})["count"], 0) << "its own name is no guess";
+}
+
+TEST_F(ToolRegistryTest, ADisabledGuessKeepsTheDisabledNotice) {
+    registry.registerTool("delegate_task", "Delegate", [](const json&) -> json {
+        ADD_FAILURE() << "A disabled tool must not run";
+        return json{};
+    });
+    ASSERT_TRUE(registry.setEnabled("delegate_task", false));
+
+    const json result = registry.executeTool("task", {{"brief", "Read the report"}});
+    EXPECT_EQ(result.at("status"), "error");
+    EXPECT_EQ(result.at("error"), "Tool 'delegate_task' is disabled");
+}
+
+TEST_F(ToolRegistryTest, AConnectorToolStillRunsWithoutItsPrefix) {
+    ToolInfo tool;
+    tool.name = "mcp_notes_search";
+    tool.mcpServer = "notes";
+    tool.mcpToolName = "search";
+    tool.policy = ToolPolicy::ALLOW;
+    tool.callback = [](const json& args) -> json { return json{{"got", args}}; };
+    registry.registerTool(std::move(tool));
+    EXPECT_EQ(registry.executeTool("search", {{"undeclared", 1}})["got"]["undeclared"], 1);
 }
 
 TEST_F(ToolRegistryTest, ResolveNameCaseInsensitive) {

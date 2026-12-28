@@ -102,7 +102,7 @@ def test_a_policed_binary_source_is_unmigratable(tmp_path, requires, grants):
     assert outcome.skill is None
     (blocker,) = outcome.blockers
     assert "above the 'experimental' ceiling" in blocker
-    assert "from the hub" in blocker
+    assert "Install a published copy signed at 'community' or higher" in blocker
     for grant in grants:
         assert grant in blocker
 
@@ -119,6 +119,7 @@ def test_cli_migrate_writes_nothing_for_a_binary_source(
         assert "Migrated 0/1" in out
         assert "ceiling" in out
         assert "refused" in err
+        assert "from the hub" not in out + err
 
     assert not (manager.user_root / "cli-skill").exists()
     assert SkillLock.load(manager.user_root).get("cli-skill") is None
@@ -141,7 +142,7 @@ def test_import_and_migrate_refuse_with_the_same_reason(migrate, tmp_path, manag
         "declares permission(s) above the 'experimental' ceiling: shell:execute:gh"
     )
     assert expected in migrate_out
-    assert "Install a copy signed at 'community' or higher from the hub" in migrate_out
+    assert "Install a published copy signed at 'community' or higher" in migrate_out
 
 
 def test_install_migrated_runs_the_import_gate_itself(tmp_path, manager):

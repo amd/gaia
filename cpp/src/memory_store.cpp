@@ -2315,10 +2315,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         "Do not mark allergies or dietary restrictions private: save them as ordinary facts "
         "so later chats can apply them when suggesting food. "
         "If the user corrects a stored fact, remember the corrected statement: the entry it corrects "
-        "is retired for you and named in the result, so never keep both. You may also recall the "
-        "old entry and update_memory it, or forget it and remember the new one. When you find "
-        "an environment blocker, such as a missing tool or CLI or an unreachable service, remember "
-        "it with category error so later sessions know.";
+        "is retired for you and named in the result. When you find an environment blocker, such as a missing "
+        "tool or an unreachable service, remember it with category error.";
     remember.parameters = {
         {"fact", ToolParamType::STRING, true, "The statement to store, in the user's words."},
         {"category", ToolParamType::STRING, false,

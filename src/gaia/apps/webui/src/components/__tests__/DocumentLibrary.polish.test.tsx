@@ -80,7 +80,9 @@ it('drops the standing explanations: the formats list is the drop zone\'s toolti
     mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
     render(<DocumentLibrary />);
 
-    const zone = (await screen.findByRole('button', { name: 'Drop files here to add them' })).closest('.drop-zone')!;
+    const target = await screen.findByRole('button', { name: 'Drop files here to add them' });
+    expect(target).toHaveAccessibleDescription('PDF, TXT, MD, code files, and 50+ formats');
+    const zone = target.closest('.drop-zone')!;
     expect(zone).toHaveAttribute('title', 'PDF, TXT, MD, code files, and 50+ formats');
     expect(screen.queryByText('PDF, TXT, MD, code files, and 50+ formats')).toBeNull();
     expect(screen.queryByText(/A chat searches only/)).toBeNull();

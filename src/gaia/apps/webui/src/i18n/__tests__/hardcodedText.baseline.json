@@ -1,4 +1,5 @@
 {
+  "App.tsx": 1,
   "components/AgentActivity.tsx": 1,
   "components/DocumentLibrary.tsx": 3,
   "components/FileBrowser.tsx": 10,
@@ -18,7 +19,7 @@
   "components/modelMeta.ts": 1,
   "components/render/CardErrorBoundary.tsx": 1,
   "components/render/UnsupportedCard.tsx": 5,
-  "components/session-panel/ChangesSection.tsx": 28,
+  "components/session-panel/ChangesSection.tsx": 1,
   "components/settings/AboutSettings.tsx": 1,
   "components/settings/ErrorNotice.tsx": 1,
   "components/settings/MessagingSettings.tsx": 5,

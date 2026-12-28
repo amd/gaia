@@ -4,6 +4,7 @@
 #include "skill_packages.h"
 #include "embedded_skills.h"
 #include "python_service.h"
+#include <gaia/agent.h>
 #include <gaia/file_changes.h>
 #include <gaia/security.h>
 #include "text_util.h"
@@ -110,7 +111,8 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
         }
         preview.asks = checked.value("asks", true);
         const bool saves = checked.contains("shown") && !checked["shown"].value("_new_files", json::array()).empty();
-        if (preview.asks || saves) call->untracked = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
+        if (checked.value("changes", preview.asks || saves))
+            call->untracked = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
         if (checked.contains("shown")) {
             json shown = checked["shown"];
             if (shown.contains("_risk_note")) {
@@ -131,9 +133,14 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
         const auto call = state->checked.lock();
         if (!call) throw std::runtime_error("This skill call was not checked, so it did not run");
         // The Python worker cannot record file snapshots in the desktop turn.
-        // Only mark calls that passed the gate and are about to run.
-        if (!call->untracked.empty()) noteUntrackedWork("python", call->untracked);
-        json result = call->request("run_skill_tool", json::object());
+        json result;
+        try {
+            result = call->request("run_skill_tool", json::object());
+        } catch (...) {
+            if (!call->untracked.empty()) noteUntrackedWork(call->untracked, "", true);
+            throw;
+        }
+        // The service's "uncertain" lists the chat's unconfirmed emails; a result's own says it of this call.
         if (result.contains("uncertain")) {
             state->uncertain = result["uncertain"];
             result.erase("uncertain");
@@ -142,12 +149,31 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
             state->made = result["made"];
             result.erase("made");
         }
+        if (result.value("may_have_acted", false)) result["uncertain"] = true;
+        result.erase("may_have_acted");
+        recordSkillOutcome(call->untracked, result);
         return result;
     };
     return tool;
 }
 
 }  // namespace
+
+void recordSkillOutcome(const std::string& kind, const json& result) {
+    if (kind.empty()) return;
+    // A reply can stop at the draft, before the email was sent.
+    if ((kind == "send-email/reply_to_message" || kind == "send-email/create_draft") &&
+        result.contains("draft_created")) {
+        const auto& draft = result["draft_created"];
+        if (draft == true || draft == "unknown") {
+            noteUntrackedWork("send-email/create_draft", "", draft == "unknown");
+            return;
+        }
+    }
+    const auto outcome = Agent::callOutcome(result);
+    if (outcome != Agent::CallOutcome::DidNothing)
+        noteUntrackedWork(kind, "", outcome == Agent::CallOutcome::MayHaveActed);
+}
 
 std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary& skills, bool web,
                                              std::function<json()> context, std::function<bool()> cancelled) {
@@ -164,9 +190,37 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
         tool.policy = modifiesSkillLibrary(name) ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
         tool.allowAlways = false;
         tool.atomic = true;
-        tool.callback = [host, name, context, &skills](const json& args) -> json {
+        // The version the check found, kept for the install that follows its card.
+        auto checked = std::make_shared<std::weak_ptr<std::string>>();
+        if (name == "install_skill") {
+            // Checked before anyone is asked, so a skill that can't be installed is refused with its reason.
+            tool.preview = [host, context, checked](const json& args) {
+                auto params = context();
+                params["args"] = args;
+                json found;
+                try {
+                    found = host->request("check_skill_install", params);
+                } catch (const ServiceUnansweredError&) {
+                    throw std::runtime_error("GAIA couldn't finish checking this skill, so nothing was installed. "
+                                             "Try again.");
+                }
+                ToolPreview preview;
+                if (found.contains("refused")) {
+                    preview.refused = found["refused"];
+                    return preview;
+                }
+                const auto version = std::make_shared<std::string>(found.at("version").get<std::string>());
+                preview.shown["version"] = *version;
+                *checked = version;
+                preview.held = version;
+                return preview;
+            };
+        }
+        tool.callback = [host, name, context, checked, &skills](const json& args) -> json {
             auto params = context();
             params["args"] = args;
+            // A range could resolve to a newer version than the one the card showed.
+            if (const auto version = checked->lock()) params["args"]["version"] = *version;
             const auto skill = detail::trim(args.value("name", ""));
             if (name == "remove_skill" && skills.isLoaded(skill)) {
                 return {{"status", "error"}, {"error", "Cannot remove a skill pinned by the user or the active role."}};
@@ -187,9 +241,9 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
     const ToolParameter name{"name", ToolParamType::STRING, true, "Bare skill name."};
     if (web) {
         registry.registerTool(skillTool(python, skills, context, std::move(cancelled)));
-        add("search_skill_hub", "Search the public GAIA skill catalog. An empty query lists published skills.",
+        add("search_skill_hub", "Search published GAIA skills. An empty query lists them all.",
             {{"query", ToolParamType::STRING, false, "Words in the name, description or tools."}});
-        add("install_skill", "Install a verified Hub skill in the user library. Check list_skills next turn.",
+        add("install_skill", "Install a verified skill in the user library. Check list_skills next turn.",
             {name, {"version", ToolParamType::STRING, false, "Version constraint. Default *."}});
     }
     add("capture_skill", "Save a skill from pasted SKILL.md text, a local folder, ZIP or URL after audit. "

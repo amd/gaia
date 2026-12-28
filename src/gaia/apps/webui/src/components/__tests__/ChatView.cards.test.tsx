@@ -21,6 +21,7 @@ import { RenderCard } from '../render/RenderCard';
 import inProcessEditDiff from './fixtures/inprocess-edit-diff-tool-result.json';
 
 vi.mock('../../services/api');
+vi.mock('../../hooks/useConnectorsSSE', () => ({ useConnectorsSSE: vi.fn() }));
 
 const mockedApi = vi.mocked(api);
 
@@ -215,6 +216,51 @@ describe('ChatView streaming cards (#2108)', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it.each([12, undefined])('keeps Connect cards on the right repeated reply after refresh (done id %s)', async (messageId) => {
+        vi.useFakeTimers();
+        mockedApi.listConnectors.mockResolvedValue({ connectors: [] });
+        const content = 'Please connect your account.';
+        const reply = (id: number) => ({
+            id, session_id: SESSION.id, role: 'assistant' as const, content,
+            created_at: '2026-07-16T00:00:01.000Z', rag_sources: null,
+        });
+        const connect = (provider: string) => ({
+            render: 'connect_account', data: { kind: 'connect_account', providers: [provider] },
+        });
+        const google = connect('google');
+        const work = connect('microsoft_work');
+        const confirmation = { action: 'Send reply', summary: 'To: pat' };
+        await driveSend();
+        act(() => {
+            useChatStore.setState(({ messages }) => ({ messages: [
+                // These saved rows disappeared in another window. Neither should take
+                // the temporary reply's place or pass on a card by matching text.
+                reply(7),
+                { ...reply(8), content: 'Calendar', cards: [google] },
+                { ...reply(10), cards: [google] },
+                ...messages,
+            ] }));
+            capturedCallbacks!.onAgentEvent({ type: 'tool_start', tool: 'list_inbox' });
+            capturedCallbacks!.onAgentEvent({ type: 'tool_result', tool: 'list_inbox', ...work });
+            capturedCallbacks!.onAgentEvent({ type: 'needs_confirmation', ...confirmation });
+        });
+        const saved = [
+            { ...reply(9), content: 'Calendar' },
+            { ...reply(10), agent_steps: [{ type: 'tool', ...google }] },
+            { ...reply(12), agent_steps: [{ type: 'tool', ...work }] },
+            reply(14),
+        ];
+        mockedApi.getMessages.mockResolvedValue({ messages: saved, total: saved.length });
+        act(() => {
+            capturedCallbacks!.onDone({ type: 'done', content, message_id: messageId });
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+
+        expect(useChatStore.getState().messages.map((m) => m.cards)).toEqual([
+            undefined, [google], [work, { render: 'needs_confirmation', data: confirmation }], undefined,
+        ]);
     });
 
     it('a finished turn keeps its live confirmation card beside the saved tool card', async () => {

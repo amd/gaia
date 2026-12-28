@@ -57,8 +57,26 @@ def written_file_path(tool: str, args: Any) -> Optional[str]:
     return raw if isinstance(raw, str) else ""
 
 
+def wrapped_tool_name(tool: str, args: Any) -> str:
+    """Only the name of the tool inside a call, never a file from its arguments."""
+    if tool != "call_tool" or not isinstance(args, dict):
+        return ""
+    name = args.get("name")
+    # A tool label may appear in the chat. Use a plain name or keep the wrapper label.
+    if not isinstance(name, str) or not 1 <= len(name) <= 256 or not name.isascii():
+        return ""
+    if any(not (char.isalnum() or char in "_.-") for char in name):
+        return ""
+    return name.lower()
+
+
 def attachment_path(
-    tool: str, pending: str, event: Dict[str, Any], *, legacy_discord: bool = False
+    tool: str,
+    pending: str,
+    event: Dict[str, Any],
+    *,
+    wrapped_tool: str = "",
+    legacy_discord: bool = False,
 ) -> str:
     """Pair a result with its call. Never take a document or script path as generated audio."""
     data = event.get("data")
@@ -71,6 +89,10 @@ def attachment_path(
     if data.get("status") != "success" or data.get("copy_not_saved"):
         return ""
     if event.get("chat_attachment") is True and event.get("tool") == tool:
+        # Match on the wire name first. Only a marked media result may use
+        # the inner name to choose the output field. Writes stay separate.
+        if tool == "call_tool":
+            tool = wrapped_tool
         if tool == "take_screenshot":
             raw = data.get("path")
         elif tool == "generate_image":
