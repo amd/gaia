@@ -1172,7 +1172,9 @@ NO_LIBREOFFICE = "LibreOffice is not installed"
 #: What to do when there are no computed values to report from.
 NOT_RECALCULATED_NEXT = (
     "Formulas were not recalculated ({reason}). Compute the same figures with "
-    "pandas in run_python and report those; say the workbook's formulas were "
+    "pandas in run_python from the source data or cells containing inputs. "
+    "Pandas can read placeholder values from formula cells. "
+    "Report only figures you can verify and say the workbook's formulas were "
     "not recalculated."
 )
 
@@ -1286,8 +1288,7 @@ def check_workbook(
             result["values_source"] = (
                 "Formula errors from cached values in the file may be out of date."
             )
-        else:
-            result["next"] = NOT_RECALCULATED_NEXT.format(reason=reason)
+        result["next"] = NOT_RECALCULATED_NEXT.format(reason=reason)
 
     _settle(checker, sheets, checked_values or None)
     if computed is not None:

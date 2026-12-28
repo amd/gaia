@@ -351,6 +351,8 @@ def test_without_computed_values_the_result_says_what_to_do(data_book, tmp_path)
         "Formulas were not recalculated (LibreOffice is not installed). Compute "
         "the same figures with pandas in run_python"
     )
+    assert "source data" in result["next"]
+    assert "formula cells" in result["next"]
 
 
 def _rows_and_aggregates(rows: int, aggregates: int):
@@ -552,8 +554,32 @@ def test_cached_values_from_excel_are_used_when_not_recalculated(tmp_path, monke
 
     assert "cached values" in result["values_source"]
     assert "computed_values" not in result
-    assert "next" not in result
+    assert "not recalculated" in result["next"]
     assert _problems(result, "errors")["Sheet!A2"]["error"] == "#DIV/0!"
+
+
+def test_saved_error_and_total_still_explain_how_to_check_the_figures(
+    tmp_path, monkeypatch
+):
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 2
+    wb.active["A2"] = "=A1*2"
+    wb.active["A3"] = "=NA()"
+    path = _save(wb, tmp_path)
+    monkeypatch.setattr(
+        workbook_check,
+        "_computed_values",
+        lambda _p: {"Sheet": {(2, 1): 0, (3, 1): "#N/A"}},
+    )
+
+    result = check_workbook(
+        path, opener=_open, not_recalculated=workbook_check.NO_LIBREOFFICE
+    )
+
+    assert _problems(result, "errors")["Sheet!A3"]["error"] == "#N/A"
+    assert "computed_values" not in result
+    assert "LibreOffice is not installed" in result["next"]
+    assert "source data" in result["next"]
 
 
 def _with_cached_values(path: Path, cached: dict) -> Path:
@@ -897,6 +923,7 @@ def test_skill_md_body_stays_lean_with_rules_and_linked_references():
     flat = " ".join(body.split())
     assert "office-docs/verify_document(file_path=...)" in flat
     assert "say the workbook's formulas were not recalculated" in flat
+    assert "source data" in flat and "formula cells" in flat
     assert "For any slide or deck, load the `slide-decks` skill" in flat
     refs = set(re.findall(r"`(references/[\w-]+\.md)`", body))
     assert refs == {
