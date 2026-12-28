@@ -897,6 +897,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Documents, files and history › Keep a file or folder unchanged",
+        'Name the file or folder in your message, such as *"Don\'t change anything in tests/"* or *"Don\'t change anything in tests/ except conftest.py"*. GAIA refuses to write there for that request. If a script it runs changes one of those files anyway, the answer names the file. The rule covers one request, so repeat it in your next message if you still want it.',
+    ),
+    (
+        "agent_ui",
         "Documents, files and history › Undo a turn",
         "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, in the same words as its steps, such as **Undo doesn't cover this: Ran 1 command** or **Saved a draft in your mailbox**; click it to see everything that stays. It also lists what changed in GAIA's memory and automations: a memory it erased, one you asked it to save, or a reminder it set, changed, paused or removed. Where you can still change it, the note says where.",
     ),

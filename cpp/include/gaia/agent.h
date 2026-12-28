@@ -774,6 +774,9 @@ protected:
     static bool needsFileCheck(const ToolCallRecord& call);
     static bool needsFileCheckForPath(const std::string& path);
 
+    /// Called when the turn takes in a message the user sent while it ran.
+    virtual void onFollowupTaken(const std::string& /*text*/) {}
+
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
 

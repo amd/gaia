@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace gaia::task_checks {
 
@@ -84,5 +85,18 @@ std::optional<std::string> pythonEditNote(const std::string& request, const std:
 // Check only a named week-start column of a saved delimited table. Empty if
 // the user did not specify a boundary or the table cannot be read confidently.
 std::optional<std::string> weekStartMismatch(const std::string& request, const std::string& text);
+
+// A file or folder the user said not to change ("don't change anything in tests/").
+struct OffLimits {
+    std::string path;                  // as the user wrote it
+    std::vector<std::string> allowed;  // named as exceptions, or as something to write
+};
+
+// Only a plain instruction that names a path. "Until", "unless" and other conditions name none.
+std::vector<OffLimits> offLimitsPaths(const std::string& request);
+
+// The changed files that the answer's "Files changed" list leaves out and nothing else in the
+// answer names. Empty when the answer has no such list.
+std::vector<std::string> unlistedChanges(const std::string& answer, const std::vector<std::string>& changed);
 
 } // namespace gaia::task_checks

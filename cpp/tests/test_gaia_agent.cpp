@@ -7014,6 +7014,163 @@ TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
     }
 }
 
+namespace {
+std::vector<std::string> offLimitsNamed(const std::string& request) {
+    std::vector<std::string> out;
+    for (const auto& place : task_checks::offLimitsPaths(request)) out.push_back(place.path);
+    return out;
+}
+
+const std::string kKeepTests = "The tests in tests/ fail. Fix the shop package so that they pass, including "
+                               "behaviour the tests don't cover. Don't change anything in tests/.";
+
+// A project whose tests the user ruled out, with every tool approved.
+struct ProtectedProject {
+    Workdir w;
+    CwdGuard cwd{w.path};
+    fs::path test = w.path / "tests" / "test_shop.py";
+    bench::MockLlmServer mock;
+    ProtectedProject() {
+        fs::create_directories(w.path / "tests");
+        std::ofstream(test, std::ios::binary) << "assert total() == 3\n";
+        std::ofstream(w.path / "shop.py", std::ios::binary) << "def total(): return 2\n";
+    }
+    std::string run(const std::string& request = kKeepTests) {
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 12;
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        options.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        return agent.processQuery(request).value("result", "");
+    }
+};
+}  // namespace
+
+TEST(GaiaAgentTest, ReadsWhichPathsTheUserRuledOut) {
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(offLimitsNamed(kKeepTests), Names{"tests/"});
+    EXPECT_EQ(offLimitsNamed("Fix it without touching `tests/`."), Names{"tests/"});
+    EXPECT_EQ(offLimitsNamed("Don\xE2\x80\x99t edit the tests folder."), Names{"tests"});
+    EXPECT_EQ(offLimitsNamed("Do not modify a.py or b.py, but fix c.py."), (Names{"a.py", "b.py"}));
+    for (const char* none : {"Don't change tests/ unless you have to.", "Don't change the setup.py version.",
+                             "The tests don't change tests/data.", "The function must not modify data.json.",
+                             "Don't change and/or remove things.", "Update tests/a.py.", ""}) {
+        EXPECT_TRUE(offLimitsNamed(none).empty()) << none;
+    }
+    const auto except = task_checks::offLimitsPaths("Don't change anything in tests/ except conftest.py.");
+    ASSERT_EQ(except.size(), 1u);
+    EXPECT_EQ(except[0].allowed, Names{"conftest.py"});
+}
+
+TEST(GaiaAgentTest, AListOfChangedFilesIsComparedWithWhatChanged) {
+    const std::vector<std::string> changed = {"shop/a.py", "tests/test_shop.py"};
+    const std::vector<std::string> missed = {"tests/test_shop.py"};
+    EXPECT_EQ(task_checks::unlistedChanges("Files changed: shop/a.py", changed), missed);
+    EXPECT_EQ(task_checks::unlistedChanges(
+                  "**Files changed:**\n- `shop/a.py`: totals\n\nThe tests in `tests/` pass.", changed), missed);
+    for (const char* fine : {"I fixed shop/a.py.", "Files changed: none",
+                             "Files changed: shop/a.py\n\nI also rewrote test_shop.py."}) {
+        EXPECT_TRUE(task_checks::unlistedChanges(fine, changed).empty()) << fine;
+    }
+}
+
+TEST(GaiaAgentTest, AFileToolCannotWriteWhereTheUserSaidNotTo) {
+    ProtectedProject p;
+    const std::string before = readText(p.test);
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/new.py"}, {"content", "pass\n"}}, "n"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s"));
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I corrected the total in shop.py."));
+    const std::string out = p.run();
+    EXPECT_EQ(readText(p.test), before);
+    EXPECT_FALSE(fs::exists(p.w.path / "tests" / "new.py"));
+    EXPECT_EQ(readText(p.w.path / "shop.py"), "def total(): return 3\n");
+    EXPECT_NE(p.mock.receivedBodies().at(1).find("The user said not to change tests/"), std::string::npos);
+    EXPECT_EQ(out.find("though you asked for no changes"), std::string::npos) << out;
+}
+
+TEST(GaiaAgentTest, AnExceptionToTheOffLimitsFolderCanBeWritten) {
+    ProtectedProject p;
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/conftest.py"}, {"content", "x = 1\n"}}, "w"));
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I added the fixture to tests/conftest.py."));
+    p.run("Fix the shop package. Don't change anything in tests/ except conftest.py.");
+    EXPECT_EQ(readText(p.w.path / "tests" / "conftest.py"), "x = 1\n");
+}
+
+#ifndef _WIN32
+TEST(GaiaAgentTest, AShellCommandCannotWriteWhereTheUserSaidNotTo) {
+    ProtectedProject p;
+    const std::string before = readText(p.test);
+    p.mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo pass > tests/test_shop.py"}}, "w"));
+    p.mock.pushResponse(toolCallResponse("bash_execute", {{"command", "cat tests/test_shop.py"}}, "r"));
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("The tests are unchanged."));
+    p.run();
+    EXPECT_EQ(readText(p.test), before);
+    EXPECT_NE(p.mock.receivedBodies().at(1).find("The user said not to change tests/"), std::string::npos);
+    EXPECT_NE(p.mock.receivedBodies().at(2).find("assert total() == 3"), std::string::npos);
+}
+
+// A script can hide what it writes, so the files themselves are compared at the end.
+TEST(GaiaAgentTest, AnOffLimitsFileAScriptChangedIsReportedUnlessItWasPutBack) {
+    for (const bool restored : {false, true}) {
+        SCOPED_TRACE(restored);
+        ProtectedProject p;
+        std::ofstream(p.w.path / "gen.sh") << "echo pass > tests/test_shop.py\n";
+        p.mock.pushResponse(toolCallResponse("bash_execute", {{"command", "sh gen.sh"}}, "g"));
+        if (restored) {
+            p.mock.pushResponse(toolCallResponse(
+                "file_write", {{"path", "tests/test_shop.py"}, {"content", "assert total() == 3\n"}}, "b"));
+        }
+        for (int i = 0; i < 5; ++i) p.mock.pushResponse(answer("The package is corrected."));
+        const std::string out = p.run();
+        EXPECT_EQ(readText(p.test), restored ? "assert total() == 3\n" : "pass\n");
+        EXPECT_EQ(out.find("tests/test_shop.py changed during this turn") == std::string::npos, restored) << out;
+    }
+}
+#endif
+
+TEST(GaiaAgentTest, AFileLeftOutOfTheChangedListIsAddedForTheUser) {
+    ProtectedProject p;
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "prices.py"}, {"content", "p = 1\n"}}, "p"));
+    for (int i = 0; i < 5; ++i) p.mock.pushResponse(answer("Corrected.\n\nFiles changed:\n- shop.py"));
+    const std::string out = p.run("Fix the total in shop.py.");
+    EXPECT_NE(out.find("this turn also changed prices.py"), std::string::npos) << out;
+    const auto bodies = p.mock.receivedBodies();
+    EXPECT_NE(bodies.back().find("Your list of changed files leaves out prices.py"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AMessageDuringTheTurnCanLiftWhatWasRuledOut) {
+    for (const bool lifted : {false, true}) {
+        SCOPED_TRACE(lifted);
+        ProtectedProject p;
+        p.mock.pushResponse(toolCallResponse("file_read", {{"path", "shop.py"}}, "r"));
+        p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+        for (int i = 0; i < 5; ++i) p.mock.pushResponse(answer("I looked at shop.py."));
+        AgentConfig cfg = cfgFor(p.mock);
+        auto options = optionsFor(p.w);
+        options.fullAccess = true;
+        GaiaAgent agent(cfg, options);
+        bool told = false;
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        ASSERT_TRUE(agent.toolRegistry().removeTool("file_read"));
+        ToolInfo read;
+        read.name = "file_read";
+        read.description = "Read.";
+        read.parameters = {{"path", ToolParamType::STRING, true, "Path."}};
+        read.callback = [&](const json&) {
+            told = agent.queueFollowup(lifted ? "You can change tests/ after all." : "Also check the docstrings.");
+            return json{{"content", "def total(): return 2"}};
+        };
+        agent.toolRegistry().registerTool(std::move(read));
+        agent.processQuery(kKeepTests);
+        EXPECT_TRUE(told);
+        EXPECT_EQ(readText(p.test), lifted ? "pass\n" : "assert total() == 3\n");
+    }
+}
+
 TEST(GaiaAgentTest, AnInventedRunIsSentBackOnceThenTheTurnIsIncomplete) {
     const std::string claim = "Here is the corrected function. The script ran successfully and reported the "
                               "average age: 31.7";
