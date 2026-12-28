@@ -78,3 +78,12 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   "watchdog reset" in `lemond.log` before you file it against the agent.
 - A step that fails the same way in every chat is a bug, even when the agent recovers. Count
   failed first tries across chats, not only wrong answers.
+
+## Filing and fixing at the same time
+
+- The `bug` label starts the auto-fix bot, which opens a PR on `autofix/issue-<N>` within half an
+  hour. Look for it before you start a fix and again before you open a PR, and keep one of the two.
+- Speed numbers taken while anything compiles are wrong. Measure again on a quiet PC before you
+  quote one.
+- An add-on that hangs, or floods the prompt, breaks every chat, not only its own. Count the
+  bytes of the first request with it on.

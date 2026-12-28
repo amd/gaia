@@ -1170,3 +1170,66 @@ def test_hard_jobs_count_repeated_and_failed_calls(tmp_path):
         "failed_calls": 1,
         "repeated_calls": 1,
     }
+
+
+# ── break_engine ─────────────────────────────────────────────────────────
+
+
+def _break_result(**changes):
+    result = dict(seconds=1, code=0, out="PONG-5521", err="", asked=1, largest=900)
+    return {**result, **changes}
+
+
+@pytest.mark.parametrize(
+    "changes, must_answer, must_name, why",
+    [
+        ({}, True, "", ""),
+        ({"code": None}, True, "", "did not end in time"),
+        ({"code": 3221225477}, True, "", "crashed with 3221225477"),
+        ({"largest": 3_000_000}, True, "", "sent a prompt of 3000K bytes"),
+        ({"out": "sorry"}, True, "", "gave no answer"),
+        ({"out": "", "code": 1}, False, "", "stopped without a reason"),
+        (
+            {"out": "", "err": "damaged", "code": 1},
+            False,
+            "memory.db",
+            "did not name memory.db",
+        ),
+        ({"out": "", "err": "memory.db is damaged", "code": 1}, False, "memory.db", ""),
+    ],
+)
+def test_break_engine_says_why_a_case_failed(changes, must_answer, must_name, why):
+    engine = _load("break_engine")
+    assert engine.problem(_break_result(**changes), must_answer, must_name) == why
+
+
+def test_break_engine_never_hands_the_real_gaia_settings_to_a_case(
+    tmp_path, monkeypatch
+):
+    engine = _load("break_engine")
+    monkeypatch.setenv("GAIA_CTX_SIZE", "1")
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:1")
+    env = engine.environment(tmp_path)
+    assert "GAIA_CTX_SIZE" not in env and "LEMONADE_BASE_URL" not in env
+    assert env["GAIA_MEMORY_DB"] == str(tmp_path / "memory.db")
+    assert env["USERPROFILE"] == env["HOME"] == str(tmp_path)
+
+
+def test_break_engine_prepares_every_case(tmp_path):
+    engine = _load("break_engine")
+    names = []
+    for name, prepare, replies, limit, _, _ in engine.cases(tmp_path):
+        home = tmp_path / name.replace(":", "-")
+        home.mkdir()
+        prepare(home)
+        assert replies and limit > 0
+        names.append(name)
+    assert len(names) == len(set(names))
+    assert (
+        len(
+            json.loads(
+                (tmp_path / "connector-silent" / "mcp_servers.json").read_text()
+            )["mcpServers"]
+        )
+        == 3
+    )

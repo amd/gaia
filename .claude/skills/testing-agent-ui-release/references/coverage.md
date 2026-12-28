@@ -61,6 +61,8 @@ a power cut would; a tray quit doesn't test that.
   A PC with the memory for it runs Qwen4 at a 1M-token window, so set `max_context_tokens`
   to 65536 on the test home first.
   Paste long text until it compacts, then ask for the planted fact.
+- **Break the engine first, it needs no GPU:** `break_engine.py EXE --out DIR`, on the RC and on
+  the last release. A case that fails only on the RC is new.
 - **Six long jobs with checked results:** `hard_jobs.py --model ID --out DIR`. Run each twice on
   the default model and once on a small one, then read every trace for repeats and failed calls.
 - **Paste a very long message and ask for its last word**, in the TUI and in the Agent UI.
