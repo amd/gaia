@@ -34,8 +34,14 @@ AREAS = {
         "Preserve access checks and distinguish empty results from a failed lookup.",
     ),
     "mail-read": (
+        "Reading a message",
+        "Inspect read_email in src/gaia/agents/tools/email_tools.py at the get_message call. "
+        "Use one missing synthetic message ID followed by one valid message with an empty body "
+        "in the same turn. Preserve successful reads and thread handling.",
+    ),
+    "mail-thread": (
         "Reading a thread",
-        "Check read_email and get_thread in src/gaia/agents/tools/email_tools.py via src/gaia/mail_service.py. "
+        "Check get_thread in src/gaia/agents/tools/email_tools.py via src/gaia/mail_service.py. "
         "Use a synthetic three-message thread with one unavailable message and one valid empty body. "
         "Show partial coverage without guessing what a provider returned or asking for broader access.",
     ),
@@ -102,9 +108,10 @@ REPRODUCTIONS = {
         "Do not rely on the main app exiting to release the temporary profile."
     ),
     "mail-read/failed": (
-        "Test a failed read followed by a successful read in the same turn. "
-        "Verify the first reports a useful error without repeating private input, "
-        "leaves the read budget intact and does not prevent the next read."
+        "When get_message returns None, read_email must report a useful error "
+        "without the message ID in any diagnostic or log, charge no budget "
+        "and accept the next read. Assert the ID is absent from the full returned "
+        "error and caplog.text."
     ),
     "response/repeated": "Replay repeated identical tool calls. Verify a bounded stop, distinct calls still work and no side effect repeats.",
     "response/empty": "Replay empty streamed replies with no tool calls. Check recovery on the next valid reply and a truthful stop if all replies stay empty.",
@@ -162,9 +169,14 @@ _AREA_WORDS = (
         r"(?:e-?)?mail-?suche|(?:ال)?بحث في البريد",
     ),
     (
+        "mail-thread",
+        r"get_thread|read(?:ing)? (?:an? )?(?:(?:e-?)?mail )?thread|(?:e-?)?mail thread|"
+        r"hilo de correo|conversa (?:de|por) e-?mail|(?:e-?)?mail-?verlauf|سلسلة البريد",
+    ),
+    (
         "mail-read",
-        r"read_email|get_thread|read(?:ing)? (?:an? )?(?:email|thread)|mail thread|"
-        r"(?:leer|ler) (?:el |o )?(?:correo|e-?mail)|(?:e-?)?mail-?verlauf|قراءة البريد",
+        r"read_email|read(?:ing)? (?:an? )?e-?mail|"
+        r"(?:leer|ler) (?:el |o )?(?:correo|e-?mail)|قراءة البريد",
     ),
     (
         "inbox",

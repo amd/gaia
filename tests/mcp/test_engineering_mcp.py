@@ -120,7 +120,7 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             assert "Job changed; read its current revision and retry" in (
                 result.content[0].text
             )
-            second = Finding("mail-read", "missing").task()
+            second = Finding("mail-thread", "missing").task()
             service.append(job["id"], second)
             result = await session.call_tool(
                 "get_context", {"job_id": job["id"], "after_seq": 1}

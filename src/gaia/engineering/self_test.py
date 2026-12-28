@@ -214,7 +214,7 @@ class SelfTests:
             if record["repair"]:
                 finding = next(iter(problems))
                 # The host already isolated a failed single-message read.
-                # The general mail category also covers unrelated thread behavior.
+                # Do not ask for a second diagnosis of the entire mail suite.
                 task = (
                     MAIL_READ_CONTRACT
                     if problems[finding] == "mail_privacy"

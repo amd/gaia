@@ -68,12 +68,6 @@ def _description(record: dict) -> tuple[str, str]:
         area, exercise = AREAS[finding.area]
         title = f"fix(gaia): {_CHANGE[finding.symptom]} in {area}"
         symptom = REPRODUCTIONS.get(finding.code, SYMPTOMS[finding.symptom])
-        if finding.code == "mail-read/failed":
-            # Report what the single-message probe actually exercises.
-            exercise = (
-                "Use a missing synthetic message ID followed by a valid empty body. "
-                "Check the returned error and logs for that ID."
-            )
         scope = f"## Synthetic reproduction\n\n{symptom}\n\n{exercise}"
     lines = []
     for check in record["checks"]:

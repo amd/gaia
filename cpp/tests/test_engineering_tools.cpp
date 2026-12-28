@@ -314,6 +314,20 @@ TEST(EngineeringTools, CategorizesOnlyKnownToolsAndKeepsHealthyTurnsLocal) {
     clear();
 }
 
+TEST(EngineeringTools, MessageAndThreadFailuresAreNotRetriesOfOneOperation) {
+    EngineeringTurn turn;
+    turn.record("read_email", false, 1, false);
+    EXPECT_EQ(turn.latest, "mail-read/failed");
+    turn.record("get_thread", false, 1, false);
+    EXPECT_EQ(turn.latest, "mail-thread/failed");
+    ASSERT_EQ(turn.failures.size(), 2u);
+    EXPECT_EQ(turn.failures.at("mail-read"), "failed");
+    EXPECT_EQ(turn.failures.at("mail-thread"), "failed");
+    turn.record("get_thread", false, 1, false);
+    EXPECT_EQ(turn.latest, "mail-thread/repeated");
+    EXPECT_EQ(turn.failures.at("mail-read"), "failed");
+}
+
 TEST(EngineeringTools, OnlyKnownTurnStopsBecomeFindings) {
     EngineeringTurn turn;
     for (const char* code : {"", "error", "cancelled", "cap", "time", "private-synthetic-4272"}) {

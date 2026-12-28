@@ -91,7 +91,7 @@ def test_normal_env_configuration_and_child_tracking_are_allowed():
     assert "end_with_me.py" not in coder.brief("Fix a missing keyboard shortcut")
 
 
-@pytest.mark.parametrize("area", ["inbox", "mail-read", "mail-search"])
+@pytest.mark.parametrize("area", ["inbox", "mail-read", "mail-thread", "mail-search"])
 def test_mail_repairs_use_a_fixture_without_contact_or_provider_details(area):
     task = Finding(area, "failed").task()
     prompt = coder.brief(task)

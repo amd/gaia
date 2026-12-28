@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from gaia.engineering.findings import AREAS, REPRODUCTIONS
 from gaia.engineering.isolation import current_stop
 from gaia.utils import process_tree
 
@@ -22,14 +23,8 @@ CASES = {
 }
 UI_TEST = "src/components/settings/__tests__/DeveloperSettings.test.tsx"
 MAIL_READ_CONTRACT = (
-    "An independent mail check failed. Inspect read_email in "
-    "src/gaia/agents/tools/email_tools.py at the get_message call. "
-    "When get_message returns None, "
-    "read_email must report a useful error without the message ID in any "
-    "diagnostic or log, charge no budget and accept a valid empty message next. "
-    "Use a synthetic unknown ID. Assert it is absent from the full returned "
-    "error and caplog.text. Preserve successful reads and thread handling. "
-    "Keep existing tests intact."
+    f"An independent mail check failed. {AREAS['mail-read'][1]} "
+    f"{REPRODUCTIONS['mail-read/failed']} Keep existing tests intact."
 )
 
 

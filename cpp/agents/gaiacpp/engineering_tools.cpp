@@ -179,7 +179,7 @@ bool updateEngineeringTools(ToolRegistry& registry, bool enabled) {
 void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, bool timeout, bool missingFile) {
     static const std::map<std::string, std::string> areas = {
         {"list_inbox", "inbox"}, {"list_waiting_on_you", "inbox"}, {"check_mailbox_access", "inbox"},
-        {"search_email", "mail-search"}, {"read_email", "mail-read"}, {"get_thread", "mail-read"},
+        {"search_email", "mail-search"}, {"read_email", "mail-read"}, {"get_thread", "mail-thread"},
         {"load_skill", "skills"}, {"run_skill_tool", "skills"}, {"list_skills", "skills"},
         {"file_read", "files"}, {"file_search", "files"}, {"file_edit", "files"}, {"file_write", "files"},
         {"query_documents", "documents"}, {"summarize_document", "documents"}, {"index_document", "documents"}

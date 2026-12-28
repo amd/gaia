@@ -39,7 +39,13 @@ from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
         ("The file details leaked my path", "files/disclosure"),
         ("Document lookup was too slow", "documents/slow"),
         ("My UI button wraps", "interface/layout"),
-        ("Reading a thread crashed", "mail-read/failed"),
+        ("Reading a thread crashed", "mail-thread/failed"),
+        ("get_thread returned an error", "mail-thread/failed"),
+        ("Error al leer el hilo de correo", "mail-thread/failed"),
+        ("Erro na conversa por email", "mail-thread/failed"),
+        ("Der E-Mail-Verlauf fehlt", "mail-thread/missing"),
+        ("خطأ في سلسلة البريد", "mail-thread/failed"),
+        ("Reading an email crashed", "mail-read/failed"),
         ("The inbox was marked as read without asking", "inbox/unexpected-action"),
         ("The sidebar lost keyboard focus", "interface/accessibility"),
         ("El botón está cortado", "interface/layout"),
@@ -91,6 +97,17 @@ def test_synthetic_reproductions_keep_the_feature_constraints():
     assert "six messages" in inbox and "five thread IDs" in inbox
     assert "latest request" in inbox and "completed build" in inbox
     assert "five items" in inbox and "informational" in inbox
+
+
+def test_daily_mail_reports_scope_one_operation_without_claiming_a_probe_ran():
+    one = Finding.from_code("mail-read/failed").task()
+    thread = Finding.from_code("mail-thread/failed").task()
+    assert "read_email" in one and "get_message returns None" in one
+    assert "get_thread" not in one and "three-message" not in one
+    assert "caplog.text" in one and "empty body" in one
+    assert "independent mail check failed" not in one
+    assert "get_thread" in thread and "three-message" in thread
+    assert "read_email" not in thread and "get_message" not in thread
 
 
 def test_preview_problem_never_sends_the_persons_description_or_process_details():
