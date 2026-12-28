@@ -1608,6 +1608,15 @@ TEST(PptxEquationTest, ADamagedOrVeryDeepEquationKeepsTheSlide) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
+TEST(PptxEquationTest, ManyUnclosedFallbacksKeepTheSlide) {
+    TempDir d;
+    std::string many;
+    for (int i = 0; i < 100000; ++i) many += "<mc:Choice><m:oMath/></mc:Choice><mc:Fallback>";
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(slideText(d, many + "<p:sp><a:p>" + slideRun("End") + "</a:p></p:sp>"), "End");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
 // An equation whose 1 MiB separator stands between each of its `parts` parts.
 std::string longEquation(int parts) {
     std::string omml = "<m:d><m:dPr><m:sepChr m:val='" + std::string(size_t{1} << 20, '-') + "'/></m:dPr>";
@@ -2384,12 +2393,6 @@ TEST(DocxTextTest, UnmatchedMoveMarkersRejectTheDocumentWithoutPartialText) {
     const auto deep = docxBodyFile(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom");
     EXPECT_EQ(extractError(deep), "Invalid Word document structure.");
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
-}
-
-std::string mathRun(const std::string& text) { return "<m:r><m:t>" + text + "</m:t></m:r>"; }
-
-std::string mathArg(const std::string& tag, const std::string& text) {
-    return "<m:" + tag + ">" + mathRun(text) + "</m:" + tag + ">";
 }
 
 std::string noteRef(const std::string& kind, int id) {

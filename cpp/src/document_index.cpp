@@ -1382,6 +1382,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField, Off
     XmlTag tag;
     size_t pos = 0;
     size_t choice = std::string_view::npos;
+    bool copies = true;
     while (nextXmlTag(xml, pos, tag)) {
         pos = tag.end;
         if (tag.closing || tag.selfClosing) continue;
@@ -1394,7 +1395,11 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField, Off
             const bool copy = xml.substr(choice, tag.start - choice).find(":oMath") != std::string_view::npos;
             choice = std::string_view::npos;
             size_t after = pos;
-            if (copy && findMatchingClose(xml, pos, "Fallback", after) != std::string_view::npos) pos = after;
+            if (copies && copy) {
+                // One without a closing tag: read the copies too, and don't rescan from every later one.
+                copies = findMatchingClose(xml, pos, "Fallback", after) != std::string_view::npos;
+                if (copies) pos = after;
+            }
             continue;
         }
         if (tag.local == "tbl") {
