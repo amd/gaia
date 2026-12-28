@@ -233,6 +233,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         turns_complete=True,
         end_session=True,
         unlisted_documents=True,
+        browser_pane_file=True,
     )
     settings = dict(
         memory=True,

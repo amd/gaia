@@ -36,6 +36,7 @@ from gaia.agents.tools.skill_library_tools import (
     SkillLibraryToolsMixin,
     hub_install,
 )
+from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
 from gaia.native_service import json_value, run_service, serve_requests
@@ -312,6 +313,9 @@ class _SkillCall:
         permissions = self._skill.parsed_permissions()
         _check_connectors(permissions, self._name)
         resolve_binary_policies(permissions, skill_name=self._name)
+        if self._params.get("pane_file"):
+            # The chat's own window: another GAIA may share this agent program.
+            os.environ[DISCOVERY_ENV] = self._params["pane_file"]
         self._host = _SkillHost(self._params)
         os.chdir(self._params["cwd"])
         refusal = path_argument_refusal(self._host, self._kwargs)

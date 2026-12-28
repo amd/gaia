@@ -6124,6 +6124,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["document_status"], true) << path;
+        EXPECT_EQ(v["capabilities"]["browser_pane_file"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
         EXPECT_EQ(v["capabilities"]["end_session"], true) << path;
         EXPECT_EQ(v["capabilities"]["workspace_folders"], true) << path;
@@ -9644,6 +9645,48 @@ protected:
 
     std::set<std::string> seen_;
 };
+
+// Two GAIA desktops can share one agent program, so each message says whose browser it may use.
+TEST_F(GaiacppBrowserCards, UsesTheBrowserOfTheWindowThatSentTheMessage) {
+    FakePane installed(root_ / "home", {json::array()});
+    const fs::path ownFolder = root_ / "dev app";
+    FakePane own(ownFolder, {json::array()});
+    const std::string installedFile = (root_ / "home" / "run" / "browser-pane.json").u8string();
+    const std::string ownFile = (ownFolder / "run" / "browser-pane.json").u8string();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto open = [&](const std::string& run, const json& extra) {
+        mock().pushResponse(toolReply("browser_open", {{"url", FakePane::kPage}}));
+        mock().pushResponse(answerReply("Opened."));
+        json fields = {{"session_id", "chat-two-windows"}};
+        fields.update(extra);
+        Turn t(port_, queryBody(run, "open the page", fields));
+        const auto card = nextCard(t);
+        ASSERT_TRUE(card) << t.describe();
+        decideFor(run, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    };
+
+    ASSERT_NO_FATAL_FAILURE(open("run-own", {{"browser_pane_file", ownFile}}));
+    EXPECT_GT(own.evaluations.load(), 0);
+    EXPECT_EQ(installed.evaluations.load(), 0) << "the page opened in another window's browser";
+
+    // The same chat, opened next in the installed app.
+    const int before = own.evaluations.load();
+    ASSERT_NO_FATAL_FAILURE(open("run-installed", {{"browser_pane_file", installedFile}}));
+    EXPECT_GT(installed.evaluations.load(), 0);
+    EXPECT_EQ(own.evaluations.load(), before);
+}
+
+TEST_F(GaiacppBrowserCards, RefusesABrowserPaneFileThatIsNotAnAbsolutePath) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const json& invalid : {json("run/browser-pane.json"), json(""), json(7)}) {
+        auto r = client().Post("/v1/gaia/query", {{"Authorization", std::string("Bearer ") + kToken}},
+                               queryBody("pane-bad", "hi", {{"browser_pane_file", invalid}}).dump(), "application/json");
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, 422) << r->body;
+    }
+}
 
 TEST_F(GaiacppBrowserCards, ClickAndTypeNameTheElementAndTheSite) {
     FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Open the gate"),

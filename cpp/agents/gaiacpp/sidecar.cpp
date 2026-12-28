@@ -558,6 +558,7 @@ struct Session {
     std::set<std::string> detached;     // files once attached to this chat and since removed
     bool questions = false;
     std::set<std::string> builtWith;    // combined roots the agent was built with
+    std::string browserPaneFile;        // discovery file of the window this turn came from; empty = the default
     std::string launchEffort;           // the thinking level a turn gets when its request names none
     int launchCtx = 0;                  // the context window a turn gets when its request names none
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
@@ -1100,7 +1101,10 @@ private:
         const std::set<std::string> roots = s.effectiveRoots();
         const int requestedWindow = turnWindow > 0 ? turnWindow : opts_.ctxSize;
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
+        const std::string paneFile = s.browserPaneFile.empty() ? browserPaneDiscoveryPath() : s.browserPaneFile;
+        // Sites approved in one window's browser are not approved in another's, so moving needs a new agent too.
         if (s.agent && s.questions == questions && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
+            s.agent->browserPaneFile() == paneFile &&
             (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
             (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
@@ -1191,6 +1195,7 @@ private:
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
         o.sessionId = s.temporary ? "" : s.id;
+        o.browserPaneFile = s.browserPaneFile;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
         // applyLaunchConfig loads the configured skill set before the first turn.
@@ -2155,6 +2160,7 @@ private:
                                          {"reasoning_effort", true}, {"ctx_size", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
+                                         {"browser_pane_file", true},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
@@ -2434,6 +2440,13 @@ private:
                 throw BadRequest(422, "working_directory is not a directory: " + workdir);
             }
         }
+        std::string paneFile;
+        if (body.contains("browser_pane_file") && !body["browser_pane_file"].is_null()) {
+            if (body["browser_pane_file"].is_string()) paneFile = body["browser_pane_file"].get<std::string>();
+            if (!fs::u8path(paneFile).is_absolute()) {
+                throw BadRequest(422, "browser_pane_file must be an absolute path");
+            }
+        }
         const std::string memory = body.contains("memory") && body["memory"].is_string() ? body["memory"].get<std::string>() : "";
         if (!memory.empty() && memory != "on" && memory != "private" && memory != "off") {
             throw BadRequest(422, "memory must be on, private or off");
@@ -2588,6 +2601,7 @@ private:
             s->workspaceFolders = std::move(*workspace);
         }
         s->temporary = sid.empty();
+        s->browserPaneFile = paneFile;
         if (s->temporary) {
             s->noWeb = noWeb;
             s->noSkills = noSkills;

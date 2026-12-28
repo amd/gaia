@@ -1344,7 +1344,7 @@ class PaneHost {
     if (sessionId !== this.shown || this.gone.has(sessionId)) {
       throw new BridgeError(
         "not_in_desktop",
-        "The user switched GAIA desktop to another chat, so this chat can't use the browser pane now. Ask the user to switch back to this chat."
+        "This chat isn't the one open in the GAIA window, so it can't use the browser pane now. Ask the user to open this chat there."
       );
     }
   }
