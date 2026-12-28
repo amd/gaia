@@ -1,0 +1,173 @@
+{
+  "_comment": "Which settings file gaiacpp reads when no --config is given. Run against gaiacpp (cpp/tests/test_gaiacpp_cli.cpp) and the Python launcher that reads the same file first (tests/unit/test_native_launch_settings.py). {root} is the test's own folder; the home folder is {root}/user. A file that is not picked is none; a setting gaiacpp stops on is refused.",
+  "files": {
+    "user": "user/settings/gaiacpp/config.json",
+    "app": "user/app/gaiacpp.json",
+    "named": "named.json"
+  },
+  "cases": [
+    {
+      "name": "off, both files present",
+      "env": {
+        "GAIA_HOME": "{root}/user/app"
+      },
+      "files": [
+        "user",
+        "app"
+      ],
+      "reads": "user"
+    },
+    {
+      "name": "off by name, both files present",
+      "env": {
+        "GAIACPP_ISOLATED": " Off ",
+        "GAIA_HOME": "{root}/user/app"
+      },
+      "files": [
+        "user",
+        "app"
+      ],
+      "reads": "user"
+    },
+    {
+      "name": "isolated, both files present",
+      "env": {
+        "GAIACPP_ISOLATED": "1",
+        "GAIA_HOME": "{root}/user/app"
+      },
+      "files": [
+        "user",
+        "app"
+      ],
+      "reads": "app"
+    },
+    {
+      "name": "isolated by name, home with a tilde",
+      "env": {
+        "GAIACPP_ISOLATED": " Yes ",
+        "GAIA_HOME": "~/app"
+      },
+      "files": [
+        "user",
+        "app"
+      ],
+      "reads": "app"
+    },
+    {
+      "name": "isolated, home from a variable",
+      "env": {
+        "GAIACPP_ISOLATED": "on",
+        "GAIA_HOME": "$APP_ROOT/app",
+        "APP_ROOT": "{root}/user"
+      },
+      "files": [
+        "user",
+        "app"
+      ],
+      "reads": "app"
+    },
+    {
+      "name": "isolated, only the user's file",
+      "env": {
+        "GAIACPP_ISOLATED": "true",
+        "GAIA_HOME": "{root}/user/app"
+      },
+      "files": [
+        "user"
+      ],
+      "reads": "none"
+    },
+    {
+      "name": "off, only the app's file",
+      "env": {
+        "GAIACPP_ISOLATED": "0",
+        "GAIA_HOME": "{root}/user/app"
+      },
+      "files": [
+        "app"
+      ],
+      "reads": "none"
+    },
+    {
+      "name": "isolated, no file",
+      "env": {
+        "GAIACPP_ISOLATED": "1",
+        "GAIA_HOME": "{root}/user/app"
+      },
+      "files": [],
+      "reads": "none"
+    },
+    {
+      "name": "off, no file",
+      "env": {
+        "GAIA_HOME": "{root}/user/app"
+      },
+      "files": [],
+      "reads": "none"
+    },
+    {
+      "name": "isolated, GAIACPP_CONFIG wins",
+      "env": {
+        "GAIACPP_ISOLATED": "1",
+        "GAIA_HOME": "{root}/user/app",
+        "GAIACPP_CONFIG": "{root}/named.json"
+      },
+      "files": [
+        "user",
+        "app",
+        "named"
+      ],
+      "reads": "named"
+    },
+    {
+      "name": "off, GAIACPP_CONFIG wins",
+      "env": {
+        "GAIA_HOME": "{root}/user/app",
+        "GAIACPP_CONFIG": "{root}/named.json"
+      },
+      "files": [
+        "user",
+        "app",
+        "named"
+      ],
+      "reads": "named"
+    },
+    {
+      "name": "isolated, GAIACPP_CONFIG names a missing file",
+      "env": {
+        "GAIACPP_ISOLATED": "1",
+        "GAIA_HOME": "{root}/user/app",
+        "GAIACPP_CONFIG": "{root}/named.json"
+      },
+      "files": [
+        "user",
+        "app"
+      ],
+      "reads": "none"
+    },
+    {
+      "name": "isolated without a home",
+      "env": {
+        "GAIACPP_ISOLATED": "1",
+        "GAIA_HOME": " "
+      },
+      "files": [
+        "user",
+        "app"
+      ],
+      "reads": "refused"
+    },
+    {
+      "name": "neither on nor off",
+      "env": {
+        "GAIACPP_ISOLATED": "maybe",
+        "GAIA_HOME": "{root}/user/app"
+      },
+      "files": [
+        "user",
+        "app"
+      ],
+      "reads": "refused"
+    }
+  ]
+}

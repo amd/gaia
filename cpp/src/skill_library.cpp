@@ -643,7 +643,7 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots(std::optional<std::string> ses
                       << "\"\n";
         }
     }
-    if (!home.empty()) {
+    if (!home.empty() && !paths::isolated()) {
         roots.push_back({"claude-import", (fs::u8path(home) / ".claude" / "skills").u8string(), false, true, ""});
         for (auto& pluginRoot : claudePluginSkillRoots(trustedProject ? project : "")) {
             roots.push_back(std::move(pluginRoot));

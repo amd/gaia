@@ -189,14 +189,65 @@ def _launch_options(argv: Sequence[str]) -> Tuple[Dict[str, str], int]:
     return options, i
 
 
+# Native environment selectors trim ASCII whitespace only (cpp/src/text_util.h).
+_NATIVE_SPACE = " \t\r\n\f\v"
+
+
+def _child_path(name: str, env: Mapping[str, str]) -> Optional[Path]:
+    # Mirror cpp/src/path_utils.h against the child's environment. The parent
+    # can be running other sessions, so do not swap os.environ for expandvars.
+    raw = env.get(name, "").strip(_NATIVE_SPACE)
+    windows = sys.platform == "win32"
+    home = env.get("USERPROFILE" if windows else "HOME", "").strip(_NATIVE_SPACE)
+    if home and (raw == "~" or raw.startswith(("~/", "~" + os.sep))):
+        raw = os.path.join(home, raw[1:].lstrip("/\\" if windows else "/"))
+
+    def variable(match: re.Match) -> str:
+        token = match[0]
+        if token in ("%%", "$$"):
+            return token[0]
+        if token.startswith("'"):
+            return token
+        if token.startswith("${"):
+            if not token.endswith("}"):
+                return token
+            key = token[2:-1]
+        elif token.startswith("%"):
+            if not token.endswith("%"):
+                return token
+            key = token[1:-1]
+        else:
+            key = token[1:]
+        return env.get(key.upper() if windows else key, token)
+
+    # On Windows preserve single-quoted strings and process escapes in the
+    # same pass as variable references, including a hyphen in a bare name.
+    pattern = r"\$\{[^}]*\}?|\$\w+"
+    if windows:
+        pattern = r"'[^']*'?|%%|\$\$|%[^%]*%?|\$\{[^}]*\}?|\$[\w-]+"
+    expanded = re.sub(pattern, variable, raw, flags=re.ASCII)
+    return Path(expanded) if expanded else None
+
+
 def _native_settings(
     options: Mapping[str, str], env: Mapping[str, str]
 ) -> Optional[dict]:
     """Mirror gaiacpp's defaultConfigPath. An unreadable file is not a safe key target."""
+    switch = env.get("GAIACPP_ISOLATED", "").strip(_NATIVE_SPACE).lower()
+    isolated = switch in ("1", "true", "yes", "on")
+    home = _child_path("GAIA_HOME", env) if isolated else None
+    if (isolated and home is None) or (
+        not isolated and switch not in ("", "0", "false", "no", "off")
+    ):
+        # gaiacpp reports the invalid isolation setting itself. Do not
+        # consult the user's file or resolve a saved server credential.
+        return None
     explicit = options.get("--config")
     selected = explicit or env.get("GAIACPP_CONFIG")
     if selected:
         path = Path(selected)
+    elif home is not None:
+        path = home / "gaiacpp.json"
     else:
         if sys.platform == "win32":
             base = env.get("APPDATA")
@@ -230,28 +281,12 @@ def _alternate_profile(
     from gaia import config
 
     home_var = "USERPROFILE" if sys.platform == "win32" else "HOME"
-    home = env.get(home_var, "").strip()
+    home = env.get(home_var, "").strip(_NATIVE_SPACE)
     cwd = Path(options.get("--cwd") or ".")
 
     def path(name: str) -> Optional[Path]:
-        raw = env.get(name, "").strip()
-        if not raw:
-            return None
-        # Expand against the child's environment, without mutating the
-        # process-wide environment of other sessions. See cpp/src/path_utils.h.
-        if raw == "~" or raw.startswith(("~/", "~" + os.sep)):
-            raw = home + raw[1:]
-
-        def variable(match: re.Match) -> str:
-            key = next(part for part in match.groups() if part is not None)
-            if sys.platform == "win32":
-                key = key.upper()
-            return env.get(key, match.group())
-
-        pattern = r"\$\{([^}]+)\}|\$(\w+)"
-        if sys.platform == "win32":
-            pattern += r"|%([^%]+)%"
-        return cwd / re.sub(pattern, variable, raw)
+        value = _child_path(name, env)
+        return cwd / value if value is not None else None
 
     directory = path("GAIA_CONFIG_DIR") or path("GAIA_HOME")
     if directory is None:

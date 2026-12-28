@@ -12,9 +12,11 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 
 #include "gaia/types.h"
+#include "settings.h"
 #include "text_util.h"
 
 namespace gaia {
@@ -158,6 +160,21 @@ inline std::string gaiaHome() {
         if (!chosen.empty()) return chosen;
     }
     return defaultGaiaHome();
+}
+
+/// GAIACPP_ISOLATED: gaiacpp reads settings and skills from GAIA_HOME only. Throws on a
+/// value that is neither on nor off, and when no GAIA_HOME says where that is.
+inline bool isolated() {
+    const std::string value = detail::lowerAscii(trim(setting(Setting::GaiacppIsolated)));
+    if (value.empty() || value == "0" || value == "false" || value == "no" || value == "off") return false;
+    if (value != "1" && value != "true" && value != "yes" && value != "on") {
+        throw std::runtime_error("GAIACPP_ISOLATED is \"" + value + "\", which is neither on nor off. Set it to 1 or 0.");
+    }
+    if (normalize(envValue("GAIA_HOME")).empty()) {
+        throw std::runtime_error("GAIACPP_ISOLATED needs GAIA_HOME: set GAIA_HOME to the folder that holds your app's "
+                                 "own GAIA data.");
+    }
+    return true;
 }
 
 /// GAIA's settings folder: $GAIA_CONFIG_DIR, then $GAIA_HOME, then ~/.gaia, as

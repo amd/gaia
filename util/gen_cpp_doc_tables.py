@@ -104,6 +104,12 @@ ENV_VARS: dict[str, EnvVar] = {
         "`%APPDATA%\\gaiacpp\\config.json`, else `~/.config/gaiacpp/config.json`",
         "gaiacpp's settings file. The file tools refuse to write it",
     ),
+    "GAIACPP_ISOLATED": EnvVar(
+        "-",
+        "`1` keeps gaiacpp's settings and skills to `GAIA_HOME`, which must be set: "
+        "`$GAIA_HOME/gaiacpp.json` in place of the per-user settings file, and no skills "
+        "from `~/.claude`",
+    ),
     "GAIA_AGENT_CHILD": EnvVar(
         "-",
         "Not read. gaiacpp sets it to `1` for every process a tool starts, except with "
