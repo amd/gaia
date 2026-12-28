@@ -406,23 +406,20 @@ json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
     return executeTool(name, args);
 }
 
+std::string toolSignature(const ToolInfo& tool) {
+    std::string out = tool.name + "(";
+    for (const auto& param : tool.parameters) {
+        if (out.back() != '(') out += ", ";
+        out += param.name + (param.required ? "" : "?") + ": " + paramTypeToString(param.type);
+    }
+    return out + ")";
+}
+
 std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-        oss << "- " << name << "(";
-
-        bool first = true;
-        for (const auto& param : tool.parameters) {
-            if (!first) oss << ", ";
-            first = false;
-
-            oss << param.name;
-            if (!param.required) oss << "?";
-            oss << ": " << paramTypeToString(param.type);
-        }
-
-        oss << ")";
+        oss << "- " << toolSignature(tool);
         if (withDescriptions) oss << ": " << tool.description;
         oss << "\n";
     }

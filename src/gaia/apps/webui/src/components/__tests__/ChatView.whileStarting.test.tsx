@@ -187,6 +187,27 @@ describe('an open chat while GAIA starts', () => {
         expect(messageQueue.restore(JSON.parse(saved))[SESSION.id]).toMatchObject([{ text: 'hello', state: 'queued' }]);
     });
 
+    it.each(['first message', 'follow-up'])('keeps a private %s in this window only, says so, and sends it when GAIA is ready', async (kind) => {
+        useChatStore.setState({
+            sessions: [{ ...SESSION, private: true }],
+            pendingPrompt: kind === 'first message' ? { sessionId: SESSION.id, text: 'hello' } : null,
+        });
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            await open();
+            if (kind === 'follow-up') await type('hello');
+            expect(queue()).toEqual([['hello', 'queued']]);
+            expect(screen.getByText(/^Waiting only in this window\./)).toBeInTheDocument();
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('hello'));
+
+            await set({ systemStatus: READY });
+            expect(sent()).toEqual(['hello']);
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('hello'));
+        } finally {
+            writes.mockRestore();
+        }
+    });
+
     it('waits until a window that just opened has heard whether GAIA is up', async () => {
         useChatStore.setState({ systemStatus: null, awaitingStatus: true });
         await open();

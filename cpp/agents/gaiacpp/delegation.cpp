@@ -432,11 +432,14 @@ const std::vector<std::string>& HelperAgent::toolNames() {
 
 void HelperAgent::registerTools() {
     auto& reg = toolRegistry();
+    const auto read = FileIOTools::fileRead([](const std::string&) {
+        return "Report this file as unread to the agent that asked. Do not guess what it says.";
+    });
     if (workspace_) {
-        reg.registerTool(Workspace::confine(FileIOTools::fileRead(), workspace_, {"path"}));
+        reg.registerTool(Workspace::confine(read, workspace_, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileSearch(), workspace_, {"path"}));
     } else {
-        reg.registerTool(FileIOTools::fileRead());
+        reg.registerTool(read);
         reg.registerTool(FileIOTools::fileSearch());
     }
 }

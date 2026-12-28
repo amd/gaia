@@ -67,6 +67,9 @@ inline bool offersAlways(const ToolInfo& tool, const json& args) { return !stand
 /// The grant a card's "always" records, or "" when it offers none.
 GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
 
+/// "name(param: type, optional?: type)", as the text tool list shows a tool.
+GAIA_API std::string toolSignature(const ToolInfo& tool);
+
 class TurnRecorder;
 
 class GAIA_API ToolRegistry {
