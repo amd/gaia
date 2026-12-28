@@ -742,6 +742,10 @@ protected:
     /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
     bool turnTokenBudgetSpent() const;
 
+    /// Tokens still available for tool results after reserving the next reply.
+    /// Empty before the model has answered or outside a turn.
+    std::optional<long> roomForToolResults() const { return toolRoom_; }
+
     /// One tool call made during the current query.
     struct ToolCallRecord {
         std::string name;
@@ -1093,6 +1097,7 @@ private:
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
+    std::optional<long> toolRoom_;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in

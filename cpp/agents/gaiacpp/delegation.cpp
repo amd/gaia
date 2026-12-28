@@ -633,32 +633,35 @@ json GaiaAgent::delegateTasks(const json& args) {
     }
     const HelperWidth width = fitHelperWidth(helperWidth(cfg.modelId, cfg.baseUrl, capacity, options_.maxHelpers),
                                              capacity, cfg.budgetWindow());
-    // Local helpers share one GPU, so a read that fits easily is done sooner without them.
-    if (capacity.recipe != "cloud" && !isHostedModel(cfg.modelId, cfg.baseUrl) && options_.maxHelpers <= 0) {
-        std::uintmax_t bytes = 0;
-        size_t files = 0;
-        bool known = true;
-        for (const Task& t : tasks) {
-            known = known && !t.paths.empty();
-            for (const auto& path : t.paths) {
+    // Local helpers share a GPU. Prefer a direct read only when it leaves
+    // space for the rest of this turn, including the next answer.
+    // A prior result from this batch may already have spent some of the measured room.
+    const bool firstInBatch = turnToolCalls().empty() || turnToolCalls().back().step != turnStep();
+    if (firstInBatch && capacity.recipe != "cloud" && !isHostedModel(cfg.modelId, cfg.baseUrl) &&
+        options_.maxHelpers <= 0) {
+        // At about four bytes per token, one byte per free token is a quarter of the room.
+        const auto room = roomForToolResults().value_or(cfg.budgetWindow());
+        std::uintmax_t left = static_cast<std::uintmax_t>((std::max)(room, 0L));
+        const bool fits = room > 0 && std::all_of(tasks.begin(), tasks.end(), [&](const Task& task) {
+            if (task.paths.empty()) return false;
+            for (const auto& path : task.paths) {
                 std::error_code ec;
                 const fs::path file = fs::u8path(path);
-                const bool regular = fs::is_regular_file(file, ec);
-                const std::uintmax_t size = regular ? fs::file_size(file, ec) : 0;
-                known = known && regular && !ec;
-                bytes += size;
-                ++files;
+                if (!fs::is_regular_file(file, ec)) return false;
+                const auto bytes = fs::file_size(file, ec);
+                if (ec || bytes > left) return false;
+                left -= bytes;
             }
-        }
-        // About four bytes to a token: a quarter of the window.
-        if (known && bytes <= static_cast<std::uintmax_t>((std::max)(cfg.budgetWindow(), 0))) {
+            return true;
+        });
+        if (fits) {
             std::lock_guard<std::mutex> lock(helperMu_);
             if (!std::exchange(helperTotals_.smallReadSentBack, true)) {
-                return refusal("Nothing ran. These " + std::to_string(files) + " files hold about " +
-                               std::to_string((bytes / 4 + 999) / 1000) +
-                               "K tokens, which fits easily in your context, and helpers here take turns on the same "
-                               "computer. Read them yourself, several per reply. If the user asked for helpers, send "
-                               "this call again.");
+                // Keep the advice for the model out of the error field shown to the user.
+                return json{{"status", "denied"}, {"declined_by", "agent"}, {"executed", false},
+                            {"message", "GAIA can read these files directly without waiting for helpers."},
+                            {"hint", "No helper started. Read the files directly, several per reply. "
+                                     "If the user asked for helpers, send this call again."}};
             }
         }
     }
