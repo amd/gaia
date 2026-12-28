@@ -332,6 +332,10 @@ public:
     /// Added to the refusal of a call nobody could approve, e.g. the flag that allows it.
     void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
 
+    /// Given the name of a tool that isn't registered, says how to reach it, or "".
+    /// Added to the "not found" answer unless the name already matches more than one registered tool.
+    void setMissingToolHint(std::function<std::string(const std::string&)> hint) { missingToolHint_ = std::move(hint); }
+
 private:
     std::vector<SkillToolRef> skillToolsNamed(const std::string& name) const;
 
@@ -344,6 +348,9 @@ private:
     void noteDeclined(const std::string& tool, const json& args);
     void noteApproved(const std::string& tool, const json& args);
 
+    /// As resolveName, distinguishing several registered matches from no match at all.
+    std::string resolveNameForCall(const std::string& name, bool& ambiguous) const;
+
     std::map<std::string, std::string> declinedCalls_;  // call key -> as shown; kept for the chat
     std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
     std::vector<std::string> declinedCommands_;         // program + arguments this turn's declined commands ran
@@ -351,6 +358,7 @@ private:
     std::string lastDeclinedKey_;                       // its key in declinedCalls_
     std::set<std::string> approvedCalls_;               // calls the user approved in this chat
     std::string unattendedRemedy_;
+    std::function<std::string(const std::string&)> missingToolHint_;
 
     ToolPreCheck preCheck_;
     ToolPreCheck settingsCheck_;

@@ -11,7 +11,7 @@ Extracts individual images from PDF pages (not whole page conversion).
 import contextlib
 import hashlib
 import io
-from typing import List, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 from gaia.logger import get_logger
 from gaia.utils.parsing import PDFIUM_LOCK, password_protected_message
@@ -35,6 +35,169 @@ def pdf_parse_limits():
         # PyPDF2 has no array cap to raise.
         return contextlib.nullcontext()
     return apply_configuration(array_maximum_element_count=PDF_MAX_ARRAY_ELEMENTS)
+
+
+# pypdf's own page-tree limits, and the most pages lost groups can add to a document.
+_MAX_TREE_ENTRIES = 100_000
+_MAX_TREE_DEPTH = 100
+_MAX_LOST_PAGES = 10_000
+
+
+def page_ranges(pages: Iterable[int]) -> str:
+    """Ascending page numbers as ranges: ``"3, 5-9"``."""
+    runs: List[List[int]] = []
+    for page in pages:
+        if runs and page == runs[-1][1] + 1:
+            runs[-1][1] = page
+        else:
+            runs.append([page, page])
+    return ", ".join(
+        str(first) if first == last else f"{first}-{last}" for first, last in runs
+    )
+
+
+def damaged_pages_note(pages: List[int]) -> str:
+    """``"Page 23 is damaged and couldn't be read."``"""
+    if len(pages) == 1:
+        return f"Page {pages[0]} is damaged and couldn't be read."
+    return f"Pages {page_ranges(pages)} are damaged and couldn't be read."
+
+
+def take_out_lost_pages(reader) -> List[int]:
+    """Take page entries that can't be read out of *reader*; return their page numbers.
+
+    pypdf skips an entry it can't find, which renumbers every page after it, and
+    refuses the whole file over one it can't parse. Afterwards ``reader.pages``
+    holds the other pages, in order. Call it before the first use of
+    ``reader.pages``, inside :func:`pdf_parse_limits`.
+    """
+    try:
+        from pypdf.errors import (  # pylint: disable=import-outside-toplevel
+            LimitReachedError,
+        )
+        from pypdf.generic import (  # pylint: disable=import-outside-toplevel
+            ArrayObject,
+            DictionaryObject,
+            NameObject,
+            NumberObject,
+        )
+    except ImportError:  # pragma: no cover - PyPDF2 reads its pages as it always did
+        return []
+
+    def read(raw):
+        """The object behind *raw*, or None when it is missing or can't be parsed."""
+        try:
+            return None if raw is None else raw.get_object()
+        except (LimitReachedError, MemoryError):
+            raise
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            # pypdf raises many types on a damaged object.
+            logger.debug("Unreadable object in the page tree: %s", e)
+            return None
+
+    seen = 0
+    room = _MAX_LOST_PAGES
+    unreadable: Dict[int, Tuple[list, set]] = {}
+
+    def readable_pages(node, path) -> List[bool]:
+        """One entry per page under *node*: whether its own entry can be read."""
+        nonlocal seen, room
+        kids = read(node.get("/Kids"))
+        slots: List[bool] = []
+        lost: List[int] = []
+        for index, raw in enumerate(kids):
+            seen += 1
+            if seen > _MAX_TREE_ENTRIES or len(path) > _MAX_TREE_DEPTH:
+                raise LimitReachedError("its page tree is too large")
+            kid = read(raw)
+            kind = None
+            if isinstance(kid, DictionaryObject) and kid:
+                if any(kid is above for above in path):
+                    continue  # pypdf refuses a page tree that loops
+                kind = read(kid.get("/Type"))
+                if kind is None:
+                    kind = "/Pages" if "/Kids" in kid else "/Page"
+            if kind == "/Page":
+                slots.append(True)
+            elif kind == "/Pages" and isinstance(read(kid.get("/Kids")), ArrayObject):
+                slots.extend(readable_pages(kid, [*path, kid]))
+            else:
+                lost.append(len(slots))
+                slots.append(False)
+                unreadable.setdefault(id(kids), (kids, set()))[1].add(index)
+        count = read(node.get("/Count")) if lost else None
+        if not isinstance(count, int) or count < 0:
+            return slots
+        # /Count says how many pages the lost entries held: none for a dangling
+        # one, several for a lost group.
+        surplus = min(max(len(slots) - count, 0), len(lost))
+        if surplus:
+            dropped = set(lost[-surplus:])
+            return [slot for at, slot in enumerate(slots) if at not in dropped]
+        missing = min(count - len(slots), room)
+        if missing > 0:
+            room -= missing
+            slots[lost[-1] : lost[-1]] = [False] * missing
+        return slots
+
+    catalog = getattr(reader, "root_object", None)
+    root = (
+        read(catalog.get("/Pages")) if isinstance(catalog, DictionaryObject) else None
+    )
+    if not isinstance(root, DictionaryObject) or not isinstance(
+        read(root.get("/Kids")), ArrayObject
+    ):
+        return []  # reader.pages says what is wrong with the file
+    slots = readable_pages(root, [root])
+    for kids, gone in unreadable.values():
+        kids[:] = [raw for index, raw in enumerate(kids) if index not in gone]
+    if unreadable:
+        reader.flattened_pages = None
+        # pypdf counts an encrypted file's pages from here, not from its page tree.
+        root[NameObject("/Count")] = NumberObject(sum(slots))
+    return [number for number, slot in enumerate(slots, 1) if not slot]
+
+
+def check_page_content(page) -> None:
+    """Raise ``PdfReadError`` when *page* points at content that isn't there.
+
+    pypdf reads such a page as blank. An absent part of a ``/Contents`` array is
+    fine while another part holds content. Same rule as ``PageReader::read`` in
+    ``cpp/src/pdf_text.cpp``.
+    """
+    try:
+        from pypdf.errors import (  # pylint: disable=import-outside-toplevel
+            PdfReadError,
+        )
+        from pypdf.generic import (  # pylint: disable=import-outside-toplevel
+            ArrayObject,
+            IndirectObject,
+            NullObject,
+            PdfObject,
+            StreamObject,
+        )
+    except ImportError:  # pragma: no cover - PyPDF2 reads its pages as it always did
+        return
+
+    source = page.get("/Contents")
+    if not isinstance(source, PdfObject) or isinstance(source, NullObject):
+        return  # a blank page
+    contents = source.get_object()
+    if isinstance(contents, StreamObject):
+        return
+    if not isinstance(contents, ArrayObject):
+        raise PdfReadError("its content is missing")
+    missing = found = False
+    for part in contents:
+        piece = part.get_object()
+        if piece is None or isinstance(piece, NullObject):
+            missing = missing or isinstance(part, IndirectObject)
+        elif isinstance(piece, StreamObject):
+            found = True
+        else:
+            raise PdfReadError("part of its content is not page content")
+    if missing and not found:
+        raise PdfReadError("its content is missing")
 
 
 def prepare_image_for_vlm(image_bytes: bytes) -> dict:

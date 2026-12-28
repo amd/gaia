@@ -149,6 +149,12 @@ const ToolInfo* ToolRegistry::findTool(const std::string& name) const {
 }
 
 std::string ToolRegistry::resolveName(const std::string& name) const {
+    bool ambiguous = false;
+    return resolveNameForCall(name, ambiguous);
+}
+
+std::string ToolRegistry::resolveNameForCall(const std::string& name, bool& ambiguous) const {
+    ambiguous = false;
     if (tools_.count(name)) return name;
     if (isKeptOut(name)) return "";
 
@@ -164,6 +170,7 @@ std::string ToolRegistry::resolveName(const std::string& name) const {
     const auto& matches = same.empty() ? ending : same;
     if (matches.size() == 1) return matches[0];
 
+    ambiguous = matches.size() > 1;
     return "";
 }
 
@@ -408,6 +415,7 @@ void ToolRegistry::clear() {
     tools_.clear();
     skillTools_ = {};
     turnLimits_.clear();
+    missingToolHint_ = {};
     preApproved_.clear();
 }
 
@@ -579,9 +587,10 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     }
     const json notAvailable = {{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
     if (isKeptOut(name)) return notAvailable;
+    bool ambiguous = false;
     const ToolInfo* tool = findTool(name);
     if (!tool) {
-        std::string resolved = resolveName(name);
+        const std::string resolved = resolveNameForCall(name, ambiguous);
         if (!resolved.empty()) {
             tool = findTool(resolved);
             if (const std::string refusal = guessRefusal(name, *tool, args); !refusal.empty()) {
@@ -598,7 +607,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return !matchesAny(allowed, name, GlobOptions{false, true});
             });
         if (outsideAllowList) return notAvailable;
-        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found"}};
+        const std::string hint = !ambiguous && missingToolHint_ ? missingToolHint_(name) : "";
+        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found" + (hint.empty() ? "" : ". " + hint)}};
     }
     if (isWithheld(tool->name)) return notAvailable;
 

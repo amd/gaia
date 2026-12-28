@@ -132,6 +132,29 @@ TEST_F(SkillToolCalls, EverySpellingIsTheSameCall) {
     EXPECT_EQ(dispatched("call_tool", wrapped), std::make_pair(std::string("call_tool"), wrapped));
 }
 
+TEST_F(SkillToolCalls, OpenSkillToolsFollowTheChatsRunnerSetting) {
+    bool online = true;
+    lib_->setToolRunnerCheck([&online] { return online; });
+    open("office");
+    ASSERT_EQ(dispatched("check_book", kArgs), std::make_pair(kSkillTool, kCanonical));
+
+    online = false;
+    EXPECT_TRUE(lib_->openTools().empty());
+    reg_.setSettingsCheck([&online](const ToolInfo& tool, const json&) -> std::optional<json> {
+        if (online || tool.name != kSkillTool) return std::nullopt;
+        return json{{"status", "error"}, {"error", "the internet is off"}};
+    });
+    for (const auto& [name, args] : spellings("office", "check_book", kArgs)) {
+        const auto call = dispatched(name, args);
+        ASSERT_EQ(call, std::make_pair(kSkillTool, kCanonical)) << name;
+        EXPECT_EQ(reg_.executeTool(call.first, call.second).value("error", ""), "the internet is off") << name;
+    }
+    EXPECT_TRUE(ran_.empty());
+    EXPECT_NE(open("office").find("Internet access is off for this chat"), std::string::npos);
+    online = true;
+    EXPECT_EQ(dispatched("office/check_book", kArgs), std::make_pair(kSkillTool, kCanonical));
+}
+
 TEST_F(SkillToolCalls, ClearingTheRegistryDropsThePreviousSkillLookup) {
     open("office");
     ASSERT_TRUE(reg_.isSkillTool("office/check_book"));
@@ -225,7 +248,11 @@ TEST_F(SkillToolCalls, OnlyASkillOpenInThisChatCounts) {
     EXPECT_EQ(dispatched("check_book", kArgs).first, kSkillTool);
     EXPECT_EQ(dispatched("never_open", kArgs).first, "never_open");
     // Only a model's call is rewritten: an API or MCP client names a registered tool.
-    EXPECT_EQ(reg_.executeTool("office/check_book", kArgs).value("error", ""), "Tool 'office/check_book' not found");
+    const auto outside = reg_.executeTool("office/check_book", kArgs);
+    EXPECT_EQ(outside.value("status", ""), "error");
+    EXPECT_NE(outside.value("error", "").find("Tool 'office/check_book' not found"), std::string::npos);
+    EXPECT_NE(outside.value("error", "").find("call_tool: name=office/check_book"), std::string::npos);
+    EXPECT_TRUE(ran_.empty());
     ASSERT_EQ(reg_.executeTool("unload_skill", {{"name", "office"}}).value("status", ""), "success");
     EXPECT_EQ(dispatched("check_book", kArgs).first, "check_book");
     EXPECT_EQ(reg_.executeTool("check_book", kArgs).value("error", ""), "Tool 'check_book' not found");
@@ -282,6 +309,9 @@ TEST_F(SkillToolCalls, AnInstalledSkillsToolsGoByTheirFullName) {
     const json loaded = reg.executeTool("load_skill", {{"name", "office"}});
     ASSERT_EQ(loaded.value("status", ""), "success") << loaded.dump();
     EXPECT_NE(loaded["instructions"].get<std::string>().find("call_tool: name=office/<tool>"), std::string::npos);
+    const auto hint = reg.executeTool("check_book", kArgs).value("error", "");
+    EXPECT_NE(hint.find("call_tool: name=office/check_book"), std::string::npos) << hint;
+    EXPECT_EQ(hint.find("run_skill_tool"), std::string::npos) << hint;
     for (const auto& [called, args] : spellings("office", "check_book", kArgs)) {
         const bool full = called.find('/') != std::string::npos || args.value("name", "").find('/') != std::string::npos;
         std::string name = called;

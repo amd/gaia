@@ -14,7 +14,7 @@
  * is unmounted and reads nothing.
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, PanelRight, X } from 'lucide-react';
 import { useSessionPanelStore, clampWidth, isFreshFocus, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from '../../stores/sessionPanelStore';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
@@ -26,11 +26,11 @@ import { ContextDetails } from '../ContextPanel';
 import { formatWindow } from '../modelMeta';
 import { ChatContextSize } from './ChatContextSize';
 import { PanelSection } from './PanelSection';
+import { PanelDialogContext } from './usePanelDialog';
 import { EnvironmentSection } from './EnvironmentSection';
 import { OutputsSection, useOutputs } from './OutputsSection';
 import { ChangesSection, useChanges } from './ChangesSection';
 import { SlidePreview } from './SlidePreview';
-import { SLIDE_PREVIEW_ENABLED } from '../../stores/slideDraftStore';
 import { BrowserPaneToggle } from '../browser-pane/BrowserPane';
 import { AgentInfoSection } from './AgentInfoSection';
 import { SkillsSection } from './SkillsSection';
@@ -96,6 +96,7 @@ export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJump
     const setOverlayOpen = useSessionPanelStore((s) => s.setOverlayOpen);
     const focus = useSessionPanelStore((s) => s.focus);
     const closeRef = useRef<HTMLButtonElement>(null);
+    const [dialogOpen, setDialogOpen] = useState(false);
     const resize = useDockedResize({
         width,
         setWidth,
@@ -111,24 +112,30 @@ export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJump
     }, [overlay, setOpen, setOverlayOpen]);
 
     useOpenOnFirstFile(messages, busy, overlay);
-    useEscapeToClose(open && overlay, close);
+    const activeOverlay = open && overlay && !dialogOpen;
+    useEscapeToClose(activeOverlay, close);
     const panelRef = useRef<HTMLElement>(null);
-    useFocusTrap(panelRef, open && overlay);
+    useFocusTrap(panelRef, activeOverlay);
 
     // An overlay takes focus when it opens, as a dialog does.
     useEffect(() => {
-        if (open && overlay) closeRef.current?.focus();
-    }, [open, overlay]);
+        if (activeOverlay && !panelRef.current?.contains(document.activeElement)) closeRef.current?.focus();
+    }, [activeOverlay]);
 
     // Asked to show a section (e.g. the context meter's "Details"): open where we are.
     useEffect(() => {
         if (overlay && isFreshFocus(focus)) setOverlayOpen(true);
     }, [focus, overlay, setOverlayOpen]);
 
-    if (!open) return null;
+    // The action's result and focus target belong to the panel. Keep both
+    // available if a resize switches to a layout where the panel was closed.
+    useLayoutEffect(() => {
+        if (dialogOpen && !open) useSessionPanelStore.getState().followDialog(overlay);
+    }, [dialogOpen, open, overlay]);
+    if (!open && !dialogOpen) return null;
 
     return (
-        <>
+        <PanelDialogContext.Provider value={setDialogOpen}>
             {overlay && <div className="sp-backdrop" onClick={close} aria-hidden="true" />}
             <aside
                 ref={panelRef}
@@ -136,7 +143,7 @@ export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJump
                 style={overlay ? undefined : { width: resize.width }}
                 aria-label={t('sp.label')}
                 role={overlay ? 'dialog' : 'complementary'}
-                aria-modal={overlay ? true : undefined}
+                aria-modal={activeOverlay || undefined}
             >
                 {!overlay && (
                     <div
@@ -168,7 +175,7 @@ export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJump
                     onJumpToMessage={onJumpToMessage}
                 />
             </aside>
-        </>
+        </PanelDialogContext.Provider>
     );
 }
 
@@ -208,7 +215,7 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
         <PanelSettled.Provider value={settled}>
             <div className="sp-body">
                 <FocusBar facets={focus.facets} />
-                {SLIDE_PREVIEW_ENABLED && <SlidePreview sessionId={sessionId} />}
+                <SlidePreview sessionId={sessionId} />
                 <EnvironmentSection sessionId={sessionId} busy={busy} usage={usage} hideDocuments />
                 <PlanSection plan={focus.plan} />
                 <ScheduleSection schedules={focus.schedules} />

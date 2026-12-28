@@ -33,7 +33,12 @@ async function run() {
       GAIA_MEMORY_DB: path.join(home, "memory.db"), GAIACPP: path.resolve(process.env.GAIACPP),
       USER_DATA: path.join(home, "app"), FOLDER: folder,
     };
-    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, timeout: 300_000 });
+    // SIGKILL: on SIGTERM Electron quits, which waits on a box a page left open.
+    const limits = { timeout: 300_000, killSignal: "SIGKILL" };
+    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, ...limits }).catch((err) => {
+      if (!err.killed) throw err;
+      throw new Error(`Electron did not finish in ${limits.timeout / 1000} s, so it was stopped:\n${err.stdout}${err.stderr}`);
+    });
     const line = stdout.split(/\r?\n/).find((l) => l.startsWith("FIXTURE "));
     assert.ok(line, `Electron printed no result:\n${stdout}`);
     return JSON.parse(line.slice("FIXTURE ".length));

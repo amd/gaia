@@ -76,6 +76,30 @@ def _count(store: MemoryStore, table: str) -> int:
     return store._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
 
+def test_confirmed_clear_blocks_other_writers_between_count_and_delete(store):
+    """Probe both the count and delete without relying on thread timing."""
+    store.store(category="fact", content="The only confirmed memory")
+    other = sqlite3.connect(str(store._db_path), timeout=0)
+    blocked = []
+
+    def try_to_write(statement):
+        if statement in ("SELECT COUNT(*) FROM knowledge", "DELETE FROM knowledge"):
+            try:
+                other.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                blocked.append(str(exc))
+            else:
+                other.rollback()
+
+    store._conn.set_trace_callback(try_to_write)
+    try:
+        assert store.clear_all(expected_count=1)["knowledge"] == 1
+    finally:
+        store._conn.set_trace_callback(None)
+        other.close()
+    assert blocked == ["database is locked"] * 2
+
+
 def _store_turn(store):
     return lambda count: store.store_turn("s1", "user", _GOAL, erase_count=count)
 

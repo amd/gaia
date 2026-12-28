@@ -1035,7 +1035,7 @@ def test_read_only_connection_still_reads_but_write_says_reconnect(mailbox, agen
 
     result = agent._execute_tool("send_now", SEND_NOW)
 
-    assert "Connectors in the sidebar" in result["error"]
+    assert "Settings > Connectors" in result["error"]
     assert "Reconnect Google" in result["error"]
     assert f"lacks {SCOPE_GMAIL_COMPOSE}," in result["error"]
     assert f"{SCOPE_GMAIL_COMPOSE} {SCOPE_GMAIL_READONLY}`" in result["error"]

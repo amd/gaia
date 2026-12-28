@@ -3,6 +3,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import * as api from '../services/api';
+import { useModelDownload } from './useModelDownload';
 import { log } from '../utils/logger';
 import { sameModelId } from '../stores/modelStore';
 import {
@@ -67,6 +68,7 @@ export function useModelActions(defaultModelName?: string, contextSize?: number)
         }, MODEL_POLL_INTERVAL_MS);
     }, []);
 
+    const { requestDownload, downloadPrompt } = useModelDownload();
     const modelName = defaultModelName ?? DEFAULT_MODEL_NAME;
 
     // A refusal was about the old model; don't show it against the new one.
@@ -97,7 +99,10 @@ export function useModelActions(defaultModelName?: string, contextSize?: number)
             setIsDownloadingModel(true);
             setDownloadError(null);
             try {
-                await api.downloadModel(target, force, loadAfter);
+                if (!(await requestDownload(target, force, loadAfter))) {
+                    setIsDownloadingModel(false);
+                    return;
+                }
                 log.system.info(`Download model triggered: ${target} (force=${force})`);
                 if (downloadTimerRef.current) clearTimeout(downloadTimerRef.current);
                 downloadTimerRef.current = setTimeout(
@@ -111,8 +116,8 @@ export function useModelActions(defaultModelName?: string, contextSize?: number)
                 setIsDownloadingModel(false);
             }
         },
-        [modelName, startPolling],
+        [modelName, startPolling, requestDownload],
     );
 
-    return { isLoadingModel, isDownloadingModel, downloadError, loadModel, downloadModel };
+    return { isLoadingModel, isDownloadingModel, downloadError, downloadPrompt, loadModel, downloadModel };
 }

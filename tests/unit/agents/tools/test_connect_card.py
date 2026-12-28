@@ -101,7 +101,7 @@ def test_the_agent_ui_note_names_the_button_and_no_command():
     assert note == CONNECT_BUTTON_NOTE
     # A phone shows the same answer without the button, so the note says where it is.
     assert "Connect button under this answer in the GAIA desktop app" in note
-    assert "Connectors in the sidebar" in note
+    assert "Settings > Connectors" in note
     assert "never give or run a terminal command" in note
     assert "gaia connectors" not in note and "`" not in note
 
@@ -620,7 +620,7 @@ def test_a_not_connected_line_always_says_where_to_connect(mail):
     itself must not leave the model to invent a remedy."""
     out = mail("agent_ui", {"google": {"scopes": [GMAIL_READONLY]}})("list_inbox")
     assert CONNECT_CARD_KEY not in out
-    assert "microsoft: not connected. Open Connectors in the sidebar to connect it" in (
+    assert "microsoft: not connected. Open Settings > Connectors to connect it" in (
         out["error"]
     )
 
@@ -702,9 +702,7 @@ def test_in_the_agent_ui_a_fix_that_is_not_signing_in_shows_no_button(mail, conn
 
 def test_in_the_agent_ui_an_ungranted_mailbox_points_at_settings(mail):
     out = mail("agent_ui", {"google": {"scopes": [GMAIL_READONLY]}})("list_inbox")
-    assert (
-        "Turn GAIA's access on for it under Connectors in the sidebar" in out["error"]
-    )
+    assert "Turn GAIA's access on for it under Settings > Connectors" in out["error"]
 
 
 def test_in_an_app_a_write_without_write_access_is_a_reconnect(monkeypatch):

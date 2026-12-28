@@ -68,7 +68,7 @@ const ATTACHMENT_LINE_RE = new RegExp(
  * plain file inside the uploads folder. The name is decoded before checking,
  * so `%2e%2e%2f` cannot smuggle a traversal step past the allow list.
  */
-function uploadName(url: string): string | null {
+export function uploadName(url: string): string | null {
     const match = UPLOAD_URL_RE.exec(url);
     if (!match) return null;
     let name: string;

@@ -104,6 +104,7 @@ export function DraftMemoryChip({ memory, disabled }: { memory: MemoryState; dis
                 ref={anchor}
                 type="button"
                 className="composer-chip composer-chip-memory"
+                aria-label={state}
                 onClick={() => (off ? openSettings('memory') : setOpen((v) => !v))}
                 disabled={disabled}
                 aria-haspopup={off ? undefined : 'dialog'}
@@ -111,7 +112,9 @@ export function DraftMemoryChip({ memory, disabled }: { memory: MemoryState; dis
                 title={why}
             >
                 <Icon size={13} aria-hidden="true" />
-                <span className="composer-chip-label" dir="auto">{state}</span>
+                <span className="composer-chip-label" dir="auto">
+                    {memory === 'unknown' ? state : `${t.bare('sidebar.memory')} · ${t.bare(off ? 'env.off' : 'env.on')}`}
+                </span>
                 {!off && <ChevronDown size={12} aria-hidden="true" />}
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('composer.memoryMenu')}>
