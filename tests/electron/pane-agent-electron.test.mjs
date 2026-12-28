@@ -121,6 +121,17 @@ test("on a site that is always allowed, only what can't be undone asks", async (
   assert.match(rest.Promo.asked[0], /The page has "Place order", which Enter may press/, "the page has more than GAIA lists");
 });
 
+test("a page with unsaved changes is kept, and the next address opens beside it", async () => {
+  const { unsaved } = await ran();
+  assert.match(unsaved.back, /GAIA did not go back\. The page has changes that aren't saved/);
+  assert.match(unsaved.back, /My draft/);
+  assert.match(unsaved.link, /aren't saved, so GAIA stayed on it/);
+  assert.deepEqual(unsaved.stayed, ["/first", "*/form"]);
+  assert.match(unsaved.open, /This is \/other/);
+  assert.match(unsaved.open, /stays open in its own tab/);
+  assert.deepEqual(unsaved.tabs, ["/first", "/form", "*/other"]);
+});
+
 test("scrolling a long page reads on from there, to its last line and back", async () => {
   const { long } = await ran();
   for (const [name, { top, down, end, up }] of Object.entries(long)) {
