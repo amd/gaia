@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 .queued-messages {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -9,10 +10,118 @@
     padding: 0;
     list-style: none;
     container: queued-messages / inline-size;
+    /* Keep the reply and Stop within reach even with a long queue. */
+    max-height: clamp(92px, 27vh, 250px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 4px;
+}
+
+.queue-tray {
+    position: relative;
+    isolation: isolate;
+    margin-block: 6px 10px;
+    border-radius: var(--radius-md);
+    color: var(--text-secondary);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
+}
+
+.queue-tray-toggle {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 12px;
+    min-height: 38px;
+    text-align: start;
+    border-radius: inherit;
+    font-size: var(--fs-ui);
+}
+
+.queue-tray-toggle:hover { background: var(--bg-hover); }
+.queue-tray-toggle svg { flex-shrink: 0; }
+.queue-tray-toggle svg:first-child { color: var(--accent); }
+.queue-tray-toggle[aria-expanded="true"] svg:last-child { rotate: 180deg; }
+
+/* Two paper edges under the closed queue. They never cover a hit area. */
+.queue-tray-toggle[aria-expanded="false"]::before,
+.queue-tray-toggle[aria-expanded="false"]::after {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 60% 8px -3px;
+    border-radius: inherit;
+    background: var(--bg-card);
+    box-shadow: 0 1px 0 var(--border-light);
+    pointer-events: none;
+}
+.queue-tray-toggle[aria-expanded="false"]::after {
+    inset: 70% 16px -6px;
+    z-index: -2;
+}
+
+.queue-tray-count {
+    max-width: 55%;
+    font-weight: var(--fw-title);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+.queue-tray-count span { display: block; }
+.queue-tray-preview {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
+.queue-tray-toggle[aria-expanded="true"] .queue-tray-preview {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.queue-tray .queued-messages {
+    gap: 0;
+    padding-inline: 6px;
+    margin: 0;
+}
+.queue-tray .queued-message {
+    /* The stack opens as one surface. No per-message entrance on long lists. */
+    animation: none;
+    padding: 6px;
+    border: 0;
+    border-block-start: 1px solid var(--border-light);
+    border-radius: 0;
+}
+.queue-tray .queued-message:last-child { margin-block-end: 2px; }
+.queued-position {
+    color: var(--accent);
+    min-width: 2ch;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+.queued-files { min-width: 0; }
+.queued-files summary { color: var(--accent); cursor: pointer; }
+.queued-files div { display: flex; flex-wrap: wrap; gap: 4px; margin-block-start: 6px; }
+@media (prefers-reduced-motion: no-preference) {
+    .queue-tray-toggle svg:last-child { transition: rotate var(--duration) var(--ease); }
+    .queue-tray-count span { animation: queue-arrive var(--duration) var(--ease); }
+    .queue-tray .queued-messages { animation: queue-open var(--duration) var(--ease); }
+}
+@keyframes queue-arrive {
+    0% { transform: translateY(-4px); opacity: .45; }
+    72% { transform: translateY(1px); }
+}
+@keyframes queue-open {
+    from { transform: translateY(-5px); opacity: .5; }
 }
 
 .queued-message {
     display: flex;
+    flex: none;
+    overflow-wrap: anywhere;
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 8px;
@@ -72,11 +181,15 @@
 .queued-message-chip-name {
     min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     white-space: nowrap;
 }
 
 /* Typed text keeps its own direction; in an rtl window it still starts at the reading edge. */
+.queue-tray-toggle:dir(rtl) .queue-tray-preview,
+.queued-message:dir(rtl) .queued-message-chip-name,
 .queued-message:dir(rtl) .queued-message-text {
     text-align: right;
 }

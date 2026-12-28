@@ -237,7 +237,7 @@ TEST(GaiaVoiceTest, CapabilityQuestionsFollowSkillChangesAndLeaveOtherTurnsAlone
 
     const auto clean = ask("[This chat is working in the folder /work.]\n\nhi, what can you do?");
     EXPECT_NE(clean.find("Do not offer inbox access"), std::string::npos);
-    EXPECT_NE(clean.find("use Connectors in the sidebar"), std::string::npos);
+    EXPECT_NE(clean.find("use Settings > Connectors"), std::string::npos);
     EXPECT_EQ(clean.find("in the GAIA desktop app"), std::string::npos);
     EXPECT_EQ(clean.find("gaia connectors connect"), std::string::npos);
     EXPECT_NE(clean.find("Do not offer price tracking"), std::string::npos);
@@ -254,7 +254,7 @@ TEST(GaiaVoiceTest, CapabilityQuestionsFollowSkillChangesAndLeaveOtherTurnsAlone
         const auto tui = ask(question);
         EXPECT_NE(tui.find("Do not offer inbox access"), std::string::npos);
         EXPECT_NE(tui.find("Do not offer price tracking"), std::string::npos);
-        EXPECT_NE(tui.find("use Connectors in the GAIA desktop app's sidebar"), std::string::npos);
+        EXPECT_NE(tui.find("use Settings > Connectors in the GAIA desktop app"), std::string::npos);
         EXPECT_EQ(tui.find("gaia connectors connect"), std::string::npos);
     }
     EXPECT_EQ(ask("What can you do about this error?").find("inbox access"), std::string::npos);
