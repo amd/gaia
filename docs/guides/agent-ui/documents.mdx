@@ -401,7 +401,12 @@ your message. Choose **Turn on** above the message box to remove the filter.
 
 <Accordion title="Outputs">
 
-**Outputs** lists what the chat made, newest first. Each file has one row.
+**Outputs** lists results from the chat, newest first. Each file has one row.
+If a file changed in a folder while a command ran, GAIA may have seen the
+change without knowing which app saved it. A note on that row says another
+app may have saved the file. **Undo** leaves it in place. You can show it
+in its folder. GAIA does not add it to the chat editor on that evidence alone.
+
 **Go to turn** takes you to the last change still in effect. Undo the latest
 edit and the row returns to the earlier version. The line counts cover the
 whole chat, so a file GAIA created and then edited still says **Created**
@@ -548,6 +553,11 @@ Before GAIA changes a file, it saves a copy. When a turn changed files, its answ
 <Accordion title="What Undo does, and when it refuses">
 
 - **Review changes** shows what the turn did to each file, as a diff.
+- GAIA leaves temporary working files out of the count. It still lists files its
+  answer names, media and transcripts it saves, and images or documents it
+  made in its temporary folder when there is no other output. If you want to
+  keep a file from that folder, save a copy elsewhere before you delete the
+  chat or close GAIA.
 - **Undo this turn** asks you to confirm. It restores edited or deleted files
   and removes new files, even after you restart GAIA.
 
@@ -602,6 +612,11 @@ When a script names a folder by its full path, GAIA can save that folder’s
 files within the same limits. For example, if a script sorts your inbox into
 subfolders, Undo can return the recorded files to their old locations. A
 folder above the limit or with a file GAIA can’t copy may be left out.
+
+A script can save a picture or document in its working folder without GAIA
+recording a copy for Undo. The file can still appear under **Outputs**.
+Undo leaves it in place. Check the file before removing it. A file another
+app saved in that folder while the command ran can appear here too.
 
 Review the list of actions outside Undo before restoring files. A script
 can also write elsewhere. Installations, changes to connected services and

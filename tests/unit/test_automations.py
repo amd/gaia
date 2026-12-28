@@ -1227,9 +1227,20 @@ def test_the_skill_prefers_the_tools_that_know_the_chat():
     tools = json.loads(fixture.read_text(encoding="utf-8"))["tools"]
     body = _skill()
 
-    assert "create_automation" in tools
-    assert "If you have a `create_automation` tool, use it" in body
-    assert body.index("`create_automation`") < body.index("`gaia automation")
+    guidance = body.split("`gaia automation", 1)[0]
+    for tool in (
+        "create_automation",
+        "list_automations",
+        "edit_automation",
+        "pause_automation",
+        "resume_automation",
+        "remove_automation",
+    ):
+        assert tool in tools
+        assert f"`{tool}`" in guidance
+    assert "If you have a `create_automation` tool, use it" in guidance
+    assert "call_tool" in guidance
+    assert "search_tools" in guidance
 
 
 def test_the_skills_repeating_reminder_works_the_first_time():
