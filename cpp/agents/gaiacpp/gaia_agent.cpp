@@ -11263,7 +11263,11 @@ bool GaiaAgent::wantsCodeEdit() const {
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
-    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    for (const auto& c : turnToolCalls()) {
+        // A redirected helper never started, so it cannot have run a command or changed a file.
+        if (c.name == "delegate_task" && !c.executed) continue;
+        seen.push_back({c.name, c.args, c.output, c.succeeded});
+    }
     const std::string reviewed = reviewedPart(answer);
     std::vector<std::string> gaps;
     ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;

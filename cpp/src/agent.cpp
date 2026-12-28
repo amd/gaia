@@ -5337,7 +5337,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::vector<Message> turnMessages = userMessages;
     struct TurnEndGuard {
         Agent* self;
-        ~TurnEndGuard() { self->onTurnEnd(); }
+        ~TurnEndGuard() {
+            self->toolRoom_.reset();
+            self->onTurnEnd();
+        }
     } turnEndGuard{this};
     // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
     // stops for a closing answer shortly before it.
@@ -6637,6 +6640,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
+
+        // Give tools the space left in this chat, including room for the next reply.
+        const int loaded = llmResult.usage.serverWindow;
+        const int window = loaded > 0 ? cappedLoadedWindow(cfg, loaded) : evictWindow;
+        const long used = lastPromptTokens > 0 ? lastContextTokens : requestEstimate(promptBytes(turnSystemPrompt));
+        toolRoom_ = (std::max)(0L, requestRoom(window, cfg.replyTokenLimit()) - used);
 
         if (!contextNoticeSent && cfg.stepBudgetNotices) {
             const auto& usage = llmResult.usage;
