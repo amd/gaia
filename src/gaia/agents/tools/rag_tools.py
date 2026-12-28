@@ -18,6 +18,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Literal,
     Optional,
@@ -44,6 +45,7 @@ from gaia.logger import get_logger
 from gaia.rag.keyword_search import _MIN_SCORE as _KEYWORD_MIN_SCORE
 from gaia.rag.keyword_search import keyword_index
 from gaia.rag.normalize import search_form
+from gaia.rag.pdf_utils import damaged_pages_note, page_ranges
 from gaia.rag.sdk import (
     CLI_EMBEDDER_DOWNLOAD_HINT,
     EmbeddingUnavailableError,
@@ -464,6 +466,51 @@ def _note_not_searched(host: Any, rag: Any, result: Dict[str, Any]) -> None:
         result["instruction"] = (
             not_loaded_note(len(missing), rag) + " " + result["instruction"]
         )
+
+
+def _damaged_pages(rag: Any, path: str) -> List[int]:
+    """Pages of *path* that could not be read, so its indexed text lacks them."""
+    records = getattr(rag, "file_metadata", None)
+    record = records.get(str(path)) if isinstance(records, dict) else None
+    return list((record or {}).get("damaged_pages") or [])
+
+
+# Documents with damaged pages named in one result; the rest are counted.
+_DAMAGED_NAMED = 10
+
+
+def damaged_documents(rag: Any, paths: Iterable[str]) -> Dict[str, str]:
+    """``{file name: "3, 5-9"}``, the damaged pages of those *paths* that have any."""
+    found: Dict[str, str] = {}
+    for path in sorted(str(p) for p in paths):
+        pages = _damaged_pages(rag, path)
+        if pages:
+            name = display_file_name(path)
+            found[path if name in found else name] = page_ranges(pages)
+    return found
+
+
+def damaged_documents_note(damaged: Dict[str, str]) -> str:
+    """What the model must know about pages missing from the indexed text."""
+    named = "; ".join(
+        f"{name}: {pages}" for name, pages in list(damaged.items())[:_DAMAGED_NAMED]
+    )
+    more = len(damaged) - _DAMAGED_NAMED
+    return (
+        "Damaged pages that couldn't be read, so their text is not indexed: "
+        f"{named}{f'; and {more} more documents' if more > 0 else ''}. If the answer "
+        "may be on one of them, tell the user which pages are missing."
+    )
+
+
+def _note_damaged_pages(rag: Any, paths: Iterable[str], result: Dict[str, Any]) -> None:
+    """Tell the model which pages of the *paths* it used could not be read."""
+    damaged = damaged_documents(rag, paths)
+    if damaged:
+        result["damaged_pages"] = dict(list(damaged.items())[:_DAMAGED_NAMED])
+        result["instruction"] = (
+            f"{damaged_documents_note(damaged)}\n\n{result.get('instruction', '')}"
+        ).strip()
 
 
 def _indexing_in_progress(job: _IndexJob) -> Dict[str, Any]:
@@ -1758,6 +1805,7 @@ class RAGToolsMixin:
                             _left_out_note(left_out) + result["instruction"]
                         )
                     _note_not_searched(self, rag, result)
+                    _note_damaged_pages(rag, set(indexed) - set(left_out), result)
                     if debug_info:
                         result["debug_info"] = debug_info
                     return result
@@ -1918,6 +1966,7 @@ class RAGToolsMixin:
                         _left_out_note(left_out) + result["instruction"]
                     )
                 _note_not_searched(self, rag, result)
+                _note_damaged_pages(rag, set(indexed) - set(left_out), result)
 
                 # Add debug info to result if debug mode is enabled
                 if debug_info:
@@ -2268,6 +2317,7 @@ class RAGToolsMixin:
                         "chunks": [],
                         "file": str(target_file),
                     }
+                    _note_damaged_pages(rag, [target_file], result)
                     if debug_info:
                         result["debug_info"] = debug_info
                     return result
@@ -2379,6 +2429,7 @@ class RAGToolsMixin:
                         _chunks_have_pages(formatted_chunks),
                     ),
                 }
+                _note_damaged_pages(rag, [target_file], result)
                 if save_warning:
                     result["warning"] = save_warning
                     result["message"] += f". {save_warning}"
@@ -2510,6 +2561,7 @@ class RAGToolsMixin:
                     if left_out:
                         result["files_left_out"] = _public(list(left_out.values()))
                         result["instruction"] = _left_out_note(left_out)
+                    _note_damaged_pages(self.rag, set(indexed) - set(left_out), result)
                     if debug_info:
                         result["debug_info"] = debug_info
                     return result
@@ -2569,6 +2621,7 @@ class RAGToolsMixin:
                     result["instruction"] = (
                         _left_out_note(left_out) + result["instruction"]
                     )
+                _note_damaged_pages(self.rag, set(indexed) - set(left_out), result)
 
                 # Add debug info to result if debug mode is enabled
                 if debug_info:
@@ -2693,14 +2746,19 @@ class RAGToolsMixin:
                     logger.debug(
                         "Skipping re-index for already-indexed file: %s", file_path
                     )
+                    msg = f"Already indexed: {Path(file_path).name}"
+                    pages = _damaged_pages(self.rag, real_file_path)
+                    if pages:
+                        msg += f". {damaged_pages_note(pages)} Tell the user."
                     return {
                         "status": "success",
-                        "message": f"Already indexed: {Path(file_path).name}",
+                        "message": msg,
                         "file_name": Path(file_path).name,
                         "file_path": real_file_path,
                         "already_indexed": True,
                         "from_cache": True,
                         "total_indexed_files": len(self.indexed_files),
+                        **({"damaged_pages": page_ranges(pages)} if pages else {}),
                     }
 
                 # A document too big to index within the budget keeps indexing
@@ -2743,6 +2801,9 @@ class RAGToolsMixin:
                     unread = result.get("unread_images_note")
                     if unread:
                         msg += f". {unread} Tell the user."
+                    damaged = result.get("damaged_pages_note")
+                    if damaged:
+                        msg = f"{msg.rstrip('.')}. {damaged} Tell the user."
                     return {
                         "status": "success",
                         "message": f"{msg}. {save_warning}" if save_warning else msg,
@@ -2763,6 +2824,11 @@ class RAGToolsMixin:
                         **(
                             {"unread_image_pages": result["unread_image_pages"]}
                             if unread
+                            else {}
+                        ),
+                        **(
+                            {"damaged_pages": page_ranges(result["damaged_pages"])}
+                            if damaged
                             else {}
                         ),
                     }
@@ -3554,6 +3620,7 @@ references from the section summaries.
                     )
                 elif failed_files:
                     result["message"] += f"; {len(failed_files)} failed"
+                _note_damaged_pages(self.rag, indexed_files, result)
                 return result
 
             except Exception as e:

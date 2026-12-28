@@ -16,11 +16,19 @@ exactly.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock, patch
+
+import numpy as np
 import pytest
 from pypdf.errors import LimitReachedError, PdfStreamError
 
-from gaia.rag.pdf_utils import PdfPageInspectionError, count_images_in_page
-from gaia.rag.sdk import CorruptedPDFError, PDFExtractionError
+from gaia.rag.pdf_utils import (
+    PdfPageInspectionError,
+    count_images_in_page,
+    damaged_pages_note,
+    page_ranges,
+)
+from gaia.rag.sdk import RAGSDK, CorruptedPDFError, PDFExtractionError, RAGConfig
 
 
 class _Page(dict):
@@ -330,3 +338,138 @@ class TestTheDegradedReportReachesTheCaller:
         source = inspect.getsource(RAGSDK._read_pdf_text)
         assert '"extraction_warning"' not in source
         assert "page_warnings[i]" in source
+
+
+# ============================================================================
+# A page whose own entry is broken, in a real file
+# ============================================================================
+
+PAGE = (
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+    "/Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>"
+)
+UNPARSEABLE = "?? not a page ??"
+MISSING = None
+
+
+def _write_pdf(path, entries, count=None):
+    """A PDF with one page per *entries* item: its text, UNPARSEABLE or MISSING."""
+    kids = [4 + 2 * n for n in range(len(entries))]
+    objects = {
+        1: "<< /Type /Catalog /Pages 2 0 R >>",
+        2: f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] "
+        f"/Count {len(entries) if count is None else count} >>",
+        3: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    }
+    for kid, entry in zip(kids, entries):
+        if entry is MISSING:
+            continue
+        if entry == UNPARSEABLE:
+            objects[kid] = entry
+            continue
+        content = f"BT /F1 12 Tf 72 700 Td ({entry}) Tj ET"
+        objects[kid] = PAGE.format(kid + 1)
+        objects[kid + 1] = f"<< /Length {len(content)} >>\nstream\n{content}\nendstream"
+    data = b"%PDF-1.4\n"
+    size = max(objects) + 1
+    table = ["0000000000 65535 f "] * size
+    for number, body in sorted(objects.items()):
+        table[number] = f"{len(data):010d} 00000 n "
+        data += f"{number} 0 obj\n{body}\nendobj\n".encode("ascii")
+    xref = "\n".join(table)
+    data += (
+        f"xref\n0 {size}\n{xref}\ntrailer\n<< /Size {size} /Root 1 0 R >>\n"
+        f"startxref\n{len(data)}\n%%EOF\n"
+    ).encode("ascii")
+    path.write_bytes(data)
+    return path
+
+
+def _index(tmp_path, pdf, sdk=None):
+    """Index *pdf* in *sdk*, or in a new session that shares the cache folder."""
+    if sdk is None:
+        with patch("gaia.rag.sdk.AgentSDK"):
+            sdk = RAGSDK(
+                RAGConfig(
+                    cache_dir=str(tmp_path / "cache"),
+                    allowed_paths=[str(tmp_path)],
+                    vlm_model="vision-model",
+                )
+            )
+        sdk._load_embedder = lambda: None
+        sdk._encode_texts = lambda texts, **kw: np.ones((len(texts), 8), "float32")
+        sdk._get_hmac_key = lambda: b"test-index-key" * 3
+    vlm = MagicMock()
+    vlm.check_availability.return_value = True
+    with (
+        patch("gaia.llm.VLMClient", return_value=vlm),
+        patch("gaia.rag.sdk.resident_vision_model", return_value="vision-model"),
+    ):
+        return sdk.index_document(str(pdf)), sdk
+
+
+@pytest.mark.parametrize("broken", [UNPARSEABLE, MISSING])
+def test_a_broken_page_entry_costs_only_its_own_page(tmp_path, broken):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", broken, "third text"])
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert result["success"], result
+    assert result["num_pages"] == 3
+    assert result["damaged_pages"] == [2]
+    assert result["damaged_pages_note"] == "Page 2 is damaged and couldn't be read."
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert "[Page 1]\nfirst text" in text
+    assert "[Page 3]\nthird text" in text
+
+
+def test_the_page_count_sizes_a_lost_group_and_drops_a_dangling_entry(tmp_path):
+    pages = [MISSING, "last text"]
+
+    group, _ = _index(tmp_path, _write_pdf(tmp_path / "group.pdf", pages, count=4))
+    dangling, _ = _index(tmp_path, _write_pdf(tmp_path / "one.pdf", pages, count=1))
+
+    assert group["num_pages"] == 4
+    assert group["damaged_pages"] == [1, 2, 3]
+    assert "Pages 1-3 are damaged" in group["damaged_pages_note"]
+    assert dangling["num_pages"] == 1
+    assert "damaged_pages" not in dangling
+
+
+def test_a_file_with_only_broken_page_entries_fails(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", [UNPARSEABLE, MISSING])
+
+    result, _ = _index(tmp_path, pdf)
+
+    assert not result["success"]
+    assert result["pdf_status"] == "corrupted"
+
+
+def test_the_cache_and_an_indexed_file_still_name_the_damaged_page(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", UNPARSEABLE, "third text"])
+    _, sdk = _index(tmp_path, pdf)
+
+    again, _ = _index(tmp_path, pdf, sdk)
+    cached, _ = _index(tmp_path, pdf)
+
+    assert again["already_indexed"]
+    assert again["damaged_pages"] == [2]
+    assert cached["from_cache"]
+    assert cached["damaged_pages"] == [2]
+
+
+def test_an_undamaged_file_reports_no_damaged_pages(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", "second text"])
+
+    result, _ = _index(tmp_path, pdf)
+
+    assert result["num_pages"] == 2
+    assert "damaged_pages" not in result
+    assert "damaged_pages_note" not in result
+
+
+def test_page_numbers_are_named_as_ranges():
+    assert page_ranges([3, 5, 6, 7]) == "3, 5-7"
+    assert damaged_pages_note([3, 5, 6]) == (
+        "Pages 3, 5-6 are damaged and couldn't be read."
+    )

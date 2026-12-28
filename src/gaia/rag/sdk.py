@@ -65,7 +65,7 @@ from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
-from gaia.rag.pdf_utils import pdf_parse_limits
+from gaia.rag.pdf_utils import damaged_pages_note, pdf_parse_limits, take_out_lost_pages
 from gaia.rag.text_units import (
     SENTENCE_BREAK,
     estimate_tokens,
@@ -1254,6 +1254,14 @@ class RAGSDK:
             "index this file again and those images are read."
         )
 
+    @staticmethod
+    def _note_damaged_pages(stats: Dict[str, Any], metadata: Dict[str, Any]) -> None:
+        """Put the pages that could not be read into an index result."""
+        pages = metadata.get("damaged_pages")
+        if pages:
+            stats["damaged_pages"] = pages
+            stats["damaged_pages_note"] = damaged_pages_note(pages)
+
     def _images_readable_now(self, metadata: Dict[str, Any]) -> bool:
         """Whether a cache made without the vision model should be re-extracted.
 
@@ -2135,6 +2143,8 @@ class RAGSDK:
             - degraded_pages: list[int], present only when pdf_status is
               "degraded"
             - page_warnings: dict[int, str], why each degraded page is listed
+            - damaged_pages: list[int], the degraded pages whose text could not
+              be read at all; present only when there are any
 
         Raises:
             EncryptedPDFError: PDF needs a password to open.
@@ -2183,7 +2193,8 @@ class RAGSDK:
 
         try:
             extract_start = time_module.time()
-            total_pages = len(reader.pages)
+            lost_pages = set(take_out_lost_pages(reader))
+            total_pages = len(reader.pages) + len(lost_pages)
             if expected_pages is not None and total_pages != expected_pages:
                 # A hidden slide can shift all subsequent captions. Fall back
                 # before asking the model to describe any pages twice.
@@ -2262,9 +2273,18 @@ class RAGSDK:
                 file_name, vlm.vlm_model if vlm else self.config.vlm_model
             )
 
-            for i, page in enumerate(reader.pages, 1):
+            readable_pages = iter(reader.pages)
+            for i in range(1, total_pages + 1):
                 _beat()
                 page_start = time_module.time()
+
+                if i in lost_pages:
+                    damaged_pages.append(i)
+                    degraded_pages.append(i)
+                    page_warnings[i] = f"page {i} is damaged, its entry can't be read"
+                    pages_data.append({"page": i, "text": ""})
+                    continue
+                page = next(readable_pages)
 
                 # Step 1: Extract text with pypdf
                 text_warning = None
@@ -2467,6 +2487,8 @@ class RAGSDK:
             if degraded_pages:
                 metadata["degraded_pages"] = degraded_pages
                 metadata["page_warnings"] = page_warnings
+                if damaged_pages:
+                    metadata["damaged_pages"] = damaged_pages
                 self.log.warning(
                     "%s: %d of %d page(s) may be incomplete: %s",
                     file_name,
@@ -3744,6 +3766,8 @@ These positions indicate where to split the text."""
             if pdf_metadata.get("degraded_pages"):
                 metadata["degraded_pages"] = pdf_metadata["degraded_pages"]
                 metadata["page_warnings"] = pdf_metadata.get("page_warnings", {})
+            if pdf_metadata.get("damaged_pages"):
+                metadata["damaged_pages"] = pdf_metadata["damaged_pages"]
             return text, metadata
 
         # PowerPoint files
@@ -4941,6 +4965,7 @@ These positions indicate where to split the text."""
                 stats["num_chunks"] = len(self.file_to_chunk_indices.get(file_path, []))
                 stats["total_indexed_files"] = len(self.indexed_files)
                 stats["total_chunks"] = len(self.chunks)
+                self._note_damaged_pages(stats, self.file_metadata.get(file_path, {}))
                 return stats
 
             # Pre-flight: check capacity before investing in indexing
@@ -5049,6 +5074,7 @@ These positions indicate where to split the text."""
                         )
                         stats["total_indexed_files"] = len(self.indexed_files)
                         stats["total_chunks"] = len(self.chunks)
+                        self._note_damaged_pages(stats, cached_metadata)
                         return stats
                     # Re-check capacity under the lock because another writer
                     # may have indexed or evicted documents while we were
@@ -5141,6 +5167,7 @@ These positions indicate where to split the text."""
                     stats["unread_images_note"] = self._unread_images_note(
                         cached_metadata["unread_image_pages"]
                     )
+                self._note_damaged_pages(stats, cached_metadata)
                 stats["total_indexed_files"] = len(self.indexed_files)
                 stats["total_chunks"] = len(self.chunks)
                 stats["from_cache"] = True
@@ -5212,6 +5239,7 @@ These positions indicate where to split the text."""
                 stats["unread_images_note"] = self._unread_images_note(
                     file_metadata["unread_image_pages"]
                 )
+            self._note_damaged_pages(stats, file_metadata)
 
             if not text.strip():
                 error_msg = (

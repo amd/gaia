@@ -150,6 +150,8 @@ from gaia.agents.tools.plan_tools import PLAN_RULE
 from gaia.agents.tools.rag_tools import (
     _forget_evicted,
     attached_not_loaded,
+    damaged_documents,
+    damaged_documents_note,
     documents_failed_indexing,
     documents_still_indexing,
     not_loaded_note,
@@ -1457,6 +1459,9 @@ class ChatAgent(
             lines.append(f"[Indexed documents: {', '.join(entries)}]")
             if any(s and s != ["Latin"] for s in scripts.values()):
                 lines.append(_CROSS_LANGUAGE_NOTE)
+            damaged = damaged_documents(self.rag, indexed)
+            if damaged:
+                lines.append(f"[{damaged_documents_note(damaged)}]")
         failed_paths = {os.path.realpath(path) for path in restore_failures}
         not_loaded = [
             path
@@ -4601,7 +4606,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         )
 
     def _index_documents(self, documents: List[str]) -> List[str]:
-        """Index the chat's attached documents; return user-facing failure messages.
+        """Index the chat's attached documents; return what to tell the user went unread.
 
         Stops loading once the index is full rather than push out documents it
         just loaded: the rest stay attached, are named to the model as not
@@ -4628,6 +4633,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                         logger.info(
                             f"Successfully indexed: {doc} ({result.get('num_chunks', 0)} chunks)"
                         )
+                        damaged = result.get("damaged_pages_note")
+                        if damaged:
+                            failures.append(f"{doc_name}: {damaged}")
                     else:
                         error = result.get("error", "Unknown error")
                         logger.error(f"Failed to index {doc}: {error}")
