@@ -74,6 +74,7 @@ import {
     type CitationIndex, type CitedDoc, type FoundPage,
 } from '../utils/citations';
 import { WIN_PATH_ONLY_RE, findFilePaths } from '../utils/windowsPaths';
+import { isolateFilenames } from './render/filenameDirection';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
 import './MessageBubble.css';
@@ -977,7 +978,6 @@ function linkifyFilePaths(text: string): React.ReactNode {
         lastIndex = start + path.length;
     }
 
-    // No paths found — return original text
     if (parts.length === 0) return text;
 
     // Add remaining text
@@ -1108,7 +1108,12 @@ function Linkified({ children }: { children?: React.ReactNode }) {
         }
         return child;
     });
-    return <>{out}</>;
+    // The writing cursor follows the text and stays a direct child of the paragraph.
+    const last = out[out.length - 1];
+    if (React.isValidElement<{ className?: string }>(last) && last.type === 'span' && last.props.className === 'cursor') {
+        return <>{isolateFilenames(out.slice(0, -1))}{last}</>;
+    }
+    return <>{isolateFilenames(out)}</>;
 }
 
 /**
