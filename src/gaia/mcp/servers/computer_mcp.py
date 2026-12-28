@@ -51,9 +51,9 @@ from mcp.types import (
     ToolAnnotations,
 )
 from mcp.types.version import MODERN_PROTOCOL_VERSIONS
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from gaia.computer.engine import Computer
+from gaia.computer.engine import MAX_STEPS, Computer
 from gaia.computer.gate import (
     TIER_CLICK,
     TIER_CONFIRM,
@@ -68,12 +68,13 @@ from gaia.computer.gate import (
 )
 from gaia.computer.model import Level, Risk
 from gaia.computer.names import READ_ONLY_TOOLS, REQUEST_TOOLS
-from gaia.computer.tools import build_tools
+from gaia.computer.tools import BatchStep, build_tools
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
 
 SERVER_NAME = "gaia-computer"
+_BATCH_STEPS = TypeAdapter(List[BatchStep])
 #: Turns this server on. Off unless set; computer use itself must be on too.
 MCP_SWITCH_ENV = "GAIA_COMPUTER_MCP"
 _ON = {"1", "true", "on", "yes"}
@@ -247,7 +248,7 @@ def _not_approved(name: str) -> ToolError:
     )
 
 
-def _short(value: Any, limit: int = 80) -> str:
+def _short(value: Any, limit: int) -> str:
     text = repr(value)
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
@@ -256,9 +257,9 @@ def _describe_step(verb: str, args: Dict[str, Any]) -> str:
     verb = str(verb).removeprefix("pc_")
     address = args.get("address", "")
     if verb == "set":
-        return f"set {args.get('property', '?')} of {address} to {_short(args.get('value'))}"
+        return f"set {args.get('property', '?')} of {address} to {args.get('value')!r}"
     if verb == "act":
-        extra = f" with {_short(args['value'])}" if args.get("value") else ""
+        extra = f" with {args['value']!r}" if args.get("value") else ""
         return f"{args.get('action', '?')} {address}{extra}"
     if verb == "restore":
         handle = args.get("handle") or "last"
@@ -268,7 +269,7 @@ def _describe_step(verb: str, args: Dict[str, Any]) -> str:
             else f"put back what was saved as {handle}"
         )
     return f"{verb} " + ", ".join(
-        f"{k}={_short(v)}" for k, v in sorted(args.items()) if k != "do"
+        f"{k}={v!r}" for k, v in sorted(args.items()) if k != "do"
     )
 
 
@@ -279,10 +280,10 @@ def describe_call(name: str, arguments: Dict[str, Any]) -> str:
         if isinstance(steps, list):
             shown = [
                 _describe_step(s.get("do", "?"), s) if isinstance(s, dict) else "?"
-                for s in steps[:10]
+                for s in steps
             ]
-            more = f"; and {len(steps) - 10} more" if len(steps) > 10 else ""
-            return f"run {len(steps)} steps in order: " + "; ".join(shown) + more
+            lines = (f"{n}. {step}" for n, step in enumerate(shown, 1))
+            return f"run {len(steps)} steps in order\n" + "\n".join(lines)
     return _describe_step(name, arguments)
 
 
@@ -317,6 +318,18 @@ class ComputerMCPServer(MCPServer):
         arguments: Dict[str, Any],
         context: Optional[Context] = None,
     ) -> Union[CallToolResult, InputRequiredResult]:
+        if name == "pc_batch":
+            # MCP validates the typed tool after elicitation. Bind the question,
+            # approval and execution to the same values, including 10 vs 10.0.
+            steps = arguments.get("steps")
+            if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+                raise ToolError(f"pc_batch needs 1 to {MAX_STEPS} steps.")
+            try:
+                arguments = {**arguments, "steps": _BATCH_STEPS.validate_python(steps)}
+            except ValidationError as exc:
+                first = exc.errors(include_input=False)[0]
+                number = first["loc"][0] + 1
+                raise ToolError(f"Invalid step {number}. {first['msg']}") from exc
         if name in self.engine_tools:
             question = await anyio.to_thread.run_sync(
                 self._question_if_needed, name, dict(arguments)
