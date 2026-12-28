@@ -10,7 +10,7 @@ import re
 from collections import Counter
 from pathlib import PurePosixPath
 
-from gaia.engineering.candidate import MAX_FILE, SAFE_PATH, SHA
+from gaia.engineering.candidate import MAX_FILE, SAFE_PATH, SHA, Candidate
 from gaia.engineering.repository import Repository
 
 # No trace payloads or excerpts. Rank tracked production paths from a pinned
@@ -93,6 +93,31 @@ def _definition_ranges(repository: Repository, base: str, problem: str) -> str:
     return (
         "\nStart with file_read on these ranges in the pinned revision. "
         "Read them together before searching.\n- " + "\n- ".join(locations)
+    )
+
+
+def correction_guide(snapshot: Candidate) -> str:
+    """Point at the worker's own edits. Never copy diff lines or test diagnostics."""
+    ranges = {name: [] for name in snapshot.files}
+    path = None
+    for line in snapshot.diff.split("\n"):
+        if line.startswith("diff --git "):
+            path = line.rpartition(" b/")[2]
+        elif path in ranges and len(ranges[path]) < 5:
+            hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            if hunk:
+                start = max(1, int(hunk[1]))
+                end = start + max(1, int(hunk[2] or 1)) - 1
+                ranges[path].append(f"{start}-{end}")
+
+    locations = [
+        name + (" lines " + ", ".join(spans) if spans else "")
+        for name, spans in ranges.items()
+    ]
+    return (
+        "\nStart with file_read on your existing edits in the tested worktree. "
+        "Read the regression and its implementation together before searching.\n- "
+        + "\n- ".join(locations)
     )
 
 

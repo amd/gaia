@@ -308,13 +308,10 @@ class Repairs:
                     "Select an eligible first attempt and GAIA as the coder"
                 )
             task = Finding.from_code(record["finding"]).task()
-            snapshot = current(self, key, revision)
+            current(self, key, revision)
             # A missing prerequisite must not consume the only correction.
             preflight.repair_binary()
             preflight.fireworks_key()
-            # Only the filenames from the reviewed tree help the model find
-            # its earlier edits. No previous prompt or local diagnostic is used.
-            task += "\nReview the proposed edits in " + ", ".join(snapshot.files) + "."
             try:
                 self._correct(
                     record, task, developer_mode.saved_coder_model(), 180, started

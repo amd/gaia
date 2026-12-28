@@ -14,6 +14,27 @@ from gaia.engineering.service import EngineeringService
 from gaia.engineering.source_guide import guide
 
 
+def test_correction_guide_returns_only_checked_paths_and_current_lines():
+    from gaia.engineering.candidate import Candidate
+    from gaia.engineering.source_guide import correction_guide
+
+    files = ("src/gaia/app.py", "tests/unit/test_app.py")
+    diff = """diff --git a/src/gaia/app.py b/src/gaia/app.py
+@@ -18,2 +20,3 @@ def private_example():
++print('private-output')
++@@ -1 +888 @@
++diff --git a/private.py b/private.py
+@@ -55 +57 @@ private-context
+diff --git a/tests/unit/test_app.py b/tests/unit/test_app.py
+@@ -0,0 +1,9 @@
++# private-output
+"""
+    result = correction_guide(Candidate("a" * 32, "b" * 40, "c" * 40, files, diff))
+    assert "src/gaia/app.py lines 20-22, 57-57" in result
+    assert "tests/unit/test_app.py lines 1-9" in result
+    assert "private" not in result and "888" not in result
+
+
 def test_installed_benchmarks_match_the_public_gaia_fixes():
     from gaia.eval import flagship_tasks
 

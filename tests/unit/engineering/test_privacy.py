@@ -117,6 +117,7 @@ def test_http_diagnostic_uses_the_backend_without_literal_mail_routes(area):
     assert "stub MailService._email_call" not in prompt
     assert "GMAIL_API_BASE" in prompt and "GRAPH_API_BASE" in prompt
     assert "literal URLs" in prompt and "comments" in prompt
+    assert "a1b2c3" in prompt and "long numbers" in prompt
     assert "MockTransport" in prompt and "Do not call _get" in prompt
     assert "/users/" not in prompt and "://" not in prompt
     assert "MockTransport" not in coder.brief(Finding("inbox", "duplicate").task())

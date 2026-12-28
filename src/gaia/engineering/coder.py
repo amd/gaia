@@ -144,6 +144,7 @@ def brief(problem: str) -> str:
             "httpx.Client(transport=httpx.MockTransport(handler), trust_env=False) as client. "
             "For Gmail set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "
             "For Graph use OutlookReadBackend the same way. Check caplog.text. "
+            "Use short synthetic IDs like 'a1b2c3' and 'd4e5f6'. Avoid long numbers, even in tests. "
             "Do not call _get or construct URLs in tests. "
             "Use the existing GMAIL_API_BASE and GRAPH_API_BASE constants in production. "
             "Match all Gmail API requests at the base, without adding an account path. "
@@ -427,30 +428,31 @@ def start_fix(
         )
         if previous_tree:
             from gaia.engineering.candidate import capture
+            from gaia.engineering.source_guide import correction_guide
 
             # The failed test ran in a separate export. Never include its logs,
             # an ignored local file or a subsequent manual edit in a retry.
-            if (
-                coder != GAIA
-                or capture(repository, job, result.base_commit).tree != previous_tree
-                or _git(
-                    Path(result.worktree),
-                    "ls-files",
-                    "--others",
-                    "--ignored",
-                    "--exclude-standard",
-                )
+            if coder != GAIA:
+                raise CoderError("Only GAIA can correct its own repair.")
+            snapshot = capture(repository, job, result.base_commit)
+            if snapshot.tree != previous_tree or _git(
+                Path(result.worktree),
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
             ):
                 raise CoderError(
                     "Worktree changed after the first attempt. Start a fresh repair."
                 )
+            problem += correction_guide(snapshot)
         elif result.base_commit != base or _git(
             Path(result.worktree), "status", "--porcelain", "--ignored"
         ):
             raise CoderError("A repair must start from a fresh, clean worktree.")
     result.coder, result.model = coder, chosen
     worktree = Path(result.worktree)
-    if not repo and coder == GAIA:
+    if not repo and coder == GAIA and not previous_tree:
         from gaia.engineering.source_guide import guide
 
         problem += guide(repository, result.base_commit, problem)

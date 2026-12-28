@@ -178,6 +178,10 @@ def test_one_reviewed_correction_can_repair_a_failed_proposal(managed, monkeypat
     with pytest.raises(ValueError):
         m.repairs.correct(m.key, original.tree)
     assert len(calls) == 1 and "final correction" in calls[0]
+    assert "tests/unit/test_fixture.py lines 1-10" in calls[0]
+    assert "src/gaia/fixture.py lines 1-1" in calls[0]
+    assert "GAIA_PRIVATE_EXCEPTION" not in calls[0] and "VALUE = 3" not in calls[0]
+    assert "pinned revision" not in calls[0]
     assert "private-" not in calls[0] and str(m.folder) not in calls[0]
     assert not result["committed"] and not result.get("pr")
 
