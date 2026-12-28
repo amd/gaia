@@ -468,6 +468,14 @@ TEST(EngineeringTools, DiscussionAppliesOnlyToTheRepairItIntroduces) {
     EXPECT_FALSE(requestsGaiaRepair("How could we fix GAIA?"));
     EXPECT_FALSE(requestsGaiaRepair("Please do not fix GAIA or retry anything."));
     EXPECT_FALSE(requestsGaiaRepair("How should I fix that in GAIA's inbox-triage skill?"));
+    EXPECT_FALSE(requestsGaiaRepair("Do not edit or fix GAIA. Read my notes."));
+    EXPECT_FALSE(requestsGaiaRepair("Please don't edit, debug, or patch GAIA."));
+    EXPECT_FALSE(requestsGaiaRepair("Never alter or try to fix GAIA."));
+    EXPECT_FALSE(requestsGaiaRepair("Do not edit my notes or fix GAIA."));
+    EXPECT_FALSE(requestsGaiaRepair("How can I edit, repair or improve GAIA?"));
+    EXPECT_TRUE(requestsGaiaRepair("Do not edit my notes. Fix GAIA."));
+    EXPECT_TRUE(requestsGaiaRepair("Please do not edit my project, but fix GAIA."));
+    EXPECT_TRUE(requestsGaiaRepair("Never mind the issue in the project. Please fix GAIA."));
 }
 
 TEST(EngineeringTools, RepairRequestsAcceptShortFeatureDescriptors) {

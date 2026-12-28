@@ -141,6 +141,12 @@ bool requestsGaiaRepair(const std::string& text) {
     static const std::regex discussion(
         R"(\b(?:how\s+(?:to|do|can|could|should|would)(?:\s+(?!(?:and|then|but)\b)[a-z'-]{1,24}){0,3})"
         R"(|(?:don't|do\s+not|never)(?:\s+(?:ever|actually|please))?|no changes|without editing)\s+$)");
+    // "Do not edit or fix" shares one negation. Only walk back over
+    // coordinated verbs in this clause, never across a sentence boundary.
+    static const std::regex precedingVerb(
+        R"(\b(?:edit|modify|alter|change|update|touch|fix|repair|improve|debug|patch))"
+        R"((?:,\s*(?:(?:and|or|nor)\s+)?|\s+and\s+|(?:\s+[a-z0-9'-]{1,24}){0,4}\s+(?:or|nor)\s+))"
+        R"((?:try\s+to\s+)?$)");
     // A short feature description may only sit inside the optional defect
     // clause, so it can never precede a bare GAIA or yourself, and it may not
     // swallow a negation such as "without".
@@ -161,7 +167,12 @@ bool requestsGaiaRepair(const std::string& text) {
     }
     const auto direct = [&](const std::regex& action) {
         for (std::sregex_iterator it(lowered.begin(), lowered.end(), action), end; it != end; ++it) {
-            if (!std::regex_search(lowered.cbegin(), (*it)[0].first, discussion)) return true;
+            auto prefixEnd = (*it)[0].first;
+            std::smatch prior;
+            for (int n = 0; n < 3 && std::regex_search(lowered.cbegin(), prefixEnd, prior, precedingVerb); ++n) {
+                prefixEnd = prior[0].first;
+            }
+            if (!std::regex_search(lowered.cbegin(), prefixEnd, discussion)) return true;
         }
         return false;
     };

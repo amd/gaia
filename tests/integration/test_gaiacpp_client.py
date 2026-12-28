@@ -3554,6 +3554,8 @@ def test_native_engineering_self_tests_require_permission_in_full_access(
         ("Fix this bug in GAIA. See the scripted repair file.", True),
         ("Fix that search problem in GAIA. See the scripted repair file.", True),
         ("Fix that in GAIA's inbox-triage skill. See the scripted repair file.", True),
+        ("Do not edit or fix GAIA. Read my notes in the scripted repair file.", False),
+        ("Do not edit my notes. Fix GAIA. See the scripted repair file.", True),
         ("Fix my project using GAIA. Read the scripted repair file.", False),
         ("GAIA, fix this bug in my project. Read the scripted repair file.", False),
     ],
