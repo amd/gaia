@@ -3,6 +3,7 @@
 """A model response, a skipped suite or a screenshot alone cannot certify a repair."""
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -906,6 +907,54 @@ def test_native_build_compiles_only_the_requested_registered_suites(
             tmp_path, {}, "tests_mock", test_sources=("cpp/tests/test_a;b.cpp",)
         )
     assert len(commands) == 1
+
+
+@pytest.mark.parametrize("target", ["tests_mock", "gaiacpp"])
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_native_release_build(tmp_path, monkeypatch, target, platform):
+    calls = []
+    output = tmp_path / "cpp" / "build" / "Release"
+    exe = output / (target + (".exe" if os.name == "nt" else ""))
+
+    def build(cmd, folder, env, timeout):
+        calls.append((cmd, timeout))
+        if "--build" in cmd:
+            output.mkdir(parents=True)
+            exe.touch()
+        return "passed", ""
+
+    monkeypatch.setattr(checks.shutil, "which", lambda _: "cmake")
+    monkeypatch.setattr(checks.sys, "platform", platform)
+    monkeypatch.setattr(checks, "run", build)
+    assert checks.build_native(tmp_path, {}, target) == ("passed", exe)
+    (configure, setup_timeout), (compile_cmd, build_timeout) = calls
+    assert "-DCMAKE_BUILD_TYPE=Release" in configure
+    assert compile_cmd[compile_cmd.index("--config") + 1] == "Release"
+    assert compile_cmd[compile_cmd.index("--target") + 1] == target
+    if platform == "win32":
+        assert "-DVCPKG_TARGET_TRIPLET=x64-windows-static-release" in configure
+        assert "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" in configure
+        assert "-DCMAKE_CONFIGURATION_TYPES=Release" in configure
+        assert setup_timeout == build_timeout == 3600
+    else:
+        assert not any("VCPKG_TARGET_TRIPLET" in arg for arg in configure)
+        assert not any("MSVC_RUNTIME_LIBRARY" in arg for arg in configure)
+        assert not any("CMAKE_CONFIGURATION_TYPES" in arg for arg in configure)
+        assert setup_timeout == build_timeout == 1200
+
+
+def test_native_windows_timeout_stops_before_compile(tmp_path, monkeypatch):
+    calls = []
+
+    def timeout_setup(cmd, folder, env, timeout):
+        calls.append(timeout)
+        return "timeout", ""
+
+    monkeypatch.setattr(checks.shutil, "which", lambda _: "cmake")
+    monkeypatch.setattr(checks.sys, "platform", "win32")
+    monkeypatch.setattr(checks, "run", timeout_setup)
+    assert checks.build_native(tmp_path, {}, "tests_mock") == ("timeout", None)
+    assert calls == [3600]
 
 
 def test_native_dependency_discovery_preserves_only_system_paths(tmp_path, monkeypatch):

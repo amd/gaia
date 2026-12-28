@@ -228,7 +228,11 @@ def build_native(
                 child[name] = value
         configure.extend(
             [
-                "-DVCPKG_TARGET_TRIPLET=x64-windows-static",
+                # Skip unused Debug dependencies. CMake only infers the
+                # static runtime for triplets ending in -static.
+                "-DVCPKG_TARGET_TRIPLET=x64-windows-static-release",
+                "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+                "-DCMAKE_CONFIGURATION_TYPES=Release",
                 # --parallel controls projects in MSBuild. The mock suite
                 # has over a hundred translation units in a single project.
                 "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /W3 /GR /EHsc /utf-8 /bigobj /MP4",
@@ -248,7 +252,9 @@ def build_native(
             "2" if sys.platform == "win32" else "6",
         ],
     ):
-        status, _ = run(cmd, folder, child, timeout=1200)
+        status, _ = run(
+            cmd, folder, child, timeout=3600 if sys.platform == "win32" else 1200
+        )
         if status != "passed":
             return ("build_failed" if status == "failed" else status), None
     name = target + (".exe" if os.name == "nt" else "")
