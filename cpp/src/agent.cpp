@@ -4614,6 +4614,62 @@ std::optional<std::string> toolFailure(const json& r) {
     return std::nullopt;
 }
 
+// Python ends a traceback with the exception. A test runner or build often ends
+// with a pass count or target instead, so compare the diagnostic as a whole.
+std::string failureFingerprint(const std::string& error, const std::string& commandFailure, const json& result) {
+    constexpr size_t kMaxDiagnostic = 4096;
+    if (commandFailure.empty()) {
+        if (error.size() > kMaxDiagnostic || error == "the tool reported a failure without a message") return {};
+        return detail::trim(error);
+    }
+    const auto stream = [&](const char* key) -> const std::string& {
+        static const std::string empty;
+        const auto it = result.find(key);
+        return it != result.end() && it->is_string() ? it->get_ref<const std::string&>() : empty;
+    };
+    const auto& err = stream("stderr");
+    const auto& out = stream("stdout");
+    // Keep an exception with its message even when line numbers move. A bare
+    // AssertionError needs its source line to distinguish it from other assertions.
+    const auto& trace = err.empty() ? out : err;
+    if (trace.rfind("Traceback (most recent call last):", 0) == 0) {
+        const auto end = trace.find_last_not_of(" \t\r\n");
+        const auto nl = trace.rfind('\n', end);
+        if (nl != std::string::npos && end - nl <= kMaxDiagnostic) {
+            const auto line = trace.substr(nl + 1, end - nl);
+            static const std::regex exception(R"(^[\w.]+(?:Error|Exception):\s*\S)");
+            if (std::regex_search(line, exception)) return commandFailure + '\n' + line;
+        }
+    }
+    // A long common prefix, progress marks and totals do not identify the failure.
+    if (err.size() + out.size() > kMaxDiagnostic) return {};
+    static const std::regex noise(
+        R"([.FsExXu]+(?: +\[ *\d+%\])?|[-=_]+|Ran \d+ tests? in [\d.]+s|FAILED(?: \(.*\))?)"
+        R"(|[= ]*\d+ failed\b.*|\S*make(?:\[\d+\])?: \*\*\* .+ Error \d+)");
+    std::string diagnostic;
+    std::istringstream lines(err + '\n' + out);
+    for (std::string line; std::getline(lines, line);) {
+        line = detail::trim(line);
+        if (line.empty() || (line.size() <= 256 && std::regex_match(line, noise))) continue;
+        diagnostic += '\n' + line;
+    }
+    return diagnostic.empty() ? "" : commandFailure + diagnostic;
+}
+
+struct FailureStreak {
+    std::string diagnostic;
+    int count = 0;
+};
+
+constexpr int kSameFailureNote = 3;  // told at this many, and again at each multiple
+
+std::string sameFailureNote(int times) {
+    return "\n[" + std::to_string(times) +
+           " calls in this request have failed with this same error, so small changes to the same attempt are not "
+           "fixing it. Look at what causes it first: print the value or open the file the error names. Then try a "
+           "different approach. If you can't get past it, say what failed and what is unfinished.]";
+}
+
 // Steps-left levels at which the model hears about its budget. The fraction
 // keeps a level from firing early on a budget too small to hold it.
 struct BudgetLevel {
@@ -5281,6 +5337,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     detail::VisibleFileReads fileReads;
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
+    std::map<std::string, FailureStreak> failures;  // consecutive failures by tool in this turn
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
     auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
@@ -5301,6 +5358,22 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (call.ok()) coding.read(call.step);
             } else if (call.name != "bash_execute" || !call.succeeded || !isStandaloneTestRun(call.args, result)) {
                 coding.stop();
+            }
+        }
+        if (call.executed && !call.ok()) {
+            auto& streak = failures[call.name];
+            auto diagnostic = failureFingerprint(call.error, call.commandFailure, result);
+            if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0};
+            if (!streak.diagnostic.empty() && ++streak.count % kSameFailureNote == 0) {
+                msg.content += sameFailureNote(streak.count);
+            }
+        } else if (call.executed && failures.count(call.name)) {
+            // Moving between folders is not a successful retry of a failing command.
+            const auto field = call.args.find("command");
+            const auto command = call.name == "bash_execute" && field != call.args.end() && field->is_string()
+                                     ? field->get<std::string>() : "";
+            if (command.rfind("cd ", 0) != 0 || command.find_first_of(";&|\n") != std::string::npos) {
+                failures.erase(call.name);
             }
         }
         messages.push_back(std::move(msg));
