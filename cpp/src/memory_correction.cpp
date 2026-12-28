@@ -44,10 +44,13 @@ possessive: my mein meine meinen meiner meines mi mis
 continuity: still again remains stays wieder sigue
 usual: normal usual default old original previous regular
 return: back return returns resumes resume revert reverts
-change: change shift update arrangement switch adjustment move increase decrease
-reference: it this that these those we our new revised just then a 1
+change: change update arrangement switch adjustment move increase decrease
+reference: it this that these those we our things everything new revised just then a 1 shift
+future: will would we'll it'll
 schedule: meeting time schedule timing slot
-resumption: go goes going will would be we'll it'll
+resumption: go goes going switch switches switching change changes changing be
+expiry: revert reverts expire expires
+later: day days weeks holiday holidays later afterwards afterward soon
 temporary: temporary temporarily short-term
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
@@ -920,9 +923,32 @@ std::string mentionKey(std::string word) {
     return word;
 }
 
+// "We go back to the office on Monday" names a destination. Read
+// through modifiers in "our early morning slot" before deciding.
+bool returnToPlace(const Tokens& clause, size_t i, const std::optional<Value>& value) {
+    if (i + 2 >= clause.size()) return false;
+    const auto& prep = clause[i + 1].text;
+    if (prep != "to" && prep != "at" && prep != "in") return false;
+    if (std::none_of(clause.begin(), clause.begin() + i, [](const Token& t) {
+            return t.text == "we" || t.text == "we'll";
+        })) return false;
+    bool named = false;
+    for (size_t j = i + 2; j < clause.size(); ++j) {
+        const auto& w = clause[j].text;
+        if (w == "the" || w == "our" || w == "a") continue;
+        if (is(w, "place")) break;
+        if (is(w, "schedule") || is(w, "usual") ||
+            (value && std::find(value->subject.begin(), value->subject.end(), w) != value->subject.end())) return false;
+        if (hasDigit(w) || is(w, "period") || is(w, "month") || is(w, "weekday") || is(w, "condition") ||
+            is(w, "later") || is(w, "clock")) break;
+        named = true;
+    }
+    return named;
+}
+
 // "It's temporary" and "It goes back to normal" need not repeat the old value.
 bool temporaryChange(const Tokens& clause, const std::optional<Value>& value) {
-    bool subject = true, returning = false, usual = false;
+    bool subject = true, returning = false, usual = false, dated = false, change = false;
     for (size_t i = 0; i < clause.size(); ++i) {
         const auto& word = clause[i].text;
         if (word == "not") {
@@ -930,19 +956,38 @@ bool temporaryChange(const Tokens& clause, const std::optional<Value>& value) {
             return next < clause.size() && clause[next].text == "permanent";
         }
         if (is(word, "past") || is(word, "not") || word == "used") return false;
+        // "It goes back next week" and "Next week it goes back" are
+        // equivalent. A date alone could describe another appointment.
+        const bool date = is(word, "weekday") || is(word, "period") || is(word, "month") ||
+                          is(word, "condition") || is(word, "later");
+        dated = dated || date;
         returning = returning || is(word, "return");
         usual = usual || is(word, "usual");
+        change = change || is(word, "change");
+        if (is(word, "return") && returnToPlace(clause, i, value)) return false;
+        if (returning && (usual || dated)) return true;
+        if (word == "back" && i && is(clause[i - 1].text, "resumption")) return true;
+        if (usual && (is(word, "continuity") || word == "unchanged")) {
+            return std::none_of(clause.begin() + i + 1, clause.end(),
+                                [](const Token& t) { return is(t.text, "not"); });
+        }
+        // An end to the change differs from "It ends at 11:15".
+        if (is(word, "expiry") || (change && is(word, "end"))) return true;
         // In "my temporary job" the subject still follows the adjective.
         if (is(word, "temporary") && subject && i && i + 1 < clause.size() &&
             (is(clause[i - 1].text, "possessive") || is(clause[i - 1].text, "the"))) continue;
-        if (is(word, "temporary") || (returning && usual) ||
-            (word == "only" && i + 1 < clause.size() && clause[i + 1].text == "for")) return true;
+        if (is(word, "temporary") ||
+            (word == "only" && i + 1 < clause.size() &&
+             (clause[i + 1].text == "for" || clause[i + 1].text == "lasts")) ||
+            (word == "until" && (change || (i && clause[i - 1].text == "lasts"))) ||
+            (word == "for" && i + 1 < clause.size() && clause[i + 1].text == "now")) return true;
         // "Next week we're back to normal" can qualify the change. "My flight
         // schedule is temporary" names another subject before the verb.
-        if (returning || is(word, "is") || is(word, "resumption")) subject = false;
-        if (!subject || is(word, "reference") || is(word, "change") || is(word, "usual") ||
-            is(word, "possessive") || is(word, "the") || is(word, "lead") || is(word, "weekday") ||
-            is(word, "period") || is(word, "place") || is(word, "month") || is(word, "condition")) continue;
+        if (returning || is(word, "is") || is(word, "resumption") || is(word, "last")) subject = false;
+        if (!subject || date || is(word, "future") ||
+            (i && is(clause[i - 1].text, "future") && endsWith(word, "ly")) ||
+            is(word, "reference") || is(word, "change") || is(word, "usual") ||
+            is(word, "possessive") || is(word, "the") || is(word, "lead") || is(word, "place")) continue;
         // The new value itself can be the subject, e.g. "10:15 is temporary".
         if (value && (std::find(value->subject.begin(), value->subject.end(), word) != value->subject.end() ||
                       (is(word, "schedule") && timesOf(value->tail)) ||

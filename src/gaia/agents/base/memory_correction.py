@@ -37,10 +37,13 @@ possessive: my mein meine meinen meiner meines mi mis
 continuity: still again remains stays wieder sigue
 usual: normal usual default old original previous regular
 return: back return returns resumes resume revert reverts
-change: change shift update arrangement switch adjustment move increase decrease
-reference: it this that these those we our new revised just then a 1
+change: change update arrangement switch adjustment move increase decrease
+reference: it this that these those we our things everything new revised just then a 1 shift
+future: will would we'll it'll
 schedule: meeting time schedule timing slot
-resumption: go goes going will would be we'll it'll
+resumption: go goes going switch switches switching change changes changing be
+expiry: revert reverts expire expires
+later: day days weeks holiday holidays later afterwards afterward soon
 temporary: temporary temporarily short-term
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
@@ -860,10 +863,34 @@ def _mention_key(word: str) -> str:
     return word
 
 
+def _return_to_place(words: List[str], i: int, value: Optional[_Value]) -> bool:
+    # "We go back to the office on Monday" names a destination. Read
+    # through modifiers in "our early morning slot" before deciding.
+    if i + 2 >= len(words) or words[i + 1] not in ("to", "at", "in"):
+        return False
+    if not any(w in ("we", "we'll") for w in words[:i]):
+        return False
+    named = False
+    for w in words[i + 2 :]:
+        if w in ("the", "our", "a"):
+            continue
+        if _is(w, "place"):
+            break
+        if _is(w, "schedule") or _is(w, "usual") or (value and w in value.subject):
+            return False
+        if _has_digit(w) or any(
+            _is(w, k)
+            for k in ("period", "month", "weekday", "condition", "later", "clock")
+        ):
+            break
+        named = True
+    return named
+
+
 def _temporary_change(words: List[str], value: Optional[_Value]) -> bool:
     # A temporary limit or a return to normal need not repeat the old value.
     subject = True
-    returning = usual = False
+    returning = usual = dated = change = False
     for i, word in enumerate(words):
         if word == "not":
             return words[i + 1 : i + 2] == ["permanent"] or words[i + 1 : i + 3] == [
@@ -872,36 +899,61 @@ def _temporary_change(words: List[str], value: Optional[_Value]) -> bool:
             ]
         if _is(word, "past") or _is(word, "not") or word == "used":
             return False
+        # "It goes back next week" and "Next week it goes back" are
+        # equivalent. A date alone could describe another appointment.
+        date = any(
+            _is(word, k) for k in ("weekday", "period", "month", "condition", "later")
+        )
+        dated |= date
         returning |= _is(word, "return")
         usual |= _is(word, "usual")
+        change |= _is(word, "change")
+        if _is(word, "return") and _return_to_place(words, i, value):
+            return False
+        if returning and (usual or dated):
+            return True
+        if word == "back" and i and _is(words[i - 1], "resumption"):
+            return True
+        if usual and (_is(word, "continuity") or word == "unchanged"):
+            return not any(_is(w, "not") for w in words[i + 1 :])
+        # An end to the change differs from "It ends at 11:15".
+        if _is(word, "expiry") or (change and _is(word, "end")):
+            return True
         # In "my temporary job" the subject still follows the adjective.
         if _is(word, "temporary") and subject and i and i + 1 < len(words):
             if _is(words[i - 1], "possessive") or _is(words[i - 1], "the"):
                 continue
         if (
             _is(word, "temporary")
-            or (returning and usual)
-            or words[i : i + 2] == ["only", "for"]
+            or (
+                word == "only"
+                and i + 1 < len(words)
+                and words[i + 1] in ("for", "lasts")
+            )
+            or (word == "until" and (change or (i and words[i - 1] == "lasts")))
+            or words[i : i + 2] == ["for", "now"]
         ):
             return True
         # "Next week we're back to normal" can qualify the change. "My flight
         # schedule is temporary" names another subject before the verb.
-        if returning or _is(word, "is") or _is(word, "resumption"):
+        if returning or _is(word, "is") or _is(word, "resumption") or _is(word, "last"):
             subject = False
-        if not subject or any(
-            _is(word, k)
-            for k in (
-                "reference",
-                "change",
-                "usual",
-                "possessive",
-                "the",
-                "lead",
-                "weekday",
-                "period",
-                "place",
-                "month",
-                "condition",
+        if (
+            not subject
+            or date
+            or _is(word, "future")
+            or (i and _is(words[i - 1], "future") and word.endswith("ly"))
+            or any(
+                _is(word, k)
+                for k in (
+                    "reference",
+                    "change",
+                    "usual",
+                    "possessive",
+                    "the",
+                    "lead",
+                    "place",
+                )
             )
         ):
             continue
