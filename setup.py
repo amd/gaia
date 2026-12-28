@@ -145,6 +145,8 @@ setup(
         # OpenAI 1.58.0 is the first release with Realtime API support.
         "openai>=1.58.0",
         "pydantic>=2.9.2",
+        # BatchStep needs the backported TypedDict with Pydantic on Python 3.10/3.11.
+        "typing_extensions>=4.12.2",
         # Core imports these directly; never rely on a heavier dep pulling them in.
         "pyyaml>=6.0.1",
         "numpy>=1.24.0",
