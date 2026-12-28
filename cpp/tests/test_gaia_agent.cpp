@@ -13824,8 +13824,8 @@ TEST(GaiaAgentTest, TheShortPromptDoesNotSuggestAWithheldRecallTool) {
     agent.applyLaunchConfig();
     agent.processQuery("Hello");
     const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
-    EXPECT_NE(prompt.find("- Run by call_tool: remember {\"fact\"}"), std::string::npos);
-    EXPECT_EQ(prompt.find("recall {"), std::string::npos);
+    EXPECT_EQ(toolsSent(mock, 0).count("remember"), 1u);
+    EXPECT_EQ(prompt.find("recall"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, EveryPromptSizeKeepsTheEngineeringRuleWhileItsToolsAreOn) {
