@@ -39,6 +39,7 @@ SCANNED_TOOLS = frozenset(
     {
         "read_file",
         "read_tool_output",
+        "analyze_data_file",
         "fetch_page",
         "fetch_webpage",
         "search_web",
@@ -90,7 +91,6 @@ _LOOK_ONLY_TOOLS = (
     (SCANNED_TOOLS - SHELL_TOOLS - _WEB_CALLS - {"browser_click", "browser_type"})
     | READ_TOOLS
     | {
-        "analyze_data_file",
         "analyze_image",
         "answer_question_about_image",
         "browse_directory",

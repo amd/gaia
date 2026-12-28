@@ -910,6 +910,7 @@ class SSEOutputHandler(OutputHandler):
         self._step_count = 0
         self._tool_count = 0
         self._last_tool_name: Optional[str] = None
+        self._ran_tool_name: Optional[str] = None
         self._last_tool_label = ""
         self._stream_buffer = ""  # Buffer to detect and filter tool-call JSON
         self._in_thinking = False  # True while inside a <think>...</think> block
@@ -1311,6 +1312,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_usage(self, tool_name: str):
         self.record_tool_started(tool_name)
+        self._ran_tool_name = None
         self._last_tool_sensitive = False
         self._pending_diff_card = None
         # Prefer an explicit display label from the tool registry; fall back
@@ -1325,6 +1327,9 @@ class SSEOutputHandler(OutputHandler):
         }
         event.update(_mcp_identity(tool_name))
         self._emit(event)
+
+    def note_tool_ran(self, tool_name: str):
+        self._ran_tool_name = tool_name
 
     def print_skill_use(self, name: str, loaded: List[str], how: str):
         self._emit({"type": "skill_use", "skill": name, "how": how, "loaded": loaded})
@@ -1549,7 +1554,7 @@ class SSEOutputHandler(OutputHandler):
                     "chunks": structured_chunks,
                 }
 
-        connect = chat_connect_card(data, success)
+        connect = chat_connect_card(self._ran_tool_name, data, success)
         if connect is not None:
             # A relaying host reads the outcome and the summary off this payload.
             event["summary"] = connect["display_message"]
@@ -3893,19 +3898,23 @@ def _count_summary(data: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def mcp_server_label(server: str) -> str:
+    """The name people know a connector by."""
+    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.connectors.registry import REGISTRY
+
+    # A server added by hand to mcp_servers.json has no catalog entry; its
+    # config name is the only name it has.
+    return REGISTRY.get(server).display_name if server in REGISTRY else server
+
+
 def _mcp_identity(tool_name: Optional[str]) -> Dict[str, str]:
     """The connector an MCP tool belongs to, as tool-row fields; {} for other tools."""
     meta = get_tool_metadata(tool_name) if tool_name else None
     server = (meta or {}).get("_mcp_server")
     if not server:
         return {}
-    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
-    from gaia.connectors.registry import REGISTRY
-
-    # A server added by hand to mcp_servers.json has no catalog entry; its
-    # config name is the only name it has.
-    label = REGISTRY.get(server).display_name if server in REGISTRY else server
-    identity = {"mcp_server": server, "mcp_server_label": label}
+    identity = {"mcp_server": server, "mcp_server_label": mcp_server_label(server)}
     if meta.get("_mcp_tool"):
         identity["mcp_tool"] = meta["_mcp_tool"]
     return identity

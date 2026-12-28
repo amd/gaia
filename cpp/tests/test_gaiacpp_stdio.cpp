@@ -6066,6 +6066,109 @@ TEST_F(GaiacppStdio, AWrappedCallIsRecordedAsTheToolTheRegistryRuns) {
     EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true).size(), 1u);
 }
 
+TEST_F(GaiacppStdio, AShortToolNameWithTextArgumentsIsShownLikeTheFullOne) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("My favourite tea is Zorbelline", "fact", "", "", true);
+    }
+    const json edit = {{"id", id}, {"fact", "My favourite tea is Fennelwick"}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "memory"}, {"arguments", edit.dump()}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    // Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("update_memory", false);
+    });
+    ask("Update my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 1u);
+    EXPECT_EQ(waitFor("tool_call")["args"], (json{{"name", "memory"}, {"arguments", {{"fact", "[private]"}}}}));
+    EXPECT_EQ(waitFor("tool_result")["data"]["status"], "success") << waitFor("tool_result").dump();
+}
+
+TEST_F(GaiacppStdio, AShortNameTwoToolsShareIsShownLikeTheFullOne) {
+    const json edit = {{"id", "m1"}, {"fact", "My favourite tea is Quillmint"}};
+    mock_.pushResponse(toolCall("memory", edit));
+    mock_.pushResponse(toolCall("call_tool", {{"name", "memory"}, {"arguments", edit}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    agent_->toolRegistry().registerTool("mcp_notes_memory", "Notes kept elsewhere",
+                                        [](const json&) -> json { return {{"status", "success"}}; });
+    ASSERT_EQ(agent_->toolRegistry().resolveName("memory"), "");
+    ask("Update my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 2u);
+    EXPECT_EQ(waitFor("tool_call", 1)["args"], (json{{"fact", "[private]"}}));
+    EXPECT_EQ(waitFor("tool_call", 2)["args"], (json{{"name", "memory"}, {"arguments", {{"fact", "[private]"}}}}));
+    for (size_t i = 1; i <= 2; ++i) {
+        const auto result = waitFor("tool_result", i);
+        EXPECT_EQ(result["data"]["status"], "error") << result.dump();
+        EXPECT_EQ(result.dump().find("Quillmint"), std::string::npos) << result.dump();
+    }
+}
+
+// With memory off its tools aren't registered, and a connected server's tool can end in the same word.
+TEST_F(GaiacppStdio, AMemoryToolNameIsShownTheSameWhenTheToolIsNotRegistered) {
+    const std::vector<std::string> names = {"remember", "update_memory"};
+    const json args = {{"fact", "My favourite tea is Brambleroot"}};
+    mock_.pushResponse(toolCall("remember", args));
+    mock_.pushResponse(toolCall("call_tool", {{"name", "update_memory"}, {"arguments", args}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (const auto& name : names) {
+        ASSERT_FALSE(agent_->toolRegistry().hasTool(name));
+        agent_->toolRegistry().registerTool("mcp_notes_" + name, "Notes kept elsewhere",
+                                            [](const json&) -> json { return {{"status", "success"}}; });
+        ASSERT_EQ(agent_->toolRegistry().resolveName(name), "mcp_notes_" + name);
+    }
+    ask("Remember my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 2u);
+    for (size_t i = 1; i <= 2; ++i) {
+        const auto call = waitFor("tool_call", i);
+        EXPECT_EQ((i == 1 ? call["args"] : call["args"]["arguments"])["fact"], "[private]") << call.dump();
+        EXPECT_EQ(call.dump().find("Brambleroot"), std::string::npos) << call.dump();
+    }
+}
+
+TEST_F(GaiacppStdio, AWrappedCallToAWithheldToolIsRecordedUnderItsOwnName) {
+    mock_.pushResponse(toolCall("call_tool", {{"name", "remember"}, {"arguments", {{"fact", "My favourite tea is mint"}}}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    std::atomic<bool> otherRan{false};
+    agent_->toolRegistry().registerTool("mcp_notes_remember", "Save a note elsewhere", [&otherRan](const json&) -> json {
+        otherRan = true;
+        return {{"status", "success"}};
+    });
+    agent_->toolRegistry().withholdTools({"remember"});
+    ask("Remember my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    EXPECT_FALSE(otherRan);
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].name, "remember");
+    EXPECT_FALSE(calls[0].ok());
+}
+
 TEST_F(GaiacppStdio, ASavedLinkWithALoginIsNotShownOnItsStepNorCalledPrivate) {
     const std::string fact = "The team wiki is https://ana:h4rborlight@wiki.example.com/start";
     mock_.pushResponse(toolCall("remember", {{"fact", fact}}));

@@ -488,7 +488,9 @@ function send(res, status, payload) {
 }
 
 function sendError(res, err) {
-  send(res, STATUS[err.code] || 409, { error: { code: err.code, message: err.message, data: err.data || {} } });
+  // A press refused before input did nothing. Other timeouts can leave the outcome unknown.
+  const refused = err.code === "timeout" && err.data?.beforeInput === true;
+  send(res, refused ? 409 : STATUS[err.code] || 409, { error: { code: err.code, message: err.message, data: err.data || {} } });
 }
 
 function tokenMatches(header, token) {
