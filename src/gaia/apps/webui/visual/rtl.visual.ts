@@ -3556,6 +3556,71 @@ function holdOnReading(): void {
     };
 }
 
+test('a failed message stays fully visible after the queue entrance motion settles', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 680 });
+    await open(page, `#${ANSWER_SESSION}`, 'en');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate((id) => {
+        const waiting = Array.from({ length: 12 }, (_, i) => ({ id: i + 2, state: 'queued', text: 'Check item ' + (i + 1) }));
+        const failure = { id: 1, state: 'failed', text: 'Compare the two reports', error: 'offline' };
+        localStorage.setItem('gaia-chat-message-queues', JSON.stringify({ [id]: [failure, ...waiting] }));
+    }, ANSWER_SESSION);
+    await page.reload();
+    const failed = page.locator('.queued-message.is-failed').first();
+    await expect(failed).toContainText('Compare the two reports');
+    await failed.evaluate(async (row) => {
+        await Promise.all(row.getAnimations().map((a) => a.finished));
+    });
+    await expect(failed).toBeInViewport({ ratio: 1 });
+    await expect(failed.locator('.queued-message-text')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('.composer-input')).toBeInViewport({ ratio: 1 });
+    expect(await page.locator('.queued-messages').evaluate((el) => el.scrollTop)).toBe(0);
+});
+
+for (const [width, height, locale] of [[390, 680, 'en'], [360, 640, 'ar'], [768, 430, 'en'], [1366, 768, 'de']] as const) {
+    test(`a long queue keeps Stop and the next message in reach (${width}×${height}, ${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(holdOnReading);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        const box = page.locator('.composer-input');
+        const stop = page.locator('.composer-send.is-stop');
+        const rows = page.locator('.queued-message');
+        const toggle = page.locator('.queue-tray-toggle');
+        await box.fill('Summarize these twelve files');
+        await box.press('Enter');
+        await expect(page.locator('.thinking-indicator').last()).toBeVisible();
+        for (let i = 1; i <= 12; i++) {
+            await box.fill(`Make a chart for file ${i}`);
+            await box.press('Enter');
+            await expect(box).toHaveValue('');
+        }
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(toggle).toContainText('Make a chart for file 1');
+        await expect(rows).toHaveCount(0);
+        await expect(stop).toBeInViewport({ ratio: 1 });
+        await toggle.click();
+        await expect(rows).toHaveCount(12);
+        await expect(toggle).toBeInViewport({ ratio: 1 });
+        await expect(stop).toBeInViewport({ ratio: 1 });
+        const cut = await toggle.locator('.queue-tray-preview').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+        expect(cut).toBe(false);
+        const edit = rows.last().locator('.queued-message-steer').last();
+        await edit.focus();
+        await edit.press('Escape');
+        await expect(toggle).toBeFocused();
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(stop).toBeInViewport({ ratio: 1 });
+        await toggle.press('Enter');
+        await edit.click();
+        await expect(box).toBeFocused();
+        await expect(box).toHaveValue('Make a chart for file 12');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.locator('.composer-stop-too')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.composer-send')).toBeInViewport({ ratio: 1 });
+        expect((await audit(page)).filter((p) => /queued|queue-tray|composer|scrolls sideways/.test(p))).toEqual([]);
+    });
+}
+
 for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 'Reading your request']] as const) {
     test(`live status line while the answer is prepared (${locale})`, async ({ page }) => {
         await page.addInitScript(holdOnReading);

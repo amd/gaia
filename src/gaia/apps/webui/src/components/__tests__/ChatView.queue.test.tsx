@@ -123,6 +123,38 @@ describe('messages typed during a reply', () => {
         expect(screen.queryByLabelText('Messages waiting to send')).toBeNull();
     });
 
+    it('folds a long queue without changing order, supports Escape and takes one item back for editing', async () => {
+        await startTurn();
+        for (const text of ['first waiting', 'second waiting', 'third waiting', 'fourth waiting']) await type(text);
+        const toggle = screen.getByRole('button', { name: '4 queued first waiting' });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByRole('list', { name: 'Messages waiting to send' })).toBeNull();
+        fireEvent.click(toggle);
+        const rows = () => Array.from(document.querySelectorAll('.queued-message-text'), (e) => e.textContent);
+        expect(rows()).toEqual(['first waiting', 'second waiting', 'third waiting', 'fourth waiting']);
+        const edit = () => screen.getByRole('button', { name: 'Edit queued message: third waiting' });
+        fireEvent.keyDown(edit(), { key: 'Escape' });
+        expect(toggle).toHaveFocus();
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        fireEvent.click(toggle);
+        fireEvent.click(edit());
+        expect(screen.getByLabelText('Message')).toHaveValue('third waiting');
+        expect(screen.getByLabelText('Message')).toHaveFocus();
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        fireEvent.click(toggle);
+        fireEvent.click(screen.getByRole('button', { name: 'Remove queued message: second waiting' }));
+        expect(rows()).toEqual(['first waiting', 'fourth waiting']);
+        expect(mockedApi.sendFollowUp).not.toHaveBeenCalled();
+        expect(streams).toHaveLength(1);
+        for (const [i, text] of ['first question', 'first waiting', 'fourth waiting'].entries()) {
+            expect(mockedApi.sendMessageStream.mock.calls[i][1]).toBe(text);
+            await act(async () => {
+                current().onDone({ type: 'done', content: 'ok', message_id: 200 + i } as StreamEvent);
+            });
+        }
+        expect(screen.getByLabelText('Message')).toHaveValue('third waiting');
+    });
+
     it('go to the running reply only when the user asks, and show once it reads them', async () => {
         mockedApi.sendFollowUp.mockResolvedValue({ delivered: true });
         await startTurn();

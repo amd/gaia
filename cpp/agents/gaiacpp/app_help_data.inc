@@ -1142,6 +1142,14 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Chatting with GAIA \342\200\272 Type while GAIA works",
+     "When three or more messages are waiting for the same reply, a stack above\n"
+         "the box shows the count and the first message. Open it to see the order,\n"
+         "edit a message or add it to the current reply. Press Escape inside the\n"
+         "stack to close it. If a send fails, the queue opens to show what happened.",
+     "",
+     ""},
+    {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 How the queue behaves",
      "You can keep typing while a reply runs. Press Enter and the message waits in a\n"
          "queue above the message box, then goes out as its own turn as soon as the reply\n"
@@ -1348,7 +1356,8 @@ constexpr SectionEntry kSections[] = {
          "Once you make a draft private, GAIA keeps it in this window only. You can\n"
          "switch chats and come back to it. Closing or reloading the window loses that\n"
          "unsent draft, even if you turned **Private** back off. Send or clear it to\n"
-         "start a new draft with the current setting. If you left before a private\n"
+         "start a new draft with the current setting. Messages you already queued still\n"
+         "follow the queue rules above. If you left before a private\n"
          "chat could open, a failed message stays hidden until you choose to review it.",
      "",
      ""},

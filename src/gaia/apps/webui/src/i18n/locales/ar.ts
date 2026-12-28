@@ -425,6 +425,8 @@ const messages: Messages = {
     'composer.queueWord': 'انتظار',
     'composer.queueTitle': 'أضفها إلى قائمة الانتظار لتُرسل عند انتهاء هذا الرد (Enter)',
     // Messages typed while GAIA answers, above the composer
+    'queue.count': 'في الانتظار ({n})',
+    'queue.afterReply': 'بعد هذا الرد',
     'queue.listAria': 'رسائل تنتظر الإرسال',
     'queue.sending': 'جارٍ إضافتها إلى الرد الجاري…',
     'queue.delivered': 'أُضيفت إلى الرد الجاري. يقرؤها GAIA في خطوته التالية.',

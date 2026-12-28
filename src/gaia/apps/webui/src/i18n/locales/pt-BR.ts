@@ -408,6 +408,8 @@ const messages: Messages = {
     'composer.queue': 'Enfileirar mensagem',
     'composer.queueWord': 'Enfileirar',
     'composer.queueTitle': 'Enfileirar para enviar quando esta resposta terminar (Enter)',
+    'queue.count': '{n} na fila',
+    'queue.afterReply': 'Após esta resposta',
     'queue.listAria': 'Mensagens aguardando envio',
     'queue.sending': 'Adicionando à resposta em andamento…',
     'queue.delivered': 'Adicionada à resposta em andamento. O GAIA a lê no próximo passo.',

@@ -582,6 +582,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Chatting with GAIA › Type while GAIA works",
+        "When three or more messages are waiting for the same reply, a stack above\nthe box shows the count and the first message. Open it to see the order,\nedit a message or add it to the current reply. Press Escape inside the\nstack to close it. If a send fails, the queue opens to show what happened.",
+    ),
+    (
+        "agent_ui",
         "Chatting with GAIA › Type while GAIA works › How the queue behaves",
         "You can keep typing while a reply runs. Press Enter and the message waits in a\nqueue above the message box, then goes out as its own turn as soon as the reply\nends, in the order you typed. To add a detail to the work already running, press\n**Add to this reply** on a queued message: GAIA reads it at its next step\nwithout starting over, though it may not answer it separately. If the reply\nends before reading it, it goes back in the queue. If the reply can't take it,\nthe message says so and waits to go out when the reply ends. **Edit** takes a\nqueued message out of the line and puts it back in the message box, ahead of\nanything you have typed there; the up arrow in an empty box does the same for the\nlast one. Press **Stop** and\nanything still queued goes back into that chat's message box, even if you switch\nchats before the reply finishes.\n\nEach chat keeps its own queue. Switch to another chat and the queued messages\nstill go out when their chat's reply ends, and the chat list shows how many are\nwaiting. They survive a reload of the app too. A message that can't be sent\nstays in the queue marked **Not sent**, with the reason and **Send again**, and\nthe messages after it wait so the order holds. Deleting a chat deletes its\nqueued messages when the delete commits; they stay queued through the\n10 second Undo window.",
     ),
@@ -653,7 +658,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Private chat",
-        "Click the eye button in a chat's header to make that chat private: it isn't saved to memory and can't change what is already there. Click it again to turn private off.\n\nYou can switch **Private** on or off without losing the text in the message box.\nOnce you make a draft private, GAIA keeps it in this window only. You can\nswitch chats and come back to it. Closing or reloading the window loses that\nunsent draft, even if you turned **Private** back off. Send or clear it to\nstart a new draft with the current setting. If you left before a private\nchat could open, a failed message stays hidden until you choose to review it.",
+        "Click the eye button in a chat's header to make that chat private: it isn't saved to memory and can't change what is already there. Click it again to turn private off.\n\nYou can switch **Private** on or off without losing the text in the message box.\nOnce you make a draft private, GAIA keeps it in this window only. You can\nswitch chats and come back to it. Closing or reloading the window loses that\nunsent draft, even if you turned **Private** back off. Send or clear it to\nstart a new draft with the current setting. Messages you already queued still\nfollow the queue rules above. If you left before a private\nchat could open, a failed message stays hidden until you choose to review it.",
     ),
     (
         "agent_ui",

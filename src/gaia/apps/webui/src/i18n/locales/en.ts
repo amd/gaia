@@ -426,6 +426,8 @@ export const enMessages = {
     'composer.queueWord': 'Queue',
     'composer.queueTitle': 'Queue it to send when this reply ends (Enter)',
     // Messages typed while GAIA answers, above the composer
+    'queue.count': '{n} queued',
+    'queue.afterReply': 'After this reply',
     'queue.listAria': 'Messages waiting to send',
     'queue.sending': 'Adding to the running reply…',
     'queue.delivered': 'Added to the running reply. GAIA reads it at its next step.',
