@@ -1411,7 +1411,6 @@ struct EquationPart {
     std::vector<std::pair<std::string, std::string>> parts;  // each child's name and text
 };
 
-// One finished element as text, with fractions, powers and roots on one line.
 // `text` with an accent on it, as people type it: x and a bar is x\u0304.
 std::string equationMarked(std::string text, const std::string& mark) {
     if (text.empty() || mark.empty()) return text;
@@ -1421,6 +1420,7 @@ std::string equationMarked(std::string text, const std::string& mark) {
     return text + (mark == "\xCC\x85" || mark == "\xC2\xAF" ? "\xCC\x84" : mark);
 }
 
+// One finished element as text, with fractions, powers and roots on one line.
 std::string equationPartText(const EquationPart& e) {
     const auto part = [&](const char* name) {
         for (const auto& [child, text] : e.parts) {
