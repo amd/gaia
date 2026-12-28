@@ -1,0 +1,38 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// Commands that start a server and wait for it, which bash_execute would sit on until its time
+// limit. The Python agent's rule is in src/gaia/browser/dev_servers.py; both run
+// tests/fixtures/dev_server_commands.json.
+
+#pragma once
+
+#include <string>
+
+namespace gaia {
+
+/// A server a command line would wait for.
+struct ServerMatch {
+    std::string what;    // "Vite"; "" for none
+    std::string folder;  // the folder it serves, "" when the line doesn't say
+    explicit operator bool() const { return !what.empty(); }
+};
+
+/// The never-ending server `command` waits for, standing in `cwd`. One left in the background or
+/// held by `timeout` ends the command, so it is none. `posix` false reads the line for cmd.exe.
+ServerMatch serverInCommand(const std::string& command, const std::string& cwd, bool posix = true);
+
+/// The name of the call in this Python source that serves until it is stopped, or "".
+std::string serverInPython(const std::string& source);
+
+/// True when the output says something is listening at an address ("Listening on port 3000").
+bool announcesServer(const std::string& output);
+
+/// Why the command was not run, and the way that works. `paneTool`: this chat can call the
+/// browser-pane skill's dev_server.
+std::string serverRefusal(const ServerMatch& server, bool paneTool, bool posix = true);
+
+/// How to start a server without waiting for it.
+std::string backgroundServerHint(bool posix = true);
+
+}  // namespace gaia

@@ -311,6 +311,8 @@ public:
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
+    /// True when this chat can call the browser-pane skill's dev_server: a pane, the skill, and the tool that runs it.
+    bool devServerReachable() const;
 
     /// A memory save's or update's activity event with its text masked, or nullopt to send the original.
     std::optional<json> maskedMemoryCall(const json& event) const;

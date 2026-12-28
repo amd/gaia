@@ -1,0 +1,407 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+#include "dev_servers.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <vector>
+
+#include <gaia/shell_guard.h>
+#include <nlohmann/json.hpp>
+
+#include "path_utils.h"
+#include "text_util.h"
+
+namespace gaia {
+
+namespace {
+
+namespace fs = std::filesystem;
+using Names = std::set<std::string>;
+using Words = std::vector<std::string>;
+
+constexpr int kMaxDepth = 4;  // sh -c inside sh -c
+constexpr std::uintmax_t kMaxScriptBytes = 256 * 1024;
+
+bool isFlag(const std::string& w) { return w.size() > 1 && w[0] == '-'; }
+bool isNameChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+Words from(const Words& words, size_t at) {
+    return {words.begin() + static_cast<std::ptrdiff_t>((std::min)(at, words.size())), words.end()};
+}
+
+std::string joined(const Words& words) {
+    std::string out;
+    for (const auto& w : words) out += (out.empty() ? "" : " ") + w;
+    return out;
+}
+
+// Whether `w` is one of `names`, or a variant of it (dev:web, start-client) that doesn't end by itself.
+bool isScriptName(const std::string& w, const Names& names) {
+    for (const char* ends : {"build", "test", "lint", "stop", "install", "setup"}) {
+        if (w.find(ends) != std::string::npos) return false;
+    }
+    const auto end = std::find_if_not(w.begin(), w.end(), isNameChar);
+    return names.count(std::string(w.begin(), end)) > 0;
+}
+
+bool isPython(const std::string& name) {
+    return name == "py" || (name.rfind("python", 0) == 0 && name.find_first_not_of("0123456789.", 6) == std::string::npos);
+}
+
+// The index after the options at `at`, the value of each one in `valued` included.
+size_t pastOptions(const Words& words, size_t at, const Names& valued) {
+    while (at < words.size() && isFlag(words[at])) {
+        if (words[at] == "--") return at + 1;
+        at += valued.count(words[at]) ? 2 : 1;
+    }
+    return at;
+}
+
+// `words` without the settings and the programs that only run the rest of the line.
+Words unwrapped(Words words) {
+    static const std::map<std::string, Names> wrappers = {
+        {"sudo", {"-u", "-g", "-h", "-p", "-C", "-D", "--user", "--group", "--chdir"}},
+        {"doas", {"-u", "-C"}},
+        {"env", {"-u", "-C", "--unset", "--chdir"}},
+        {"exec", {"-a"}},
+        {"nice", {"-n", "--adjustment"}},
+        {"ionice", {"-c", "-n"}},
+        {"stdbuf", {"-i", "-o", "-e"}},
+        {"time", {"-f", "-o"}},
+        {"nohup", {}}, {"command", {}}, {"caffeinate", {}}, {"winpty", {}}, {"cross-env", {}}};
+    static const std::map<std::string, Names> runners = {
+        {"uv", {"--with", "--with-requirements", "--python", "-p", "--package", "--directory", "--project", "--extra", "--group"}},
+        {"poetry", {"-C", "--directory", "-P", "--project"}},
+        {"pipenv", {}}, {"pdm", {"-p", "--project"}}, {"conda", {"-n", "--name", "-p", "--prefix"}}};
+    for (;;) {
+        if (words.empty()) return words;
+        const size_t eq = words[0].find('=');
+        if (eq != std::string::npos && eq > 0 && !std::isdigit(static_cast<unsigned char>(words[0][0])) &&
+            std::all_of(words[0].begin(), words[0].begin() + static_cast<std::ptrdiff_t>(eq), isNameChar)) {
+            words = from(words, 1);
+            continue;
+        }
+        const std::string name = detail::programName(words[0]);
+        if (const auto w = wrappers.find(name); w != wrappers.end()) {
+            // `command -v vite` looks a program up.
+            if (name == "command" && words.size() > 1 && (words[1] == "-v" || words[1] == "-V")) return {};
+            words = from(words, pastOptions(words, 1, w->second));
+        } else if (const auto r = runners.find(name); r != runners.end()) {
+            const size_t run = pastOptions(words, 1, r->second);
+            if (run >= words.size() || words[run] != "run") return words;
+            words = from(words, pastOptions(words, run + 1, r->second));
+        } else {
+            return words;
+        }
+    }
+}
+
+// What the program `words` runs is, when it serves until stopped; "" otherwise.
+std::string serverNamed(const Words& words) {
+    static const Names serveWords = {"serve", "server", "s"};
+    static const Names staticServers = {"serve", "http-server", "live-server", "browser-sync", "webpack-dev-server", "json-server"};
+    static const Names appServers = {"uvicorn", "gunicorn", "hypercorn", "daphne", "waitress-serve"};
+    // Options that make a server print something and exit, or leave it running behind.
+    static const Names returns = {"--help", "-h", "--version", "--daemon", "--detach", "--check-config"};
+    if (words.empty()) return "";
+    std::string name = detail::programName(words[0]);
+    if (const size_t version = name.find('@', 1); version != std::string::npos) name.resize(version);  // vite@latest
+    const Words args = from(words, 1);
+    const std::string first = args.empty() ? "" : args[0];
+    const auto has = [&](const char* w) { return std::find(args.begin(), args.end(), w) != args.end(); };
+    if (std::any_of(args.begin(), args.end(), [&](const std::string& a) { return returns.count(a) > 0; })) return "";
+    if (name == "http.server" || name == "simplehttpserver") return "Python's http.server";
+    if (name == "vite" && !has("build") && !has("optimize") && (first.empty() || isFlag(first) || first == "dev" || first == "serve" || first == "preview")) return "Vite";
+    if (name == "next" && (first == "dev" || first == "start")) return "Next.js";
+    if (staticServers.count(name)) return "a static file server";
+    if (name == "webpack" && (first == "serve" || first == "s")) return "webpack's dev server";
+    if (name == "parcel" && !first.empty() && first != "build" && first != "help") return "Parcel";
+    if (name == "flask" && has("run")) return "Flask";
+    if (appServers.count(name) && !args.empty() && !(name == "gunicorn" && has("-D"))) return "an ASGI/WSGI server";
+    if ((name == "manage.py" || name == "django-admin") && first == "runserver") return "Django's runserver";
+    if (name == "php" && has("-S")) return "PHP's built-in server";
+    if ((name == "jekyll" || name == "hugo" || name == "rails") && serveWords.count(first)) return "a site server";
+    if ((name == "streamlit" && first == "run") || (name == "fastapi" && (first == "dev" || first == "run")) ||
+        ((name == "astro" || name == "nuxt" || name == "nuxi") && first == "dev") ||
+        ((name == "ng" || name == "mkdocs") && first == "serve")) {
+        return "a " + name + " server";
+    }
+    return "";
+}
+
+std::string option(const Words& words, const Names& names) {
+    for (size_t i = 0; i + 1 < words.size(); ++i) {
+        if (names.count(words[i])) return words[i + 1];
+    }
+    return "";
+}
+
+// `then` as reached from `base`; "" when the shell works it out while it runs.
+std::string folderFrom(const std::string& base, const std::string& then) {
+    if (then.empty()) return base;
+    if (base.empty() || then.find_first_of("$`") != std::string::npos || then == "-") return "";
+    const fs::path to = fs::u8path(paths::fromShellPath(paths::expandUser(then)));
+    const std::string folder = (fs::u8path(paths::fromShellPath(base)) / to).lexically_normal().u8string();
+#ifdef _WIN32
+    if (folder.find(':') == std::string::npos) return "";  // Git Bash's own /tmp and /usr
+#endif
+    return folder;
+}
+
+ServerMatch inLine(const std::string& command, const std::string& cwd, bool posix, int depth);
+
+ServerMatch inPython(const Words& words, const std::string& input, const std::string& cwd) {
+    static const Names valued = {"-X", "-W", "--check-hash-based-pycs"};
+    const auto code = [&](const std::string& source) { return ServerMatch{serverInPython(source), ""}; };
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w == "-") return code(input);
+        if (isFlag(w)) {
+            if (valued.count(w)) {
+                ++i;
+            } else if (w[1] != '-' && w.back() == 'c') {
+                return i + 1 < words.size() ? code(words[i + 1]) : ServerMatch{};
+            } else if (w[1] != '-' && w.back() == 'm') {
+                const Words module = from(words, i + 1);
+                return {serverNamed(module), option(module, {"--directory", "-d"})};
+            }
+            continue;
+        }
+        const Words script = from(words, i);
+        if (const std::string what = serverNamed(script); !what.empty()) return {what, ""};
+        // Given anything but a port, a script may do something else than serve.
+        if (std::any_of(script.begin() + 1, script.end(), [](const std::string& a) {
+                return a.empty() || a.find_first_not_of("0123456789") != std::string::npos;
+            })) {
+            return {};
+        }
+        const std::string path = folderFrom(cwd, w);
+        std::error_code ec;
+        const auto size = path.empty() ? 0 : fs::file_size(fs::u8path(path), ec);
+        if (path.empty() || ec || size > kMaxScriptBytes) return {};
+        std::ifstream in(fs::u8path(path), std::ios::binary);
+        return code(std::string(std::istreambuf_iterator<char>(in), {}));
+    }
+    return code(input);
+}
+
+ServerMatch inStep(const Words& given, const std::string& input, const std::string& cwd, bool posix, int depth) {
+    static const Names shells = {"sh", "bash", "zsh", "dash", "ksh"};
+    static const Names packageRunners = {"npm", "pnpm", "yarn", "bun"};
+    static const Names binRunners = {"npx", "pnpx", "bunx", "uvx"};
+    static const Names projectOptions = {"--prefix", "-C", "--cwd", "--dir", "--filter", "-F", "-w", "--workspace"};
+    static const Names devScripts = {"dev", "start", "serve", "preview"};
+    Words words = unwrapped(given);
+    if (words.empty() || depth > kMaxDepth) return {};
+    const std::string name = detail::programName(words[0]);
+    if (isPython(name)) return inPython(words, input, cwd);
+    if (shells.count(name)) {
+        for (size_t i = 1; i < words.size(); ++i) {
+            if (!isFlag(words[i])) return {};  // a script file
+            if (words[i][1] != '-' && words[i].find('c') != std::string::npos) {
+                return i + 1 < words.size() ? inLine(words[i + 1], cwd, true, depth + 1) : ServerMatch{};
+            }
+        }
+        return inLine(input, cwd, true, depth + 1);
+    }
+    if (name == "cmd" || name == "powershell" || name == "pwsh") {
+        for (size_t i = 1; i + 1 < words.size(); ++i) {
+            const std::string flag = detail::lowerAscii(words[i]);
+            const bool runs = name == "cmd" ? flag == "/c" || flag == "//c" : flag == "-c" || flag == "-command";
+            if (runs) return inLine(joined(from(words, i + 1)), cwd, posix && name != "cmd", depth + 1);
+        }
+        return {};
+    }
+    if (binRunners.count(name)) {
+        return inStep(from(words, pastOptions(words, 1, {"-p", "--package"})), input, cwd, posix, depth + 1);
+    }
+    if (name == "bundle" && words.size() > 1 && words[1] == "exec") return inStep(from(words, 2), input, cwd, posix, depth + 1);
+    if (packageRunners.count(name)) {
+        const std::string folder = option(words, {"--prefix", "-C", "--cwd", "--dir"});
+        size_t at = pastOptions(words, 1, projectOptions);
+        if (at < words.size() && (words[at] == "exec" || words[at] == "dlx" || words[at] == "x")) {
+            return inStep(from(words, pastOptions(words, at + 1, {"-p", "--package"})), input, cwd, posix, depth + 1);
+        }
+        const bool run = at < words.size() && (words[at] == "run" || words[at] == "run-script");
+        if (run) at = pastOptions(words, at + 1, projectOptions);
+        if (at < words.size() && isScriptName(words[at], devScripts)) return {"a package dev script", folder};
+        // `yarn vite` runs the program when no script has its name.
+        if (!run && name != "npm" && at < words.size()) return {serverNamed(from(words, at)), folder};
+        return {};
+    }
+    return {serverNamed(words), option(words, {"--directory"})};
+}
+
+ServerMatch inLine(const std::string& command, const std::string& cwd, bool posix, int depth) {
+    std::string line = command;
+    // cmd.exe's \ is no escape, and its & runs one command after the other.
+    if (!posix) std::replace(line.begin(), line.end(), '\\', '/');
+    std::string folder = cwd;
+    ServerMatch behind;  // a server left in the background, which `wait` would wait for
+    for (const auto& step : shellSteps(line)) {
+        const std::string program = step.words[0];
+        const bool waits = !step.background || !posix;
+        if (program == "cd" || program == "pushd") {
+            const size_t at = !posix && step.words.size() > 2 && detail::lowerAscii(step.words[1]) == "/d" ? 2 : 1;
+            folder = folderFrom(folder, at < step.words.size() ? step.words[at] : "~");
+            continue;
+        }
+        if (waits && (program == "wait" || program == "fg") && behind) return behind;
+        if (program == "kill" || program == "pkill" || program == "killall" || program == "taskkill") behind = {};
+        ServerMatch found = inStep(step.words, step.input, folder, posix, depth);
+        if (!found) continue;
+        found.folder = folderFrom(folder, found.folder);
+        if (waits) return found;
+        behind = found;
+    }
+    return {};
+}
+
+// Python source with its comments gone and its strings blanked, and where each string's text is.
+struct PythonCode {
+    std::string text;
+    std::vector<std::pair<size_t, std::string>> strings;  // {where its quote is, text}
+    bool complete = true;                                  // quotes and brackets close: it can run
+};
+
+PythonCode readPython(const std::string& source) {
+    PythonCode out{source, {}, true};
+    std::string open;
+    const size_t n = source.size();
+    for (size_t i = 0; i < n; ++i) {
+        const char c = source[i];
+        if (c == '#') {
+            while (i < n && source[i] != '\n') out.text[i++] = ' ';
+        } else if (c == '\'' || c == '"') {
+            const size_t start = i;
+            const std::string quote = source.compare(i, 3, std::string(3, c)) == 0 ? std::string(3, c) : std::string(1, c);
+            std::string text;
+            for (i += quote.size(); i < n && source.compare(i, quote.size(), quote) != 0; ++i) {
+                if (quote.size() == 1 && source[i] == '\n') break;
+                if (source[i] == '\\' && i + 1 < n) text += source[i++];
+                text += source[i];
+            }
+            if (i >= n || source[i] == '\n') {
+                out.complete = false;
+                return out;
+            }
+            i += quote.size() - 1;
+            std::fill(out.text.begin() + static_cast<std::ptrdiff_t>(start), out.text.begin() + static_cast<std::ptrdiff_t>(i + 1), ' ');
+            out.strings.emplace_back(start, text);
+        } else if (c == '(' || c == '[' || c == '{') {
+            open += c == '(' ? ')' : c == '[' ? ']' : '}';
+        } else if (c == ')' || c == ']' || c == '}') {
+            if (open.empty() || open.back() != c) {
+                out.complete = false;
+                return out;
+            }
+            open.pop_back();
+        }
+    }
+    out.complete = open.empty();
+    return out;
+}
+
+// The dotted name written up to `end` ("http.server.test"); it starts with a dot after a call.
+std::string dottedName(const std::string& code, size_t end) {
+    size_t at = end;
+    while (at > 0 && (isNameChar(code[at - 1]) || code[at - 1] == '.')) --at;
+    return code.substr(at, end - at);
+}
+
+}  // namespace
+
+std::string serverInPython(const std::string& source) {
+    static const std::map<std::string, std::string> calls = {
+        {"app.run", "app.run()"}, {"uvicorn.run", "uvicorn.run()"}, {"waitress.serve", "waitress.serve()"},
+        {"web.run_app", "aiohttp's run_app()"}, {"aiohttp.web.run_app", "aiohttp's run_app()"},
+        {"http.server.test", "Python's http.server"}};
+    static const Names waitingCalls = {"subprocess.run", "subprocess.call", "subprocess.check_call",
+                                       "subprocess.check_output", "os.system"};
+    // A server beside other work, or one that something stops, may end by itself.
+    static const Names alongside = {"Thread", "Process", "Timer", "shutdown", "alarm", "create_task", "wait_for"};
+    const PythonCode code = readPython(source);
+    if (!code.complete) return "";
+    std::string found;
+    for (size_t at = code.text.find('('); at != std::string::npos; at = code.text.find('(', at + 1)) {
+        size_t end = at;
+        while (end > 0 && (code.text[end - 1] == ' ' || code.text[end - 1] == '\t')) --end;
+        const std::string name = dottedName(code.text, end);
+        if (name.empty()) continue;
+        const std::string last = name.substr(name.rfind('.') + 1);
+        if (alongside.count(last)) return "";
+        if (!found.empty() || name.find('.') == std::string::npos) continue;
+        if (last == "serve_forever") {
+            found = "serve_forever()";
+        } else if (const auto call = calls.find(name); call != calls.end()) {
+            found = call->second;
+        } else if (waitingCalls.count(name)) {
+            size_t close = at;
+            for (int depth = 0; close < code.text.size(); ++close) {
+                if (code.text[close] == '(') ++depth;
+                if (code.text[close] == ')' && --depth == 0) break;
+            }
+            if (code.text.substr(at, close - at).find("timeout") != std::string::npos) continue;
+            Words argv;
+            for (const auto& [where, text] : code.strings) {
+                if (where > at && where < close) argv.push_back(text);
+            }
+            if (argv.empty()) continue;
+            // [sys.executable, "-m", "http.server"]: the program isn't written as text.
+            if (isFlag(argv[0])) argv.insert(argv.begin(), "python");
+            const bool line = argv[0].find(' ') != std::string::npos;
+            found = (line ? inLine(argv[0], "", true, 1) : inStep(argv, "", "", true, 1)).what;
+        }
+    }
+    return found;
+}
+
+ServerMatch serverInCommand(const std::string& command, const std::string& cwd, bool posix) {
+    return inLine(command, cwd, posix, 0);
+}
+
+bool announcesServer(const std::string& output) {
+    static const char* const says[] = {"listening", "serving", "running on", "running at", "started", "ready", "local:"};
+    static const char* const where[] = {"http://", "https://", "localhost:", "127.0.0.1", "0.0.0.0", "[::", "port "};
+    std::istringstream lines(detail::lowerAscii(output));
+    for (std::string line; std::getline(lines, line);) {
+        size_t at = std::string::npos;
+        for (const char* s : says) at = std::min(at, line.find(s));
+        if (at == std::string::npos) continue;
+        const std::string rest = line.substr(at, 120);
+        if (std::any_of(std::begin(where), std::end(where), [&](const char* w) { return rest.find(w) != std::string::npos; })) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string backgroundServerHint(bool posix) {
+    if (!posix) return "Ask the user to run the server in their own terminal.";
+    return "Start it in the background, so the command returns at once: (COMMAND >/dev/null 2>&1 &). "
+           "Or ask the user to run it in their own terminal.";
+}
+
+std::string serverRefusal(const ServerMatch& server, bool paneTool, bool posix) {
+    std::string out = "Not run: this starts " + server.what +
+                      ", a server that never exits. bash_execute waits for its command to finish, so it would hang "
+                      "until its time limit. ";
+    if (!paneTool) return out + backgroundServerHint(posix);
+    const nlohmann::json start = {{"action", "start"},
+                                  {"project", server.folder.empty() ? "<the folder holding index.html>" : server.folder}};
+    return out + "To show the page in the browser pane, use the browser-pane/dev_server tool: call "
+                 "load_skill(\"browser-pane\") if it isn't open yet, then run_skill_tool(skill=\"browser-pane\", "
+                 "tool=\"dev_server\", arguments=" + start.dump() + "). A folder of HTML files needs no setup.";
+}
+
+}  // namespace gaia

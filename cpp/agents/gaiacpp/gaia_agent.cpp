@@ -45,6 +45,7 @@
 
 #include "app_help.h"
 #include "context7.h"
+#include "dev_servers.h"
 #include "document_summary.h"
 #include "auto_approve.h"
 #include "bash_tools.h"
@@ -432,6 +433,14 @@ bool GaiaAgent::browserPaneReachable() const {
     const std::string path = browserPaneDiscoveryPath();
     std::error_code ec;
     return !path.empty() && std::filesystem::exists(std::filesystem::u8path(path), ec);
+}
+
+bool GaiaAgent::devServerReachable() const {
+    if (!browserPane_ || !options_.skills || !skills_) return false;
+    const auto skill = skills_->skills().find("browser-pane");
+    return skill != skills_->skills().end() && skills_->unavailableReason(skill->second).empty() &&
+           tools().hasTool("run_skill_tool") && tools().isEnabled("run_skill_tool") &&
+           !(options_.internetOff && options_.internetOff->load());
 }
 
 namespace {
@@ -1730,6 +1739,15 @@ void GaiaAgent::registerTools() {
                                      "decide whether to run it themselves. Nothing ran, and no approval can change "
                                      "that: GAIA will not run this command as written, so never ask the user to "
                                      "approve it."}};
+            }
+            // As on the Python agent, full access runs the line as asked.
+            if (ws && tool.name == "bash_execute") {
+                const bool posix = !BashTools::detectShell().empty();
+                if (const ServerMatch server = serverInCommand(asRun, folder, posix)) {
+                    return json{{"status", "error"},
+                                {"error", serverRefusal(server, devServerReachable(), posix)},
+                                {"executed", false}};
+                }
             }
             const GhVerdict gh = grantedGh(asRun);
             if (gh.access == GhAccess::Refused) {

@@ -3217,4 +3217,77 @@ ShellJudgement judgeShellCommandWithScripts(
     return out;
 }
 
+std::vector<ShellStep> shellSteps(const std::string& command) {
+    std::vector<Token> tokens;
+    if (command.size() > kMaxCommandBytes || !Lexer(command).run(tokens)) return {};
+    static const Names opens = {"{", "if", "while", "until", "for", "select", "case"};
+    static const Names closes = {"}", "fi", "done", "esac"};
+    static const Names leads = {"then", "elif", "else", "do", "!", "time"};
+    const auto plain = [](const Word& w) {
+        std::string text;
+        for (const Part& p : w.parts) text += (p.kind == Part::Lit ? "" : "$") + p.text;
+        return text;
+    };
+    std::vector<ShellStep> steps;
+    std::vector<std::pair<bool, size_t>> groups;  // {opened by `(`, first step of the list around it}
+    size_t listStart = 0;                         // first step a `&` here would put in the background
+    const auto open = [&](bool paren) {
+        groups.emplace_back(paren, listStart);
+        listStart = steps.size();
+    };
+    const auto close = [&](bool paren) {
+        if (groups.empty() || groups.back().first != paren) return;
+        listStart = groups.back().second;
+        groups.pop_back();
+    };
+    for (size_t i = 0; i < tokens.size();) {
+        if (tokens[i].kind == Token::Op) {
+            const std::string& op = tokens[i++].text;
+            if (op == "(") {
+                open(true);
+            } else if (op == ")") {
+                close(true);
+            } else if (op == "&") {
+                for (size_t s = listStart; s < steps.size(); ++s) steps[s].background = true;
+                listStart = steps.size();
+            } else if (op == ";" || op == "\n" || op == ";;") {
+                listStart = steps.size();
+            }
+            continue;
+        }
+        const std::string keyword = tokens[i].kind == Token::WordT ? tokens[i].word.bare() : "";
+        if (closes.count(keyword) || leads.count(keyword)) {
+            if (closes.count(keyword)) close(false);
+            ++i;
+            continue;
+        }
+        if (opens.count(keyword)) {
+            open(false);
+            ++i;
+            // What follows these is a name and its values, not a command.
+            if (keyword == "for" || keyword == "select" || keyword == "case") {
+                while (i < tokens.size() && tokens[i].kind != Token::Op) {
+                    if (tokens[i++].word.bare() == "in" && keyword == "case") break;
+                }
+            }
+            continue;
+        }
+        ShellStep step;
+        for (; i < tokens.size() && tokens[i].kind != Token::Op; ++i) {
+            if (tokens[i].kind == Token::WordT) {
+                step.words.push_back(plain(tokens[i].word));
+                continue;
+            }
+            const Token& redir = tokens[i];
+            if (redir.hasBody) step.input = redir.heredoc;
+            if (redir.text == "<<" || redir.text == "<<-") continue;
+            if (i + 1 >= tokens.size() || tokens[i + 1].kind != Token::WordT) continue;
+            ++i;
+            if (redir.text == "<<<") step.input = plain(tokens[i].word);
+        }
+        if (!step.words.empty()) steps.push_back(std::move(step));
+    }
+    return steps;
+}
+
 }  // namespace gaia

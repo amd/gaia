@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "dev_servers.h"
 #include "task_checks.h"
 #include "text_util.h"
 #include "tool_limits.h"
@@ -386,6 +387,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         timeoutMs = detail::kShellTimeoutMs;
     }
 
+    const std::string startedIn = session.cwd();
     std::optional<ShellChanges> changes;
     try {
         changes.emplace(session, command);
@@ -412,11 +414,18 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string note;
     if (result.timedOut) {
         note = "The command was stopped at its time limit of " + durationText(timeoutMs) + ".";
-        if (!result.cancelled && !result.outputCut()) {
+        const bool posix = !detectShell().empty();
+        if (const ServerMatch server = serverInCommand(command, startedIn, posix); server && !result.cancelled) {
+            note += " It starts " + server.what + ", a server that never exits, so a longer timeout_ms won't help. " +
+                    backgroundServerHint(posix);
+        } else if (!result.cancelled && !result.outputCut()) {
             const auto item = task_checks::pendingPytestItem(command, result.stdoutText());
             if (item) {
                 note += " The last test shown by pytest without a result was `" + *item +
                         "`. This alone does not prove the cause.";
+            } else if (announcesServer(result.stdoutText()) || announcesServer(result.stderrText())) {
+                note += " Its output says a server started. A server never exits, so a longer timeout_ms won't help. " +
+                        backgroundServerHint(posix);
             } else {
                 note += kRetryLonger;
             }

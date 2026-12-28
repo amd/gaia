@@ -3628,11 +3628,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 Dev servers \342\200\272 For developers: who owns a server, and what stops it",
-     "- **Servers start only this way.** A shell command or Python script that\n"
+     "- **Servers belong in the dev server.** A shell command or Python script that\n"
          "  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)\n"
          "  is refused, because those tools wait for the command to finish and would\n"
          "  hang the turn. GAIA is told to use the dev server instead, or, outside the\n"
-         "  desktop app, to ask you to run it in your own terminal. The browser does not\n"
+         "  desktop app, to start it in the background or ask you to run it in your own\n"
+         "  terminal. With Full access it runs until its time limit. The browser does not\n"
          "  open `file://` pages; GAIA serves the file's folder instead.\n"
          "- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n"
          "  running server. **Dev servers** names the chat that started each one, and\n"

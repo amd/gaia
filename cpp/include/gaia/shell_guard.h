@@ -121,4 +121,15 @@ GAIA_API ShellJudgement judgeShellCommandWithScripts(
     const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
     const Workspace* ws, std::vector<ShellScriptInvocation>* invocations);
 
+/// One command of a line, in order, and whether the shell waits for it.
+struct ShellStep {
+    std::vector<std::string> words;  // quotes removed; settings and wrappers kept; an expansion reads as $TEXT
+    std::string input;               // the text a here-doc or here-string feeds it
+    bool background = false;         // it, or a group around it, ends in `&`
+};
+
+/// The commands of `command` as bash reads them. What `sh -c`, `$( )` or a here-doc holds is
+/// not listed. Empty when the line can't be read.
+GAIA_API std::vector<ShellStep> shellSteps(const std::string& command);
+
 }  // namespace gaia
