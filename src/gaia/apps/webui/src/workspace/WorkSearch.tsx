@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 import { useMemo, type ReactNode } from 'react';
+import { WorkPrint } from './WorkPrint';
+import { dateLocale } from '../i18n/translator';
 import { useT } from '../i18n/useT';
 import { useDesk } from './deskContext';
 import { CreationRows, useCreationResults } from './Creations';
 import { useChatResults } from './WorkChats';
-import { Forward, LinkedRow, WorkList, matchTerms, when } from './WorkParts';
-import { distinguish, readyFile, searchableProject, searchableWatch, sourceKey, titleOf } from './workModel';
+import { Forward, LinkedRow, WorkList, matchTerms, when, workHit } from './WorkParts';
+import { distinguish, fileGroup, readyFile, searchableProject, searchableWatch, sourceKey, titleOf } from './workModel';
 
-function Results({ title, children }: { title: string; children: ReactNode }) {
+function Results({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
     return <section className="work-found" aria-label={title}>
-        <h2>{title}</h2>
+        <div><h2>{title}</h2>{note}</div>
         <div>{children}</div>
     </section>;
 }
@@ -24,7 +26,7 @@ export function WorkSearch() {
     const { desk, query, index, navigate } = useDesk();
     const chats = useChatResults();
     const files = useCreationResults(query);
-    const { projects, documents, watches } = useMemo(() => {
+    const { projects, documents, watches, group } = useMemo(() => {
         const matches = matchTerms(query);
         const projects = desk.projects.filter((project) => {
             if (project.archived || !searchableProject(project, index)) return false;
@@ -38,8 +40,9 @@ export function WorkSearch() {
             const title = titleOf(item, index);
             return !!title && matches(title, item.note, distinguish(item, index));
         });
-        return { projects, documents, watches };
+        return { projects, documents, watches, group: fileGroup(documents, index.folders) };
     }, [desk.projects, desk.watches, index, query]);
+    const filePage = group ? 8 : 4;
     const haveFiles = files.rows.length > 0 || !!files.next || files.error || files.bad > 0;
     const checking = chats.loading || (files.loading && !haveFiles) || index.library === 'checking';
     const any = projects.length || documents.length || chats.rows.length || watches.length || haveFiles;
@@ -47,7 +50,7 @@ export function WorkSearch() {
     const matches = matchTerms(query);
     return <>
         {projects.length > 0 && <Results title={t.bare('work.tab.projects')}>
-            <WorkList items={projects} page={4}>
+            <WorkList items={projects} rowId={p => 'project:' + p.id} page={4}>
                 {p => {
                     const related = matches(p.name) ? undefined :
                         [p.next_step, p.notes, ...p.links.map(l => titleOf(l, index))].find(text => matches(text));
@@ -56,20 +59,32 @@ export function WorkSearch() {
                 }}
             </WorkList>
         </Results>}
-        {documents.length > 0 && <Results title={t.bare('work.libraryHits')}>
-            <WorkList items={documents} page={4}>
-                {file => <LinkedRow key={file.id} query={query} link={{ kind: 'document', id: file.id, message_id: null }} canAdd />}
+        {documents.length > 0 && <Results title={t.bare('work.libraryHits')} note={group && (
+            <div className="work-file-group">
+                <span className="work-mini-print" aria-hidden="true">
+                    <WorkPrint name={group.print} title={group.name} />
+                </span>
+                <div>
+                    <strong><bdi>{workHit(group.name, query)}</bdi></strong>
+                    <small>{t.plural('work.fileCount', documents.length, { n: documents.length.toLocaleString(dateLocale(t)) })}</small>
+                </div>
+                {documents.length > filePage && <small>{t.bare('work.folderTip')}</small>}
+            </div>
+        )}>
+            <WorkList items={documents} rowId={d => 'document:' + d.id} page={filePage}>
+                {file => <LinkedRow key={file.id} query={query} byFolder={!!group}
+                    link={{ kind: 'document', id: file.id, message_id: null }} canAdd />}
             </WorkList>
         </Results>}
         {watches.length > 0 && <Results title={t.bare('work.tab.watching')}>
-            <WorkList items={watches} page={4}>
+            <WorkList items={watches} rowId={w => 'watch:' + sourceKey(w)} page={4}>
                 {w => <Forward key={sourceKey(w)} query={query} title={titleOf(w, index)!}
                     detail={[distinguish(w, index), w.note, when(w.due, t)].filter(Boolean).join(' · ')}
                     go={() => navigate({ view: 'watch', source: w })} />}
             </WorkList>
         </Results>}
         {chats.rows.length > 0 && <Results title={t.bare('work.tab.chats')}>
-            <WorkList items={chats.rows} page={4}>
+            <WorkList items={chats.rows} pending={chats.loading} rowId={r => 'chat:' + r.chat.id} page={4}>
                 {({ chat, detail, jumpTo }) => <LinkedRow key={chat.id} query={query} jumpTo={jumpTo}
                     link={{ kind: 'chat', id: chat.id, message_id: null }}
                     detail={detail || when(chat.updated_at, t)} canAdd />}

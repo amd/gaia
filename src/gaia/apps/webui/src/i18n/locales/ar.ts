@@ -319,6 +319,7 @@ const messages: Messages = {
     'work.startEmpty': 'أعطِ مشروعك اسمًا وحدد الخطوة التالية. يمكنك ربط المحادثات والملفات لاحقًا.',
     'work.currentResults': 'العمل الحالي',
     'work.libraryHits': 'ملفات المكتبة',
+    'work.folderTip': 'أضف اسم مجلد لتضييق نطاق البحث.',
     'work.noActiveMatch': 'لا نتائج في العمل الحالي. جرّب عبارة أقصر أو راجع الأرشيف.',
     'work.chatRefresh': 'ستظهر النتائج عند اكتمال تحديث قائمة المحادثات.',
     'work.searchIn': 'البحث في {area}',

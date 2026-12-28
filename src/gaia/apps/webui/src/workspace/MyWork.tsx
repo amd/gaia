@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, ArrowLeft, BookOpen, Eye, Files, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
@@ -11,7 +11,7 @@ import { useMemoryStatus } from '../hooks/useMemoryStatus';
 import { useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore, type WorkRequest, type WorkTab } from '../stores/workStore';
-import { DeskContext, useDesk, type DeskActions, type Page } from './deskContext';
+import { DeskContext, useDesk, type DeskActions, type ListPlace, type Page } from './deskContext';
 import { useActivity, useSources, useWorkTime } from './useWork';
 import { isChat, watchState } from './workModel';
 import { ChooseProject, ProjectBook, ProjectEditor, Projects } from './Projects';
@@ -89,6 +89,11 @@ export function MyWork({ onOpen, onPrepare }: {
     const ready = useWorkStore((s) => s.sessionsReady);
     const [trail, setTrail] = useState<Page[]>(() => [firstPage(request)]);
     const page = trail[trail.length - 1];
+    // Each screen can have a different return point. Do not keep hidden
+    // lists, DOM nodes or search excerpts alive while reading a detail.
+    const [places] = useState(() => new WeakMap<Page, ListPlace>());
+    const [returnTo, setReturnTo] = useState<ListPlace>();
+    const finishReturn = useCallback(() => setReturnTo(undefined), []);
     const index = useSources();
     const active = useActivity();
     const now = useWorkTime(desk);
@@ -143,7 +148,12 @@ export function MyWork({ onOpen, onPrepare }: {
         setEditing(false);
         setStatus('');
         if (trail.length === 1) close();
-        else setTrail(trail.slice(0, -1));
+        else {
+            const previous = trail[trail.length - 2];
+            setReturnTo(places.get(previous));
+            places.delete(previous);
+            setTrail(trail.slice(0, -1));
+        }
     };
     const exit = () => confirm ? setConfirm(null) : guard(back);
     useFocusTrap(dialog, true);
@@ -153,9 +163,25 @@ export function MyWork({ onOpen, onPrepare }: {
         document.querySelector<HTMLElement>('.composer-input:not(:disabled)') ??
         document.querySelector<HTMLElement>('.sb-nav-item[data-destination="my-work"]'));
     useEscapeToClose(true, exit);
+    // When returning to search, the matches can arrive after the screen.
+    // Any new interaction takes precedence over the pending return.
+    const returningToChat = page.view === 'list' && (across || page.tab === 'chats') &&
+        returnTo?.id.startsWith('chat:');
+    // Ownership can hide an earlier project, file or watch while checking,
+    // changing the page even for a row with no files of its own.
+    const waitForLibrary = page.view === 'list' && !!text.trim() && !returningToChat && index.library === 'checking';
+    useLayoutEffect(() => {
+        if (!returnTo) return;
+        if (!returningToChat && !waitForLibrary) return finishReturn();
+        window.addEventListener('blur', finishReturn);
+        return () => window.removeEventListener('blur', finishReturn);
+    }, [returnTo, returningToChat, waitForLibrary, finishReturn]);
     const first = useRef(true);
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (first.current) { first.current = false; return; }
+        // The list restores a matching button during this commit. A deleted
+        // or now-private result leaves focus in the ordinary search box.
+        if (returnTo && body.current?.querySelector('.work-bookmark:focus-within')) return;
         body.current?.scrollTo?.({ top: 0 });
         const focus = search.current ?? body.current?.querySelector<HTMLElement>('[data-focus]') ?? body.current;
         focus?.focus({ preventScroll: true });
@@ -181,6 +207,8 @@ export function MyWork({ onOpen, onPrepare }: {
     };
     const actions: DeskActions | null = desk && {
         desk, index, active, now, query: text.trim(), save, saving, navigate,
+        returnTo: waitForLibrary ? undefined : returnTo, returnFilter: returnTo?.filter,
+        finishReturn, remember: place => places.set(page, place),
         dirty: setEditing, cancel: exit, openChat, prepare, schedule, notice: setStatus, learn: ready && memory === 'on' && !privateChat,
     };
     const proposal = page.view === 'edit' && !!page.group;
@@ -195,7 +223,10 @@ export function MyWork({ onOpen, onPrepare }: {
     return (
         <div ref={dialog} className="modal-overlay work-overlay" role="dialog" aria-modal="true"
             aria-label={t('work.title')} onClick={(e) => { if (e.target === e.currentTarget) guard(close); }}>
-            <div className="modal-panel work-panel">
+            <div className="modal-panel work-panel" onClickCapture={() => places.delete(page)}
+                onPointerDownCapture={returnTo && finishReturn} onKeyDownCapture={returnTo && finishReturn}
+                onWheelCapture={returnTo && finishReturn}
+                onFocusCapture={returnTo && (e => { if (e.target !== search.current) finishReturn(); })}>
                 <header className="work-head">
                     {page.view !== 'list' && <button className="btn-icon" aria-label={t('work.back')} onClick={exit}>
                         <ArrowLeft className="work-back" size={18} />
@@ -214,6 +245,7 @@ export function MyWork({ onOpen, onPrepare }: {
                                 }
                             }}
                             onChange={(e) => {
+                                if (returnTo) finishReturn();
                                 setText(e.target.value);
                                 body.current?.scrollTo?.({ top: 0 });
                             }} />

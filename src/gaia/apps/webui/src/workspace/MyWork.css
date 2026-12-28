@@ -87,6 +87,26 @@
 .work-found .work-file:last-child { border: 0; }
 .work-panel .work-found h2 { font-size: 19px; padding-block: 11px; }
 .work-panel .work-found .work-row-text > bdi { overflow-wrap: anywhere; }
+/* When a filename repeats, let the folders do the identifying. */
+.work-file-group { display: grid; justify-items: start; gap: 9px; overflow-wrap: anywhere; padding-block: 6px 14px; }
+.work-file-group > div { min-width: 0; }
+.work-file-group small { display: block; margin-top: 3px; }
+.work-file-group .work-mini-print {
+    margin: 2px 4px 8px;
+    transform: rotate(-3deg);
+    box-shadow: 1px 3px var(--bg-card), 1px 4px var(--border), 3px 6px var(--bg-card), 3px 7px var(--border), var(--shadow-sm);
+}
+.work-folder-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.work-folder-name + small { flex-shrink: 0; }
+.work-folder-name small { display: none; }
+@container (width < 440px) {
+    .work-folder-name + small, .work-folder-icon { display: none; }
+    .work-folder-name small { display: block; }
+}
+@container (width < 600px) {
+    .work-file-group { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+    .work-file-group > small { grid-column: 1 / -1; }
+}
 .work-match {
     color: var(--text-primary);
     background: color-mix(in srgb, var(--print-honey) 33%, transparent);
@@ -424,6 +444,31 @@
     flex-wrap: wrap;
 }
 .work-set button { scroll-margin-block: 12px; }
+/* A little ribbon marks the exact result we returned to. It never takes
+   space from a row and goes away with focus. */
+.work-bookmark { position: relative; }
+.work-bookmark:not(.work-folder) { background: color-mix(in srgb, var(--accent-solid) 8%, transparent); }
+.work-bookmark::after {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: -12px;
+    width: 9px;
+    height: 19px;
+    pointer-events: none;
+    background: var(--accent-solid);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 78%, 0 100%);
+    transform-origin: top;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .work-bookmark::after { animation: work-mark-place var(--duration-spring) var(--ease); }
+    @keyframes work-mark-place {
+        from { transform: scaleY(.12); }
+        65% { transform: scaleY(1.16); }
+        to { transform: none; }
+    }
+}
+
 .work-answers { padding: 6px 10px; background: var(--bg-secondary); border-radius: var(--radius-md); }
 .work-answers .work-actions { justify-content: space-between; }
 .work-one.work-secondary { padding: 5px 8px; font-size: var(--fs-label); max-width: 44%; }

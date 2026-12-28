@@ -320,6 +320,7 @@ export const enMessages = {
     'work.startEmpty': 'Give your project a name and a next step. You can link chats and files later.',
     'work.currentResults': 'Current work',
     'work.libraryHits': 'Library files',
+    'work.folderTip': 'Add a folder name to narrow the search.',
     'work.noActiveMatch': 'No matches in current work. Try a shorter phrase or check Archive.',
     'work.chatRefresh': 'Waiting for the chat list to refresh before showing results.',
     'work.searchIn': 'Search in {area}',

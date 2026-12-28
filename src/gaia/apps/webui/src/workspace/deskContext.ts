@@ -15,7 +15,19 @@ export type Page =
     | { view: 'brief'; project?: string; file?: string }
     | { view: 'options' };
 
+/** Saved only while a detail screen is open. A row is identified by its
+ * source, never by a position that could now belong to another customer. */
+export interface ListPlace {
+    id: string;
+    action: string;
+    filter?: string;
+}
+
 export interface DeskActions {
+    returnTo?: ListPlace;
+    returnFilter?: string;
+    finishReturn: () => void;
+    remember: (place: ListPlace) => void;
     desk: WorkDesk;
     index: Sources;
     active: Activity;

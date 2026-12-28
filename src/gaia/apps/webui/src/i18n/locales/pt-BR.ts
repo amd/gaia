@@ -316,6 +316,7 @@ const messages: Messages = {
     'work.startEmpty': 'Dê um nome ao projeto e defina o próximo passo. Você pode vincular conversas e arquivos depois.',
     'work.currentResults': 'Trabalho atual',
     'work.libraryHits': 'Arquivos da biblioteca',
+    'work.folderTip': 'Inclua o nome de uma pasta para refinar a busca.',
     'work.noActiveMatch': 'Nenhum resultado no trabalho atual. Tente uma frase menor ou consulte o arquivo.',
     'work.chatRefresh': 'Os resultados vão aparecer depois que a lista de conversas for atualizada.',
     'work.searchIn': 'Pesquisar em {area}',

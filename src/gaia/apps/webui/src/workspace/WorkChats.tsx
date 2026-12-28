@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Eye, FilePenLine, FolderPlus, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { findWorkChats } from '../stores/workStore';
@@ -18,7 +18,7 @@ function matchRevision(index: Sources, hit: WorkChatHits['results'][number]) {
 }
 
 export function useChatResults(filter = 'all') {
-    const { active, query, index } = useDesk();
+    const { active, query, index, returnTo, finishReturn } = useDesk();
     const [page, setPage] = useState<{ data: WorkChatHits; revisions: string[] }>();
     const [failed, setFailed] = useState(false);
     const current = useRef(index);
@@ -64,13 +64,18 @@ export function useChatResults(filter = 'all') {
         }).sort((a, b) => Number(b.input) - Number(a.input) || b.at - a.at);
     }, [index.chats, index.repeatedTitles, active.awaiting, hits, query, drafts, filter]);
 
-    return { rows, failed, loading: !!query && !hits && !failed, truncated: hits?.truncated };
+    const loading = !!query && !hits && !failed;
+    // A title match can change pages when matching messages arrive.
+    useLayoutEffect(() => {
+        if (returnTo?.id.startsWith('chat:') && !loading) finishReturn();
+    }, [returnTo, loading, finishReturn]);
+    return { rows, failed, loading, truncated: hits?.truncated };
 }
 
 export function WorkChats() {
     const t = useT();
-    const { query, index, navigate, openChat } = useDesk();
-    const [filter, setFilter] = useState('all');
+    const { query, index, navigate, openChat, returnFilter } = useDesk();
+    const [filter, setFilter] = useState(returnFilter ?? 'all');
     const { rows, failed, loading, truncated } = useChatResults(filter);
 
     return <>
@@ -86,7 +91,8 @@ export function WorkChats() {
         {failed && <p role="alert">{t('work.searchFailed')}</p>}
         {loading && <p role="status" className="work-caption"><Search size={14} />{t('work.loading')}</p>}
         {truncated && <p className="work-hint">{t('work.narrow')}</p>}
-        {(!loading || rows.length > 0) && <WorkList items={rows} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
+        {(!loading || rows.length > 0) && <WorkList items={rows} pending={loading}
+            rowId={r => 'chat:' + r.chat.id} filter={filter} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
             {({ chat, input, draft, detail, jumpTo }) => {
                 const link = { id: chat.id, kind: 'chat', message_id: null } as const;
                 return <div key={chat.id} className="work-row">
@@ -97,9 +103,9 @@ export function WorkChats() {
                                 : chat.unread && <span className="work-dot" role="img" aria-label={t('work.filter.unread')} />}
                         <ArrowUpRight size={15} />
                     </button>
-                    <button type="button" className="btn-icon" title={t('work.add')} aria-label={t('work.add') + ' · ' + chat.title}
+                    <button type="button" className="btn-icon" data-work-action="add" title={t('work.add')} aria-label={t('work.add') + ' · ' + chat.title}
                         onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={17} /></button>
-                    <button type="button" className="btn-icon" title={t('work.watch')} aria-label={t('work.watch') + ' · ' + chat.title}
+                    <button type="button" className="btn-icon" data-work-action="watch" title={t('work.watch')} aria-label={t('work.watch') + ' · ' + chat.title}
                         onClick={() => navigate({ view: 'watch', source: link })}><Eye size={17} /></button>
                 </div>;
             }}

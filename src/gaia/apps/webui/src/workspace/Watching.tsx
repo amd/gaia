@@ -68,8 +68,8 @@ export function activityDetail(source: Source, seen: string, index: Sources, t: 
 
 export function Watching() {
     const t = useT();
-    const { desk, index, query, navigate, now, schedule } = useDesk();
-    const [choosing, setChoosing] = useState(false);
+    const { desk, index, query, navigate, now, schedule, returnFilter } = useDesk();
+    const [choosing, setChoosing] = useState(returnFilter === 'choose');
     const detail = (s: Source, row = false) => s.kind === 'document' ? visibleName(index.docs.get(s.id)?.filepath ?? '')
         : s.kind === 'chat' && index.repeatedTitles.has(s.id)
             ? [distinguish(s, index), row && when(index.chats.get(s.id)?.updated_at ?? null, t)].filter(Boolean).join(' · ')
@@ -91,12 +91,12 @@ export function Watching() {
             </button>
         </div>
         <p className="work-hint">{t('work.watchHelp')}</p>
-        {choosing ? <WorkList items={list} key={query}>
+        {choosing ? <WorkList items={list} key={'choose:' + query} rowId={sourceKey} filter="choose">
             {(s) => <Forward title={titleOf(s, index) ?? t('work.unavailable')} key={sourceKey(s)}
                 detail={detail(s, true) || t(`work.kind.${s.kind}`)}
                 go={() => navigate({ view: 'watch', source: s })} />}
         </WorkList> : <>
-            <WorkList items={watches.sort((a, b) => Number(due(b)) - Number(due(a)) || (a.due ?? Infinity) - (b.due ?? Infinity))}
+            <WorkList rowId={w => 'watch:' + sourceKey(w)} key={query} items={watches.sort((a, b) => Number(due(b)) - Number(due(a)) || (a.due ?? Infinity) - (b.due ?? Infinity))}
                 empty={query ? undefined : t('work.noWatches')}>
                 {(w) => {
                     const state = watchState(w, index, now);
@@ -122,7 +122,7 @@ export function Watching() {
                 <button className="work-secondary" onClick={() => schedule()}>{t('work.manageSchedules')}<ArrowUpRight size={14} /></button>
             </div>
             <p className="work-hint">{t('work.scheduleHelp')}</p>
-            <WorkList items={schedules} empty={query ? undefined : t('work.noSchedules')}>
+            <WorkList items={schedules} rowId={s => 'schedule:' + s.id} key={'schedule:' + query} empty={query ? undefined : t('work.noSchedules')}>
                 {(s) => <Forward key={s.id} title={s.name}
                     detail={s.status !== 'active' ? t('work.state.inactive')
                         : s.last_error ? t('work.reason.failed') : when(s.next_run_at, t)}

@@ -596,6 +596,206 @@ test('returning to the foreground keeps the current card until Memory turns off'
     expect(app.issues).toEqual([]);
 });
 
+async function openMatchingReceipt(page: Page) {
+    const docs = Array.from({ length: 51 }, (_, i) => file('d' + i, 'May.pdf', 'Bills/Client ' + (i + 1)));
+    const app = await desktop(page, { docs });
+    await page.route(u => u.pathname === '/api/my-work/chats/search', r =>
+        r.fulfill({ json: { results: [], truncated: false, query: r.request().postDataJSON().text } }));
+    await openWork(page);
+    const panel = pane(page);
+    const search = panel.getByRole('searchbox');
+    await search.fill('May');
+    const files = panel.getByRole('region', { name: 'Library files' });
+    await expect(files.locator('.work-file-group')).toContainText('51 files');
+    await expect(files.locator('.work-folder-name > bdi')).toHaveText(['Client 1', 'Client 2', 'Client 3', 'Client 4',
+        'Client 5', 'Client 6', 'Client 7', 'Client 8']);
+    await files.getByRole('button', { name: 'Next' }).click();
+    const target = files.getByRole('button', { name: 'May.pdf Client 11', exact: true });
+    await expect(target).toBeVisible();
+    await target.focus();
+    await page.keyboard.press('Enter');
+    await expect(panel.getByRole('button', { name: 'Back' })).toBeVisible();
+    return { app, docs, panel, search, files, target };
+}
+
+test('returning to the second page of matching receipts keeps the exact customer', async ({ page }) => {
+    const { app, search, files, target } = await openMatchingReceipt(page);
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('May');
+    await expect(files).toContainText('9–16 / 51');
+    await expect(target).toBeFocused();
+    await expect(files.locator('.work-bookmark')).toHaveCount(1);
+    await search.fill('May Client 17');
+    await expect(files.locator('.work-bookmark')).toHaveCount(0);
+    await expect(files.locator('.work-file-group')).toHaveCount(0);
+    await expect(files.locator('.work-main')).toHaveCount(1);
+    await expect(files.locator('.work-main')).toContainText('Client 17');
+    expect(app.issues).toEqual([]);
+});
+
+test('a receipt that moved is marked by identity, and a missing one leaves the search in focus', async ({ page }) => {
+    const { app, docs, panel, search, files } = await openMatchingReceipt(page);
+    const renamed = file('d10', 'May revised.pdf', 'Bills/Client 11');
+    app.docs = [...docs.filter(d => d.id !== renamed.id), renamed];
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(panel.locator('.work-brief-title')).toContainText(renamed.filepath);
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('May');
+    await expect(files).toContainText('49–51 / 51');
+    const moved = files.getByRole('button', { name: /May revised.pdf/ }).first();
+    await expect(moved).toBeFocused();
+    await expect(files.locator('.work-bookmark')).toContainText('May revised.pdf');
+    await page.keyboard.press('Enter');
+    await expect(panel.locator('.work-brief-title')).toContainText(renamed.filepath);
+    app.docs = docs.filter(d => d.id !== renamed.id);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(panel.locator('.work-brief-title')).toContainText('File unavailable');
+    await page.keyboard.press('Escape');
+    await expect(search).toBeFocused();
+    await expect(files.locator('.work-bookmark')).toHaveCount(0);
+    await expect(files).toContainText('1–8 / 50');
+    expect(app.issues).toEqual([]);
+});
+
+test('files return to their original folder after a delayed ownership check', async ({ page }) => {
+    const { app, search, files, target } = await openMatchingReceipt(page);
+    const checking = gate();
+    const pending = gate();
+    await page.route(u => u.pathname === '/api/documents', async r => {
+        pending.release();
+        await checking.wait;
+        await r.fallback();
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await pending.wait;
+    try {
+        await page.keyboard.press('Escape');
+        await expect(search).toBeFocused();
+        await expect(files).toHaveCount(0);
+    } finally {
+        checking.release();
+    }
+    await expect(target).toBeFocused();
+    await expect(files).toContainText('9–16 / 51');
+    expect(app.issues).toEqual([]);
+});
+
+test('going back to unread work preserves the filter and the control that opened the follow-up', async ({ page }) => {
+    const chats = Array.from({ length: 111 }, (_, i) => ({ ...chat(i, 'Estimate ' + (i + 1)), unread: i % 2 === 0 }));
+    const app = await desktop(page, { chats });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Chats', exact: true }).click();
+    const unread = panel.getByRole('button', { name: 'Unread', exact: true });
+    await unread.click();
+    await panel.getByRole('button', { name: 'Next', exact: true }).click();
+    const target = panel.getByRole('button', { name: 'Keep an eye on this · Estimate 83', exact: true });
+    await target.click();
+    await panel.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(unread).toHaveAttribute('aria-pressed', 'true');
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport();
+    expect(app.issues).toEqual([]);
+});
+
+for (const next of ['wait', 'type', 'tab', 'fail', 'title'] as const) {
+    test('back to a delayed chat match on page two (' + next + ')', async ({ page }) => {
+        const chats = Array.from({ length: 8 }, (_, i) =>
+            chat(i, next === 'title' && i === 6 ? 'Alpine notes' : 'Trip ' + (i + 1), i));
+        const app = await desktop(page, { chats });
+        const pause = gate();
+        let count = 0;
+        await page.route(u => u.pathname === '/api/my-work/chats/search', async r => {
+            const query = r.request().postDataJSON().text;
+            if (query === 'Alpine' && ++count > 1) {
+                await pause.wait;
+                if (next === 'fail') return r.fulfill({ status: 503, json: { detail: 'offline' } });
+            }
+            const results = chats.map(s => ({ session_id: s.id, title: s.title, field: 'message', message_id: 6,
+                snippet: { before: 'The ', match: 'Alpine', after: ' hut' } }));
+            await r.fulfill({ json: { query, results: query === 'Alpine' ? results : [], truncated: false } });
+        });
+        await openWork(page);
+        const panel = pane(page);
+        const search = panel.getByRole('searchbox');
+        await search.fill('Alpine');
+        const found = panel.getByRole('region', { name: 'Chats' });
+        await found.getByRole('button', { name: 'Next' }).click();
+        const watch = found.getByRole('button', { name: /Keep an eye on this.*(Trip 7|Alpine notes)/ });
+        await watch.click();
+        await panel.getByRole('button', { name: 'Back', exact: true }).click();
+        try {
+            await expect.poll(() => count).toBe(2);
+            await expect(search).toBeFocused();
+            if (next === 'type') {
+                await search.fill('Trip 4');
+                await expect(search).toHaveValue('Trip 4');
+            }
+            if (next === 'tab') await page.keyboard.press('Tab');
+        } finally {
+            pause.release();
+        }
+        if (next === 'type') {
+            await expect(found.locator('.work-main')).toHaveCount(1);
+            await expect(found).toContainText('Trip 4');
+            await expect(search).toBeFocused();
+        } else if (next === 'tab') {
+            await expect(found).toContainText('1–4 / 8');
+            await expect(panel.locator('.work-head button').first()).toBeFocused();
+        } else if (next === 'fail') {
+            await expect(panel.getByRole('alert')).toBeVisible();
+            await expect(search).toBeFocused();
+        } else {
+            await expect(found).toContainText('5–8 / 8');
+            await expect(watch).toBeFocused();
+        }
+        expect(app.issues).toEqual([]);
+    });
+}
+
+for (const section of ['Projects', 'Watching'] as const) {
+    test('Back waits for all matching ' + section + ' while the first project checks its file', async ({ page }) => {
+        const doc = file('d', 'Delivery.pdf', 'Documents');
+        const projects = Array.from({ length: 5 }, (_, i) => ({
+            id: 'p' + i, name: 'Depot ' + (i + 1), updated: NOW.getTime() - i, archived: false, notes: '', next_step: '',
+            links: i === 0 ? [{ kind: 'document' as const, id: doc.id, message_id: null }] : [],
+        }));
+        const watches = projects.map(p => ({
+            kind: 'project' as const, id: p.id, seen: '', due: null, paused: false, note: '', shelved: false,
+        }));
+        const app = await desktop(page, { docs: [doc], desk: { ...empty(), projects, watches } });
+        await page.route(u => u.pathname === '/api/my-work/chats/search', r =>
+            r.fulfill({ json: { results: [], truncated: false, query: r.request().postDataJSON().text } }));
+        await openWork(page);
+        const panel = pane(page);
+        const search = panel.getByRole('searchbox');
+        await search.fill('Depot');
+        const results = panel.getByRole('region', { name: section });
+        await results.getByRole('button', { name: 'Next' }).click();
+        const target = results.getByRole('button', { name: /Depot 5/ });
+        await target.click();
+        const checking = gate();
+        const pending = gate();
+        await page.route(u => u.pathname === '/api/documents', async r => {
+            pending.release();
+            await checking.wait;
+            await r.fallback();
+        });
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await pending.wait;
+        try {
+            await page.keyboard.press('Escape');
+            await expect(search).toBeFocused();
+            await expect(results.locator('.work-main')).toHaveCount(4);
+        } finally {
+            checking.release();
+        }
+        await expect(target).toBeFocused();
+        await expect(results).toContainText('5–5 / 5');
+        expect(app.issues).toEqual([]);
+    });
+}
+
 test('a large library can find a chat beyond the first 4,000 and keep the page small', async ({ page }) => {
     const chats = Array.from({ length: 4200 }, (_, i) => chat(i, 'Estimate ' + (i + 1)));
     const docs = Array.from({ length: 1600 }, (_, i) => file('d' + i, 'Quote.pdf', 'Customers/' + i));

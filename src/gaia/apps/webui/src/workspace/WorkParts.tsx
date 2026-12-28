@@ -1,10 +1,11 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { formatSize } from '../utils/format';
 import { foldText, splitMatch } from '../utils/chatSearch';
 import { visibleName } from '../utils/calendarApproval.core';
-import { useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Check, ChevronRight, Eye, FileText, FolderPlus, MessagesSquare } from 'lucide-react';
+import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { ArrowUpRight, Check, ChevronRight, Eye, FileText, Folder, FolderPlus, MessagesSquare } from 'lucide-react';
 import type { WorkLink } from '../types/api.gen';
 import { useT } from '../i18n/useT';
 import { dateLocale, type Translate } from '../i18n/translator';
@@ -43,13 +44,38 @@ export function when(value: string | number | null, t: Translate) {
     return date.toLocaleString(dateLocale(t), { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-export function WorkList<T>({ items, children, page = 36, empty }: {
+export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, pending }: {
+    rowId?: (item: T) => string; filter?: string; pending?: boolean;
     items: T[]; children: (item: T, i: number) => ReactNode; page?: number; empty?: ReactNode;
 }) {
     const t = useT();
-    const [offset, go] = useState(0);
+    const { returnTo, remember } = useDesk();
     const list = useRef<HTMLDivElement>(null);
-    const start = Math.max(0, Math.min(offset, Math.floor((items.length - 1) / page) * page));
+    // Until transcript search settles, a title hit may still change pages.
+    const anchor = returnTo && rowId && !pending ? items.findIndex(item => rowId(item) === returnTo.id) : -1;
+    const [offset, go] = useState(0);
+    const start = anchor >= 0 ? Math.floor(anchor / page) * page
+        : Math.max(0, Math.min(offset, Math.floor((items.length - 1) / page) * page));
+    const capture = (event: MouseEvent<HTMLDivElement>) => {
+        const button = (event.target as Element).closest('button');
+        if (!rowId || !button || button.closest('.work-set') !== list.current) return;
+        const row = Array.from(event.currentTarget.children).findIndex(child => child.contains(button));
+        if (row < 0 || row >= page || start + row >= items.length) return;
+        remember({ id: rowId(items[start + row]), action: button.dataset.workAction ?? 'open', filter });
+    };
+    useLayoutEffect(() => {
+        if (!returnTo || anchor < 0) return;
+        go(start);
+        const row = list.current?.children[anchor - start];
+        if (!(row instanceof HTMLElement)) return;
+        const actions = row.matches('button') ? [row] : Array.from(row.querySelectorAll('button'));
+        const target = actions.find(el => !el.matches(':disabled') && (el.dataset.workAction ?? 'open') === returnTo.action);
+        if (!target) return;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView?.({ block: 'center' });
+        row.classList.add('work-bookmark');
+        target.addEventListener('blur', () => row.classList.remove('work-bookmark'), { once: true });
+    }, [anchor, start, returnTo]);
     const change = (delta: number) => {
         go(start + delta);
         requestAnimationFrame(() => {
@@ -59,7 +85,7 @@ export function WorkList<T>({ items, children, page = 36, empty }: {
         });
     };
     if (!items.length) return <div className="work-empty">{empty ?? t('work.empty')}</div>;
-    return <div className="work-set" ref={list}>
+    return <div className="work-set" ref={list} onClickCapture={rowId ? capture : undefined}>
         {items.slice(start, start + page).map((item, i) => children(item, start + i))}
         {items.length > page && <div className="work-pages">
             <button type="button" className="work-secondary" disabled={!start} onClick={() => change(-page)}>
@@ -106,14 +132,15 @@ export function WatchButton({ source, shelve = false, compact = false }: { sourc
     const description = compact ? sourceAction(label, source, index) : label;
     return (
         <button type="button" className={compact ? 'btn-icon' : 'work-secondary'}
-            title={description} aria-label={description} onClick={() => navigate({ view: 'watch', source, shelve })}>
+            data-work-action="watch" title={description} aria-label={description} onClick={() => navigate({ view: 'watch', source, shelve })}>
             {watched && !shelve ? <Check size={16} /> : <Eye size={16} />}
             {!compact && label}
         </button>
     );
 }
 
-export function LinkedRow({ link, detail, canAdd = false, watch = true, query, jumpTo }: {
+export function LinkedRow({ link, detail, canAdd = false, watch = true, query, jumpTo, byFolder }: {
+    byFolder?: boolean;
     link: WorkLink; detail?: string; canAdd?: boolean; watch?: boolean; query?: string;
     /** Search opens a turn. Add and watch still refer to the whole chat. */
     jumpTo?: { message_id: number; match: string };
@@ -122,6 +149,7 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true, query, j
     const { index, openChat, navigate } = useDesk();
     const available = !!titleOf(link, index);
     const doc = link.kind === 'document' ? index.docs.get(link.id) : null;
+    const folder = byFolder && doc && index.folders.get(link.id);
     return (
         <div className="work-row">
             {link.kind === 'chat' && available ? (
@@ -131,15 +159,25 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true, query, j
                 </button>
             ) : doc && readyFile(doc) ? (
                 <button className="work-main" title={visibleName(doc.filepath)}
+                    aria-description={folder ? formatSize(doc.file_size) : undefined}
                     onClick={() => navigate({ view: 'brief', file: doc.id })}>
-                    <SourceInfo link={link} detail={detail} query={query} /><ArrowUpRight size={15} />
+                    {folder ? <>
+                        <Folder className="work-folder-icon" size={17} />
+                        <span className="work-folder-name">
+                            <span className="visually-hidden">{visibleName(doc.filename)} </span>
+                            <bdi>{workHit(folder, query)}</bdi>
+                            <small aria-hidden="true"><bdi>{visibleName(doc.filename)}</bdi> · <bdi dir="ltr">{formatSize(doc.file_size)}</bdi></small>
+                        </span>
+                        <small dir="ltr" aria-hidden="true">{formatSize(doc.file_size)}</small>
+                    </> : <SourceInfo link={link} detail={detail} query={query} />}
+                    <ArrowUpRight size={15} />
                 </button>
             ) : (
                 <span className="work-main" title={doc ? visibleName(doc.filepath) : undefined}>
                     <SourceInfo link={link} detail={detail} query={query} />
                 </span>
             )}
-            {available && canAdd && <button type="button" className="btn-icon" title={t('work.add')}
+            {available && canAdd && <button type="button" className="btn-icon" data-work-action="add" title={t('work.add')}
                 aria-label={sourceAction(t('work.add'), link, index)}
                 onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={16} /></button>}
             {available && watch && <WatchButton source={link} compact />}

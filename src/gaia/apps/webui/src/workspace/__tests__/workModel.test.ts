@@ -14,7 +14,7 @@ import { matches, matchTerms } from '../WorkParts';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
 import {
-    DAY, changedLink, changedLinks, completedKey, engineeringPrint, folderOf, observed, readyFollowUps, searchableProject, searchableWatch, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
+    DAY, changedLink, changedLinks, completedKey, engineeringPrint, folderOf, fileGroup, observed, readyFollowUps, searchableProject, searchableWatch, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
     type Activity, type Source, type Sources,
 } from '../workModel';
 
@@ -268,6 +268,20 @@ describe('shared-file groups', () => {
         expect(ideas.find((s) => s.kind === 'group')).toMatchObject({ id: 'east', count: 2 });
         expect(ideas.find((s) => s.id === 'west')?.detail).toBe('west');
         expect(folderOf('C:\\Projects\\Acme\\review.docx')).toBe('Projects / Acme');
+    });
+
+    it('puts folders first only for identical visible names with unambiguous locations', () => {
+        const bills = [file('east'), file('west')];
+        const labels = workSources([], bills, [], []).folders;
+        expect(fileGroup(bills, labels)).toEqual({ name: 'May.pdf', print: topic('May.pdf') });
+        const invoices = bills.map(b => file(b.id, { filepath: 'C:/' + b.id + '/Invoices/May.pdf' }));
+        expect(fileGroup(invoices, workSources([], invoices, [], []).folders)?.print).toBe('invoice');
+        expect(fileGroup([invoices[0], bills[1]], labels)?.print).toBe(topic('May.pdf'));
+        expect(fileGroup([], labels)).toBeNull();
+        expect(fileGroup([bills[0]], labels)).toBeNull();
+        expect(fileGroup([bills[0], file('west', { filename: 'MAY.pdf' })], labels)).toBeNull();
+        expect(fileGroup(bills, new Map([['east', 'Invoices']]))).toBeNull();
+        expect(fileGroup(bills, new Map([['east', 'Invoices'], ['west', 'Invoices']]))).toBeNull();
     });
 
     it('disambiguates deeper equal folder suffixes and repeated titles without using private names', () => {

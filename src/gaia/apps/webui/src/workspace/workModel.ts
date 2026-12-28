@@ -135,6 +135,28 @@ export function folderOf(path: string) {
     return visibleName(path.split(/[\\/]/).slice(0, -1).filter(Boolean).slice(-2).join(' / '));
 }
 
+function parentName(path: string) {
+    const parts = path.split(/[\\/]/);
+    return parts[parts.length - 2];
+}
+
+/** Display a common filename once when all matching folders are distinct.
+ * Only visible, available results may contribute a name or illustration. */
+export function fileGroup(hits: readonly Document[], folders: ReadonlyMap<string, string>) {
+    if (hits.length < 2 || !hits[0].filename) return null;
+    const first = hits[0];
+    const labels = new Set<string>();
+    let parent = parentName(first.filepath);
+    for (const hit of hits) {
+        const folder = folders.get(hit.id);
+        if (!folder || hit.filename !== first.filename || labels.has(folder)) return null;
+        labels.add(folder);
+        if (parent && parentName(hit.filepath) !== parent) parent = '';
+    }
+    // A common Invoices folder is evidence. One customer's folder alone isn't.
+    return { name: visibleName(first.filename), print: parent ? filePrint(first) : topic(first.filename) };
+}
+
 /** Use the shortest parent suffix that distinguishes repeated filenames,
  * including two customers whose files are both under "Invoices". */
 export function duplicateFolders(docs: Iterable<Document>) {
@@ -274,8 +296,7 @@ export function filePrint(doc: { filename: string; filepath: string }): Print {
     if (subject !== 'document-brief' && subject !== 'conversation') return subject;
     // A generic May.pdf can be an invoice when its folder says so. Don't
     // infer from arbitrary ancestors such as a user's home directory.
-    const parts = doc.filepath.split(/[\\/]/);
-    const folder = parts[parts.length - 2];
+    const folder = parentName(doc.filepath);
     const context = folder && topic(folder);
     return context && context !== 'conversation' ? context : subject;
 }

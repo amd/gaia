@@ -52,7 +52,7 @@ export function Projects({ archived = false }: { archived?: boolean }) {
         {!archived && !!away.size && <Forward title={t('work.away')} detail={t('work.awayHelp')}
             go={() => navigate({ view: 'list', tab: 'watching' })} />}
         <div className="work-folders">
-            <WorkList items={projects} page={18} empty={query ? undefined :
+            <WorkList items={projects} rowId={p => 'project:' + p.id} key={query} page={18} empty={query ? undefined :
                 archived ? t('work.archiveEmpty') : <>{t('work.projectsEmpty')}</>}>
                 {(p) => <button key={p.id} className="work-folder" data-tone={tone(p.id)}
                     onClick={() => navigate({ view: 'project', id: p.id })}>
@@ -156,7 +156,7 @@ export function ProjectBook({ id }: { id: string }) {
                 <h3>{t('work.sources')}</h3>
                 {error && <button className="work-secondary" onClick={retry}>{t('work.reload')}</button>}
                 {loaded && excerpts.size < exchanges.length && <p role="status">{t('work.missingAnswers')}</p>}
-                <WorkList items={p.links} page={12} empty={t('work.noLinks')}>
+                <WorkList items={p.links} rowId={linkKey} page={12} empty={t('work.noLinks')}>
                     {(l) => <LinkedRow key={linkKey(l)} link={l} watch={!p.archived} detail={excerpts.get(linkKey(l))} />}
                 </WorkList>
                 {(wholeChats.length > 0 || exchanges.length > 0) &&
