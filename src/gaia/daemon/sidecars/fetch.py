@@ -36,11 +36,13 @@ import re
 import shutil
 import stat
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from gaia.config import gaia_agents_dir
+from gaia.daemon.paths import _replace_file
 from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
     BinaryNotFoundError,
@@ -687,14 +689,20 @@ def fetch_binary(
     data = resp.content
     sha = verify_sha256(data, entry.sha256, f"{key} ({url})")
 
-    # Write to a temp then rename so a crash mid-write never leaves a
-    # half-written "verified" binary. Clean up the temp on any failure.
-    tmp = binary_path.with_suffix(binary_path.suffix + f".download.{os.getpid()}")
+    # Write to a unique temp then rename so a crash mid-write never leaves a
+    # half-written "verified" binary. Avoid tempfile.mkstemp: on Windows Python
+    # <= 3.12 it retries a refused create up to 10,000 times (#5469).
+    tmp = binary_path.with_suffix(binary_path.suffix + f".download.{uuid.uuid4().hex}")
     try:
-        tmp.write_bytes(data)
-        os.replace(tmp, binary_path)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        _replace_file(tmp, binary_path)
     except OSError:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise
     if os.name != "nt":
         binary_path.chmod(

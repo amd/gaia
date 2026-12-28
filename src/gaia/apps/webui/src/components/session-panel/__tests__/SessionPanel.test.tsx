@@ -110,6 +110,20 @@ describe('SessionPanel', () => {
         expect(screen.getByRole('button', { name: 'Undo all' })).toBeInTheDocument();
     });
 
+    it('keeps tracked changes separate from a file later seen at the same path', async () => {
+        const { messages, files } = writtenFiles();
+        const { name, path } = files[0];
+        mocked.getOutputs.mockResolvedValue({ session_id: SID, items: [{
+            id: name, name, path, kind: 'file', detail: null, message_id: 3, created_at: null,
+            change: null, state: 'present', openable: true, revealable: true, observed_only: true,
+        }] });
+        render(<Panel messages={messages} />);
+        const list = await screen.findByRole('list', { name: 'Chat outputs and files seen during commands' });
+        await waitFor(() => expect(within(panel()).getAllByText(name)).toHaveLength(2));
+        expect(list).not.toHaveTextContent('+3');
+        expect(screen.getByRole('button', { name: 'Review changes' })).toBeInTheDocument();
+    });
+
     it('keeps tracked files and review available when Outputs fails', async () => {
         const { messages } = writtenFiles();
         mocked.getOutputs.mockRejectedValueOnce(new Error('read failed'));
