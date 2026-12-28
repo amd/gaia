@@ -264,8 +264,10 @@ browser tool result says which browser answered.
   prompt, even on a page on this PC. Pressing Enter or Space, or typing and
   pressing Enter, asks the same way on a page that shows such a button.
 - **The prompt names what GAIA will press.** It reads like *Click the button
-  "Open the gate" on http://localhost:5173*. The words in quotes are the page's
-  own name for the button, so check the site after them. If GAIA can't tell
+  "Open the gate" on http://localhost:5173*. When several buttons share a name,
+  it adds the words beside the one GAIA picked, like *Click the button "Add to
+  cart" in "Desk lamp $20"*. The words in quotes come from the page, so check
+  the site after them. If GAIA can't tell
   what it would press, or the page has changed since it looked, the prompt says so.
 - **GAIA doesn't send the same thing twice.** After a press that sent
   something, such as an order, it won't press the same button again while the
