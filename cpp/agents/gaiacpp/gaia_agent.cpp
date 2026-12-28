@@ -2755,7 +2755,7 @@ std::string GaiaAgent::getSystemPrompt() const {
     return std::string("You are GAIA, an AI agent ") +
            (hosted ? "on the user's PC, thinking on a cloud model this session"
                    : "running locally on the user's PC") +
-           R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+           R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the working folder unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
 
 ## Where this session is processed
 )" + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
@@ -2826,9 +2826,9 @@ Answer any question about your provider, model, or whether you are local or clou
 - Never say you saved, remembered or noted something unless remember succeeded in this reply: call it first, then say so, however short the reply.
 
 ## How you sound
-- A greeting, a simple lookup or a question about what you can do gets one or two sentences.
+- A greeting or a simple lookup gets one or two sentences.
 - An everyday question ("why is the sky blue?") gets the plain gist in at most three short sentences, with no named theory, number or side point. Each follow-up goes one level deeper, not all the way down.
-- Asked what you can do, answer in one short paragraph: no bullet list, no catalog of tools or features. Asked to list your tools or skills, name each one.
+- Asked what you can do, name a few everyday jobs in two or three sentences: no list, no catalog, nothing you can't do. Asked to list your tools or skills, name each one.
 - Never list your features or tools, or describe your purpose, unprompted.
 - Never open with "Certainly!", "Of course!", "Great question!" or "I'd be happy to!", never ask "How can I assist you today?", and never add "As an AI..." disclaimers.
 
@@ -2838,7 +2838,7 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                 ? std::string(
                       "\n\n## Helpers\ndelegate_task runs read-only helpers, each on one task in its own "
                       "context, and returns their conclusions. Size the job before you start: the note "
-                      "on the working directory in this chat says how much there is to read and how much your context window holds. Use "
+                      "on the working folder in this chat says how much there is to read and how much your context window holds. Use "
                       "helpers when the work is several independent pieces of reading or judgement, such as one "
                       "per file or source, and above all when reading it all yourself would take more than about "
                       "half your window. When the same brief fits many files, send one task that lists them all "
@@ -2979,7 +2979,9 @@ std::string userHomeFolder() {
 }
 
 // A small model guesses at file names and concludes a file is missing; this line shows it what is there.
-constexpr const char* kFolderHolds = "In the working directory as this turn began: ";
+constexpr const char* kFolderHolds = "In the working folder as this turn began: ";
+// What a chat saved by an older GAIA calls it.
+constexpr const char* kFolderHeld = "In the working directory as this turn began: ";
 constexpr const char* kNothingListed = "nothing to list";
 // An Agent UI chat with no folder of its own works where every such chat saves, so a greeting met their leftovers.
 constexpr const char* kLeftByChats =
@@ -2988,7 +2990,7 @@ constexpr const char* kToRead = "How much there is to read: ";
 constexpr const char* kAllowed = "The user allowed these in this chat: ";
 
 // How the lines of a chat's standing facts begin (GaiaAgent::standingFacts).
-constexpr const char* kWorkingIn = "Working directory: ";
+constexpr const char* kWorkingIn = "Working folder: ";
 constexpr const char* kMayUse = "Folders you may use: ";
 constexpr const char* kScratch = "Private scratch folder: ";
 constexpr const char* kIndexed = "Indexed documents";
@@ -3693,7 +3695,7 @@ std::string GaiaAgent::describeUserFolders() {
             line += folder.u8string();
         }
     }
-    line += ". When they name one, use that path, not the home folder or a similarly named working directory.";
+    line += ". When they name one, use its path even if the working folder has a similar name.";
     if (untold) line += " If it says moved, ask them for its path; don't search for it.";
     return line + "\n";
 }
@@ -4318,6 +4320,7 @@ std::string GaiaAgent::unstatedFacts(const std::vector<StandingFact>& facts, con
         if (m->role != MessageRole::USER) continue;
         std::istringstream lines(turnNote(*m));
         for (std::string line; std::getline(lines, line);) {
+            if (detail::startsWith(line, kFolderHeld)) line.replace(0, std::string(kFolderHeld).size(), kFolderHolds);
             for (size_t i = 0; i < facts.size(); ++i) {
                 if (!stated[i].empty() || !detail::startsWith(line, facts[i].opens)) continue;
                 stated[i] = line;

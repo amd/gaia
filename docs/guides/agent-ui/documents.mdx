@@ -31,6 +31,10 @@ Drag files into the chat, or attach them with **+** in the message box, and ask 
 | **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |
 | **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |
 
+GAIA searches the title and readable text of a saved HTML page, including table rows.
+If JavaScript fills in the page and GAIA finds no readable text, open it in a
+browser, print it to PDF and attach the PDF instead.
+
 In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide
 the values of settings whose names end in a word such as `password`, `secret`,
 `token` or `credential`, or in a key such as `api_key` or `private_key`, before it

@@ -93,7 +93,8 @@ GAIA_API std::vector<std::string> splitIntoSentences(const std::string& text);
 /// Extract text from a file, dispatching on its extension.
 ///
 /// Supported: plain text (.txt, .log, .rst), Markdown (.md, .markdown),
-/// and source/markup/config files (see supportedExtensions()).
+/// and source/markup/config files (see supportedExtensions()). A web page (.html,
+/// .htm, .xhtml) is reduced to its readable text; extractPlainTextFile keeps its markup.
 ///
 /// **Out of scope: PDF, DOCX, XLSX, PPTX.** Those need a document-parsing
 /// backend of PDFium's weight, which the native coding-agent target does not
