@@ -125,7 +125,10 @@ def temporary_directory(prefix: str):
     try:
         yield folder.name
     finally:
-        for pause in (0, 0.1, 0.4, 1.0):
+        # On a busy Windows host an exited preview can keep a file locked
+        # for several seconds. Try immediately, then spend at most 6.5 s
+        # waiting for handles, within the worker's 8 s shutdown allowance.
+        for pause in (0, 0.1, 0.4, 1.0, 2.0, 3.0):
             if pause:
                 time.sleep(pause)
             try:

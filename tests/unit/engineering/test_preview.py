@@ -417,15 +417,16 @@ def test_shutdown_waits_for_cleanup_and_warns_on_overrun(source, monkeypatch, ca
     assert view.status() is None
 
 
-@pytest.mark.parametrize("locked", [False, True])
+@pytest.mark.parametrize("held_for", [0.05, 2.5, float("inf")])
 def test_preview_retries_cleanup_and_reports_files_left_after_stop(
-    source, monkeypatch, caplog, locked
+    source, monkeypatch, caplog, held_for
 ):
     repairs, _ = source
     view = preview.Preview(lambda path: "unused")
     original = isolation.tempfile.TemporaryDirectory
     attempts = []
     folders = []
+    pauses = []
 
     def directory(prefix):
         folder = original(prefix=prefix)
@@ -435,7 +436,7 @@ def test_preview_retries_cleanup_and_reports_files_left_after_stop(
 
         def cleanup():
             attempts.append(True)
-            if locked or len(attempts) == 1:
+            if sum(pauses) < held_for:
                 raise PermissionError(errno.EACCES, "private-0147")
             folder.cleanup()
 
@@ -448,13 +449,15 @@ def test_preview_retries_cleanup_and_reports_files_left_after_stop(
     monkeypatch.setattr(
         isolation, "tempfile", SimpleNamespace(TemporaryDirectory=directory)
     )
+    monkeypatch.setattr(isolation, "time", SimpleNamespace(sleep=pauses.append))
     monkeypatch.setattr(view, "_serve", hold)
     try:
         view.start(repairs, KEY, REVISION)
         until(view, "ready")
         view.stop(wait=True)
-        assert len(attempts) == (4 if locked else 2)
-        if locked:
+        assert 1 < len(attempts) <= 6
+        assert 0 < sum(pauses) < 8
+        if held_for == float("inf"):
             assert view.status() == dict(
                 fix_id=KEY, revision=REVISION, status="failed", stage="cleanup"
             )
