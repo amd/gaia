@@ -603,7 +603,16 @@ json GaiaAgent::delegateTasks(const json& args) {
         } else {
             return refusal(where + " must be {\"task\": \"...\"} with the brief as text.");
         }
-        if (detail::trim(t.text).empty()) return refusal(where + " has no text. Say what the helper should find.");
+        const std::string brief = detail::trim(t.text);
+        if (brief.empty()) return refusal(where + " has no text. Say what the helper should find.");
+        // A bare word like "noop" costs a full helper run. Apply this heuristic only to ASCII
+        // letters. A complete Chinese or Japanese request can have no spaces at all.
+        const auto letter = [](unsigned char c) { return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'); };
+        if (t.paths.empty() && brief.size() < 20 && std::all_of(brief.begin(), brief.end(), letter)) {
+            return refusal(where + " (\"" + brief +
+                           "\") is not a brief. Say what the helper should find and list any files in \"paths\", "
+                           "or carry on without a helper.");
+        }
         tasks.push_back(std::move(t));
     }
 
