@@ -9,13 +9,50 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 from gaia import developer_mode
+from gaia.engineering.isolation import isolated_profile
 from gaia.env import child_env, without_git_overrides
 from gaia.gaiacpp_client import find_gaiacpp
 from gaia.gaiacpp_client.errors import GaiacppNotFoundError
 from gaia.llm import cloud_keys, local_only
 from gaia.utils.terminal import windows_hidden_popen_kwargs
+
+UPGRADE = "Update gaiacpp to a build with managed repairs or set GAIA_GAIACPP_PATH."
+
+
+@lru_cache(maxsize=4)
+def _probe(binary: str, modified: int, size: int) -> bool:
+    """The native parser rejects an unknown switch before it sees --version."""
+    with isolated_profile() as env:
+        result = subprocess.run(
+            [binary, "--repair-worktree", "--version"],
+            env=env,
+            cwd=env["HOME"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=8,
+            check=False,
+            **windows_hidden_popen_kwargs(),
+        )
+    return result.returncode == 0 and result.stdout.startswith(b"gaiacpp ")
+
+
+def _capable(binary):
+    try:
+        info = Path(binary).stat()
+        return _probe(str(binary), info.st_mtime_ns, info.st_size)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def repair_binary():
+    binary = find_gaiacpp()
+    if not _capable(binary):
+        raise RuntimeError(UPGRADE)
+    return binary
 
 
 def fireworks_key() -> str:
@@ -102,34 +139,35 @@ def readiness(*, check_github: bool = False) -> dict:
     """Only an explicit check contacts GitHub. Never return account or key data."""
     git = shutil.which("git") is not None
     gh = shutil.which("gh") is not None
-    actions = []
+    actions = {}
     if not git:
-        actions.append("Install Git and put git on PATH.")
+        actions["git"] = "Install Git and put git on PATH."
     if not developer_mode.interpreter():
-        actions.append(
+        actions["python"] = (
             "Select a GAIA Python environment with pytest using GAIA_ENGINEERING_PYTHON for tests and preview."
         )
     if not shutil.which("node") or not shutil.which("npm"):
-        actions.append("Install Node.js and npm for Agent UI tests and preview.")
+        actions["node"] = "Install Node.js and npm for Agent UI tests and preview."
     if not shutil.which("cmake"):
-        actions.append("Install CMake and a C++ toolchain for native repairs.")
+        actions["cmake"] = "Install CMake and a C++ toolchain for native repairs."
     try:
-        find_gaiacpp()
-        native = True
+        native = _capable(find_gaiacpp())
+        if not native:
+            actions["upgrade"] = UPGRADE
     except GaiacppNotFoundError:
         native = False
-        actions.append("Install gaiacpp with gaia init or set GAIA_GAIACPP_PATH.")
+        actions["native"] = "Install gaiacpp with gaia init or set GAIA_GAIACPP_PATH."
     cloud = not local_only.cloud_blocked()
     fireworks = cloud and bool(
         cloud_keys.env_key("fireworks") or cloud_keys.recall_key("fireworks")
     )
     if not cloud:
-        actions.append("Local only blocks cloud repairs.")
+        actions["policy"] = "Local only blocks cloud repairs."
     elif not fireworks:
-        actions.append("Connect Fireworks in Settings or set FIREWORKS_API_KEY.")
+        actions["fireworks"] = "Connect Fireworks in Settings or set FIREWORKS_API_KEY."
     signed_in = fork = None
     if not gh:
-        actions.append("Install GitHub CLI and run gh auth login to publish.")
+        actions["gh"] = "Install GitHub CLI and run gh auth login to publish."
     elif check_github and cloud:
         signed_in = fork = False
         try:
@@ -137,8 +175,13 @@ def readiness(*, check_github: bool = False) -> dict:
             signed_in = True
             owner.require_fork()
             fork = True
-        except RuntimeError as exc:
-            actions.append(str(exc))
+        except (RuntimeError, ValueError, OSError):
+            if signed_in:
+                actions["fork"] = (
+                    "Check your connection and create a writable fork of amd/gaia named gaia."
+                )
+            else:
+                actions["auth"] = "Run gh auth status and check your connection."
     return {
         "git": git,
         "gaiacpp": native,
@@ -148,5 +191,6 @@ def readiness(*, check_github: bool = False) -> dict:
         "writable_fork": fork,
         "repair_prerequisites": git and native and fireworks,
         "publication_prerequisites": git and gh and cloud and fork,
-        "actions": actions,
+        "actions": list(actions.values()),
+        "missing": list(actions),
     }

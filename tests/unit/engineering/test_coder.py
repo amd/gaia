@@ -31,7 +31,7 @@ def _private_config(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_PRIVATE_TOKEN", "private-value")
     monkeypatch.setenv("GH_TOKEN", "private-value")
     monkeypatch.setenv("GAIA_BASE_URL", "private-value")
-    monkeypatch.setattr(coder, "find_gaiacpp", lambda: Path("/bin/gaiacpp"))
+    monkeypatch.setattr(coder.preflight, "repair_binary", lambda: Path("/bin/gaiacpp"))
     monkeypatch.setattr(coder.preflight, "fireworks_key", lambda: "fireworks-test")
 
 

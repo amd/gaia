@@ -20,7 +20,7 @@ const id = 'f'.repeat(32);
 const revision = 'c'.repeat(40);
 const ready = {
     git: true, gh: true, gaiacpp: true, fireworks_configured: true, github_signed_in: null,
-    writable_fork: null, repair_prerequisites: true, actions: [],
+    writable_fork: null, repair_prerequisites: true, missing: [],
 };
 const finding = { code: 'inbox/duplicate', task: 'Use two synthetic messages.', count: 2 };
 const fix: Fix = { fix_id: id, revision, coder: 'gaia', finding: finding.code, status: 'verified' };
@@ -96,9 +96,10 @@ describe('Local repair controls', () => {
     });
 
     it('shows missing prerequisites and leaves automatic repairs off', async () => {
-        data.readiness = { ...ready, git: false, repair_prerequisites: false, actions: ['Install Git.'] };
+        data.readiness = { ...ready, git: false, repair_prerequisites: false, missing: ['git', 'upgrade'] };
         render(<DeveloperWorkspace native />);
-        expect(await screen.findByText('Install Git.')).toBeInTheDocument();
+        expect(await screen.findByText('Install Git and add it to PATH.')).toBeInTheDocument();
+        expect(screen.getByText(/Update gaiacpp/)).toBeInTheDocument();
         expect(button('Propose a fix')).toBeDisabled();
         expect(screen.getByRole('checkbox', { name: /Propose fixes/ })).toBeDisabled();
         await panel(/Self-test/);

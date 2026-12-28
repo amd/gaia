@@ -16,9 +16,44 @@ from gaia.engineering import preflight
 def isolated(monkeypatch):
     monkeypatch.setattr(preflight.shutil, "which", lambda command: command)
     monkeypatch.setattr(preflight, "find_gaiacpp", lambda: "gaiacpp")
+    monkeypatch.setattr(preflight, "_capable", lambda binary: True)
     monkeypatch.setattr(preflight.local_only, "cloud_blocked", lambda: False)
     monkeypatch.setattr(preflight.cloud_keys, "env_key", lambda _: "private-credential")
     monkeypatch.setattr(preflight.cloud_keys, "recall_key", lambda _: None)
+
+
+def test_a_legacy_binary_is_blocked_before_checkout(monkeypatch, tmp_path):
+    from gaia.engineering import coder
+
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    monkeypatch.setattr(preflight, "_capable", lambda binary: False)
+    info = preflight.readiness()
+    assert not info["gaiacpp"] and not info["repair_prerequisites"]
+    assert "upgrade" in info["missing"]
+    with pytest.raises(RuntimeError, match="Update gaiacpp"):
+        coder.start_fix(
+            "input validation",
+            coder="gaia",
+            model=developer_mode.RECOMMENDED_MODEL,
+            repo=tmp_path,
+            worktrees_dir=tmp_path / "test",
+        )
+    assert not (tmp_path / "test").exists()
+
+
+@pytest.mark.parametrize("code, expected", [(0, True), (2, False)])
+def test_native_probe_has_no_model_or_user_context(code, expected, monkeypatch):
+    monkeypatch.setenv("FIREWORKS_API_KEY", "private-credential")
+
+    def run(cmd, **args):
+        assert cmd == ["synthetic", "--repair-worktree", "--version"]
+        assert args["stdin"] is subprocess.DEVNULL
+        assert args["env"]["GAIA_DEVELOPER_MODE"] == "0"
+        assert "FIREWORKS_API_KEY" not in args["env"]
+        return SimpleNamespace(returncode=code, stdout=b"gaiacpp 1")
+
+    monkeypatch.setattr(preflight.subprocess, "run", run)
+    assert preflight._probe("synthetic", code, 1) is expected
 
 
 def test_github_is_opt_in_and_only_returns_readiness(monkeypatch):

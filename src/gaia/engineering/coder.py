@@ -21,7 +21,6 @@ from gaia.engineering.repository import Repository
 from gaia.engineering.service import EngineeringService
 from gaia.env import child_env
 from gaia.frozen import is_frozen
-from gaia.gaiacpp_client import find_gaiacpp
 from gaia.llm.local_only import CloudDisabledError, assert_provider_permitted
 from gaia.utils import process_tree
 from gaia.utils.terminal import windows_hidden_popen_kwargs
@@ -153,14 +152,13 @@ def brief(problem: str) -> str:
 def gaia_command(model: str, time_limit_s: int) -> List[str]:
     if not developer_mode.is_developer_model(model):
         raise CoderError(
-            f"GAIA fixes its own code only on {developer_mode.REQUIRED_MODEL_LABEL}, "
-            f"and {model} is not one. Use --model "
+            f"GAIA fixes its own code only on {developer_mode.REQUIRED_MODEL_LABEL}. Use --model "
             f"{developer_mode.RECOMMENDED_MODEL}, or --coder {CLAUDE_CODE}."
         )
     # The developer models are cloud models; refuse before a worktree exists.
     assert_provider_permitted("Fireworks")
     return [
-        str(find_gaiacpp()),
+        str(preflight.repair_binary()),
         "-p",
         "--repair-worktree",
         "--provider",

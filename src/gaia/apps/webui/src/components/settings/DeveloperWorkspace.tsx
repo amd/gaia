@@ -58,8 +58,8 @@ function Requirements({ info, check, busy }: { info: Readiness; check: () => voi
             </div>
             <button className="link-btn" type="button" disabled={busy} onClick={check}>{t('settings.repair.doctor')}</button>
         </div>
-        {info.actions?.length > 0 && <ul className="repair-actions">
-            {info.actions.map(action => <li key={action} dir="auto">{action}</li>)}
+        {!!info.missing?.length && <ul className="repair-actions">
+            {info.missing.map(key => <li key={key}>{t(`settings.repair.need.${key}`)}</li>)}
         </ul>}
     </>;
 }

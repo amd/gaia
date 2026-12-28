@@ -27,7 +27,8 @@ export type Submission = Patch & {
 };
 export type Readiness = {
     git: boolean; gaiacpp: boolean; fireworks_configured: boolean; gh: boolean; github_signed_in: boolean | null;
-    writable_fork: boolean | null; repair_prerequisites: boolean; publication_prerequisites?: boolean; actions: string[];
+    writable_fork: boolean | null; repair_prerequisites: boolean; publication_prerequisites?: boolean | null;
+    missing?: ('git' | 'python' | 'node' | 'cmake' | 'upgrade' | 'native' | 'policy' | 'fireworks' | 'gh' | 'auth' | 'fork')[];
 };
 export type Workspace = {
     readiness: Readiness; findings: Finding[]; repairs: Fix[]; self_tests: Run[];
