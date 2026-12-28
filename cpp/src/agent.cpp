@@ -5198,6 +5198,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A cancel ends a shell command a tool is running, not only the next step.
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
+    turnStopReason_.clear();
     turnStep_ = 0;
     turnLlmRetries_ = 0;
     turnRateLimited_ = 0;
@@ -6697,9 +6698,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                      : droppedBy.empty() && !serverStopped ? "LLM error: " + llmError
                                                                            : llmFailure());
             }
+            emptyStream = dynamic_cast<const EmptyLlmReply*>(&e) != nullptr;
             if (closing) {
                 connectionLost = serverStopped || relayedFault(e) != nullptr || engineDied(e);
-                emptyStream = dynamic_cast<const EmptyLlmReply*>(&e) != nullptr;
                 stopReason = "error";
                 break;
             }
@@ -7322,7 +7323,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const auto left = turnTimeLeft(true);
         return !left || *left > std::chrono::steady_clock::duration::zero();
     };
-    if (finalAnswer.empty() && (stopReason == "empty" || emptyStream || stopReason == "loop") &&
+    if (finalAnswer.empty() && (stopReason == "empty" || (emptyStream && !failed) || stopReason == "loop") &&
         stepsTaken < stepsLimit && cfg.useNativeToolCalls() && !stopRequested() && timeToSave()) {
         unsaved = writableOutputs();
     }
@@ -7842,6 +7843,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Any other ending (cancelled, error, a stop) never answered the events this turn took.
     const std::string status = result["status"].get<std::string>();
     eventTurn.answered = status == "success" || (status == "incomplete" && !result.contains("stop_reason"));
+    if (!stopped && !budgetStopped && !turnRateLimited_ && endedBy != "budget" && endedBy != "limit") {
+        turnStopReason_ = emptyStream ? "empty" : stopReason;
+    }
     return result;
 }
 

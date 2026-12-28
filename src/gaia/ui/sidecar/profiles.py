@@ -387,6 +387,7 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "open_engineering_app",
         "revoke_engineering_context",
         "start_gaia_fix",
+        "start_gaia_self_test",
         "notify_desktop",
         "bookmark",
     }
@@ -500,6 +501,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "open_engineering_app": "Opening the coding app",
     "revoke_engineering_context": "Revoking access to the snapshot",
     "start_gaia_fix": "Starting a GAIA fix",
+    "start_gaia_self_test": "Running GAIA self-tests",
     "engineering_status": "Checking the engineering handoff",
     "gaia_fix_status": "Checking the GAIA fix",
     "notify_desktop": "Sending a notification",

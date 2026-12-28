@@ -2807,6 +2807,9 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             }
 
             const std::string filename = entryPath.filename().u8string();
+            // In a linked worktree .git is a text file containing the host's absolute path.
+            // Treat it like the .git directory the walker already excludes.
+            if (detail::lowerAscii(filename) == ".git") continue;
             bool nameMatches;
             if (pathPattern) {
                 std::error_code relEc;

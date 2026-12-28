@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Mapping, Optional, Tuple
 
 ENV_VAR = "GAIA_DEVELOPER_MODE"
+SAVED_LAUNCH = "GAIA_DEVELOPER_MODE_FROM_SETTINGS"
 CONFIG_KEY = "developer_mode"
 
 #: Lemonade's prefix for a model Fireworks serves.
@@ -39,6 +40,11 @@ _FIREWORKS_PATH = "accounts/fireworks/models/"
 DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash-1214"})
 #: What the apps offer to switch to for developer mode, not the Cloud default.
 RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash-1214"
+# Ultra-fast serves the same evaluated Flash model on a separate route.
+# Keep the normal chat selection independent of the coding worker.
+ULTRAFAST_MODEL = (
+    "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+)
 REQUIRED_MODEL_LABEL = "DeepSeek on Fireworks"
 
 #: Why developer mode is not running, for the apps to word.
@@ -55,23 +61,31 @@ DEFAULT_CODER = CODER_GAIA
 CODER_MODEL_CONFIG_KEY = "developer_coder_model"
 #: Models offered for it: only those with a ``gaia-fixes`` result that clears
 #: the bar in ``docs/plans/developer-mode.mdx``. Full Lemonade ids.
-CODER_MODELS = ("fireworks.deepseek-v4p1-flash-1214",)
+CODER_MODELS = (ULTRAFAST_MODEL, RECOMMENDED_MODEL)
 
 
-def is_developer_model(model_id: Optional[str]) -> bool:
-    """True for a model in ``DEVELOPER_MODELS``, in either id spelling.
+def developer_path(model_id: Optional[str]) -> Optional[str]:
+    """Resolve a supported id to the exact native Fireworks model or router path.
 
     Lemonade lists ``fireworks.deepseek-v4p1-flash-1214`` and also accepts
     ``fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214``. Another
-    account's deployment of the same name is a different model.
+    account's deployment of the same name is a different model. The router
+    must match in full and is never inferred from a suffix.
     """
     name = (model_id or "").strip().lower()
+    if name == ULTRAFAST_MODEL:
+        return name[len(_PROVIDER_PREFIX) :]
     if not name.startswith(_PROVIDER_PREFIX):
-        return False
+        return None
     name = name[len(_PROVIDER_PREFIX) :]
     if name.startswith(_FIREWORKS_PATH):
         name = name[len(_FIREWORKS_PATH) :]
-    return name in DEVELOPER_MODELS
+    return _FIREWORKS_PATH + name if name in DEVELOPER_MODELS else None
+
+
+def is_developer_model(model_id: Optional[str]) -> bool:
+    """True only for a supported Fireworks model or its exact Ultra-fast route."""
+    return developer_path(model_id) is not None
 
 
 def env_override(environ: Optional[Mapping[str, str]] = None) -> Optional[bool]:
@@ -84,7 +98,7 @@ def env_override(environ: Optional[Mapping[str, str]] = None) -> Optional[bool]:
     if value.strip() == "0":
         return False
     raise ValueError(
-        f"{ENV_VAR} must be 1 (on) or 0 (off), got {value!r}. Unset it to use the "
+        f"{ENV_VAR} must be 1 (on) or 0 (off). Unset it to use the "
         "Developer mode switch in Settings."
     )
 
@@ -92,11 +106,28 @@ def env_override(environ: Optional[Mapping[str, str]] = None) -> Optional[bool]:
 def requested(environ: Optional[Mapping[str, str]] = None) -> Tuple[bool, bool]:
     """``(asked for, locked)``; locked means the environment decided it."""
     override = env_override(environ)
-    if override is not None:
+    # Native children need ENV_VAR to register tools. A launch from Settings
+    # must still notice a later opt-out before serving another request.
+    inherited = environ is None and os.environ.get(SAVED_LAUNCH) == "1"
+    if override is not None and not (inherited and override):
         return override, True
     from gaia.config import GaiaConfig
 
-    return bool(GaiaConfig.load().developer_mode), False
+    saved = GaiaConfig.load().developer_mode
+    if not isinstance(saved, bool):
+        raise ValueError(
+            "developer_mode must be true or false. Run `gaia config set developer_mode false`."
+        )
+    return saved, False
+
+
+def require(*, explicit: bool = False) -> None:
+    """A launch locked off stays off, including for nested engineering commands."""
+    if env_override() is False or not (explicit or is_requested()):
+        raise PermissionError(
+            "This action needs developer mode. Turn it on in Settings › Developer "
+            "or pass --developer-mode. Unset GAIA_DEVELOPER_MODE=0 if locked off."
+        )
 
 
 def is_requested() -> bool:
@@ -117,19 +148,23 @@ def interpreter() -> Optional[str]:
 
 def launch_env() -> dict[str, str]:
     """Carry the saved switch through to this native session."""
-    if not is_requested():
+    enabled, locked = requested()
+    if not enabled:
         return {}
     python = interpreter()
     if python is None:
         return {}
-    return {ENV_VAR: "1", "GAIA_ENGINEERING_PYTHON": python}
+    env = {ENV_VAR: "1", "GAIA_ENGINEERING_PYTHON": python}
+    if not locked:
+        env[SAVED_LAUNCH] = "1"
+    return env
 
 
 def check_coder(name: object) -> str:
     """*name* when it is a coder GAIA can run, else a ValueError naming them."""
     if name not in CODERS:
         raise ValueError(
-            f"{CODER_CONFIG_KEY} must be one of {', '.join(CODERS)}, got {name!r}. "
+            f"{CODER_CONFIG_KEY} must be one of {', '.join(CODERS)}. "
             "Choose one in Settings › Advanced, or with "
             f"`gaia config set {CODER_CONFIG_KEY} {DEFAULT_CODER}`."
         )
@@ -147,19 +182,19 @@ def check_coder_model(model_id: object) -> str:
     """*model_id* when GAIA may fix on it, else a ValueError naming the choices."""
     if model_id not in CODER_MODELS:
         raise ValueError(
-            f"{CODER_MODEL_CONFIG_KEY} must be one of {', '.join(CODER_MODELS)}, "
-            f"got {model_id!r}. Choose one in Settings › Advanced, or with "
-            f"`gaia config set {CODER_MODEL_CONFIG_KEY} {RECOMMENDED_MODEL}`."
+            f"{CODER_MODEL_CONFIG_KEY} must be one of {', '.join(CODER_MODELS)}. "
+            "Choose one in Settings › Advanced, or with "
+            f"`gaia config set {CODER_MODEL_CONFIG_KEY} {ULTRAFAST_MODEL}`."
         )
     return str(model_id)
 
 
 def saved_coder_model() -> str:
-    """The model GAIA fixes on; ``RECOMMENDED_MODEL`` when none was chosen."""
+    """Use the user's saved coding route, with Ultra-fast for new setups."""
     from gaia.config import GaiaConfig
 
     chosen = GaiaConfig.load().developer_coder_model
-    return RECOMMENDED_MODEL if chosen is None else check_coder_model(chosen)
+    return ULTRAFAST_MODEL if chosen is None else check_coder_model(chosen)
 
 
 @dataclass(frozen=True)

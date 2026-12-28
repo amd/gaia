@@ -9,14 +9,22 @@ import os
 import sys
 from pathlib import Path
 
+from gaia import developer_mode as mode
+from gaia.engineering.findings import Finding
 from gaia.engineering.handoff import ENGINEERING_TOKEN_ENV_VAR
 from gaia.engineering.service import EngineeringService
+from gaia.engineering.store import is_json_integer
 
 
 def create_engineering_mcp(
     root: Path | None, backend: str, token: str, *, developer_mode: bool = False
 ):
-    service = EngineeringService(root, developer_mode=developer_mode)
+    if not developer_mode:
+        raise PermissionError(
+            "Engineering is only available in developer mode. Pass --developer-mode."
+        )
+    mode.require()
+    service = EngineeringService(root, developer_mode=True)
     service.authenticate(backend, token)
     # Imported after the refusal checks above, so a refused launch says why
     # even where the optional `mcp` package is not installed.
@@ -24,9 +32,45 @@ def create_engineering_mcp(
     from mcp.server.mcpserver.exceptions import ToolError
 
     server = MCPServer(name="gaia-engineering")
+    allowed = frozenset(item.task() for item in Finding.catalog())
 
     def authorize():
+        mode.require()
         service.authenticate(backend, token)
+
+    def snapshot(job_id, after_seq=0):
+        # Older pairing files may still point to free-form jobs. Never send
+        # those, or saved machine paths and app reports, through this bridge.
+        context = service.store.context(job_id, backend, after_seq)
+        try:
+            Finding.from_code(context["summary"])
+        except ValueError as exc:
+            raise PermissionError("Create a new synthetic handoff in GAIA") from exc
+        # Send only a generated sequence and the exact approved template.
+        # Local timestamps, hashes and any future evidence fields stay local.
+        evidence = []
+        for seq, item in enumerate(context["evidence"], after_seq + 1):
+            text = item.get("text")
+            if (
+                not is_json_integer(item.get("seq"))
+                or item["seq"] != seq
+                or not isinstance(text, str)
+                or text not in allowed
+            ):
+                raise PermissionError("Create a new synthetic handoff in GAIA")
+            evidence.append({"id": str(seq), "seq": seq, "text": text})
+        context["evidence"] = evidence
+        return {
+            key: context[key]
+            for key in (
+                "id",
+                "revision",
+                "summary",
+                "evidence",
+                "next_seq",
+                "code_approved",
+            )
+        }
 
     def run(call):
         """Check the pairing, then run *call*, keeping a refusal's reason visible.
@@ -59,14 +103,14 @@ def create_engineering_mcp(
     @server.tool()
     def get_context(job_id: str, after_seq: int = 0) -> dict:
         """Read explicitly approved GAIA context. Updates are pulled, not pushed."""
-        return run(lambda: service.store.context(job_id, backend, after_seq))
+        return run(lambda: snapshot(job_id, after_seq))
 
     @server.tool()
     def get_evidence(job_id: str, evidence_id: str) -> dict:
         """Read one approved evidence item; arbitrary filesystem paths are refused."""
 
         def find() -> dict:
-            context = service.store.context(job_id, backend)
+            context = snapshot(job_id)
             for item in context["evidence"]:
                 if item["id"] == evidence_id:
                     return item

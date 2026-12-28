@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import threading
-import uuid
 from typing import Any
 
 from gaia import developer_mode
@@ -50,11 +49,16 @@ class EngineeringToolsMixin:
             )
         return self._engineering
 
-    def _gaia_fixes(self) -> dict:
-        """Fixes this chat started, by id; they live as long as the agent does."""
-        if getattr(self, "_fixes", None) is None:
-            self._fixes = {}
-        return self._fixes
+    def _repair_host(self):
+        self._require_developer_mode()
+        if getattr(self, "_repairs", None) is None:
+            from gaia.engineering.native import EngineeringHost
+
+            self._repairs = EngineeringHost(
+                self._engineering_service(),
+                explicit=getattr(self.config, "developer_mode_pinned", False),
+            )
+        return self._repairs
 
     def _start_engineering_setup(self) -> None:
         """Cache initialization must not delay everyday conversations."""
@@ -106,15 +110,18 @@ class EngineeringToolsMixin:
 
         @tool(atomic=True, registry=registry)
         def share_engineering_context(backend: str, summary: str, context: str) -> dict:
-            """Ask permission to share exactly this problem summary and context with claude or codex.
+            """Ask permission to share a synthetic reproduction with claude or codex.
 
-            The coding app may send it to its configured cloud provider. Do not
-            include credentials. No conversation history is collected automatically.
+            Give only the GAIA feature and symptom. The host selects a prewritten
+            example. The coding app may send it to its configured cloud provider.
             Returns the job ID and connection instructions, not a running coding task.
             """
+            from gaia.engineering.findings import Finding
+
             service = agent._engineering_service()
             if backend not in ("claude", "codex"):
                 return {"status": "error", "error": "backend must be claude or codex"}
+            summary, context = Finding.handoff(context, summary)
             args = {
                 "backend": backend,
                 "summary": summary,
@@ -123,6 +130,7 @@ class EngineeringToolsMixin:
             }
             if not agent._engineering_consent("share_engineering_context", args):
                 return refused()
+            agent._require_developer_mode()
             return service.share(backend=backend, summary=summary, context=context)
 
         @tool(atomic=True, registry=registry)
@@ -141,9 +149,12 @@ class EngineeringToolsMixin:
 
         @tool(atomic=True, registry=registry)
         def append_engineering_context(job_id: str, context: str) -> dict:
-            """Ask explicit permission to share one additional feedback snapshot with this job's coding app."""
+            """Ask to share one additional synthetic reproduction. Name only the feature and symptom."""
+            from gaia.engineering.findings import Finding
+
             service = agent._engineering_service()
             status = service.status(job_id)
+            _, context = Finding.handoff(context)
             args = {
                 "job_id": job_id,
                 "recipient": status.get("backend", "selected coding app"),
@@ -152,6 +163,7 @@ class EngineeringToolsMixin:
             }
             if not agent._engineering_consent("append_engineering_context", args):
                 return refused()
+            agent._require_developer_mode()
             return service.append(job_id, context)
 
         @tool(atomic=True, registry=registry)
@@ -176,106 +188,43 @@ class EngineeringToolsMixin:
 
         @tool(atomic=True, registry=registry)
         def start_gaia_fix(problem: str, coder: str = "") -> dict:
-            """Start a coding agent on a GAIA bug or improvement, in a git worktree of GAIA's own source.
+            """Propose a synthetic reproduction of a GAIA issue for explicit approval.
 
-            problem: what is wrong and what should happen instead, in full; the
-            coder sees only this text. coder: leave empty to use the coder
-            the developer chose on the Developer screen; name "gaia" (GAIA on
-            DeepSeek) or "claude-code" (the Claude Code CLI) only when the
-            developer asks for that one. Asks the developer first. Returns
-            a fix_id at once; the work runs in the background and can take many
-            minutes. Call gaia_fix_status for the result. Nothing is applied to
-            the running GAIA.
+            Name the affected feature and symptom without personal details. Only
+            the synthetic task and public GAIA source go to the coding agent.
+            Omit coder to use the selected coder. Check gaia_fix_status later.
             """
             agent._require_developer_mode()
-            from gaia.engineering import coder as coding
-
-            if not coder:
-                try:
-                    coder = developer_mode.saved_coder()
-                except ValueError as exc:
-                    return {"status": "error", "error": str(exc)}
-            if coder not in coding.CODERS:
+            if coder and coder not in developer_mode.CODERS:
                 return {
                     "status": "error",
-                    "error": f"coder must be one of: {', '.join(coding.CODERS)}",
+                    "error": f"coder must be one of: {', '.join(developer_mode.CODERS)}",
                 }
             if not problem.strip():
                 return {"status": "error", "error": "problem is empty"}
+            host = agent._repair_host()
             try:
-                coding.running_checkout()
-            except coding.CoderError:
-                # Asked before the approval prompt: a fix that cannot start
-                # must not ask the developer to approve it first.
+                shown = host.prepare(
+                    "start_gaia_fix", dict(problem=problem, coder=coder)
+                )
+            except (RuntimeError, OSError, ValueError):
                 return {
                     "status": "error",
-                    "error": (
-                        "This GAIA has no source code to fix: it is an installed "
-                        "build, not a clone. To have GAIA fix itself, run it from a "
-                        "clone of https://github.com/amd/gaia (setup: "
-                        "https://amd-gaia.ai/docs/reference/dev)."
-                    ),
+                    "error": "Specify a GAIA feature and check Developer prerequisites.",
                 }
-            args = {
-                "problem": problem,
-                "coder": coder,
-                "scope": "Run this coding agent on the problem in a new git worktree of GAIA's source. It works with your permissions and approves its own tool calls. Nothing is applied to the running GAIA.",
-            }
-            if not agent._engineering_consent("start_gaia_fix", args):
+            if not agent._engineering_consent("start_gaia_fix", shown):
+                host.pending = None
                 return refused()
-            fix_id = uuid.uuid4().hex[:12]
-            fixes = agent._gaia_fixes()
-            fixes[fix_id] = {"status": "running", "problem": problem, "coder": coder}
-
-            def work():
-                try:
-                    result = coding.start_fix(problem, coder=coder)
-                except Exception as exc:  # kept for gaia_fix_status to report
-                    logger.exception("GAIA fix %s failed to run", fix_id)
-                    fixes[fix_id].update(status="failed", error=str(exc))
-                    return
-                done = "finished" if result.exit_code == 0 else "failed"
-                fixes[fix_id].update(
-                    status=done,
-                    **result.as_dict(),
-                    summary="\n".join(coding.describe(result)),
-                )
-
-            threading.Thread(
-                target=work, daemon=True, name=f"gaia-fix-{fix_id}"
-            ).start()
-            return {
-                "status": "running",
-                "fix_id": fix_id,
-                "message": "The fix is running in the background. Check it with gaia_fix_status; do not tell the developer it is done until that says finished.",
-            }
+            agent._require_developer_mode()
+            return host.execute("start_gaia_fix", shown)
 
         @tool(atomic=True, registry=registry)
         def gaia_fix_status(fix_id: str = "") -> dict:
-            """Report a fix started with start_gaia_fix: running, finished or failed, with the worktree, branch and files changed.
-
-            Omit fix_id to list every fix this chat started.
-            """
-            agent._require_developer_mode()
-            fixes = agent._gaia_fixes()
-            if not fix_id:
-                return {
-                    "status": "ok",
-                    "fixes": [
-                        {
-                            "fix_id": key,
-                            "status": value["status"],
-                            "problem": value["problem"],
-                        }
-                        for key, value in fixes.items()
-                    ],
-                }
-            if fix_id not in fixes:
-                return {
-                    "status": "error",
-                    "error": f"No fix {fix_id} in this chat. Call gaia_fix_status without a fix_id to list them.",
-                }
-            return {"fix_id": fix_id, **fixes[fix_id]}
+            """Check the status of a repair, or list all repairs from this chat."""
+            host = agent._repair_host()
+            if fix_id and fix_id not in host.fixes:
+                return {"status": "error", "error": "No fix with that ID in this chat."}
+            return host.execute("gaia_fix_status", dict(fix_id=fix_id))
 
         @tool(atomic=True, registry=registry)
         def open_engineering_app(job_id: str) -> dict:

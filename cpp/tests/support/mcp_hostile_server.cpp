@@ -41,6 +41,7 @@ using json = nlohmann::json;
 namespace {
 
 std::ofstream logFile;
+bool recordEof = false;
 std::string self;  // this program, to start a grandchild from
 
 void logLine(const std::string& line) {
@@ -103,6 +104,7 @@ void play(const json& id, const json& token, const json& script) {
             } else if (step.contains("sleep_ms")) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(step["sleep_ms"].get<int>()));
             } else if (step.contains("reply")) {
+                if (step.value("record_eof", false)) recordEof = true;
                 emit(reply(id, step["reply"]));
             } else if (step.contains("hang")) {
                 hang(step.value("late_reply", false));
@@ -178,6 +180,11 @@ int main(int argc, char** argv) {
         } else {
             emit(json{{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", -32601}, {"message", "no " + method}}}});
         }
+    }
+    if (recordEof) {
+        // Model the helper's opportunity to finish a job record on EOF.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        logLine("finished on EOF");
     }
     return 0;
 }

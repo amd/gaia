@@ -149,12 +149,12 @@ func TestTurnedOnThisSessionNeverReadsAsLoaded(t *testing.T) {
 	}
 }
 
-func TestTurnedOffThisSessionSaysTheSessionKeepsIt(t *testing.T) {
+func TestTurnedOffThisSessionExplainsStaleTools(t *testing.T) {
 	loadedAtLaunch(t)
 	f := &fakeStore{cfg: preflight.DeveloperModeConfig{Enabled: true}}
 	m := press(newWith(f.store(), Session{ModelID: RecommendedModel}, 120, 40), " ")
-	if got := view(m); !strings.Contains(got, "This session keeps it until GAIA is restarted.") {
-		t.Errorf("turning it off mid-session must say the session still has it:\n%s", got)
+	if got := view(m); !strings.Contains(got, "Off. Restart GAIA to remove the tools") || strings.Contains(got, "to apply it") {
+		t.Errorf("turning it off mid-session must explain when tools disappear:\n%s", got)
 	}
 }
 
@@ -223,34 +223,39 @@ func TestEscClosesAndTheSwitchStaysOnScreenWhenShort(t *testing.T) {
 
 func TestGaiaFixesOnTheRecommendedModelUntilAChoiceIsSaved(t *testing.T) {
 	got := view(newWith((&fakeStore{claude: true}).store(), Session{}, 100, 40))
-	if !strings.Contains(got, "Fixes are done by GAIA on deepseek-v4p1-flash") {
+	if !strings.Contains(got, "Fixes are done by GAIA on DeepSeek V4.1 Flash 1214 (Ultra-fast)") {
 		t.Errorf("the coder row must show GAIA on the recommended model:\n%s", got)
 	}
 }
 
-func TestSpaceOnTheCoderRowSavesClaudeCodeThenGaiaAgain(t *testing.T) {
+func TestSpaceOnTheCoderRowCyclesBothRoutesAndClaudeCode(t *testing.T) {
 	f := &fakeStore{claude: true}
 	m := press(press(newWith(f.store(), Session{}, 100, 40), "down"), " ")
 	if len(f.writes) != 0 {
 		t.Fatalf("the coder row must not flip developer mode, wrote %v", f.writes)
 	}
-	if len(f.coderWrites) != 1 || f.coderWrites[0] != [2]string{CoderClaudeCode, ""} {
+	if len(f.coderWrites) != 1 || f.coderWrites[0] != [2]string{CoderGaia, RecommendedModel} ||
+		strings.Contains(view(m), "Ultra-fast") {
+		t.Fatalf("space must save the standard route, wrote %v", f.coderWrites)
+	}
+	m = press(m, " ")
+	if len(f.coderWrites) != 2 || f.coderWrites[1] != [2]string{CoderClaudeCode, ""} {
 		t.Fatalf("space must save Claude Code and leave the model alone, wrote %v", f.coderWrites)
 	}
 	if got := view(m); !strings.Contains(got, "Fixes are done by Claude Code") || !strings.Contains(got, "The next fix uses it.") {
 		t.Errorf("the row must show Claude Code and when it applies:\n%s", got)
 	}
 	press(m, " ")
-	if len(f.coderWrites) != 2 || f.coderWrites[1] != [2]string{CoderGaia, RecommendedModel} {
-		t.Fatalf("a second space must go back to GAIA, wrote %v", f.coderWrites)
+	if len(f.coderWrites) != 3 || f.coderWrites[2] != [2]string{CoderGaia, UltraFastModel} {
+		t.Fatalf("a third space must go back to GAIA on Ultra-fast, wrote %v", f.coderWrites)
 	}
 }
 
 func TestClaudeCodeCannotBeChosenWhereItIsNotInstalled(t *testing.T) {
-	f := &fakeStore{}
+	f := &fakeStore{coder: preflight.DeveloperCoderConfig{Coder: CoderGaia, Model: RecommendedModel}}
 	m := press(press(newWith(f.store(), Session{}, 100, 40), "down"), " ")
-	if len(f.coderWrites) != 0 {
-		t.Fatalf("nothing may be saved, wrote %v", f.coderWrites)
+	if len(f.coderWrites) != 1 || f.coderWrites[0] != [2]string{CoderGaia, UltraFastModel} {
+		t.Fatalf("only GAIA may be saved, wrote %v", f.coderWrites)
 	}
 	got := view(m)
 	for _, want := range []string{"Fixes are done by GAIA on", "Claude Code is not installed", "can't be chosen", "claude.com/claude-code"} {
@@ -260,11 +265,14 @@ func TestClaudeCodeCannotBeChosenWhereItIsNotInstalled(t *testing.T) {
 	}
 }
 
-func TestASavedCoderGaiaCannotRunIsShownNotReplaced(t *testing.T) {
-	f := &fakeStore{coder: preflight.DeveloperCoderConfig{Coder: "cursor"}, claude: true}
-	got := view(newWith(f.store(), Session{}, 100, 40))
-	if !strings.Contains(got, `developer_coder is "cursor"`) {
-		t.Errorf("a bad saved coder must be named:\n%s", got)
+func TestInvalidSettingsAreNamedWithoutValues(t *testing.T) {
+	const private = "private-value"
+	for _, cfg := range []preflight.DeveloperCoderConfig{{Coder: private}, {Model: private}} {
+		f := &fakeStore{coder: cfg, tier: preflight.FeatureTierConfig{Tier: private}, claude: true}
+		got := view(newWith(f.store(), Session{}, 100, 40))
+		if !strings.Contains(got, "developer_coder") || !strings.Contains(got, "feature_tier") || strings.Contains(got, private) {
+			t.Errorf("diagnostics must name only settings:\n%s", got)
+		}
 	}
 }
 

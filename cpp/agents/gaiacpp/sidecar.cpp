@@ -56,6 +56,7 @@
 #include "delegation.h"
 #include "embedded_skills.h"
 #include "skill_suggester.h"
+#include "engineering_tools.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "model_turns.h"
@@ -547,6 +548,7 @@ struct Session {
     std::shared_ptr<Run> current;
     std::mutex currentMu;
     // Survive an agent rebuild:
+    std::shared_ptr<EngineeringSession> engineering = std::make_shared<EngineeringSession>();
     std::shared_ptr<WebRequestSchedule> webSchedule = std::make_shared<WebRequestSchedule>();
     std::shared_ptr<AllowedToolsStore> grants = std::make_shared<AllowedToolsStore>("");  // this chat only
     std::shared_ptr<std::atomic<bool>> internetOff = std::make_shared<std::atomic<bool>>(false);
@@ -1151,6 +1153,7 @@ private:
         // As gaiacpp -p applies the same flags.
         o.webLimits = opts_.webLimits;
         o.webSchedule = s.webSchedule;
+        o.engineering = s.engineering;
         o.webTools = !(s.noWeb || opts_.noWeb);
         o.webOff = s.noWeb || opts_.noWeb;
         o.skills = !(s.noSkills || opts_.noSkills);

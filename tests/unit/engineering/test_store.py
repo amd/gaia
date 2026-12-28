@@ -17,6 +17,44 @@ from gaia.engineering.service import EngineeringService
 from gaia.engineering.store import JobStore, clean_context, private_directory
 
 
+@pytest.mark.parametrize("value", [True, False, 1.0, None, "1"])
+def test_counts_and_revisions_require_json_integers(value):
+    assert not store_module.is_json_integer(value)
+    assert store_module.is_json_integer(0)
+    assert store_module.is_json_integer(1)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("schema", True), ("revision", True), ("revision", 0), ("code_approved", 1)],
+)
+def test_malformed_approval_records_cannot_be_shared(tmp_path, field, value):
+    store = JobStore(tmp_path)
+    job = store.create("claude", "Task", "x", {})
+    job[field] = value
+    store_module.atomic_json(store.path(job["id"]), job)
+    with pytest.raises(ValueError, match="corrupt"):
+        store.context(job["id"], "claude")
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("mode", "invalid"),
+        ("revoked", 0),
+        ("expires_at", float("nan")),
+        ("expires_at", float("inf")),
+        ("expires_at", None),
+    ],
+)
+def test_ambiguous_grants_never_authorize_access(tmp_path, field, value):
+    store = JobStore(tmp_path)
+    job = store.create("claude", "Task", "x", {})
+    job["grant"][field] = value
+    with pytest.raises(PermissionError, match="No active sharing grant"):
+        store.require_access(job, "claude")
+
+
 def test_developer_mode_is_required_before_any_storage(tmp_path, monkeypatch):
     monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
     path = tmp_path / "private"
@@ -69,8 +107,9 @@ def test_atomic_concurrent_feedback_preserves_all_updates(tmp_path, monkeypatch)
 def test_revision_conflict_corruption_and_path_refusal(tmp_path):
     store = JobStore(tmp_path)
     job = store.create("claude", "Task", "x", {})
-    with pytest.raises(ValueError, match="changed"):
-        store.update(job["id"], lambda item: None, expected_revision=0)
+    for revision in (0, True, 1.0):
+        with pytest.raises(ValueError, match="changed"):
+            store.update(job["id"], lambda item: None, expected_revision=revision)
     with pytest.raises(ValueError, match="ID"):
         store.read("../../secret")
     store.path(job["id"]).write_text("{broken")
@@ -203,6 +242,10 @@ class _FakeACL:
     def AddAccessAllowedAce(self, revision, mask, sid):
         self.aces.append({"revision": revision, "mask": mask, "sid": sid})
 
+    def AddAccessAllowedAceEx(self, revision, flags, mask, sid):
+        self.AddAccessAllowedAce(revision, mask, sid)
+        self.aces[-1]["flags"] = flags
+
     def GetAceCount(self):
         return len(self.aces)
 
@@ -229,6 +272,8 @@ def _install_fake_pywin32(monkeypatch, *, readback_sids=(USER_SID,), null_dacl=F
     win32api.GetCurrentProcess = lambda: "FAKE-PROCESS-HANDLE"
 
     win32security = type(sys)("win32security")
+    win32security.OBJECT_INHERIT_ACE = 1
+    win32security.CONTAINER_INHERIT_ACE = 2
     win32security.ACL = _FakeACL
     win32security.ACL_REVISION = 2
     win32security.SE_FILE_OBJECT = 1
@@ -270,6 +315,7 @@ def test_private_directory_locks_down_windows_acl(tmp_path, monkeypatch, fake_os
     private_directory(target)
 
     assert len(calls["set"]) == 1
+    assert calls["set"][0]["dacl"].aces[0]["flags"] == 3
     flags = calls["set"][0]["flags"]
     assert flags & 0x00000004, "DACL_SECURITY_INFORMATION must be set"
     assert flags & 0x80000000, (

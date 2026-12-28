@@ -497,6 +497,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › The app itself › Let GAIA test a fix",
+        "**Settings → Advanced → Developer mode → Self-repair** lets you describe a problem,\nreview a synthetic example and ask GAIA to fix it in a separate copy of its source.\nDeveloper mode starts off. With it enabled, you can run **Self-test** or open a\nverified repair in a temporary preview. The preview includes a sample inbox\nso you can try mail tasks without connecting an account. Review the exact\npatch and public Git identity before deciding whether to publish a draft\npull request.\n\nTry *“Fix that search problem in GAIA.”* after a failed search.\nSetup, privacy and testing",
+    ),
+    (
+        "agent_ui",
         "What you can do › The app itself › Updates on your terms",
         "Updates download in the background and wait for you to say when to install. Pin a version you like, or go back to the last one.\n\nUpdates",
     ),
@@ -1773,7 +1778,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Developer",
-        "**Developer mode** lets GAIA work on its own code in a separate worktree.\nIt requires DeepSeek V4.1 Flash 1214 on Fireworks and the GAIA engineering service.\nThe pane explains what is missing. Review the problem statement, coder and\nmodel before approving a fix. The coder runs with your permissions and can\napprove its own tool calls. Review the resulting branch before merging.\nSee Developer mode for setup and limitations.\nDynamic tools and the state of your MCP servers are here too.\n\n**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.\n\n**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice.",
+        "**Developer mode** starts off. With DeepSeek V4.1 Flash 1214 on Fireworks and\nthe GAIA engineering service, **Self-repair** adds three tabs.\n\n- **Findings** lets you describe an issue on this PC and review a synthetic\n  example. Automatic proposals for repeated problems need a second opt-in.\n- **Self-test** exercises settings, simulated mail, skills and the Agent UI.\n  The screenshots use synthetic data. You can request a repair for the first failure.\n- **Fixes** shows the patch, tests and a separate preview you can reload.\n  Generated code runs with your account permissions when you authorize it.\n  Pushing a commit and opening a draft PR requires a separate review of the\n  exact changes, public identity and recipient.\n\nUse **Check access** to confirm the GitHub account and writable fork.\nSee Improve GAIA while using it for setup,\nprivacy limits and recovery.\nDynamic tools and the state of your MCP servers are here too.\n\n**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.",
+    ),
+    (
+        "agent_ui",
+        "Settings and troubleshooting › Settings › Developer",
+        "**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice.",
     ),
     (
         "agent_ui",

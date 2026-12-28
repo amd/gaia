@@ -18,6 +18,26 @@ import (
 	"github.com/amd/gaia/tui/internal/event"
 )
 
+func TestNativeDeveloperEnvRespectsOptOut(t *testing.T) {
+	const on, off, saved = "GAIA_DEVELOPER_MODE=1", "GAIA_DEVELOPER_MODE=0", "GAIA_DEVELOPER_MODE_FROM_SETTINGS=1"
+	for _, tc := range []struct {
+		enabled  bool
+		in, want []string
+	}{
+		{true, nil, []string{saved, on}},
+		{true, []string{"gaia_developer_mode=  ", "OTHER=1"}, []string{"OTHER=1", saved, on}},
+		{true, []string{saved, on}, []string{saved, on}},
+		{true, []string{on}, []string{on}},
+		{true, []string{off}, []string{off}},
+		{true, []string{"GAIA_DEVELOPER_MODE=invalid"}, []string{off}},
+		{false, []string{on, saved}, []string{off}},
+	} {
+		if got := nativeDeveloperEnv(tc.in, tc.enabled); !slices.Equal(got, tc.want) {
+			t.Errorf("got %v, want %v", got, tc.want)
+		}
+	}
+}
+
 func nativeAgent(t *testing.T) catalog.Agent {
 	t.Helper()
 	self, err := os.Executable()

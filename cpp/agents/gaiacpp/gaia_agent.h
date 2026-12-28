@@ -42,6 +42,7 @@
 namespace gaia {
 
 namespace document_history { struct Replay; }
+struct EngineeringSession;
 
 class TurnMarker;
 class SkillSuggester;
@@ -68,6 +69,7 @@ public:
         std::string scratchpadDbPath;
         WebRequestLimits webLimits;
         std::shared_ptr<WebRequestSchedule> webSchedule;
+        std::shared_ptr<EngineeringSession> engineering;
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
         // A turn the unattended check says nobody watches gets SearchPatience::kDefault instead.
@@ -88,6 +90,9 @@ public:
         // Private user-owned scratch folder in temp (gaia-scratch-<hash>); false for no-folder chats.
         bool scratchDir = true;
         bool fullAccess = false;
+        bool repairWorktree = false;  // A fresh, file-only run on GAIA's own source.
+        bool inboxBenchmark = false;  // Read a synthetic mailbox with one version of the triage skill.
+        bool omitLocalContext() const { return repairWorktree || inboxBenchmark; }
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run, unless fullAccess or operatorApproved is set.
         bool unattended = false;
@@ -995,7 +1000,10 @@ private:
     ToolInfo withFileAnswers(ToolInfo confined, ToolCallback direct);
     std::function<bool()> goalRunCheck_;
     std::function<void()> clearScratchpad_;
+    enum class DeveloperTurn { Ordinary, Managed, Declined };
+    DeveloperTurn developerTurn_ = DeveloperTurn::Ordinary;
     std::function<void()> clearEngineering_;
+    std::function<void(const struct EngineeringTurn&)> observeEngineering_;
     std::function<void()> clearBrowser_;
     MailTools mail_;
     std::function<void()> clearSkillPackages_;

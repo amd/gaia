@@ -1,1 +1,4 @@
-["fireworks.deepseek-v4p1-flash-1214"]
+[
+  "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
+  "fireworks.deepseek-v4p1-flash-1214"
+]

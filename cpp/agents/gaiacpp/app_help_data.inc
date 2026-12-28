@@ -936,6 +936,20 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 The app itself \342\200\272 Let GAIA test a fix",
+     "**Settings \342\206\222 Advanced \342\206\222 Developer mode \342\206\222 Self-repair** lets you describe a problem,\n"
+         "review a synthetic example and ask GAIA to fix it in a separate copy of its source.\n"
+         "Developer mode starts off. With it enabled, you can run **Self-test** or open a\n"
+         "verified repair in a temporary preview. The preview includes a sample inbox\n"
+         "so you can try mail tasks without connecting an account. Review the exact\n"
+         "patch and public Git identity before deciding whether to publish a draft\n"
+         "pull request.\n"
+         "\n"
+         "Try *\342\200\234Fix that search problem in GAIA.\342\200\235* after a failed search.\n"
+         "Setup, privacy and testing",
+     "",
+     "settings.developer"},
+    {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Updates on your terms",
      "Updates download in the background and wait for you to say when to install. Pin a version you like, or go back to the last one.\n"
          "\n"
@@ -4203,17 +4217,29 @@ constexpr SectionEntry kSections[] = {
      "settings.advanced"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Developer",
-     "**Developer mode** lets GAIA work on its own code in a separate worktree.\n"
-         "It requires DeepSeek V4.1 Flash 1214 on Fireworks and the GAIA engineering service.\n"
-         "The pane explains what is missing. Review the problem statement, coder and\n"
-         "model before approving a fix. The coder runs with your permissions and can\n"
-         "approve its own tool calls. Review the resulting branch before merging.\n"
-         "See Developer mode for setup and limitations.\n"
+     "**Developer mode** starts off. With DeepSeek V4.1 Flash 1214 on Fireworks and\n"
+         "the GAIA engineering service, **Self-repair** adds three tabs.\n"
+         "\n"
+         "- **Findings** lets you describe an issue on this PC and review a synthetic\n"
+         "  example. Automatic proposals for repeated problems need a second opt-in.\n"
+         "- **Self-test** exercises settings, simulated mail, skills and the Agent UI.\n"
+         "  The screenshots use synthetic data. You can request a repair for the first failure.\n"
+         "- **Fixes** shows the patch, tests and a separate preview you can reload.\n"
+         "  Generated code runs with your account permissions when you authorize it.\n"
+         "  Pushing a commit and opening a draft PR requires a separate review of the\n"
+         "  exact changes, public identity and recipient.\n"
+         "\n"
+         "Use **Check access** to confirm the GitHub account and writable fork.\n"
+         "See Improve GAIA while using it for setup,\n"
+         "privacy limits and recovery.\n"
          "Dynamic tools and the state of your MCP servers are here too.\n"
          "\n"
-         "**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.\n"
-         "\n"
-         "**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice.",
+         "**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.",
+     "settings.developer",
+     "settings.developer"},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Developer",
+     "**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice.",
      "settings.developer",
      "settings.developer"},
     {"agent_ui",

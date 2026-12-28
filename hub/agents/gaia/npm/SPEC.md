@@ -634,27 +634,35 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
   switch off.
 - **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash-1214`.
   On any other model the skill and tools are not loaded, and after a mid-chat
-  model switch each tool refuses until the chat is back on it. `gaia engineering` and the engineering MCP server accept only
-  the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
+  model switch each tool refuses until the chat is back on it. The engineering CLI
+  accepts a saved opt-in or an explicit flag. The paired MCP server requires both
+  its launch flag and a current opt-in. A locked-off launch takes precedence.
+  Diagnostic `--dev` does not grant development access.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,
   `approve_engineering_code`, `engineering_status`, `open_engineering_app`,
-  `revoke_engineering_context`, `start_gaia_fix` and `gaia_fix_status` tools.
-- **Fixing itself.** `start_gaia_fix` asks for approval, then runs a coding agent
-  (the coder saved as `developer_coder`, GAIA on DeepSeek unless the user chose
-  the Claude Code CLI; its `coder` argument names one for a single fix) in a new
-  git worktree of the checkout
-  GAIA runs from and returns a `fix_id` at once; `gaia_fix_status` reports
-  `running`, `finished` or `failed` with the worktree, branch and files changed.
-  It needs a source checkout and applies nothing to the running GAIA. Sessions without it have none of them.
+  `revoke_engineering_context`, `start_gaia_fix`, `gaia_fix_status` and
+  `start_gaia_self_test` tools.
+- **Fixing itself.** After approval, `start_gaia_fix` returns a `fix_id` and runs
+  the selected coder in a fresh worktree from GAIA's cached official source.
+  `gaia_fix_status` reports chat-scoped IDs, state and check counts. A job can be
+  `running`, `edited`, `checking`, `verified`, `failed_checks` or `failed`.
+  Only the native worker can earn verification. `start_gaia_self_test` starts
+  synthetic scenarios. Use `engineering_status` to check them and follow any
+  returned fix ID separately. Status omits local paths and raw logs.
+- **Daily use.** GAIA records counts by feature and symptom. Background
+  proposals require separate opt-in. They only edit an isolated copy, without
+  running the changed code or publishing it.
 - **Consent.** Sharing, appending and code approval each ask for a fresh approval of
   the exact content or scope shown. None of them can be remembered or auto-approved.
-  Snapshots are recipient-bound and expire; revoking stops future reads.
+  Synthetic snapshots are recipient-bound and expire. Revoking stops future reads.
 - **Pairing.** Configure the coding app's MCP connection from a Python GAIA install
   with the `[mcp]` extra. The frozen binary this package ships can reuse that
   configuration but cannot launch the Python MCP server itself.
-- **Code.** Fixes happen in the coding app, in worktrees from GAIA's managed source
-  cache. Preview results are reported by that app, not verified by GAIA. Nothing
-  self-assesses or updates the installed GAIA.
+- **Review.** The host checks a fixed source snapshot and can launch a temporary
+  preview with its own profile. An external coding app's reports cannot establish
+  verification. The local user must approve the exact diff, destination and
+  public Git identity before a draft PR. Chat cannot publish or update the
+  installed app.
 
 See the [usage guide](https://amd-gaia.ai/docs/guides/harness-engineering).

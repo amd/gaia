@@ -117,6 +117,7 @@
     "skill_status",
     "sleep",
     "start_gaia_fix",
+    "start_gaia_self_test",
     "summarize_document",
     "take_screenshot",
     "text_to_speech",
@@ -189,6 +190,7 @@
     "share_engineering_context",
     "sign_in_cli",
     "start_gaia_fix",
+    "start_gaia_self_test",
     "take_screenshot",
     "text_to_speech",
     "transcribe_media",
@@ -305,6 +307,7 @@
     "share_engineering_context",
     "sign_in_cli",
     "start_gaia_fix",
+    "start_gaia_self_test",
     "undo_skill_changes",
     "update_memory",
     "write_clipboard"

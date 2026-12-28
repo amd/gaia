@@ -12,6 +12,7 @@ import { fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AttachmentLink } from '../../components/AttachmentLink';
 import { apiFetch, sendMessageStream, uploadDocumentBlob, uploadFile, uploadMedia } from '../api';
+import { developer } from '../developer';
 import { createKnowledge, deleteKnowledge, editKnowledge, streamRefusedAsPcOnly } from '../memoryApi';
 import { speak } from '../speechApi';
 
@@ -40,6 +41,16 @@ describe('every mutating request carries x-gaia-ui', () => {
     it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('apiFetch %s', async (method) => {
         await apiFetch(method, '/anything', method === 'DELETE' ? undefined : {});
         expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
+    it('local developer feedback and screenshot requests', async () => {
+        await developer.feedback({ text: 'Synthetic inbox problem' });
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+        // The default JSON response cannot be used as an image.
+        const { signal } = new AbortController();
+        await expect(developer.screenshot('tests', 'a'.repeat(32), 'chat-light', signal)).rejects.toThrow();
+        expect(uiHeaderOf(fetchMock, 1)).toBe('1');
+        expect(fetchMock.mock.calls[1][1].signal).toBe(signal);
     });
 
     it('apiFetch keeps it when the caller adds its own headers', async () => {
@@ -140,6 +151,7 @@ const RAW_REQUESTS: Record<string, { fetch: number; xhr: number }> = {
     '/src/components/AttachmentLink.tsx': { fetch: 1, xhr: 0 },
     '/src/services/api.ts': { fetch: 4, xhr: 1 },
     '/src/services/apiFetch.ts': { fetch: 1, xhr: 0 },
+    '/src/services/developer.ts': { fetch: 2, xhr: 0 },
     '/src/services/memoryApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/setupApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/speechApi.ts': { fetch: 1, xhr: 0 },

@@ -57,8 +57,10 @@ def test_the_env_forces_a_tier_for_any_model(monkeypatch):
 
 def test_an_unknown_env_tier_fails_loudly(monkeypatch):
     monkeypatch.setenv(TIER_ENV, "tiny")
-    with pytest.raises(ValueError, match="GAIA_FEATURE_TIER='tiny'"):
+    with pytest.raises(ValueError, match="GAIA_FEATURE_TIER") as caught:
         features_for_model(DEFAULT_MODEL_NAME)
+    assert "tiny" not in str(caught.value)
+    assert "compact" in str(caught.value) and "unset" in str(caught.value)
 
 
 def test_every_listed_model_names_a_real_tier():
@@ -210,11 +212,15 @@ def test_a_saved_tier_gaia_does_not_have_is_named_not_ignored(monkeypatch, tmp_p
 
     monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.delenv(model_features.TIER_ENV, raising=False)
-    with pytest.raises(Exception, match="feature_tier must be one of"):
+    with pytest.raises(Exception, match="feature_tier must be one of") as rejected:
         GaiaConfig.save_key(model_features.TIER_CONFIG_KEY, "huge")
+    assert "huge" not in str(rejected.value)
     (tmp_path / "config.json").write_text(
         '{"feature_tier": "huge", "developer_mode": true}'
     )
     monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
-    with pytest.raises(ValueError, match="feature_tier in ~/.gaia/config.json"):
+    with pytest.raises(
+        ValueError, match="feature_tier in ~/.gaia/config.json"
+    ) as invalid:
         model_features.features_for_model("Gemma-4-E4B-it-GGUF")
+    assert "huge" not in str(invalid.value)

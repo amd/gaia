@@ -1289,7 +1289,7 @@ class GaiaConfig:
             return None
         if value not in choices:
             raise GaiaConfigError(
-                f"gaia config: {key} must be one of {', '.join(choices)}; got {value!r}."
+                f"gaia config: {key} must be one of {', '.join(choices)}."
             )
         return str(value)
 

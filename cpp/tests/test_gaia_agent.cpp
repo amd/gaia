@@ -638,6 +638,107 @@ TEST(GaiaAgentTest, PythonPreflightDistinguishesEscapedSourceFromStringLiterals)
     EXPECT_FALSE(pythonEditProblem(req, "", "", true));
 }
 
+// The repair verifier uses a local-only profile. Its loopback mock needs a
+// catalog entry for the scripted model, including when testing a provider ID.
+static void describeLocalMockModel(bench::MockLlmServer& mock, const AgentConfig& config) {
+    const json model{{"id", config.modelId}, {"recipe", "llamacpp"}};
+    mock.setModelsList(json{{"data", json::array({model})}}.dump());
+}
+
+TEST(GaiaAgentTest, RepairRequestsKeepLocalPathsAndWorktreeMetadataOutOfEveryModelCall) {
+    Workdir profile;
+    const auto policy = profile.path / "policy.json";
+    ASSERT_TRUE((std::ofstream(policy) << R"({"network_policy":"local_ai_only"})").good());
+    testsupport::EnvGuard policyFile("GAIA_POLICY_FILE");
+    policyFile.set(policy.u8string());
+    Workdir w;
+    CwdGuard cwd(w.path);
+    fs::create_directory("src");
+    std::ofstream("src/example.py") << "PUBLIC_EXAMPLE = 1\n";
+    std::ofstream(".git") << "gitdir: /private/hidden-checkout-7257\n";
+    std::ofstream(".env") << "LOCAL_ONLY=hidden-profile-7257\n";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("list_files", {{"directory", "."}}, "list"));
+    mock.pushResponse(toolCallResponse("file_search", {{"pattern", "src/example.py"},
+                                                        {"content_pattern", "PUBLIC_EXAMPLE"}}, "search"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", "src/example.py"}}, "read"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", "src/missing.py"}}, "missing"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", ".git"}}, "metadata"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", ".env"}}, "environment"));
+    mock.pushResponse(toolCallResponse("file_search", {{"pattern", "*"}, {"content_pattern", "hidden-"}}, "all"));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", "src/added.py"},
+                                                      {"content", "AFTER = 2\n"}}, "write"));
+    mock.pushResponse(answer("Added the example."));
+    auto config = cfgFor(mock);
+    describeLocalMockModel(mock, config);
+    config.maxSteps = 12;
+    config.headless = true;
+    auto options = optionsFor(w);
+    options.repairWorktree = true;
+    options.unattended = true;
+    options.documents = false;
+    options.scratchDir = false;
+    GaiaAgent agent(config, options);
+    agent.applyLaunchConfig({}, "", nullptr, {"file_search", "file_read", "file_edit", "file_write", "list_files"});
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Read the example, then write a second example in src/added.py.");
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 9u);
+    EXPECT_NE(requests[3].find("PUBLIC_EXAMPLE = 1"), std::string::npos);
+    EXPECT_TRUE(fs::is_regular_file("src/added.py"));
+    for (size_t i = 0; i < requests.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(requests[i].find(profile.path.filename().u8string()), std::string::npos);
+        EXPECT_EQ(requests[i].find(w.path.filename().u8string()), std::string::npos);
+        EXPECT_EQ(requests[i].find("hidden-checkout-7257"), std::string::npos);
+        EXPECT_EQ(requests[i].find("hidden-profile-7257"), std::string::npos);
+    }
+}
+
+static void checkInboxBenchmarkSkill(bool expectedCopy) {
+    Workdir w;
+    Workdir other;
+    CwdGuard cwd(w.path);
+    testsupport::EnvGuard home("GAIA_HOME");
+    const auto root = expectedCopy ? w.path : other.path;
+    home.set(root.u8string());
+    const auto skill = root / "skills" / "inbox-triage";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md")
+        << "---\nname: inbox-triage\ndescription: Triage sample mail.\n---\n\nLook for the sample venue.\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("load_skill", {{"name", "inbox-triage"}}, "skill"));
+    mock.pushResponse(answer("Five conversations."));
+    auto config = cfgFor(mock);
+    describeLocalMockModel(mock, config);
+    config.headless = true;
+    auto options = optionsFor(w);
+    options.inboxBenchmark = true;
+    options.unattended = true;
+    options.skills = true;
+    options.learnedSkills = false;
+    options.scratchDir = false;
+    GaiaAgent agent(config, options);
+    agent.applyLaunchConfig({}, "", nullptr, {"load_skill"});
+    agent.processQuery("Triage my sample inbox.");
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_EQ(requests.back().find("Look for the sample venue.") != std::string::npos, expectedCopy);
+    for (const auto& request : requests) {
+        EXPECT_EQ(request.find(w.path.filename().u8string()), std::string::npos);
+        EXPECT_EQ(request.find(other.path.filename().u8string()), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, InboxBenchmarkWithholdsProfileAndSkillLocationsFromEveryRequest) {
+    checkInboxBenchmarkSkill(true);
+}
+
+TEST(GaiaAgentTest, InboxBenchmarkRejectsAnUnrelatedInstalledCopy) {
+    checkInboxBenchmarkSkill(false);
+}
+
 TEST(GaiaAgentTest, PythonAppendsCheckEscapedDefinitionsBeforeWritingOrAsking) {
     Workdir w;
     const auto file = w.path / "test_helper.py";
@@ -8589,6 +8690,43 @@ TEST(GaiaAgentTest, DynamicToolsAreReadForEachNewSessionAndKeepFeatureGates) {
     GaiaAgent explicitOn(full, options);
     EXPECT_FALSE(explicitOn.toolRegistry().isListed("generate_image"));
     EXPECT_TRUE(explicitOn.toolRegistry().isEnabled("generate_image"));
+}
+
+TEST(GaiaAgentTest, EngineeringToolsVisibleOnlyOnEligibleDynamicChats) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Done."), 2);
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS"), developer("GAIA_DEVELOPER_MODE"),
+                          python("GAIA_ENGINEERING_PYTHON");
+    mode.set("1");
+    developer.set("1");
+    python.set(fs::absolute(w.path / "unused").u8string());
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.modelId = "fireworks.deepseek-v4p1-flash-1214";
+    describeLocalMockModel(mock, cfg);
+    auto options = optionsFor(w);
+    options.desktop = true;
+    options.webOff = false;
+    options.unattended = false;
+    options.memory = false;
+    GaiaAgent enabled(cfg, options);
+    enabled.processQuery("Fix this issue in GAIA. The sidebar is clipped.");
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 1u);
+    const auto request = json::parse(requests.front());
+    const auto tools = toolNamesIn(request);
+    for (const auto* name : {"start_gaia_fix", "gaia_fix_status", "start_gaia_self_test", "engineering_status"}) {
+        EXPECT_TRUE(has(tools, name)) << name;
+    }
+    developer.set("0");
+    GaiaAgent disabled(cfg, options);
+    disabled.processQuery("Fix this issue in GAIA. The sidebar is clipped.");
+    const auto after = mock.receivedBodies();
+    ASSERT_EQ(after.size(), 2u);
+    const auto ordinary = toolNamesIn(json::parse(after.back()));
+    EXPECT_FALSE(has(ordinary, "start_gaia_fix"));
+    EXPECT_TRUE(has(ordinary, "file_read"));
 }
 
 TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) {

@@ -24,15 +24,14 @@ Search implements Gmail's query grammar (AND by juxtaposition, ``OR``, ``{}``,
 ``-``, parentheses) and the operators an agent actually sends. An operator it
 cannot answer is an HTTP 400, never a silent empty result.
 
-Eval-only, and it needs a source checkout: the Gmail API message shape comes
-from ``tests/fixtures/email/fake_gmail.py``, the fake the email unit tests use.
+Previews, evaluations and tests share the packaged in-memory Gmail implementation.
+The working directory supplies no Python code.
 """
 
 from __future__ import annotations
 
 import base64
 import email
-import importlib.util
 import itertools
 import json
 import logging
@@ -287,29 +286,13 @@ def _has_attachment(part: Dict[str, Any]) -> bool:
     return any(_has_attachment(child) for child in part.get("parts") or [])
 
 
-def _load_fake_gmail():
-    """Import ``tests/fixtures/email/fake_gmail.py`` without needing it on sys.path."""
-    from gaia.eval.fixture_paths import resolve_repo_fixture
-
-    try:
-        path = resolve_repo_fixture("email", "fake_gmail.py")
-    except FileNotFoundError as exc:
-        raise MailboxError(
-            f"{EVAL_MAILBOX_ENV} is set, but the fixture mailbox needs a GAIA "
-            "source checkout (tests/fixtures/email/fake_gmail.py). Unset "
-            f"{EVAL_MAILBOX_ENV}, or run the backend from the repo root. {exc}"
-        ) from exc
-    spec = importlib.util.spec_from_file_location("gaia_eval_fake_gmail", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class _FixtureGmailApi:
     """Answers the Gmail API v1 calls the Gmail backends make, from an mbox."""
 
     def __init__(self, mbox_path: Path) -> None:
-        self._fake = _load_fake_gmail()
+        from gaia.agents.tools._email import fake_gmail
+
+        self._fake = fake_gmail
         self._store = self._fake.FakeGmailBackend(mbox_path, user_email=FIXTURE_ADDRESS)
         self._messages: Dict[str, Dict[str, Any]] = self._store._messages
         self._drafts: Dict[str, str] = {}

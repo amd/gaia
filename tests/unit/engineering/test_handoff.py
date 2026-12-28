@@ -15,6 +15,7 @@ def test_connection_explicit_mode_and_no_token_in_argv(tmp_path):
         server = config["mcpServers"]["gaia-engineering"]
         assert "--developer-mode" in server["args"]
         assert server["env"]["GAIA_ENGINEERING_TOKEN"] == "credential"
+        assert "GAIA_DEVELOPER_MODE" not in server["env"]
         assert "credential" not in str(server["args"])
 
 

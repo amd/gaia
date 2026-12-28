@@ -950,10 +950,13 @@ for the database.
 ### Developer mode
 
 Start an interactive session with `GAIA_DEVELOPER_MODE=1` or turn on Developer
-mode in Settings and restart. The chat must use
-`fireworks.deepseek-v4p1-flash-1214` with web access enabled. The chat and its tool
-results go to a cloud provider. Changing to another model disables the tools
-on the next turn.
+mode in Settings and restart. The chat must use DeepSeek V4.1 Flash 1214 on
+Fireworks with web access enabled. Both the standard model
+(`fireworks.deepseek-v4p1-flash-1214`) and the exact Ultra-fast route
+(`fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast`) qualify.
+The repair worker defaults to Ultra-fast and respects a saved standard route.
+The chat and its tool results go to a cloud provider. Changing to an unsupported
+model disables the tools on the next turn.
 
 The Python SDK, CLI and daemon pass the interpreter that runs the installed
 core. For a direct terminal or frozen launch, set `GAIA_ENGINEERING_PYTHON`
@@ -961,10 +964,16 @@ to an absolute path to a trusted Python interpreter with `amd-gaia` installed.
 The service starts on the first engineering call. It uses isolated Python
 imports, so adding a checkout to `PYTHONPATH` alone is insufficient.
 
-- Ask GAIA to fix an issue in a source checkout. Review the problem, coder,
-  and model before approving. The coder runs with your permissions and
-  approves its own tools. Check the returned fix ID in the same chat and
-  review changes in the new worktree. Closing the session can interrupt a fix.
+- Ask GAIA to fix an issue. Review the synthetic example, coder, model and
+  permission to run tests. The native worker has file tools in a fresh worktree
+  of official main. The host runs the checks with your account permissions.
+  Use the returned ID to check progress. Closing the session can interrupt a fix.
+- A native chat can count structured tool failures and slow tools without
+  storing a copy of the trace in the engineering profile. **Findings** can
+  prepare proposals for repeated problems after a separate opt-in.
+- Ask for self-tests or open **Settings → Advanced → Self-repair**. Inspect the
+  changes and try a verified repair in an isolated preview. Only the local UI
+  or an interactive terminal can approve Git publication.
 - For a coding app handoff, review the selected snapshot before sharing it.
   The recipient may send it to its own provider. Opening the app does not
   submit a task. Revocation stops future reads of the snapshot.
@@ -972,9 +981,8 @@ imports, so adding a checkout to `PYTHONPATH` alone is insufficient.
   revision again before allowing a coding app to edit code. Publication
   needs a separate decision.
 
-The previous native implementation fell short of the coding evaluation
-threshold. This version still needs a repeat of the
-[developer mode evaluation](/plans/developer-mode) before release.
+See [Improve GAIA while using it](/guides/harness-engineering) for the complete
+workflow and [Developer mode](/plans/developer-mode) for the evaluation design.
 
 ### Migration limits
 

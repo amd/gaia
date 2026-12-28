@@ -96,6 +96,14 @@ export interface ApiSchemas {
   CustomModelVariant: CustomModelVariant;
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
   DeliveryMarked: DeliveryMarked;
+  DeveloperCorrection: DeveloperCorrection;
+  DeveloperFeedback: DeveloperFeedback;
+  DeveloperFinding: DeveloperFinding;
+  DeveloperProposals: DeveloperProposals;
+  DeveloperPublish: DeveloperPublish;
+  DeveloperRepair: DeveloperRepair;
+  DeveloperRevision: DeveloperRevision;
+  DeveloperSuite: DeveloperSuite;
   DeviceAccessStatus: DeviceAccessStatus;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
@@ -1548,6 +1556,38 @@ export interface DefaultPermissionModeResponse {
 export interface DeliveryMarked {
   first: boolean;
   [k: string]: unknown | undefined;
+}
+export interface DeveloperCorrection {
+  allow_code: true;
+  confirmation: "CORRECT";
+  revision: string;
+}
+export interface DeveloperFeedback {
+  previous?: string | null;
+  text: string;
+}
+export interface DeveloperFinding {
+  code: string;
+}
+export interface DeveloperProposals {
+  enabled: boolean;
+}
+export interface DeveloperPublish {
+  approval: string;
+  confirmation: "PUBLISH";
+}
+export interface DeveloperRepair {
+  allow_code: boolean;
+  code: string;
+}
+export interface DeveloperRevision {
+  allow_code: true;
+  revision: string;
+}
+export interface DeveloperSuite {
+  allow_code: true;
+  repair?: boolean;
+  suite: "quick" | "ui" | "all";
 }
 /**
  * What the PC shows about access from the home network. Carries no secret.

@@ -12,6 +12,7 @@ import { isolate, type MessageKey } from '../../i18n/registry';
 import { InfoBubble } from '../InfoBubble';
 import type { MCPServerStatus, Settings } from '../../types';
 import { SaveError } from './SaveError';
+import { DeveloperWorkspace } from './DeveloperWorkspace';
 import { RadioGroup } from '../RadioGroup';
 import '../SettingsModal.css';
 import './DeveloperSettings.css';
@@ -28,6 +29,14 @@ const CODERS: { value: Settings['developer_coder']; label: MessageKey }[] = [
     { value: 'gaia', label: 'settings.developer.coderGaia' },
     { value: 'claude-code', label: 'settings.developer.coderClaudeCode' },
 ];
+
+// The catalogue can give both routes the same model name. Keep the route
+// visible and offer the full identifier in the button's tooltip.
+function codingModelName(id: string): string {
+    if (id === 'fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast') return 'DeepSeek V4.1 Flash 1214 · Ultra-fast';
+    if (id === 'fireworks.deepseek-v4p1-flash-1214') return 'DeepSeek V4.1 Flash 1214';
+    return displayModelName(id);
+}
 
 type Coder = Pick<Settings,
     'developer_coder' | 'developer_coder_model' | 'developer_coder_models' | 'developer_coder_claude_code_installed'>;
@@ -230,6 +239,10 @@ export function DeveloperSettings() {
                 {savedError && <p className="settings-error" role="alert"><bdi dir="ltr">{savedError}</bdi></p>}
             </section>
 
+            {on && !blockedBy && coder && !savingMode && (
+                <DeveloperWorkspace native={coder.developer_coder === 'gaia'} />
+            )}
+
             {coder && (
                 <section className="settings-card" aria-labelledby="developer-coder-label">
                     <div className="settings-field">
@@ -265,12 +278,13 @@ export function DeveloperSettings() {
                                     <button
                                         key={id}
                                         type="button"
+                                        title={id}
                                         role="radio"
                                         aria-checked={coder.developer_coder_model === id}
                                         className={coder.developer_coder_model === id ? 'is-active' : ''}
                                         onClick={() => { if (coder.developer_coder_model !== id) void saveCoder({ developer_coder_model: id }); }}
                                     >
-                                        <bdi dir="ltr">{displayModelName(id)}</bdi>
+                                        <bdi dir="ltr">{codingModelName(id)}</bdi>
                                     </button>
                                 ))}
                             </RadioGroup>

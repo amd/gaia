@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Developer host gates and real permission UI behavior, without model inference."""
 
-import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -24,15 +24,16 @@ _REGISTERED_TEST_TOOLS = {}
 
 
 @pytest.fixture
-def registered():
+def registered(tmp_path):
     saved = dict(_TOOL_REGISTRY)
     service = Mock()
+    service.root = tmp_path
     console = Mock(spec=OutputHandler)
     console.auto_approve_confirmations_enabled.return_value = False
     console.call_is_granted.return_value = False
     console.confirm_tool_execution.return_value = True
     host = EngineeringToolsMixin()
-    host.config = SimpleNamespace(developer_mode=True)
+    host.config = SimpleNamespace(developer_mode=True, developer_mode_pinned=True)
     host.model_id = DEVELOPER_MODEL
     host.console = console
     host._engineering = service
@@ -102,11 +103,12 @@ def test_snapshot_sharing_requires_exact_human_decision(registered, decision):
     name, shown = console.confirm_tool_execution.call_args.args
     assert name == "share_engineering_context"
     assert shown["backend"] == "claude"
-    assert shown["summary"] == "bad answer"
-    assert shown["context"] == "selected trace"
+    assert shown["summary"] == "response/feedback"
+    assert "selected trace" not in str(shown) and "bad answer" not in str(shown)
+    assert "synthetic" in shown["context"]
     if decision:
         service.share.assert_called_once_with(
-            backend="claude", summary="bad answer", context="selected trace"
+            backend="claude", summary=shown["summary"], context=shown["context"]
         )
     else:
         assert result["status"] == "denied"
@@ -120,7 +122,10 @@ def test_unattended_or_prior_grant_never_shares(registered, bypass, granted):
     console.call_is_granted.return_value = granted
     assert (
         call(
-            "share_engineering_context", backend="codex", summary="bug", context="trace"
+            "share_engineering_context",
+            backend="codex",
+            summary="inbox bug",
+            context="trace",
         )["status"]
         == "denied"
     )
@@ -142,7 +147,9 @@ def test_feedback_and_code_scope_each_require_new_confirmation(registered):
     service.status.return_value = {"backend": "codex"}
     console.confirm_tool_execution.return_value = False
     assert (
-        call("append_engineering_context", job_id="job", context="feedback")["status"]
+        call("append_engineering_context", job_id="job", context="inbox feedback")[
+            "status"
+        ]
         == "denied"
     )
     assert call("approve_engineering_code", job_id="job")["status"] == "denied"
@@ -335,81 +342,103 @@ def test_a_chat_rebuilds_its_agent_when_the_switch_moves(monkeypatch, tmp_path):
         _TOOL_REGISTRY.update(saved)
 
 
-def _wait_for(host, fix_id):
-    for thread in threading.enumerate():
-        if thread.name == f"gaia-fix-{fix_id}":
-            thread.join(timeout=10)
-    return call("gaia_fix_status", fix_id=fix_id)
+def _wait_for(fix_id):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        done = call("gaia_fix_status", fix_id=fix_id)
+        if done["status"] != "running":
+            return done
+        time.sleep(0.01)
+    pytest.fail("repair never completed")
 
 
+@pytest.mark.parametrize(
+    "evidence, expected_status",
+    [
+        (
+            [{"suite": "vitest", "status": "passed", "passed": 1, "failed": 0}],
+            "verified",
+        ),
+        ([], "edited"),
+    ],
+)
 def test_a_fix_starts_only_after_approval_and_reports_its_result(
-    registered, monkeypatch
+    registered, monkeypatch, evidence, expected_status
 ):
-    from gaia.engineering import coder
+    from gaia.engineering import checks, coder
+    from gaia.engineering.findings import Finding
+    from gaia.engineering.repairs import Repairs
 
-    host, _service, console = registered
+    host, service, console = registered
     seen = []
-    result = coder.FixResult(
-        worktree="/w/fix-1",
-        branch="gaia/fix-1",
-        base_commit="a" * 40,
-        coder="gaia",
-        model=DEVELOPER_MODEL,
-        exit_code=0,
-        changed_files=["src/x.py"],
-        answer="Fixed it.",
+
+    def fake_repair(manager, record, task, **kwargs):
+        seen.append((task, record["coder"], kwargs["run_tests"]))
+        manager.save(
+            record,
+            status="verified",
+            revision="a" * 40,
+            verified="a" * 40,
+            verification_version=checks.VERIFICATION_VERSION,
+            checks=evidence,
+            changed=1,
+            path="private-local-path",
+        )
+
+    monkeypatch.setattr(coder, "coder_command", lambda *a: ([], DEVELOPER_MODEL))
+    monkeypatch.setattr(Repairs, "repair", fake_repair)
+    monkeypatch.setattr(
+        coder, "running_checkout", lambda: pytest.fail("installed build")
     )
-
-    def fake_fix(problem, *, coder):
-        seen.append((problem, coder))
-        return result
-
-    monkeypatch.setattr(coder, "start_fix", fake_fix)
-
-    started = call("start_gaia_fix", problem="The chip is clipped in Arabic.")
+    started = call("start_gaia_fix", problem="The chip is clipped for private-user.")
     assert started["status"] == "running"
     (asked_name, asked_args), _ = console.confirm_tool_execution.call_args
     assert asked_name == "start_gaia_fix"
-    assert asked_args["problem"] == "The chip is clipped in Arabic."
+    task = Finding("interface", "layout").task()
+    assert asked_args["problem"] == task
+    assert "private-user" not in str(asked_args)
     assert asked_args["coder"] == "gaia"
-
-    done = _wait_for(host, started["fix_id"])
-    assert seen == [("The chip is clipped in Arabic.", "gaia")]
-    assert done["status"] == "finished"
-    assert (done["worktree"], done["branch"]) == ("/w/fix-1", "gaia/fix-1")
-    assert done["changed_files"] == ["src/x.py"]
-    assert "GAIA applied nothing to the copy you are running" in done["summary"]
+    done = _wait_for(started["fix_id"])
+    assert seen == [(task, "gaia", True)]
+    assert done["status"] == expected_status
+    assert done["checks"] == evidence
+    assert done["changed"] == 1
     listed = call("gaia_fix_status")["fixes"]
-    assert [f["fix_id"] for f in listed] == [started["fix_id"]]
+    assert done["fix_id"] == started["fix_id"]
+    assert listed == [done]
+    assert "private-" not in str([done, listed])
+    assert all(
+        "private-user" not in file.read_text() for file in service.root.rglob("*.json")
+    )
 
 
 def test_a_declined_fix_never_starts(registered, monkeypatch):
     from gaia.engineering import coder
 
-    _host, _service, console = registered
+    host, _, console = registered
     console.confirm_tool_execution.return_value = False
+    monkeypatch.setattr(coder, "coder_command", lambda *a: ([], DEVELOPER_MODEL))
     monkeypatch.setattr(coder, "start_fix", lambda *a, **k: pytest.fail("started"))
-    assert call("start_gaia_fix", problem="x is wrong")["status"] == "denied"
+    assert call("start_gaia_fix", problem="Inbox is wrong")["status"] == "denied"
     assert call("gaia_fix_status")["fixes"] == []
+    assert host._repairs.pending is None
 
 
-def test_a_fix_that_cannot_run_is_reported_as_failed_with_the_reason(
+def test_a_fix_that_cannot_run_is_reported_without_private_failure_details(
     registered, monkeypatch
 ):
     from gaia.engineering import coder
 
-    host, _service, _console = registered
+    def refuse(*args, **kwargs):
+        raise coder.CoderError("Cannot use /private-user/folder")
 
-    error = coder.CoderError("This GAIA is an installed build")
-
-    def refuse(problem, *, coder):
-        raise error
-
+    monkeypatch.setattr(coder, "coder_command", lambda *a: ([], DEVELOPER_MODEL))
     monkeypatch.setattr(coder, "start_fix", refuse)
-    started = call("start_gaia_fix", problem="x is wrong")
-    done = _wait_for(host, started["fix_id"])
+    started = call("start_gaia_fix", problem="Inbox is wrong")
+    done = _wait_for(started["fix_id"])
     assert done["status"] == "failed"
-    assert "installed build" in done["error"]
+    assert "prerequisites" in done["error"]
+    assert "private-user" not in str(done)
 
 
 def test_fix_tools_refuse_bad_input_and_another_model(registered):
@@ -419,7 +448,7 @@ def test_fix_tools_refuse_bad_input_and_another_model(registered):
         in call("start_gaia_fix", problem="x", coder="cursor")["error"]
     )
     assert call("start_gaia_fix", problem="  ")["error"] == "problem is empty"
-    assert "No fix nope" in call("gaia_fix_status", fix_id="nope")["error"]
+    assert "No fix with that ID" in call("gaia_fix_status", fix_id="nope")["error"]
     console.confirm_tool_execution.assert_not_called()
     host.model_id = "Gemma-4-E4B-it-GGUF"
     with pytest.raises(PermissionError, match="runs only on DeepSeek on Fireworks"):
@@ -491,19 +520,10 @@ def test_a_launch_flag_is_never_a_reason_to_rebuild(monkeypatch, tmp_path):
         _TOOL_REGISTRY.update(saved)
 
 
-def test_a_fix_in_an_installed_build_is_refused_before_asking(registered, monkeypatch):
-    from gaia.engineering import coder
-
-    _host, _service, console = registered
-
-    def no_source():
-        raise coder.CoderError("This GAIA is an installed build ... --repo.")
-
-    monkeypatch.setattr(coder, "running_checkout", no_source)
-    out = call("start_gaia_fix", problem="x is wrong")
+def test_a_fix_needs_a_known_scope_before_asking(registered):
+    _, _, console = registered
+    out = call("start_gaia_fix", problem="x is wrong for private-user")
     assert out["status"] == "error"
-    assert "installed build" in out["error"] and "clone" in out["error"]
-    assert "clone of https://github.com/amd/gaia" in out["error"]
-    # A chat can't pass flags, so the refusal names no command to type.
-    assert "--repo" not in out["error"] and "terminal" not in out["error"]
+    assert "feature" in out["error"]
+    assert "private-user" not in str(out)
     console.confirm_tool_execution.assert_not_called()

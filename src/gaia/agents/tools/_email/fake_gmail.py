@@ -231,9 +231,9 @@ def _build_snippet(msg: Message) -> str:
     if msg.is_multipart():
         for part in msg.walk():
             if part.get_content_type() == "text/plain":
-                raw = cast(bytes, part.get_payload(decode=True) or b"")
+                part_bytes = cast(bytes, part.get_payload(decode=True) or b"")
                 try:
-                    text = raw.decode("utf-8", errors="replace")
+                    text = part_bytes.decode("utf-8", errors="replace")
                 except Exception:
                     text = ""
                 return _normalize_snippet(text)

@@ -948,6 +948,22 @@ if(GAIA_BUILD_TESTS)
         )
     endif()
 
+    # Managed repair checks use fresh builds of both the parent and the
+    # proposal. Compile only their registered test and companion files. The
+    # complete library, agent, helper dependencies and ordinary CI build stay
+    # unchanged. Filtering cannot introduce an unregistered translation unit.
+    set(GAIA_MOCK_TEST_SOURCES "" CACHE STRING "Focused tests_mock files relative to cpp (default: all)")
+    if(GAIA_MOCK_TEST_SOURCES)
+        get_target_property(mock_sources tests_mock SOURCES)
+        foreach(test_source IN LISTS GAIA_MOCK_TEST_SOURCES)
+            if(NOT test_source MATCHES "^tests/test_[A-Za-z0-9_.-]+[.]cpp$" OR NOT test_source IN_LIST mock_sources)
+                message(FATAL_ERROR "Requested test is not registered in tests_mock")
+            endif()
+        endforeach()
+        list(FILTER mock_sources EXCLUDE REGEX "^tests/test_.*[.]cpp$")
+        set_property(TARGET tests_mock PROPERTY SOURCES ${mock_sources} ${GAIA_MOCK_TEST_SOURCES})
+    endif()
+
     include(GoogleTest)
     gtest_discover_tests(tests_mock)
     if(WIN32)

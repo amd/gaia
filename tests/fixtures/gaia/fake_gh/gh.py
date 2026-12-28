@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Fake ``gh`` CLI for the gaia-agent eval suite — canned data, never live.
 
-Follows ``tests/fixtures/email/fake_gmail.py``'s philosophy: deterministic
+Follows ``src/gaia/agents/tools/_email/fake_gmail.py``'s philosophy: deterministic
 recorded responses in the same wire shape the real tool produces, so the agent
 under eval cannot tell it is not talking to GitHub. Scenario setup prepends
 this directory to PATH; see README.md.

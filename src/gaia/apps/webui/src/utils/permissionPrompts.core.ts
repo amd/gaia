@@ -292,6 +292,7 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
     || tool === 'append_engineering_context'
     || tool === 'approve_engineering_code'
     || tool === 'start_gaia_fix'
+    || tool === 'start_gaia_self_test'
     || tool === 'open_engineering_app'
     || tool === 'revoke_engineering_context'
     || tool === PATH_ACCESS_TOOL

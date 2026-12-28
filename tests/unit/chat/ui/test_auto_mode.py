@@ -105,6 +105,7 @@ class TestFixedRoutes:
             "revoke_engineering_context",
             "share_engineering_context",
             "start_gaia_fix",
+            "start_gaia_self_test",
             "trust_project_folder",
         }
         assert _FRESH_CONSENT_TOOLS == no_always

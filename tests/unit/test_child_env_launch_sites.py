@@ -257,13 +257,17 @@ def test_engineering_pairing_token_reaches_the_coding_app_explicitly(tmp_path):
 def test_engineering_repository_git_is_trimmed(monkeypatch, tmp_path):
     from gaia.engineering import repository
 
-    run = Recorder(result=_completed())
+    run = Recorder(result=_completed(stdout=b"line\rtail\n", stderr=b""))
     monkeypatch.setattr(repository.subprocess, "run", run)
+    # The fixture supplies a synthetic POSIX PATH even on Windows.
+    monkeypatch.setattr(repository.shutil, "which", lambda tool: tool)
 
-    repository.Repository(tmp_path / "cache").git("status")
+    result = repository.Repository(tmp_path / "cache").git("status", raw=True)
 
     assert_trimmed(run.env)
     assert run.env["GIT_TERMINAL_PROMPT"] == "0"
+    assert not run.calls[0][1].get("text")
+    assert result == "line\rtail\n"
 
 
 # ---------------------------------------------------------------------------

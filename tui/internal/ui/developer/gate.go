@@ -14,15 +14,21 @@ const RequiredModelLabel = "DeepSeek on Fireworks"
 // names the same one.
 const RecommendedModel = "fireworks.deepseek-v4p1-flash-1214"
 
+// UltraFastModel is the default repair route, independent of the chat model.
+const UltraFastModel = "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+
 // developerModels are the Fireworks models developer mode runs on, the same
 // names as DEVELOPER_MODELS in src/gaia/developer_mode.py.
 var developerModels = map[string]bool{"deepseek-v4p1-flash-1214": true}
 
-// IsDeveloperModel reports a model developer mode runs on, in either id
-// spelling. It mirrors is_developer_model in src/gaia/developer_mode.py;
+// IsDeveloperModel accepts the two model spellings and the exact router ID.
+// It mirrors is_developer_model in src/gaia/developer_mode.py;
 // testdata/developer_models.json pins both to the same cases.
 func IsDeveloperModel(modelID string) bool {
 	name := strings.ToLower(strings.TrimSpace(modelID))
+	if name == UltraFastModel {
+		return true
+	}
 	rest, ok := strings.CutPrefix(name, "fireworks.")
 	if !ok {
 		return false
@@ -39,4 +45,4 @@ const (
 
 // CoderModels are the models GAIA may fix on, the same list as CODER_MODELS
 // in src/gaia/developer_mode.py; testdata/coder_models.json pins both.
-var CoderModels = []string{"fireworks.deepseek-v4p1-flash-1214"}
+var CoderModels = []string{UltraFastModel, RecommendedModel}

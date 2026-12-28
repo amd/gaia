@@ -85,11 +85,13 @@ def popen_kwargs() -> Dict[str, Any]:
     return {"start_new_session": True}
 
 
-def _sample(proc: subprocess.Popen, seen: Dict[int, psutil.Process]) -> None:
+def sample_descendants(proc: subprocess.Popen, seen: Dict[int, psutil.Process]) -> None:
     """Add *proc*'s descendants now running to *seen*."""
     try:
         for child in psutil.Process(proc.pid).children(recursive=True):
-            seen.setdefault(child.pid, child)
+            # Long builds can reuse a pid for another compiler descendant.
+            # Retain the identity of the most recently observed child.
+            seen[child.pid] = child
     except psutil.Error:
         pass  # exited since: what was seen before is still killed
 
@@ -128,16 +130,37 @@ def _unspared(
 
 
 def _kill_seen(owner: int, seen: Dict[int, psutil.Process]) -> None:
+    signalled = []
     for child in seen.values():
-        with contextlib.suppress(psutil.Error):
+        try:
             child.kill()  # psutil checks the pid was not reused
-    _, alive = psutil.wait_procs(list(seen.values()), timeout=_REAP_S)
-    for child in alive:
-        log.error(
-            "process %s, started by pid %s, survived a kill; end it by hand",
-            child.pid,
-            owner,
-        )
+        except psutil.NoSuchProcess:
+            # Calling wait on this stale pid can open an unrelated process
+            # on Windows and fail an otherwise successful build.
+            continue
+        except psutil.Error as exc:
+            log.error("could not stop child %s of pid %s: %s", child.pid, owner, exc)
+            continue
+        signalled.append(child)
+    deadline = time.monotonic() + _REAP_S
+    for child in signalled:
+        try:
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.TimeoutExpired:
+            log.error(
+                "process %s, started by pid %s, survived a kill; end it by hand",
+                child.pid,
+                owner,
+            )
+        except psutil.Error as exc:
+            log.error(
+                "could not confirm exit of child %s of pid %s: %s",
+                child.pid,
+                owner,
+                exc,
+            )
 
 
 def taskkill_exe() -> str:
@@ -170,7 +193,7 @@ def kill_tree(
     seen = dict(seen or {})
     running = proc.poll() is None
     if running:
-        _sample(proc, seen)
+        sample_descendants(proc, seen)
     seen, spared = _unspared(seen, spare)
     # taskkill /T would reach a spared process too; then only psutil kills.
     if running and os.name == "nt" and not spared:
@@ -223,6 +246,7 @@ def launch(
     respond: Optional[Respond] = None,
     stop: Optional[threading.Event] = None,
     kill_leftovers: bool = False,
+    hide_window: bool = False,
     spare: Optional[Spare] = None,
 ) -> Tuple[Optional[int], bool]:
     """Run *cmd* to completion or the cap; return ``(exit code, timed out)``.
@@ -248,6 +272,9 @@ def launch(
             stdin = subprocess.PIPE
         elif stdin_path is not None:
             stdin = stack.enter_context(open(stdin_path, "rb"))
+        options = popen_kwargs()
+        if hide_window and os.name == "nt":
+            options["creationflags"] |= subprocess.CREATE_NO_WINDOW
         proc = subprocess.Popen(  # pylint: disable=consider-using-with
             list(cmd),
             cwd=str(cwd),
@@ -255,7 +282,7 @@ def launch(
             stdin=stdin,
             stdout=out,
             stderr=err,
-            **popen_kwargs(),
+            **options,
         )
         talker = None
         if respond is not None:
@@ -280,7 +307,7 @@ def launch(
                     code = proc.wait(timeout=min(_POLL_S, left))
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= next_sample:
-                        _sample(proc, seen)
+                        sample_descendants(proc, seen)
                         next_sample = time.monotonic() + _SAMPLE_S
                     continue
                 if kill_leftovers:

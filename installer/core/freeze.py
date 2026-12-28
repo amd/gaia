@@ -67,6 +67,8 @@ WEBUI_DIST = SRC / "gaia" / "apps" / "webui" / "dist"
 PACKAGE_DATA = [
     (SRC / "gaia" / "version.py", "gaia"),
     (SRC / "gaia" / "harness_modes.json", "gaia"),
+    (SRC / "gaia" / "engineering" / "ui_probe.ts", "gaia/engineering"),
+    (SRC / "gaia" / "engineering" / "benchmark_cases.json", "gaia/engineering"),
     (SRC / "gaia" / "ui" / "csp.json", "gaia/ui"),
     (SRC / "gaia" / "ui" / "release_highlights.json", "gaia/ui"),
     (SRC / "gaia" / "img", "gaia/img"),

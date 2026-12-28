@@ -65,9 +65,10 @@ public:
         return transport_.isConnected();
     }
 
-    void clear() {
+    void clear(std::chrono::milliseconds grace = {}) {
         std::lock_guard<std::mutex> lock(mutex_);
-        transport_.disconnect();
+        if (grace.count() > 0) transport_.disconnectAfterEof(grace);
+        else transport_.disconnect();
     }
 
 private:

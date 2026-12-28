@@ -2310,6 +2310,15 @@ TEST_F(FileToolsHardeningTest, FileSearch_GitDirectoryIsNotCountedAsAnIgnoreSkip
     EXPECT_EQ(result["ignored_skipped"], 0);
 }
 
+TEST_F(FileToolsHardeningTest, FileSearch_ExcludesWorktreeMetadata) {
+    writeFile(".git", "gitdir: /private/path/worktrees/test\n");
+    writeFile("src/example.py", "gitdir: example\n");
+    const auto result = FileIOTools::fileSearch().callback(
+        {{"pattern", "*"}, {"path", tempDir_.string()}, {"content_pattern", "gitdir:"}});
+    EXPECT_EQ(result["total"], 1);
+    EXPECT_EQ(result.dump().find("/private/"), std::string::npos);
+}
+
 TEST_F(FileToolsHardeningTest, FileSearch_OversizedPatternIsRejected) {
     json result = FileIOTools::fileSearch().callback(
         {{"pattern", std::string(600, '*')}, {"path", tempDir_.string()}});

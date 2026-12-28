@@ -1,7 +1,7 @@
 # Fake `gh` shim — canned GitHub data for the gaia-agent eval
 
 A deterministic stand-in for the GitHub CLI, in the spirit of
-`tests/fixtures/email/fake_gmail.py`: recorded responses in the real tool's
+`src/gaia/agents/tools/_email/fake_gmail.py`: recorded responses in the real tool's
 wire shape, never a live service. Content matches the corpus contract
 (`eval/scenarios/GAIA_FIXTURE_VALUES.md`).
 

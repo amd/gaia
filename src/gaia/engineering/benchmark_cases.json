@@ -1,0 +1,42 @@
+{
+  "gf-6726": {
+    "gaiafix": {
+      "base": "d9a8281863b8acb14b7ca707286aa119ed932abd",
+      "merge": "e149dd7103d37db3e4f78e35b096f5b36de26058",
+      "reference_files": [
+        "src/gaia/agents/base/memory.py"
+      ],
+      "tests": [
+        "tests/unit/test_memory_mixin.py"
+      ]
+    },
+    "prompt": "This repository is GAIA, AMD's local AI agent framework. Asking GAIA to forget something can leave it in memory while GAIA tells you it was erased: on \"Forget that I'm allergic to peanuts\" the model passed a timestamp (`2026-11-04T22:48:51-0800`) as the memory id, nothing matched, the memory `forget` tool answered `{\"status\": \"not_found\", ...}`, the step showed as succeeded and the reply said the allergy was gone while the memory was still stored. A `forget` with an id that matches no memory should be a failed tool call: the result's `status` is `\"error\"` and it carries a `message` that says \"Nothing was erased\" and tells the model to call `recall` to get the ids first, so both the agent loop and the Agent UI step treat it as failed; the memory stays stored. The `update_memory` tool has the same hole and should fail the same way for an unknown id, with a `message` that says \"Nothing was updated\" and points at `recall`. Find the code responsible and fix it, and add or update tests that cover it."
+  },
+  "gf-7659": {
+    "gaiafix": {
+      "base": "94baf46afc8f1b21301b9bf868156ccaac5c347d",
+      "merge": "6bcf3b4e82c5d0720daa8cfb2c9d25401c2fbd17",
+      "reference_files": [
+        "src/gaia/ui/scheduler.py"
+      ],
+      "tests": [
+        "tests/unit/test_scheduler.py"
+      ]
+    },
+    "prompt": "This repository is GAIA, AMD's local AI agent framework. In the Agent UI, right after pressing Run now on a scheduled task, its card shows \"Runs: 1, Last: just now\" while it also says \"Running\u2026\" and \"No executions yet\", and a run that then fails has already been counted. The scheduler should count a run only when it ends: while a run is in flight the task still reports `running` true with its `run_count` unchanged (0 for a first run) and `last_run_at` unchanged (`None` for a first run). When the run ends, whether it succeeded or failed, `run_count` goes up by one and `last_run_at` becomes the time the run ended, together with its result, so a first run that fails leaves `run_count` 1 and `error_count` 1. The run numbers shown in the task's chat history and logs (\"Run #1\" for the first run) stay as they are. Find the code responsible and fix it, and add or update tests that cover it."
+  },
+  "gf-9251": {
+    "gaiafix": {
+      "base": "ccd9c368e4e9f8d203b99d4ab23fc04a6be4cdd9",
+      "merge": "460f9a10fbd3b6a7c00c5b835c363cea0b95cb88",
+      "reference_files": [
+        "src/gaia/agents/base/tool_outcome.py"
+      ],
+      "tests": [
+        "tests/unit/agents/test_tool_outcome_gaiacpp.py",
+        "tests/unit/chat/ui/test_relayed_native_tools.py"
+      ]
+    },
+    "prompt": "This repository is GAIA, AMD's local AI agent framework. With the native \"Fast and light\" agent (gaiacpp), a shell command that failed, timed out or was stopped still shows a green check in the Agent UI's Tool Activity. Its shell tool reports results shaped like `{\"stdout\": \"\", \"stderr\": \"No such file\", \"exit_code\": 1, \"timed_out\": false}`, with `\"timed_out\": true` on a timeout and `\"cancelled\": true` when the user stops it, and GAIA's shared judgement of whether a tool result failed does not read any of those fields, so the step is marked successful. A non-zero `exit_code` (127 and -1 included), `timed_out: true` or `cancelled: true` should each count as a failed tool call wherever that judgement is used, and the step should show as failed. `exit_code: 0` with neither flag still succeeds, and a non-zero `exit_code` beside an `expected_exit` field (a search that found nothing) is still not a failure. A result whose `status` is `\"denied\"`, such as an approval prompt that timed out, must keep being judged by its status exactly as it is today, even when it also carries `timed_out: true`. Find the code responsible and fix it, and add or update tests that cover it."
+  }
+}

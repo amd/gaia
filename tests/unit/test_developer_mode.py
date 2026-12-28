@@ -56,6 +56,17 @@ def test_a_mistyped_environment_value_is_refused(monkeypatch):
         developer_mode.requested()
 
 
+def test_a_mistyped_environment_value_is_not_echoed(monkeypatch):
+    marker = "SYNTHETIC_MARKER_9f3c7a1b"
+    monkeypatch.setenv(developer_mode.ENV_VAR, marker)
+    with pytest.raises(ValueError) as excinfo:
+        developer_mode.requested()
+    message = str(excinfo.value)
+    assert marker not in message
+    assert "must be 1 (on) or 0 (off)" in message
+    assert "Unset it to use the Developer mode switch in Settings." in message
+
+
 def test_it_runs_on_the_native_agent_with_a_developer_model():
     state = developer_mode.resolve(developer_mode.RECOMMENDED_MODEL, asked=True)
     assert state.active and state.blocked_by == ""
@@ -114,3 +125,14 @@ def test_the_coder_models_match_the_terminal_ui_list():
     )
     assert list(developer_mode.CODER_MODELS) == shared
     assert developer_mode.RECOMMENDED_MODEL in developer_mode.CODER_MODELS
+
+
+def test_unset_repair_route_uses_ultrafast_without_changing_chat():
+    fast = "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+    standard = "fireworks.deepseek-v4p1-flash-1214"
+    assert developer_mode.saved_coder_model() == fast
+    assert developer_mode.RECOMMENDED_MODEL == standard
+    assert GaiaConfig.load().developer_coder_model is None
+    for model in (standard, fast):
+        GaiaConfig.save_key("developer_coder_model", model)
+        assert developer_mode.saved_coder_model() == model

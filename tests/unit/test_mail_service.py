@@ -16,6 +16,25 @@ from gaia import mail_service
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_sample_mail_works_without_any_checkout(tmp_path, monkeypatch):
+    from gaia.engineering.preview import sample_mailbox
+    from gaia.eval import fixture_paths
+
+    # Simulate a wheel and an empty temporary working directory. A live trial
+    # must read the six sample messages without discovering a repo or account.
+    installed = tmp_path / "site-packages" / "gaia" / "eval" / "fixture_paths.py"
+    monkeypatch.setattr(fixture_paths, "__file__", str(installed))
+    monkeypatch.delenv("GAIA_REPO_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "isolated"))
+    monkeypatch.setenv("GAIA_EVAL_MAILBOX", str(sample_mailbox(tmp_path)))
+    result = mail_service.MailService().dispatch(
+        "list_inbox", {"turn": 1, "surface": "cli", "args": {"limit": 10}}
+    )
+    assert result["success"] and len(result["messages"]) == 6
+    assert len({message["thread_id"] for message in result["messages"]}) == 5
+
+
 @pytest.mark.parametrize("provider", ["google", "microsoft"])
 def test_mailbox_readiness_follows_read_grants_without_reading_mail(
     monkeypatch, provider

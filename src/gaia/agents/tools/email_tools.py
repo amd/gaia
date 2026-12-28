@@ -36,6 +36,7 @@ which replaces the mailbox outright rather than choosing between real ones.
 import json
 import logging
 from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from gaia.agents.base.surfaces import agent_surface, in_app
 from gaia.agents.base.verification import NOT_EXECUTED
@@ -685,19 +686,32 @@ class EmailToolsMixin:
 
         mixin = self
 
-        def _fail(exc, action: str, *, refusal: bool = False, **extra) -> str:
+        def _fail(
+            exc, action: str, *, refusal: bool = False, hide: str = "", **extra
+        ) -> str:
             """Render an exception (or a refusal) as an actionable tool result.
 
             Errors are surfaced, never swallowed: the model needs to tell the
             user what to fix, and a tool that returns an empty list on failure
             reads as "your inbox is empty". ``extra`` carries structured fields
             for a refusal (e.g. ``turn_budget_exhausted``) alongside the error.
+            ``hide`` is a caller-supplied identifier (a message or thread id)
+            scrubbed from the message and the log, so a backend that quotes it
+            cannot leak it back into the transcript.
             """
+            message = str(exc)
+            if hide:
+                # Bad inputs may be represented as Python literals. Graph
+                # uses URL-encoded IDs in errors, including base64 slashes.
+                raw = str(hide)
+                encoded = quote(raw, safe="", errors="replace")
+                for spelling in (repr(hide), encoded, raw):
+                    message = message.replace(spelling, "[id omitted]")
             if refusal:
-                logger.info("email: %s refused — %s", action, exc)
+                logger.info("email: %s refused — %s", action, message)
             else:
-                logger.warning("email tool failed during %s: %s", action, exc)
-            payload = {"error": str(exc), "action": action, "success": False}
+                logger.warning("email tool failed during %s: %s", action, message)
+            payload = {"error": message, "action": action, "success": False}
             if refusal:
                 # A per-turn budget, not a mailbox fault: memory must not learn it.
                 payload.update(NOT_EXECUTED)
@@ -990,7 +1004,7 @@ class EmailToolsMixin:
                     payload["suspicious_guidance"] = SUSPICIOUS_GUIDANCE
                 return json.dumps(payload, indent=2)
             except Exception as exc:
-                return _fail(exc, "read_email")
+                return _fail(exc, "read_email", hide=message_id)
 
         @tool(atomic=True, registry=registry)
         def list_mail_folders() -> str:
@@ -1044,9 +1058,12 @@ class EmailToolsMixin:
                 thread = mixin._email_call("get_thread", thread_id)
                 raw = thread["messages"]
                 if not raw:
-                    raise LookupError(
-                        f"Thread {thread_id!r} came back with no messages. Use "
-                        "a thread_id from a listing or search result."
+                    # This local guidance contains no identifier. Scrubbing
+                    # a short ID such as "me" would corrupt "messages".
+                    return _fail(
+                        "This thread came back with no messages. Use a "
+                        "thread_id from a listing or search result.",
+                        "get_thread",
                     )
                 remaining = budget - used
                 needed = len(raw) * _THREAD_MIN_BODY_CHARS
@@ -1054,7 +1071,7 @@ class EmailToolsMixin:
                     # Every message keeps a floor, so a read that cannot give
                     # each one its floor would overflow the context window.
                     return _fail(
-                        f"Thread {thread_id!r} has {len(raw)} messages, which "
+                        f"This thread has {len(raw)} messages, which "
                         f"need at least {needed} chars to read whole, but only "
                         f"{remaining} of this turn's {budget}-char mail-reading "
                         "budget is left — reading it would overflow the "
@@ -1102,7 +1119,7 @@ class EmailToolsMixin:
                     payload["suspicious_guidance"] = SUSPICIOUS_GUIDANCE
                 return json.dumps(payload, indent=2)
             except Exception as exc:
-                return _fail(exc, "get_thread")
+                return _fail(exc, "get_thread", hide=thread_id)
 
         @tool(atomic=True, registry=registry)
         def list_connected_mailboxes() -> str:

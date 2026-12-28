@@ -145,6 +145,10 @@ type SetupGate =
     | { state: 'backendDown'; error: string };
 
 const LEMONADE_FAIL_THRESHOLD = 3;
+// Only the deliberately built, short-lived preview on its own loopback
+// hostname opens directly to chat. Keep the usual setup flow available.
+const repairPreview = import.meta.env.VITE_GAIA_REPAIR_PREVIEW === '1'
+    && /^gaia-[0-9a-f]{32}\.localhost$/.test(window.location.hostname);
 /** A backend that has answered no status request for this long is treated as gone. */
 const BACKEND_SILENT_LOST_MS = 5 * 60_000;
 /** Outlasts the restore toast's own fade-out (`.app-restore-toast` hold + exit). */
@@ -325,6 +329,10 @@ function App() {
     // Quiet: keep the current screen until the answer, so a re-check never blanks the app.
     // waitForStart: only the launch check treats a refused connection as "still starting".
     const checkSetup = useCallback(async (quiet = false, waitForStart = false) => {
+        if (repairPreview) {
+            setSetup({ state: 'ready' });
+            return;
+        }
         if (!quiet) setSetup({ state: 'checking' });
         let waited = 0;
         try {
@@ -1314,6 +1322,14 @@ function App() {
             </ErrorBoundary>
 
             <div className="main-content">
+                {repairPreview && (
+                    <div className="app-notice" role="status">
+                        <strong>{t('settings.repair.previewBanner')}</strong>
+                        <span>{t('settings.repair.previewLocal')}</span>
+                        <button type="button" className="link-btn" onClick={() => window.location.reload()}>{t('settings.repair.reload')}</button>
+                        <button type="button" className="link-btn" onClick={() => runSetupAgain(true)}>{t('setup.serverDown.setup')}</button>
+                    </div>
+                )}
                 {/* The setup check can wait a minute on a hung model server; the chat shows meanwhile, so the warning must too. */}
                 {(setup.state === 'ready' || setup.state === 'checking' || (setup.state === 'serverDown' && serverHung)) && <ConnectionBanner onRetry={checkSystemStatus} backendSlow={backendSlow} backendError={backendError} />}
                 {setup.state === 'serverDown' && !serverHung && (

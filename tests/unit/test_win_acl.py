@@ -39,6 +39,9 @@ class _FakeACL:
     def AddAccessAllowedAce(self, revision, mask, sid):
         self.sids.append(sid)
 
+    def AddAccessAllowedAceEx(self, revision, flags, mask, sid):
+        self.AddAccessAllowedAce(revision, mask, sid)
+
     def GetAceCount(self):
         return len(self.sids)
 
@@ -75,6 +78,8 @@ def _install(monkeypatch, mode):
         "PROTECTED_DACL_SECURITY_INFORMATION",
     ):
         setattr(win32security, const, 1)
+    win32security.OBJECT_INHERIT_ACE = 1
+    win32security.CONTAINER_INHERIT_ACE = 2
     win32security.ACL = _FakeACL
     win32security.OpenProcessToken = lambda process, access: "TOKEN"
     win32security.GetTokenInformation = lambda token, cls: (USER_SID, 0)

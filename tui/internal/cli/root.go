@@ -303,7 +303,14 @@ var rootCmd = &cobra.Command{
 // environment untouched when the flag is absent (also used by WebUI hosts).
 func applyDeveloperMode() error {
 	if developerMode {
-		return os.Setenv("GAIA_DEVELOPER_MODE", "1")
+		switch strings.TrimSpace(os.Getenv(preflight.DeveloperModeEnv)) {
+		case "", "1":
+			return os.Setenv(preflight.DeveloperModeEnv, "1")
+		case "0":
+			return fmt.Errorf("developer mode is locked off by %s", preflight.DeveloperModeEnv)
+		default:
+			return fmt.Errorf("%s must be 1 or 0", preflight.DeveloperModeEnv)
+		}
 	}
 	return nil
 }

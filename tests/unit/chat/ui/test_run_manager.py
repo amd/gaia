@@ -11,6 +11,7 @@ deregisters the run, and overlapping starts are rejected.
 """
 
 import asyncio
+import threading
 
 import pytest
 
@@ -43,6 +44,39 @@ async def _drain(q: asyncio.Queue) -> list:
 
 def _data_lines(frames: list) -> list:
     return [frame.split("\n", 1)[0] for frame in frames]
+
+
+async def test_settings_refresh_waits_for_every_active_turn_and_blocks_reuse():
+    mgr = RunManager()
+    first, second = asyncio.Event(), asyncio.Event()
+    started = threading.Event()
+    allow_stop = threading.Event()
+    calls = []
+
+    def stop():
+        started.set()
+        assert allow_stop.wait(timeout=10)
+        calls.append("stopped")
+
+    a = mgr.start("a", lambda run: first.wait())
+    b = mgr.start("b", lambda run: second.wait())
+    await mgr.refresh_when_idle(lambda: calls.append("outdated"))
+    await mgr.refresh_when_idle(stop)
+    first.set()
+    await a.task
+    assert not started.is_set() and not calls
+    second.set()
+    assert await asyncio.to_thread(started.wait, 5)
+
+    async def next_turn(run):
+        calls.append("next")
+
+    c = mgr.start("c", next_turn)
+    await asyncio.sleep(0)
+    assert not calls
+    allow_stop.set()
+    await asyncio.gather(b.task, c.task)
+    assert calls == ["stopped", "next"]
 
 
 async def test_run_completes_and_deregisters():

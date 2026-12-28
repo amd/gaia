@@ -6,24 +6,31 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TypeGuard
 
 from gaia.credential_shapes import mask_private_keys
 from gaia.engineering.repository import repository_lock
 from gaia.home import gaia_home
 from gaia.utils.file_lock import replace_retrying
-from gaia.utils.win_acl import AclMessages, lock_down_to_current_user
+from gaia.utils.owner_only import OwnerOnlyError, lock_down_windows_acl
 
 BACKENDS = frozenset({"claude", "codex"})
 MAX_CONTEXT_BYTES = 128 * 1024
 MAX_RECORD_BYTES = 2 * 1024 * 1024
 _ID = re.compile(r"[a-f0-9]{32}\Z")
+
+
+def is_json_integer(value: object) -> TypeGuard[int]:
+    """A JSON boolean cannot stand in for a count or revision."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def default_root() -> Path:
@@ -35,48 +42,69 @@ def default_root() -> Path:
 
 
 def private_directory(path: Path) -> Path:
-    if path.is_symlink():
+    if path.is_symlink() or path.resolve() != path.parent.resolve() / path.name:
         raise ValueError("Engineering directories must not be symlinks")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.chmod(0o700)
     if os.name == "nt":
+        # Without inheritance, refreshing a folder's DACL can remove the
+        # owner's rights to existing lock files and new records.
         _lock_down_windows_acl(path)
     return path
 
 
-_ENGINEERING_ACL_MESSAGES = AclMessages(
-    missing_pywin32=(
-        "cannot lock down {path} to the current user: pywin32 is not "
-        "installed. There is no fallback — an engineering directory "
-        "without an owner-only ACL is readable by other local accounts "
-        "on NTFS. Run `pip install pywin32` (it ships as a core "
-        "amd-gaia dependency on Windows). See issue #2250."
-    ),
-    null_dacl=(
-        "{path} has no DACL after lockdown (a null DACL grants "
-        "everyone access on Windows) — refusing to use an "
-        "unprotected engineering directory."
-    ),
-    foreign_sid=(
-        "{path} DACL still grants access to a SID other than "
-        "the current user after lockdown — refusing to use an "
-        "engineering directory other local users could read."
-    ),
-    api_failure=(
-        "could not lock down {path} to the current user via a Windows ACL: {error}"
-    ),
-)
-
-
 def _lock_down_windows_acl(path: Path) -> None:
-    """Restrict *path*'s DACL to the current user only — ``chmod 0700`` above
-    is a no-op on NTFS (#2250). A shared snapshot or grant left world-readable
-    on a shared Windows box is exactly what this store exists to prevent, so a
-    failure raises :class:`RuntimeError` rather than being swallowed.
+    try:
+        lock_down_windows_acl(path, inherit=True)
+    except OwnerOnlyError as exc:
+        raise RuntimeError(
+            f"Cannot protect engineering directory {path}. {exc}"
+        ) from exc
+
+
+def read_job(path: Path, *, self_test: bool = False) -> dict:
+    """Detect interrupted chat workers without persisting process or user identifiers.
+
+    A job can live for minutes. Elapsed time alone never expires an active
+    worker. The OS releases its lock if the host or native session exits.
     """
-    lock_down_to_current_user(
-        path, error_cls=RuntimeError, messages=_ENGINEERING_ACL_MESSAGES
-    )
+    record = read_json(path)
+    status = record.get("status")
+    if status not in ("running", "checking"):
+        return record
+    marker = path.with_suffix(".lock" if status == "checking" else ".active")
+    # The launcher writes the record just before scheduling its worker.
+    if not marker.exists() and time.time() - path.stat().st_mtime < 30:
+        return record
+    try:
+        # A repair holds .active across editing, verification and a possible
+        # correction. Its .lock may briefly be free between those steps.
+        with (
+            (
+                repository_lock(path.with_suffix(".active"), timeout=0)
+                if status == "checking"
+                else nullcontext()
+            ),
+            repository_lock(marker, timeout=0),
+        ):
+            latest = read_json(path)
+            if latest.get("status") != status:
+                return latest
+            latest.update(
+                status=(
+                    "error"
+                    if self_test
+                    else "failed_checks" if status == "checking" else "failed"
+                ),
+                failure_kind="interrupted",
+                error="This job stopped before it completed. Start a fresh run.",
+            )
+            if status == "checking":
+                latest.update(verified=None, verification_version=None)
+            atomic_json(path, latest)
+            return latest
+    except TimeoutError:
+        return record
 
 
 def atomic_json(path: Path, value: dict) -> None:
@@ -157,7 +185,14 @@ class JobStore:
 
     def read(self, job_id: str) -> dict:
         job = read_json(self.path(job_id))
-        if job.get("schema") != 1 or job.get("id") != job_id:
+        if (
+            not is_json_integer(job.get("schema"))
+            or job["schema"] != 1
+            or job.get("id") != job_id
+            or not is_json_integer(job.get("revision"))
+            or job["revision"] < 1
+            or not isinstance(job.get("code_approved"), bool)
+        ):
             raise ValueError("Unsupported or corrupt engineering job")
         return job
 
@@ -171,7 +206,10 @@ class JobStore:
         path = self.path(job_id)
         with repository_lock(path.parent / "job.lock"):
             job = self.read(job_id)
-            if expected_revision is not None and job["revision"] != expected_revision:
+            if expected_revision is not None and (
+                not is_json_integer(expected_revision)
+                or job["revision"] != expected_revision
+            ):
                 raise ValueError("Job changed; read its current revision and retry")
             mutate(job)
             job["revision"] += 1
@@ -224,20 +262,24 @@ class JobStore:
 
     @staticmethod
     def require_access(job: dict, backend: str) -> None:
-        grant = job["grant"]
+        grant = job.get("grant")
+        expiry = grant.get("expires_at") if isinstance(grant, dict) else None
         if (
             job["backend"] != validate_backend(backend)
-            or grant["revoked"]
-            or grant["expires_at"] <= time.time()
+            or not isinstance(grant, dict)
+            or grant.get("mode") != "snapshot"
+            or grant.get("revoked") is not False
+            or not (
+                is_json_integer(expiry)
+                or isinstance(expiry, float)
+                and math.isfinite(expiry)
+            )
+            or expiry <= time.time()
         ):
             raise PermissionError("No active sharing grant for this client and job")
 
     def context(self, job_id: str, backend: str, after_seq: int = 0) -> dict:
-        if (
-            isinstance(after_seq, bool)
-            or not isinstance(after_seq, int)
-            or after_seq < 0
-        ):
+        if not is_json_integer(after_seq) or after_seq < 0:
             raise ValueError("after_seq must be a nonnegative integer")
         job = self.read(job_id)
         self.require_access(job, backend)

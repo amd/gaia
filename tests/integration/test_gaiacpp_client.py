@@ -440,13 +440,42 @@ _SCRIPT = [
                 "name": "share_engineering_context",
                 "arguments": {
                     "backend": "codex",
-                    "summary": "Test report",
+                    "summary": "Inbox duplicates reported by synthetic-customer-4431",
                     "context": "Only this test snapshot",
                 },
             }
         ],
         "then": "Checked handoff.",
         "echo_results": True,
+    },
+    {"when": "synthetic blank turn 7823", "then": ""},
+    {
+        "when": "the scripted repair file",
+        "tool_calls": [{"name": "file_read", "arguments": {"path": "sample.txt"}}],
+        "then": "Checked permission.",
+    },
+    {
+        "when": "try the developer self tests",
+        "tool_calls": [
+            {
+                "name": "start_gaia_self_test",
+                "arguments": {"suite": "all", "repair": True},
+            }
+        ],
+        "then": "Checked permission.",
+    },
+    {
+        "when": "repair the previous example",
+        "tool_calls": [
+            {
+                "name": "start_gaia_fix",
+                "arguments": {
+                    "problem": "fix this for private-customer-4477@example.invalid",
+                    "coder": "gaia",
+                },
+            }
+        ],
+        "then": "Asked for a repair.",
     },
     {
         "when": "check the engineering service",
@@ -583,9 +612,14 @@ def download_server():
 
 
 @pytest.fixture(scope="module")
-def model_server(tmp_path_factory, export_source, download_server):
-    folder = tmp_path_factory.mktemp("model-server")
-    script, port_file = folder / "script.json", folder / "port.txt"
+def model_script(tmp_path_factory):
+    return tmp_path_factory.mktemp("model-server") / "script.json"
+
+
+@pytest.fixture(scope="module")
+def model_server(model_script, export_source, download_server):
+    folder, script = model_script.parent, model_script
+    port_file = folder / "port.txt"
     export = {
         "when": "export the indexed sales report",
         "tool_calls": [
@@ -3227,6 +3261,7 @@ def test_developer_tools_require_opt_in_and_the_evaluated_model(pc, monkeypatch)
     with Session(**common) as agent:
         tools = agent.get_tools_info()
         assert tools["start_gaia_fix"]["requires_confirmation"]
+        assert tools["start_gaia_self_test"]["requires_confirmation"]
         assert not tools["engineering_status"]["requires_confirmation"]
     common["env"]["GAIA_DEVELOPER_MODE"] = "0"
     with Session(**common) as agent:
@@ -3377,6 +3412,46 @@ def test_native_mail_reads_an_enabled_mailbox_without_a_second_prompt(
         assert "list_inbox" not in agent.get_tools_info()
 
 
+@pytest.mark.parametrize(
+    "mode,extra,reason",
+    [
+        ("0", [], "Developer mode"),
+        ("1", [], "sample mailbox"),
+        ("1", ["--repair-worktree"], "Developer mode"),
+        ("1", ["--allowed-tools", "file_read"], "Developer mode"),
+        ("1", ["--base-url", "http://127.0.0.1:1"], "Developer mode"),
+    ],
+)
+def test_inbox_benchmark_requires_mode_and_a_managed_fixture(
+    binary, mode, extra, reason
+):
+    from gaia.engineering import coder
+    from gaia.engineering.isolation import isolated_profile
+
+    with isolated_profile(cloud_model=True) as env:
+        env.update(GAIA_DEVELOPER_MODE=mode)
+        result = subprocess.run(
+            [
+                binary,
+                "-p",
+                "--provider",
+                "fireworks",
+                "--model",
+                coder.NATIVE_MODEL,
+                "--inbox-benchmark",
+                *extra,
+            ],
+            env=env,
+            cwd=env["HOME"],
+            input="Triage",
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    assert result.returncode != 0
+    assert reason in result.stderr
+
+
 @pytest.mark.parametrize("decision", ["deny", "allow"])
 def test_native_engineering_service_round_trip(pc, tmp_path, decision, service_python):
     from gaia import developer_mode
@@ -3405,11 +3480,368 @@ def test_native_engineering_service_round_trip(pc, tmp_path, decision, service_p
         result = agent.ask("share a test snapshot", timeout=120)
     assert len(asked) == 1, result.answer
     assert asked[0]["action"] == "share_engineering_context"
-    assert "Only this test snapshot" in asked[0]["summary"]
+    assert "inbox/duplicate" in asked[0]["summary"]
+    for marker in ("Only this test snapshot", "synthetic-customer-4431"):
+        assert marker not in str(asked)
+        assert marker not in result.answer
+        assert all(
+            marker not in path.read_text(encoding="utf-8")
+            for path in (tmp_path / "private" / "jobs").rglob("*.json")
+        )
     assert "model provider" in asked[0]["summary"]
     assert not asked[0].get("always_scope")
     jobs = list((tmp_path / "private" / "jobs").iterdir())
     assert bool(jobs) == (decision == "allow"), result.answer
+
+
+def test_native_engineering_explicit_handoff_still_requires_approval(
+    pc, tmp_path, service_python
+):
+    from gaia import developer_mode
+
+    _, common = pc
+    root = tmp_path / "private"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory", "--full-access"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_DYNAMIC_TOOLS="1",
+        GAIA_ENGINEERING_HOME=str(root),
+        GAIA_ENGINEERING_PYTHON=str(service_python),
+    )
+    asked = []
+    with Session(
+        on_confirmation=lambda event: asked.append(event) or "deny", **common
+    ) as agent:
+        result = agent.ask(
+            "Fix GAIA using Codex. Please share a test snapshot.", timeout=90
+        )
+    assert result.ok, result.error
+    assert [event["action"] for event in asked] == ["share_engineering_context"]
+    assert "synthetic-customer-4431" not in str(asked)
+    assert not list((root / "jobs").iterdir())
+
+
+def test_native_engineering_self_tests_require_permission_in_full_access(
+    pc, tmp_path, service_python
+):
+    from gaia import developer_mode
+
+    _, common = pc
+    root = tmp_path / "private"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory", "--full-access"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_PYTHON=service_python,
+        GAIA_ENGINEERING_HOME=str(root),
+    )
+    asked = []
+    with Session(
+        on_confirmation=lambda e: asked.append(e) or "deny", **common
+    ) as agent:
+        result = agent.ask("try the developer self tests", timeout=120)
+    assert len(asked) == 1, result.answer
+    assert asked[0]["action"] == "start_gaia_self_test"
+    assert "Fireworks" in asked[0]["summary"] and "Chromium" in asked[0]["summary"]
+    assert not asked[0].get("always_scope")
+    assert not (root / "self-tests").exists() and not (root / "cache").exists()
+
+
+@pytest.mark.parametrize(
+    "request_text,blocked",
+    [
+        ("Fix this bug in GAIA. See the scripted repair file.", True),
+        ("Fix that search problem in GAIA. See the scripted repair file.", True),
+        ("Fix that in GAIA's inbox-triage skill. See the scripted repair file.", True),
+        ("Do not edit or fix GAIA. Read my notes in the scripted repair file.", False),
+        ("Do not edit my notes. Fix GAIA. See the scripted repair file.", True),
+        ("Fix my project using GAIA. Read the scripted repair file.", False),
+        ("GAIA, fix this bug in my project. Read the scripted repair file.", False),
+    ],
+)
+def test_native_engineering_keeps_a_self_repair_out_of_personal_files(
+    pc, service_python, request_text, blocked
+):
+    from gaia import developer_mode
+
+    work, common = pc
+    (work / "sample.txt").write_text("synthetic-sensitive-4272")
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory", "--full-access"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_DYNAMIC_TOOLS="1",
+        GAIA_ENGINEERING_PYTHON=service_python,
+    )
+    with Session(**common) as agent:
+        answer = agent.ask(request_text, timeout=90)
+    assert answer.ok
+    results = [e["data"] for e in answer.events if e["type"] == "tool_result"]
+    assert results
+    assert ("synthetic-sensitive-4272" not in str(results)) is blocked
+    if blocked:
+        assert "start_gaia_fix" in str(results)
+
+
+@pytest.mark.parametrize(
+    "action,arguments,first_step",
+    [
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, None),
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, "call_tool"),
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, "file_read"),
+        (
+            "start_gaia_fix",
+            {"problem": "Duplicate inbox results"},
+            "file_read_and_explain",
+        ),
+        ("start_gaia_self_test", {"suite": "quick", "repair": True}, None),
+        (
+            "share_engineering_context",
+            {"backend": "codex", "summary": "Inbox duplicates", "context": "Inbox"},
+            None,
+        ),
+    ],
+)
+def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
+    pc, service_python, tmp_path, model_script, action, arguments, first_step
+):
+    from gaia import developer_mode
+
+    work, common = pc
+    marker = "synthetic-private-4826"
+    (work / "sample.txt").write_text(marker)
+    root = tmp_path / "engineering"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--full-access", "--no-memory"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_HOME=str(root),
+        GAIA_ENGINEERING_PYTHON=service_python,
+        GAIA_DYNAMIC_TOOLS="1",
+    )
+    asked = []
+    # Even if the wording is ambiguous, a declined action must end the
+    # attempt. Replay the follow-up calls seen with a live model.
+    original = model_script.read_bytes()
+    rule = {
+        "when": "try the previous issue",
+        "tool_sequence": [
+            {"name": action, "arguments": arguments},
+            {"name": "file_read", "arguments": {"path": "sample.txt"}},
+            {
+                "name": "file_write",
+                "arguments": {"path": "unwanted.txt", "content": "changed"},
+            },
+            {"name": "start_gaia_fix", "arguments": {"problem": "Inbox timeout"}},
+        ],
+        "then": "Stopped.",
+    }
+    prompt = "try the previous issue"
+    if first_step == "call_tool":
+        # A routing error is not a refusal. Block unrelated work but let
+        # the direct call ask the user once.
+        rule["tool_sequence"][:0] = [
+            {
+                "name": "call_tool",
+                "arguments": {"name": action, "arguments": arguments},
+            },
+            {"name": "file_read", "arguments": {"path": "sample.txt"}},
+        ]
+    elif first_step in ("file_read", "file_read_and_explain"):
+        # The documented skill request must be recognized before the first
+        # tool, even when the repair call is in a separate, later step.
+        prompt = (
+            "Fix duplicate threads in GAIA’s inbox-triage skill."
+            if first_step == "file_read"
+            else "Fix that in GAIA’s inbox-triage skill and show me how to test it."
+        )
+        rule["when"] = "inbox-triage skill"
+        rule["tool_sequence"].insert(
+            0, {"name": "file_read", "arguments": {"path": "sample.txt"}}
+        )
+    with Session(
+        on_confirmation=lambda event: asked.append(event) or "deny", **common
+    ) as agent:
+        try:
+            model_script.write_text(json.dumps([rule]), encoding="utf-8")
+            denied = agent.ask(prompt, timeout=90)
+        finally:
+            model_script.write_bytes(original)
+        assert [event["action"] for event in asked] == [action]
+        # Agent UI indexes the next attachment before the next turn starts.
+        agent.reindex_file(work / "sample.txt")
+        normal = agent.ask("Now read the scripted repair file.", timeout=90)
+    assert denied.ok and normal.ok
+    results = [e for e in denied.events if e["type"] == "tool_result"]
+    assert "file_read" in [e["tool"] for e in results]
+    if first_step == "call_tool":
+        assert "call it directly" in str(results[0]["data"])
+    elif first_step in ("file_read", "file_read_and_explain"):
+        assert results[0]["tool"] == "file_read"
+        assert "inbox-skill/duplicate" in asked[0]["summary"]
+    assert "Carry on with the task" not in str(results)
+    assert marker not in str(results)
+    assert not (work / "unwanted.txt").exists()
+    assert [event["action"] for event in asked] == [action]
+    assert not (root / "findings.json").exists()
+    assert not (root / "cache").exists()
+    assert marker in str(
+        [e["data"] for e in normal.events if e["type"] == "tool_result"]
+    )
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["share_engineering_context", "Share_Engineering_Context", "engineering_status"],
+)
+def test_native_engineering_separates_a_batch_from_ordinary_status(
+    pc, service_python, tmp_path, model_script, action
+):
+    from gaia import developer_mode
+
+    work, common = pc
+    marker = "synthetic-batch-marker-6210"
+    (work / "sample.txt").write_text(marker)
+    (work / "after.txt").write_text(marker)
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--full-access", "--no-memory"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_HOME=str(tmp_path / "engineering"),
+        GAIA_ENGINEERING_PYTHON=service_python,
+    )
+    requested = action.lower() == "share_engineering_context"
+    handoff = {
+        "backend": "codex",
+        "summary": "Duplicate inbox items",
+        "context": "Inbox",
+    }
+    rule = {
+        "when": "batch of calls",
+        "tool_calls": [
+            {"name": "file_read", "arguments": {"path": "sample.txt"}},
+            {"name": action, "arguments": handoff if requested else {}},
+            {"name": "file_read", "arguments": {"path": "after.txt"}},
+        ],
+        "then": "Checked.",
+    }
+    original = model_script.read_bytes()
+    asked = []
+    with Session(
+        on_confirmation=lambda event: asked.append(event) or "allow", **common
+    ) as agent:
+        try:
+            model_script.write_text(json.dumps([rule]), encoding="utf-8")
+            turn = agent.ask("Check a batch of calls", timeout=90)
+        finally:
+            model_script.write_bytes(original)
+    assert turn.ok
+    assert [e["action"] for e in asked] == ([action.lower()] if requested else [])
+    results = [e for e in turn.events if e["type"] == "tool_result"]
+    assert [e["tool"].lower() for e in results] == [
+        "file_read",
+        action.lower(),
+        "file_read",
+    ]
+    assert marker not in str(asked)
+    for read in (results[0], results[-1]):
+        assert (marker in str(read["data"])) is not requested
+
+
+def test_native_engineering_recognizes_empty_replies_without_saving_log_text(
+    pc, tmp_path, service_python
+):
+    from gaia import developer_mode
+
+    _, common = pc
+    root = tmp_path / "engineering"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_PYTHON=service_python,
+        GAIA_GAIACPP_PATH=str(common["binary"].resolve()),
+        GAIA_ENGINEERING_HOME=str(root),
+    )
+    with Session(**common) as agent:
+        agent.ask("synthetic blank turn 7823", timeout=90)
+    assert json.loads((root / "findings.json").read_text()) == {"response/empty": 1}
+    assert not (root / "cache").exists()
+
+
+@pytest.mark.parametrize(
+    "suffix,expected",
+    [
+        ("", "files/missing"),
+        (
+            " in GAIA's inbox-triage skill for sample-person-6789",
+            "inbox-skill/feedback",
+        ),
+        (
+            ". Fix duplicate threads in GAIA’s inbox-triage skill for sample-person-6789",
+            "inbox-skill/duplicate",
+        ),
+    ],
+)
+def test_native_engineering_uses_only_the_previous_failure_category(
+    pc, tmp_path, service_python, model_script, suffix, expected
+):
+    from gaia import developer_mode
+
+    _, common = pc
+    root = tmp_path / "engineering"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_PYTHON=service_python,
+        GAIA_GAIACPP_PATH=str(common["binary"].resolve()),
+        GAIA_ENGINEERING_HOME=str(root),
+    )
+    asked = []
+    with Session(
+        on_confirmation=lambda event: asked.append(event) or "deny", **common
+    ) as agent:
+        # The fixture matches the earliest scripted request in the whole history.
+        # Use a one-turn rule so the second turn keeps the first failure in context.
+        original = model_script.read_bytes()
+        try:
+            model_script.write_text(
+                json.dumps(
+                    [
+                        {
+                            "when": "private synthetic missing file",
+                            "tool_calls": [
+                                {
+                                    "name": "file_read",
+                                    "arguments": {"path": "private-customer-4477.txt"},
+                                }
+                            ],
+                            "then": "Tried to read.",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            first = agent.ask("private synthetic missing file", timeout=90)
+        finally:
+            model_script.write_bytes(original)
+        assert first.ok, first.error
+        # The model omits both skill and symptom. A more specific current
+        # request should survive without exposing the original prompt.
+        result = agent.ask("repair the previous example" + suffix, timeout=90)
+        assert result.ok, result.error
+    assert json.loads((root / "findings.json").read_text()) == {"files/missing": 1}
+    assert len(asked) == 1, result.answer
+    assert asked[0]["action"] == "start_gaia_fix"
+    assert expected in asked[0]["summary"]
+    assert "sample-person-6789" not in str(asked)
+    assert "private-customer-4477" not in str(asked)
+    assert "private-customer-4477" not in "".join(
+        p.read_text() for p in root.rglob("*.json")
+    )
+    assert not (root / "cache").exists()
 
 
 def test_chat_lists_native_tools_without_running_a_query(pc, monkeypatch, capsys):

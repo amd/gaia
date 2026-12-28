@@ -4,12 +4,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../../../services/api';
+import { developer } from '../../../services/developer';
 import { useChatStore } from '../../../stores/chatStore';
 import { SETTINGS } from '../../../test/setupApiMocks';
 import type { Settings } from '../../../types';
 import { DeveloperSettings } from '../DeveloperSettings';
 
 vi.mock('../../../services/api');
+vi.mock('../../../services/developer', () => ({
+    developer: { status: vi.fn(() => new Promise(() => {})) },
+}));
 const mockedApi = vi.mocked(api);
 
 const settings = (over: Partial<Settings> = {}): Settings => ({ ...SETTINGS, ...over });
@@ -27,6 +31,7 @@ describe('DeveloperSettings', () => {
         const toggle = await screen.findByRole('switch', { name: 'Developer mode' });
         await waitFor(() => expect(toggle).toBeEnabled());
         expect(toggle).not.toBeChecked();
+        expect(developer.status).not.toHaveBeenCalled();
 
         fireEvent.mouseEnter(screen.getByRole('button', { name: 'About developer mode' }));
         const bubble = await screen.findByRole('tooltip');
@@ -53,6 +58,7 @@ describe('DeveloperSettings', () => {
         await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ developer_mode: true }));
         expect(await screen.findByText("On. New chats can work on GAIA's code.")).toBeInTheDocument();
         expect(toggle).toBeChecked();
+        expect(developer.status).toHaveBeenCalled();
     });
 
     it('lets Claude Code be chosen as the coder and hides the model GAIA would use', async () => {
@@ -68,6 +74,24 @@ describe('DeveloperSettings', () => {
         await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Model GAIA fixes with' })).not.toBeInTheDocument());
         expect(within(coder).getByRole('radio', { name: 'Claude Code' })).toBeChecked();
         expect(screen.getByText('Claude Code uses its own sign-in and its own usage.')).toBeInTheDocument();
+    });
+
+    it('distinguishes both Flash routes and changes only the repair worker', async () => {
+        const fast = 'fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast';
+        const standard = 'fireworks.deepseek-v4p1-flash-1214';
+        const models = { developer_coder_models: [fast, standard] };
+        mockedApi.getSettings.mockResolvedValue(settings({ ...models, developer_coder_model: fast }));
+        mockedApi.updateSettings.mockResolvedValue(settings({ ...models, developer_coder_model: standard }));
+        render(<DeveloperSettings />);
+        const group = await screen.findByRole('radiogroup', { name: 'Model GAIA fixes with' });
+        const fastButton = within(group).getByRole('radio', { name: 'DeepSeek V4.1 Flash 1214 · Ultra-fast' });
+        const standardButton = within(group).getByRole('radio', { name: 'DeepSeek V4.1 Flash 1214' });
+        expect(fastButton).toBeChecked();
+        expect(fastButton).toHaveAttribute('title', fast);
+        fireEvent.click(standardButton);
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ developer_coder_model: standard }));
+        expect(standardButton).toBeChecked();
+        expect(developer.status).not.toHaveBeenCalled();
     });
 
     it('keeps GAIA as the coder where Claude Code is not installed, and says why', async () => {
@@ -102,7 +126,7 @@ describe('DeveloperSettings', () => {
     });
 
     it('shows why a saved developer setting cannot be used', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings({ developer_settings_error: "developer_coder must be one of gaia, claude-code, got 'cursor'." }));
+        mockedApi.getSettings.mockResolvedValue(settings({ developer_settings_error: "developer_coder must be one of gaia, claude-code. Choose one in Settings." }));
         render(<DeveloperSettings />);
         expect(await screen.findByText(/must be one of gaia, claude-code/)).toBeInTheDocument();
     });

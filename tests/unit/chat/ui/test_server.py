@@ -1379,16 +1379,22 @@ class TestDeveloperModeSetting:
         client.put("/api/settings", json={"developer_mode": False})
         assert stopped == []
 
-    def test_a_chat_that_is_answering_is_not_cut_off(
+    async def test_a_chat_that_is_answering_is_not_cut_off(
         self, client, stopped, monkeypatch
     ):
         from gaia.config import GaiaConfig
-        from gaia.ui.run_manager import run_manager
+        from gaia.ui.run_manager import RunManager
 
-        monkeypatch.setattr(run_manager, "active_sessions", lambda: ["busy"])
+        manager = RunManager()
+        monkeypatch.setattr("gaia.ui.routers.system.run_manager", manager)
+        finished = asyncio.Event()
+        current = manager.start("busy", lambda run: finished.wait())
         client.put("/api/settings", json={"developer_mode": True})
         assert GaiaConfig.load().developer_mode is True
         assert stopped == []
+        finished.set()
+        await current.task
+        assert stopped == ["gaia"]
 
     def test_the_coder_starts_as_gaia(self, client):
         assert client.get("/api/settings").json()["developer_coder"] == "gaia"
@@ -1417,8 +1423,12 @@ class TestDeveloperModeSetting:
 
     def test_gaia_fixes_on_the_recommended_model_until_one_is_chosen(self, client):
         data = client.get("/api/settings").json()
-        assert data["developer_coder_model"] == "fireworks.deepseek-v4p1-flash-1214"
-        assert data["developer_coder_models"] == ["fireworks.deepseek-v4p1-flash-1214"]
+        fast = "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+        assert data["developer_coder_model"] == fast
+        assert data["developer_coder_models"] == [
+            fast,
+            "fireworks.deepseek-v4p1-flash-1214",
+        ]
 
     def test_a_coder_model_without_an_eval_result_is_refused(self, client):
         from gaia.config import GaiaConfig
@@ -1505,8 +1515,18 @@ class TestDeveloperModeSetting:
         assert data.status_code == 200
         body = data.json()
         assert body["developer_coder"] == "gaia" and body["feature_tier"] == ""
-        assert "cursor" in body["developer_settings_error"]
-        assert "huge" in body["developer_settings_error"]
+        issue = body["developer_settings_error"]
+        assert "cursor" not in issue and "huge" not in issue
+        assert "developer_coder must be one of gaia, claude-code" in issue
+        assert "saved tool set" in issue and "Choose one" in issue
+
+    def test_bad_environment_tier_still_identifies_the_setting(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setenv("GAIA_FEATURE_TIER", "private-example")
+        issue = client.get("/api/settings").json()["developer_settings_error"]
+        assert "private-example" not in issue
+        assert "GAIA_FEATURE_TIER" in issue and "unset" in issue
 
     def test_a_tier_gaia_does_not_have_is_refused(self, client):
         assert (
