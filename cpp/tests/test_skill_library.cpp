@@ -380,7 +380,7 @@ TEST(SkillLibraryTest, DirectionsUseEffectiveTextAndOnlyReachableToolNames) {
     t.skill("user", "notes", "Notes.", "Use `old_tool`.");
     SkillLibrary lib({t.root("user", "user")});
     lib.setBodyResolver([](const Skill&) {
-        return ResolvedSkill{"Please remember other_tool_suffix. Use `new_tool`, off_tool, denied_tool or blocked_tool.",
+        return ResolvedSkill{"Please remember other_tool_suffix. Avoid `new_tool`, off_tool, denied_tool and blocked_tool.",
                              {}, {"test"}};
     });
     ToolRegistry reg;
@@ -405,6 +405,8 @@ TEST(SkillLibraryTest, DirectionsUseEffectiveTextAndOnlyReachableToolNames) {
         ASSERT_LT(start, body);
         const auto notice = text.substr(start, body - start);
         EXPECT_NE(notice.find("new_tool"), std::string::npos);
+        EXPECT_NE(notice.find("When a step calls for one"), std::string::npos);
+        EXPECT_NE(text.find("Avoid `new_tool`", body), std::string::npos);
         for (const auto* name : {"old_tool", "remember", "other_tool", "off_tool", "denied_tool", "blocked_tool"}) {
             EXPECT_EQ(notice.find(name), std::string::npos) << name;
         }

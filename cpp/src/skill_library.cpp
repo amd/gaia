@@ -843,8 +843,8 @@ std::string SkillLibrary::instructionsFor(const Skill& skill, const std::string&
             if (!notice.empty()) notice += "\n\n";
             notice += "Additional tools available through call_tool include ";
             notice += detail::join(std::vector<std::string>(held.begin(), held.end()), ", ");
-            notice += ". Check parameters with search_tools, then use call_tool(name, arguments). "
-                      "Use the tool instead of a shell command. Normal approvals still apply.";
+            notice += ". When a step calls for one, check its parameters with search_tools and use "
+                      "call_tool(name, arguments). Respect any instructions to avoid a tool. Normal approvals still apply.";
         }
     }
     return notice.empty() ? body : notice + "\n\n" + body;
