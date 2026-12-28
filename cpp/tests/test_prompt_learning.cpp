@@ -745,6 +745,63 @@ TEST(LearningRoutine, OnlyEditsToTestsTeachTheTestWritingSkill) {
     }
 }
 
+TEST(LearningRoutine, CommandTimeoutTeachesOnlyAShortLivedVerificationReminder) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    const std::string task = "Fix the bug in parser.py.";
+    auto turn = [&](const std::string& id, const std::string& q, bool timeout, bool cancelled,
+                    bool edit, bool expectPrior, bool expectFeedback) {
+        std::ofstream("parser.py") << "old\n";
+        auto agent = x.agent(id);
+        auto& tools = agent->toolRegistry();
+        ASSERT_NE(tools.findTool("bash_execute"), nullptr);
+        auto shell = *tools.findTool("bash_execute");
+        int checks = 0;
+        shell.callback = [&](const json&) -> json {
+            ++checks;
+            return {{"exit_code", timeout ? 124 : 0}, {"stdout", "private-check-9281"}, {"stderr", ""},
+                    {"cancelled", cancelled}, {"timed_out", timeout}};
+        };
+        tools.removeTool("bash_execute");
+        tools.registerTool(std::move(shell));
+        agent->setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto start = x.mock.receivedBodies().size();
+        x.mock.pushResponse(requestTool("file_read", {{"path", "parser.py"}}));
+        if (edit) x.mock.pushResponse(requestTool("file_edit", {{"path", "parser.py"},
+                                                               {"old_string", "old"}, {"new_string", "new"}}));
+        x.mock.pushResponse(requestTool("bash_execute", {{"command", "python local_check.py"}}));
+        x.mock.pushResponse(answer(timeout ? "The extra check stopped." : "The command completed."));
+        const auto reply = agent->processQuery(q);
+        ASSERT_EQ(reply.at("status"), "success") << id;
+        EXPECT_EQ(checks, 1) << id;
+        const auto bodies = x.mock.receivedBodies();
+        ASSERT_EQ(bodies.size() - start, edit ? 4u : 3u) << id;
+        for (size_t i = start; i < bodies.size(); ++i) {
+            const auto messages = json::parse(bodies[i]).at("messages").dump();
+            EXPECT_EQ(messages.find("A previous command after an edit timed out") != std::string::npos,
+                      expectPrior && i >= start + 2) << id << " " << i - start;
+            EXPECT_EQ(messages.find("A timeout gives no verdict") != std::string::npos,
+                      expectFeedback && i == bodies.size() - 1) << id;
+            if (i != bodies.size() - 1)
+                EXPECT_EQ(messages.find("private-check-9281"), std::string::npos) << id;
+        }
+        agent->rememberTurn(id, q, reply.at("result"), {{"steps", 4}, {"tokens", 180}, {"elapsed", 110}});
+        if (timeout && edit && !cancelled)
+            EXPECT_EQ(agent->routineStats().value("event", ""), "timeout_observed");
+        if (id == "retained") EXPECT_EQ(agent->routineStats().value("event", ""), "reused");
+    };
+    turn("cancel", task, true, true, true, false, false);
+    turn("preflight", task, true, false, false, false, false);
+    turn("slow", task, true, false, true, false, true);
+    turn("different", "Add a feature to parser.py.", false, false, true, false, false);
+    turn("next", task, false, false, true, true, false);
+    turn("next", task, false, false, true, true, false);  // Same chat consumes the second reminder.
+    turn("expired", task, false, false, true, false, false);
+    turn("again", task, true, false, true, false, true);
+    turn("slow-again", task, true, false, true, true, false);
+    turn("retained", task, false, false, true, true, false);
+}
+
 TEST(LearningRoutine, AReviewCannotBeDemotedByBlockedReads) {
     LiveAgent x;
     x.options.autoSkills = true;

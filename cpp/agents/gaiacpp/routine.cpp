@@ -257,6 +257,16 @@ std::string guidance(int tactics, const std::string& kind) {
     return s;
 }
 
+// Learn only from a native command result after a successful edit. Text
+// mentioning a slow command, denied approvals and user cancellations are
+// not evidence that a verification strategy was costly.
+bool commandTimeout(const json& result) {
+    return result.is_object() && result.contains("timed_out") && result["timed_out"] == true &&
+           result.contains("exit_code") && result["exit_code"].is_number_integer() &&
+           (!result.contains("executed") || result["executed"] == true) &&
+           (!result.contains("cancelled") || result["cancelled"] == false);
+}
+
 // A test-writing request can teach a patching habit only when all the
 // recorded edits actually went to test files. Unknown destinations abstain.
 bool testPath(const json& args) {
@@ -568,7 +578,28 @@ std::optional<std::string> GaiaAgent::routineRead(size_t index) const {
 
 void GaiaAgent::adviseRoutine(const std::string& name, json& result) {
     auto& t = routine_;
-    if (t.event != "matched" || t.advised || t.kind.rfind("code-", 0) != 0 || name != "file_read" ||
+    if (t.kind.rfind("code-", 0) != 0 || t.event == "relearning") return;
+    if (t.kind != "code-review" && !t.key.empty() && result.is_object() && !result.contains("workflow_note")) {
+        const bool timedOut = name == "bash_execute" && !t.advised && commandTimeout(result);
+        const bool edited = (name == "file_edit" || name == "file_write") && result.contains("success") &&
+                            result["success"] == true && t.prior.state.value("check_budget", 0) > 0;
+        if ((timedOut || edited) && !hasTurnMaterial() && routineLive()) {
+            const auto& calls = turnToolCalls();
+            const bool priorEdit = std::any_of(calls.begin(), calls.end(), [](const auto& c) {
+                return (c.name == "file_edit" || c.name == "file_write") && c.executed && c.ok();
+            });
+            // One short, late reminder. Keep required verification intact.
+            if ((timedOut && priorEdit) || (edited && !priorEdit)) {
+                result["workflow_note"] = timedOut ?
+                    "A timeout gives no verdict. Check progress before retrying. Keep required tests. "
+                    "For extra checks, estimate the case count first." :
+                    "A previous command after an edit timed out. Keep required tests. "
+                    "For extra checks, estimate the case count and start with boundary samples.";
+                t.advised = true;
+            }
+        }
+    }
+    if (t.event != "matched" || t.advised || name != "file_read" ||
         !result.contains("content") || !result["content"].is_string() || result.contains("error") ||
         !routineLive() || hasTurnMaterial()) return;
     const auto hint = specificHint(t.prior.state.value("tactics", 0), result["content"].get_ref<const std::string&>());
@@ -1083,12 +1114,16 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         }
     } else {
         int reads = 0, flags = 0, writes = 0;
-        bool ok = complete, prepared = false, attemptedEdit = false;
+        bool ok = complete, prepared = false, attemptedEdit = false, timedOut = false;
         const bool coding = t.kind.rfind("code-", 0) == 0;
         std::set<std::string> seen, failedTests, passingTests;
         for (const auto& call : calls) {
             if (coding && call.name == "bash_execute" && call.executed) {
                 const auto result = json::parse(call.output, nullptr, false);
+                if (writes && commandTimeout(result)) {
+                    timedOut = true;
+                    continue;
+                }
                 if (result.is_object() && isStandaloneTestRun(call.args, result)) {
                     // A red test before the fix is useful evidence only when
                     // the very same test passes after the final edit.
@@ -1134,9 +1169,32 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
             [&](const auto& path) { return seen.count(path); });
         if (reads >= 2 && seen.size() >= 2) flags |= Parallel;
         ok = ok && std::includes(passingTests.begin(), passingTests.end(), failedTests.begin(), failedTests.end());
-        verifiedRun = verifiedRun && ok;
+        verifiedRun = verifiedRun && ok && !timedOut;
         if (verifiedRun) flags |= Recheck;
-        const bool success = ok && reads && (coding ? (writes || t.kind == "code-review") : named);
+        const bool success = ok && !timedOut && reads && (coding ? (writes || t.kind == "code-review") : named);
+        // A timeout alone is never a positive example. The reminder
+        // expires after two successful edits in this project and task kind.
+        if (coding && !rebuilding && complete && reads && writes) {
+            if (timedOut) {
+                state["check_budget"] = 2;
+                // A time limit alone cannot settle whether an edit was
+                // correct. An independent failure still counts as a miss.
+                if (ok || !revision) {
+                    t.event = "timeout_observed";
+                    save();
+                    return;
+                }
+            } else if (success && state.contains("check_budget")) {
+                if (state.value("check_budget", 0) <= 1) state.erase("check_budget");
+                else state["check_budget"] = 1;
+                if (!fresh) {
+                    // Spending the reminder does not require a new example.
+                    t.event = "check_observed";
+                    save();
+                    return;
+                }
+            }
+        }
         if (rebuilding) {
             if (!fresh || !success) return;
             example = true;
@@ -1211,6 +1269,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         state["retired"] = true;
         state.erase("source");
         state.erase("script");
+        state.erase("check_budget");
         t.event = "retired";
     }
     save();
