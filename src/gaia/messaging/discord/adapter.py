@@ -1547,11 +1547,12 @@ class DiscordAdapter:
                 self._update(target, f"-# {neutralize(line)}…")
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
-            if tool not in target.tools:
-                target.tools.append(tool)
-            target.text = ""
-            self._update(target, f"-# {neutralize(tool_words(tool))}…")
             self._remember_written_file(target, tool, event.get("args"))
+            shown = target.wrapped_tool or tool
+            if shown not in target.tools:
+                target.tools.append(shown)
+            target.text = ""
+            self._update(target, f"-# {neutralize(tool_words(shown))}…")
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
             pass
         elif etype == "tool_result":

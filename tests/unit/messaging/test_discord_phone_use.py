@@ -675,3 +675,4 @@ def test_native_media_needs_matching_approved_result(tmp_path, tool, key, wrappe
     ad._on_agent_event(call, turn)
     ad._on_agent_event(result, turn)
     assert _files(ad) == [made.resolve()]
+    assert turn.context.tools == [tool]

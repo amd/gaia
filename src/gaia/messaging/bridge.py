@@ -62,7 +62,12 @@ def wrapped_tool_name(tool: str, args: Any) -> str:
     if tool != "call_tool" or not isinstance(args, dict):
         return ""
     name = args.get("name")
-    return name.lower() if isinstance(name, str) else ""
+    # A tool label may appear in the chat. Use a plain name or keep the wrapper label.
+    if not isinstance(name, str) or not 1 <= len(name) <= 256 or not name.isascii():
+        return ""
+    if any(not (char.isalnum() or char in "_.-") for char in name):
+        return ""
+    return name.lower()
 
 
 def attachment_path(

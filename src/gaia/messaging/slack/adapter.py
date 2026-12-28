@@ -752,8 +752,8 @@ class SlackAdapter:
             self._note_stage(target, event.get("args"))
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
-            self._note_tool(target, tool)
             self._remember_written_file(target, tool, event.get("args"))
+            self._note_tool(target, target.wrapped_tool or tool)
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
             pass
         elif etype == "tool_result":

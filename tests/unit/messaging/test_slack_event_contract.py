@@ -158,6 +158,7 @@ def test_wrapped_image_needs_a_matching_approved_result(slack, tmp_path):
     assert web.uploads == []
     _feed(adapter, [call, result], target)
     assert [u["filename"] for u in web.uploads] == ["picture.png"]
+    assert target.tools == ["generate_image", "file_read"]
 
 
 def test_a_real_confirmation_reaches_slack_with_its_confirm_id(slack):
