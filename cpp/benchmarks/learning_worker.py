@@ -18,7 +18,7 @@ from pathlib import Path
 
 # The worker starts with python -I, never import from the project under test.
 sys.path.insert(0, "/bench")
-from learning_bridge import LocalModel  # noqa: E402
+from learning_bridge import LocalModel, active_window  # noqa: E402
 from learning_eval import ScriptReceipts, indexed_passages, query, sidecar  # noqa: E402
 from learning_transforms import MODEL, cost  # noqa: E402
 
@@ -118,6 +118,8 @@ def main():
                     collect_metered_failures=True,
                 )
                 row = cost(event, time.perf_counter() - start)
+                if window := active_window():
+                    row["context_size"] = window
                 if surface == "documents":
                     row["indexed_passages"] = indexed_passages(docs, receipts)
                 row.update(

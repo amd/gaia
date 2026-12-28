@@ -56,13 +56,35 @@ def load_change(before):
 
 
 def check_model(server, expected):
-    """A new process may be listening on the same port during a long run."""
+    """Return only the active window. Training capacity can be much larger."""
     with urlopen(server.rstrip("/") + "/models", timeout=10) as response:
-        ids = [m["id"] for m in json.load(response)["data"]]
-    if expected not in ids:
+        matches = [m for m in json.load(response)["data"] if m["id"] == expected]
+    if len(matches) != 1:
         raise RuntimeError(
             "The model server changed during the benchmark. Refusing mixed-model evidence."
         )
+    meta = matches[0].get("meta")
+    if not isinstance(meta, dict) or "n_ctx" not in meta:
+        return None
+    window = meta["n_ctx"]
+    if type(window) is not int or not 1024 <= window <= 2**31 - 1:
+        raise ValueError("Invalid active context window from model server")
+    return window
+
+
+def sidecar_args(binary, window, learn, learning_mode):
+    args = [binary, "--host", "127.0.0.1", "--port", "0"]
+    # The HTTP sidecar takes its window from the launcher or the turn,
+    # even when the settings file declares a different contextSize.
+    if window is not None:
+        args += ["--ctx-size", str(window)]
+    if learning_mode:
+        if not learn:
+            raise ValueError("A learning mode requires opt-in")
+        args += ["--learning-mode", learning_mode]
+    elif learn:
+        args.append("--learning")
+    return args
 
 
 @contextmanager
@@ -79,7 +101,7 @@ def sidecar(
     worker=None,
 ):
     """Isolate both arms from real memory and permit only the fixture's read tools."""
-    check_model(server, model)
+    window = check_model(server, model)
     home.mkdir(exist_ok=True)
     token = secrets.token_hex(32)
     settings = home / "settings.json"
@@ -116,13 +138,7 @@ def sidecar(
         env["GAIA_LEARNING_IDLE_SECONDS"] = "86400"
     if fixture_web:
         env["GAIA_WEB_ALLOWED_HOSTS"] = "127.0.0.1"
-    args = [binary, "--host", "127.0.0.1", "--port", "0"]
-    if learning_mode:
-        if not learn:
-            raise ValueError("A learning mode requires opt-in")
-        args += ["--learning-mode", learning_mode]
-    elif learn:
-        args.append("--learning")
+    args = sidecar_args(binary, window, learn, learning_mode)
     log = home / ("stderr.log" if worker is None else f"stderr-{int(worker)}.log")
     with log.open("w") as err:
         proc = subprocess.Popen(

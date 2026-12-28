@@ -5,16 +5,20 @@
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
+from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 import learning_followup as followup
 import learning_report as report
-from learning_eval import check_model, query
+from learning_bridge import MODEL, WINDOW_ENV, LocalModel, launch, with_window
+from learning_eval import check_model, query, sidecar_args
 from learning_suite import fixture, fixture_digest, grade, run_turn, schedule, snapshot
 
 
@@ -33,6 +37,57 @@ class Evaluation(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, "model server changed"):
                         check_model("http://127.0.0.1:1/v1", "model")
+
+    def test_active_window_survives_the_offline_bridge(self):
+        with (
+            patch.dict(os.environ, {WINDOW_ENV: "16384"}),
+            HTTPServer(("127.0.0.1", 0), LocalModel) as proxy,
+        ):
+            thread = threading.Thread(target=proxy.handle_request, daemon=True)
+            thread.start()
+            window = check_model(f"http://127.0.0.1:{proxy.server_port}/v1", MODEL)
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(window, 16384)
+        self.assertEqual(
+            sidecar_args("gaia", window, None, None)[-2:], ["--ctx-size", "16384"]
+        )
+        self.assertNotIn("--ctx-size", sidecar_args("gaia", None, False, None))
+        for prefix in ([], ["wsl.exe", "-d", "Ubuntu", "--exec"]):
+            self.assertEqual(
+                with_window([*prefix, "python3"], 16384),
+                [*prefix, "/usr/bin/env", WINDOW_ENV + "=16384", "python3"],
+            )
+
+    def test_active_window_does_not_come_from_the_training_limit(self):
+        for n in [None, 16384, "32768", True, 0, -1, 2**31]:
+            meta = {"n_ctx_train": 1048576}
+            if n is not None:
+                meta["n_ctx"] = n
+            payload = {"data": [{"id": MODEL, "meta": meta}]}
+            response = io.BytesIO(json.dumps(payload).encode())
+            with (
+                self.subTest(value=n),
+                patch("learning_eval.urlopen", return_value=response),
+            ):
+                if n in (None, 16384):
+                    self.assertEqual(check_model("http://127.0.0.1:1/v1", MODEL), n)
+                else:
+                    with self.assertRaisesRegex(ValueError, "active context"):
+                        check_model("http://127.0.0.1:1/v1", MODEL)
+
+    def test_active_window_cannot_change_mid_comparison(self):
+        with (
+            patch("learning_bridge.check_model", side_effect=[16384, 32768]),
+            patch("learning_bridge.subprocess.Popen") as spawn,
+            patch("learning_bridge.forward") as send,
+        ):
+            child = spawn.return_value.__enter__.return_value
+            child.stdout = io.BytesIO(b"{}\n")
+            with self.assertRaisesRegex(RuntimeError, "context window changed"):
+                launch(1, ["python3"])
+            child.terminate.assert_called_once()
+            send.assert_not_called()
 
     def test_first_text_excludes_thinking_tools_and_whitespace(self):
         for streamed in (True, False):

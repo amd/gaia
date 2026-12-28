@@ -24,6 +24,23 @@ from learning_eval import check_model
 from learning_transforms import MODEL
 
 MAX_REQUEST = 2 << 20
+WINDOW_ENV = "GAIA_BENCH_WINDOW"
+
+
+def active_window():
+    value = os.environ.get(WINDOW_ENV)
+    return int(value) if value else None
+
+
+def with_window(command, window):
+    """Set one numeric value on the Linux side, including when WSL launches it."""
+    start = command.index("--exec") + 1 if command[0] == "wsl.exe" else 0
+    return [
+        *command[:start],
+        "/usr/bin/env",
+        f"{WINDOW_ENV}={window or ''}",
+        *command[start:],
+    ]
 
 
 class LocalModel(BaseHTTPRequestHandler):
@@ -34,9 +51,10 @@ class LocalModel(BaseHTTPRequestHandler):
         if self.path not in ("/v1/models", "/models", "/health", "/v1/health"):
             self.send_error(404)
             return
-        body = json.dumps(
-            dict(status="ok", data=[dict(id=MODEL, labels=["tool-calling"])])
-        )
+        entry = dict(id=MODEL, labels=["tool-calling"])
+        if window := active_window():
+            entry["meta"] = dict(n_ctx=window)
+        body = json.dumps(dict(status="ok", data=[entry]))
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -100,15 +118,20 @@ def forward(port, request, pipe):
 
 
 def launch(port, command):
-    check_model(f"http://127.0.0.1:{port}/v1", MODEL)
+    server = f"http://127.0.0.1:{port}/v1"
+    window = check_model(server, MODEL)
+    print(f"Active model window in tokens = {window or 'unreported'}", file=sys.stderr)
     with subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        with_window(command, window), stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as child:
         try:
             while message := child.stdout.readline(MAX_REQUEST):
                 if not message.endswith(b"\n"):
                     raise RuntimeError("Incomplete or excessive request")
-                check_model(f"http://127.0.0.1:{port}/v1", MODEL)
+                if check_model(server, MODEL) != window:
+                    raise RuntimeError(
+                        "The active context window changed during the benchmark"
+                    )
                 forward(port, message, child.stdin)
             return child.wait(timeout=60)
         except BaseException:

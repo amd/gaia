@@ -568,6 +568,20 @@ host. Candidate work runs in a new network-isolated project with no user
 home mounted. Only that disposable experiment grants routine editing and
 shell approvals automatically.
 
+The local server's active window controls how much of a long conversation
+fits in one request. When the model entry in `/v1/models` advertises
+`meta.n_ctx`, the benchmark passes that value to the native agent through
+`--ctx-size`. The bridge checks the exact model and active window before
+each call and stops if either changes. It passes only the size into the
+isolated worker, which records `context_size` in the result. An unreported
+window leaves the agent's default in effect. The training limit
+`n_ctx_train` cannot tell us what the server can handle today.
+
+In a controlled check, a 16,384-token server got a request for up to
+16,384 **reply** tokens when the window was hidden. Passing the actual
+window reduced the reply limit to 8,192. This is a benchmark setup change.
+Always run both sides with the same window and keep older results separate.
+
 To separate **remembering a preference** from **the cost of a long history**,
 first build an archive from the public records. Start in `cpp/benchmarks` on
 Linux and use new output paths. Keep the original folders and binary in

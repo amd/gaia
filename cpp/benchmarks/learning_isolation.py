@@ -188,6 +188,16 @@ def agent_turn(
         )
         receipt.touch()
         args = sandbox_args(tools=tools)
+        # The sandbox starts with an empty environment. Pass only the window
+        # advertised by the selected model, never host configuration or paths.
+        if window := os.environ.get("GAIA_BENCH_WINDOW"):
+            if (
+                not window.isascii()
+                or not window.isdecimal()
+                or not 1024 <= int(window) <= 2**31 - 1
+            ):
+                raise ValueError("Expected an active context size in tokens")
+            args += ["--setenv", "GAIA_BENCH_WINDOW", window]
         if python_env:
             if not tools or not re.fullmatch("py-[0-9a-f]{16}", python_env):
                 raise ValueError("Expected a reference environment name")
