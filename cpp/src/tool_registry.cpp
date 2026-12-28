@@ -487,7 +487,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return !matchesAny(allowed, name, GlobOptions{false, true});
             });
         if (outsideAllowList) return notAvailable;
-        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found"}};
+        const std::string hint = missingToolHint_ ? missingToolHint_(name) : "";
+        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found" + (hint.empty() ? "" : ". " + hint)}};
     }
     if (isWithheld(tool->name)) return notAvailable;
 

@@ -756,6 +756,28 @@ bool renamedHere(const std::string& tool) {
 }
 }  // namespace
 
+bool SkillLibrary::runsToolsOf(const Skill& skill) const {
+    return !skill.isInstructionOnly() && (skill.root == "user" || skill.root == "agent-bundled") && !skill.readOnly &&
+           registry_ && registry_->isEnabled("run_skill_tool");
+}
+
+std::string SkillLibrary::skillToolHint(const std::string& name) const {
+    const auto active = activeNames();
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& [skillName, skill] : skills_) {
+        if (!active.count(skillName) || !runsToolsOf(skill)) continue;
+        for (const auto& tool : skill.gaia.tools) {
+            if (name != tool.name && name != skillName + "/" + tool.name) continue;
+            std::string parameters;
+            for (const auto& [parameter, _] : tool.parameters.items())
+                parameters += (parameters.empty() ? "" : ", ") + parameter;
+            return "It belongs to the " + skillName + " skill: call run_skill_tool with skill=" + skillName + ", tool=" +
+                   tool.name + ", arguments={" + parameters + "}.";
+        }
+    }
+    return "";
+}
+
 std::string SkillLibrary::toolsNotice(const Skill& skill) const {
     std::string names;
     std::set<std::string> builtIn;
@@ -769,8 +791,7 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
         }
     }
     std::string notice = skill.missingToolsNotice(builtIn);
-    if (!skill.isInstructionOnly() && (skill.root == "user" || skill.root == "agent-bundled") && !skill.readOnly &&
-        registry_ && registry_->isEnabled("run_skill_tool")) {
+    if (runsToolsOf(skill)) {
         notice = "For this skill's Python tools call run_skill_tool with skill=" + skill.name +
                  ", tool=<bare name>, arguments=<object>. GAIA asks the user when a call needs it. "
                  "If refused, do not run tools.py yourself. Declared tools:";
@@ -1414,6 +1435,7 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
     registry_ = &registry;
+    registry.setMissingToolHint([this](const std::string& name) { return skillToolHint(name); });
     ToolInfo list;
     list.name = "list_skills";
     list.description =
