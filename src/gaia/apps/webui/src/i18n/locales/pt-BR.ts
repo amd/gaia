@@ -204,7 +204,7 @@ const messages: Messages = {
     'newChat.unsentChecking': 'Verificando os documentos anexados…',
     'newChat.unsentFailed': 'O GAIA não conseguiu verificar os anexos. Seu rascunho continua aqui.',
     'newChat.unsentMissing': 'Alguns arquivos não estão mais em Documentos. Apenas os arquivos disponíveis serão anexados.',
-    'newChat.unsentHint': 'A restauração recupera a pasta, os arquivos e os ajustes da conversa. Confira antes de enviar.',
+    'newChat.unsentHint': 'A restauração recupera este rascunho. Se você escolheu outra pasta desde então, ela é mantida, e as permissões ou o acesso à internet podem ser mais restritos. Confira antes de enviar.',
     'newChat.unsentFull': 'Este rascunho tinha acesso total.',
     'newChat.unsavedStorage': 'A GAIA não conseguiu salvar um rascunho neste PC. Copie o texto antes de fechar a janela.',
     'newChat.unsentWindow': 'Este rascunho só está nesta janela.',

@@ -989,7 +989,9 @@ constexpr SectionEntry kSections[] = {
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
      "  If the first send fails after you switch chats, check **New chat**.\n"
          "  Open **An earlier message was not sent** to review it. Finish your current\n"
-         "  draft first, then choose **Restore draft**. You decide when to send.\n"
+         "  draft first, then choose **Restore draft**. A folder you've picked since\n"
+         "  stays, and permissions or Internet access may be stricter. Review them\n"
+         "  before you send.\n"
          "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
          "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
          "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
@@ -1141,7 +1143,8 @@ constexpr SectionEntry kSections[] = {
          "it back into the box and **Remove** drops it. It is still there if the window\n"
          "reloads or GAIA restarts while it waits, except in a private chat,\n"
          "where closing or reloading the window loses it. One typed before your chats have\n"
-         "loaded is saved once they have. If GAIA can't start, the message stays\n"
+         "loaded is saved once they have. Close or reload the window before then and it is\n"
+         "lost. If GAIA can't start, the message stays\n"
          "and the bar at the top says why. The **+** menu turns on once GAIA is ready.",
      "",
      ""},

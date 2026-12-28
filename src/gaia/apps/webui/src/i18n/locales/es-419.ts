@@ -204,7 +204,7 @@ const messages: Messages = {
     'newChat.unsentChecking': 'Verificando los documentos adjuntos…',
     'newChat.unsentFailed': 'GAIA no pudo verificar los archivos adjuntos. Tu borrador sigue aquí.',
     'newChat.unsentMissing': 'Algunos archivos ya no están en Documentos. Solo se adjuntarán los archivos disponibles.',
-    'newChat.unsentHint': 'Se recuperan la carpeta, los archivos y los ajustes del chat. Revísalos antes de enviar.',
+    'newChat.unsentHint': 'Al restaurar, se recupera este borrador. Si elegiste otra carpeta desde entonces, se mantiene, y los permisos o el acceso a internet pueden ser más estrictos. Revísalos antes de enviar.',
     'newChat.unsentFull': 'Este borrador tenía acceso total.',
     'newChat.unsavedStorage': 'No se pudo guardar un borrador en esta PC. Copia el texto antes de cerrar la ventana.',
     'newChat.unsentWindow': 'Este borrador solo se conserva en esta ventana.',

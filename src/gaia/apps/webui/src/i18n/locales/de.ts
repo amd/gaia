@@ -205,7 +205,7 @@ const messages: Messages = {
     'newChat.unsentChecking': 'Angehängte Dokumente werden geprüft…',
     'newChat.unsentFailed': 'GAIA konnte die Anhänge nicht prüfen. Dein Entwurf ist noch da.',
     'newChat.unsentMissing': 'Einige Dateien sind nicht mehr unter „Dokumente“ zu finden. Nur verfügbare Dateien werden angehängt.',
-    'newChat.unsentHint': 'Beim Wiederherstellen kommen der Ordner, die Dateien und die Chat-Einstellungen zurück. Prüfe sie vor dem Senden.',
+    'newChat.unsentHint': 'Beim Wiederherstellen kommt dieser Entwurf zurück. Ein Ordner, den du inzwischen ausgewählt hast, bleibt, und Berechtigungen oder Internetzugriff können strenger sein. Prüfe sie vor dem Senden.',
     'newChat.unsentFull': 'Dieser Entwurf hatte vollen Zugriff.',
     'newChat.unsavedStorage': 'GAIA konnte einen Entwurf auf diesem PC nicht speichern. Kopiere deinen Text, bevor du das Fenster schließt.',
     'newChat.unsentWindow': 'Dieser Entwurf bleibt nur in diesem Fenster.',

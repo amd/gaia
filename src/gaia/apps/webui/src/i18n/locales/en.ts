@@ -215,7 +215,7 @@ export const enMessages = {
     'newChat.unsentChecking': 'Checking attached documents…',
     'newChat.unsentFailed': 'GAIA couldn’t check the attachments. Your draft is still here.',
     'newChat.unsentMissing': 'Some files are no longer in Documents. Only available files will be attached.',
-    'newChat.unsentHint': 'Restoring brings back the folder, files and chat settings you chose. Review them before sending.',
+    'newChat.unsentHint': 'Restoring brings back this draft. A folder you’ve picked since stays, and permissions or Internet access may be stricter. Review them before sending.',
     'newChat.unsentFull': 'This draft had Full access.',
     'newChat.unsavedStorage': 'GAIA couldn’t save a draft on this PC. Copy your unsent text before closing the window.',
     'newChat.unsentWindow': 'This draft is only in this window.',
