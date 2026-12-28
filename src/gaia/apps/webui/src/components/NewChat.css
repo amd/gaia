@@ -89,6 +89,53 @@
     font-size: 13px;
 }
 
+/* A short receipt beneath the draft. Old and current paths stay aligned
+   even when a customer name wraps or the surrounding language is RTL. */
+.draft-review {
+    margin-top: 10px;
+    padding: 8px 13px;
+    border-inline-start: 3px solid var(--accent-solid);
+    border-radius: var(--radius-sm) var(--radius-md) var(--radius-md) var(--radius-sm);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
+    font-size: var(--fs-ui);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+.draft-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+}
+.draft-check svg { color: var(--accent); flex: none; }
+.draft-check .link-btn { margin-inline-start: auto; flex: none; max-width: 40%; min-height: 30px; }
+.draft-review ul {
+    list-style: none;
+    margin: 2px 0;
+    padding: 0;
+    max-height: min(28vh, 12em);
+    overflow-y: auto;
+    font-size: var(--fs-label);
+}
+.draft-review li + li { margin-top: 5px; border-top: 1px solid var(--border-light); }
+.draft-review li > div {
+    display: grid;
+    grid-template-columns: minmax(4em, 16%) minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 8px;
+    padding-block: 2px;
+}
+.draft-review li > div:first-child:not(:only-child), .draft-review li span { color: var(--text-secondary); }
+.draft-review li bdi { user-select: text; }
+@media (prefers-reduced-motion: no-preference) {
+    .draft-review { animation: draft-review-enter var(--duration) var(--ease); }
+    @keyframes draft-review-enter {
+        from { transform: translateY(-4px); }
+        to { transform: none; }
+    }
+}
+
 .new-chat-setup-failed {
     margin-bottom: 14px;
     padding: 10px 14px;

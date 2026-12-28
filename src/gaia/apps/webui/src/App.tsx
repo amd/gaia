@@ -633,6 +633,7 @@ function App() {
                     // deletion or relax privacy. Apply only tighter privacy
                     // until a complete read reconciles the whole sidebar.
                     if (partial || list.length !== total) {
+                        if (!loaded) setChatListState('retrying');
                         verified(false);
                         const hidden = new Set(list.filter((s) => s.private).map((s) => s.id));
                         if (store.sessions.some((s) => !s.private && hidden.has(s.id))) {

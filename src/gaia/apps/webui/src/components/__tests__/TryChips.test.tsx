@@ -21,6 +21,23 @@ const CARDS: StartCard[] = [
 const names = () => screen.getAllByRole('button').map((b) => b.textContent);
 
 describe('TryChips', () => {
+    it('keeps tasks available, folded out of the way during attachment review', () => {
+        const onPick = vi.fn();
+        const { container, rerender } = render(<TryChips cards={CARDS} compact onPick={onPick} />);
+        const toggle = screen.getByRole('button', { name: 'Show suggestions' });
+        expect(container.querySelectorAll('.day-fan svg')).toHaveLength(3);
+        expect(container.querySelector('.try-chip')).toBeNull();
+        fireEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        expect(container.querySelectorAll('.try-chip')).toHaveLength(3);
+        fireEvent.click(container.querySelector('.try-chip')!);
+        expect(onPick).toHaveBeenCalledTimes(1);
+        rerender(<TryChips cards={CARDS} onPick={onPick} />);
+        expect(screen.queryByRole('button', { name: 'Fold suggestions' })).toBeNull();
+        rerender(<TryChips cards={CARDS} compact onPick={onPick} />);
+        expect(screen.getByRole('button', { name: 'Show suggestions' })).toHaveAttribute('aria-expanded', 'false');
+    });
+
     it('uses the task to choose the print, leaving unknown tasks as text', () => {
         const { rerender } = render(<TryChips cards={CARDS} onPick={vi.fn()} />);
         const print = () => screen.getAllByRole('button')[0].querySelector('.try-print svg');

@@ -52,7 +52,12 @@
 .day-link svg { flex-shrink: 0; }
 .day-link bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.day-desk {
+.day-examples {
+    color: var(--text-secondary);
+    font-size: var(--fs-ui);
+}
+.day-examples .try-chips { margin-top: 0; }
+.day-desk, .day-examples {
     container-type: inline-size;
     margin-top: 18px;
     --lift: 0px;

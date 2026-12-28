@@ -367,6 +367,12 @@
     cursor: default;
 }
 
+.composer-send:disabled[aria-busy="true"] {
+    color: var(--text-primary);
+    background: var(--bg-tertiary);
+    transition: none;
+}
+
 /* Stop is neutral: brass is for starting things, not halting them. */
 .composer-send.is-stop {
     background: none;

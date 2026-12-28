@@ -1,9 +1,10 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { useEffect, useId, useState } from 'react';
 import { useCardOrder } from '../hooks/useCardOrder';
 export { moveStarter } from '../hooks/useCardOrder';
-import { ArrowUpRight, ChefHat, Code, FileText, History, ListChecks, Mail, Receipt, ScrollText, Search } from 'lucide-react';
+import { ArrowUpRight, ChefHat, ChevronDown, Code, FileText, History, ListChecks, Mail, Receipt, ScrollText, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import './StartCards.css';
 import { StarterPrint } from './StarterPrint';
@@ -45,6 +46,8 @@ interface TryChipsProps {
     /** Every pick fills the box to edit or send; none sends by itself. */
     onPick: (prompt: string) => void;
     disabled?: boolean;
+    /** Keep examples in reach without competing with a selected file or a draft review. */
+    compact?: boolean;
     /** The tasks haven't arrived yet: hold the row's space, unseen, so the screen doesn't jump when they do. */
     pending?: boolean;
 }
@@ -65,12 +68,15 @@ export function starterChoices(cards: StartCard[], t: ReturnType<typeof useT>) {
     ];
 }
 
-export function TryChips({ cards = [], onPick, disabled, pending = false }: TryChipsProps) {
+export function TryChips({ cards = [], onPick, disabled, pending = false, compact = false }: TryChipsProps) {
     const t = useT();
     const starters = starterChoices(cards, t);
     const ids = starters.map((item, i) => i + ':' + item.topic);
     const { order, cardEvents } = useCardOrder(ids);
-    return (
+    const id = useId();
+    const [open, setOpen] = useState(false);
+    useEffect(() => { if (!compact) setOpen(false); }, [compact]);
+    const choices = (
         <div className={`try-chips${pending ? ' is-pending' : ''}`} role="group"
             aria-label={t('newChat.cardsLabel')} aria-hidden={pending || undefined} inert={pending || undefined}>
             {order.map((id, index) => {
@@ -97,4 +103,17 @@ export function TryChips({ cards = [], onPick, disabled, pending = false }: TryC
             })}
         </div>
     );
+    if (!compact || pending || disabled) return choices;
+    return <div className="day-examples">
+        <div className="day-heading">
+            <button type="button" className="day-toggle" aria-expanded={open} aria-controls={id}
+                onClick={() => setOpen(!open)}>
+                {!open && <span className="day-fan" aria-hidden="true">
+                    {order.map(i => <span key={ids[i]} data-scene={i}><StarterPrint topic={starters[i].topic} /></span>)}
+                </span>}
+                {t(open ? 'work.fold' : 'work.unfold')}<ChevronDown size={14} />
+            </button>
+        </div>
+        <div id={id} hidden={!open}>{open && choices}</div>
+    </div>;
 }

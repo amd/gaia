@@ -265,9 +265,11 @@ describe('the list poll, when the event stream missed the delete', () => {
         render(<App />);
         await advance(500);
         expect(useChatStore.getState().currentSessionId).toBeNull();
+        expect(screen.getByText(/Could not load chats/)).toBeVisible();
         if (source === 'link') expect(window.location.hash).toBe('#2676152');
         await advance(5_100);
         expect(useChatStore.getState().currentSessionId).toBe(target.id);
+        expect(screen.queryByText(/Could not load chats/)).not.toBeInTheDocument();
     });
 
     it('keeps the open identity even if another refresh has already dropped the row', async () => {

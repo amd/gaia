@@ -2,11 +2,32 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { startDocumentRead, useChatStore } from '../chatStore';
+import { draftChoices, startDocumentRead, useChatStore } from '../chatStore';
 import type { AgentStep, Document } from '../../types';
 
 describe('document replies shared by the composer, chat and library', () => {
     const older = [{ id: 'gone' } as Document];
+
+    it('retains only unconfirmed upload labels, outside the saved choices', () => {
+        const { addDraftDocuments, removeDraftDocument, clearDraftDocuments, releaseDraftChoices, setDocuments } = useChatStore.getState();
+        const names = () => [...useChatStore.getState().draftUploadNames];
+        const select = () => addDraftDocuments(['a', 'b'], [{ id: 'a', name: 'A.pdf' }, { id: 'b', name: 'B.pdf' }]);
+        setDocuments([]);
+        select();
+        expect(names()).toEqual([['a', 'A.pdf'], ['b', 'B.pdf']]);
+        expect(JSON.stringify(draftChoices())).not.toContain('A.pdf');
+        setDocuments([{ id: 'a' } as Document]);
+        expect(names()).toEqual([['b', 'B.pdf']]);
+        removeDraftDocument('b');
+        expect(names()).toEqual([]);
+        select();
+        clearDraftDocuments();
+        expect(names()).toEqual([]);
+        select();
+        releaseDraftChoices();
+        expect(names()).toEqual([]);
+        setDocuments([]);
+    });
 
     it('accepts newer results in either response order', () => {
         const { setDocuments } = useChatStore.getState();

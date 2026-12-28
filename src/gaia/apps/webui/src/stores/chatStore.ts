@@ -242,6 +242,7 @@ export function restoreDraftChoices(choices: DraftChoices, privateChat: boolean)
             draftPermissionModeChosen: s.draftPermissionModeChosen || choices.draftPermissionModeChosen || mode !== s.defaultPermissionMode,
             draftFolder,
             draftDocumentIds: s.draftDocumentIds.length ? s.draftDocumentIds : choices.draftDocumentIds,
+            draftUploadNames: s.draftDocumentIds.length ? s.draftUploadNames : new Map(),
             draftInternet: s.draftInternet && choices.draftInternet,
             draftPrivate: privateChat || s.draftPrivate,
             research: choices.researchOn ? { ...s.research, [NEW_CHAT_RESEARCH]: true } : s.research,
@@ -485,6 +486,8 @@ interface ChatState {
     defaultPermissionModeKnown: boolean;
     /** Library documents picked with no chat open; the next new chat starts with them. */
     draftDocumentIds: string[];
+    /** Local names for uploads that the library hasn't confirmed yet. Never persisted in draft choices. */
+    draftUploadNames: ReadonlyMap<string, string>;
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
     /** First sends refused after their composer closed. */
@@ -552,7 +555,7 @@ interface ChatState {
      */
     adoptDraftResearch: (sessionId: string, firstMessage: string) => void;
     setDraftFolder: (path: string | null) => void;
-    addDraftDocuments: (ids: string[]) => void;
+    addDraftDocuments: (ids: string[], uploaded?: { id: string; name: string }[]) => void;
     removeDraftDocument: (id: string) => void;
     clearDraftDocuments: () => void;
     setSidebarOpen: (open: boolean) => void;
@@ -933,7 +936,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     setDocuments: (docs, read = startDocumentRead()) => {
         if (read <= appliedRead) return false;
         appliedRead = read;
-        set({ documents: docs });
+        const names = get().draftUploadNames;
+        if (!names.size) set({ documents: docs });
+        else {
+            const pending = new Map(names);
+            for (const doc of docs) pending.delete(doc.id);
+            set({ documents: docs, draftUploadNames: pending });
+        }
         return true;
     },
 
@@ -976,6 +985,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionMode: 'auto',
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
+    draftUploadNames: new Map(),
     draftPrivate: false,
     unsentDrafts: interruptedDrafts(),
     draftInternet: true,
@@ -1085,7 +1095,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         delete research[NEW_CHAT_RESEARCH];
         return {
             draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false,
-            draftInternet: true, draftPrivate: keepPrivate, draftFolder: null, draftDocumentIds: [], research,
+            draftInternet: true, draftPrivate: keepPrivate, draftFolder: null, draftDocumentIds: [], draftUploadNames: new Map(), research,
         };
     }),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
@@ -1104,14 +1114,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return { research };
     }),
     setDraftFolder: (path) => set({ draftFolder: path }),
-    addDraftDocuments: (ids) =>
+    addDraftDocuments: (ids, uploaded) =>
         set((state) => {
-            const toAdd = ids.filter((id) => !state.draftDocumentIds.includes(id));
-            return toAdd.length ? { draftDocumentIds: [...state.draftDocumentIds, ...toAdd] } : state;
+            const selected = new Set(state.draftDocumentIds);
+            for (const id of ids) selected.add(id);
+            if (selected.size === state.draftDocumentIds.length && !uploaded) return state;
+            const names = new Map(state.draftUploadNames);
+            for (const file of uploaded ?? []) if (selected.has(file.id)) names.set(file.id, file.name);
+            return { draftDocumentIds: [...selected], draftUploadNames: names };
         }),
     removeDraftDocument: (id) =>
-        set((state) => ({ draftDocumentIds: state.draftDocumentIds.filter((d) => d !== id) })),
-    clearDraftDocuments: () => set({ draftDocumentIds: [] }),
+        set((state) => {
+            const names = new Map(state.draftUploadNames);
+            names.delete(id);
+            return { draftDocumentIds: state.draftDocumentIds.filter((d) => d !== id), draftUploadNames: names };
+        }),
+    clearDraftDocuments: () => set({ draftDocumentIds: [], draftUploadNames: new Map() }),
     setSidebarOpen: (open) => set({ sidebarOpen: open }),
     toggleSidebarCollapsed: () =>
         set((state) => {

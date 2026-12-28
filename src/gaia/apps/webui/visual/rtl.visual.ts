@@ -13960,10 +13960,8 @@ for (const locale of ['en', 'de', 'ar'] as const) {
             await page.setViewportSize({ width: 360, height: 780 });
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
                 await withDocument(p);
-                await p.route('**/api/sessions?*', async (route) => {
-                    const body = await (await route.fetch().catch(() => null))?.json().catch(() => null) ?? { sessions: SESSIONS, total: SESSIONS.length };
-                    await route.fulfill({ json: { ...body, sessions: SESSIONS.map((s) => ({ ...s, private: isPrivate })) } });
-                });
+                const sessions = SESSIONS.map(s => ({ ...s, private: isPrivate }));
+                await p.route('**/api/sessions?*', json({ sessions, total: sessions.length }));
             });
             const header = page.locator('.task-header');
             await expect(header.locator('.task-header-private')).toHaveCount(1);

@@ -153,7 +153,6 @@ describe('NewChat and the document library', () => {
     it.each([
         { filepath: '/home/u/different/report.pdf' },
         { indexed_at: '2026-12-28T12:00:00Z' },
-        { indexing_status: 'failed' as const },
     ])('asks for review when an attached file changes under the same ID (%j)', async patch => {
         const onSend = vi.fn();
         render(<NewChat onSend={onSend} />);
@@ -168,7 +167,119 @@ describe('NewChat and the document library', () => {
         });
         expect(onSend).not.toHaveBeenCalled();
         expect(input).toHaveValue('Check both documents');
-        expect(screen.getByText(/Review them before sending/)).toBeVisible();
+        expect(screen.getByText(/Check the updated attachment/)).toBeVisible();
+    });
+
+    it.each([
+        ['failed', 'Indexing failed'],
+        ['cancelled', 'Cancelled'],
+        ['missing', 'File unavailable'],
+        ['pending', 'Indexing'],
+        ['indexing', 'Indexing'],
+    ] as const)('keeps a %s document removable and holds a second Enter until it is ready', async (status, why) => {
+        const onSend = vi.fn().mockResolvedValue(false);
+        render(<NewChat onSend={onSend} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Attach all 2' }));
+        const input = screen.getByRole('textbox');
+        const submit = screen.getByRole('button', { name: 'Send' });
+        fireEvent.change(input, { target: { value: 'Compare the two totals' } });
+        act(() => useWorkStore.setState({ library: 'checking' }));
+        fireEvent.click(submit);
+        act(() => {
+            useChatStore.getState().setDocuments([{ ...docs[0], indexing_status: status }, docs[1]]);
+            useWorkStore.setState({ library: 'ready' });
+        });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onSend).not.toHaveBeenCalled();
+        expect(input).toHaveValue('Compare the two totals');
+        expect(submit).toBeDisabled();
+        const remove = screen.getByRole('button', { name: "Don't attach report.pdf" });
+        expect(remove.closest('li')).toHaveTextContent(why);
+        expect(screen.getAllByRole('button', { name: /Don't attach/ })).toHaveLength(2);
+        expect(screen.queryByText(/Check the updated attachment/)).not.toBeInTheDocument();
+        if (status === 'cancelled') {
+            expect(screen.getByText('Remove unavailable files before sending.')).toBeVisible();
+            expect(screen.queryByText(/Retry or remove/i)).toBeNull();
+        }
+        if (status === 'failed') {
+            fireEvent.click(screen.getByRole('button', { name: 'Documents' }));
+            expect(useChatStore.getState().showDocLibrary).toBe(true);
+            act(() => useChatStore.setState({ showDocLibrary: false }));
+        }
+        if (status === 'missing') fireEvent.click(remove);
+        else act(() => useChatStore.getState().setDocuments(docs));
+        expect(onSend).not.toHaveBeenCalled();
+        expect(input).toHaveValue('Compare the two totals');
+        expect(submit).toBeEnabled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    });
+
+    it.each(['down', 'click'])('keeps a changed path when another attachment fails after %s', async stage => {
+        const onSend = vi.fn().mockResolvedValue(false);
+        render(<NewChat onSend={onSend} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Attach all 2' }));
+        const input = screen.getByRole('textbox');
+        fireEvent.change(input, { target: { value: 'Compare these receipts' } });
+        const send = screen.getByRole('button', { name: 'Send' });
+        act(() => useWorkStore.setState({ library: 'checking' }));
+        if (stage === 'down') fireEvent.pointerDown(send);
+        else fireEvent.click(send);
+        const changed = { ...docs[0], filepath: '/home/other/report.pdf' };
+        act(() => {
+            useChatStore.getState().setDocuments([changed, { ...docs[1], indexing_status: 'failed' }]);
+            useWorkStore.setState({ library: 'ready' });
+        });
+        expect(send).toBeDisabled();
+        expect(screen.getByText(docs[0].filepath)).toBeVisible();
+        expect(screen.getByText(changed.filepath)).toBeVisible();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.click(screen.getByRole('button', { name: "Don't attach notes.md" }));
+        expect(send).toBeEnabled();
+        expect(screen.getByText(changed.filepath)).toBeVisible();
+        expect(onSend).not.toHaveBeenCalled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    });
+
+    it('requires a fresh press if indexing starts and finishes while Send is held', async () => {
+        const onSend = vi.fn().mockResolvedValue(false);
+        render(<NewChat onSend={onSend} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Attach all 2' }));
+        const input = screen.getByRole('textbox');
+        fireEvent.change(input, { target: { value: 'Check the correct customer' } });
+        const send = screen.getByRole('button', { name: 'Send' });
+        fireEvent.pointerDown(send);
+        const changed = { ...docs[0], filepath: '/customers/other/report.pdf' };
+        act(() => useChatStore.getState().setDocuments([changed, { ...docs[1], indexing_status: 'indexing' }]));
+        expect(send).toBeDisabled();
+        act(() => useChatStore.getState().setDocuments([changed, docs[1]]));
+        expect(send).toBeEnabled();
+        fireEvent.pointerUp(send);
+        fireEvent.click(send, { detail: 1 });
+        expect(onSend).not.toHaveBeenCalled();
+        expect(screen.getByText(docs[0].filepath)).toBeVisible();
+        expect(screen.getByText(changed.filepath)).toBeVisible();
+        fireEvent.pointerDown(send);
+        fireEvent.pointerUp(send);
+        fireEvent.click(send, { detail: 1 });
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    });
+
+    it('shows distinct sizes if the attachment changed by one byte', async () => {
+        const oneMB = { ...docs[0], file_size: 1048576 };
+        vi.mocked(api.listDocuments).mockResolvedValue({ documents: [oneMB, docs[1]], total: 2, total_size_bytes: 1048676, total_chunks: 4 });
+        render(<NewChat onSend={vi.fn()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Attach all 2' }));
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Review the edit' } });
+        act(() => useWorkStore.setState({ library: 'checking' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        act(() => {
+            useChatStore.getState().setDocuments([{ ...oneMB, file_size: 1048577 }, docs[1]]);
+            useWorkStore.setState({ library: 'ready' });
+        });
+        expect(screen.getByText('1,048,576 B')).toBeVisible();
+        expect(screen.getByText('1,048,577 B')).toBeVisible();
     });
 
     it('compares a replacement file with what was selected on pointer down, then accepts a fresh Enter', async () => {
@@ -188,7 +299,7 @@ describe('NewChat and the document library', () => {
         fireEvent.click(send, { detail: 1 });
         expect(onSend).not.toHaveBeenCalled();
         expect(input).toHaveValue('Check the attached amounts');
-        expect(screen.getByText(/Review them before sending/)).toBeVisible();
+        expect(screen.getByText(/Check the updated attachment/)).toBeVisible();
         fireEvent.keyDown(input, { key: 'Enter' });
         await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     });

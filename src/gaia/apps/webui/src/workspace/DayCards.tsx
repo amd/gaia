@@ -46,7 +46,7 @@ export const DayCards = memo(function DayCards(props: Props) {
     const { onPick, cards, pending, disabled } = props;
     if (desk?.mode === 'hidden') return null;
     if (!desk || !ready || desk.mode === 'examples' || !props.personal || disabled || pending) {
-        return <TryChips onPick={onPick} cards={cards} disabled={disabled} pending={pending} />;
+        return <TryChips onPick={onPick} cards={cards} disabled={disabled} pending={pending} compact={props.writing} />;
     }
     return <PersonalCards {...props} desk={desk} offset={offset} setOffset={setOffset} />;
 });
@@ -283,7 +283,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
             )}
         </>;
     }
-    if (!ideas.length && !undo) return <TryChips cards={cards} onPick={onPick} />;
+    if (!ideas.length && !undo) return <TryChips cards={cards} onPick={onPick} compact={writing} />;
     const alert = reasons.some(r => r === 'input' || r === 'changed' || r === 'due');
     // The sidebar may be closed. Keep a way back to a waiting chat or
     // reminder without replacing the suggestions someone is browsing.

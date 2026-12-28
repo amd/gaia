@@ -7,20 +7,38 @@ import { useModelStore } from '../stores/modelStore';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { useWorkStore } from '../stores/workStore';
 import type { MemoryState } from './useMemoryStatus';
+import type { Document } from '../types';
 
-// Re-indexing can replace a file under the same ID. Compare only the selected
-// records, in selection order. A change in last access time is harmless.
-function selectedVersions() {
-    const { draftDocumentIds, documents } = useChatStore.getState();
-    if (!draftDocumentIds.length) return '';
-    const byId = new Map(documents.map(d => [d.id, d]));
-    return JSON.stringify(draftDocumentIds.map(id => {
-        const d = byId.get(id);
-        return d && [id, d.filepath, d.filename, d.indexed_at, d.file_size, d.chunk_count, d.indexing_status];
-    }));
+// Compare only the attachments the user picked. A new access time or
+// another chat using a file doesn't mean the file itself changed.
+export function sameFile(a: Document, b: Document) {
+    return a.filepath === b.filepath && a.filename === b.filename &&
+        a.indexed_at === b.indexed_at && a.file_size === b.file_size &&
+        a.chunk_count === b.chunk_count && a.indexing_status === b.indexing_status;
 }
 
-type Snapshot = { inputs: unknown[]; versions: string; memory: MemoryState };
+function selectedVersions() {
+    const { draftDocumentIds, documents } = useChatStore.getState();
+    const files = new Map<string, Document>();
+    if (!draftDocumentIds.length) return files;
+    const selected = new Set(draftDocumentIds);
+    for (const file of documents) if (selected.has(file.id)) files.set(file.id, file);
+    return files;
+}
+
+function sameFiles(versions: FileReview['versions']) {
+    if (!versions.size) return true;
+    const current = selectedVersions();
+    if (current.size !== versions.size) return false;
+    for (const [id, before] of versions) {
+        const after = current.get(id);
+        if (!after || !sameFile(before, after)) return false;
+    }
+    return true;
+}
+
+export type FileReview = { versions: ReadonlyMap<string, Document>; memory: MemoryState };
+type Snapshot = FileReview & { inputs: unknown[] };
 type Press = Snapshot & { started: boolean };
 
 interface Options {
@@ -31,13 +49,13 @@ interface Options {
     uploads: readonly unknown[];
     focusRequest: number;
     memory: MemoryState;
-    changed: () => void;
+    review: (original: FileReview | null) => void;
 }
 
 /** A foreground click may straddle a file or Memory check. Hold just that
  * click, and only while the user is still looking at exactly the same draft. */
-export function useCheckedSubmit({ submit, checking, blocked, text, uploads, focusRequest, memory, changed }: Options) {
-    const down = useRef<Snapshot | null>(null);
+export function useCheckedSubmit({ submit, checking, blocked, text, uploads, focusRequest, memory, review }: Options) {
+    const down = useRef<Snapshot | 'cancelled' | null>(null);
     const press = useRef<Press | null>(null);
     const [preparing, setPreparing] = useState(false);
     const cancel = useCallback(() => { press.current = null; setPreparing(false); }, []);
@@ -51,16 +69,18 @@ export function useCheckedSubmit({ submit, checking, blocked, text, uploads, foc
     };
     const snapshot = (): Snapshot => ({ inputs: inputs(), versions: selectedVersions(), memory });
     const sameDraft = (held: Snapshot) => inputs().every((value, i) => value === held.inputs[i]);
-    const needsReview = (held: Snapshot) => memory !== held.memory || selectedVersions() !== held.versions;
+    const needsReview = (held: Snapshot) => memory !== held.memory || !sameFiles(held.versions);
+    // Keep the original attachment references only. A warning must never retain the draft text.
+    const showChanges = ({ versions, memory }: Snapshot) => review({ versions, memory });
     // Focus and the whole recheck can finish before pointerup. Keyboard
     // activations (zero detail) never reuse a previous, abandoned gesture.
     const onSubmitStart = () => { down.current = snapshot(); };
     const onSubmit = (event?: { detail: number }) => {
         const initial = event?.detail ? down.current : null;
         down.current = null;
-        if (press.current || blocked) return;
-        if (initial && needsReview(initial)) return changed();
-        if (initial && !sameDraft(initial)) return;
+        if (initial === 'cancelled' || press.current || blocked || (initial && !sameDraft(initial))) return;
+        if (initial && needsReview(initial)) return showChanges(initial);
+        review(null);
         if (!checking) return void submit();
         press.current = { ...(initial ?? snapshot()), started: false };
         setPreparing(true);
@@ -79,18 +99,27 @@ export function useCheckedSubmit({ submit, checking, blocked, text, uploads, foc
         };
     }, [preparing, cancel]);
     useLayoutEffect(() => {
+        // One failed attachment can disable the button before click. Keep
+        // the old selection for comparison with changes to the other files.
+        if (blocked && down.current && down.current !== 'cancelled') {
+            const initial = down.current;
+            // Indexing can finish before pointerup and re-enable the button.
+            // Ignore that click even then, without retaining the draft text.
+            down.current = 'cancelled';
+            if (sameDraft(initial)) showChanges(initial);
+        }
         const held = press.current;
         if (!held) return;
-        if (blocked || !sameDraft(held) || document.hidden || (checking && held.started)) return cancel();
-        if (needsReview(held)) {
-            changed();
+        if (!sameDraft(held) || document.hidden || (checking && held.started)) return cancel();
+        if (blocked || needsReview(held)) {
+            showChanges(held);
             return cancel();
         }
         if (checking || held.started) return;
         held.started = true;
         // A slash command can still be waiting for the installed skill list.
         const valid = () => press.current === held && !document.hidden && sameDraft(held) &&
-            selectedVersions() === held.versions;
+            sameFiles(held.versions);
         void submit(valid).finally(() => { if (press.current === held) cancel(); });
     });
     return { onSubmitStart, onSubmit, preparing };

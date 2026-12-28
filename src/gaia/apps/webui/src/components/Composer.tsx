@@ -332,6 +332,7 @@ export function Composer({
             {hasContent && chipsBlock && (pageWaiting || streaming || starting || waitingMessages) && (
                 <p className="composer-page-wait" role="status">{chipsBlock}</p>
             )}
+            {preparing && submitBlock && <span className="visually-hidden" role="status">{submitBlock}</span>}
             {creatingChat && deferredFile && <p className="composer-limit-error" role="status">{t('composer.waitForFiles')}</p>}
             {largeBatch && (
                 <button type="button" className="composer-batch" aria-expanded={batchOpen}
@@ -539,7 +540,8 @@ export function Composer({
                             title={chipsBlock ?? t.hint(t('composer.send'), 'Enter')}
                         >
                             {preparing ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
-                            <span className="composer-send-word">{preparing || creatingChat ? t('composer.sending') : t('composer.send')}</span>
+                            <span className="composer-send-word">{preparing && submitBlock ? t('composer.checking') :
+                                preparing || creatingChat ? t('composer.sending') : t('composer.send')}</span>
                         </button>
                     )}
                 </div>

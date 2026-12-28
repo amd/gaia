@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronRight, FilePlus2, Files, FileText, FileWarning, X } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronRight, FileClock, FilePlus2, Files, FileText, FileWarning, X } from 'lucide-react';
 import { Popover } from './Popover';
 import { editInterrupted, editingDraft, forgetInterrupted, keepInterrupted, type Interrupted } from '../utils/interruptedDrafts';
 import { AgentRecovery } from './AgentRecovery';
@@ -20,12 +20,14 @@ import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore'
 import { useHoldComposer } from '../workspace/composer';
 import { useWorkStore } from '../stores/workStore';
 import { restoreProject, takeDraftProject, useRecoveryProject } from '../workspace/projectLink';
-import { duplicateFolders } from '../workspace/workModel';
+import { duplicateFolders, readyFile } from '../workspace/workModel';
+import { isIndexing } from '../utils/documentLibrary.core';
 import { DraftProject } from '../workspace/DraftProject';
 import { DayCards } from '../workspace/DayCards';
 import { QuickTour, type TourStop } from './QuickTour';
 import { useAttachments } from '../hooks/useAttachments';
-import { useCheckedSubmit } from '../hooks/useCheckedSubmit';
+import { useCheckedSubmit, type FileReview } from '../hooks/useCheckedSubmit';
+import { DraftReview } from './DraftReview';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
 import { mayBeStarting } from '../services/statusPoll';
@@ -177,48 +179,60 @@ export const DOCS_SHOWN = 5;
  * A chat searches only the documents attached to it: show what this one will
  * get, and offer the rest of the library.
  */
-const LibraryDocuments = memo(function LibraryDocuments({ hideOffer, missing }: { hideOffer: boolean; missing: string[] }) {
+const LibraryDocuments = memo(function LibraryDocuments({ hideOffer, missing }: { hideOffer: boolean; missing: WaitingFile[] }) {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
     const documents = useChatStore((s) => s.documents);
     const draftIds = useChatStore((s) => s.draftDocumentIds);
     const library = useWorkStore(s => missing.length ? s.library : 'ready');
+    const uploadNames = useChatStore(s => missing.length ? s.draftUploadNames : null);
     const removeDraftDocument = useChatStore((s) => s.removeDraftDocument);
     const setShowDocLibrary = useChatStore((s) => s.setShowDocLibrary);
     const held = new Set(draftIds);
-    const attached = documents.filter((d) => held.has(d.id));
-    const labels = attached.length ? duplicateFolders(documents) : new Map<string, string>();
+    const selected = documents.filter((d) => held.has(d.id));
+    const attached = selected.filter(readyFile);
+    const labels = selected.length ? duplicateFolders(documents) : new Map<string, string>();
     // Keep selected files visible. Defer the unrelated library offer during a tour.
     const n = hideOffer ? 0 : documents.filter((d) => d.indexing_status === 'complete' && !held.has(d.id)).length;
     // Names are only kept for the attached files in this mounted composer.
     // If the library changes, keep a removable chip until the user decides.
     const lastNames = useRef(new Map<string, string>());
+    const label = (d: Document) => {
+        const suffix = labels.get(d.id);
+        return visibleName(d.filename) + (suffix ? ' · ' + visibleName(suffix) : '');
+    };
     useLayoutEffect(() => {
         for (const id of lastNames.current.keys()) if (!held.has(id)) lastNames.current.delete(id);
-        for (const d of attached) {
-            const suffix = labels.get(d.id);
-            lastNames.current.set(d.id, visibleName(d.filename) + (suffix ? ' · ' + visibleName(suffix) : ''));
-        }
+        for (const d of selected) lastNames.current.set(d.id, label(d));
     });
     if (!draftIds.length && !n) return null;
+    const hint = missing.length && library === 'ready' ? fileHint(missing) : null;
     const hidden = draftIds.length - DOCS_SHOWN;
     const missingShown = expanded ? missing : missing.slice(0, DOCS_SHOWN);
     const shown = expanded || hidden <= 0 ? attached : attached.slice(0, DOCS_SHOWN - missingShown.length);
     return (
         <div className="new-chat-docs">
-            {!!missing.length && library === 'ready' && <p className="new-chat-error" role="alert">{t('work.checkAttachments')}</p>}
+            {hint && hint !== 'work.waitForFiles' && <p className="new-chat-error" role="alert">
+                {t(hint)}
+                {hint === 'work.fixAttachments' && <> <button type="button" className="link-btn"
+                    onClick={() => setShowDocLibrary(true)}>{t('sidebar.documents')}</button></>}
+            </p>}
             {draftIds.length > 0 && (
                 <ul
                     id="new-chat-doc-list"
                     className={`new-chat-doc-list${expanded ? ' is-expanded' : ''}`}
                     aria-label={t('newChat.docs.forChat')}
                 >
-                    {missingShown.map((id, i) => {
-                        const name = lastNames.current.get(id) ?? '#' + (i + 1);
+                    {missingShown.map(({ id, file }, i) => {
+                        const name = file ? label(file) : lastNames.current.get(id) ?? visibleName(uploadNames?.get(id) ?? '#' + (i + 1));
+                        const status = file?.indexing_status;
+                        const message = library === 'checking' ? 'work.state.checking' : isIndexing(status) ? 'docs.indexingLabel' :
+                            status === 'failed' ? 'docs.indexingFailed' : status === 'cancelled' ?
+                                'docs.cancelled' : 'work.missingAttachment';
+                        const Icon = message === 'docs.indexingLabel' || message === 'work.state.checking' ? FileClock : FileWarning;
                         return <li key={id} className="new-chat-doc is-missing" title={name}>
-                            <FileWarning size={14} aria-hidden="true" />
-                            <span>{t(library === 'checking' ? 'work.state.checking' : library === 'failed' ?
-                                'work.state.unchecked' : 'work.missingAttachment')} · <bdi>{name}</bdi></span>
+                            <Icon size={14} aria-hidden="true" />
+                            <span>{library !== 'failed' && <>{t(message)} · </>}<bdi>{name}</bdi></span>
                             <button type="button" className="new-chat-doc-remove"
                                 onClick={() => removeDraftDocument(id)} aria-label={t('newChat.docs.dontAttach', { name })}>
                                 <X size={12} aria-hidden="true" />
@@ -228,7 +242,7 @@ const LibraryDocuments = memo(function LibraryDocuments({ hideOffer, missing }: 
                     {shown.map((d) => (
                         <li key={d.id} className="new-chat-doc" title={visibleName(d.filepath)}>
                             <FileText size={12} aria-hidden="true" />
-                            <span dir="ltr">{visibleName(d.filename)}{labels.has(d.id) && ' · ' + visibleName(labels.get(d.id)!)}</span>
+                            <span dir="ltr">{label(d)}</span>
                             <button
                                 type="button"
                                 className="new-chat-doc-remove"
@@ -344,10 +358,23 @@ function useDraftLibrary(check?: Interrupted) {
     return { waiting, failed, kept, missing, retry: () => setAttempt(n => n + 1) };
 }
 
+type WaitingFile = { id: string; file?: Document };
+
 function unavailableFiles(ids: string[], documents: Document[] | null) {
-    if (!ids.length) return [];
-    const available = new Set(documents?.map(d => d.id));
-    return ids.filter(id => !available.has(id));
+    const waiting: WaitingFile[] = [];
+    if (!ids.length) return waiting;
+    const library = new Map(documents?.map(d => [d.id, d]));
+    for (const id of ids) {
+        const file = library.get(id);
+        if (!file || !readyFile(file)) waiting.push({ id, file });
+    }
+    return waiting;
+}
+
+function fileHint(waiting: WaitingFile[]) {
+    if (waiting.some(({ file }) => file?.indexing_status === 'failed')) return 'work.fixAttachments';
+    if (waiting.some(({ file }) => !isIndexing(file?.indexing_status))) return 'work.checkAttachments';
+    return 'work.waitForFiles';
 }
 
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
@@ -382,6 +409,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const textNowRef = useRef(text);
     textNowRef.current = text;
     const [error, setError] = useState<string | null>(null);
+    const [review, setReview] = useState<FileReview | null>(null);
     const [agentRefused, setAgentRefused] = useState(heldRefused);
     const [sending, setSending] = useState(false);
     const [start, setStart] = useState<StartScreen | null>(null);
@@ -581,6 +609,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     useEffect(() => {
         if (focusRequest !== seenFocus.current) {
             seenFocus.current = focusRequest;
+            setReview(null);
             setTour(null);
             inputRef.current?.focus();
         }
@@ -638,13 +667,30 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const internet = useDraftInternetItem(sending);
     const privacy = useDraftPrivateItem(sending);
     const checkingMemory = !draftPrivate && privacy.checking && privacy.lastChecked !== null;
+    // Removing a chip also forgets its old path. Reattaching that file later
+    // starts a new selection, even if the library reused the same ID.
+    useLayoutEffect(() => {
+        if (!review) return;
+        const held = new Set(selected);
+        const remaining = new Map(review.versions);
+        for (const id of remaining.keys()) if (!held.has(id)) remaining.delete(id);
+        if (!remaining.size && (draftPrivate || review.memory === privacy.lastChecked)) setReview(null);
+        else if (remaining.size !== review.versions.size) setReview({ ...review, versions: remaining });
+    }, [review, selected, draftPrivate, privacy.lastChecked]);
     const submission = useCheckedSubmit({
         submit, text, uploads: attachments.attachments, focusRequest,
         checking: !sending && (checking === 'checking' || checkingMemory),
         blocked: !sending && (missing.length > 0 || checking === 'failed'),
         memory: draftPrivate ? null : privacy.lastChecked,
-        changed: () => setError(t('work.reviewBeforeSend')),
+        review: (original) => {
+            setReview(original);
+            if (original) setError(null);
+        },
     });
+    const makePrivate = useCallback(() => {
+        setDraftPrivate(true);
+        inputRef.current?.focus();
+    }, [setDraftPrivate]);
     const controls = useMemo(() => <>
         <PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip />
         <DraftMemoryChip memory={privacy.memory} checking={privacy.checking} disabled={sending} />
@@ -722,7 +768,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                         onSubmit={submission.onSubmit}
                         preparing={submission.preparing}
                         submitBlock={sending ? undefined : checking === 'failed' ? t('work.libraryFailed') :
-                            missing.length ? t('work.checkAttachments') : submission.preparing ?
+                            missing.length ? t(fileHint(missing)) : submission.preparing ?
                                 t(checkingMemory ? 'work.checkingMemory' : 'work.state.checking') : undefined}
                         creatingChat={sending}
                         attachments={attachments}
@@ -789,6 +835,8 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                     </p>}
                     <LibraryDocuments hideOffer={tour !== null || compactLibrary} missing={missing} />
                 </div>
+                {review && <DraftReview original={review} memory={draftPrivate ? null : privacy.memory}
+                    makePrivate={makePrivate} />}
                 {warming !== null && !starting && warming.seconds >= WARM_UP_SHOWN_AFTER_S && (
                     <p className="new-chat-warmup" role="status">{warmUpLine(warming, t)}</p>
                 )}
@@ -805,7 +853,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                     <DayCards cards={start?.cards} pending={!start && !startError && !startSlow} onPick={fillPrompt}
                         disabled={sending} blocked={hasLocalFiles || hasLibraryFiles} personal={!draftPrivate && privacy.memory === 'on'}
                         checkingMemory={privacy.checking}
-                        writing={hasLocalFiles || hasLibraryFiles || hasProject}
+                        writing={hasLocalFiles || hasLibraryFiles || hasProject || !!review}
                         onOpen={onWorkChat ?? useChatStore.getState().setCurrentSession} />
                 )}
                 {!agentProblem && startError && <AssistantUnavailable detail={startError} onRetry={() => loadStart()} />}

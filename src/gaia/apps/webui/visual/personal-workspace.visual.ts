@@ -486,7 +486,7 @@ test('Send waits when another window may have changed Memory and keeps the draft
     await expect(page.locator('.composer-send')).toHaveAttribute('aria-busy', 'true');
     hold.release();
     await expect(page.getByRole('button', { name: 'Remember across chats: on' })).toBeVisible();
-    await expect(page.getByText(/Review them before sending/)).toBeVisible();
+    await expect(page.getByText(/Memory is now on/)).toBeVisible();
     await expect(composer(page)).toHaveValue(text);
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
     expect(app.issues).toEqual([]);
@@ -521,7 +521,7 @@ test('restoring a hidden draft checks the previously visible Memory choice befor
     } finally {
         hold.release();
     }
-    await expect(page.getByText(/Review them before sending/)).toBeVisible();
+    await expect(page.getByText(/Memory is now on/)).toBeVisible();
     await expect(composer(page)).toHaveValue(text);
     expect(app.issues).toEqual([]);
 });
@@ -538,7 +538,11 @@ test('a Memory change between pressing and releasing Send still needs review', a
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(page.getByRole('button', { name: 'Remember across chats: on' })).toBeVisible();
     await page.mouse.up();
-    await expect(page.getByText(/Review them before sending/)).toBeVisible({ timeout: 3000 });
+    await expect(page.getByText(/Memory is now on/)).toBeVisible({ timeout: 3000 });
+    await page.getByRole('button', { name: 'Make private', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Memory for this chat: Private' })).toBeVisible();
+    await expect(page.locator('.draft-review')).toHaveCount(0);
+    await expect(composer(page)).toBeFocused();
     await expect(composer(page)).toHaveValue(text);
     await expect(button).toBeEnabled();
     expect(app.issues).toEqual([]);
@@ -1325,6 +1329,10 @@ test('a file just added offers a retry even if an older library check was in pro
     const error = page.locator('.new-chat-error').filter({ hasText: /check your library/ });
     await expect(error).toBeVisible();
     await expect(page.locator('.new-chat-doc')).not.toContainText('File unavailable');
+    await expect(page.locator('.new-chat-doc')).toContainText(report.filename, { timeout: 1500 });
+    await expect(page.locator('.new-chat-doc-remove')).toHaveAccessibleName(/Receipt.pdf/);
+    await expect(page.locator('.try-chip')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Show suggestions' })).toBeVisible();
     offline = false;
     await error.getByRole('button', { name: 'Try again' }).click();
     await expect(page.locator('.new-chat-doc')).toContainText(report.filename);
@@ -1455,6 +1463,43 @@ test('a denied workspace still checks the selected library file before sending',
     await expect(page.locator('.new-chat-doc')).toContainText('File unavailable');
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
     await expect(composer(page)).toHaveValue('Review this quote');
+    expect(app.issues).toEqual([]);
+});
+
+test('a changed customer folder shows both paths without sending a different invoice', async ({ page }) => {
+    const may = file('may', 'May.pdf', 'Fair Farm/Invoices');
+    const app = await desktop(page, { docs: [may, file('else', 'May.pdf', 'Stone Mill/Invoices')] });
+    await face(page, 'Fair Farm').click();
+    const draft = 'Were the two payments applied?';
+    await pane(page).locator('textarea').fill(draft);
+    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await page.setViewportSize({ width: 576, height: 585 });
+    const send = page.locator('.composer-send');
+    const hold = gate();
+    const replacement = { ...may, filepath: 'C:/Laurel/Invoices/May.pdf', file_size: 58961 };
+    await page.route(u => u.pathname === '/api/documents', async r => {
+        await hold.wait;
+        app.docs[0] = replacement;
+        await r.fallback();
+    });
+    await send.hover();
+    await page.mouse.down();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.mouse.up();
+    try {
+        await expect(send).toHaveText('Checking…', { timeout: 2500 });
+        await expect(send).toBeDisabled();
+    } finally {
+        hold.release();
+    }
+    const review = page.locator('.draft-review');
+    await expect(review).toContainText(may.filepath);
+    await expect(review).toContainText(replacement.filepath);
+    await expect(composer(page)).toHaveValue(draft);
+    await expect(send).toBeEnabled();
+    await page.locator('.new-chat-doc-remove').click();
+    await expect(review).toHaveCount(0);
+    await expect(composer(page)).toHaveValue(draft);
     expect(app.issues).toEqual([]);
 });
 
