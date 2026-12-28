@@ -6,9 +6,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <regex>
 #include <set>
 #include <utility>
 
@@ -2170,6 +2172,54 @@ private:
         }
     }
 
+    // The commands inside the $( ) of a PowerShell script: `rm`, `cat` or `curl` there does what it would
+    // in the shell's own $( ), so each is judged the same way.
+    void powershellSubstitutions(const std::string& code, const State& st) {
+        size_t judged = 0;
+        const auto statement = [&](std::string text, bool whole) {
+            static const std::regex assigned(R"(^\$[\w:]{1,64}\s*[-+*/]?=\s*)");
+            static const Names keywords = {"if", "foreach", "for", "while", "switch", "do", "try", "function", "return"};
+            text = gaia::detail::trimAllSpace(text);
+            std::smatch m;
+            if (text.size() < 4096 && std::regex_search(text, m, assigned)) text.erase(0, m.length(0));
+            const bool called = !text.empty() && text[0] == '&';
+            if (called) text = gaia::detail::trimAllSpace(text.substr(1));
+            if (text.empty() || ++judged > 256) return;
+            const std::string first = gaia::detail::lowerAscii(text.substr(0, text.find_first_of(" \t\r\n({")));
+            if ((called && (text[0] == '$' || text[0] == '(')) || first == "iex" || first == "invoke-expression") {
+                hide("PowerShell runs a command put together while the script runs");
+                return;
+            }
+            if (whole && keywords.count(first)) return;  // its blocks are read as statements
+            const bool names = std::isalpha(static_cast<unsigned char>(text[0])) || std::strchr("./~\\_", text[0]) ||
+                               (called && (text[0] == '"' || text[0] == '\''));
+            State copy = st;
+            if (names) nested(text, copy, false);
+        };
+        for (size_t at = code.find("$("); at != std::string::npos && judged <= 256; at = code.find("$(", at + 2)) {
+            size_t end = at + 2, from = end;
+            char quote = 0;
+            for (int depth = 1; end < code.size(); ++end) {
+                const char c = code[end];
+                if (quote) {
+                    if (c == quote) quote = 0;
+                    continue;
+                }
+                if (c == '\'' || c == '"') quote = c;
+                if (c == '(') ++depth;
+                if (c == ')' && --depth == 0) break;
+                if (std::strchr(";|\n{}()&", c) && c != '\0') {
+                    std::string piece = code.substr(from, end - from);
+                    if (c == '(' && gaia::detail::trimAllSpace(piece) == "&") piece += c;
+                    statement(std::move(piece), false);
+                    from = c == '&' ? end : end + 1;
+                }
+            }
+            statement(code.substr(from, end - from), false);
+            statement(code.substr(at + 2, end - at - 2), true);
+        }
+    }
+
     void interpreter(const std::vector<Field>& fields, size_t from, const State& st, const Call& call,
                      const std::string& name, const std::string& language) {
         opaque(name + " runs code, which can read and write anywhere you can");
@@ -2227,7 +2277,9 @@ private:
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) pathsInCode(t, st);
             else pathIfLikely(t, st);
+            if (language == "powershell") powershellSubstitutions(t, st);
         }
+        if (language == "powershell" && call.stdinText) powershellSubstitutions(*call.stdinText, st);
         if (codeGiven || fileGiven || language == "powershell") return;
         if (call.stdinText) {
             pathsInCode(*call.stdinText, st);

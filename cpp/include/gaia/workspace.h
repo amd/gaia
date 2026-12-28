@@ -109,6 +109,8 @@ public:
     struct Outside {
         std::string refusal;
         std::string askPath;
+        /// For a new file in the shared temp folder: its path in the scratch folder, to use instead.
+        std::string instead;
     };
 
     std::vector<std::string> roots() const;
@@ -119,6 +121,16 @@ public:
 
     /// Replace the refusal's closing advice, for a host with no --allow-dir.
     void setRemedy(std::string remedy);
+
+    /// The private folder that stands in for the shared temp folder: a refusal of /tmp/x names <dir>/x.
+    void setScratch(std::string dir);
+
+    /// Where `path`, spelled under /tmp, /var/tmp or $TMPDIR, belongs in the scratch folder. "" when it
+    /// is not such a path or there is no scratch folder.
+    std::string scratchPathFor(const std::string& path) const;
+
+    /// scratchPathFor(), "" when something is at `path` already: that file may be what the user means.
+    std::string scratchPathForNew(const std::string& path) const;
 
     /// Folders the tools may read but never write, asked for at each check (a loaded skill's own
     /// folder). Under GAIA_ALLOWED_PATHS only the part of each inside the setting counts.
@@ -226,9 +238,10 @@ private:
 
     std::optional<std::vector<std::string>> ceiling_;  // GAIA_ALLOWED_PATHS, spelled; set once
 
-    mutable std::mutex mu_;  // guards roots_, remedy_, readOnly_ and readOnlyRoots_
+    mutable std::mutex mu_;  // guards roots_, remedy_, scratch_, readOnly_ and readOnlyRoots_
     std::vector<std::string> roots_;
     std::string remedy_;
+    std::string scratch_;
     std::function<std::vector<std::string>()> readOnly_;
     std::vector<std::string> readOnlyRoots_;  // the roots of a forReading() view that are read-only
 };

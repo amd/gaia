@@ -27,6 +27,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <regex>
 #include <set>
@@ -1070,19 +1071,66 @@ void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provi
     readOnly_ = std::move(provider);
 }
 
+void Workspace::setScratch(std::string dir) {
+    std::lock_guard<std::mutex> lock(mu_);
+    scratch_ = std::move(dir);
+}
+
+namespace {
+// The part of `path` after a shared temp folder's name, as "/x"; nullopt when it is spelled under none.
+std::optional<std::string> underSharedTemp(const std::string& path) {
+    for (const char* temp : {"/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "$TMPDIR", "$TEMP", "$TMP"}) {
+        const size_t n = std::strlen(temp);
+        if (path.compare(0, n, temp) != 0 || (path.size() > n && path[n] != '/' && path[n] != '\\')) continue;
+        std::string rest = fs::u8path(path.substr(n)).generic_u8string();
+        while (!rest.empty() && rest.back() == '/') rest.pop_back();
+        if ((rest + "/").find("/../") != std::string::npos) return std::nullopt;
+        return rest;
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+std::string Workspace::scratchPathFor(const std::string& path) const {
+    std::string scratch;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        scratch = scratch_;
+    }
+    const auto rest = scratch.empty() ? std::nullopt : underSharedTemp(path);
+    // Forward slashes read the same in bash, in PowerShell and to the file tools.
+    return rest ? fs::u8path(scratch).generic_u8string() + *rest : "";
+}
+
+std::string Workspace::scratchPathForNew(const std::string& path) const {
+    const std::string instead = scratchPathFor(path);
+    if (instead.empty()) return "";
+    std::error_code ec;
+    if (fs::symlink_status(fs::u8path(path), ec).type() != fs::file_type::not_found && path[0] != '$') return "";
+    // $TMPDIR, and Git Bash's /tmp, are the system's temp folder.
+    const fs::path temp = fs::temp_directory_path(ec);
+    if (ec || fs::symlink_status(fs::u8path(temp.u8string() + *underSharedTemp(path)), ec).type() !=
+                  fs::file_type::not_found) {
+        return "";
+    }
+    return instead;
+}
+
 std::shared_ptr<const Workspace> Workspace::forReading() const {
     std::vector<std::string> roots;
     std::function<std::vector<std::string>()> provider;
-    std::string remedy;
+    std::string remedy, scratch;
     {
         std::lock_guard<std::mutex> lock(mu_);
         roots = roots_;
         provider = readOnly_;
         remedy = remedy_;
+        scratch = scratch_;
     }
     // The constructor holds every root to GAIA_ALLOWED_PATHS again.
     auto view = std::make_shared<Workspace>(std::move(roots));
     view->setRemedy(std::move(remedy));
+    view->setScratch(std::move(scratch));
     if (!provider) return view;
     for (const auto& extra : provider()) {
         if (extra.empty()) continue;
@@ -1150,8 +1198,13 @@ std::string Workspace::refusal(const std::string& path) const {
         remedy = "GAIA_ALLOWED_PATHS limits this run to " + limits + ", and no approval can widen that. " + remedy;
     }
     if (list.empty()) list = "none are open";
-    return "Refused: " + path + " is outside the folders this agent may use (" + list +
-           "). Work inside them. " + remedy;
+    if (const std::string instead = scratchPathForNew(path); !instead.empty()) {
+        return "Refused: use " + instead + " instead of " + path + ". The shared temp folder is outside the "
+               "folders this agent may use (" + list + "). Keep every other temporary file in that folder too.";
+    }
+    const std::string own = scratchPathFor(path);
+    return "Refused: " + path + " is outside the folders this agent may use (" + list + "). Work inside them. " +
+           (own.empty() ? "" : "For a temporary file of your own, use " + own + ". ") + remedy;
 }
 
 std::string Workspace::outsideRefusal(const std::string& word, const std::string& why) const {
@@ -1192,7 +1245,7 @@ std::string Workspace::checkPath(const std::string& path) const { return judgePa
 
 Workspace::Outside Workspace::judgePath(const std::string& path) const {
     if (path.empty() || contains(path)) return {};
-    Outside out{refusal(path), ""};
+    Outside out{refusal(path), "", scratchPathForNew(path)};
     const std::string expanded = expandHome(path);
     if (outsideNetworkPath(expanded, roots())) return out;
     const std::string target = resolveWriteTarget(expanded);
@@ -1322,7 +1375,7 @@ std::string Workspace::checkCommand(const std::string& command, bool posixShell)
 
 Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posixShell,
                                            const std::string& cwd) const {
-    const auto refused = [](std::string why) { return Outside{std::move(why), ""}; };
+    const auto refused = [](std::string why) { return Outside{std::move(why), "", ""}; };
     const std::vector<std::string> roots = this->roots();
     const auto tooLong = [&](size_t size) {
         return refused("Refused: the command is " + std::to_string(size) + " bytes long and the limit is " +
@@ -1557,7 +1610,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             // A virtual environment's python is asked about as its environment, not the interpreter it links to.
             place = venv;
         }
-        return Outside{refusal(token), place.empty() ? "" : resolveWriteTarget(place)};
+        return Outside{refusal(token), place.empty() ? "" : resolveWriteTarget(place), scratchPathForNew(token)};
     }
     // \\host\share, which the path pattern above does not see.
     for (size_t at = command.find("\\\\"); at != std::string::npos; at = command.find("\\\\", at + 1)) {
@@ -1621,7 +1674,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             if (abs.empty() || contains(abs) || inSystemDir(abs) || !attachedFileFolder(abs).empty()) continue;
             return Outside{outsideRefusal(word, "Changing folder there would leave them, and every later command "
                                                 "would run outside."),
-                           abs};
+                           abs, ""};
         }
     }
     // A relative name that exists here but resolves elsewhere is a link out of the folder.
