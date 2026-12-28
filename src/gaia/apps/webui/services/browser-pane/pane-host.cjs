@@ -2320,7 +2320,10 @@ class PaneHost {
       event.preventDefault();
       return;
     }
-    this.openDialog(tab, { type: "beforeunload", message: LEAVE_MESSAGE, defaultText: "", url: tab.view.webContents.getURL() }, { leave });
+    // getURL() already names the page it would go to.
+    const url = tab.view.webContents.mainFrame.url;
+    tab.state.url = url;
+    this.openDialog(tab, { type: "beforeunload", message: LEAVE_MESSAGE, defaultText: "", url }, { leave });
   }
 
   /**
