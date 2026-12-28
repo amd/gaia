@@ -458,6 +458,7 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
         "idx_replaced_messages_question",
         "idx_schedule_results_task",
         "idx_session_docs",
+        "idx_sessions_updated",
         "idx_unfinished_turns_owner",
         "idx_usage_turns_created",
         "messages",
@@ -844,6 +845,11 @@ class ChatDatabase:
         self._add_column("messages", "automation", "TEXT")
 
         def create_search_objects() -> None:
+            # A reverse scan follows both updated_at and SQLite's implicit
+            # rowid tie-breaker, so each page needn't sort the entire history.
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at)"
+            )
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_messages_unfolded "
                 "ON messages(id) WHERE search_text IS NULL"

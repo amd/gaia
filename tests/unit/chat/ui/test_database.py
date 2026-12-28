@@ -93,6 +93,38 @@ class TestSessions:
         ids2 = {s["id"] for s in page2}
         assert ids1.isdisjoint(ids2)
 
+    def test_existing_history_gains_recency_index_without_reordering_pages(
+        self, tmp_path
+    ):
+        path = str(tmp_path / "history.db")
+        old = ChatDatabase(path)
+        try:
+            first, second, third = [old.create_session()["id"] for _ in range(3)]
+            old.add_message(second, "user", "Review the deck")
+            doc = old.add_document("deck.pdf", "/deck.pdf", "hash", 100, 5)
+            old.attach_document(second, doc["id"])
+            with old._transaction():
+                old._conn.execute("DROP INDEX IF EXISTS idx_sessions_updated")
+                old._conn.execute("UPDATE sessions SET updated_at = '2026-01-01'")
+                old._conn.execute(
+                    "UPDATE sessions SET updated_at = '2026-01-02' WHERE id = ?",
+                    (first,),
+                )
+            expected = old.list_sessions()
+            assert [row["id"] for row in expected] == [first, third, second]
+        finally:
+            old.close()
+
+        reopened = ChatDatabase(path)
+        try:
+            columns = reopened._conn.execute("PRAGMA index_info(idx_sessions_updated)")
+            assert [row["name"] for row in columns] == ["updated_at"]
+            assert reopened.list_sessions(limit=2) == expected[:2]
+            assert reopened.list_sessions(limit=2, offset=2) == expected[2:]
+            assert reopened._schema_is_current()
+        finally:
+            reopened.close()
+
     def test_update_session(self, db):
         session = db.create_session(title="Old")
         updated = db.update_session(session["id"], title="New")
