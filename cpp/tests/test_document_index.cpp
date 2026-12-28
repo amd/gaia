@@ -1402,6 +1402,33 @@ TEST(DocumentIndexTest, XlsxCellLineBreaksStayInsideTheirRow) {
     EXPECT_EQ(pages[1].second, "Sheet: Sheet2\nNo header | 42");
 }
 
+TEST(DocumentIndexTest, XlsxFormulasWithNoSavedResultShowTheFormula) {
+    TempDir d;
+    const std::string budget =
+        "<worksheet><sheetData>"
+        R"(<row><c t="str"><v>Budget</v></c></row>)"
+        R"(<row><c t="str"><v>Month</v></c><c t="str"><v>Rent</v></c><c t="str"><v>Total</v></c><c t="str"><v>Note</v></c></row>)"
+        // openpyxl writes an empty <v/>, other exporters write none.
+        R"(<row><c t="str"><v>Jan</v></c><c><v>900</v></c><c><f>B3*2</f><v /></c><c t="str"><f>IF(B3&gt;1,"","x")</f><v></v></c></row>)"
+        R"(<row><c t="str"><v>Feb</v></c><c><v>900</v></c><c><f t="shared" si="0"/></c></row>)"
+        R"(<row><c t="str"><v>Mar</v></c><c><v>900</v></c><c><f>B5*2</f><v>1800</v></c></row>)"
+        R"(<row><c t="str"><v>Sum</v></c><c><f>SUM(B3:B5)&amp;""</f></c></row>)"
+        "</sheetData></worksheet>";
+    const std::string noHeader =
+        R"(<worksheet><sheetData><row><c><v>1</v></c><c><f>A1*2</f><v/></c></row><row><c><v>3</v></c><c><v>4</v></c></row></sheetData></worksheet>)";
+    const auto path = writeBinary(d.path / "budget.xlsx",
+                                  buildStoredZip({{"xl/worksheets/sheet1.xml", budget},
+                                                  {"xl/worksheets/sheet2.xml", noHeader}}));
+    const auto pages = DocumentIndex::extractPages(path);
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_EQ(pages[0].second, "Sheet: Sheet1\nBudget\nColumns: Month, Rent, Total, Note\n"
+                               "Month: Jan | Rent: 900 | Total: =B3*2 (not calculated)\n"
+                               "Month: Feb | Rent: 900 | Total: formula (not calculated)\n"
+                               "Month: Mar | Rent: 900 | Total: 1800\n"
+                               "Month: Sum | Rent: =SUM(B3:B5)&\"\" (not calculated)");
+    EXPECT_EQ(pages[1].second, "Sheet: Sheet2\n1 | =A1*2 (not calculated)\n3 | 4");
+}
+
 TEST(DocumentIndexTest, XlsxFallsBackToNumericWorksheetOrderWithoutWorkbookXml) {
     TempDir d;
     const std::string s10 =

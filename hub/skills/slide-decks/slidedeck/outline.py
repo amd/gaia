@@ -20,6 +20,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .data import UncalculatedFormula
 from .style import looks_like_periods, recommend_chart
 from .text import is_number, parse_number
 
@@ -251,7 +252,9 @@ _PATH_KEY_RE = re.compile(r"path|image|src|file|url", re.I)
 
 
 def _plain_fields(value: Any, key: str = "") -> Any:
-    """Every display string of a raw slide through :func:`_plain`; paths untouched."""
+    """Clean display text while keeping paths and spreadsheet formulas literal."""
+    if isinstance(value, UncalculatedFormula):
+        return value
     if isinstance(value, str):
         return value if _PATH_KEY_RE.search(key) else _plain(value)
     if isinstance(value, dict):
@@ -1591,6 +1594,17 @@ def _normalize_slide(
         )
     elif stype == "table":
         s["table"] = normalize_table(raw, where, problems)
+        missing = sum(
+            isinstance(cell, UncalculatedFormula)
+            for row in _as_list(raw.get("rows"))
+            for cell in _as_list(row)
+        )
+        if missing:
+            cells = "1 cell has" if missing == 1 else f"{missing} cells have"
+            warnings.append(
+                f"On {where}, {cells} no saved result, so the table shows formula text. "
+                "Recalculate and save the workbook in Excel to show the values."
+            )
         if not s["source"]:
             s["source"] = s["table"]["source"]
         s["paras"] = normalize_bullets(raw.get("bullets") or raw.get("points"))
