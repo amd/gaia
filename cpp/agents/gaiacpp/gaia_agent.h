@@ -77,8 +77,13 @@ public:
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
         bool learnedSkills = true;
-        // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
+        // Saved chats learn automatically. A separate opt-in enables idle review of installed skills.
+        bool learningFromSettings = false;
         bool learning = false;
+        bool autoSkills = false;  // enabled by the saved-chat sidecar, never by helpers
+        std::string learningMode = "full";
+        // Streaming hosts that replace provisional tokens with the authoritative final answer.
+        bool finalAnswerEvent = false;
         // update_plan: the step list an app draws over a multi-step task. Only the apps show one,
         // so a headless or MCP run neither offers the tool nor spends a model call deciding on a list.
         bool stepList = false;
@@ -289,6 +294,10 @@ public:
 
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
+    /// Bounded learning telemetry for a finished sidecar turn, empty when disabled.
+    json learningStats() const;
+    json routineStats() const;
+    void promptFailure();
 
     /// Index user-named files or watch folders within the agent's existing read scope.
     void indexForUser(const std::string& path, bool watch);
@@ -321,7 +330,14 @@ public:
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
-    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
+    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer,
+                      const json& usage = json::object(), bool complete = true);
+
+    /// The sidecar finalizes elapsed time after the conversation and undo history are saved.
+    /// Keep the turn id until then, and consume it once before releasing this session.
+    void saveTurnForSearch(const std::string& sessionId, const std::string& request, const std::string& answer,
+                           const json& usage, bool complete);
+    void recordTurnCost(const std::string& sessionId, const json& usage);
 
     /// Session id stamped on tool_history rows written during turns; empty disables logging
     /// (e.g. for temporary one-shot runs).
@@ -412,9 +428,15 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    std::string getSmallWindowPrompt() const override;
+    std::string renderSystemPrompt(size_t catalogBytes) const;
     std::string toolCallRule() const override;
-    std::string getSystemPromptTail() const override { return systemContext(); }
+    std::string getSystemPromptTail() const override;
+    std::optional<std::pair<std::string, json>> initialRead(size_t index) const override;
+    int initialReadReplyLimit() const override;
+    bool wantsToolFreeReply(const json& offered) const override;
 
+    std::optional<std::string> presentAnswer(const std::string& answer) override;
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
     bool canSuggestFileWrites() override;
@@ -907,6 +929,8 @@ private:
     std::vector<SkillRoot> sessionSkillRoots() const;
     std::string skillMatchNote_;
     mutable std::mutex shownCardsMu_;
+    mutable std::string shownPromptCard_;
+    mutable bool promptReviewOffered_ = false;  // one decision per user turn, even after rewording
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded
     mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
@@ -931,6 +955,97 @@ private:
     void registerLoopControlTools();
     void registerPlanTool();
     void registerLearningTools();
+    void registerRoutineTools();
+    void registerScriptRunner();
+    void selectRoutinePolicy();
+    void beginRoutine();
+    void abandonPreference();
+    bool routineAllowed() const;
+    bool routineLive() const;
+    std::string routineContext() const;
+    void adviseRoutine(const std::string& name, json& result);
+    std::optional<std::string> localDataAnswer() override;
+    std::optional<std::string> routineRead(size_t index) const;
+    void finishRoutine(std::int64_t request, std::int64_t answer, const std::string& text,
+                       const json& usage, bool complete);
+    bool learningEnabled_ = true;
+    bool learningPaused_ = false;
+    bool routineFresh_ = false;
+    void refreshLearningPolicy();
+    std::string routineText_;
+    struct RoutineTurn {
+        std::string scope, folder, key, kind, event, draft;
+        int revision = 0;
+        std::vector<std::string> reads;
+        RoutineSnapshot prior;
+        std::vector<UserSignal> signals;
+        std::int64_t preferenceOrder = 0;
+        std::string preferences;
+        json input, prediction;
+        bool offer = false, applied = false, audited = false, advised = false;
+        int attempts = 0;
+    } routine_;
+    void registerPromptTools();
+    void registerProgramTools();
+    std::string programCard(const json& args) const;
+    std::string promptEditCard(const json& args) const;
+    std::string authoredSystemPrompt() const;
+    void beginPromptLearning();
+    void learnDelegation();
+    void finishPromptLearning(const std::string& session, std::int64_t turn, const json& usage, bool complete);
+    bool promptLive() const;
+    bool usesLearnedActions() const;
+    void coachLoop(const std::string& name, const json& args, json& result);
+    std::optional<json> requestedDocumentQuery(bool repairingPath = false) const;
+    void coachDocumentFilter(const std::string& name, const json& args, json& result);
+    std::string promptScope(const std::string& profile) const;
+    struct PromptSession {
+        std::string key, profile;
+        PromptVersion pin;
+    } promptSession_;
+    struct PromptTurn {
+        std::string base, profile, scope, suffix;
+        std::set<std::string> completeReads;  // Transient names only, never persisted.
+        std::string inspected;
+        std::int64_t seen = 0;
+        PromptHistory::Sources inspectedSources{};  // Transient, never included in model input.
+        std::int64_t savedTurn = 0;
+        bool completed = false;
+        int flags = 0;
+        // Ephemeral file identities, never written to the learning journal.
+        std::map<std::string, std::string> quotedSources;
+        bool parentRereadBefore = false;
+        bool assignmentReminder = false;
+        bool priorParentFirst = false;
+        bool retriedDocumentFilter = false;
+        bool documentHint = false;
+        bool priorSkillReload = false;
+        bool priorSkillRepair = false;
+        std::string skillFormat;  // current shape or digest, never persisted
+        std::string skillDigest;  // current turn only
+        std::set<std::string> unmatchedIds;  // from this turn's two complete reads only
+        int handoffCeiling = 0;
+        bool nativeRecipe = false;
+        bool advised = false;
+        bool corrected = false;
+        bool repairs = false;
+        PromptVersion active;
+    } promptTurn_;
+    bool experienceAllowed() const;
+    std::string experienceContext() const;
+    std::vector<std::string> learnedSteps(std::vector<TurnExperience>* evidence = nullptr) const;
+    std::optional<TurnExperience> observation(const std::string& request) const;
+    std::optional<std::int64_t> experienceEpoch_;
+    std::string experienceWorkspace_;
+    std::vector<std::string> offeredSteps_;
+    bool bundleSteps_ = false;
+    bool avoidDuplicates_ = false;
+    bool preferFindRead_ = false;
+    // Only the current turn can establish full coverage of a named source.
+    std::string coveredDocument_;
+    std::set<std::string> seenPassages_;
+    bool reviewedSourceOnly(const std::string& answer) const;
+    void restoreFileTools();
     std::unique_ptr<MemoryStore> memory_;
     std::string memorySessionId_ = "gaiacpp";
     std::optional<std::int64_t> turnEraseCount_;
@@ -1026,6 +1141,11 @@ private:
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
         int llmRetries = 0, rateLimited = 0;
+        int steps = 0, repairs = 0, unconfirmed = 0, prepared = 0;
+        int assignedReaders = 0, missingReads = 0;
+        bool otherReadFailure = false;
+        // Ordinals of distinct, user-named files. Reset at the turn boundary.
+        std::set<size_t> assignedFiles;
         bool smallReadSentBack = false;  // once per request: asked again, it runs
         UsageStats usage;
         double wallSeconds = 0.0;

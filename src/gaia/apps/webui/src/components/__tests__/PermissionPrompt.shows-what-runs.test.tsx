@@ -49,9 +49,9 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-it('shows both complete sections from the native skill review', () => {
+it.each(['review_skill_suggestion', 'edit_learning_prompt', 'edit_learned_tool'])('shows the complete review for %s', (tool) => {
     const summary = 'Replace ' + 'old instruction '.repeat(200) + 'with ' + 'new instruction '.repeat(100) + 'last step?';
-    show({ tool: 'review_skill_suggestion', toolArgs: { id: 'delta', _exact_text: 'partial' }, summary });
+    show({ tool, toolArgs: { id: 'delta', _exact_text: 'partial' }, summary });
     expect(screen.getByTestId('perm-exact-text').textContent).toBe(summary);
 });
 

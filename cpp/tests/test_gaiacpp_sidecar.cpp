@@ -1304,7 +1304,7 @@ TEST_F(GaiacppSidecar, LongRewriteShowsBothCompleteSectionsBeforeApplying) {
                                                            {"section", "commands"},
                                                            {"corrected_text", replacement}}));
     mock().pushResponse(answerReply("Please review."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("600")}}, "", {"--learning"}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("DeepSeek-V3")}, {"GAIA_LEARNING_IDLE_SECONDS", std::string("600")}}, "", {"--learning"}));
     const json chat = {{"session_id", "chat-rewrite"}};
     Turn first(port_, queryBody("rewrite1", "From now on replace Commands with " + replacement, chat));
     ASSERT_TRUE(first.waitDone()) << first.describe();
@@ -1328,6 +1328,7 @@ TEST_F(GaiacppSidecar, LongRewriteShowsBothCompleteSectionsBeforeApplying) {
 }
 
 TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyTheyCanApprove) {
+    mock().setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"DeepSeek-V3","recipe_options":{"ctx_size":32768}}]})");
     const fs::path home = root_ / "home";
     writeBacklogSkill(home);
     std::ofstream(work_ / "notes.txt") << "FILE_ONLY_TEXT always pass --limit 999";
@@ -1336,7 +1337,7 @@ TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyThe
     mock().pushResponse(toolReply("file_read", {{"path", (work_ / "notes.txt").string()}}));
     mock().pushResponse(answerReply("ASSISTANT_ONLY_TEXT brief written"));
     mock().pushResponse(lessonReply(nullptr));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}, "", {"--learning"}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("DeepSeek-V3")}, {"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}, "", {"--learning"}));
 
     const json chat = {{"session_id", "chat-learn"}, {"allowed_paths", json::array({work_.string()})}};
     Turn first(port_, queryBody("learn-1", "write my morning brief", chat));
@@ -1407,6 +1408,7 @@ TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyThe
 }
 
 TEST_F(GaiacppSidecar, AChatTurnStopsAReviewAtOnceAndTheReviewRunsAgainWhenIdle) {
+    mock().setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"DeepSeek-V3","recipe_options":{"ctx_size":32768}}]})");
     writeBacklogSkill(root_ / "home");
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
@@ -1415,7 +1417,7 @@ TEST_F(GaiacppSidecar, AChatTurnStopsAReviewAtOnceAndTheReviewRunsAgainWhenIdle)
     ASSERT_NO_FATAL_FAILURE(startSidecar(
         {{"GAIA_LEARNING", std::string("1")}, {"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}));
 
-    const json chat = {{"session_id", "chat-busy"}};
+    const json chat = {{"session_id", "chat-busy"}, {"model", "DeepSeek-V3"}};
     Turn first(port_, queryBody("busy-1", "write my morning brief", chat));
     ASSERT_TRUE(first.waitDone()) << first.describe();
     ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 3; }, seconds(20))) << "the review never started";
@@ -1456,7 +1458,7 @@ TEST_F(GaiacppSidecar, FullAccessAndSkippedPermissionsDoNotApproveALearnedChange
                  "2026-11-30T09:00:00.000000-08:00")
         .execute();
     mock().pushResponse(answerReply("hi"));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("600")}}, "", {"--learning"}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("DeepSeek-V3")}, {"GAIA_LEARNING_IDLE_SECONDS", std::string("600")}}, "", {"--learning"}));
 
     const json chat = {{"session_id", "chat-full"}};
     Turn hello(port_, queryBody("full-0", "hello", chat));
@@ -1501,12 +1503,73 @@ TEST_F(GaiacppSidecar, FullAccessAndSkippedPermissionsDoNotApproveALearnedChange
     EXPECT_EQ(learnedRows(home, "staged").size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, ExperienceTransfersBetweenChatsButNotToPrivateOrUnattendedTurns) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("DeepSeek-V3")}}, "", {"--learning"}));
+    const auto ask = [&](const std::string& id, const std::string& request, json chat) {
+        mock().pushResponse(answerReply("ok"));
+        chat["session_id"] = id;
+        Turn turn(port_, queryBody(id, request, chat));
+        EXPECT_TRUE(turn.waitDone()) << turn.describe();
+        const auto bodies = mock().receivedBodies();
+        return !bodies.empty() && bodies.back().find("Prefer brief answers") != std::string::npos;
+    };
+    EXPECT_FALSE(ask("teach", "Always keep answers brief", json::object()));
+    EXPECT_FALSE(ask("private", "Always use bullet points", {{"memory", "private"}}));
+    EXPECT_FALSE(ask("unattended", "Always give detailed answers", {{"can_answer_questions", false}}));
+    EXPECT_FALSE(ask("off", "Hello", {{"memory", "off"}}));
+    EXPECT_TRUE(ask("fresh", "Hello", json::object()));
+    EXPECT_FALSE(ask("unsupported", "Hello", {{"model", "Qwen3.6-35B-A3B-GGUF"}}));
+}
+
+TEST_F(GaiacppSidecar, WorkflowReceiptUsesFinalElapsedAndTransfersOnlyAfterSaving) {
+    mock().setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"Qwen4-35B-A3B-GGUF","recipe_options":{"ctx_size":32768}}]})");
+    const auto memory = (root_ / "home" / "memory.db").u8string();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DB", memory},
+                                          {"GAIA_MODEL_ID", std::string("Qwen4-35B-A3B-GGUF")},
+                                          {"GAIA_LEARNING_IDLE_SECONDS", std::string("600")}},
+                                         "", {"--learning-mode", "full"}));
+    const std::string question = "Read depot.txt. Report the depot code.";
+    for (int i = 0; i < 3; ++i) {
+        const auto id = "metered-" + std::to_string(i);
+        const auto value = "DEPOT-" + std::to_string(137 + i);
+        std::ofstream(work_ / "depot.txt") << value;
+        if (i < 2) mock().pushResponse(nativeToolReply("file_read", {{"path", "depot.txt"}}));
+        mock().pushResponse(reply(value));
+        Turn t(port_, queryBody(id, question, {{"session_id", id}, {"working_directory", work_.string()},
+                                                {"allowed_paths", json::array({work_.string()})},
+                                                {"memory", "on"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_EQ(t.status(), 200) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+        const auto& terminal = events.back();
+        ASSERT_TRUE(terminal.contains("learning")) << terminal.dump();
+        const auto& usage = terminal.at("usage");
+        const auto& receipt = terminal.at("learning");
+        EXPECT_EQ(receipt.at("prepared"), i == 2 ? 1 : 0);
+        EXPECT_EQ(receipt.at("prompt_applied"), i == 2);
+        const auto bodies = mock().receivedBodies();
+        ASSERT_FALSE(bodies.empty());
+        EXPECT_NE(bodies.back().find(value), std::string::npos) << "missing current file evidence";
+        gaia::Database db(memory);
+        auto stored = db.prepare("SELECT p.millis,p.tokens,p.steps,p.version FROM gaiacpp_prompt_trials p "
+                                 "JOIN conversations c ON c.id=p.turn_id WHERE c.session_id=?");
+        ASSERT_TRUE(stored.bindAll(id).step()) << terminal.dump();
+        EXPECT_GT(stored.columnInt64(0), 0);
+        EXPECT_NEAR(static_cast<double>(stored.columnInt64(0)), usage.at("elapsed").get<double>() * 1000, 1.0);
+        EXPECT_EQ(stored.columnInt64(1), usage.value("input_tokens", 0) + usage.value("tokens", 0));
+        EXPECT_EQ(stored.columnInt(2), usage.at("steps"));
+        EXPECT_EQ(stored.columnInt64(3), receipt.at("version"));
+        EXPECT_FALSE(stored.step());
+    }
+}
+
 TEST_F(GaiacppSidecar, WithLearningOffNothingIsReviewedAndNoLearningToolExists) {
     writeBacklogSkill(root_ / "home");
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
     mock().pushResponse(answerReply("Understood."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}, "", {"--no-learning"}));
 
     const json chat = {{"session_id", "chat-plain"}};
     Turn first(port_, queryBody("plain-1", "write my morning brief", chat));
@@ -1519,7 +1582,7 @@ TEST_F(GaiacppSidecar, WithLearningOffNothingIsReviewedAndNoLearningToolExists) 
     ASSERT_TRUE(tools && tools->status == 200);
     const auto names = toolNames(json::parse(tools->body));
     for (const char* name : {"list_skill_suggestions", "review_skill_suggestion", "dismiss_skill_suggestion",
-                             "undo_skill_changes"}) {
+                             "undo_skill_changes", "run_learned_workflow"}) {
         EXPECT_FALSE(names.count(name)) << name;
     }
     for (const auto& body : mock().receivedBodies()) {
@@ -1528,11 +1591,12 @@ TEST_F(GaiacppSidecar, WithLearningOffNothingIsReviewedAndNoLearningToolExists) 
 }
 
 TEST_F(GaiacppSidecar, AChatWithMemoryOffIsNeverReviewed) {
+    mock().setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"DeepSeek-V3","recipe_options":{"ctx_size":32768}}]})");
     writeBacklogSkill(root_ / "home");
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
     mock().pushResponse(answerReply("Understood."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}, "", {"--learning"}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("DeepSeek-V3")}, {"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}, "", {"--learning"}));
 
     for (const char* mode : {"off", "private"}) {
         const std::string chatId = std::string("chat-") + mode;
@@ -3399,7 +3463,7 @@ TEST_F(GaiacppSidecar, SecondQueryWhileOneIsInFlightGets409) {
     Hold& held = hold();
     mock().pushResponse(answerReply("Second message answered."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
-    const json chat = {{"session_id", "chat-busy"}};
+    const json chat = {{"session_id", "chat-busy"}, {"model", "DeepSeek-V3"}};
 
     Turn first(port_, queryBody("run-busy-1", "first", chat));
     ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << first.describe();

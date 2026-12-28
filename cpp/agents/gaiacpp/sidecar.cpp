@@ -757,7 +757,7 @@ public:
             opts_.noMedia = opts_.noVision = true;
             opts_.noBrowser = opts_.noScratchpad = opts_.noStepList = true;
             opts_.maxHelpers = 0;
-            opts_.learning = false;
+            opts_.learning = opts_.autoSkills = false;
         }
     }
 
@@ -841,7 +841,7 @@ public:
         std::cerr << "gaiacpp " GAIACPP_VERSION " sidecar (api " << kApiVersion << ") on http://" << opts_.host
                   << ":" << port << std::endl;
         DaemonWatch daemon(daemonPid, [this, daemonPid] { exitWithoutDaemon(daemonPid); });
-        if (opts_.learning) learnerThread_ = std::thread([this] { learnLoop(); });
+        if (opts_.learning && opts_.reviewInstalledSkills) learnerThread_ = std::thread([this] { learnLoop(); });
         mcpIdleThread_ = std::thread([this] { mcpIdleLoop(); });
         const auto stopLearner = [this] {
             stopLearning_ = true;
@@ -1160,6 +1160,10 @@ private:
         o.skills = !(s.noSkills || opts_.noSkills);
         o.learnedSkills = !opts_.noLearnedSkills;
         o.learning = opts_.learning;
+        o.autoSkills = opts_.autoSkills;
+        o.learningFromSettings = opts_.learningFromSettings;
+        o.finalAnswerEvent = true;  // SSE clients receive a final result after provisional chunks.
+        o.learningMode = opts_.learningMode;
         o.stepList = !opts_.noStepList;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
@@ -2757,17 +2761,6 @@ private:
                 if (syncLibrary) s->libraryRun.clear();
                 s->console->attach(run, reasoning, syncLibrary ? &s->libraryFiles : nullptr);
                 if (run->cancelled) throw std::runtime_error("cancelled");
-                // As the turn begins: memory erased while it runs must not be refilled from it.
-                std::optional<std::int64_t> eraseAtStart;
-                if (opts_.learning && !run->unattended && s->agent->learningAllowed()) {
-                    announceSuggestions(*s);
-                    try {
-                        eraseAtStart = MemoryStore(MemoryStore::defaultPath()).eraseCount();
-                    } catch (const std::exception& e) {
-                        std::cerr << "learning: this turn will not be reviewed, memory could not be read: " << e.what()
-                                  << std::endl;
-                    }
-                }
                 if (opts_.noVision) {
                     // The UI links a turn's attachments in its text; the chat model here can't take an image.
                     std::string names;
@@ -2863,6 +2856,18 @@ private:
                 // Only the whole chat can be summarized; a fitted one was already cut by the app.
                 cfg.historyCompaction = turnsComplete && historyCompactionEnabled();
                 s->agent->setConfig(cfg);
+                // Evaluate learning against the model selected for this request.
+                // As the turn begins: memory erased while it runs must not be refilled from it.
+                std::optional<std::int64_t> eraseAtStart;
+                if (opts_.reviewInstalledSkills && !run->unattended && s->agent->learningAllowed()) {
+                    announceSuggestions(*s);
+                    try {
+                        eraseAtStart = MemoryStore(MemoryStore::defaultPath()).eraseCount();
+                    } catch (const std::exception& e) {
+                        std::cerr << "learning: this turn will not be reviewed, memory could not be read: " << e.what()
+                                  << std::endl;
+                    }
+                }
                 const bool local = isLoopbackUrl(cfg.baseUrl) && s->agent->resolveCloudProvider(cfg).empty();
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
@@ -3063,9 +3068,24 @@ private:
                             terminal["failure_detail"] = redactCredentials(maskCredentials(detail));
                         }
                     }
+                    if (opts_.learning && !s->temporary && !run->unattended && !run->cancelled) {
+                        if (terminal.value("failed", false) || run->timedOut) s->agent->promptFailure();
+                        const auto learning = s->agent->learningStats();
+                        if (!learning.empty()) terminal["learning"] = learning;
+                    }
                     if (!s->temporary && !terminal.value("failed", false)) {
                         try {
-                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));
+                            // The ranking needs a measured turn cost before the
+                            // response is persisted. The client timer below also
+                            // includes persistence and finalizing the undo log.
+                            usage["elapsed"] = std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - t0).count();
+                            s->agent->saveTurnForSearch(s->id, text, terminal.value("answer", ""), usage,
+                                                        r.value("status", "") == "success" && !run->timedOut);
+                            if (opts_.autoSkills && !run->unattended && !run->cancelled) {
+                                const auto info = s->agent->routineStats();
+                                if (!info.empty()) terminal["learning"]["routine"] = info;
+                            }
                         } catch (const std::exception& e) {
                             // The answer stands; only the past-chat search misses this turn.
                             std::cerr << "turn " << run->id << ": could not keep it for past-chat search: " << e.what()
@@ -3159,7 +3179,11 @@ private:
                 }
                 // The turn includes saving the reply and finalizing undo history.
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                if (terminal.contains("usage")) terminal["usage"]["elapsed"] = secs;
+                if (terminal.contains("usage")) {
+                    terminal["usage"]["elapsed"] = secs;
+                    if (s->agent && opts_.learning && !run->unattended && !run->cancelled && !s->temporary)
+                        s->agent->recordTurnCost(s->id, terminal.at("usage"));
+                }
                 std::lock_guard<std::mutex> lock(tally->mu);
                 json end = {{"outcome", outcome},          {"seconds", std::round(secs * 10) / 10},
                             {"model_calls", tally->modelCalls}, {"tool_calls", tally->toolCalls},
@@ -3534,7 +3558,7 @@ private:
     // Keeps a finished turn for the idle review. Only the user's words and the names of the skills go in.
     void queueForLearning(Session& s, const std::string& text, const std::string& modelId,
                           std::optional<std::int64_t> eraseCount) {
-        if (!opts_.learning || !s.agent || !s.agent->learningAllowed()) return;
+        if (!opts_.reviewInstalledSkills || !s.agent || !s.agent->learningAllowed()) return;
         for (const auto& name : s.agent->skillsInPlay()) s.skillsUsed.insert(name);
         if (s.skillsUsed.empty()) return;
         LearningItem item;

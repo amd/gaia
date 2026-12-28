@@ -206,6 +206,7 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
                            bool replacingDraft) {
     for (size_t i = 0; i < batch.size(); ++i) {
         const std::string& text = batch[i];
+        turnHadFollowup_ = true;
         tools_.beginTurn(text);
         Message m;
         m.role = MessageRole::USER;
@@ -752,24 +753,27 @@ std::string Agent::composeSystemPrompt() const {
 std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     std::ostringstream oss;
 
-    // Agent-specific prompt
-    std::string custom = getSystemPrompt();
-    if (!custom.empty()) {
-        oss << custom << "\n\n";
-    }
-
     // Response format — omitted only when the request will actually carry a
     // `tools` array, which is what makes tool-calling models emit tool_calls
     // instead of prose JSON. With no enabled tool there is no `tools` field, so
     // dropping the template too would leave the model with no protocol at all.
     const bool willSendTools = cfg.useNativeToolCalls() && !tools_.enabledTools().empty();
 
+    // Use the resolved window for this request, including changes made
+    // by another session. Never shorten a prose-only tool protocol.
+    const bool smallNative = willSendTools && cfg.servedWindow() > 0 && cfg.servedWindow() <= 16384 &&
+        modelIdsMatch(cfg.modelId, "Qwen4-35B-A3B-GGUF") && !runsOnHostedProvider(cfg) &&
+        cloudServerName(cfg.baseUrl).empty();
+    std::string custom = smallNative ? getSmallWindowPrompt() : getSystemPrompt();
+    if (!custom.empty()) oss << custom << "\n\n";
+
     // The prose list helps a full model weigh tools before calling one (Python
     // keeps it too); a compact model re-reads it every step for little gain. With
     // a `tools` array the descriptions are already in it, so the list is names only.
     std::string toolsDesc;
     if (!willSendTools) toolsDesc = tools_.formatForPrompt();
-    else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
+    // The native schemas already contain all the signatures.
+    else if (!cfg.compactFeatures() && !smallNative) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
@@ -1604,10 +1608,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
         if (!toolSchemas.empty()) {
             lastToolSchemaBytes_ = toolSchemas.dump(-1, ' ', false, json::error_handler_t::replace).size();
-            requestBody["tools"] = std::move(toolSchemas);
             // A tool-free call still declares the tools: strict servers reject a
             // history holding tool_calls when the request has no `tools` field.
-            requestBody["tool_choice"] = nativeTools ? cfg.toolChoice : "none";
+            // Keep the caller's explicit choice and the cacheable schema bytes.
+            const bool answerOnly = !nativeTools ||
+                (chatCall_ && sideCallTimeoutSec_ == 0 && newFiles.empty() && cfg.toolChoice == "auto" &&
+                 !turnToolCalls_.empty() && !turnHadFollowup_ && !hasTurnMaterial_ &&
+                 wantsToolFreeReply(toolSchemas));
+            requestBody["tools"] = std::move(toolSchemas);
+            requestBody["tool_choice"] = answerOnly ? "none" : cfg.toolChoice;
         }
     }
 
@@ -2811,6 +2820,36 @@ constexpr size_t kExcerptChars = 2000, kMinExcerptChars = 300;
 constexpr int kSummaryReplyHeadroom = 2048;
 constexpr int kSummaryTimeoutSeconds = 300;
 
+// Qwen4 splits digits individually. Keep a running surcharge in prose
+// bytes for each possible suffix so a discarded table cannot price later
+// prose, or vice versa. Only scan text that could fit even as prose.
+std::vector<size_t> qwenHistoryExtra(const std::vector<Message>& messages, size_t room, size_t frameBytes) {
+    std::vector<size_t> extra;
+    // Allow 128 tokens for the clock and a short reminder. Charge larger
+    // notes in full. Keeping this allowance steady preserves the same cut.
+    constexpr size_t kNoteBytes = 384;
+    size_t premium = frameBytes && frameBytes < kNoteBytes ? kNoteBytes - frameBytes : 0;
+    room -= (std::min)(premium, room);
+    for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+        const auto bytes = it->content.size() + 16;
+        if (bytes > room) break;
+        room -= bytes;
+        std::string_view text(it->content);
+        if (it == messages.rbegin() && frameBytes <= kNoteBytes && frameBytes <= text.size())
+            text.remove_suffix(frameBytes);
+        const size_t digits = std::count_if(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+        // One token per three bytes up to 1/8 digits. Interpolate to
+        // three times that cost for a message made entirely of digits.
+        if (digits * 8 > text.size()) premium += 2 * (digits * 8 - text.size()) / 7;
+        extra.push_back(premium);
+    }
+    return extra;
+}
+
+size_t suffixExtra(const std::vector<size_t>& extra, size_t count) {
+    return extra.empty() || !count ? 0 : extra[(std::min)(count, extra.size()) - 1];
+}
+
 size_t bytesBetween(const std::vector<Message>& messages, size_t from, size_t to) {
     return historyBytes(std::vector<Message>(messages.begin() + static_cast<std::ptrdiff_t>(from),
                                              messages.begin() + static_cast<std::ptrdiff_t>(to)));
@@ -2883,13 +2922,18 @@ bool noteHiddenTurns(std::vector<Message>& messages) {
 // Index of the oldest turn start kept whole so the turns from it cost at most `goalBytes`;
 // the newest turn is always kept, and nothing at or after `limit` is ever cut.
 size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>& starts, double goalBytes,
-                size_t limit) {
+                size_t limit, const std::vector<size_t>& extra = {}, double adjustedGoal = 0) {
     size_t keep = messages.size();
     double kept = 0;
     for (size_t t = starts.size(); t-- > 0;) {
         const size_t to = t + 1 < starts.size() ? starts[t + 1] : messages.size();
         const double cost = static_cast<double>(bytesBetween(messages, starts[t], to));
-        if (keep < messages.size() && kept + cost > goalBytes) break;
+        // Apply both limits to this suffix only. An older number that we
+        // discard must never buy more room for newer prose.
+        const double next = kept + cost;
+        const double base = next + (extra.empty() ? 0 : extra.front());
+        const double adjusted = next + suffixExtra(extra, messages.size() - starts[t]);
+        if (keep < messages.size() && (base > goalBytes || adjusted > (std::max)(goalBytes, adjustedGoal))) break;
         kept += cost;
         keep = starts[t];
     }
@@ -2945,8 +2989,10 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
 }
 
 void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
-                                  size_t rawOffset, double roomBytes, size_t& removed) {
-    if (static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+                                  size_t rawOffset, double roomBytes, size_t& removed,
+                                  const std::vector<size_t>& extra) {
+    const auto plainBytes = historyBytes(messages);
+    if (static_cast<double>(plainBytes + suffixExtra(extra, messages.size())) <= roomBytes) return;
     // A summary written for a larger window can fill a small one by itself.
     const size_t blockRoom = static_cast<size_t>((std::max)(roomBytes, 0.0) / 2);
     const std::string written = hs::blockOf(openingText(messages.front()));
@@ -2960,7 +3006,7 @@ void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnSt
             tellHistoryDropped(parts ? static_cast<int>(parts->requests.size()) : 1,
                                std::lround(static_cast<double>(written.size()) * cost));
         }
-        if (static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+        if (static_cast<double>(historyBytes(messages) + suffixExtra(extra, messages.size())) <= roomBytes) return;
     }
     if (turnStart == 0) return;
     size_t drop = 0;
@@ -2970,7 +3016,9 @@ void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnSt
         if (block.empty()) block = hs::shrinkBlock(failedPrefix_->block, blockRoom);
         // Cut where the last turn did while that still fits, so the prompt cache holds.
         const size_t same = failedPrefix_->drop - rawOffset;
-        if (static_cast<double>(bytesBetween(messages, same, messages.size()) + block.size()) <= roomBytes) drop = same;
+        const auto added = suffixExtra(extra, messages.size() - same);
+        if (static_cast<double>(bytesBetween(messages, same, messages.size()) + block.size() + added) <= roomBytes)
+            drop = same;
     }
     if (drop == 0) {
         std::vector<size_t> starts;
@@ -2978,7 +3026,14 @@ void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnSt
             if (startsTurn(messages[i])) starts.push_back(i);
         }
         const double left = (std::max)(0.0, roomBytes - static_cast<double>(block.size()));
-        drop = keepFrom(messages, starts, left * 3 / 4, turnStart);
+        // A table can force a cut even when all the text would fit as
+        // prose. In that case leave the usual fold margin. When the
+        // transcript itself is too long, keep the larger trimming margin.
+        const bool tableOnly = !extra.empty() && static_cast<double>(plainBytes + extra.front()) <= roomBytes;
+        const double target = left * (tableOnly ? kFoldFraction : 0.75);
+        drop = keepFrom(messages, starts, target, turnStart, extra, left * kFoldFraction);
+        // Leave the latest exchange visible if it fits the full budget.
+        if (!extra.empty() && drop == turnStart) drop = keepFrom(messages, starts, left, turnStart, extra);
     }
     if (drop == 0 || drop >= messages.size()) return;
     const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
@@ -4513,8 +4568,9 @@ std::string summarizeUserInput(const std::vector<Message>& userMessages) {
 
 // After the user's text: an app resends it without the note next turn, and a note in front would
 // make the model server read the whole message again.
-void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const std::string& context) {
-    if (context.empty()) return;
+// Return the number of bytes added to the last message's text.
+size_t frameTurnContext(std::vector<Message>& messages, size_t turnStart, const std::string& context) {
+    if (context.empty()) return 0;
     for (size_t i = messages.size(); i > turnStart; --i) {
         Message& m = messages[i - 1];
         if (m.role != MessageRole::USER) continue;
@@ -4526,11 +4582,12 @@ void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const st
             context + "\n[End GAIA Memory Context]";
         if (!m.parts) {
             m.content += fence;
-            return;
+            return i == messages.size() ? fence.size() : 0;
         }
         m.parts->push_back(ContentPart::makeText(fence));
-        return;
+        return 0;
     }
+    return 0;
 }
 
 using ToolCallWindow = std::deque<std::pair<std::string, json>>;
@@ -5339,15 +5396,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::map<std::string, FailureStreak> failures;  // consecutive failures by tool in this turn
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
-    auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
-                                std::optional<std::string> id = std::nullopt, bool repeatable = false) {
-        const auto& call = turnToolCalls_.back();
+    auto appendToolResult = [&](const ToolCallRecord& call, const std::string& name, const json& args,
+                                const json& result, std::optional<std::string> id = std::nullopt, bool repeatable = false) {
         const bool document = document_sources::tracks(call.name);
         Message msg;
         msg.role = MessageRole::TOOL;
         msg.name = document ? call.name : name;
         msg.toolCallId = std::move(id);
-        msg.content = toolResultForModel(*msg.name, document ? call.args : args, result, cfg);
+        // A prepared, whole-file reply in a read-only tool set needs no
+        // edit anchor. Keep the full receipt for verification, paging and
+        // logging. Leave partial reads, failures and all extra advice intact.
+        if (call.step == 0 && name == "file_read" && call.executed && call.ok() &&
+            result.contains("content") && result.contains("truncated") && result["truncated"] == false &&
+            !tools_.isEnabled("file_edit") && !tools_.isEnabled("file_write") &&
+            turnRequest_.find("hash") == std::string::npos && turnRequest_.find("line") == std::string::npos) {
+            auto compact = result;
+            compact.erase("content_hash");
+            compact.erase("lines");
+            compact.erase("truncated");
+            msg.content = toolResultForModel(name, args, compact, cfg);
+        } else {
+            msg.content = toolResultForModel(*msg.name, document ? call.args : args, result, cfg);
+        }
         const bool readLines = call.executed && call.ok() && (call.name == "file_read" || call.name == "bash_execute") &&
                                fileReads.record(call.name, call.args, result, call.readPath, messages.size(), msg,
                                                 resultCharLimit(*msg.name, cfg));
@@ -5422,6 +5492,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::optional<std::chrono::steady_clock::time_point>& d;
         ~ClearDeadline() { d.reset(); }
     } clearDeadline{turnDeadline_};
+    // Preparation and tool selection must see this turn's input. Defer
+    // framing it until the selected tools and prompt determine what fits.
+    const std::string material = std::exchange(nextMaterial_, std::string());
+    hasTurnMaterial_ = !material.empty();
     prepareTurnHistory(messages);
     prepareTurnMessages(turnMessages);
 
@@ -5432,10 +5506,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     const std::string userInput = summarizeUserInput(turnMessages);
+    turnHadFollowup_ = false;
+    turnUsesNativeTools_ = cfg.useNativeToolCalls();
     turnRequest_ = textForChecks(userInput);
     onTurnStart();
-    const std::string material = std::exchange(nextMaterial_, std::string());
-    hasTurnMaterial_ = !material.empty();
     if (hasTurnMaterial_) {
         const int materialWindow = turnWindow(cfg, runsOnHostedProvider(cfg));
         const size_t overhead = historyBytes(messages) + composeSystemPromptFor(cfg).size() +
@@ -5451,7 +5525,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             break;
         }
     }
-    frameTurnContext(messages, turnStart, turnContext());
+    const size_t frameBytes = frameTurnContext(messages, turnStart, turnContext());
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // A hosted model has its provider's window, not a local one.
@@ -5484,7 +5558,35 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (health.running && health.modelId == cfg.modelId && health.contextSize > evictWindow) {
             cfg.loadedContextSize = cappedLoadedWindow(cfg, health.contextSize, console_.get());
             evictWindow = cfg.servedWindow();
+            // Crossing the compact window can restore full tool and skill
+            // descriptions. Account for that before keeping more history.
+            promptOverheadBytes = promptBytes(composeSystemPromptFor(cfg));
             budget = historyBudget(cfg, evictWindow, promptOverheadBytes);
+        }
+    }
+    std::vector<size_t> extra;
+    if (fitHistory && !cfg.historyCompaction && tokensPerByte_ <= 0 && history > static_cast<size_t>(budget) &&
+        modelIdsMatch(cfg.modelId, "Qwen4-35B-A3B-GGUF") &&
+        std::none_of(messages.begin(), messages.end(), isToolResultMessage)) {
+        // A big tool list can leave just one eighth of a small window for
+        // history. Fit the newest complete exchange if it would otherwise
+        // disappear. Keep at least 2K tokens for the reply and room for
+        // the template and cut notice. Never borrow an explicit reply cap.
+        constexpr long kReplyAndFraming = 2048 + 256;
+        const long newestRoom = automaticReply && evictWindow <= 16384
+            ? (std::min)(evictWindow / 4L, evictWindow - initialTokens(0, promptOverheadBytes) - kReplyAndFraming)
+            : 0L;
+        extra = qwenHistoryExtra(messages, static_cast<size_t>((std::max)(budget, newestRoom) / perByte), frameBytes);
+        historyTokens += suffixExtra(extra, messages.size()) * perByte;
+        if (newestRoom > budget && historyTokens > budget) {
+            size_t last = turnStart - 1;
+            while (last && !startsTurn(messages[last])) --last;
+            const size_t count = messages.size() - last;
+            if (count <= extra.size() && startsTurn(messages[last])) {
+                const size_t bytes = bytesBetween(messages, last, messages.size()) + suffixExtra(extra, count);
+                const double need = std::ceil(bytes * perByte);
+                if (need > budget && need <= newestRoom) budget = static_cast<long>(need);
+            }
         }
     }
     if (carryReasoning) {
@@ -5496,7 +5598,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                          static_cast<double>(initialTokens(history, promptOverheadBytes) - room));
         if (excess > 0) {
             const size_t freed = shedReasoning(messages, static_cast<size_t>(std::ceil(excess / perByte)));
-            historyTokens = static_cast<double>(history - freed) * perByte;
+            historyTokens = static_cast<double>(history - freed + suffixExtra(extra, messages.size())) * perByte;
         }
     }
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
@@ -5508,11 +5610,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     if (cfg.historyCompaction) {
         foldsHistory = foldOlderTurns(messages, turnStart, cfg, evictWindow, promptOverheadBytes, removedFront);
-    } else if (fitHistory && historyTokens > budget && std::none_of(messages.begin(), messages.end(), isToolResultMessage)) {
-        // A new question can put a previously fitting conversation over
-        // budget. Keep tool histories intact for the result evictor below.
+    } else if (fitHistory && historyTokens > budget &&
+               std::none_of(messages.begin(), messages.end(), isToolResultMessage)) {
         const std::vector<Message> raw(messages.begin(), messages.begin() + turnStart);
-        dropTurnsThatDoNotFit(messages, turnStart, raw, 0, budget / perByte, removedFront);
+        dropTurnsThatDoNotFit(messages, turnStart, raw, 0, budget / perByte, removedFront, extra);
     }
     if (removedFront) onHistoryTrimmed(messages, turnStart);
     // A small local window can reserve half its tokens for a default reply.
@@ -5523,7 +5624,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                            baseCost + evictWindow / 8 > historyRoom(evictWindow, cfg.maxTokens);
     const bool crowded = automaticReply && baseCost + evictWindow / 8 > requestRoom(evictWindow, cfg.replyTokenLimit());
     if (!hostedAtStart && (borrowing || crowded) && cfg.replyTokenLimit() > kMinReplyRoom) {
-        const long left = evictWindow - initialTokens(historyBytes(messages), promptOverheadBytes);
+        const auto bytes = historyBytes(messages) + suffixExtra(extra, messages.size());
+        const long left = evictWindow - initialTokens(bytes, promptOverheadBytes);
         if (left < cfg.replyTokenLimit()) cfg.maxTokens = static_cast<int>((std::max)(kMinReplyRoom, left));
     }
     // The evictor keys results by position, so a shorter history needs a fresh index.
@@ -6413,12 +6515,105 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             originalRequest = false;
         }
         drainEvents(messages, eventTurn.taken);
-        if (messages.size() != beforeDrain) clearReads();
+        const bool newInput = messages.size() != beforeDrain;
+        if (newInput) clearReads();
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
             acceptingFollowups_ = false;
         }
 
+        if (!stepsTaken && !turnStart && !newInput && !turnHadFollowup_ && !hasTurnMaterial_ &&
+            userMessages.size() == 1 && !userMessages.front().parts && eventTurn.taken.empty()) {
+            if (const auto local = localDataAnswer(); local && !local->empty()) {
+                if (stopRequested()) {
+                    halt(true);
+                    break;
+                }
+                if (drainFollowupsOrSeal(messages, true)) {
+                    originalRequest = false;
+                    firstReplyDone = false;
+                    clearReads();
+                    continue;
+                }
+                finalAnswer = *local;
+                Message reply;
+                reply.role = MessageRole::ASSISTANT;
+                reply.content = finalAnswer;
+                messages.push_back(std::move(reply));
+                console_->printFinalAnswer(finalAnswer, totalUsage);
+                break;
+            }
+        }
+        // Like the automatic plan, seed real tool messages. A new follow-up
+        // supersedes the original request. Never count dispatch as inference.
+        if (!stepsTaken && cfg.useNativeToolCalls() && !hasTurnMaterial_ && messages.size() == beforeDrain &&
+            userMessages.size() == 1 && !userMessages.front().parts) {
+            Message batch;
+            batch.role = MessageRole::ASSISTANT;
+            struct PreparedReply {
+                size_t record;
+                std::string id;
+                std::string key;
+                json result;
+                bool failed;
+            };
+            std::vector<PreparedReply> replies;
+            for (size_t i = 0; i < 2 && !stopRequested(); ++i) {
+                const auto initial = initialRead(i);
+                if (!initial || pendingFollowupCount()) break;
+                const auto& [name, args] = *initial;
+                const bool gitCheck = (name == "git_status" || name == "git_diff") && args.is_object() && args.empty();
+                if ((!gitCheck && name != "file_read" && name != "query_documents" && !(i == 0 && name == "file_search") &&
+                     name != "run_learned_workflow" && !(i == 0 && (name == "delegate_task" || name == "load_skill"))) ||
+                    !tools_.isEnabled(name) || !tools_.isListed(name)) break;
+                const auto [key, action] = checkRead(name, args);
+                if (action != ReadAction::Run || (!key.empty() && !replies.empty() && replies.front().key == key)) break;
+                const std::string id = assignedToolCallId();
+                console_->printToolUsage(name);
+                console_->prettyPrintJson(args, "Tool Args");
+                auto result = executeTool(name, args, id);
+                console_->printToolComplete();
+                console_->prettyPrintJson(result, "Tool Result");
+                batch.toolCalls.push_back({id, name, args.dump()});
+                const bool failedRead = toolFailure(result).has_value();
+                replies.push_back({turnToolCalls_.size() - 1, id, key, std::move(result), failedRead});
+                if (failedRead) break;
+                toolSucceeded(name, tools_.callIdentity(name, args));
+                if (name == "delegate_task" || name == "load_skill") break;  // one batch or one skill
+            }
+            if (!replies.empty()) {
+                // The repeated-read guard tracks the exact message slot so
+                // an evicted result can be restored once. Register each
+                // read only after its assistant call enters the transcript.
+                const auto appendReply = [&](const PreparedReply& reply) {
+                    noteCallRan(reply.key, reply.result, reply.failed);
+                    // Match the normal visibility and eviction bookkeeping. In
+                    // a batch the last call may belong to a different file.
+                    const auto& call = turnToolCalls_.at(reply.record);
+                    appendToolResult(call, call.name, call.args, reply.result, reply.id, !reply.key.empty());
+                };
+                if (replies.size() == 2 && batch.toolCalls.front().name == "file_search") {
+                    // A path discovered by the search is not known until its
+                    // reply. Preserve this dependency in the native transcript.
+                    for (size_t i = 0; i < replies.size(); ++i) {
+                        Message call;
+                        call.role = MessageRole::ASSISTANT;
+                        call.toolCalls.push_back(std::move(batch.toolCalls[i]));
+                        messages.push_back(std::move(call));
+                        appendReply(replies[i]);
+                    }
+                } else {
+                    // Independent reads share one parallel tool-call envelope.
+                    messages.push_back(std::move(batch));
+                    for (const auto& reply : replies) appendReply(reply);
+                }
+                if (pendingFollowupCount()) continue;  // drain before any inference
+            }
+            if (stopRequested()) {
+                halt(true);
+                break;
+            }
+        }
         ++stepsTaken;
         turnStep_ = stepsTaken;
         console_->printStepHeader(stepsTaken, stepsLimit);
@@ -6556,6 +6751,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                     knownThinkFirstReply(cfg.modelId);
             firstReplyDone = true;
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
+            if (stepsTaken == 1 && !newInput && !turnToolCalls().empty()) {
+                const int limit = initialReadReplyLimit();
+                if (limit > 0) stepCfg.maxTokens = std::min(stepCfg.maxTokens, limit);
+            }
             if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
             std::optional<bool> thinkingFor = thinkFirst ? std::optional<bool>(true) : std::nullopt;
             if (retryWithoutThinking) {
@@ -6945,7 +7144,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
-                appendToolResult(tc.name, toolArgs, toolResult, tc.id, !key.empty());
+                appendToolResult(turnToolCalls_.back(), tc.name, toolArgs, toolResult, tc.id, !key.empty());
 
                 lastToolFailed = false;
                 if (auto err = toolFailure(toolResult)) {
@@ -7173,6 +7372,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             break;
         }
 
+        // Let the harness supply the presentation used for review, the final event and history.
+        if (!parsed.toolName && !parsed.plan &&
+            llmResult.finishReason != "length" && !cancelRequested()) {
+            const auto& candidate = parsed.answer ? *parsed.answer : response;
+            if (auto shown = checked("presentAnswer", [&] { return presentAnswer(candidate); }))
+                parsed.answer = std::move(*shown);
+        }
+
         // ---- Handle final answer ----
         if (parsed.answer.has_value()) {
             if (auto pushback = reviewOnce(parsed.answer.value(), llmResult.finishReason)) {
@@ -7275,7 +7482,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
-            appendToolResult(toolName, toolArgs, toolResult, std::nullopt, !key.empty());
+            appendToolResult(turnToolCalls_.back(), toolName, toolArgs, toolResult, std::nullopt, !key.empty());
 
             lastToolFailed = false;
             if (auto err = toolFailure(toolResult)) {
@@ -7399,7 +7606,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         continue;
                     }
                     const auto result = runNativeCall(tc, args[i]);
-                    appendToolResult(tc.name, args[i], result, tc.id);
+                    appendToolResult(turnToolCalls_.back(), tc.name, args[i], result, tc.id);
                     if (toolFailure(result) || !result.is_object() || !result.value("success", false) ||
                         result.value("bytes_written", 0) <= 0) {
                         ++errorCount;

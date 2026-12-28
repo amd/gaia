@@ -404,3 +404,18 @@ def test_bracket_comment_and_bom_do_not_fail(cpp_tree):
         json.dumps(_sbom(_good_packages())), encoding="utf-8-sig"
     )
     assert check_cpp_sbom.check(cpp_tree, cpp_tree / "SBOM.spdx.json") == []
+
+
+def test_official_lua_archives_have_a_version_and_still_require_a_hash():
+    url = "https://www.lua.org/ftp/lua-5.4.9.tar.gz"
+    sha = "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
+    source = f"FetchContent_Declare(gaia_lua URL {url} URL_HASH SHA256={sha})"
+    (dep,) = check_cpp_sbom.fetchcontent_dependencies(source, "cmake")
+    assert dep.version == "5.4.9"
+    for invalid in (
+        source.replace("5.4.9", "latest"),
+        source.replace("www.lua.org", "example.org"),
+        source.replace(sha, "unpinned"),
+    ):
+        with pytest.raises(ValueError):
+            check_cpp_sbom.fetchcontent_dependencies(invalid, "cmake")

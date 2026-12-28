@@ -310,7 +310,8 @@ ENV_VARS: dict[str, EnvVar] = {
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
     "GAIA_LEARNING": EnvVar(
-        "off", "`1`, `true`, `yes` or `on` turns on skill learning, as `--learning`"
+        "on for eligible saved chats",
+        "`0` disables adaptive learning. `1` also enables idle review of installed skills, as `--learning`",
     ),
     "GAIA_LEARNING_IDLE_SECONDS": EnvVar(
         "`60`", "Daemon sidecar: quiet seconds before a skill-learning review starts"

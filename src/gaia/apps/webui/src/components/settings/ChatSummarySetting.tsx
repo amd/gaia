@@ -16,20 +16,20 @@ const pick = (s: Settings): Summary => ({
 });
 
 /** Summarize a long chat's older messages instead of dropping them from the model's view. */
-export function ChatSummarySetting() {
+export function ChatSummarySetting({ loadSettings = api.getSettings }: { loadSettings?: typeof api.getSettings }) {
     const t = useT();
     const [summary, setSummary] = useState<Summary | null>(null);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        api.getSettings()
+        loadSettings()
             .then((s) => setSummary(pick(s)))
             .catch((err) => {
                 log.system.error('Failed to load the chat summary setting', err);
                 setError(err instanceof Error ? err.message : String(err));
             });
-    }, []);
+    }, [loadSettings]);
 
     const toggle = useCallback(async () => {
         if (!summary || summary.history_compaction_locked || saving) return;

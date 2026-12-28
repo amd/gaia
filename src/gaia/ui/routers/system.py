@@ -1584,6 +1584,24 @@ def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
     return GaiaConfig.load().dynamic_tools, False
 
 
+def _learning_fields() -> Dict[str, bool]:
+    """Mirror the native sidecar's operator override and saved default."""
+    import os
+
+    from gaia.config import GaiaConfig
+
+    value = os.environ.get("GAIA_LEARNING", "").strip().lower()
+    if value:
+        return {
+            "learning_enabled": value in {"1", "true", "on", "yes"},
+            "learning_locked": True,
+        }
+    return {
+        "learning_enabled": GaiaConfig.load().learning_enabled,
+        "learning_locked": False,
+    }
+
+
 def _history_compaction_fields() -> Dict[str, bool]:
     """The summarize-older-turns switch as the Settings pane shows it.
 
@@ -1636,6 +1654,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_learning_fields(),
         **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
@@ -1846,6 +1865,15 @@ async def update_settings(
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
     if (
+        "learning_enabled" in request.model_fields_set
+        and request.learning_enabled is not None
+    ):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key("learning_enabled", request.learning_enabled)
+        logger.info("Workspace learning setting saved: %s", request.learning_enabled)
+
+    if (
         "history_compaction" in request.model_fields_set
         and request.history_compaction is not None
     ):
@@ -1923,6 +1951,7 @@ async def update_settings(
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_learning_fields(),
         **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,

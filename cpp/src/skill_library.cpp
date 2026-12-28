@@ -950,24 +950,60 @@ std::string SkillLibrary::instructionsFor(const Skill& skill, const std::string&
 }
 
 std::string SkillLibrary::renderPrompt() const {
-    return renderPromptWithStatus(nullptr);
+    return renderPrompt(0);
+}
+
+std::string SkillLibrary::renderPrompt(size_t catalogBytes) const {
+    return renderPromptWithStatus(nullptr, catalogBytes);
 }
 
 // Collect the status while rendering so overlays, notices and estimates describe
 // the same prompt. Instructions returned by load_skill live in history only.
-std::string SkillLibrary::renderPromptWithStatus(json* status) const {
+std::string SkillLibrary::renderPromptWithStatus(json* status, size_t catalogBytes) const {
     std::ostringstream out;
-    bool any = false;
     std::lock_guard<std::mutex> lock(loadedMutex_);
+    if (status) catalogBytes = lastCatalogBytes_;
+    else lastCatalogBytes_ = catalogBytes;
+    struct Line {
+        const std::string& name;
+        std::string text;
+        std::string note;
+    };
+    std::vector<Line> lines;
+    size_t fixedBytes = 0, textBytes = 0;
     for (const auto& [name, skill] : skills_) {
         if (!catalogEnabled_ || !offered(skill)) continue;
-        if (!any) out << kCatalogHeader << "\n";
-        any = true;
-        out << "- " << name << ": " << catalogDescription(skill.description);
-        if (collapsed_.count(name)) out << " (previously loaded; call load_skill to reopen)";
-        if (deferred_.count(name)) out << " (call load_skill for instructions this turn)";
-        out << "\n";
+        std::string note;
+        if (collapsed_.count(name)) note += " (previously loaded; call load_skill to reopen)";
+        if (deferred_.count(name)) note += " (call load_skill for instructions this turn)";
+        lines.push_back({name, catalogDescription(skill.description), std::move(note)});
+        fixedBytes += 5 + name.size() + lines.back().note.size();  // "- ", ": ", newline
+        textBytes += lines.back().text.size();
     }
+    if (!lines.empty()) out << kCatalogHeader << "\n";
+    if (catalogBytes && fixedBytes + textBytes > catalogBytes) {
+        // Divide the same allowance among all names. Recent use and
+        // embedding scores change on every turn and must not reorder the
+        // cached prompt. list_skills and matching use the original text.
+        const std::string brief = "Short previews. Use list_skills for full descriptions.\n";
+        if (fixedBytes + brief.size() + 8 * lines.size() > catalogBytes) {
+            out << "Use list_skills to see all " << lines.size() << " available skills.\n";
+            lines.clear();
+        } else {
+            out << brief;
+            const size_t each = (catalogBytes - fixedBytes - brief.size()) / lines.size();
+            for (auto& line : lines) {
+                if (line.text.size() <= each) continue;
+                size_t end = each - 3;  // leave space for the ellipsis
+                const size_t space = line.text.rfind(' ', end);
+                if (space != std::string::npos && space >= end / 2) end = space;
+                while (end && (static_cast<unsigned char>(line.text[end]) & 0xC0) == 0x80) --end;
+                line.text = line.text.substr(0, end) + "\xe2\x80\xa6";
+            }
+        }
+    }
+    for (const auto& line : lines)
+        out << "- " << line.name << ": " << line.text << line.note << "\n";
     for (const auto& [name, skill] : loaded_) {
         const bool active = !deferred_.count(name);
         const auto body = active ? instructionsFor(skill, learnedBody(skill, nullptr)) : std::string{};
@@ -1611,7 +1647,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     status.callback = [this](const json&) -> json {
         json result = {{"status", "success"}, {"loaded", json::array()},
                        {"opened_in_chat", json::array()}, {"installed_not_loaded", json::array()}};
-        const auto prompt = renderPromptWithStatus(&result);
+        const auto prompt = renderPromptWithStatus(&result, 0);
         result["total_prompt_tokens_estimate"] = estimateTokens(prompt);
         return result;
     };

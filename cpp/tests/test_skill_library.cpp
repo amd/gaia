@@ -323,6 +323,50 @@ TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     EXPECT_EQ(prompt.find("SECRET-BODY-TEXT"), std::string::npos) << "bodies load on demand";
 }
 
+TEST(SkillLibraryTest, PreviewsKeepNamesLookupAndFullInstructions) {
+    TempTree t;
+    std::string detail = "Analyze tables ";
+    for (int i = 0; i < 65; ++i) detail += "\xe4\xb8\xad";
+    detail += " with optional units and special columns";
+    for (int i = 0; i < 24; ++i)
+        t.skill("user", "report-" + std::to_string(i), detail, "Keep every detail of the instructions.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto original = lib.renderPrompt();
+    ASSERT_NE(original.find(detail), std::string::npos);
+    const auto shortList = lib.renderPrompt(3072);
+    EXPECT_EQ(shortList.find("special columns"), std::string::npos);
+    EXPECT_NE(shortList.find("list_skills"), std::string::npos);
+    EXPECT_NO_THROW((void)json(shortList).dump());
+    EXPECT_LT(shortList.size(), original.size());
+    for (int i = 0; i < 24; ++i)
+        EXPECT_NE(shortList.find("- report-" + std::to_string(i) + ": Analyze tables"), std::string::npos);
+    const auto all = reg.executeTool("list_skills", json::object());
+    ASSERT_EQ(all.at("skills").size(), 24u);
+    for (const auto& item : all.at("skills")) EXPECT_EQ(item.at("description"), detail);
+    lib.refresh();
+    EXPECT_EQ(lib.renderPrompt(3072), shortList);
+    EXPECT_EQ(lib.renderPrompt(), original);
+    ASSERT_TRUE(lib.loadSkill("report-8"));
+    EXPECT_NE(lib.renderPrompt(3072).find("Keep every detail of the instructions."), std::string::npos);
+    const auto overflow = lib.renderPrompt(128);
+    EXPECT_NE(overflow.find("list_skills"), std::string::npos);
+    EXPECT_NE(overflow.find("24 available skills"), std::string::npos);
+    EXPECT_NE(overflow.find("Keep every detail of the instructions."), std::string::npos);
+    EXPECT_EQ(overflow.find("- report-0:"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, AShortCatalogIsByteIdenticalUnderThePreviewBudget) {
+    TempTree t;
+    t.skill("user", "review", "Review a draft.", "Body");
+    SkillLibrary lib({t.root("user", "user")});
+    const auto original = lib.renderPrompt();
+    EXPECT_EQ(lib.renderPrompt(), original);
+    lib.setCatalogEnabled(false);
+    EXPECT_TRUE(lib.renderPrompt().empty());
+}
+
 TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
     TempTree t;
     const auto skill = [&](const std::string& name, const std::string& tool) {
@@ -1880,6 +1924,69 @@ struct MatchingFixture : public testing::Test {
                             memory, [] { return false; });
     }
 };
+
+TEST_F(MatchingFixture, SmallQwenWindowsUsePreviewsOnlyWhenFullDescriptionsAreAvailable) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    home.set(tree.path().u8string());
+    suggest.set("0");
+    const std::string detail = "Review a report about " + std::string(215, 'a') + " END-OF-TOPIC";
+    for (int i = 0; i < 21; ++i)
+        tree.skill("skills", "report-" + std::to_string(i), detail, "Check the totals.");
+    GaiaAgent::Options options;
+    options.memoryPath = ":memory:";
+    options.webTools = false;
+    options.workspaceRoots = {tree.path().u8string()};
+    cfg.modelId = "Qwen4-35B-A3B-GGUF";
+    cfg.contextSize = 16384;
+    cfg.streaming = false;
+    cfg.silentMode = true;
+    cfg.maxSteps = 3;
+    cfg.maxTokensFromWindow = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    const auto request = [&](GaiaAgent& client) {
+        client.clearHistory();
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"Done."}}]})");
+        client.processQuery("Name one color.");
+        return json::parse(mock.receivedBodies().back()).at("messages").front().at("content").get<std::string>();
+    };
+    const auto catalog = [&](const std::string& model, int window) {
+        auto next = agent.config();
+        next.modelId = model;
+        next.contextSize = window;
+        agent.setConfig(next);
+        return request(agent);
+    };
+    const auto first = catalog(cfg.modelId, 16384);
+    EXPECT_NE(first.find("report-20: Review a report"), std::string::npos);
+    EXPECT_EQ(first.find("END-OF-TOPIC"), std::string::npos);
+    EXPECT_NE(catalog(cfg.modelId, 32768).find("END-OF-TOPIC"), std::string::npos);
+    EXPECT_NE(catalog("Gemma-4-E4B-it-GGUF", 16384).find("END-OF-TOPIC"), std::string::npos);
+    EXPECT_EQ(catalog(cfg.modelId, 16384).find("END-OF-TOPIC"), std::string::npos);
+    // A different session loads a larger window. The configured limit
+    // stays the same. Both the index and the native tool list must follow
+    // the current request when the server changes back.
+    const auto served = [&](int window) {
+        json model = {{"model_name", cfg.modelId}, {"type", "llm"}, {"recipe", "llamacpp"},
+                      {"recipe_options", {{"ctx_size", window}}}};
+        mock.setHealth(json{{"status", "ok"}, {"model_loaded", cfg.modelId},
+                            {"all_models_loaded", json::array({model})}}.dump());
+        return request(agent);
+    };
+    EXPECT_NE(served(32768).find("END-OF-TOPIC"), std::string::npos);
+    EXPECT_EQ(served(16384).find("END-OF-TOPIC"), std::string::npos);
+    agent.toolRegistry().withholdTools({"list_skills"});
+    EXPECT_NE(catalog(cfg.modelId, 16384).find("END-OF-TOPIC"), std::string::npos);
+
+    json cloud = {{"id", cfg.modelId}, {"recipe", "cloud"}, {"downloaded", true}};
+    mock.setModelsList(json{{"data", json::array({cloud})}}.dump());
+    // The agent can know the route before the first tool request via the
+    // sidecar's model lookup. A cloud alias keeps its long descriptions.
+    GaiaAgent hosted(cfg, options);
+    ASSERT_FALSE(hosted.isListedAsLocal(cfg));
+    ASSERT_FALSE(hosted.cachedCloudProvider(cfg).empty());
+    EXPECT_NE(request(hosted).find("END-OF-TOPIC"), std::string::npos);
+}
 
 TEST_F(MatchingFixture, NativeAgentLoadsBeforeTheFirstReplyAndHonorsSessionUnloads) {
     testsupport::EnvGuard home("GAIA_HOME"), memory("GAIA_MEMORY_DISABLED"), privacy("GAIA_MEMORY_INCOGNITO");

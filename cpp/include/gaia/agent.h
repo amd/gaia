@@ -606,6 +606,10 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
+    /// A short index is optional when native tool schemas leave little room.
+    /// The default preserves the complete, agent-specific instructions.
+    virtual std::string getSmallWindowPrompt() const { return getSystemPrompt(); }
+
     /// A rule about how to call tools, kept next to the reply format where the model reads it
     /// last; with native tool calls (no format section) it ends the prompt instead.
     virtual std::string toolCallRule() const { return ""; }
@@ -626,6 +630,12 @@ protected:
     /// not declare fails loudly rather than falling back — a selector that
     /// computed an undeclared name is a wiring bug, not a reason to guess.
     virtual std::optional<std::string> selectSkillSet() const { return std::nullopt; }
+
+    /// Optional presentation-only correction for a complete buffered answer.
+    /// Runs before factual review. Must neither dispatch work nor add facts.
+    virtual std::optional<std::string> presentAnswer(const std::string& /*answer*/) {
+        return std::nullopt;
+    }
 
     /// Review a final answer before it is accepted. Return a note to send it
     /// back to the model once (e.g. "it says report.md was saved, but there is
@@ -703,6 +713,25 @@ protected:
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
+
+    /// A pure local answer is possible only on a new, single-text turn.
+    /// The caller handles follow-ups, cancellation, history and final output.
+    virtual std::optional<std::string> localDataAnswer() { return std::nullopt; }
+
+    /// A subclass can supply up to two explicitly requested reads or one
+    /// read-only helper batch before the first native model call. Rechecked
+    /// between reads. No writes, shell or network tools. Use the normal
+    /// tool runner, history and telemetry.
+    virtual std::optional<std::pair<std::string, json>> initialRead(size_t /*index*/) const { return std::nullopt; }
+
+    /// A worker or its parent can lower the first reply allowance after a
+    /// verified initial read. Zero preserves the user's limit. Later steps, including
+    /// continuation after a cut-off, always use the ordinary allowance.
+    virtual int initialReadReplyLimit() const { return 0; }
+
+    /// For an ordinary native reply after a tool result. A host that has
+    /// all it needs can request only an answer, keeping the schema prefix.
+    virtual bool wantsToolFreeReply(const json& /*offered*/) const { return false; }
 
     /// Facts that change every turn (such as the clock), called once after
     /// onTurnStart(). They go after the user's message, fenced off from it,
@@ -794,6 +823,10 @@ protected:
     /// The user's request for the query in progress, as textForChecks() gives it
     /// (for answer review): what the user typed, minus input no check should scan.
     const std::string& turnRequest() const { return turnRequest_; }
+    /// A combined request is no longer comparable to the original work sample.
+    bool turnHadFollowup() const { return turnHadFollowup_; }
+    /// Resolved once for this request, including server-advertised tool support for unlisted models.
+    bool turnUsesNativeTools() const { return turnUsesNativeTools_; }
 
     /// Whether the query in progress came with setTurnMaterial() text.
     bool hasTurnMaterial() const { return hasTurnMaterial_; }
@@ -899,7 +932,8 @@ private:
     /// Without a summary: drop the oldest turns until the rest fits `roomBytes`, before the request.
     /// `raw` is the history the turn began with, its first `rawOffset` messages already folded.
     void dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
-                               size_t rawOffset, double roomBytes, size_t& removed);
+                               size_t rawOffset, double roomBytes, size_t& removed,
+                               const std::vector<size_t>& extra = {});
 
     /// Say, once per conversation, that the oldest turns no longer reach the model.
     void tellHistoryDropped(int turns, long tokens);
@@ -1092,6 +1126,8 @@ private:
 
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
+    bool turnHadFollowup_ = false;
+    bool turnUsesNativeTools_ = false;
     /// setTurnMaterial() text as the model gets it: fenced, and cut to `maxBytes`.
     std::string frameTurnMaterial(const std::string& text, size_t maxBytes);
     std::string nextMaterial_;

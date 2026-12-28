@@ -95,7 +95,10 @@ public:
     HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
                 const std::vector<std::string>& withheld = {},
                 const std::vector<std::vector<std::string>>& allowed = {},
-                std::string workingFolder = "");
+                std::string workingFolder = "", std::string singleFile = "");
+
+    /// A fresh, already validated assignment from the parent. Never replay on a repair turn.
+    void prepareReads(std::vector<std::string> paths) { prepared_ = std::move(paths); }
 
     /// The tools a helper is built with, in registration order.
     static const std::vector<std::string>& toolNames();
@@ -106,11 +109,20 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    std::optional<std::pair<std::string, json>> initialRead(size_t index) const override {
+        if (index >= prepared_.size()) return std::nullopt;
+        return std::make_pair("file_read", json{{"path", prepared_[index]}});
+    }
+    int initialReadReplyLimit() const override;
+    void onTurnEnd() override { prepared_.clear(); }
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
 
 private:
     std::shared_ptr<const Workspace> workspace_;
     std::string workingFolder_;
+    // A user-assigned, pre-dispatched helper can read only this file, even on repair.
+    std::string singleFile_;
+    std::vector<std::string> prepared_;
 };
 
 }  // namespace gaia

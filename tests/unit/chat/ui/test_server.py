@@ -1628,6 +1628,39 @@ class TestDynamicToolsSetting:
         assert unlocked["dynamic_tools_locked"] is False
 
 
+class TestLearningSetting:
+    """The native agent and the UI read the same saved preference."""
+
+    @pytest.fixture(autouse=True)
+    def _isolated(self, monkeypatch, tmp_path):
+        monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+        monkeypatch.delenv("GAIA_LEARNING", raising=False)
+
+    def test_enabled_and_reversible(self, client):
+        from gaia.config import GaiaConfig
+
+        data = client.get("/api/settings").json()
+        assert data["learning_enabled"] is True
+        assert data["learning_locked"] is False
+        for enabled in (False, True):
+            response = client.put("/api/settings", json={"learning_enabled": enabled})
+            assert response.json()["learning_enabled"] is enabled
+            assert GaiaConfig.load().learning_enabled is enabled
+            client.put("/api/settings", json={"custom_model": ""})
+            assert client.get("/api/settings").json()["learning_enabled"] is enabled
+
+    @pytest.mark.parametrize(
+        "value,on", [("0", False), ("yes", True), ("invalid", False)]
+    )
+    def test_operator_override(self, client, monkeypatch, value, on):
+        monkeypatch.setenv("GAIA_LEARNING", value)
+        data = client.put("/api/settings", json={"learning_enabled": not on}).json()
+        assert data["learning_enabled"] is on
+        assert data["learning_locked"] is True
+        monkeypatch.delenv("GAIA_LEARNING")
+        assert client.get("/api/settings").json()["learning_enabled"] is not on
+
+
 class TestChatSummarySetting:
     """/api/settings round-trip and env lock for chat summaries."""
 

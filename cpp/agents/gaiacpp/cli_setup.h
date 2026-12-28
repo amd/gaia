@@ -81,7 +81,8 @@ ToolInfo signInCliTool(CliSetupHost host);
 /// Tools that change what the agent is told in every later chat: a person reads each change.
 inline bool changesLearnedSkills(const std::string& tool) {
     return tool == "review_skill_suggestion" || tool == "dismiss_skill_suggestion" ||
-           tool == "undo_skill_changes";
+           tool == "undo_skill_changes" || tool == "edit_learning_prompt" ||
+           tool == "edit_learned_tool";
 }
 
 inline bool isDesktopTool(const std::string& tool) {

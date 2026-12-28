@@ -2657,6 +2657,30 @@ TEST(ModelLoadTest, ACloudModelMissingWithAnUnreadableCatalogNamesTheLostProvide
     EXPECT_NE(r.value("result", "").find("lost its connection to Fireworks AI"), std::string::npos) << r.dump();
 }
 
+TEST(NativeToolCallsTest, SmallQwenWindowsStillSendTheFullSchemaExactlyOnce) {
+    for (auto size : {16384, 32768}) {
+        for (const bool native : {false, true}) {
+            bench::MockLlmServer mock;
+            mock.pushResponse(kPlainAnswer);
+            auto cfg = makeCfg(mock.baseUrl(), "Qwen4-35B-A3B-GGUF");
+            cfg.featureTier = "full";
+            cfg.contextSize = size;
+            cfg.nativeToolCalls = native ? NativeToolCalls::Always : NativeToolCalls::Never;
+            ToolAgent agent(cfg);
+            agent.initForTest();
+            agent.processQuery("hello", 1);
+            const auto body = json::parse(mock.receivedBodies().back());
+            const std::string prompt = systemPromptOf(body);
+            EXPECT_EQ(prompt.find("==== AVAILABLE TOOLS ====") == std::string::npos, native && size == 16384);
+            EXPECT_EQ(body.contains("tools"), native);
+            if (native) {
+                ASSERT_FALSE(body.at("tools").empty());
+                EXPECT_TRUE(body.at("tools")[0].at("function").contains("parameters"));
+            }
+        }
+    }
+}
+
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);

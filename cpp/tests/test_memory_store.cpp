@@ -2665,6 +2665,31 @@ TEST(MemoryStoreTest, AnOlderMemoryFileRecordsToolCallsAndKeepsItsRows) {
     }
 }
 
+TEST(MemoryStoreTest, RestoresTheSessionIndexWithoutRewritingStoredChatOrVersion) {
+    const fs::path dir = freshDir();
+    const fs::path file = dir / "memory.db";
+    {
+        MemoryStore m(file.string());
+        ASSERT_GT(m.storeExperiencedTurn("earlier", "user", "Remembered content", std::nullopt), 0);
+        Database raw(file.string());
+        raw.execute("DROP INDEX idx_conv_session");
+    }
+    {
+        MemoryStore reopened(file.string());
+        Database raw(file.string());
+        auto cols = raw.prepare("PRAGMA index_info(idx_conv_session)");
+        ASSERT_TRUE(cols.step());
+        EXPECT_EQ(cols.columnText(2), "session_id");
+        EXPECT_FALSE(cols.step());
+        auto content = raw.prepare("SELECT content FROM conversations WHERE session_id='earlier'");
+        ASSERT_TRUE(content.step());
+        EXPECT_EQ(content.columnText(0), "Remembered content");
+        EXPECT_EQ(stampOf(raw), 9);
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST(MemoryStoreTest, ACurrentMemoryFileOpensWhileAnotherProcessIsWriting) {
     const fs::path dir = freshDir();
     const fs::path db = dir / "memory.db";

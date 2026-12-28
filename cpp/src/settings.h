@@ -98,6 +98,9 @@ GAIA_API std::string setting(Setting s);
 
 /// Read the shared preferences for a new session, honoring GAIA_CONFIG_FILE.
 GAIA_API json readGaiaConfig();
+/// Missing configuration uses application defaults. A present but unreadable
+/// file must not implicitly enable a feature that retains user activity.
+GAIA_API json readGaiaConfig(bool& valid);
 
 /// Every setting that is not a secret, read from the environment once.
 class GAIA_API EnvSettings {

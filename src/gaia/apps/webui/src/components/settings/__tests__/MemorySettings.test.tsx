@@ -3,6 +3,7 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SETTINGS } from '../../../test/setupApiMocks';
 import { MemorySettings } from '../MemorySettings';
 import * as api from '../../../services/api';
 import * as memoryApi from '../../../services/memoryApi';
@@ -12,7 +13,7 @@ vi.mock('../../../services/memoryApi');
 vi.mock('../../../services/api', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../services/api')>()),
     getHarness: vi.fn(),
-    // The chat summary card has its own tests.
+    // Individual switches have their own tests.
     getSettings: vi.fn(() => new Promise(() => {})),
 }));
 
@@ -105,6 +106,29 @@ describe('MemorySettings', () => {
         expect(screen.getByText('Summarize long chats')).toBeInTheDocument();
         expect(screen.getByRole('region', { name: 'Embedding model' })).toBeInTheDocument();
         expect(await screen.findByRole('checkbox', { name: REMEMBER })).toBeEnabled();
+    });
+
+    it('loads learning and chat summaries together and refreshes both on reopening', async () => {
+        const read = vi.mocked(api.getSettings);
+        read.mockResolvedValueOnce({
+            ...SETTINGS, learning_enabled: true, history_compaction: false,
+        }).mockResolvedValueOnce({
+            ...SETTINGS, learning_enabled: false, history_compaction: true,
+        });
+        const learning = () => screen.getByRole('switch', { name: 'Learn from experience' });
+        const summaries = () => screen.getByRole('switch', { name: 'Summarize long chats' });
+        const view = render(<MemorySettings />);
+        await waitFor(() => expect(learning()).toBeChecked());
+        expect(summaries()).toBeEnabled();
+        expect(summaries()).not.toBeChecked();
+        expect(read).toHaveBeenCalledOnce();
+        view.unmount();
+
+        render(<MemorySettings />);
+        await waitFor(() => expect(summaries()).toBeChecked());
+        expect(learning()).toBeEnabled();
+        expect(learning()).not.toBeChecked();
+        expect(read).toHaveBeenCalledTimes(2);
     });
 
     it('with memory off under Features, says so, keeps the switch but disables it, and opens Features', async () => {

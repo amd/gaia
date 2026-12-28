@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gaia/database.h"
@@ -49,6 +50,26 @@ struct GAIA_API MemoryClearCounts {
     std::int64_t conversations = 0;
 };
 
+/// A typed signal from a user turn. Never store raw instructions here.
+struct UserSignal {
+    std::string slot, choice;
+    bool direct = false;
+    std::string session;
+};
+
+/// Snapshot of one workspace-local learned skill. Prior answers are loaded
+/// by reference for local replay only. They never form part of the skill.
+struct RoutineSnapshot {
+    std::int64_t id = 0;
+    json state = json::object();
+    struct Example {
+        std::string session, request, answer;
+    };
+    std::vector<Example> examples;
+    // One set of observed code changes per chat, newest first.
+    std::vector<int> recentChecks;
+};
+
 /// One stored conversation turn.
 struct GAIA_API ConversationTurn {
     std::int64_t id = 0;
@@ -56,6 +77,80 @@ struct GAIA_API ConversationTurn {
     std::string role;  // user | assistant
     std::string content;
     std::string timestamp;
+};
+
+/// A bounded observation attached to a chat message. No arguments or tool output.
+struct TurnExperience {
+    std::string workspace;
+    std::string topic;
+    std::string pattern;
+    std::int64_t eraseCount;
+    int steps = 0;   // model steps, including the answer
+    std::int64_t tokens = 0;  // input plus output, 0 when unmetered
+    bool shortcut = false;
+    int redundant = 0;
+};
+
+/// A session pins only the selected revision and profile. The key includes
+/// the chat, workspace, authored prompt, model and memory generation.
+struct SessionPrompt {
+    std::string key, profile;
+    std::int64_t version = 0;
+};
+
+/// A measured agent turn. Only counters and a closed set of signal bits are retained.
+/// The conversation is the owner. No extra copy of user input, tool I/O or helper text.
+struct PromptTrial {
+    // Keep full receipts and feedback for turns on which the operator's
+    // constraints ruled out the optimization. Those costs cannot grade it.
+    static constexpr int Manual = 1 << 10;
+    std::int64_t turn = 0, version = 0;
+    int shape = 0, signals = 0, steps = 0;
+    std::int64_t tokens = 0, fresh = 0, millis = 0;
+    int helpers = 0, repairs = 0;
+    bool ok = false;
+    bool sameSession = false;  // calculated at read time
+    bool olderInSession = false;  // a newer sample from this chat already counts
+};
+
+/// Version content is immutable. A trial can graduate or be retired in place.
+struct PromptVersion {
+    std::int64_t id = 0, parent = 0, first = 0, second = 0;
+    std::string rule, text, state, reason;
+    PromptTrial baseline;
+};
+
+struct PromptHistory {
+    PromptVersion head;
+    std::vector<PromptVersion> versions;  // newest changes, including reversions
+    std::vector<PromptTrial> recent;
+    std::optional<std::int64_t> sessionVersion;
+
+    // The same recent, distinct chats and task size that inspection reports.
+    // Do not reach back to a superseded visit when the latest was manual.
+    std::optional<std::pair<PromptTrial, PromptTrial>> reviewPair() const {
+        if (!head.id || head.state != "accepted") return std::nullopt;
+        const PromptTrial* newer = nullptr;
+        for (const auto& t : recent) {
+            if (t.version != head.id || t.shape != head.baseline.shape || t.olderInSession || !t.ok ||
+                (t.signals & PromptTrial::Manual) || t.steps <= 0 || t.tokens <= 0 || t.millis <= 0) continue;
+            if (newer) return std::make_pair(t, *newer);
+            newer = &t;
+        }
+        return std::nullopt;
+    }
+
+    using Sources = std::pair<std::int64_t, std::int64_t>;
+    Sources reviewSources() const {
+        const auto pair = reviewPair();
+        return pair ? Sources{pair->first.turn, pair->second.turn} : Sources{};
+    }
+};
+
+struct PromptDecision {
+    enum Action { Keep, Publish, Accept, Retire } action = Keep;
+    PromptVersion candidate;
+    std::string reason;
 };
 
 class GAIA_API MemoryStore {
@@ -117,6 +212,68 @@ public:
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and
     /// a chat the user has deleted, keep nothing.
     void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content);
+
+    /// Returns the owning conversation row, or zero if the turn was discarded.
+    std::int64_t storeExperiencedTurn(const std::string& sessionId, const std::string& role, const std::string& content,
+                                      const std::optional<TurnExperience>& experience,
+                                      std::optional<std::int64_t> expectedEpoch = std::nullopt,
+                                      const std::optional<SessionPrompt>& pin = std::nullopt);
+    std::optional<SessionPrompt> sessionPrompt(const std::string& key, const std::string& session);
+    PromptHistory promptHistory(const std::string& scope, const std::string& session);
+    /// Recheck the owner, erase generation and current head under one SQLite writer lock.
+    /// The decision callback is pure and must not call back into the store.
+    bool recordPromptTrial(const std::string& scope, const std::string& session, std::int64_t epoch,
+                           const PromptTrial& trial, const std::function<PromptDecision(const PromptHistory&)>& decide);
+    bool retirePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch, const std::string& reason);
+
+    // A pure local reviewer can correct a stale choice against its source
+    // or return false to ignore an invalid vote. The source text and the
+    // temporary correction never become part of the stored revision.
+    using SignalReview = bool (*)(UserSignal&, const std::string&);
+    static std::vector<UserSignal> activeChoices(const std::vector<UserSignal>& newestFirst);
+    std::vector<UserSignal> userSignals(const std::string& scope, std::int64_t epoch,
+                                        SignalReview review = nullptr, std::vector<std::string>* pending = nullptr);
+    // Mark only the scope digest and affected categories before inference,
+    // never the actual choices. Consume this reservation on success or drop
+    // it on failure. A newer undo or reset can also cancel it.
+    std::int64_t reservePreferenceOrder(const std::string& scope, std::int64_t epoch,
+                                        const std::vector<UserSignal>& signals, SignalReview review = nullptr);
+    void cancelPreferenceOrder(std::int64_t epoch, std::int64_t issued, SignalReview review = nullptr);
+    bool saveUserSignals(const std::string& scope, std::int64_t epoch, const std::string& session,
+                         std::int64_t request, const std::vector<UserSignal>& signals,
+                         std::int64_t issued = 0, SignalReview review = nullptr);
+
+    /// A key is the digest of the operation, input shape and output contract.
+    RoutineSnapshot routine(const std::string& scope, const std::string& key, std::int64_t epoch);
+    /// Recheck deletion, folder pause and revision together without reading prior chat text.
+    bool routineCurrent(const std::string& scope, const std::string& key, std::int64_t expected,
+                        const std::string& session, const std::string& folder, std::int64_t epoch);
+    /// Suspend an established transform before asking the model for help.
+    /// Returns the new journal head, or zero if the original is no longer live.
+    std::int64_t requireRoutineAudit(const std::string& scope, const std::string& key, std::int64_t expected,
+                                     const std::string& session, const std::string& folder, std::int64_t epoch);
+    bool saveRoutine(const std::string& scope, const std::string& key, std::int64_t expected,
+                     const std::string& session, std::int64_t request, std::int64_t answer,
+                     std::int64_t epoch, const json& state, bool example);
+    bool rejectLastRoutine(const std::string& scope, const std::string& session, std::int64_t epoch);
+    json listRoutines(const std::string& scope, std::int64_t epoch);
+    /// Forget only the inspected routine while its owner and head are still current.
+    bool forgetRoutine(const std::string& scope, const std::string& key, std::int64_t expected,
+                       const std::string& session, const std::string& folder, std::int64_t epoch);
+
+    /// Locally reviewed pure programs. A missing name lists the current heads.
+    json learnedPrograms(const std::string& scope, const std::string& name, std::int64_t epoch);
+    bool reviseProgram(const std::string& scope, const std::string& name, const std::string& expected,
+                       const std::string& source, const std::string& reviewer, std::int64_t epoch);
+
+    /// Reject the immediately preceding user turn only. Never reach back past an
+    /// unrelated request or transfer feedback across workspaces, models or revisions.
+    /// Returns true when a live instruction was rolled back.
+    bool rejectLastPromptTrial(const std::string& session, const std::vector<std::string>& scopes, std::int64_t epoch);
+    bool refinePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch, const std::string& rule,
+                      const std::string& text, const std::string& reviewer, PromptHistory::Sources inspected);
+    /// Two independent demonstrations and up to two subsequent shortcut trials, newest first.
+    std::vector<TurnExperience> recentTraces(const std::string& workspace, const std::string& topic);
 
     /// Records one non-memory tool call in the shared `tool_history` table for
     /// Memory › Advanced stats. Skips deleted sessions and drops writes if all

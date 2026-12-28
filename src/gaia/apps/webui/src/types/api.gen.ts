@@ -3994,6 +3994,8 @@ export interface SettingsResponse {
   gaiacpp_available?: boolean;
   history_compaction?: boolean;
   history_compaction_locked?: boolean;
+  learning_enabled?: boolean;
+  learning_locked?: boolean;
   model_status?: ModelStatus | null;
   network_policy?: "cloud_allowed" | "local_ai_only";
   policy_notices?: PolicyNotice[];
@@ -4043,6 +4045,10 @@ export interface SettingsUpdateRequest {
    * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
    */
   history_compaction?: boolean | null;
+  /**
+   * Use and update workspace learning in saved gaiacpp chats on eligible models. Turning this off keeps stored lessons. GAIA_LEARNING overrides it.
+   */
+  learning_enabled?: boolean | null;
   /**
    * Whether GAIA may use cloud AI models. Setting local_ai_only blocks cloud models, clears saved cloud model choices, and removes cloud keys from GAIA's running Lemonade server. Omit to leave the policy unchanged.
    */
