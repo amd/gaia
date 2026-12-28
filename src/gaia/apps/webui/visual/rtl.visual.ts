@@ -2580,6 +2580,35 @@ async function withArabicTable(page: Page): Promise<void> {
     );
 }
 
+test('Arabic files follow the caption direction and keep their own list direction', async ({ page }, info) => {
+    const answer = 'Ready.\n\nالتقرير.pdf is ready.\n\nالتقرير.pdf جاهز.\n\n**الملف.zip** is ready.\n\nوجدت هذه الملفات:\n\n- التقرير.pdf\n- الميزانية.xlsx (2 MB)';
+    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => R.withAnswer(p, answer));
+    const lines = page.locator('.msg-assistant .md-content > .md-p');
+    await expect(lines).toHaveCount(5);
+    await info.attach('filename captions and list', {
+        body: await page.locator('.msg-assistant .md-content').last().screenshot(),
+        contentType: 'image/png',
+    });
+    const list = page.locator('.msg-assistant .md-content > .md-ul');
+    await expect(list).toHaveCSS('direction', 'rtl');
+    await expect(list.locator('li')).toHaveCount(2);
+    for (const item of await list.locator('li').all()) await expect(item).toHaveCSS('direction', 'rtl');
+    const file = list.locator('li').last().locator('.md-filename-line');
+    await expect(file).toHaveCSS('direction', 'ltr');
+    await expect(file).toHaveCSS('unicode-bidi', 'isolate');
+    await expect(lines.nth(3)).toHaveCSS('direction', 'ltr');
+    await expect(lines.nth(1)).toHaveCSS('direction', 'ltr');
+    await expect(lines.nth(2)).toHaveCSS('direction', 'rtl');
+    const edges = await lines.evaluateAll((paragraphs) => paragraphs.map((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return Math.round(range.getBoundingClientRect().left);
+    }));
+    expect(edges[1]).toBe(edges[0]);
+    expect(edges[3]).toBe(edges[0]);
+    expect(edges[2]).toBeGreaterThan(edges[0]);
+});
+
 for (const [name, answer] of [['mixed', R.MIXED], ['tables', R.TABLES], ['code', R.CODE], ['every element', R.RANGE], ['Arabic', R.ARABIC]] as const) {
     for (const locale of ['en', 'ar']) {
         test(`a formatted answer reads easily: ${name} (${locale})`, async ({ page }, info) => {
