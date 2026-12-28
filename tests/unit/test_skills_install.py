@@ -881,6 +881,35 @@ def test_nothing_is_written_when_a_gate_refuses(marketplace, tmp_path):
     assert marketplace.manager.reload() == {}
 
 
+def test_a_check_reports_the_install_and_writes_nothing(marketplace, tmp_path):
+    marketplace.trust(marketplace.keygen())
+    marketplace.publish(_write_source(tmp_path), publisher="acme")
+    marketplace.publish(_write_source(tmp_path / "next", version="1.1.0"))
+    before = sorted(marketplace.skills_root.rglob("*"))
+
+    checked = marketplace.install("web-research@^1.0", check_only=True)
+
+    assert checked.version == "1.1.0"
+    assert checked.path == marketplace.skills_root / "web-research"
+    assert checked.installed_tier == "community"
+    assert sorted(marketplace.skills_root.rglob("*")) == before
+    assert marketplace.manager.reload() == {}
+
+    # The checked version installs, and a second check then sees that copy.
+    assert marketplace.install(f"web-research@{checked.version}").version == "1.1.0"
+    with pytest.raises(SkillInstallError, match="already installed"):
+        marketplace.install("web-research", check_only=True)
+
+
+def test_a_check_refuses_what_the_install_would(marketplace, tmp_path):
+    source = _write_source(tmp_path, tier="experimental", permissions=("network:read",))
+    marketplace.publish(source, unsigned=True)
+
+    with pytest.raises(SkillInstallError, match="--allow-experimental"):
+        marketplace.install("web-research", check_only=True)
+    assert SkillLock.load(marketplace.skills_root).entries == {}
+
+
 # ---------------------------------------------------------------------------
 # Remove
 # ---------------------------------------------------------------------------
