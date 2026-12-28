@@ -763,11 +763,54 @@ TEST(MCPConfirmationTest, BadToolEntriesDoNotHideTheUsableTools) {
     EXPECT_TRUE(tools.front().requiresConfirmation());
     const auto& warnings = client.toolWarnings();
     ASSERT_EQ(warnings.size(), 5u);
-    EXPECT_NE(warnings[0].find("entry 1"), std::string::npos);
-    EXPECT_NE(warnings[3].find("bad_docs"), std::string::npos);
-    EXPECT_NE(warnings[4].find("bad_args"), std::string::npos);
+    EXPECT_NE(warnings[0].message.find("entry 1"), std::string::npos);
+    EXPECT_EQ(warnings[0].key, "chat.mcpMissingToolName");
+    EXPECT_EQ(warnings[0].params["index"], "1");
+    EXPECT_EQ(warnings[3].key, "chat.mcpBadToolDescription");
+    EXPECT_EQ(warnings[3].params["tool"], "bad_docs");
+    EXPECT_EQ(warnings[4].key, "chat.mcpBadToolSchema");
+    EXPECT_EQ(warnings[4].params["tool"], "bad_args");
+    EXPECT_EQ(warnings[4].params["server"], "notes");
     EXPECT_EQ(client.listTools().size(), 1u);
     EXPECT_EQ(client.toolWarnings().size(), 5u);
+}
+
+TEST(MCPConfirmationTest, NullInputFieldsMeanNoArgumentsOrNoRequiredArguments) {
+    const auto tools = listToolsFrom(json::array({
+        {{"name", "ping"}, {"inputSchema", nullptr}},
+        {{"name", "status"}, {"inputSchema", {{"properties", nullptr}, {"required", nullptr}}}},
+        {{"name", "forecast"},
+         {"inputSchema", {{"properties", {{"city", {{"type", "string"}}}}}, {"required", nullptr}}}},
+        {{"name", "bad_required"}, {"inputSchema", {{"required", "city"}}}},
+    }));
+    ASSERT_EQ(tools.size(), 3u);
+    EXPECT_TRUE(tools[0].toToolInfo("local").parameters.empty());
+    EXPECT_TRUE(tools[1].toToolInfo("local").parameters.empty());
+    const auto forecast = tools[2].toToolInfo("local");
+    ASSERT_EQ(forecast.parameters.size(), 1u);
+    EXPECT_EQ(forecast.parameters.front().name, "city");
+    EXPECT_FALSE(forecast.parameters.front().required);
+    EXPECT_TRUE(tools[2].requiresConfirmation());
+}
+
+TEST(MCPConfirmationTest, DescriptionsStayWholeWhenTheConnectorListFits) {
+    MCPToolSchema tool;
+    tool.name = "forecast";
+    tool.description = std::string(1000, 'a') + " rain forecast";
+    const std::string argument = std::string(500, 'b') + " use the city name";
+    tool.inputSchema = {{"properties", {{"city", {{"type", "string"}, {"description", argument}}}}}};
+    ToolRegistry registry;
+    registry.registerTool(tool.toToolInfo("weather"));
+    registry.limitMcpPrompt(8192);
+    EXPECT_NE(registry.formatForPrompt().find(tool.description), std::string::npos);
+    EXPECT_NE(registry.buildOpenAiToolSchemas().dump().find(argument), std::string::npos);
+    registry.limitMcpPrompt(1200);
+    EXPECT_EQ(registry.formatForPrompt().find(tool.description), std::string::npos);
+    EXPECT_EQ(registry.buildOpenAiToolSchemas().dump().find(argument), std::string::npos);
+    EXPECT_FALSE(registry.mcpPromptOverShare());
+    registry.limitMcpPrompt(8192);
+    EXPECT_NE(registry.formatForPrompt().find(tool.description), std::string::npos);
+    EXPECT_NE(registry.buildOpenAiToolSchemas().dump().find(argument), std::string::npos);
 }
 
 TEST(MCPConfirmationTest, OversizedToolAndParameterDescriptionsStayValidUtf8) {

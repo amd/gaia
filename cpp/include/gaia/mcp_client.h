@@ -85,6 +85,13 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// A connector diagnostic for both text consoles and translated app messages.
+struct MCPWarning {
+    std::string message;
+    std::string key;
+    json params;
+};
+
 /// Represents an MCP tool with its JSON Schema.
 /// Mirrors Python MCPTool dataclass.
 struct GAIA_API MCPToolSchema {
@@ -316,7 +323,7 @@ public:
     std::vector<MCPToolSchema> listTools(bool refresh = false);
 
     /// Entries skipped when the server last listed its tools, with the reason.
-    const std::vector<std::string>& toolWarnings() const { return toolWarnings_; }
+    const std::vector<MCPWarning>& toolWarnings() const { return toolWarnings_; }
 
     /// Call a tool on the MCP server.
     /// @return Tool response as JSON.
@@ -368,7 +375,7 @@ private:
     /// method when not connected or the server answers with an error.
     json request(const std::string& method, const json& params);
     std::optional<std::vector<MCPToolSchema>> cachedTools_;
-    std::vector<std::string> toolWarnings_;
+    std::vector<MCPWarning> toolWarnings_;
     std::string lastError_;
 };
 

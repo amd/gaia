@@ -14,6 +14,7 @@ namespace gaia::detail {
 
 inline constexpr size_t kMaxFunctionName = 64;
 inline constexpr size_t kMcpNameHead = kMaxFunctionName - 9;  // Room for the hash suffix.
+inline constexpr size_t kMcpPromptBytes = 8 * 1024;
 
 inline std::string normalizeMcpName(std::string name) {
     for (char& c : name) {

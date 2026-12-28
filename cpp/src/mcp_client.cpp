@@ -424,7 +424,10 @@ ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
     const auto shorten = [](const std::string& s, size_t limit) {
         return s.size() <= limit ? s : utf8Clip(s, limit - 3) + "...";
     };
-    info.description = "[MCP:" + shorten(serverName, 96) + "] " + shorten(description, 512);
+    // Keep searchable text intact unless the description alone exceeds the entire
+    // connector share. The registry decides how much fits after launch filters.
+    info.description = "[MCP:" + shorten(serverName, 96) + "] " +
+                       (description.size() > detail::kMcpPromptBytes ? shorten(description, 512) : description);
     info.atomic = true;
     info.mcpServer = serverName;
     info.mcpToolName = name;
@@ -448,7 +451,10 @@ ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
             if (schema.is_object()) {
                 const auto description = schema.find("description");
                 if (description != schema.end()) {
-                    if (description->is_string()) param.description = shorten(description->get_ref<const std::string&>(), 256);
+                    if (description->is_string()) {
+                        const auto& text = description->get_ref<const std::string&>();
+                        param.description = text.size() > detail::kMcpPromptBytes ? shorten(text, 256) : text;
+                    }
                     schema.erase(description);  // sent from param.description
                 }
             }
@@ -1899,29 +1905,39 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
     std::vector<MCPToolSchema> tools;
     toolWarnings_.clear();
     size_t skipped = 0;
+    const auto server = visible(utf8Clip(name_, 96), Shown::Name);
     for (const auto& toolJson : toolsData) {
         MCPToolSchema tool;
         tool.name = stringField(toolJson, "name");
-        const auto skip = [&](const std::string& reason) {
+        const auto skip = [&](const char* key, const std::string& reason) {
             if (++skipped > 5) return;
-            const std::string label = tool.name.empty() ? "entry " + std::to_string(tools.size() + skipped)
-                                                        : "'" + visible(utf8Clip(tool.name, 96), Shown::Name) + "'";
-            toolWarnings_.push_back("Skipped " + label + " from MCP server '" + name_ + "'. " + reason);
+            const auto label = visible(utf8Clip(tool.name, 96), Shown::Name);
+            toolWarnings_.push_back({"Skipped '" + label + "' from MCP server '" + server + "'. " + reason,
+                                     key, {{"tool", label}, {"server", server}}});
         };
         if (tool.name.find_first_not_of(" \t\r\n") == std::string::npos) {
-            skip("The tool needs a non-empty name.");
+            if (++skipped <= 5) {
+                const auto index = std::to_string(tools.size() + skipped);
+                toolWarnings_.push_back({"Skipped entry " + index + " from MCP server '" + server +
+                                             "'. The tool needs a non-empty name.",
+                                         "chat.mcpMissingToolName", {{"index", index}, {"server", server}}});
+            }
             continue;
         }
         if (toolJson.contains("description") && !toolJson["description"].is_string()) {
-            skip("The tool description must be text.");
+            skip("chat.mcpBadToolDescription", "The tool description must be text.");
             continue;
         }
         tool.description = stringField(toolJson, "description");
         tool.inputSchema = toolJson.value("inputSchema", json::object());
-        const auto& schema = tool.inputSchema;
+        auto& schema = tool.inputSchema;
+        if (schema.is_null()) schema = json::object();
+        for (const auto* key : {"properties", "required"}) {
+            if (schema.contains(key) && schema[key].is_null()) schema.erase(key);
+        }
         if (!schema.is_object() || (schema.contains("properties") && !schema["properties"].is_object()) ||
             (schema.contains("required") && !schema["required"].is_array())) {
-            skip("Check the tool's inputSchema, properties and required fields.");
+            skip("chat.mcpBadToolSchema", "Check the tool's inputSchema, properties and required fields.");
             continue;
         }
 
@@ -1936,8 +1952,9 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
     }
 
     if (skipped > toolWarnings_.size()) {
-        toolWarnings_.push_back("Skipped " + std::to_string(skipped - toolWarnings_.size()) +
-                                " more invalid tools from MCP server '" + name_ + "'.");
+        const auto count = std::to_string(skipped - toolWarnings_.size());
+        toolWarnings_.push_back({"Skipped additional invalid tools from MCP server '" + server + "' (" + count + ").",
+                                 "chat.mcpMoreSkippedTools", {{"count", count}, {"server", server}}});
     }
     cachedTools_ = tools;
     return tools;

@@ -881,6 +881,9 @@ std::string GaiaAgent::connectUserMcpServers() {
 }
 
 std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, const std::string& activationsPath) {
+    mcpFailures_.clear();
+    mcpLimitWarning_ = {};
+    mcpLimitShown_ = false;
     mcpNotice_.clear();
     mcpNoticeKey_.clear();
     mcpNoticeParams_ = json::object();
@@ -899,30 +902,7 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
                 return isMcpServerActive(id, kFlagshipAgentId, ledger);
             });
         if (!options_.webOff) context7::registerSearch(toolRegistry(), fastMode());
-        if (failed.empty()) return "";
-        // Worded as the Python flagship words it (chat_agent.py), so the user reads one message on either agent.
-        std::string reasons;
-        std::vector<std::string> connectors, handAdded;
-        const auto& catalog = connectorCatalogIds();
-        for (const auto& [id, why] : failed) {
-            reasons += (reasons.empty() ? "" : "; ") + id + " (" + (why.empty() ? "it did not answer" : why) + ")";
-            (std::find(catalog.begin(), catalog.end(), id) != catalog.end() ? connectors : handAdded).push_back(id);
-        }
-        mcpNotice_ = "MCP servers that could not start: " + reasons + ".";
-        if (!connectors.empty()) mcpNotice_ += " Check " + joinNames(connectors) + " in Settings > Connectors.";
-        if (!handAdded.empty()) {
-            mcpNotice_ += " " + joinNames(handAdded) + (handAdded.size() == 1 ? " is" : " are") + " set up in " +
-                          serversPath + ": check the command and settings there.";
-        }
-        // The same keys the Python flagship sends (chat_agent.py _mcp_failed_key).
-        const std::string many = handAdded.size() == 1 ? "One" : "Many";
-        mcpNoticeKey_ = handAdded.empty()    ? "chat.mcpFailedConnectors"
-                        : connectors.empty() ? "chat.mcpFailedHandAdded" + many
-                                             : "chat.mcpFailedBoth" + many;
-        mcpNoticeParams_ = {{"reasons", reasons},
-                            {"connectors", joinNames(connectors)},
-                            {"handAdded", joinNames(handAdded)},
-                            {"configPath", serversPath}};
+        if (!failed.empty()) onMcpServersFailed(failed);
     } catch (const MCPRegistryError& e) {
         const std::string suffix = names.empty() ? std::string() : ": " + joinNames(names);
         mcpNotice_ = "MCP servers not loaded" + suffix + ". Loading them failed: " + e.what();
@@ -930,6 +910,35 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
         mcpNoticeParams_ = {{"namesSuffix", suffix}, {"error", e.what()}};
     }
     return mcpNotice_;
+}
+
+void GaiaAgent::onMcpServersFailed(const std::map<std::string, std::string>& failed) {
+    if (mcpSettingsPaths_.empty()) return Agent::onMcpServersFailed(failed);
+    const auto& serversPath = mcpSettingsPaths_.front();
+    // Keep earlier failures in the context when another server finishes later.
+    mcpFailures_.insert(failed.begin(), failed.end());
+    std::string reasons;
+    std::vector<std::string> connectors, handAdded;
+    const auto& catalog = connectorCatalogIds();
+    for (const auto& [id, why] : mcpFailures_) {
+        reasons += (reasons.empty() ? "" : "; ") + id + " (" + (why.empty() ? "it did not answer" : why) + ")";
+        (std::find(catalog.begin(), catalog.end(), id) != catalog.end() ? connectors : handAdded).push_back(id);
+    }
+    mcpNotice_ = "MCP servers that could not start: " + reasons + ".";
+    if (!connectors.empty()) mcpNotice_ += " Check " + joinNames(connectors) + " in Settings > Connectors.";
+    if (!handAdded.empty()) {
+        mcpNotice_ += " " + joinNames(handAdded) + (handAdded.size() == 1 ? " is" : " are") + " set up in " +
+                      serversPath + ": check the command and settings there.";
+    }
+    // The same keys the Python flagship sends (chat_agent.py _mcp_failed_key).
+    const std::string many = handAdded.size() == 1 ? "One" : "Many";
+    mcpNoticeKey_ = handAdded.empty()    ? "chat.mcpFailedConnectors"
+                    : connectors.empty() ? "chat.mcpFailedHandAdded" + many
+                                         : "chat.mcpFailedBoth" + many;
+    mcpNoticeParams_ = {{"reasons", reasons},
+                        {"connectors", joinNames(connectors)},
+                        {"handAdded", joinNames(handAdded)},
+                        {"configPath", serversPath}};
 }
 
 void GaiaAgent::onMcpServersReady() {
@@ -956,15 +965,10 @@ void GaiaAgent::enforceMcpToolLimit() {
     const std::string notice = "MCP servers not loaded: " + names + ". Together they add " +
                                std::to_string(total) + " tools, over the limit of " +
                                std::to_string(options_.mcpToolLimit) + ". Disable some servers or raise --mcp-tool-limit.";
-    if (mcpNotice_.empty()) {
-        mcpNotice_ = notice;
-        mcpNoticeKey_ = "chat.mcpOverLimit";
-        mcpNoticeParams_ = {{"servers", names}, {"total", total}, {"limit", options_.mcpToolLimit}};
-    } else {
-        mcpNotice_ += " " + notice;
-        mcpNoticeKey_.clear();
-        mcpNoticeParams_ = json::object();
-    }
+    // A different server may also have failed. Each message has its own translation.
+    mcpLimitWarning_ = {notice, "chat.mcpOverLimit",
+                        {{"servers", names}, {"total", total}, {"limit", options_.mcpToolLimit}}};
+    mcpLimitShown_ = false;
     disconnectAllMcp();
     // Generic resource, prompt and Context7 adapters have no server tag.
     for (const char* name : {"list_mcp_resources", "read_mcp_resource", "list_mcp_prompts",
@@ -3867,6 +3871,10 @@ void GaiaAgent::onTurnStart() {
         console().printKeyedWarning(mcpNotice_, mcpNoticeKey_, mcpNoticeParams_);
         mcpNoticeShown_ = mcpNotice_;
     }
+    if (!mcpLimitShown_ && !mcpLimitWarning_.message.empty()) {
+        console().printKeyedWarning(mcpLimitWarning_.message, mcpLimitWarning_.key, mcpLimitWarning_.params);
+        mcpLimitShown_ = true;
+    }
     turnEraseCount_.reset();
     // The prompt names this folder, and another GAIA process on the project may have removed it.
     if (!scratchDir_.empty()) {
@@ -4153,6 +4161,12 @@ std::string GaiaAgent::turnContext() const {
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
     if (!documents.empty()) context += "\n" + documents;
+    // Fast mode can also have a connector (Context7) configured but unavailable.
+    if (!mcpNotice_.empty() || !mcpLimitWarning_.message.empty()) {
+        context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
+                   mcpNotice_;
+        if (!mcpLimitWarning_.message.empty()) context += " " + mcpLimitWarning_.message;
+    }
     if (fastMode()) return context;
     context += skillMatchNote_;
     context += capabilityNote();
@@ -4161,11 +4175,6 @@ std::string GaiaAgent::turnContext() const {
     if (turnRequest().size() <= 4096 && !asksForNoAction(turnRequest())) {
         context += task_checks::guidance(turnRequest(), suggestTestRun(), canCheckGitHub(),
                                          featureAvailable("file_read"));
-    }
-    // So the model doesn't tell the user a server they set up doesn't exist.
-    if (!mcpNotice_.empty()) {
-        context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
-                   mcpNotice_;
     }
     if (browserPane_) {
         const std::string tab = browserPane_->activeTabSummary();

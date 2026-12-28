@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,7 +28,7 @@ struct McpConnection {
     std::unique_ptr<MCPClient> client;
     std::vector<MCPToolSchema> tools;
     std::string error;
-    std::vector<std::string> warnings;
+    std::vector<MCPWarning> warnings;
     bool ready = false;
     bool paused = false;
 
@@ -86,6 +87,25 @@ public:
         done_.wait_until(lock, deadline, [&] { return finished_ == servers.size(); });
     }
 
+    // Only the transport knows its own timeout, including progress and pagination.
+    // A required name can also depend on an earlier connector with a shared prefix.
+    bool waitForRequired(std::vector<std::string>& prefixes, const std::set<std::string>& required = {},
+                         bool all = false) {
+        std::unique_lock<std::mutex> lock(mu_);
+        bool matched = false;
+        // Walk backwards: an optional connector listed later cannot take a required tool's name.
+        for (auto it = servers.rbegin(); it != servers.rend(); ++it) {
+            const auto& s = *it;
+            if (!s || s->stopped) continue;
+            const auto prefix = mcpPrefix(s->name);
+            if (!all && !required.count(s->name) && !overlaps(prefix, prefixes)) continue;
+            prefixes.push_back(prefix);
+            matched = true;
+            done_.wait(lock, [&] { return !s || s->ready; });
+        }
+        return matched;
+    }
+
     std::vector<Slot> takeReady(std::vector<std::string>& pendingPrefixes) {
         std::lock_guard<std::mutex> lock(mu_);
         std::vector<Slot> ready;
@@ -93,10 +113,7 @@ public:
             if (!s || s->stopped) continue;
             const auto prefix = mcpPrefix(s->name);
             // "a"/"b_c" and "a_b"/"c" can name the same tool. Keep the configured order in that case.
-            const bool overlap = std::any_of(pendingPrefixes.begin(), pendingPrefixes.end(), [&](const auto& other) {
-                return prefix.rfind(other, 0) == 0 || other.rfind(prefix, 0) == 0;
-            });
-            if (!s->ready || overlap) pendingPrefixes.push_back(prefix);
+            if (!s->ready || overlaps(prefix, pendingPrefixes)) pendingPrefixes.push_back(prefix);
             else ready.push_back(std::move(s));
         }
         return ready;
@@ -130,6 +147,12 @@ public:
     }
 
 private:
+    static bool overlaps(const std::string& prefix, const std::vector<std::string>& prefixes) {
+        return std::any_of(prefixes.begin(), prefixes.end(), [&](const auto& other) {
+            return prefix.rfind(other, 0) == 0 || other.rfind(prefix, 0) == 0;
+        });
+    }
+
     mutable std::mutex mu_;
     std::condition_variable done_;
     std::vector<std::thread> workers_;

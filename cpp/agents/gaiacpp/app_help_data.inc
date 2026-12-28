@@ -3131,9 +3131,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers \342\200\272 Slow responses from MCP servers",
-     "Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See Troubleshooting for details.",
+     "When a chat starts, GAIA waits up to three seconds for your connectors as a group. A slow connector can finish starting in the background. Its tools become available on the next message after it connects.\n"
+         "\n"
+         "If a connector fails, the chat names it. Open **Settings \342\206\222 Connectors** and use **Check** on that connector. If a single tool has a problem, GAIA skips that tool and keeps the others available. See Troubleshooting.",
      "",
-     ""},
+     "settings.connectors"},
     {"agent_ui",
      "Connect and extend \342\200\272 Memory",
      "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the Agent Memory guide.",
@@ -4455,31 +4457,9 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 LLM response times out or fails",
      "When a reply comes back empty, GAIA checks Lemonade Server before saying why. \"The model returned an empty answer\" means the server is fine: send the message again or pick another model. A message naming Lemonade means the server isn't responding (it says how to start it), it rejected GAIA's API key (check `LEMONADE_API_KEY`), or the model isn't loaded.\n"
          "\n"
-         "Slow or timed-out replies can also come from your MCP server configuration. Misconfigured or unreachable MCP servers cause the agent to wait up to 10 seconds per server before responding.\n"
-         "\n"
-         "Check your config:\n"
-         "\n"
-         "```bash\n"
-         "# macOS / Linux\n"
-         "cat ~/.gaia/mcp_servers.json\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Get-Content \"$env:USERPROFILE\\.gaia\\mcp_servers.json\"\n"
-         "```\n"
-         "\n"
-         "If it contains servers you don't recognize or aren't running, either remove them or reset the file:\n"
-         "\n"
-         "```json\n"
-         "{ \"mcpServers\": {} }\n"
-         "```\n"
-         "\n"
-         "You can also manage MCP servers through the Agent UI settings panel or with the CLI:\n"
-         "\n"
-         "```bash\n"
-         "gaia mcp status\n"
-         "```",
+         "GAIA starts your connectors together and waits up to three seconds for the group before continuing with the first message. If a connector is still starting, try it on a later message. If it fails, open **Settings \342\206\222 Connectors** and use **Check** on the named connector. You can turn it off there if you don't need it. More about connector startup.",
      "",
-     ""},
+     "settings.connectors"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting",
      "More fixes are in the troubleshooting reference.",

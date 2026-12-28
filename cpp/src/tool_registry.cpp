@@ -4,7 +4,6 @@
 #include "gaia/tool_registry.h"
 #include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
-#include "gaia/visible_text.h"
 #include "gaia/utf8.h"
 
 #include "gaia/ignore.h"
@@ -354,7 +353,7 @@ size_t ToolRegistry::size() const {
 void ToolRegistry::clear() {
     std::lock_guard<std::mutex> lock(*catalogMu_);
     deferredMcp_.clear();
-    mcpOverLimit_.clear();
+    compactMcp_ = mcpOverLimit_ = false;
     tools_.clear();
     preApproved_.clear();
 }
@@ -407,7 +406,11 @@ json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
 }
 
 namespace {
-void promptLine(std::ostream& oss, const ToolInfo& tool, bool withDescriptions) {
+std::string promptDescription(const std::string& text, bool compact, size_t maxBytes) {
+    return compact && text.size() > maxBytes ? utf8Clip(text, maxBytes - 3) + "..." : text;
+}
+
+void promptLine(std::ostream& oss, const ToolInfo& tool, bool withDescriptions, bool compact = false) {
     oss << "- " << tool.name << "(";
 
     bool first = true;
@@ -421,17 +424,16 @@ void promptLine(std::ostream& oss, const ToolInfo& tool, bool withDescriptions) 
     }
 
     oss << ")";
-    if (withDescriptions) oss << ": " << tool.description;
+    if (withDescriptions) oss << ": " << promptDescription(tool.description, compact, 512);
     oss << "\n";
 }
 } // namespace
 
 std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
-    if (!mcpOverLimit_.empty()) throw std::runtime_error(mcpOverLimit_);
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-        promptLine(oss, tool, withDescriptions);
+        promptLine(oss, tool, withDescriptions, compactMcp_ && tool.mcpServer);
     }
     return oss.str();
 }
@@ -451,7 +453,7 @@ bool isValidOpenAiFunctionName(const std::string& name) {
     return true;
 }
 
-json schemaFor(const ToolInfo& tool) {
+json schemaFor(const ToolInfo& tool, bool compact) {
     const auto& name = tool.name;
     if (!isValidOpenAiFunctionName(name)) {
         throw std::invalid_argument(
@@ -473,7 +475,7 @@ json schemaFor(const ToolInfo& tool) {
                            : paramTypeToString(param.type);
         if (param.schema.is_object()) prop = param.schema;
         if (!param.description.empty()) {
-            prop["description"] = param.description;
+            prop["description"] = promptDescription(param.description, compact, 256);
         }
         properties[param.name] = prop;
         if (param.required) {
@@ -485,7 +487,7 @@ json schemaFor(const ToolInfo& tool) {
         {"type", "function"},
         {"function",
          {{"name", name},
-          {"description", tool.description},
+          {"description", promptDescription(tool.description, compact, 512)},
           {"parameters",
            {{"type", "object"},
             {"properties", properties},
@@ -494,11 +496,10 @@ json schemaFor(const ToolInfo& tool) {
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
-    if (!mcpOverLimit_.empty()) throw std::runtime_error(mcpOverLimit_);
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-        schemas.push_back(schemaFor(tool));
+        schemas.push_back(schemaFor(tool, compactMcp_ && tool.mcpServer));
     }
     return schemas;
 }
@@ -511,28 +512,42 @@ std::string ToolRegistry::limitMcpPrompt(size_t maxBytes) {
     };
     // An explicit list can leave no discovery route. Never hide the only way to use a tool.
     const bool searchable = usable("search_tools") && usable("call_tool");
-    std::map<std::string, size_t> sent;
-    size_t left = maxBytes;
-    mcpOverLimit_.clear();
-    for (auto& [name, tool] : tools_) {
-        if (!tool.mcpServer || !tool.enabled || (!tool.listed && !deferredMcp_.count(name))) continue;
+    const auto eligible = [&](const ToolInfo& tool) {
+        return tool.mcpServer && tool.enabled && (tool.listed || deferredMcp_.count(tool.name));
+    };
+    const auto cost = [](const ToolInfo& tool, bool compact) {
         // Charge the actual native schema and the accompanying signature. Together
         // they also bound the prose-only format, which has no separate schema.
         std::ostringstream line;
         promptLine(line, tool, false);
-        const size_t bytes = schemaFor(tool).dump(-1, ' ', false, json::error_handler_t::replace).size() +
-                             1 + line.str().size();
+        return schemaFor(tool, compact).dump(-1, ' ', false, json::error_handler_t::replace).size() +
+               1 + line.str().size();
+    };
+    // Shorten only the prompt, and only when the complete list would not fit.
+    // Search and a later, narrower allow-list keep the original descriptions.
+    compactMcp_ = mcpOverLimit_ = false;
+    size_t left = maxBytes;
+    for (const auto& [name, tool] : tools_) {
+        if (!eligible(tool)) continue;
+        const auto bytes = cost(tool, false);
+        if (bytes > left) {
+            compactMcp_ = true;
+            break;
+        }
+        left -= bytes;
+    }
+    std::map<std::string, size_t> sent;
+    left = maxBytes;
+    for (auto& [name, tool] : tools_) {
+        if (!eligible(tool)) continue;
+        const auto bytes = cost(tool, compactMcp_);
         if (searchable && bytes > left) {
             tool.listed = false;
             deferredMcp_.insert(name);
         } else {
             tool.listed = true;
             deferredMcp_.erase(name);
-            if (bytes > left && mcpOverLimit_.empty()) {
-                mcpOverLimit_ = "The tools from connector '" + visible(utf8Clip(*tool.mcpServer, 96), Shown::Name) +
-                                "' exceed the space for connectors. Allow fewer tools, turn off that connector, "
-                                "or enable both search_tools and call_tool.";
-            }
+            if (bytes > left) mcpOverLimit_ = true;
             left -= (std::min)(left, bytes);
             sent[*tool.mcpServer] += bytes;
         }

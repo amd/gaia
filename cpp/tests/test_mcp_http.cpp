@@ -8,6 +8,7 @@
 
 #include "support/unique_temp.h"
 #include "support/mock_llm_server.h"
+#include "support/mock_mcp_tools_server.h"
 #include "support/wait_until.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
@@ -17,12 +18,15 @@
 
 #include "../agents/gaiacpp/gaia_agent.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -752,6 +756,13 @@ TEST(MCPStdioHandshakeTest, ConnectSendsInitializedNotification) {
 }
 
 namespace {
+struct McpWarnings : SilentConsole {
+    std::vector<std::string> keys;
+    void printKeyedWarning(const std::string&, const std::string& key, const json&) override {
+        keys.push_back(key);
+    }
+};
+
 class McpCallingAgent : public Agent {
 public:
     using Agent::Agent;
@@ -761,6 +772,185 @@ protected:
     void registerTools() override {}
 };
 }  // namespace
+
+TEST(MCPHttpAgentTest, AServerNeededOnTheFirstTurnGetsItsOwnStartupTimeout) {
+    for (bool headless : {false, true}) {
+        SCOPED_TRACE(headless);
+        MockMcpHttpServer required("initialize"), optional("tools/list");
+        AgentConfig cfg;
+        cfg.silentMode = true;
+        cfg.headless = headless;
+        McpCallingAgent agent(cfg);
+        agent.initForTest();
+        std::set<std::string> needed;
+        if (!headless) needed.insert("required");
+        auto launch = std::async(std::launch::async, [&] {
+            return agent.startMcpServers({{"required", httpConfig(required.url())},
+                                          {"required_extra", httpConfig(optional.url())}},
+                                         std::chrono::milliseconds(0), needed);
+        });
+        EXPECT_TRUE(testsupport::waitUntil([&] { return required.waiting() && optional.waiting(); },
+                                           "both connectors to start"));
+        EXPECT_EQ(launch.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+        required.release();
+        if (!headless) {
+            EXPECT_EQ(launch.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        }
+        optional.release();
+        EXPECT_TRUE(launch.get().empty());
+        EXPECT_TRUE(agent.tools().hasTool("mcp_required_get_weather"));
+        EXPECT_EQ(agent.tools().hasTool("mcp_required_extra_get_weather"), headless);
+        EXPECT_EQ(agent.pendingMcpServers().empty(), headless);
+    }
+}
+
+TEST(MCPHttpAgentTest, ARequiredServerThatTimesOutFailsBeforeTheRun) {
+    MockMcpHttpServer slow("tools/list");
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpCallingAgent agent(cfg);
+    agent.initForTest();
+    auto spec = httpConfig(slow.url());
+    spec["timeout"] = 1;
+    const auto failed = agent.startMcpServers({{"slow", spec}}, std::chrono::milliseconds(0), {"slow"});
+    slow.release();
+    ASSERT_EQ(failed.count("slow"), 1u);
+    EXPECT_FALSE(failed.at("slow").empty());
+    EXPECT_TRUE(agent.pendingMcpServers().empty());
+    EXPECT_FALSE(agent.tools().hasTool("mcp_slow_get_weather"));
+}
+
+TEST(MCPHttpAgentTest, AToolSkippedOnALateConnectionGivesATranslatedWarning) {
+    MockMcpHttpServer server("tools/list", "  ");
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpCallingAgent agent(cfg);
+    auto warnings = std::make_unique<McpWarnings>();
+    auto* seen = warnings.get();
+    agent.setOutputHandler(std::move(warnings));
+    agent.initForTest();
+    ASSERT_TRUE(agent.startMcpServers({{"city", httpConfig(server.url())}}, std::chrono::milliseconds(0)).empty());
+    EXPECT_TRUE(testsupport::waitUntil([&] { return server.waiting(); }, "tools/list to arrive"));
+    server.release();
+    ASSERT_TRUE(testsupport::waitUntil([&] {
+        agent.refreshMcpServers();
+        return agent.pendingMcpServers().empty();
+    }, "the late connector to join"));
+    agent.refreshMcpServers();
+    EXPECT_EQ(std::count(seen->keys.begin(), seen->keys.end(), "chat.mcpMissingToolName"), 1);
+}
+
+TEST(MCPHttpAgentTest, AnSdkAgentWithoutSearchWarnsOnceAndSendsAllItsTools) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 60; ++i) names.push_back("lookup_" + std::to_string(i));
+    bench::MockMcpToolsServer tools(std::move(names));
+    bench::MockLlmServer mock;
+    mock.pushResponses(R"({"choices":[{"message":{"role":"assistant","content":"ok"}}]})", 2);
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "big-model";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.streaming = false;
+    McpCallingAgent agent(cfg);
+    auto warnings = std::make_unique<McpWarnings>();
+    auto* seen = warnings.get();
+    agent.setOutputHandler(std::move(warnings));
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("windows", tools.config()));
+    EXPECT_EQ(agent.processQuery("hi")["result"], "ok");
+    EXPECT_EQ(agent.processQuery("again")["result"], "ok");
+    EXPECT_EQ(std::count(seen->keys.begin(), seen->keys.end(), "chat.mcpOverShare"), 1);
+    ASSERT_EQ(mock.requestCount(), 2);
+    for (const auto& body : mock.receivedBodies()) {
+        EXPECT_EQ(json::parse(body)["tools"].size(), 60u);
+        EXPECT_NE(body.find("mcp_windows_lookup_59"), std::string::npos);
+    }
+}
+
+TEST(MCPHttpAgentTest, ALateSettingsFailureIsTranslatedOnceAndKeptForTheModel) {
+    MockMcpHttpServer server("tools/list");
+    bench::MockLlmServer mock;
+    mock.pushResponses(R"({"choices":[{"message":{"role":"assistant","content":"ok"}}]})", 3);
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    GaiaAgent::Options options;
+    options.skills = false;
+    options.webTools = false;
+    options.memoryPath = ":memory:";
+    options.workspaceRoots = {fs::temp_directory_path().u8string()};
+    GaiaAgent agent(cfg, options);
+    auto warnings = std::make_unique<McpWarnings>();
+    auto* seen = warnings.get();
+    agent.setOutputHandler(std::move(warnings));
+    const auto settings = fs::temp_directory_path() / testsupport::perProcess("late-mcp-settings.json");
+    const auto ledger = fs::temp_directory_path() / testsupport::perProcess("late-mcp-ledger.json");
+    std::ofstream(settings) << json{{"mcpServers", {{"mcp-git", httpConfig(server.url())},
+                                                  {"added", {{"command", "unused"}, {"timeout", -1}}}}}}.dump();
+    std::ofstream(ledger) << R"({"version":1,"activations":{"mcp-git":{"installed:gaia":true}}})";
+    const auto initial = agent.connectUserMcpServers(settings.u8string(), ledger.u8string());
+    fs::remove(settings);
+    fs::remove(ledger);
+    EXPECT_NE(initial.find("added ("), std::string::npos) << initial;
+    EXPECT_TRUE(server.waiting());
+    agent.processQuery("first");
+    server.setReply(MockMcpHttpServer::Reply::InvalidJson);
+    server.release();
+    ASSERT_TRUE(testsupport::waitUntil([&] {
+        agent.refreshMcpServers();
+        return agent.pendingMcpServers().empty();
+    }, "the failed tools/list to reach the agent"));
+    agent.processQuery("next");
+    agent.processQuery("again");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_NE(bodies[0].find("MCP servers still starting: mcp-git"), std::string::npos);
+    for (size_t i : {1, 2}) {
+        EXPECT_NE(bodies[i].find("Check mcp-git in Settings > Connectors"), std::string::npos);
+        EXPECT_NE(bodies[i].find("added ("), std::string::npos);
+    }
+    for (const auto* key : {"chat.mcpStarting", "chat.mcpFailedHandAddedOne", "chat.mcpFailedBothOne"}) {
+        EXPECT_EQ(std::count(seen->keys.begin(), seen->keys.end(), key), 1) << key;
+    }
+}
+
+TEST(MCPHttpAgentTest, AFailedConnectorAndAToolCountLimitKeepBothTranslations) {
+    MockMcpHttpServer server;
+    bench::MockLlmServer mock;
+    mock.pushResponses(R"({"choices":[{"message":{"role":"assistant","content":"ok"}}]})", 2);
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    GaiaAgent::Options options;
+    options.skills = false;
+    options.webTools = false;
+    options.memoryPath = ":memory:";
+    options.workspaceRoots = {fs::temp_directory_path().u8string()};
+    options.mcpToolLimit = 1;
+    GaiaAgent agent(cfg, options);
+    auto warnings = std::make_unique<McpWarnings>();
+    auto* seen = warnings.get();
+    agent.setOutputHandler(std::move(warnings));
+    const auto settings = fs::temp_directory_path() / testsupport::perProcess("mixed-mcp-settings.json");
+    std::ofstream(settings) << json{{"mcpServers", {{"weather", httpConfig(server.url())},
+                                                  {"added", {{"command", "unused"}, {"timeout", -1}}}}}}.dump();
+    agent.connectUserMcpServers(settings.u8string(), settings.u8string() + ".ledger");
+    fs::remove(settings);
+    agent.applyLaunchConfig({});
+    agent.processQuery("hi");
+    agent.processQuery("again");
+    for (const auto* key : {"chat.mcpFailedHandAddedOne", "chat.mcpOverLimit"}) {
+        EXPECT_EQ(std::count(seen->keys.begin(), seen->keys.end(), key), 1) << key;
+    }
+    ASSERT_EQ(mock.requestCount(), 2);
+    const auto last = mock.receivedBodies().back();
+    EXPECT_NE(last.find("added ("), std::string::npos);
+    EXPECT_NE(last.find("2 tools, over the limit of 1"), std::string::npos);
+}
 
 TEST(MCPHttpAgentTest, SlowInitializeAndListDoNotDelayHealthyToolsOrMutateALiveTurn) {
     MockMcpHttpServer first("initialize"), second("tools/list"), healthy;

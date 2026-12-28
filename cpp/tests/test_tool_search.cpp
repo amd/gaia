@@ -59,10 +59,12 @@ TEST(SearchToolsTest, OverflowConnectorToolsStaySearchableAndDoNotRejoinTheStart
     r.limitMcpPrompt(8192);
     EXPECT_TRUE(r.isListed("mcp_city_weather"));
     EXPECT_FALSE(r.hasDeferredMcp());
-    EXPECT_THROW(r.buildOpenAiToolSchemas(), std::runtime_error);
-    EXPECT_THROW(r.formatForPrompt(), std::runtime_error);
+    EXPECT_TRUE(r.mcpPromptOverShare());
+    EXPECT_NE(r.buildOpenAiToolSchemas().dump().find("mcp_city_weather"), std::string::npos);
+    EXPECT_NE(r.formatForPrompt().find("mcp_city_weather"), std::string::npos);
     r.allowOnlyTools({"mcp_city_alpha"});
     r.limitMcpPrompt(8192);
+    EXPECT_FALSE(r.mcpPromptOverShare());
     EXPECT_EQ(r.buildOpenAiToolSchemas().size(), 1u);
 }
 

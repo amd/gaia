@@ -198,9 +198,11 @@ public:
     std::vector<std::string> expectMcpTools(std::vector<std::string> prefixes);
     void noteMcpTool(const std::string& name);
 
-    /// Cap the connector tools sent up front. Return the largest contributor by server name.
+    /// Cap the connector tools sent up front when search is available. Return
+    /// the largest contributor by server name. Without search, keep every tool.
     std::string limitMcpPrompt(size_t maxBytes);
     bool hasDeferredMcp() const { return !deferredMcp_.empty(); }
+    bool mcpPromptOverShare() const { return mcpOverLimit_; }
 
     /// Get the number of registered tools.
     size_t size() const;
@@ -337,7 +339,8 @@ private:
     std::vector<std::string> pendingMcpPrefixes_;
     std::set<std::string> pendingMcpPatterns_;
     bool awaitMcpMatch(const std::string& pattern);
-    std::string mcpOverLimit_;
+    bool compactMcp_ = false;
+    bool mcpOverLimit_ = false;
     std::set<std::string> deferredMcp_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told

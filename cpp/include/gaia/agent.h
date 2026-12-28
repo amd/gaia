@@ -178,11 +178,12 @@ public:
         const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
 
     /// Start the configured servers together. Bad entries throw before any start.
-    /// Returns failures. Servers still starting after the shared wait join at
-    /// the next turn once ready. This wait does not change tool call timeouts.
+    /// Required servers and headless runs wait for each server's own timeout.
+    /// Others still starting after the shared wait can join on the next turn.
     std::map<std::string, std::string> startMcpServers(
         const std::map<std::string, json>& servers,
-        std::chrono::milliseconds wait = std::chrono::seconds(3));
+        std::chrono::milliseconds wait = std::chrono::seconds(3),
+        const std::set<std::string>& required = {});
     std::vector<std::string> pendingMcpServers() const;
 
     /// Adopt completed starts on the agent thread before a tools-only request.
@@ -720,6 +721,8 @@ protected:
 
     /// Reapply launch-time decisions after a late server joins, before the next prompt.
     virtual void onMcpServersReady() {}
+    /// Show the same advice for a late failure as for a server that failed at launch.
+    virtual void onMcpServersFailed(const std::map<std::string, std::string>& failed);
     void updateMcpPrompt();
 
     /// Facts that change every turn (such as the clock), called once after
@@ -993,7 +996,8 @@ private:
     void dropMcpServerTools(const std::string& name);
     std::unique_ptr<detail::McpConnection> prepareMcpServer(const std::string& name, const json& config);
     std::map<std::string, std::string> runMcpStartup(
-        std::unique_ptr<detail::McpStartup> batch, std::chrono::milliseconds wait);
+        std::unique_ptr<detail::McpStartup> batch, std::chrono::milliseconds wait,
+        const std::set<std::string>& required = {});
     std::map<std::string, std::string> collectMcpServers(
         detail::McpStartup& batch, std::vector<std::string>& pendingPrefixes);
     bool registerMcpServer(detail::McpConnection& server, std::string& why);
@@ -1217,9 +1221,11 @@ private:
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;
 
     std::vector<std::unique_ptr<detail::McpStartup>> mcpStarts_;
-    std::vector<std::string> mcpStartupWarnings_;
+    std::vector<MCPWarning> mcpStartupWarnings_;
     std::string mcpPendingNotice_;
+    std::map<std::string, std::string> mcpLateFailures_;
     std::string mcpLargestServer_;
+    std::string mcpSizeWarned_;
 
     // MCP clients and their configs (configs stored for reconnect)
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;

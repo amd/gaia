@@ -617,29 +617,7 @@ Then restart `gaia chat --ui`.
 
 When a reply comes back empty, GAIA checks Lemonade Server before saying why. "The model returned an empty answer" means the server is fine: send the message again or pick another model. A message naming Lemonade means the server isn't responding (it says how to start it), it rejected GAIA's API key (check `LEMONADE_API_KEY`), or the model isn't loaded.
 
-Slow or timed-out replies can also come from your MCP server configuration. Misconfigured or unreachable MCP servers cause the agent to wait up to 10 seconds per server before responding.
-
-Check your config:
-
-```bash
-# macOS / Linux
-cat ~/.gaia/mcp_servers.json
-
-# Windows (PowerShell)
-Get-Content "$env:USERPROFILE\.gaia\mcp_servers.json"
-```
-
-If it contains servers you don't recognize or aren't running, either remove them or reset the file:
-
-```json
-{ "mcpServers": {} }
-```
-
-You can also manage MCP servers through the Agent UI settings panel or with the CLI:
-
-```bash
-gaia mcp status
-```
+GAIA starts your connectors together and waits up to three seconds for the group before continuing with the first message. If a connector is still starting, try it on a later message. If it fails, open **Settings → Connectors** and use **Check** on the named connector. You can turn it off there if you don't need it. [More about connector startup](/guides/agent-ui/extend#mcp-servers).
 
 </Accordion>
 

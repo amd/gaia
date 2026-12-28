@@ -388,7 +388,11 @@ TEST(AcpContract, SessionMcpServersBecomeMcpJsonEntries) {
     json headers = json::array();
     headers.push_back({{"name", "Authorization"}, {"value", "Bearer k"}});
     servers.push_back({{"type", "http"}, {"name", "open-webui"}, {"url", "http://127.0.0.1:9/mcp"}, {"headers", headers}});
+    servers[0]["timeout"] = 60;
+    servers[1]["timeout"] = 15;
     const json out = acpMcpServers(servers);
+    EXPECT_EQ(out["files"]["timeout"], 60);
+    EXPECT_EQ(out["open-webui"]["timeout"], 15);
     EXPECT_EQ(out["files"]["command"], "/bin/files");
     EXPECT_EQ(out["files"]["args"], json::array({"--stdio"}));
     EXPECT_EQ(out["files"]["env"]["TOKEN"], "t");

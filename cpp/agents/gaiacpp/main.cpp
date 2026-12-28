@@ -1614,7 +1614,7 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
                                  " has no \"mcpServers\" object naming the servers to connect");
     }
     std::map<std::string, gaia::json> specs;
-    std::set<std::string> optional;
+    std::set<std::string> required;
     for (auto& [name, server] : doc[key].items()) {
         if (!server.is_object()) continue;
         for (const char* flag : {"disabled", "optional"}) {
@@ -1628,22 +1628,19 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
         }
         if (server.value("disabled", false)) continue;
         // "optional" is this file's own word for "start without it"; the server never sees it.
-        if (server.value("optional", false)) optional.insert(name);
+        if (!server.value("optional", false)) required.insert(name);
         server.erase("optional");
         specs.emplace(name, std::move(server));
     }
     std::map<std::string, std::string> failed;
     try {
-        failed = agent.startMcpServers(specs);
+        failed = agent.startMcpServers(specs, std::chrono::seconds(3), required);
     } catch (const std::invalid_argument& e) {
         // A wrong entry stops the agent even when optional.
         throw std::runtime_error(std::string(e.what()) + " (MCP config " + path + ")");
     }
-    for (const auto& name : agent.pendingMcpServers()) {
-        if (specs.count(name) && !optional.count(name)) failed[name] = "Startup took longer than 3 seconds.";
-    }
     for (const auto& [name, why] : failed) {
-        if (!optional.count(name)) {
+        if (required.count(name)) {
             throw std::runtime_error("Could not connect MCP server '" + name + "' from " + path +
                                      ". " + why + " Fix or disable it, or mark it "
                                      "\"optional\": true to start without it, then retry.");
@@ -1795,6 +1792,14 @@ extern "C" void onStopGraceOver(int) { std::_Exit(143); }
 
 std::function<void(const gaia::json&)> writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false);
 
+// Tools/list and tools/call can finish connecting a server after startup.
+// Report those diagnostics without writing progress or chat output to the transport.
+class McpConsole final : public gaia::SilentConsole {
+public:
+    void printWarning(const std::string& message) override { std::cerr << "gaiacpp: warning: " << message << "\n"; }
+    void printError(const std::string& message) override { std::cerr << "gaiacpp: error: " << message << "\n"; }
+};
+
 // Tools only: the calling program brings its own model, so none is contacted.
 int runMcp(const Cli& cli) {
     // stdout is the transport; anything else printed goes to stderr.
@@ -1810,6 +1815,7 @@ int runMcp(const Cli& cli) {
     options.searchPatiencePerCall = true;
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
+    agent.setOutputHandler(std::make_unique<McpConsole>());
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
         if (!skip) {
             std::cerr << "[gaiacpp] denied " << tool
@@ -2060,10 +2066,9 @@ int runAcp(const Cli& cli) {
         connectMcpServers(*agent, settings, cli.noWeb);
         // The servers the client handed this session, such as the chat's own tools.
         const auto requested = request.mcpServers.get<std::map<std::string, gaia::json>>();
-        auto failed = agent->startMcpServers(requested);
-        for (const auto& name : agent->pendingMcpServers()) {
-            if (requested.count(name)) failed[name] = "Startup took longer than 3 seconds.";
-        }
+        std::set<std::string> required;
+        for (const auto& [name, _] : requested) required.insert(name);
+        auto failed = agent->startMcpServers(requested, std::chrono::seconds(3), required);
         for (auto& [name, why] : failed) {
             while (!why.empty() && (why.back() == '.' || std::isspace(static_cast<unsigned char>(why.back())))) {
                 why.pop_back();
