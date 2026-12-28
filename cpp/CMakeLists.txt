@@ -352,6 +352,7 @@ add_library(gaia_core
     src/shell_guard.cpp
     src/document_index.cpp
     src/pdf_text.cpp
+    src/html_text.cpp
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp

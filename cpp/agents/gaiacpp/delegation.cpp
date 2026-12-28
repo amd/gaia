@@ -21,11 +21,11 @@
 #include <gaia/security.h>
 #include <gaia/skill_overlay.h>
 #include <gaia/utf8.h>
-#include <gaia/web_tools.h>
 
 #include "gaia_agent.h"
-#include "prompt_learning.h"
+#include "html_text.h"
 #include "path_utils.h"
+#include "prompt_learning.h"
 #include "text_util.h"
 
 namespace gaia {
@@ -174,11 +174,6 @@ std::string unwrapQuote(const std::string& quote) {
     return q;
 }
 
-bool isHtmlPath(const std::string& path) {
-    const std::string ext = detail::lowerAscii(fs::u8path(path).extension().u8string());
-    return ext == ".html" || ext == ".htm" || ext == ".xhtml";
-}
-
 void stringsIn(const json& value, std::vector<std::string>& out) {
     if (value.is_string()) {
         out.push_back(value.get<std::string>());
@@ -325,7 +320,13 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         raw = decodeLegacyText(raw);
         std::string text = fold(raw);
         // A helper may quote a web page as it reads, without its tags and entities.
-        if (isHtmlPath(path)) text += "\x1f" + fold(WebTools::htmlToText(raw));
+        const auto ext = detail::lowerAscii(fs::u8path(path).extension().u8string());
+        if (ext == ".html" || ext == ".htm" || ext == ".xhtml") {
+            std::string title;
+            auto page = detail::htmlPageText(raw, ext == ".xhtml", &title);
+            if (!title.empty()) page.insert(0, "# " + title + "\n\n");
+            text += "\x1f" + fold(page);
+        }
         return texts.emplace(path, std::move(text)).first->second;
     };
 
@@ -666,7 +667,16 @@ json GaiaAgent::delegateTasks(const json& args) {
         } else {
             return refusal(where + " must be {\"task\": \"...\"} with the brief as text.");
         }
-        if (detail::trim(t.text).empty()) return refusal(where + " has no text. Say what the helper should find.");
+        const std::string brief = detail::trim(t.text);
+        if (brief.empty()) return refusal(where + " has no text. Say what the helper should find.");
+        // A bare word like "noop" costs a full helper run. Apply this heuristic only to ASCII
+        // letters. A complete Chinese or Japanese request can have no spaces at all.
+        const auto letter = [](unsigned char c) { return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'); };
+        if (t.paths.empty() && brief.size() < 20 && std::all_of(brief.begin(), brief.end(), letter)) {
+            return refusal(where + " (\"" + brief +
+                           "\") is not a brief. Say what the helper should find and list any files in \"paths\", "
+                           "or carry on without a helper.");
+        }
         tasks.push_back(std::move(t));
     }
 

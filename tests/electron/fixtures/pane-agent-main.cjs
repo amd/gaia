@@ -105,6 +105,11 @@ app.whenReady().then(async () => {
        <form onsubmit="p.textContent += ' ordered'; return false"><input aria-label="Coupon"><button>Place order</button></form>`
     );
   });
+  let slowVisits = 0;
+  const slowPort = await listen((_req, res) => {
+    slowVisits++;
+    setTimeout(() => res.setHeader("Content-Type", "text/html").end("<title>Slow</title>here at last"), 12_000);
+  });
   const unsavedPort = await listen((req, res) =>
     res.setHeader("Content-Type", "text/html").end(
       req.url === "/form"
@@ -246,6 +251,9 @@ app.whenReady().then(async () => {
     const batch = await turn(["browser_batch", { steps: [{ tool: step[0].slice(8), args: step[1] }] }]);
     risky[name] = { asked: (await turn(step)).asked, batch: batch.said.join() };
   }
+
+  // A new tab has no page to leave, so a slow first answer is only slow.
+  const slow = (await turn(["browser_open", { url: `http://127.0.0.1:${slowPort}/` }], ["browser_snapshot", {}])).said.at(-1);
   const long = {};
   for (const name of ["page", "box", "app", "one", "indented", "menu"]) {
     const top = await turn(["browser_open", { url: `http://127.0.0.1:${longPort}/${name}` }]);
@@ -254,6 +262,18 @@ app.whenReady().then(async () => {
     const up = await turn(...Array(9).fill(["browser_scroll", { direction: "up", pages: 7 }]));
     long[name] = { top: top.said.join(), down: down.said.join(), end: end.said.at(-1), up: up.said.at(-1) };
   }
+  // A page stuck in a script still lets the next one open, and that one works.
+  chat = "chat-pane-frozen";
+  pane.getHost().setView(chat, true);
+  await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?Keep` }]);
+  await pane.getHost().shownTab().view.webContents.executeJavaScript("setTimeout(() => { for (;;); }); 0");
+  orders = 0;
+  // Through the pane: gaiacpp would open this first address in a new tab.
+  await pane.getHost().agentNavigate(chat, null, `http://127.0.0.1:${shopPort}/?Jump`, [`http://127.0.0.1:${shopPort}`]);
+  const after = await turn(["browser_snapshot", {}]);
+  const jump = /(g\d+e\d+)\W+button\W+Late/.exec(after.said.join());
+  if (jump) await turn(["browser_click", { ref: jump[1] }]);
+  const frozen = { said: after.said.join(), orders };
   // A form that warns before it is left: GAIA stays, and opens the next address beside it.
   const form = `http://127.0.0.1:${unsavedPort}/form`;
   const tabs = () => pane.getHost().listTabs(chat).tabs.map((t) => `${t.active ? "*" : ""}${new URL(t.url).pathname}`);
@@ -269,7 +289,7 @@ app.whenReady().then(async () => {
   unsaved.stayed = tabs();
   unsaved.open = (await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/other` }])).said.join();
   unsaved.tabs = tabs();
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, riskyPort, refused, opened, chosen, acted, followed, risky, long, unsaved })}`);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, riskyPort, refused, opened, chosen, acted, followed, risky, long, unsaved, frozen, slow, slowVisits })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {
