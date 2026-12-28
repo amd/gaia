@@ -96,7 +96,7 @@ def test_coder_metrics_only_keep_known_counts():
         cached_tokens=123,
         peak_context_tokens=456,
         tool_calls=[
-            dict(name="file_read", args="private-001"),
+            dict(name="file_read", wall_s=0.002, args="private-001"),
             dict(name="file_read", args="private-002"),
             dict(name="file_write", args="private-003"),
             dict(name="private-004"),
@@ -107,6 +107,11 @@ def test_coder_metrics_only_keep_known_counts():
     coder._read_result(result, subprocess.CompletedProcess([], 0, json.dumps(record)))
     assert (result.cached_tokens, result.peak_context_tokens) == (123, 456)
     assert result.tool_counts == {"file_read": 2, "file_write": 1}
+    assert result.tool_seconds == {"file_read": 0.002, "file_write": 0.0}
+    record.update(is_error=True, error_kind="private-failure", llm_retries=3)
+    coder._read_result(result, subprocess.CompletedProcess([], 1, json.dumps(record)))
+    assert result.failure_kind == "task_failed"
+    assert result.llm_retries == 3
     assert "private" not in repr(result)
 
 

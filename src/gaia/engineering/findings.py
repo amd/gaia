@@ -78,6 +78,7 @@ AREAS = {
 }
 
 SYMPTOMS = {
+    "disclosure": "A diagnostic repeated private input. Use a synthetic marker and ensure errors omit the value while retaining recovery instructions.",
     "failed": "A tool reported failure. Exercise an unavailable item followed by a valid item and check recovery.",
     "timeout": "A request timed out. Use a stalled fake and check bounded cancellation and retry.",
     "slow": "A step was slow even after excluding approval time. Check redundant work with an invocation counter.",
@@ -92,7 +93,7 @@ SYMPTOMS = {
 # Keyword matches select constants. They never supply values to a template.
 _AREA_WORDS = (
     ("activity", r"activity|tool card|tool (?:row|history)|step history"),
-    ("developer", r"developer|dev mode|developer_mode"),
+    ("developer", r"developer|dev mode|developer_mode|gaia_developer_mode"),
     (
         "interface",
         r"layout|screen|window|mobile|interface|ui|ux|button|sidebar|composer|overflow|wrap|clipp\w*",
@@ -112,6 +113,12 @@ _AREA_WORDS = (
     ("response", r"response|answers?|stream\w*|provider|assistant|agent"),
 )
 _SYMPTOM_WORDS = (
+    (
+        "disclosure",
+        r"leak\w*|disclos\w*|expos\w*|redact\w*|echo\w*|"
+        r"(?:print\w*|reveal\w*|show\w*|display\w*|includ\w*|log\w*)\b.{0,60}"
+        r"\b(?:input|value|secret|credential\w*|key|personal|private|address)",
+    ),
     ("duplicate", r"duplicat\w*|twice|dedup\w*|repeat(?:s|ed)?"),
     ("layout", r"clipp\w*|overflow\w*|overlap\w*|cut off|wrap\w*|offscreen|cropp\w*"),
     ("empty", r"empty|no results?|nothing"),
@@ -166,6 +173,13 @@ class Finding:
         return cls(area, symptom)
 
     def task(self) -> str:
+        if self.code == "developer/disclosure":
+            return (
+                "Developer settings. Check env_override in src/gaia/developer_mode.py. "
+                "Use a synthetic invalid GAIA_DEVELOPER_MODE value named marker. The error must reject it "
+                "without echoing the value and must still explain how to select 1, 0 or unset. "
+                "If already correct, make no change. Otherwise add a small standalone Python regression."
+            )
         return (
             f"{AREAS[self.area][0]}. {SYMPTOMS[self.symptom]} {AREAS[self.area][1]} "
             "Find a specific defect that explains this behavior before editing. If the reproduction "

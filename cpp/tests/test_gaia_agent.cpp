@@ -8344,6 +8344,38 @@ TEST(GaiaAgentTest, DynamicToolsAreReadForEachNewSessionAndKeepFeatureGates) {
     EXPECT_TRUE(explicitOn.toolRegistry().isEnabled("generate_image"));
 }
 
+TEST(GaiaAgentTest, EngineeringToolsVisibleOnlyOnEligibleDynamicChats) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Done."), 2);
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS"), developer("GAIA_DEVELOPER_MODE"),
+                          python("GAIA_ENGINEERING_PYTHON");
+    mode.set("1");
+    developer.set("1");
+    python.set(fs::absolute(w.path / "unused").u8string());
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.modelId = "fireworks.deepseek-v4p1-flash-1214";
+    auto options = optionsFor(w);
+    options.desktop = true;
+    options.webOff = false;
+    options.unattended = false;
+    options.memory = false;
+    GaiaAgent enabled(cfg, options);
+    enabled.processQuery("Fix this issue in GAIA. The sidebar is clipped.");
+    const auto request = json::parse(mock.receivedBodies().back());
+    const auto tools = toolNamesIn(request);
+    for (const auto* name : {"start_gaia_fix", "gaia_fix_status", "start_gaia_self_test", "engineering_status"}) {
+        EXPECT_TRUE(has(tools, name)) << name;
+    }
+    developer.set("0");
+    GaiaAgent disabled(cfg, options);
+    disabled.processQuery("Fix this issue in GAIA. The sidebar is clipped.");
+    const auto ordinary = toolNamesIn(json::parse(mock.receivedBodies().back()));
+    EXPECT_FALSE(has(ordinary, "start_gaia_fix"));
+    EXPECT_TRUE(has(ordinary, "file_read"));
+}
+
 TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) {
     Workdir w;
     bench::MockLlmServer mock;

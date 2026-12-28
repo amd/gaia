@@ -104,6 +104,7 @@ class Repairs:
                 revision = candidate.tree
             except (OSError, RuntimeError, ValueError):
                 result.exit_code = 1
+                result.failure_kind = "source_or_privacy"
                 result.answer = "Candidate failed source or privacy checks. Review the worktree locally."
                 record["error"] = result.answer
         result.attempts = 2 if previous_tree else 1
@@ -125,6 +126,12 @@ class Repairs:
             tool_counts=dict(
                 Counter(record.get("tool_counts", {})) + Counter(result.tool_counts)
             ),
+            tool_seconds=dict(
+                Counter(record.get("tool_seconds", {})) + Counter(result.tool_seconds)
+            ),
+            llm_retries=record.get("llm_retries", 0) + result.llm_retries,
+            rate_limited=record.get("rate_limited", False) or result.rate_limited,
+            failure_kind=result.failure_kind,
             timed_out=result.timed_out,
             committed=result.committed,
         )
@@ -214,7 +221,7 @@ class Repairs:
                     record,
                     finding.task(),
                     model=model,
-                    time_limit_s=120 if automatic else coder.DEFAULT_TIME_LIMIT_S,
+                    time_limit_s=120 if automatic else 180,
                     run_tests=run_tests and chosen == coder.GAIA,
                 )
             except Exception:

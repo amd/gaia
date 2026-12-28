@@ -139,6 +139,10 @@ def trial(repo, task, explicit: bool):
             cached_tokens=job["cached_tokens"],
             peak_context_tokens=job["peak_context_tokens"],
             tool_counts=job["tool_counts"],
+            tool_seconds=job["tool_seconds"],
+            llm_retries=job["llm_retries"],
+            rate_limited=job["rate_limited"],
+            failure_kind=job["failure_kind"],
             checks=job.get("checks", []),
             passed=False,
         )

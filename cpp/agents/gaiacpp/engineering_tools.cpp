@@ -5,11 +5,13 @@
 
 #include "python_service.h"
 #include "text_util.h"
+#include <gaia/file_tools.h>
 #include <gaia/utf8.h>
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <memory>
+#include <regex>
 
 namespace gaia {
 
@@ -36,6 +38,35 @@ bool repairFileRequest(const std::string& tool, const json& args) {
         }
     }
     return true;
+}
+
+// An exact relative path in a generic glob walks every directory in GAIA.
+// Use the single-file reader for a known path. Keep normal glob semantics for
+// basename searches and an explicit incomplete result for expensive searches.
+ToolInfo repairFileSearch() {
+    namespace fs = std::filesystem;
+    ToolInfo info = FileIOTools::fileSearch(std::chrono::seconds(3));
+    info.description = "Search a single file with pattern='src/gaia/example.py' and a literal content_pattern. "
+                       "For discovery, narrow path to a directory and use a filename glob. Broad searches time out.";
+    info.callback = [search = info.callback](const json& args) -> json {
+        if (!repairFileRequest("file_search", args))
+            return json{{"error", "Use relative paths within this worktree."}};
+        const std::string pattern = args.value("pattern", "");
+        if (pattern.find_first_of("/\\") == std::string::npos ||
+            pattern.find_first_of("*?[") != std::string::npos) return search(args);
+        const auto relative = fs::u8path(args.value("path", ".")) / fs::u8path(pattern);
+        std::error_code ec;
+        const auto root = fs::current_path(ec);
+        if (ec) return json{{"error", "Cannot resolve this worktree."}};
+        const auto file = (root / relative).lexically_normal();
+        const auto real = fs::weakly_canonical(file, ec);
+        if (ec || real != file || !repairFileRequest("file_search", {{"path", relative.generic_u8string()}}))
+            return json{{"error", "Use a regular file within this worktree."}};
+        json request = args;
+        request["pattern"] = file.generic_u8string();
+        return search(request);
+    };
+    return info;
 }
 
 // File tools return absolute paths, including in failure messages. Keep the local profile out of requests.
@@ -81,6 +112,18 @@ void compactRepairResult(const std::string& tool, const json& args, json& result
     }
     result["truncated"] = true;
     result["next_start_line"] = first + 1 + std::count(source.begin(), source.end(), '\n');
+}
+
+// Route explicit requests about GAIA itself away from the person's general
+// shell, inbox and file tools. Ordinary coding tasks keep their usual tools.
+bool requestsGaiaRepair(const std::string& text) {
+    if (text.size() > 8192) return false;
+    static const std::regex discussion(
+        R"(\b(?:how (?:do|can|could|should|would)|(?:don't|do not|never)\s+(?:fix|repair|edit|modify)|no changes|without editing)\b)");
+    static const std::regex request(
+        R"(\b(?:fix|repair|improve|debug|patch)\s+(?:(?:this|the|that|a|an)\s+)?(?:(?:bug|issue|problem|error|crash|defect)\s+(?:in|with|on)\s+)?(?:gaia(?:'s)?|yourself)\b)");
+    const auto lowered = detail::lowerAscii(text);
+    return std::regex_search(lowered, request) && !std::regex_search(lowered, discussion);
 }
 
 bool developerModel(std::string model) {

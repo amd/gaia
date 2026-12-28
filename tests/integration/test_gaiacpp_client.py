@@ -435,6 +435,11 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "the scripted repair file",
+        "tool_calls": [{"name": "file_read", "arguments": {"path": "sample.txt"}}],
+        "then": "Checked permission.",
+    },
+    {
         "when": "try the developer self tests",
         "tool_calls": [
             {
@@ -3398,6 +3403,37 @@ def test_native_engineering_self_tests_require_permission_in_full_access(
     assert "Fireworks" in asked[0]["summary"] and "Chromium" in asked[0]["summary"]
     assert not asked[0].get("always_scope")
     assert not (root / "self-tests").exists() and not (root / "cache").exists()
+
+
+@pytest.mark.parametrize(
+    "request_text,blocked",
+    [
+        ("Fix this bug in GAIA. See the scripted repair file.", True),
+        ("GAIA, fix this bug in my project. Read the scripted repair file.", False),
+    ],
+)
+def test_native_engineering_keeps_a_self_repair_out_of_personal_files(
+    pc, service_python, request_text, blocked
+):
+    from gaia import developer_mode
+
+    work, common = pc
+    (work / "sample.txt").write_text("synthetic-sensitive-4272")
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory", "--full-access"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_DYNAMIC_TOOLS="1",
+        GAIA_ENGINEERING_PYTHON=service_python,
+    )
+    with Session(**common) as agent:
+        answer = agent.ask(request_text, timeout=90)
+    assert answer.ok
+    results = [e["data"] for e in answer.events if e["type"] == "tool_result"]
+    assert results
+    assert ("synthetic-sensitive-4272" not in str(results)) is blocked
+    if blocked:
+        assert "start_gaia_fix" in str(results)
 
 
 def test_native_engineering_uses_only_the_previous_failure_category(

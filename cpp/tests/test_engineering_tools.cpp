@@ -235,6 +235,35 @@ TEST(EngineeringTools, RepairPagesHaveExactContinuationAndFullFileHash) {
     EXPECT_FALSE(page.contains("truncated"));
 }
 
+TEST(EngineeringTools, ExplicitRepairRequestsUseTheManagedHost) {
+    EXPECT_TRUE(requestsGaiaRepair("Please fix this bug in GAIA, it clipped the label."));
+    EXPECT_TRUE(requestsGaiaRepair("Please repair GAIA's sidebar."));
+    EXPECT_TRUE(requestsGaiaRepair("Fix yourself after that timeout"));
+    EXPECT_TRUE(requestsGaiaRepair("Fix this issue in GAIA, don't push."));
+    EXPECT_FALSE(requestsGaiaRepair("GAIA, fix this bug in my script"));
+    EXPECT_FALSE(requestsGaiaRepair("Please fix gaiax in this folder"));
+    EXPECT_FALSE(requestsGaiaRepair("How can I fix GAIA?"));
+    EXPECT_FALSE(requestsGaiaRepair("Do not fix GAIA, explain this."));
+    EXPECT_FALSE(requestsGaiaRepair("Show my inbox and list issues"));
+}
+
+TEST(EngineeringTools, RepairSearchOpensOneExactRelativeFile) {
+    namespace fs = std::filesystem;
+    const auto dir = fs::path("repair-search-" + std::to_string(std::random_device{}()));
+    ASSERT_TRUE(fs::create_directory(dir));
+    std::ofstream(dir / "only.cpp") << "first\nfind this symbol\n";
+    const auto search = repairFileSearch().callback;
+    const auto result = search({{"pattern", (dir / "only.cpp").generic_u8string()},
+                                {"content_pattern", "symbol"}});
+    EXPECT_EQ(result.at("total"), 1);
+    EXPECT_EQ(result.at("matches").at(0).at("line"), 2);
+    EXPECT_EQ(fs::u8path(result.at("searched").get<std::string>()).filename(), "only.cpp");
+    EXPECT_TRUE(search({{"path", dir.u8string()}, {"pattern", "../outside.cpp"}}).contains("error"));
+    EXPECT_TRUE(search({{"path", dir.u8string()}, {"pattern", ".git/config"}}).contains("error"));
+    EXPECT_TRUE(fs::remove(dir / "only.cpp"));
+    EXPECT_TRUE(fs::remove(dir));
+}
+
 TEST(EngineeringTools, RepairSearchKeepsTotalAndHonorsExplicitLimits) {
     json results{{"matches", std::vector<int>(50, 1)}, {"total", 123}};
     compactRepairResult("file_search", {{"max_results", 50}}, results);

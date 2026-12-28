@@ -9,8 +9,10 @@
 namespace gaia {
 
 bool developerModel(std::string model);
+bool requestsGaiaRepair(const std::string& text);
 std::string engineeringModelId(const std::string& model, const std::string& baseUrl);
 bool repairFileRequest(const std::string& tool, const json& args);
+ToolInfo repairFileSearch();
 void makeRepairPathsRelative(json& result, const std::string& root);
 void compactRepairResult(const std::string& tool, const json& args, json& result);
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled);

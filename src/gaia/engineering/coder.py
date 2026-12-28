@@ -59,6 +59,10 @@ class FixResult:
     cached_tokens: int = 0
     peak_context_tokens: int = 0
     tool_counts: dict[str, int] = field(default_factory=dict)
+    tool_seconds: dict[str, float] = field(default_factory=dict)
+    llm_retries: int = 0
+    rate_limited: bool = False
+    failure_kind: str = ""
     attempts: int = 1
     verification: Optional[dict] = None
     timed_out: bool = False
@@ -153,6 +157,8 @@ def brief(problem: str) -> str:
         "For C++ extend an existing cpp/tests/test_*.cpp suite. For UI add a .test.tsx regression. "
         "For a small change aim for 2 reads and 2 edits. Avoid unrelated exploration. "
         "Check assertions and literal error messages against the implementation before finishing. "
+        "For invalid input tests, use marker = 'invalid-example'. Do not introduce credential-like "
+        "assignments, email addresses, URLs, machine paths or tokens even in sample code. "
         "Never echo malformed settings, secrets, private text or local paths. "
         "Leave edits uncommitted. The host will independently run tests. Reply in at most 60 words."
     )
@@ -180,6 +186,8 @@ def gaia_command(model: str, time_limit_s: int) -> List[str]:
         "--quiet",
         "--effort",
         "low",
+        "--max-steps",
+        "36",
         "--time-limit",
         str(time_limit_s),
     ]
@@ -241,6 +249,7 @@ def _read_result(result: FixResult, proc: subprocess.CompletedProcess) -> None:
         record = None
     if not isinstance(record, dict) or not isinstance(record.get("result"), str):
         result.exit_code = result.exit_code or 1
+        result.failure_kind = "invalid_result"
         result.answer = "The coder did not return a result. Check the installed version and provider."
         return
     result.answer = record["result"]
@@ -258,6 +267,19 @@ def _read_result(result: FixResult, proc: subprocess.CompletedProcess) -> None:
         result.output_tokens = int(record.get("output_tokens", 0))
         result.cached_tokens = int(record.get("cached_tokens", 0))
         result.peak_context_tokens = int(record.get("peak_context_tokens", 0))
+        result.llm_retries = int(record.get("llm_retries", 0))
+        result.rate_limited = bool(record.get("rate_limited", False))
+        if result.exit_code:
+            kind = record.get("error_kind")
+            known = (
+                "model_missing",
+                "model_unreachable",
+                "limit",
+                "refused",
+                "cancelled",
+                "auth",
+            )
+            result.failure_kind = kind if kind in known else "task_failed"
         # Never retain model-supplied tool names, arguments or paths.
         calls = record.get("tool_calls", [])
         if isinstance(calls, list):
@@ -268,11 +290,14 @@ def _read_result(result: FixResult, proc: subprocess.CompletedProcess) -> None:
                 "file_write",
                 "list_files",
             ):
-                count = sum(
-                    isinstance(c, dict) and c.get("name") == name for c in calls
-                )
-                if count:
-                    result.tool_counts[name] = count
+                known_calls = [
+                    c for c in calls if isinstance(c, dict) and c.get("name") == name
+                ]
+                if known_calls:
+                    result.tool_counts[name] = len(known_calls)
+                    result.tool_seconds[name] = round(
+                        sum(float(c.get("wall_s", 0)) for c in known_calls), 3
+                    )
 
 
 def changed_files(worktree: Path, base: str) -> List[str]:
@@ -442,6 +467,7 @@ def start_fix(
             )
     except subprocess.TimeoutExpired:
         result.exit_code, result.timed_out = 1, True
+        result.failure_kind = "timeout"
         result.answer = f"The coder did not finish within {time_limit_s}s."
     except OSError as exc:
         raise CoderError(
@@ -453,6 +479,9 @@ def start_fix(
     result.committed = _git(worktree, "rev-parse", "HEAD") != result.base_commit
     if not result.changed_files or result.committed:
         result.exit_code = result.exit_code or 1
+        result.failure_kind = result.failure_kind or (
+            "history_changed" if result.committed else "no_changes"
+        )
     return result
 
 
