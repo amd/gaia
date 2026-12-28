@@ -33,21 +33,34 @@ export function sameTitleTimes(sessions: Session[], today: Date, t: Translate): 
     const byTitle = new Map<string, Session[]>();
     for (const s of sessions) {
         const title = s.title.trim().toLowerCase();
-        byTitle.set(title, [...(byTitle.get(title) ?? []), s]);
+        const group = byTitle.get(title);
+        if (group) group.push(s);
+        else byTitle.set(title, [s]);
     }
     const out = new Map<string, string>();
     const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+    // Construct each formatter only when needed, once for the entire list.
+    const formats = new Map<Intl.DateTimeFormatOptions, Intl.DateTimeFormat>();
+    const seconds = { ...CLOCK, second: '2-digit' as const };
+    const earlier = [DATE, { ...DATE, ...CLOCK }, { ...DATE, ...seconds }];
     for (const twins of byTitle.values()) {
         if (twins.length < 2) continue;
-        const forms = [0, 1, 2].map((detail) => twins.map((s) => {
-            const at = new Date(s.updated_at);
-            if (Number.isNaN(at.getTime())) return '';
-            const clock = detail === 2 ? { ...CLOCK, second: '2-digit' as const } : CLOCK;
-            const parts = at.getTime() >= midnight ? clock : detail === 0 ? DATE : { ...DATE, ...clock };
-            return new Intl.DateTimeFormat(dateLocale(t), parts).format(at);
-        }));
-        const labels = forms.find((f) => new Set(f).size === twins.length) ?? forms[2];
-        twins.forEach((s, i) => { if (labels[i]) out.set(s.id, labels[i]); });
+        const times = twins.map(s => Date.parse(s.updated_at));
+        for (let detail = 0; detail < 3; detail++) {
+            const labels = times.map(at => {
+                if (Number.isNaN(at)) return '';
+                const parts = at < midnight ? earlier[detail] : detail === 2 ? seconds : CLOCK;
+                let format = formats.get(parts);
+                if (!format) {
+                    format = new Intl.DateTimeFormat(dateLocale(t), parts);
+                    formats.set(parts, format);
+                }
+                return format.format(at);
+            });
+            if (detail < 2 && new Set(labels).size !== labels.length) continue;
+            twins.forEach((s, i) => { if (labels[i]) out.set(s.id, labels[i]); });
+            break;
+        }
     }
     return out;
 }
