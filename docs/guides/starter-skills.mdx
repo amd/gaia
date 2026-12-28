@@ -660,11 +660,14 @@ reference of its own.
   folder that is deleted when the check ends. That is what the
   `program:run:soffice` and `scratch:write` permissions declare.
 
-  Without LibreOffice the same checks run on the formulas as written. Nothing
-  is computed, so a finding that depends on a value (a division by an empty
-  cell, arithmetic on text) is a warning, not an error. The result has no
-  computed values. Its `next` field tells the agent to compute the figures it
-  reports with pandas and to say the formulas were not recalculated.
+  If LibreOffice cannot recalculate the workbook, GAIA checks the formulas
+  as written and flags any saved Excel errors. A possible problem that
+  depends on a formula result appears as a warning. GAIA withholds saved totals,
+  which can be out of date. A new budget can even store a temporary zero
+  for every line. The `next` field tells the agent to use the original
+  inputs, such as quantity and price, to calculate the figures with pandas.
+  The agent should say which figures it verified and explain that it could
+  not recalculate the workbook itself.
 
   The tool refuses a workbook over 50 MB or 500,000 cells and says to check a
   smaller summary workbook.

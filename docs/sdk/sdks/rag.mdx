@@ -80,8 +80,33 @@ Indexing a Word file cached by
 an older reader refreshes its text in a new session.
 
 Line breaks inside Excel cells become spaces so each row stays on one line.
-In a new session, the first time you index a workbook that an older reader
-cached, the SDK reads it again to refresh the saved text.
+In a new session, the first time you index a workbook, Word document,
+or presentation that an older reader cached, the SDK reads it again to
+refresh the saved text.
+
+For a PDF saved before the page-number fix, the SDK first checks for missing
+page entries or content. A healthy document keeps its saved text and image
+descriptions. If the vision model goes offline or misses a picture, index
+the PDF again when the model is available. On a healthy PDF, descriptions
+recovered on separate attempts can be kept together. A damaged PDF keeps
+its old searchable text until the reader can repair the page numbers.
+
+After three attempts that read some pictures but miss others, opening the
+same saved PDF no longer sends its pictures to the model. An outage that
+yields no image text leaves all remaining retries available. If the model
+answers for every picture and finds no words, the read is complete. Opening
+the file again uses the saved text. The limit follows the saved file across
+sessions. The index result still tells you about unread images.
+
+If the reader cannot repair the document itself, the SDK also keeps the
+old text without repeating the repair. Page numbers in that copy may be
+inaccurate. To try again after either limit, index a fresh export of the PDF.
+
+A damaged page in a PDF doesn't stop the rest from being indexed.
+`index_document` then returns `damaged_pages` (a list of page numbers) and
+`damaged_pages_note`, a sentence naming them. Other pages keep their numbers. A
+PDF with a damaged page and no readable text fails with `pdf_status:
+"corrupted"`.
 
 Images are indexed by the text the vision model (`RAGConfig.vlm_model`) reads
 from them. If that model isn't available on Lemonade, or `use_vlm=False`,

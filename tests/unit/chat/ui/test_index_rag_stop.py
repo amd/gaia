@@ -90,3 +90,21 @@ def test_a_stop_during_the_last_document_reports_all_loaded():
     assert agent.rag.loaded == paths
     assert handler.events[-1]["success"] is True
     assert "Stopped" not in handler.events[-1]["summary"]
+
+
+def test_a_loaded_document_with_damaged_pages_names_them():
+    note = "Page 2 is damaged and couldn't be read."
+    handler = _Handler()
+    agent = _Agent(_Rag(handler, stop_after=None))
+    agent.rag.index_document = lambda path: {
+        "num_chunks": 1,
+        "damaged_pages": [2],
+        "damaged_pages_note": note,
+    }
+
+    _index_rag_with_progress(agent, ["/docs/q3.pdf"], handler)
+
+    warnings = [e["message"] for e in handler.events if e.get("status") == "warning"]
+    assert warnings == [f"q3.pdf: {note}"]
+    assert note in handler.events[-1]["summary"]
+    assert handler.events[-1]["success"] is True

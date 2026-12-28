@@ -16,7 +16,11 @@ import pytest
 
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import _TOOL_REGISTRY
-from gaia.agents.tools.rag_tools import RAGToolsMixin, _match_indexed_files
+from gaia.agents.tools.rag_tools import (
+    RAGToolsMixin,
+    _match_indexed_files,
+    damaged_documents_note,
+)
 
 Q3 = "/docs/finance/q3_report.pdf"
 REPORT = "/docs/finance/report.pdf"
@@ -403,3 +407,93 @@ class TestIndexDocumentRereadsUnreadImages:
 
         assert calls == []
         assert result["already_indexed"]
+
+
+class TestDamagedPages:
+    """The agent hears which pages of a PDF could not be read."""
+
+    def _host(self, tmp_path, indexed=True):
+        doc = tmp_path / "q3.pdf"
+        doc.write_bytes(b"%PDF-1.4")
+        path = os.path.realpath(doc)
+        rag = _fake_rag({path} if indexed else set())
+        rag.freshness.return_value = "current"
+        rag.is_current.return_value = True
+        rag.unread_images_readable.return_value = False
+        rag.full_by.return_value = None
+        rag.chunk_to_file = {0: path}
+        rag.file_to_chunk_indices = {path: [0]}
+        rag._retrieve_chunks.return_value = (["chunk text"], [0.9])
+        rag.file_metadata = {path: {"damaged_pages": [2, 3, 7]}}
+        host = _make_host(rag)
+        host.indexed_files = {path} if indexed else set()
+        host.current_session = None
+        host.rebuild_system_prompt = MagicMock()
+        return path, rag
+
+    def test_the_index_reply_names_them(self, tmp_path):
+        path, _ = self._host(tmp_path, indexed=False)
+        note = "Pages 2-3, 7 are damaged and couldn't be read."
+
+        def index_file(_rag, _path, **_kwargs):
+            return {
+                "success": True,
+                "file_name": "q3.pdf",
+                "damaged_pages": [2, 3, 7],
+                "damaged_pages_note": note,
+            }, None
+
+        with patch("gaia.agents.tools.rag_tools._index_within_budget", index_file):
+            result = _tool("index_document")(file_path=path)
+
+        assert result["status"] == "success"
+        assert result["damaged_pages"] == "2-3, 7"
+        assert result["message"] == (
+            f"Successfully indexed: q3.pdf. {note} Tell the user."
+        )
+
+    def test_an_already_indexed_file_still_names_them(self, tmp_path):
+        path, _ = self._host(tmp_path)
+
+        result = _tool("index_document")(file_path=path)
+
+        assert result["already_indexed"]
+        assert result["damaged_pages"] == "2-3, 7"
+        assert "Pages 2-3, 7 are damaged" in result["message"]
+
+    @pytest.mark.parametrize(
+        "tool_name, arguments",
+        [
+            ("query_documents", {"query": "chunk"}),
+            ("query_specific_file", {"file_path": "q3.pdf", "query": "chunk"}),
+            ("search_indexed_chunks", {"pattern": "chunk"}),
+            ("search_indexed_chunks", {"pattern": "not in the text"}),
+        ],
+    )
+    def test_a_search_names_them(self, tmp_path, tool_name, arguments):
+        self._host(tmp_path)
+
+        result = _tool(tool_name)(**arguments)
+
+        assert result["status"] == "success", result
+        assert result["damaged_pages"] == {"q3.pdf": "2-3, 7"}
+        assert "q3.pdf: 2-3, 7" in result["instruction"]
+
+    def test_a_search_of_undamaged_files_says_nothing(self, tmp_path):
+        path, rag = self._host(tmp_path)
+        rag.file_metadata = {path: {}}
+
+        result = _tool("query_specific_file")(file_path="q3.pdf", query="chunk")
+
+        assert result["status"] == "success", result
+        assert "damaged_pages" not in result
+        assert "amaged pages" not in result["instruction"]
+
+    def test_many_damaged_documents_are_counted_not_all_named(self):
+        damaged = {f"r{n:02d}.pdf": "1" for n in range(12)}
+
+        note = damaged_documents_note(damaged)
+
+        assert "r09.pdf: 1" in note
+        assert "r10.pdf" not in note
+        assert "and 2 more documents" in note
