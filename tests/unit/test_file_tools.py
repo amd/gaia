@@ -1554,14 +1554,15 @@ class TestDataSummaryTotalsPerGroup:
         tools, safe_dir, _ = sandboxed_read_tools
         book = openpyxl.Workbook()
         for row in (
-            ["paid", "amount"],
-            [True, 100],
-            [False, 30],
-            [False, 5],
-            [None, 7],
+            ["paid", "amount", "batch"],
+            [True, 100, 0],
+            [False, 30, "west"],
+            [False, 5, "east"],
+            [None, 7, None],
         ):
             book.active.append(row)
         book.save(safe_dir / "bills.xlsx")
+        book.close()
 
         result = tools["analyze_data_file"](str(safe_dir / "bills.xlsx"))
 
@@ -1570,6 +1571,32 @@ class TestDataSummaryTotalsPerGroup:
             "False": {"amount": 35.0},
             "(empty)": {"amount": 7.0},
         }
+        assert result["per_group_totals"]["batch"]["0"] == {"amount": 100.0}
+        assert result["per_group_totals"]["batch"]["(empty)"] == {"amount": 7.0}
+
+        grouped = tools["analyze_data_file"](
+            str(safe_dir / "bills.xlsx"), group_by="paid"
+        )
+        assert {
+            row["paid"]: row["amount_total"] for row in grouped["group_by_results"]
+        } == {
+            key: entry["amount"]
+            for key, entry in result["per_group_totals"]["paid"].items()
+        }
+
+    def test_no_saved_numbers_do_not_add_up_to_zero(self, sandboxed_read_tools):
+        tools, safe_dir, _ = sandboxed_read_tools
+        data = safe_dir / "totals.csv"
+        data.write_text(
+            "region,revenue,units\nEast,10,1\nEast,,2\nWest,,0\nSouth,0,\n",
+            encoding="utf-8",
+        )
+
+        groups = tools["analyze_data_file"](str(data))["per_group_totals"]["region"]
+
+        assert groups["East"] == {"revenue": 10.0, "units": 3.0}
+        assert groups["West"] == {"revenue": None, "units": 0.0}
+        assert groups["South"] == {"revenue": 0.0, "units": None}
 
     def test_a_wide_table_names_the_columns_to_group_by(self, sandboxed_read_tools):
         tools, safe_dir, _ = sandboxed_read_tools

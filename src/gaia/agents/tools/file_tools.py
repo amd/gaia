@@ -65,6 +65,7 @@ from gaia.agents.tools.text_files import (
     text_encoding,
 )
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
+from gaia.credential_shapes import holds_credentials
 from gaia.filesystem.name_match import fold_name, strip_accents
 from gaia.logger import get_logger
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
@@ -2610,6 +2611,11 @@ def _read_tabular_file(
 _MAX_GROUP_TOTALS = 60
 
 
+def _group_label(cell: Any) -> str:
+    """Use the same label in the first summary and in an explicit group request."""
+    return ("" if cell is None else str(cell).strip()) or "(empty)"
+
+
 def _per_group_totals(
     rows: List[Dict[str, Any]],
     groupable: List[str],
@@ -2628,16 +2634,26 @@ def _per_group_totals(
         if cells > room:
             left_out.append(col)
             continue
-        room -= cells
         sums: Dict[str, Dict[str, float]] = {}
         for row in rows:
-            cell = row.get(col)
-            key = ("" if cell is None else str(cell).strip()) or "(empty)"
-            group = sums.setdefault(key, dict.fromkeys(numeric, 0.0))
+            key = _group_label(row.get(col))
+            group = sums.setdefault(key, {})
             for name in numeric:
-                group[name] += _read_number(row.get(name)) or 0.0
+                value = _read_number(row.get(name))
+                if value is not None:
+                    group[name] = group.get(name, 0.0) + value
+        # File redaction covers values, not dictionary keys. Use explicit grouping
+        # for sensitive labels so they stay values and masking cannot merge groups.
+        if any(holds_credentials(label) for label in sums):
+            left_out.append(col)
+            continue
+        room -= cells
+        # A column with no numbers in this group has no total. A recorded zero counts.
         totals[col] = {
-            key: {name: round(value, 2) for name, value in group.items()}
+            key: {
+                name: round(group[name], 2) if name in group else None
+                for name in numeric
+            }
             for key, group in sums.items()
         }
     return totals, left_out
@@ -3425,7 +3441,7 @@ def analyze_tabular_file(
             group_sums: Dict[str, Dict[str, float]] = {}
             group_counts: Dict[str, int] = {}
             for row in rows:
-                key = str(row.get(group_by, "")).strip() or "(empty)"
+                key = _group_label(row.get(group_by))
                 if key not in group_sums:
                     group_sums[key] = {c: 0.0 for c in numeric_agg_cols}
                     group_counts[key] = 0
