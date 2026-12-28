@@ -46,6 +46,7 @@ def regression(finding: Finding, scenes=()) -> str:
     }
     signals = {
         "heading": "The center of #developer-mode-title is off screen or covered after scrolling it into view.",
+        "composer": "At the bottom of .messages-scroll the last reply must end above the visible .composer.",
         "layout": "A visible control or message extends past the viewport or cuts off its text.",
         "keyboard": "Tab left focus on the page body.",
         "theme": "The dominant screenshot background does not match the selected theme.",

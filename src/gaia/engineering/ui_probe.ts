@@ -66,7 +66,23 @@ for (const scene of ['chat', 'phone', 'developer'] as const) {
             await page.getByRole('textbox').first().focus();
         }
         await page.evaluate(() => document.fonts.ready);
-        const geometry = await page.evaluate(() => {
+        // A short screen can still be following the reply when the heading
+        // appears. Assess the same end of the conversation in both themes.
+        if (scene !== 'developer') {
+            await page.locator('.messages-scroll').evaluate(list => {
+                list.scrollTo({ top: list.scrollHeight, behavior: 'instant' });
+            });
+        }
+        const { composerIssue, ...geometry } = await page.evaluate(isChat => {
+            let composerIssue = false;
+            if (isChat) {
+                const list = document.querySelector('.messages-scroll')!.getBoundingClientRect();
+                const replies = document.querySelectorAll('.msg-assistant');
+                const reply = replies[replies.length - 1]?.getBoundingClientRect();
+                const input = document.querySelector('.composer')?.getBoundingClientRect();
+                composerIssue = !input?.height || !reply?.height || input.bottom > innerHeight + 1 ||
+                    reply.bottom > Math.min(list.bottom, input.top) + 1 || reply.bottom <= list.top;
+            }
             const targets = document.querySelectorAll<HTMLElement>(
                 '.msg-assistant, [data-pane="developer"] .settings-card, [data-pane="developer"] button, textarea',
             );
@@ -76,10 +92,11 @@ for (const scene of ['chat', 'phone', 'developer'] as const) {
                 return rect.left < -1 || rect.right > window.innerWidth + 1 ||
                     (node.matches('button') && node.scrollWidth > node.clientWidth + 2);
             });
-            return { checked: visible.length, clipped: clipped.length,
+            return { composerIssue, checked: visible.length, clipped: clipped.length,
                 overflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth) };
-        });
-        if (geometry.clipped || geometry.overflow > 1) issues.add('layout');
+        }, scene !== 'developer');
+        if (composerIssue) issues.add('composer');
+        if (composerIssue || geometry.clipped || geometry.overflow > 1) issues.add('layout');
         if (!geometry.checked) issues.add('empty');
         if (missing.length) issues.add('fixture');
         await page.screenshot({ path: join(directory, key + '.png'), animations: 'disabled', caret: 'hide' });

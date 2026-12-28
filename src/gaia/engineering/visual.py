@@ -22,7 +22,7 @@ SCENES = tuple(
     for scene in ("chat", "phone", "developer")
     for theme in ("light", "dark")
 )
-ISSUES = {"layout", "empty", "runtime", "keyboard", "fixture", "heading"}
+ISSUES = {"layout", "empty", "runtime", "keyboard", "fixture", "heading", "composer"}
 MAX_PREVIEW_BYTES = 16 * 1024 * 1024
 
 

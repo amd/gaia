@@ -186,9 +186,14 @@ tests or push changes. Turn the option off to withdraw that permission.
 On **Self-test**, choose quick checks for settings, mock mail and skills, UI
 checks, or both. UI checks capture local screenshots in light and dark themes
 on a fixture app. They check clipping, overflow, keyboard focus and runtime
-errors. No live desktop is captured. You can request a fix for the first
-reproduced failure. The original self-test stays failed until the source is
-fixed. Review the candidate's own checks under **Fixes**.
+errors. At the bottom of each chat, GAIA checks that the message box leaves
+the last reply visible. No live desktop is captured.
+
+You can request a fix for the first reproduced failure. GAIA uses the commit
+that failed the self-test even if new changes land on the main branch during
+the run. It checks that the commit still belongs to the cached upstream history.
+The original self-test keeps its failure result. Review the candidate's own
+checks under **Fixes**.
 
 ## Command line
 

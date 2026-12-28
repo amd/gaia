@@ -407,15 +407,19 @@ def start_fix(
     else:
         repository = (service or EngineeringService(developer_mode=True)).repository
         job = fix_id or uuid.uuid4().hex
-        base = (
-            f"refs/gaia/bases/{job}"
-            if previous_tree
-            else repository.ensure_clone()["head"]
-        )
-        if expected_base and not previous_tree and base != expected_base:
-            raise CoderError(
-                "Official source changed. Rerun the self-test on the new revision."
-            )
+        if previous_tree:
+            base = f"refs/gaia/bases/{job}"
+        elif expected_base is not None:
+            # Self-tests already fetched and scanned the source. A second
+            # fetch can switch to a different revision before the repair.
+            try:
+                base = repository.tested_base(expected_base)
+            except (RuntimeError, ValueError) as exc:
+                raise CoderError(
+                    "Cannot confirm the tested source. Rerun the self-test."
+                ) from exc
+        else:
+            base = repository.ensure_clone()["head"]
         info = repository.create_worktree(job, base)
         result = FixResult(
             info["path"],

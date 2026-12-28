@@ -45,9 +45,9 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Before v10, a UI-only change for mail could miss the independent probe.
+# Before v11, the input area could cover the last reply without failing the UI check.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 10
+VERIFICATION_VERSION = 11
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.

@@ -394,6 +394,62 @@ def test_local_only_refuses_claude_code_before_a_worktree_is_made(
     assert not (tmp_path / "f").exists()
 
 
+def test_self_test_repairs_the_scanned_revision_after_an_upstream_update(
+    tmp_path, repo, monkeypatch
+):
+    from gaia.engineering.service import EngineeringService
+
+    service = EngineeringService(tmp_path / "profile", developer_mode=True)
+    cache = service.repository
+    cache.remote = repo.as_uri()
+    scanned = cache.ensure_clone()["head"]
+    (repo / "later.py").write_text("VALUE = 3\n")
+    _git(repo, "add", "later.py")
+    _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "concurrent update",
+    )
+    # Another job can refresh the shared cache during the self-test.
+    current = cache.ensure_clone()["head"]
+    assert current != scanned
+    monkeypatch.setattr(cache, "ensure_clone", lambda: pytest.fail("fetched twice"))
+    run = FakeCoder()
+    result = coder.start_fix(
+        "Synthetic example", service=service, runner=run, expected_base=scanned
+    )
+    assert result.base_commit == scanned
+    assert not (Path(result.worktree) / "later.py").exists()
+    assert _git(cache.repo, "rev-parse", "refs/gaia/upstream") == current
+    # An unpublished commit in the same cache is not a self-test base.
+    local = _git(
+        cache.repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit-tree",
+        current + "^{tree}",
+        "-p",
+        current,
+        "-m",
+        "local",
+    )
+    for invalid in [local, "refs/gaia/upstream", "", "0" * 40]:
+        with pytest.raises(coder.CoderError, match="self-test"):
+            coder.start_fix(
+                "Synthetic example", service=service, runner=run, expected_base=invalid
+            )
+    assert len(run.calls) == 1
+
+
 def test_managed_repairs_share_only_the_cache_and_do_not_reuse_paths(
     tmp_path, repo, monkeypatch
 ):

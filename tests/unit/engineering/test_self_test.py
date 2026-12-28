@@ -277,6 +277,16 @@ def test_browser_and_vitest_regressions_use_closed_source_hints_only():
     assert self_test.UI_TEST in self_test.regression(test)
 
 
+def test_mobile_composer_obstruction_uses_only_a_synthetic_description():
+    scene = dict(scene="phone-light", issues=["layout", "composer"], text="private")
+    failed = checks.Check("ui", "failed", 4, 2)
+    finding = self_test.reproduce(failed, [scene])
+    assert finding.code == "interface/layout"
+    task = self_test.regression(finding, [scene])
+    assert "390x844" in task and "last reply" in task
+    assert "private" not in task
+
+
 def test_refuse_arbitrary_suite_and_stop_on_opt_out(tests, monkeypatch):
     with pytest.raises(ValueError):
         tests.run("private-command")

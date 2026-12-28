@@ -22,7 +22,7 @@ from gaia.utils.terminal import windows_hidden_popen_kwargs
 OFFICIAL_REMOTE = "https://github.com/amd/gaia.git"
 _OPERATIONS = frozenset(
     "add checkout-index clone commit-tree config diff fetch for-each-ref grep "
-    "ls-files ls-remote ls-tree push read-tree remote rev-parse show status "
+    "ls-files ls-remote ls-tree merge-base push read-tree remote rev-parse show status "
     "symbolic-ref update-ref worktree write-tree".split()
 )
 
@@ -260,6 +260,22 @@ class Repository:
                 "fetched_at": time.time(),
                 "remote": self.remote,
             }
+
+    def tested_base(self, commit: str) -> str:
+        """Keep the self-test's exact commit if a concurrent fetch advanced main."""
+        if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}", commit):
+            raise ValueError("Invalid self-test revision")
+        self._check_repo()
+        # A local worktree commit or an unrelated history must never qualify.
+        self.git(
+            "--git-dir",
+            str(self.repo),
+            "merge-base",
+            "--is-ancestor",
+            commit,
+            "refs/gaia/upstream",
+        )
+        return commit
 
     def create_worktree(self, job_id: str, base: str = "refs/gaia/upstream") -> dict:
         if not re.fullmatch(r"[a-f0-9]{32}", job_id):
