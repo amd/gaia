@@ -80,7 +80,9 @@ export function SourceInfo({ link, detail, query }: { link: WorkLink; detail?: s
     const name = titleOf(link, index);
     const repeated = link.kind === 'chat' && index.repeatedTitles.has(link.id);
     const time = repeated ? when(index.chats.get(link.id)?.updated_at ?? null, t) : '';
-    const hint = detail || (doc ? index.folders.get(link.id) || folderOf(doc.filepath) :
+    const folder = doc && (index.folders.get(link.id) || folderOf(doc.filepath));
+    const hint = doc && detail && !query ? [detail, folder].filter(Boolean).join(' · ') :
+        detail || (doc ? folder :
         link.message_id ? t('work.exchange', { id: link.message_id }) : undefined);
     const sub = repeated ? [hint, time !== hint && time, '#' + link.id.slice(-6)].filter(Boolean).join(' · ') : hint;
     return <>

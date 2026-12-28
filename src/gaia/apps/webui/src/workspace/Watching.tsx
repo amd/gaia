@@ -5,12 +5,13 @@ import { visibleName } from '../utils/calendarApproval.core';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, CalendarClock, Check, Eye, Pause, Pencil, Play, Undo2, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
-import { dateLocale } from '../i18n/translator';
+import { formatSize } from '../utils/format';
+import { dateLocale, type Translate } from '../i18n/translator';
 import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
-import { changedLink, changedLinks, completedKey, distinguish, observed, pendingFiles, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
+import { changedLink, projectChanges, completedKey, distinguish, observed, pendingFiles, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
 
 function localDay(time: number): string {
     const d = new Date(time);
@@ -21,6 +22,48 @@ function tomorrow() {
     const d = new Date();
     d.setDate(d.getDate() + 1);
     return localDay(d.valueOf());
+}
+
+/** Describe only differences in GAIA's local records. A higher count says
+ * nothing about who wrote a message, whether someone approved a proposal
+ * or whether an external file still exists. */
+export function activityDetail(source: Source, seen: string, index: Sources, t: Translate): string {
+    if (seen === observed(source, index)) return '';
+    const fields = seen.split('/');
+    const count = (s: string) => /^\d+$/.test(s) && Number.isSafeInteger(Number(s)) ? Number(s) : null;
+    const previous = count(fields[0]);
+    if (source.kind === 'chat') {
+        const chat = index.chats.get(source.id);
+        if (!chat || fields.length !== 2 || previous === null) return '';
+        const delta = chat.message_count - previous;
+        const status = chat.last_run_status;
+        const run = status && status !== fields[1] && ['done', 'failed', 'stopped'].includes(status)
+            ? t(`work.lastRun.${status}`) : '';
+        return [delta > 0 ? t.plural('work.moreMessages', delta) :
+            delta < 0 ? t.plural('work.fewerMessages', -delta) : '', run].filter(Boolean).join(' · ');
+    }
+    if (source.kind === 'document') {
+        const file = index.docs.get(source.id);
+        if (!file || fields.length !== 3) return '';
+        const size = count(fields[2]);
+        if (file.indexing_status === 'failed') return t('work.indexFailed');
+        if (size !== null && formatSize(size) !== formatSize(file.file_size)) {
+            return t('work.sizeChange', { before: formatSize(size), after: formatSize(file.file_size) });
+        }
+        if (file.indexing_status === 'complete' && fields[0] !== file.indexed_at && file.indexed_at) {
+            const at = when(file.indexed_at, t);
+            if (at) return t('work.indexedAt', { at });
+        }
+    }
+    if (source.kind === 'schedule') {
+        const schedule = index.schedules.get(source.id);
+        if (!schedule || fields.length !== 3 || previous === null) return '';
+        const delta = schedule.run_count - previous;
+        const errors = count(fields[2]);
+        return [delta > 0 ? t.plural('work.moreRuns', delta) : '',
+            errors !== null && schedule.error_count > errors ? t('work.runError') : ''].filter(Boolean).join(' · ');
+    }
+    return '';
 }
 
 export function Watching() {
@@ -56,14 +99,17 @@ export function Watching() {
                 empty={query ? undefined : t('work.noWatches')}>
                 {(w) => {
                     const state = watchState(w, index, now);
-                    const next = changedLink(w, index);
+                    const updates = state === 'changed' ? projectChanges(w, index) : [];
+                    const activity = state !== 'changed' ? '' : updates.length > 1
+                        ? t('work.sourceChanges', { count: updates.length })
+                        : updates.length ? titleOf(updates[0].link, index) : activityDetail(w, w.seen, index, t);
                     const title = titleOf(w, index);
                     return <div className="work-row" key={sourceKey(w)}>
                         <button type="button" className="work-main" onClick={() => navigate({ view: 'watch', source: w })}>
                             <Eye size={17} />
                             <span className="work-row-text">
                                 <bdi>{title || t('work.unavailable')}</bdi>
-                                <small>{[distinguish(w, index), w.shelved && t('work.away'), w.note, next && titleOf(next, index), when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
+                                <small>{[distinguish(w, index), w.shelved && t('work.away'), w.note, activity, when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
                             </span>
                             <span className={due(w) ? 'work-changed' : 'work-caption'}>{t(`work.state.${state}`)}</span>
                         </button>
@@ -105,15 +151,16 @@ function FollowUp({ item, receipt, act, edit }: {
     const { index, desk, navigate, saving, openChat, schedule } = useDesk();
     const title = titleOf(item, index);
     const file = item.kind === 'document' && index.docs.get(item.id);
-    const updated = changedLinks(item, index);
+    const updated = projectChanges(item, index);
     const old = receipt && desk.revision !== receipt.revision;
     const due = receipt?.due ?? item.due;
     const date = due ? new Date(due) : null;
     const focus = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => { focus.current?.focus({ preventScroll: true }); }, [receipt]);
-    const reason = item.due ? t('work.watchDue') : item.kind === 'chat' ? t('work.watchChatChange')
+    const summary = !item.due && !receipt && activityDetail(item, item.seen, index, t);
+    const reason = item.due ? t('work.watchDue') : summary || (item.kind === 'chat' ? t('work.watchChatChange')
         : item.kind === 'document' ? t('work.watchFileChange')
-        : item.kind === 'project' ? t(updated.length > 1 ? 'work.watchMany' : 'work.watchProjectChange') : t('work.watchScheduleChange');
+        : item.kind === 'project' ? t('work.watchProjectChange') : t('work.watchScheduleChange'));
     const detail = file ? visibleName(file.filepath) : distinguish(item, index);
     const actOn = () => {
         if (item.kind === 'project') navigate({ view: 'project', id: item.id });
@@ -136,18 +183,19 @@ function FollowUp({ item, receipt, act, edit }: {
                 <span className="work-caption">
                     {date && <time dateTime={localDay(date.valueOf())}>{date.toLocaleDateString(dateLocale(t),
                         { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}</time>}
-                    {!date && t('work.state.changed')}
+                    {!date && !receipt && (updated.length > 1 ? t('work.sourceChanges', { count: updated.length }) : t('work.state.changed'))}
                 </span>
                 <h2 tabIndex={-1} ref={focus}><bdi>{receipt ? doneLabel : title || t('work.unavailable')}</bdi></h2>
                 {receipt && <p><bdi>{title}</bdi></p>}
                 {detail && <small><bdi>{detail}</bdi></small>}
-                {!receipt && <p dir="auto" className="work-follow-note">{item.note || reason}</p>}
-                {!receipt && item.note && !date && <p className="work-hint">{reason}</p>}
+                {!receipt && (item.note || !updated.length) && <p dir="auto" className="work-follow-note">{item.note || reason}</p>}
+                {!receipt && item.note && !date && !updated.length && <p className="work-hint">{reason}</p>}
             </div>
         </div>
         {!receipt && updated.length > 0 && <fieldset className="work-fields" disabled={saving}>
             <WorkList items={updated} page={10}>
-                {link => <LinkedRow key={sourceKey(link)} link={link} watch={false} />}
+                {({ link, seen }) => <LinkedRow key={sourceKey(link)} link={link} watch={false}
+                    detail={activityDetail(link, seen, index, t)} />}
             </WorkList>
         </fieldset>}
         {old && <p role="status">{t('work.watchChanged')}</p>}

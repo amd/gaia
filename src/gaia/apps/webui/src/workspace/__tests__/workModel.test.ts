@@ -5,6 +5,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Document, Schedule, Session } from '../../types';
 import type { WorkCreation, WorkDesk, WorkProject, WorkWatch } from '../../types/api.gen';
+import { translator } from '../../i18n/translator';
+import { activityDetail } from '../Watching';
 import { chatDraftKey } from '../../utils/savedDraft';
 import { groupCreations } from '../Creations';
 import { matches, matchTerms } from '../WorkParts';
@@ -260,6 +262,23 @@ describe('follow-up state and project lifecycle', () => {
         expect(suggestions(index, { ...desk, watches: [] }, quiet, now).map(s => s.id)).toContain('alpha');
     });
 
+    it('describes the observed change without guessing a reply or a successful run', () => {
+        const t = translator('en');
+        const schedule = { id: 'mail', name: 'Gmail', status: 'active', run_count: 4, error_count: 1 } as Schedule;
+        const index = workSources([chat('alpha', { last_run_status: 'failed' })], [file('beta')], [schedule], [project]);
+        const [thread, doc] = project.links;
+        const job = { kind: 'schedule' as const, id: 'mail' };
+        expect(activityDetail(thread, '2/', index, t)).toBe('1 more message · Last task failed');
+        expect(activityDetail(thread, '5/failed', index, t)).toBe('2 fewer messages');
+        expect(activityDetail(thread, '3/done', index, t)).toBe('Last task failed');
+        expect(activityDetail(thread, '3/failed', index, t)).toBe('');
+        expect(activityDetail(thread, '/failed', index, t)).toBe('');
+        expect(activityDetail(doc, time(0) + '/complete/50', index, t)).toBe('File size went from 50 B to 100 B');
+        expect(activityDetail(doc, time(1) + '/complete/100', index, t)).toContain('Indexed ');
+        expect(activityDetail(job, '2//0', index, t)).toBe('2 more runs · A run had an error');
+        expect(activityDetail({ ...thread, id: 'gone' }, '3/', index, t)).toBe('');
+    });
+
     it('shows every changed source once, opening the chat rather than an earlier saved answer', () => {
         const p = { ...project, links: [...project.links, { ...project.links[0], message_id: 43 }] };
         const before = workSources([chat('alpha')], [file('beta')], [], [p]);
@@ -356,6 +375,7 @@ describe('finding outputs by their actual origin', () => {
         ['Climbing in Index', 'climb'], ['Ski weekend', 'ski'], ['Expenses', 'invoice'], ['Plan the school trip', 'family'],
         ['Website launch', 'code'], ['PR #123', 'code'], ['Design sprint', 'product'],
         ['Q3.pptx', 'deck'], ['table.csv', 'data-analysis'], ['Rezept', 'cards.try.recipe'],
+        ['Orion pricing', 'ledger'], ['April revenue', 'ledger'], ['Trip budget', 'travel'], ['Board packet', 'deck'],
         ['Quarterly plan', 'planner'], ['Supplier quotes', 'shop'], ['Opening party', 'celebration'],
         ['Political party', 'conversation'], ['Unit tests for inventory', 'code'], ['Project meeting', 'planner'],
         ['Grocery checkout', 'conversation'], ['Flu test', 'conversation'], ['فاتورة', 'invoice'],

@@ -9,7 +9,7 @@ import type { WorkDesk, WorkLink, WorkProject, WorkWatch } from '../types/api.ge
 export type Source = Pick<WorkWatch, 'kind' | 'id'>;
 export type Print = 'product' | 'deck' | 'code' | 'invoice' | 'family' | 'ski' | 'climb' | 'travel' |
     'inbox-triage' | 'cards.try.recipe' | 'data-analysis' | 'document-brief' | 'cards.try.checklist' |
-    'research-report' | 'check-in' | 'conversation' | 'planner' | 'shop' | 'celebration';
+    'research-report' | 'check-in' | 'conversation' | 'ledger' | 'planner' | 'shop' | 'celebration';
 export type Reason = 'input' | 'draft' | 'finished' | 'failed' | 'pinned' | 'resume' | 'file' |
     'group' | 'next' | 'changed' | 'due' | 'repeat' | 'continueProject' | 'running';
 export interface Suggestion {
@@ -216,19 +216,23 @@ function previousLinks(watch: WorkWatch): string[] | undefined {
 
 /** A project can link several answers from the same chat. Changes are
  * recorded per source. Link to today's conversation, not an old excerpt. */
-export function changedLinks(watch: WorkWatch, index: Sources): WorkLink[] {
+export function projectChanges(watch: WorkWatch, index: Sources) {
     if (pendingFiles(watch, index)) return [];
     const old = previousLinks(watch);
     const links = index.projects.get(watch.id)?.links;
     if (!old || !links || old.length !== links.length) return [];
-    const changes = new Map<string, WorkLink>();
+    const changes = new Map<string, { link: WorkLink; seen: string }>();
     for (const [i, link] of links.entries()) {
         const current = observed(link, index);
         if (current !== null && current !== old[i]) {
-            changes.set(sourceKey(link), { ...link, message_id: null });
+            changes.set(sourceKey(link), { link: { ...link, message_id: null }, seen: old[i] });
         }
     }
     return [...changes.values()];
+}
+
+export function changedLinks(watch: WorkWatch, index: Sources): WorkLink[] {
+    return projectChanges(watch, index).map(change => change.link);
 }
 
 export function changedLink(watch: WorkWatch, index: Sources): WorkLink | undefined {
@@ -264,7 +268,7 @@ export function topic(name: string, icon?: string): Print {
     if (/\b(climb(?:ing)?|bouldering|crags?|escalada|klettern)\b|تسلق/i.test(name)) return 'climb';
     if (/\b(ski(?:ing|s)?|snowboard(?:ing)?|alpine|hiking|esqu[ií])\b|تزلج/i.test(name)) return 'ski';
     if (/\b(invoice[s]?|expenses?|receipts?|bills?|facturas?|rechnung|faturas?|ledger)\b|فاتورة/i.test(name)) return 'invoice';
-    if (/\b(slides?|deck|presentation|pptx?|keynote|präsentation|apresentação)\b|عرض تقديمي/i.test(name)) return 'deck';
+    if (/\b(slides?|deck|board (?:packet|report)|presentation|pptx?|keynote|präsentation|apresentação)\b|عرض تقديمي/i.test(name)) return 'deck';
     if (/\b(github|git|debug|unit tests?|compiler|pull request|website|repo|commit|pr #?\d+)\b|\.(tsx?|jsx?|cpp|py|html|go|rs|java|css|sql)$/i.test(name)) return 'code';
     if (/\b(school|kids|family|daycare|pickup|escuela|schule|fam[ií]lia)\b|المدرسة/i.test(name)) return 'family';
     if (/\b(quarterly plan(?:ning)?|annual plan|planning (day|session)|meetings?|agenda|schedules?|appointments?|calendar|reuni[oó]n|reunião|termine?|quartalsplan)\b|اجتماع|مواعيد/i.test(name)) return 'planner';
@@ -275,6 +279,7 @@ export function topic(name: string, icon?: string): Print {
     if (/\b(email|inbox|mail)\b/i.test(name)) return 'inbox-triage';
     if (/\b(recipe|dinner|meal|receta|rezept)\b/i.test(name)) return 'cards.try.recipe';
     if (/\b(research|compare|investigate|investigar|recherche)\b/i.test(name)) return 'research-report';
+    if (/\b(pricing|revenue|budget[s]?|finance|cash flow|earnings|presupuesto|ingresos|orçamento|umsatz|preiskalkulation)\b|الميزانية|الإيرادات/i.test(name)) return 'ledger';
     if (/\b(analysis|analytics|spreadsheet|dashboard|tables?|statistik|planilha)\b/i.test(name)) return 'data-analysis';
     if (/\b(checklist|to-do|tasks?|packing list|pendientes)\b/i.test(name)) return 'cards.try.checklist';
     if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return 'data-analysis';

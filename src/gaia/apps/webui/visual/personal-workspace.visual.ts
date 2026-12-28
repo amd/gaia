@@ -603,7 +603,7 @@ test('review a changed chat without ending the watch, then undo', async ({ page 
     const app = await desktop(page, { chats, desk: { ...empty(), watches: [watch] } });
     await face(page, 'Quotes').click();
     const panel = pane(page);
-    await expect(panel).toContainText('new activity in this chat');
+    await expect(panel).toContainText('2 more messages');
     await expect(panel.getByRole('button', { name: 'Tomorrow' })).toHaveCount(0);
     await panel.getByRole('button', { name: 'Mark reviewed' }).click();
     await expect(panel).toContainText('keep watching');
@@ -645,7 +645,8 @@ test('reviewing a project shows every changed source, holds them through save an
     const panel = pane(page);
     const buttons = panel.locator('.work-follow .work-main');
     await expect(buttons).toHaveText([/April revenue/, /New hires/]);
-    await panel.getByRole('button', { name: 'Mark all 2 reviewed' }).click();
+    await expect(buttons.locator('small')).toHaveText(['2 more messages', '3 more messages']);
+    await panel.getByRole('button', { name: 'Mark 2 as reviewed' }).click();
     await expect(buttons.first()).toBeDisabled();
     await expect(buttons.last()).toBeDisabled();
     hold.release();
