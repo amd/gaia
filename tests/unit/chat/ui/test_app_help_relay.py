@@ -139,7 +139,12 @@ def test_the_connect_button_is_still_there_when_the_chat_is_reopened(
     data = {"error": "No mailbox.", "success": False, CONNECT_CARD_KEY: card}
     wire = [
         {"type": "tool_call", "tool": "call_tool", "args": {"name": "list_inbox"}},
-        {"type": "tool_result", "tool": "call_tool", "data": data},
+        {
+            "type": "tool_result",
+            "tool": "call_tool",
+            "ran": "list_inbox",
+            "data": data,
+        },
         {"type": "final", "answer": answer},
     ]
     result, reopened = _stream_and_reopen(wire, tmp_path, monkeypatch)
@@ -175,7 +180,12 @@ def test_a_native_skill_connect_button_reaches_the_saved_step(
     args = {"skill": skill, "tool": tool, "arguments": {}}
     wire = [
         {"type": "tool_call", "tool": "run_skill_tool", "args": args},
-        {"type": "tool_result", "tool": "run_skill_tool", "data": data},
+        {
+            "type": "tool_result",
+            "tool": "run_skill_tool",
+            "ran": "run_skill_tool",
+            "data": data,
+        },
         {"type": "final", "answer": "Connect your account."},
     ]
     result, reopened = _stream_and_reopen(wire, tmp_path, monkeypatch)
