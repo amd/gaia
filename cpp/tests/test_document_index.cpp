@@ -2349,6 +2349,33 @@ TEST(DocxTextTest, WrappedSectionBreakKeepsHeaderAndFooter) {
     }
 }
 
+TEST(DocxTextTest, UnreadableHeadersConsumeTheExtractionBudget) {
+    TempDir d;
+    std::string body = "<w:document><w:body><w:p>" + wordRun("Body") + "</w:p>";
+    std::string links = "<Relationships>";
+    ZipEntries parts;
+    for (const std::string id : {"a", "b", "c", "last"}) {
+        body += "<w:p><w:pPr><w:sectPr><w:headerReference w:type=\"default\" r:id=\"" + id +
+                "\"/></w:sectPr></w:pPr></w:p>";
+        links += "<Relationship Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" "
+                 "Id=\"" + id + "\" Target=\"" + id + ".xml\"/>";
+        parts.emplace_back("word/" + id + ".xml", "broken");
+    }
+    // Two failed reads leave less than 8 KiB of the 64 MiB budget. The third
+    // exceeds it, and even a valid header of 8 KiB can no longer be read.
+    parts.back().second = "<w:hdr><w:p>" + wordRun("Last") + "</w:p></w:hdr>";
+    parts.back().second.resize(8192, ' ');
+    parts.emplace_back("word/document.xml", body + "</w:body></w:document>");
+    parts.emplace_back("word/_rels/document.xml.rels", links + "</Relationships>");
+    auto zip = buildStoredZip(parts);
+    const std::string warning = "Header: [not readable: the file's header part is damaged or too large]\n";
+    EXPECT_EQ(docxZipText(d, zip), warning + warning + warning + "Header: Last\nBody");
+    for (size_t i = 0; i < 3; ++i) {
+        patchCentral32(zip, i, 24, 32u * 1024u * 1024u - 4096u);
+    }
+    EXPECT_EQ(docxZipText(d, zip), warning + warning + warning + warning + "Body");
+}
+
 TEST(DocxTextTest, UnreadableHeadersKeepTheBodyAndFooter) {
     TempDir d;
     ZipEntries parts = {

@@ -323,6 +323,8 @@ public:
         if (totalExtracted_ >= kMaxExtractBytes || part.size >= kMaxExtractBytes - totalExtracted_) {
             fail("decompressed content exceeds " + std::to_string(kMaxExtractBytes >> 20) + " MB.");
         }
+        // Optional parts can fail without stopping the reader, so charge each attempt.
+        totalExtracted_ += part.size;
         // Stored or deflated only, and deflate never grows data by more than a few bytes per block.
         const bool stored = part.method == 0;
         if ((!stored && part.method != 8) || (stored && part.packed != part.size) ||
@@ -354,7 +356,6 @@ public:
             }
         }
         if (data.size() != part.size || zipCrc32(data) != part.crc) fail("it is not a valid " + ext_ + " file.");
-        totalExtracted_ += data.size();
         if (declaresDtd(data, html) || (ext_ == ".epub" && data.find('\0') != std::string::npos))
             fail("it is not a valid " + ext_ + " file.");
         return data;
