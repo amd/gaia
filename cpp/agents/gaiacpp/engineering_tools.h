@@ -23,6 +23,8 @@ bool engineeringTool(const std::string& name);
 struct EngineeringSession {
     std::shared_ptr<class PythonService> host;
     std::string latest;
+    void clear();
+    ~EngineeringSession();
 };
 // Reduces a turn to fixed categories in process. No tool inputs or outputs cross this boundary.
 struct EngineeringTurn {

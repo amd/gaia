@@ -184,6 +184,9 @@ public:
 
     bool connect() override;
     void disconnect() override;
+    /// Give an owned helper time to release resources after EOF before
+    /// stopping its process tree. Ordinary MCP disconnects remain immediate.
+    void disconnectAfterEof(std::chrono::milliseconds grace);
     json sendRequest(const std::string& method, const json& params = json::object()) override;
     void sendNotification(const std::string& method, const json& params = json::object()) override;
     bool isConnected() const override;

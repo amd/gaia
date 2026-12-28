@@ -210,6 +210,17 @@ void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, b
     latest = area + "/" + symptom;
 }
 
+void EngineeringSession::clear() {
+    latest.clear();
+    // EOF tells the Python host to cancel workers, remove disposable source
+    // exports and finish their status records. Bound the wait even if hung.
+    if (host) host->clear(std::chrono::seconds(6));
+}
+
+EngineeringSession::~EngineeringSession() {
+    clear();
+}
+
 void EngineeringTurn::finish(const std::string& stopReason) {
     // The same stop codes go to the turn log. Reduce them here, without
     // reading a log file, an exception message or any provider output.
@@ -305,9 +316,6 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
     add("start_gaia_self_test", "Ask to run synthetic tests on a clean GAIA source export. Check engineering_status for the outcome.",
         {{"suite", text, true, "quick for settings, skills and fake mail, ui for browser checks, or all."},
          {"repair", ToolParamType::BOOLEAN, false, "Only when asked to fix the first reproduced fault too."}});
-    return [session] {
-        session->latest.clear();
-        if (session->host) session->host->clear();
-    };
+    return [session] { session->clear(); };
 }
 }  // namespace gaia

@@ -112,6 +112,35 @@ TEST_F(PythonServiceTest, EngineeringHelperAndLastCategoryBelongToTheChat) {
     EXPECT_TRUE(chat->latest.empty());
 }
 
+TEST_F(PythonServiceTest, EngineeringClearAndChatExitLetTheHelperFinalize) {
+    auto helper = std::make_shared<PythonService>(MCP_HOSTILE_SERVER_BIN, "unused");
+    {
+        EngineeringSession chat;
+        chat.host = helper;
+        const json step = {{"reply", {{"ok", true}}}, {"record_eof", true}};
+        EXPECT_EQ(call(*helper, step), json({{"ok", true}}));
+        chat.clear();
+        EXPECT_FALSE(helper->running());
+        EXPECT_EQ(call(*helper, step), json({{"ok", true}}));
+    }
+    EXPECT_FALSE(helper->running());
+    std::ifstream log("-I");
+    int finished = 0;
+    for (std::string line; std::getline(log, line);)
+        if (line == "finished on EOF") ++finished;
+    EXPECT_EQ(finished, 2);
+}
+
+TEST_F(PythonServiceTest, AHelperThatIgnoresEofIsStillStopped) {
+    PythonService helper(MCP_HOSTILE_SERVER_BIN, "unused");
+    const json script = json::array({{{"reply", {{"ok", true}}}}, {{"sleep_ms", 30000}}});
+    ASSERT_EQ(helper.request("tools/call", {{"arguments", {{"script", script}}}}), json({{"ok", true}}));
+    const auto started = std::chrono::steady_clock::now();
+    helper.clear(std::chrono::milliseconds(50));
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(10));
+    EXPECT_FALSE(helper.running());
+}
+
 TEST_F(PythonServiceTest, AMissingInterpreterIsAStartupFailure) {
     PythonService host("gaia-test-absent-interpreter-49231", "unused");
     try {

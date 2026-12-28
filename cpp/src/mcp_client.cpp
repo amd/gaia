@@ -491,7 +491,7 @@ struct StdioTransport::Impl {
         cleanup();
     }
 
-    void cleanup() {
+    void cleanup(std::chrono::milliseconds grace = {}) {
         pending.clear();
         if (childStdinWrite != INVALID_HANDLE_VALUE) {
             CloseHandle(childStdinWrite);
@@ -502,6 +502,7 @@ struct StdioTransport::Impl {
             childStdoutRead = INVALID_HANDLE_VALUE;
         }
         if (running) {
+            if (grace.count() > 0) WaitForSingleObject(procInfo.hProcess, static_cast<DWORD>(grace.count()));
             TerminateJobObject(job, 1);
             WaitForSingleObject(procInfo.hProcess, 5000);
             CloseHandle(procInfo.hProcess);
@@ -724,7 +725,7 @@ struct StdioTransport::Impl {
         cleanup();
     }
 
-    void cleanup() {
+    void cleanup(std::chrono::milliseconds grace = {}) {
         pending.clear();
         // Taken before closing its input: once the server exits, what it started is no longer below it.
         // Only while the pid is still the server's: one that someone else reaped may be another process's.
@@ -737,6 +738,11 @@ struct StdioTransport::Impl {
         if (stdoutFd >= 0) { close(stdoutFd); stdoutFd = -1; }
         if (running && pid > 0) {
             running = false;
+            if (grace.count() > 0) {
+                const auto until = std::chrono::steady_clock::now() + grace;
+                while (!leaderExited() && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
             leaderExited();
             if (gone) return;  // nothing of ours is known to hold this pid any more
             // The whole group: a wrapper (npx, uvx) leaves the real server as a grandchild.
@@ -1048,6 +1054,10 @@ bool StdioTransport::connect() {
 
 void StdioTransport::disconnect() {
     impl_->cleanup();
+}
+
+void StdioTransport::disconnectAfterEof(std::chrono::milliseconds grace) {
+    impl_->cleanup((std::min)(grace, std::chrono::milliseconds(8000)));
 }
 
 json StdioTransport::sendRequest(const std::string& method, const json& params) {
