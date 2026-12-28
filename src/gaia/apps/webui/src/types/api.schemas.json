@@ -11459,7 +11459,7 @@
   },
   "OutputItem": {
     "additionalProperties": true,
-    "description": "Something the chat produced, tied to the answer that made it.",
+    "description": "A chat output or a file seen changing during a command.",
     "properties": {
       "change": {
         "anyOf": [
@@ -11530,6 +11530,11 @@
       "name": {
         "title": "Name",
         "type": "string"
+      },
+      "observed_only": {
+        "default": false,
+        "title": "Observed Only",
+        "type": "boolean"
       },
       "openable": {
         "title": "Openable",
@@ -14752,7 +14757,7 @@
   },
   "SessionOutputs": {
     "additionalProperties": true,
-    "description": "Everything the chat produced, newest first.",
+    "description": "Chat outputs and files seen during commands, newest first.",
     "properties": {
       "items": {
         "items": {
@@ -16050,6 +16055,17 @@
         ],
         "title": "Path"
       },
+      "reserve_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          }
+        ],
+        "title": "Reserve Gb"
+      },
       "source": {
         "anyOf": [
           {
@@ -16069,6 +16085,7 @@
     "required": [
       "path",
       "free_gb",
+      "reserve_gb",
       "source"
     ],
     "title": "SetupDisk",
@@ -16253,6 +16270,20 @@
           }
         ],
         "title": "Disk Free Gb"
+      },
+      "disk_reserve_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Disk Reserve Gb"
       },
       "job": {
         "enum": [
@@ -20572,6 +20603,17 @@
         },
         "title": "Paths",
         "type": "array"
+      },
+      "uncertain": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Uncertain"
       }
     },
     "required": [
@@ -21389,6 +21431,11 @@
   },
   "gaia__ui__routers__system__DownloadModelRequest": {
     "properties": {
+      "acknowledge_low_disk": {
+        "default": false,
+        "title": "Acknowledge Low Disk",
+        "type": "boolean"
+      },
       "force": {
         "default": false,
         "title": "Force",
