@@ -2642,6 +2642,20 @@ TEST_F(GaiacppSidecar, ACredentialCommandsCardOffersNoAlways) {
     }
 }
 
+TEST_F(GaiacppSidecar, ARejectedTurnDoesNotRegisterAnAppPort) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json bad = queryBody("bad-port-turn", "go", {{"max_steps", 0}, {"app_ports", json::array({8123})}});
+    auto rejected = send("POST", "/v1/gaia/query", bearer(), bad.dump());
+    ASSERT_TRUE(rejected);
+    ASSERT_EQ(rejected->status, 422) << rejected->body;
+
+    mock().pushResponse(toolReply("bash_execute", {{"command", "curl -s http://localhost:8123/page"}}));
+    mock().pushResponse(answerReply("ok"));
+    const auto card = runTurn(*this, port_, "next-port-turn", "chat-web", json::array({work_.string()}), "deny");
+    ASSERT_TRUE(card);
+    EXPECT_EQ(card->value("always_scope", ""), "bash_execute:chat:curl localhost:8123") << card->dump();
+}
+
 #ifndef _WIN32
 // The desktop card for "mkdir a && rm -rf b" must not offer "Always allow Run `mkdir b`".
 TEST_F(GaiacppSidecar, ALineOfSeveralCommandsIsNotOfferedAlways) {

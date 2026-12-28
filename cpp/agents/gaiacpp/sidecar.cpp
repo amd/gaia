@@ -2303,12 +2303,13 @@ private:
             ctxSize = c.get<int>();
         }
         // Where the caller's own services answer: a shell request there always asks.
+        std::vector<int> appPorts;
         if (body.contains("app_ports") && !body["app_ports"].is_null()) {
             const json& ports = body["app_ports"];
             if (!ports.is_array() || !std::all_of(ports.begin(), ports.end(), [](const json& p) { return p.is_number_integer() && p > 0 && p < 65536; })) {
                 throw BadRequest(422, "app_ports must be a list of port numbers");
             }
-            for (const json& p : ports) noteOwnPort(p.get<int>());
+            appPorts = ports.get<std::vector<int>>();
         }
         int maxSteps = 0;
         if (body.contains("max_steps") && !body["max_steps"].is_null()) {
@@ -2409,6 +2410,8 @@ private:
             }
             throw BadRequest(409, "This session is already running a turn");
         }
+        // These ports last for the life of the process. Only an accepted turn can add them.
+        for (const int port : appPorts) noteOwnPort(port);
         if (workspace) {
             std::lock_guard<std::mutex> lock(s->workspaceMu);
             s->workspaceFolders = std::move(*workspace);

@@ -523,7 +523,6 @@ class DeviceListener:
                 f"GAIA can't listen for paired devices on port {self._port}: {e}.",
             ) from e
         port = int(sock.getsockname()[1])
-        note_app_port(port)
         config = uvicorn.Config(
             ListenerScopeMiddleware(
                 DeviceGate(
@@ -561,6 +560,7 @@ class DeviceListener:
                 ) from error
             await asyncio.sleep(0.01)
         self.port = port
+        note_app_port(port)
         logger.info("Listening for paired devices on %s:%d", self._host, port)
         return port
 
