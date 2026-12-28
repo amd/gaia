@@ -5738,6 +5738,107 @@ TEST(GaiaAgentTest, AnOptionalSuiteTimeoutLeavesFocusedChecksAvailableButDoesNot
     EXPECT_EQ(next["result"], "The suite passed.");
 }
 
+TEST(ServerCommandTest, AServerTheCommandWaitsForIsRecognised) {
+    for (const char* command : {
+             "python3 -m http.server 8000", "python -m SimpleHTTPServer", "python3 -u -m http.server",
+             "cd \"Projects/Browser Test Gaia\" && python3 -m http.server 8000",
+             "python3 -m http.server --directory site 9000", "python -m http.server 8765 > server.log 2>&1",
+             "npm run dev", "npm start", "npm --prefix web run dev", "npm run dev:client", "pnpm dev", "yarn preview",
+             "bun run serve", "NODE_ENV=development nohup npm run dev", "npm install && npm run dev", "npm run build\nnpm run dev",
+             "npx serve -s dist", "npx vite", "npx --yes http-server .", "npx live-server", "vite", "vite --port 3000",
+             "vite > log 2>&1", "next dev", "flask --app app run", "python -m flask run", "uvicorn main:app --reload",
+             "uv run uvicorn main:app", "php -S localhost:8000", "python manage.py runserver", "bundle exec jekyll serve",
+             "bash -c \"python3 -m http.server\"", "python3 -c \"import http.server; http.server.test()\"",
+             "python - <<'EOF'\nimport socketserver\nwith socketserver.TCPServer(('', 80), H) as s:\n    s.serve_forever()\nEOF",
+             "(cd site && npm run dev)", "{ npm run dev; }", "npm run dev | head", "npm run dev || echo failed",
+             "npm run dev & wait", "sleep 1 & npm run dev", "if true; then npm run dev; fi"}) {
+        EXPECT_TRUE(task_checks::waitedServer(command, true)) << command;
+    }
+}
+
+TEST(ServerCommandTest, ACommandThatReturnsIsNotRefused) {
+    for (const char* command : {
+             "(python3 -m http.server 8000 &) && sleep 2 && curl -s localhost:8000", "npm run dev &",
+             "nohup npm run dev > server.log 2>&1 &", "cd web && npm run dev & sleep 3; curl localhost:5173",
+             "(cd web && npm run dev) & sleep 3", "{ npm run dev; } &", "npm run dev &>log & echo started",
+             "npm run dev & pid=$!; sleep 3; kill $pid; wait $pid", "bash -c 'npm run dev &'",
+             "timeout 5 npm run dev", "grep vite package.json", "npm run build", "npm run start:build", "npm test",
+             "npm install", "npx vite build", "vite build", "vite --mode x build", "vite --version", "npx serve --help",
+             "python3 -m pytest tests", "python3 build.py", "pip install flask uvicorn", "cat server.py", "ls; echo serve",
+             "git log --grep http.server", "next build", "git commit -m 'fix; npm run dev'", "ls # npm run dev",
+             "cat > run.sh <<'EOF'\nnpm run dev\nEOF\nchmod +x run.sh", "echo hi > serve", "gunicorn --check-config app:app",
+             "python3 -c \"import socketserver; print(socketserver.TCPServer(('', 0), None).server_address)\"", "", "&", ")", "wait"}) {
+        const auto server = task_checks::waitedServer(command, true);
+        EXPECT_FALSE(server) << command << " -> " << (server ? server->what : "");
+    }
+}
+
+TEST(ServerCommandTest, CmdWaitsForEachCommandAnAmpersandJoins) {
+    for (const char* command : {"npm run dev", "npm.cmd run dev", "npm run dev & echo done", "cd /d C:\\site && python -m http.server",
+                                "\"C:\\Program Files\\nodejs\\npm.cmd\" run dev"}) {
+        EXPECT_TRUE(task_checks::waitedServer(command, false)) << command;
+    }
+    for (const char* command : {"start /b npm run dev", "start \"\" npm run dev", "npm run build", "type server.py"}) {
+        EXPECT_FALSE(task_checks::waitedServer(command, false)) << command;
+    }
+    EXPECT_EQ(task_checks::waitedServer("cd /d C:\\site && python -m http.server", false)->folder, "C:\\site");
+}
+
+TEST(ServerCommandTest, TheRefusalNamesAWayThatWorksInThisChat) {
+    const auto server = task_checks::waitedServer("cd web && python3 -m http.server -d out", true);
+    ASSERT_TRUE(server);
+    EXPECT_EQ(fs::u8path(server->folder), fs::path("web") / "out");
+    const std::string pane = task_checks::serverRefusal(*server, "/work/web/out", true, true);
+    EXPECT_NE(pane.find("tool=dev_server"), std::string::npos) << pane;
+    EXPECT_NE(pane.find(R"("project":"/work/web/out")"), std::string::npos) << pane;
+    const std::string shell = task_checks::serverRefusal(*server, "/work", false, true);
+    EXPECT_EQ(shell.find("dev_server"), std::string::npos) << shell;
+    EXPECT_NE(shell.find("in the background"), std::string::npos) << shell;
+    const std::string cmd = task_checks::serverRefusal(*server, "C:/work", false, false);
+    EXPECT_EQ(cmd.find("kill $pid"), std::string::npos) << cmd;
+    EXPECT_NE(cmd.find("their own terminal"), std::string::npos) << cmd;
+}
+
+TEST(ServerCommandTest, OnlyAServersOutputIsTakenForOne) {
+    EXPECT_TRUE(task_checks::announcesServer("Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ..."));
+    EXPECT_TRUE(task_checks::announcesServer("  VITE v5 ready\n  Local:   http://localhost:5173/\n"));
+    EXPECT_FALSE(task_checks::announcesServer("Downloading https://example.com/a.zip"));
+    EXPECT_FALSE(task_checks::announcesServer("running tests\n"));
+}
+
+TEST(ServerCommandTest, TheAgentRefusesAServerAtOnceAndRunsABackgroundedOne) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell";
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "npm run dev"}}, "waits"));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "(npm run dev >/dev/null 2>&1 &) && echo returned"}}, "returns"));
+    mock.pushResponse(answer("Done."));
+    mock.pushResponse(answer("Done."));
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    options.shell = BashTools::newSession(w.path.u8string());
+    GaiaAgent agent(cfgFor(mock), options);
+    const auto result = agent.processQuery("Show me the page.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 3u) << result.dump();
+    const std::string refused = json::parse(bodies[1])["messages"].back()["content"];
+    EXPECT_NE(refused.find("a server that never exits"), std::string::npos) << refused;
+    EXPECT_EQ(refused.find("dev_server"), std::string::npos) << refused;
+    EXPECT_NE(bodies[2].find("returned"), std::string::npos);
+    EXPECT_EQ(json::parse(bodies[2])["messages"].back()["content"].get<std::string>().find("never exits"), std::string::npos);
+}
+
+TEST(ServerCommandTest, ATimedOutServerIsNotGivenTheRetryHint) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell";
+    const auto tool = BashTools::bashExecute(BashTools::newSession());
+    const std::string server = tool.callback({{"command", "echo 'Listening on http://localhost:3000'; sleep 20"},
+                                              {"timeout_ms", 1500}})["note"];
+    EXPECT_NE(server.find("a server never exits"), std::string::npos) << server;
+    EXPECT_EQ(server.find("If it needs longer"), std::string::npos) << server;
+    const std::string slow = tool.callback({{"command", "echo building; sleep 20"}, {"timeout_ms", 1500}})["note"];
+    EXPECT_NE(slow.find("If it needs longer"), std::string::npos) << slow;
+}
+
 TEST(GaiaAgentTest, SkippingASlowSuiteDoesNotForbidFocusedTestsAfterAnotherEdit) {
     Workdir w;
     bench::MockLlmServer mock;

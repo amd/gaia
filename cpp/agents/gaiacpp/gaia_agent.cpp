@@ -1741,6 +1741,21 @@ void GaiaAgent::registerTools() {
                                      "them the exact command to run themselves. Don't offer it for approval or "
                                      "reach it another way."}};
             }
+            const bool posix = !BashTools::detectShell().empty();
+            if (const auto server = task_checks::waitedServer(asRun, posix)) {
+                bool offered = browserPane_ && skills_ && !options_.unattended &&
+                               toolRegistry().hasTool("run_skill_tool") && toolRegistry().isEnabled("run_skill_tool") &&
+                               !(options_.internetOff && options_.internetOff->load());
+                if (offered) {
+                    const auto pane = skills_->skills().find("browser-pane");
+                    offered = pane != skills_->skills().end() && skills_->unavailableReason(pane->second).empty();
+                }
+                const std::string serves = (fs::u8path(paths::fromShellPath(folder)) /
+                                            fs::u8path(paths::fromShellPath(server->folder))).lexically_normal().u8string();
+                return json{{"status", "error"},
+                            {"error", task_checks::serverRefusal(*server, serves, offered, posix)},
+                            {"executed", false}};
+            }
             // The card that asks about a private fetch can't be shown, and full access installs no gate.
             if (options_.unattended || preApprovalActive() || (unattendedCheck_ && unattendedCheck_())) {
                 std::string privateFetch = shellPrivateFetchNote(asRun);

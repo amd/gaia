@@ -417,6 +417,10 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
             if (item) {
                 note += " The last test shown by pytest without a result was `" + *item +
                         "`. This alone does not prove the cause.";
+            } else if (task_checks::announcesServer(result.stdoutText()) ||
+                       task_checks::announcesServer(result.stderrText())) {
+                note += " Its output shows a server starting, and a server never exits, so don't run it again with a "
+                        "larger timeout_ms or on another port.";
             } else {
                 note += kRetryLonger;
             }

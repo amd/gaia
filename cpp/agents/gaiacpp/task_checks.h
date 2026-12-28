@@ -25,6 +25,22 @@ std::optional<std::string> verifiedPytestProgress(const std::string& answer, con
 // reported outcome. Its presence does not establish the cause of the stall.
 std::optional<std::string> pendingPytestItem(const std::string& command, const std::string& output);
 
+struct Server {
+    std::string what;    // "Vite", for the refusal
+    std::string folder;  // what the line serves, as written; "" when it doesn't say
+};
+
+// The server `command` starts and then waits for, which never ends. One left in
+// the background (`npm run dev &`) or given a limit (`timeout 5 ...`) isn't waited for.
+// `posixShell` false reads the line as cmd.exe does.
+std::optional<Server> waitedServer(const std::string& command, bool posixShell);
+
+// Why that command didn't run, and how to serve instead. `browserPane`: this chat can call dev_server.
+std::string serverRefusal(const Server& server, const std::string& folder, bool browserPane, bool posixShell);
+
+// The output of a timed-out command announces an address it serves on.
+bool announcesServer(const std::string& output);
+
 // An alternative source for a required CLI argument is not a new default.
 bool conditionalOption(const std::string& request);
 bool removedRequirement(const std::string& before, const std::string& after);

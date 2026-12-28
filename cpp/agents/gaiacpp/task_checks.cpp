@@ -3,6 +3,7 @@
 
 #include "task_checks.h"
 #include <gaia/security.h>
+#include <gaia/types.h>
 #include "text_util.h"
 
 #include <algorithm>
@@ -1293,6 +1294,325 @@ std::optional<std::string> weekStartMismatch(const std::string& request, const s
         }
     }
     return {};
+}
+
+namespace {
+
+using Words = std::vector<std::string>;
+
+bool anyOf(const Words& words, const std::set<std::string>& wanted) {
+    return std::any_of(words.begin(), words.end(), [&](const auto& w) { return wanted.count(w) > 0; });
+}
+
+bool isPython(const std::string& name) {
+    return name == "py" || (name.rfind("python", 0) == 0 && name.find_first_not_of("0123456789.", 6) == std::string::npos);
+}
+
+std::optional<Server> serverInPython(const std::string& source) {
+    static const std::regex serves(
+        R"(\.serve_forever\s*\(|\bhttp\.server\.test\s*\(|\buvicorn\.run\s*\(|\bweb\.run_app\s*\(|\bwaitress\.serve\s*\()");
+    static const std::regex flask(R"(\bapp\.run\s*\()");
+    // std::regex recurses per character on some platforms.
+    if (source.size() > 16384) return {};
+    if (std::regex_search(source, serves) ||
+        (source.find("flask") != std::string::npos && std::regex_search(source, flask))) {
+        return Server{"a Python server", ""};
+    }
+    return {};
+}
+
+// `python -m X` -> X, `npx X` -> X, `npm run X` -> script X, with the wrappers in front dropped.
+Words serverWords(Words words) {
+    static const std::set<std::string> wrappers = {"nohup", "exec", "env", "time", "sudo", "command", "caffeinate", "setsid",
+                                                   "cross-env", "call", "then", "do", "else", "if", "while", "until", "!"};
+    static const std::set<std::string> runners = {"npx", "pnpx", "bunx"};
+    static const std::set<std::string> scripts = {"npm", "pnpm", "yarn", "bun"};
+    static const std::set<std::string> takesValue = {"--prefix", "--workspace", "-w", "--cwd", "-C", "--filter", "-F"};
+    const auto drop = [&](size_t n) { words.erase(words.begin(), words.begin() + std::min(n, words.size())); };
+    const auto dropOptions = [&] {
+        while (!words.empty() && words[0].size() > 1 && words[0][0] == '-') drop(1);
+    };
+    const auto isAssignment = [](const std::string& w) {
+        const size_t eq = w.find('=');
+        return eq != std::string::npos && eq > 0 && !std::isdigit(static_cast<unsigned char>(w[0])) &&
+               std::all_of(w.begin(), w.begin() + eq,
+                           [](unsigned char c) { return std::isalnum(c) || c == '_'; });
+    };
+    while (!words.empty()) {
+        if (isAssignment(words[0])) {
+            drop(1);
+            continue;
+        }
+        const std::string name = detail::programName(words[0]);
+        const std::string next = words.size() > 1 ? words[1] : "";
+        if (wrappers.count(name)) {
+            drop(1);
+            dropOptions();
+        } else if (runners.count(name)) {
+            drop(1);
+            dropOptions();
+        } else if ((next == "exec" && (name == "npm" || name == "pnpm" || name == "yarn" || name == "bundle")) ||
+                   (next == "dlx" && (name == "pnpm" || name == "yarn")) ||
+                   (next == "run" && (name == "uv" || name == "poetry" || name == "pipenv"))) {
+            drop(2);
+            dropOptions();
+        } else if (scripts.count(name)) {
+            drop(1);
+            bool run = false;
+            while (!words.empty() && ((!run && words[0] == "run") || words[0][0] == '-')) {
+                run = run || words[0] == "run";
+                drop(takesValue.count(words[0]) ? 2 : 1);
+            }
+            words.insert(words.begin(), "script");
+            return words;
+        } else if (isPython(name)) {
+            size_t at = 1;
+            while (at < words.size() && words[at].size() > 1 && words[at][0] == '-' && words[at][1] != 'm' &&
+                   words[at] != "-c") {
+                ++at;
+            }
+            if (at < words.size() && words[at].rfind("-m", 0) == 0) {
+                const std::string module = words[at].substr(2);
+                drop(at + 1);
+                if (!module.empty()) words.insert(words.begin(), module);
+                return words;
+            }
+            if (at >= words.size() || words[at] == "-c" || words[at] == "-") {
+                words.erase(words.begin() + 1, words.begin() + at);
+                words[0] = "python";
+                return words;
+            }
+            drop(at);
+            words[0] = detail::programName(words[0]);
+            return words;
+        } else {
+            words[0] = name;
+            return words;
+        }
+    }
+    return words;
+}
+
+std::optional<Server> serverInWords(const Words& written, const std::string& heredoc) {
+    Words words = serverWords(written);
+    if (words.empty()) return {};
+    const std::string name = words[0];
+    words.erase(words.begin());
+    const std::string first = words.empty() ? "" : words[0];
+    if (name == "python") {
+        if (first == "-c") return words.size() > 1 ? serverInPython(words[1]) : std::nullopt;
+        return serverInPython(heredoc);
+    }
+    if (name == "sh" || name == "bash" || name == "zsh") {
+        if (words.size() > 1 && first.size() > 1 && first[0] == '-' && first[1] != '-' && first.back() == 'c')
+            return waitedServer(words[1], true);
+        return words.empty() ? waitedServer(heredoc, true) : std::nullopt;
+    }
+    const std::string flag = detail::lowerAscii(first);
+    if (name == "cmd" && words.size() > 1 && (flag == "/c" || flag == "//c")) {
+        std::string line;
+        for (size_t i = 1; i < words.size(); ++i) line += words[i] + " ";
+        return waitedServer(line, false);
+    }
+    if (anyOf(words, {"--help", "--version", "--check-config", "--daemon"})) return {};
+    if (!words.empty() && (words.back() == "-h" || words.back() == "-v" || words.back() == "-V")) return {};
+
+    static const std::regex script(R"((dev|start|serve|preview)(:.*)?)");
+    static const std::regex oneShot(R"(:(build|test|lint|stop|install|setup)\b)");
+    static const std::set<std::string> files = {"serve", "http-server", "live-server", "webpack-dev-server"};
+    static const std::set<std::string> gateways = {"uvicorn", "gunicorn", "hypercorn", "daphne", "waitress-serve"};
+    static const std::set<std::string> sites = {"jekyll", "hugo", "rails"};
+    std::string what;
+    if (name == "http.server" || name == "SimpleHTTPServer") what = "Python's http.server";
+    else if (name == "script" && std::regex_match(first, script) && !std::regex_search(first, oneShot)) what = "a package dev script";
+    else if (name == "vite" && !anyOf(words, {"build", "optimize"})) what = "Vite";
+    else if (name == "next" && (first == "dev" || first == "start")) what = "Next.js";
+    else if (files.count(name) || (name == "browser-sync" && first == "start")) what = "a static file server";
+    else if (name == "webpack" && (first == "serve" || first == "s")) what = "webpack's dev server";
+    else if (name == "parcel" && !words.empty() && !anyOf(words, {"build"})) what = "Parcel";
+    else if (name == "flask" && anyOf(words, {"run"})) what = "Flask";
+    else if (gateways.count(name) && !words.empty() && !anyOf(words, {"-D"})) what = "an ASGI/WSGI server";
+    else if (name == "manage.py" && first == "runserver") what = "Django's runserver";
+    else if (name == "php" && std::any_of(words.begin(), words.end(), [](const auto& w) { return w.rfind("-S", 0) == 0; })) {
+        what = "PHP's built-in server";
+    } else if (sites.count(name) && (first == "serve" || first == "server" || first == "s")) what = "a site server";
+    if (what.empty()) return {};
+    Server server{what, ""};
+    for (size_t i = 0; i + 1 < words.size(); ++i) {
+        if (words[i] == "--directory" || (words[i] == "-d" && name == "http.server")) server.folder = words[i + 1];
+    }
+    return server;
+}
+
+std::string joinFolder(const std::string& folder, const std::string& then) {
+    if (folder.empty() || then.empty()) return folder + then;
+    return (std::filesystem::u8path(folder) / std::filesystem::u8path(then)).u8string();
+}
+
+}  // namespace
+
+std::optional<Server> waitedServer(const std::string& command, bool posixShell) {
+    // One per open ( or {. `pending` is in the and-or list being read: a & at its end leaves it in the background.
+    struct Level {
+        std::optional<Server> found, pending;
+    };
+    std::vector<Level> levels(1);
+    std::optional<Server> background;
+    bool killed = false;
+    std::string text = command, word, folder, heredoc;
+    Words words;
+    bool inWord = false, skipWord = false;
+
+    const auto endWord = [&] {
+        if (inWord && !skipWord) words.push_back(word);
+        if (inWord) skipWord = false;
+        word.clear();
+        inWord = false;
+    };
+    const auto close = [&] {
+        if (levels.size() < 2) return;
+        const Level inner = levels.back();
+        levels.pop_back();
+        if (!levels.back().pending) levels.back().pending = inner.found ? inner.found : inner.pending;
+    };
+    const auto endCommand = [&] {
+        endWord();
+        skipWord = false;
+        while (!words.empty() && (words[0] == "{" || words[0] == "}")) {
+            if (words[0] == "{") levels.emplace_back();
+            else close();
+            words.erase(words.begin());
+        }
+        if (!words.empty()) {
+            const std::string name = detail::programName(words[0]);
+            if (name == "cd" && words.size() > 1) folder = joinFolder(folder, words.back());
+            if (name == "kill" || name == "pkill" || name == "killall" || name == "taskkill") killed = true;
+            auto server = name == "wait" && !killed ? background : serverInWords(words, heredoc);
+            if (server && !levels.back().pending) {
+                if (name != "wait") server->folder = joinFolder(folder, server->folder);
+                levels.back().pending = server;
+            }
+        }
+        words.clear();
+        heredoc.clear();
+    };
+    const auto endList = [&] {
+        Level& level = levels.back();
+        if (!level.found) level.found = level.pending;
+        level.pending.reset();
+    };
+
+    char quote = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        const char next = i + 1 < text.size() ? text[i + 1] : '\0';
+        if (quote) {
+            if (c == quote) quote = 0;
+            else if (posixShell && c == '\\' && quote == '"' && next && std::string("\"\\$`").find(next) != std::string::npos) word += text[++i];
+            else word += c;
+        } else if (c == '"' || (posixShell && c == '\'')) {
+            quote = c;
+            inWord = true;
+        } else if (c == (posixShell ? '\\' : '^') && next) {
+            ++i;
+            if (next == '\r' && i + 1 < text.size() && text[i + 1] == '\n') ++i;
+            if (next != '\n' && next != '\r') {
+                word += next;
+                inWord = true;
+            }
+        } else if (posixShell && c == '#' && !inWord) {
+            while (i + 1 < text.size() && text[i + 1] != '\n') ++i;
+        } else if (c == '>' || c == '<') {
+            if (inWord && word.find_first_not_of("0123456789") == std::string::npos) word.clear(), inWord = false;
+            endWord();
+            size_t end = i + 1;
+            while (end < text.size() && (text[end] == '<' || text[end] == '>' || text[end] == '&' || text[end] == '|')) ++end;
+            if (posixShell && text.compare(i, end - i, "<<") == 0) {
+                if (end < text.size() && text[end] == '-') ++end;
+                while (end < text.size() && (text[end] == ' ' || text[end] == '\t')) ++end;
+                std::string mark;
+                for (; end < text.size() && std::string(" \t\r\n;&|<>()").find(text[end]) == std::string::npos; ++end) {
+                    if (text[end] != '\'' && text[end] != '"' && text[end] != '\\') mark += text[end];
+                }
+                // The body isn't commands of this line: take it out.
+                const size_t line = text.find('\n', end);
+                if (line != std::string::npos) {
+                    size_t at = line + 1;
+                    while (at < text.size()) {
+                        const size_t stop = std::min(text.find('\n', at), text.size());
+                        const std::string row = text.substr(at, stop - at);
+                        at = std::min(stop + 1, text.size());
+                        if (detail::trim(row) == mark) break;
+                        heredoc += row + "\n";
+                    }
+                    text.erase(line + 1, at - line - 1);
+                }
+            } else {
+                skipWord = true;
+            }
+            i = end - 1;
+        } else if (c == '&' && next == '>') {
+            endWord();
+        } else if (c == '&' && next != '&' && posixShell) {
+            endCommand();
+            // A subshell's own background job isn't one this shell can wait for.
+            if (levels.size() == 1 && levels.back().pending) background = levels.back().pending;
+            levels.back().pending.reset();
+        } else if (c == '&' || c == '|') {
+            const bool list = c == '&' && next != '&';
+            if (next == c || (c == '|' && next == '&')) ++i;
+            endCommand();
+            if (list) endList();
+        } else if (c == '\n' || (posixShell && c == ';')) {
+            endCommand();
+            endList();
+        } else if (c == '(') {
+            endCommand();
+            levels.emplace_back();
+        } else if (c == ')') {
+            endCommand();
+            close();
+        } else if (c == ' ' || c == '\t' || c == '\r') {
+            endWord();
+        } else {
+            word += c;
+            inWord = true;
+        }
+    }
+    endCommand();
+    for (const auto& level : levels) {
+        if (level.found) return level.found;
+        if (level.pending) return level.pending;
+    }
+    return {};
+}
+
+std::string serverRefusal(const Server& server, const std::string& folder, bool browserPane, bool posixShell) {
+    std::string text = "Not run: this starts " + server.what +
+                       ", a server that never exits. This tool waits for its command to finish, so it would hang until "
+                       "it times out. Another port or a larger limit changes nothing. ";
+    if (browserPane) {
+        text += "To show the page in the browser pane, call load_skill with name=browser-pane, then run_skill_tool "
+                "with skill=browser-pane, tool=dev_server, arguments=" +
+                json{{"action", "start"}, {"project", folder}}.dump(-1, ' ', false, json::error_handler_t::replace) +
+                ". A folder of HTML files needs no setup; an app with its own dev command needs the .gaia/launch.json "
+                "the skill describes.";
+        return text;
+    }
+    if (posixShell) {
+        text += "To test against it, start it in the background, use it and stop it in one command: "
+                "SERVER > server.log 2>&1 & pid=$!; sleep 3; curl http://127.0.0.1:PORT; kill $pid. ";
+    }
+    return text + "To keep it open for the user, ask them to run it in their own terminal.";
+}
+
+bool announcesServer(const std::string& output) {
+    static const std::regex address(R"((serving|listening|running|local:|started|ready)[^\n]{0,80}(https?://|localhost:|127\.0\.0\.1|0\.0\.0\.0))");
+    std::istringstream lines(detail::lowerAscii(output.substr(0, 8192)));
+    for (std::string line; std::getline(lines, line);) {
+        if (line.size() <= 512 && std::regex_search(line, address)) return true;
+    }
+    return false;
 }
 
 } // namespace gaia::task_checks
