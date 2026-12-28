@@ -43,6 +43,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **A new chat in another folder starts as fast as one in the same folder.** `gaiacpp`
+  wrote the chat's folders and documents into its instructions, so a local model read
+  all of them again for each new folder. They now come with the user's message, once,
+  and again only when they change.
 - **The next message starts sooner in Light and Balanced.** With
   `--no-full-model-server` the model server keeps one conversation in memory, and
   `gaiacpp`'s own question about whether a job needs a list of stages pushed it out

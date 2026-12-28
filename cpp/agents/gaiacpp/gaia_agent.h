@@ -228,7 +228,7 @@ public:
     /// Private scratch folder created for this agent, or "" when disabled, unusable, or excluded by GAIA_ALLOWED_PATHS.
     const std::string& scratchDir() const { return scratchDir_; }
 
-    /// Files the user took off this chat; the prompt names them so the model leaves them alone.
+    /// Files the user took off this chat; the next message names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
 
     /// What changed on disk in the attached documents since they were last read, for the next
@@ -250,7 +250,7 @@ public:
         turnVisionUnavailable_ = std::move(unavailable);
     }
 
-    /// The chat's working folder, which the prompt names and relative paths start from. A host
+    /// The chat's working folder, which each chat's messages name and relative paths start from. A host
     /// running several chats in one process sets it, since only one can be the process's own.
     void setWorkingFolder(std::string folder) {
         std::lock_guard<std::mutex> lock(workingFolderMu_);
@@ -434,8 +434,10 @@ protected:
     void prepareTurnHistory(std::vector<Message>& history) override;
     void onTurnStart() override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
-    /// The current time, sent with the turn's message so the system prompt holds only the date.
+    /// The current time and what the chat's messages don't say yet about where it works, sent with
+    /// the turn's message so the system prompt is the same in every chat.
     std::string turnContext() const override;
+    void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
@@ -802,8 +804,21 @@ private:
     TestReview testReview(const std::string& answer, const std::vector<CallSeen>& seen) const;
     bool correctionWasDeclined();
 
-    /// OS, working directory and date, appended to the system prompt.
+    /// OS, Python, the user's folders and what is off, appended to the system prompt. Nothing that
+    /// differs between two chats: a local model would read all its instructions again (standingFacts).
     std::string systemContext() const;
+    /// A line about this chat that its messages state once, and again only when it changes.
+    struct StandingFact {
+        std::string opens;            // how the line begins, in every version of it
+        std::string line;             // "" when there is nothing to say
+        std::string gone;             // said instead when an earlier message stated one
+        bool ofFolder = false;        // describes the working folder, so it is said again with a new one
+    };
+    std::vector<StandingFact> standingFacts() const;
+    /// Keeps `facts` for the turn, with the note of those `priorTurns` don't say yet.
+    void stateFacts(std::vector<StandingFact> facts, const std::vector<Message>& priorTurns);
+    /// The lines of `facts` that `messages` don't already end on.
+    static std::string unstatedFacts(const std::vector<StandingFact>& facts, const std::vector<Message>& messages);
     /// The prompt's line about the user's folders. Only a model known to be local is told a path that says more
     /// than the home path does.
     std::string describeUserFolders();
@@ -854,7 +869,8 @@ private:
     std::set<std::filesystem::path> pendingMissingOutputs_;
     std::map<std::filesystem::path, std::filesystem::file_time_type> createdOutputs_;
     size_t lastShellChange_ = 0;  // one-based tool call number, including changes during review
-    std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
+    std::vector<StandingFact> turnFacts_;     // as the turn began
+    std::string turnFactsNote_;               // those the chat doesn't say yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
