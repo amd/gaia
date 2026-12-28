@@ -891,6 +891,18 @@ def test_the_pane_skill_says_when_the_chat_has_no_pane(service):
     assert reply["status"] == "error" and "GAIA desktop" in reply["error"]
 
 
+def test_the_pane_tools_use_the_window_the_call_names(service, tmp_path):
+    # The environment names one window's browser; the call comes from another.
+    own = FakeBridge()
+    own.serve(5000)
+    try:
+        path = own.write_discovery(tmp_path / "own" / "browser-pane.json")
+        _call(service, "browser-pane/browser_logs", {}, pane_file=str(path))
+        assert own.requests and not service.bridge.requests
+    finally:
+        own.close()
+
+
 def test_a_new_site_asks_until_the_chat_allowed_it(service, monkeypatch):
     # Without this chat's dev server, the page is a site like any other.
     monkeypatch.setattr(

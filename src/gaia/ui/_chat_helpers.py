@@ -44,6 +44,7 @@ from gaia.agents.base.history_compaction import (
 )
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
 from gaia.agents.tools.connect_card import CONNECT_CARD_KIND
+from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.disk_full import (
@@ -4298,6 +4299,26 @@ def _dispatch_sidecar_query(
             )
             document_status = None
 
+    # One agent program serves every GAIA window, so each turn names its own browser.
+    browser_pane_file = os.environ.get(DISCOVERY_ENV, "").strip() or None
+    if browser_pane_file:
+        try:
+            if proxy.capabilities().get("browser_pane_file") is not True:
+                browser_pane_file = None
+        except SidecarError as exc:
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": (
+                        f"Couldn't ask the {profile.display_name} agent whether it "
+                        "can use this window's browser, so this turn was stopped: "
+                        f"{plain_error(exc)}. Send the message again; if it keeps "
+                        "failing, restart the agent from its card."
+                    ),
+                }
+            )
+            return
+
     from gaia.ui.sidecar.profiles import workspace_supported
 
     # A native peer advertises just this feature without claiming every
@@ -4418,6 +4439,7 @@ def _dispatch_sidecar_query(
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
             ctx_size=ctx_size,
+            browser_pane_file=browser_pane_file,
             max_steps=max_steps,
             turns=relayed_turns,
             turns_complete=turns_complete,
