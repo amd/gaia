@@ -910,6 +910,7 @@ class SSEOutputHandler(OutputHandler):
         self._step_count = 0
         self._tool_count = 0
         self._last_tool_name: Optional[str] = None
+        self._ran_tool_name: Optional[str] = None
         self._last_tool_label = ""
         self._stream_buffer = ""  # Buffer to detect and filter tool-call JSON
         self._in_thinking = False  # True while inside a <think>...</think> block
@@ -1311,6 +1312,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_usage(self, tool_name: str):
         self.record_tool_started(tool_name)
+        self._ran_tool_name = None
         self._last_tool_sensitive = False
         self._pending_diff_card = None
         # Prefer an explicit display label from the tool registry; fall back
@@ -1325,6 +1327,9 @@ class SSEOutputHandler(OutputHandler):
         }
         event.update(_mcp_identity(tool_name))
         self._emit(event)
+
+    def note_tool_ran(self, tool_name: str):
+        self._ran_tool_name = tool_name
 
     def print_skill_use(self, name: str, loaded: List[str], how: str):
         self._emit({"type": "skill_use", "skill": name, "how": how, "loaded": loaded})
@@ -1549,7 +1554,7 @@ class SSEOutputHandler(OutputHandler):
                     "chunks": structured_chunks,
                 }
 
-        connect = chat_connect_card(self._last_tool_name or "", data, success)
+        connect = chat_connect_card(self._ran_tool_name, data, success)
         if connect is not None:
             # A relaying host reads the outcome and the summary off this payload.
             event["summary"] = connect["display_message"]

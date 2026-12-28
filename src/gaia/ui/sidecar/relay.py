@@ -909,10 +909,11 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
-        # gaiacpp sends a card inside its raw result, as the tool returned it.
+        # gaiacpp sends a card inside its raw result, and the registered name
+        # of the tool in ``ran``: the call may spell it another way.
         elif (
             connect := chat_connect_card(
-                ran_tool, skill_tool_result(ran_tool, data), success
+                event.get("ran"), skill_tool_result(event.get("ran"), data), success
             )
         ) is not None:
             out["summary"] = connect["display_message"]

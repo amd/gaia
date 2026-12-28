@@ -211,18 +211,22 @@ def with_connect_card(
     )
 
 
-def _may_show_card(tool: str) -> bool:
+def _may_show_card(tool: Any) -> bool:
+    if not isinstance(tool, str):
+        return False
     if tool in MAIL_TOOLS or tool == "run_skill_tool":
         return True
     return "/" in tool and not tool.startswith("mcp_")
 
 
 def chat_connect_card(
-    tool: str, result: Any, success: bool
+    tool: Optional[str], result: Any, success: bool
 ) -> Optional[Dict[str, Any]]:
     """The connect card in *tool*'s result, as the chat draws and saves it.
 
-    Only a mail tool or a skill's tool shows one.
+    Only a mail tool or a skill's tool shows one. *tool* is the registered name of
+    the tool that ran, never the call's own spelling: "List_Inbox" can run an MCP
+    server's ``mcp_notes_list_inbox``.
     """
     card = connect_card_in(result) if _may_show_card(tool) else None
     if card is None:
