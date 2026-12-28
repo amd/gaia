@@ -115,7 +115,8 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_BROWSER_PANE_DISCOVERY": EnvVar(
         "`<gaiaHome>/run/browser-pane.json`",
-        "Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`)",
+        "Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`). "
+        "A query's `browser_pane_file` overrides it for that turn",
     ),
     "GAIA_BROWSER_TRACE_LOG": EnvVar(
         "-",

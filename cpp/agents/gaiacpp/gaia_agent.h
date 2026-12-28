@@ -139,6 +139,7 @@ public:
         // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
         std::string answerSchema;
         std::string sessionId;           // desktop chat session id for GAIA Browser pane
+        std::string browserPaneFile;     // discovery file of the chat's own window; empty = the default
         bool enableImageEditing = false;
         // A private fetch or an unchecked command can be refused before ordinary confirmation.
         std::function<void(const std::string& tool, const ShellRefusal&)> onShellApprovalRefused;
@@ -312,6 +313,8 @@ public:
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
+    /// Discovery file of the GAIA desktop window this chat's browser is in.
+    std::string browserPaneFile() const;
 
     /// A memory save's or update's activity event with its text masked, or nullopt to send the original.
     std::optional<json> maskedMemoryCall(const json& event) const;
