@@ -604,6 +604,15 @@ def hub_installed_binary(agent_dir_name: str) -> Optional[Path]:
     return installed.binary_path if installed is not None else None
 
 
+def _ensure_executable(path: Path) -> None:
+    if os.name == "nt":
+        return
+    mode = path.stat().st_mode
+    exec_mode = mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    if exec_mode != mode:
+        path.chmod(exec_mode)
+
+
 def fetch_binary(
     *,
     out_dir: Optional[Path] = None,
@@ -659,6 +668,7 @@ def fetch_binary(
     if not force:
         existing = file_sha256(binary_path)
         if existing and existing.lower() == entry.sha256.lower():
+            _ensure_executable(binary_path)
             logger.info("sidecar fetch: cache hit %s matches lock sha256", binary_path)
             return FetchResult(
                 binary_path,
@@ -697,17 +707,18 @@ def fetch_binary(
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+        _ensure_executable(tmp)
         _replace_file(tmp, binary_path)
     except OSError:
         try:
             tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as cleanup_error:
+            logger.warning(
+                "sidecar fetch: could not delete partial download %s: %s",
+                tmp,
+                cleanup_error,
+            )
         raise
-    if os.name != "nt":
-        binary_path.chmod(
-            binary_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-        )
     logger.info("sidecar fetch: installed verified binary -> %s", binary_path)
     return FetchResult(
         binary_path,
