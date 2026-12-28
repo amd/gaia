@@ -1034,6 +1034,7 @@ TEST(DelegateTask, BadArgumentsAreRefusedBeforeAnythingRuns) {
     r = delegate(agent, {{"tasks", json::array({{{"task", "noop"}, {"paths", json::array()}}})}});
     EXPECT_EQ(r.value("status", ""), "error") << "one word and no file is nothing to do";
     EXPECT_TRUE(has(r.value("error", ""), "not a brief")) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "paths")) << r.dump();
     EXPECT_EQ(delegate(agent, {{"tasks", json::array({{{"brief", "x"}}})}}).value("status", ""), "error");
     EXPECT_EQ(delegate(agent, {{"tasks", json::array({{{"task", "x"}, {"paths", "a.txt"}}})}}).value("status", ""),
               "error");
@@ -1048,6 +1049,20 @@ TEST(DelegateTask, BadArgumentsAreRefusedBeforeAnythingRuns) {
     fs::current_path(before);
     EXPECT_EQ(r.value("status", ""), "error") << "a .. path that leaves the folders is refused";
     EXPECT_EQ(requests.load(), 0) << "no helper ran";
+}
+
+TEST(DelegateTask, ABriefWithoutSpacesCanStillGiveAHelperEnoughToDo) {
+    Workdir w;
+    w.write("note.txt", "Project notes");
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    // Use the actual briefs, bypassing tasksFor's expansion of single-word fixture names.
+    const json tasks = json::array({{{"task", "检查测试代码"}}, {{"task", "テストを確認"}},
+                                    {{"task", "Summarize"}, {"paths", json::array({w.str("note.txt")})}}});
+    const json r = delegate(agent, {{"tasks", tasks}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    EXPECT_EQ(r.at("helpers").size(), 3u);
 }
 
 TEST(DelegateTask, ATaskListSentAsJsonTextIsRead) {
