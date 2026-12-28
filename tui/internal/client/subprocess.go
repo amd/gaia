@@ -74,6 +74,34 @@ func detectLemonadeURL() string {
 	return ""
 }
 
+// A saved switch lets the service recheck Settings before each action. Never
+// pass an inherited opt-in through a headless or direct-provider session.
+func nativeDeveloperEnv(inherited []string, enabled bool) []string {
+	const mode = "GAIA_DEVELOPER_MODE"
+	const saved = "GAIA_DEVELOPER_MODE_FROM_SETTINGS"
+	env := make([]string, 0, len(inherited)+2)
+	var override string
+	var fromSettings bool
+	for _, kv := range inherited {
+		name, value, _ := strings.Cut(kv, "=")
+		switch {
+		case strings.EqualFold(name, mode):
+			override = strings.TrimSpace(value)
+		case strings.EqualFold(name, saved):
+			fromSettings = value == "1"
+		default:
+			env = append(env, kv)
+		}
+	}
+	if !enabled || (override != "" && override != "1") {
+		return append(env, mode+"=0")
+	}
+	if override == "" || fromSettings {
+		env = append(env, saved+"=1")
+	}
+	return append(env, mode+"=1")
+}
+
 // nativeEnvOwned are the variables gaiacpp takes its model server from. The
 // child gets the terminal UI's decision for each and never an inherited value:
 // a key this process chose not to use would otherwise ride along to a server
@@ -424,17 +452,14 @@ func (s *SubprocessClient) startLocked() (turnState, error) {
 	}
 	// Resolve once so provider setup and the native engine use the same endpoint.
 	if directClaude {
-		cmd.Env = withoutModelServerEnv(os.Environ())
+		cmd.Env = nativeDeveloperEnv(withoutModelServerEnv(os.Environ()), false)
 	} else if s.native {
 		env, err := nativeEnv(context.Background(), os.Environ())
 		if err != nil {
 			group.close()
 			return turnState{}, err
 		}
-		if s.developerMode {
-			env = append(env, "GAIA_DEVELOPER_MODE=1")
-		}
-		cmd.Env = env
+		cmd.Env = nativeDeveloperEnv(env, s.developerMode)
 	} else if url := detectLemonadeURL(); url != "" {
 		cmd.Env = append(os.Environ(), "LEMONADE_BASE_URL="+url)
 		// GAIA's own server moves port and key when the daemon restarts it; the

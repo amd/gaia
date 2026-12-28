@@ -41,12 +41,15 @@ func readDeveloperMode(p hostProbe, lookup func(string) (string, bool)) Develope
 	if raw, ok := lookup(DeveloperModeEnv); ok && strings.TrimSpace(raw) != "" {
 		switch strings.TrimSpace(raw) {
 		case "1":
-			return DeveloperModeConfig{Enabled: true, Locked: true, Path: path}
+			if marker, ok := lookup("GAIA_DEVELOPER_MODE_FROM_SETTINGS"); !ok || marker != "1" {
+				return DeveloperModeConfig{Enabled: true, Locked: true, Path: path}
+			}
 		case "0":
 			return DeveloperModeConfig{Locked: true, Path: path}
+		default:
+			return DeveloperModeConfig{Locked: true, Path: path, Err: fmt.Errorf(
+				"%s must be 1 (on) or 0 (off). Unset it to use the switch here", DeveloperModeEnv)}
 		}
-		return DeveloperModeConfig{Locked: true, Path: path, Err: fmt.Errorf(
-			"%s must be 1 (on) or 0 (off), got %q; unset it to use the switch here", DeveloperModeEnv, raw)}
 	}
 	if path == "" {
 		return DeveloperModeConfig{}

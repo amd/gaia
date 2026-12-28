@@ -5,6 +5,7 @@ package cli
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -26,6 +27,14 @@ func TestDeveloperModeIsSeparateAndInherited(t *testing.T) {
 	if err := rootCmd.Flags().Set("developer-mode", "true"); err != nil {
 		t.Fatal(err)
 	}
+	for _, value := range []string{"0", "invalid-private-value"} {
+		t.Setenv("GAIA_DEVELOPER_MODE", value)
+		err := applyDeveloperMode()
+		if err == nil || strings.Contains(err.Error(), "invalid-private-value") || os.Getenv("GAIA_DEVELOPER_MODE") != value {
+			t.Fatal("a locked or invalid environment must stay off without echoing its value")
+		}
+	}
+	t.Setenv("GAIA_DEVELOPER_MODE", "")
 	if err := applyDeveloperMode(); err != nil {
 		t.Fatal(err)
 	}

@@ -67,8 +67,20 @@ func TestTheEnvironmentDecidesAndLocksDeveloperMode(t *testing.T) {
 	if got := readDeveloperMode(probeWith(filepath.Join(t.TempDir(), "none.json")), envOf("1")); !got.Enabled || !got.Locked {
 		t.Fatalf("GAIA_DEVELOPER_MODE=1 must turn it on and lock it, got %+v", got)
 	}
-	if got := readDeveloperMode(probeWith(path), envOf("yes")); got.Err == nil {
+	if got := readDeveloperMode(probeWith(path), envOf("private-value")); got.Err == nil || strings.Contains(got.Err.Error(), "private-value") {
 		t.Fatal("a mistyped GAIA_DEVELOPER_MODE must be reported")
+	}
+	saved := func(key string) (string, bool) {
+		return "1", key == DeveloperModeEnv || key == "GAIA_DEVELOPER_MODE_FROM_SETTINGS"
+	}
+	if got := readDeveloperMode(probeWith(path), saved); got.Locked || !got.Enabled {
+		t.Fatal("a launch from settings must not lock the switch")
+	}
+	if err := os.WriteFile(path, []byte(`{"developer_mode":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readDeveloperMode(probeWith(path), saved); got.Enabled || got.Locked {
+		t.Fatal("opt-out must be visible before the next action")
 	}
 }
 

@@ -94,7 +94,7 @@ func tierLabel(tier string) string {
 	case "compact":
 		return "small-model set"
 	}
-	return tier
+	return "unknown tool set"
 }
 
 // choice is one thing the coder row can be set to.
@@ -174,11 +174,11 @@ func savedChoice(cfg preflight.DeveloperCoderConfig) (choice, string) {
 		// The model is GAIA's; a bad one does not matter while Claude Code fixes.
 		return choice{coder: CoderClaudeCode}, ""
 	default:
-		return c, fmt.Sprintf("developer_coder is %q, which is not a coder GAIA can run. Press space to choose again.", cfg.Coder)
+		return c, "GAIA cannot run the saved developer_coder. Press space to choose again."
 	}
 	if cfg.Model != "" {
 		if !slices.Contains(CoderModels, cfg.Model) {
-			return c, fmt.Sprintf("developer_coder_model is %q, which GAIA does not fix on. Press space to choose again.", cfg.Model)
+			return c, "GAIA cannot use the saved developer_coder_model. Press space to choose again."
 		}
 		c.model = cfg.Model
 	}
@@ -232,7 +232,10 @@ func (m Model) toggle() Model {
 	}
 	m.cfg.Enabled, m.cfg.Path, m.cfg.Err = next, path, nil
 	m.failed = false
-	m.note = fmt.Sprintf("Saved in %s. Restart GAIA to apply it to this session; `gaia-cli --resume` reopens it.", path)
+	m.note = fmt.Sprintf("Saved in %s.", path)
+	if next {
+		m.note += " Restart GAIA to apply it to this session. Use `gaia-cli --resume` to reopen it."
+	}
 	return m
 }
 
@@ -303,7 +306,7 @@ func (m Model) state() (string, bool) {
 	loaded := m.launch.DeveloperMode
 	switch {
 	case !m.cfg.Enabled && loaded:
-		return "Off from the next launch. This session keeps it until GAIA is restarted.", false
+		return "Off. Restart GAIA to remove the tools from this session.", false
 	case !m.cfg.Enabled:
 		return "Off.", false
 	case m.session.Native && !filepath.IsAbs(os.Getenv("GAIA_ENGINEERING_PYTHON")):
@@ -355,7 +358,7 @@ func (m Model) View() string {
 		"Lets GAIA work on its own code: describe a bug or an improvement in chat, and GAIA investigates it in a separate copy of its source.",
 		"Nothing is shared with a coding app until you approve exactly what is sent.",
 		"Runs only when the chat model is " + RequiredModelLabel + ".",
-		"Leave it off for everyday use: it adds tools and a longer prompt to every chat.",
+		"GAIA counts recurring problems locally by category. Review the patch and account before publishing any fix.",
 	} {
 		first := "  "
 		if i == 0 {
@@ -381,7 +384,7 @@ func (m Model) View() string {
 	case m.tier.Err != nil:
 		lines = append(lines, hang(warn, "      ", "      ", m.tier.Err.Error(), w)...)
 	case !slices.Contains(tiers, m.tier.Tier):
-		lines = append(lines, hang(warn, "      ", "      ", fmt.Sprintf("%q is not a tool set GAIA has. Press space to choose again.", m.tier.Tier), w)...)
+		lines = append(lines, hang(warn, "      ", "      ", "The feature_tier setting is invalid. Press space to choose again.", w)...)
 	case m.session.Native:
 		lines = append(lines, hang(warn, "      ", "      ", "gaiacpp doesn't read this setting. Start GAIA with "+preflight.FeatureTierEnv+" set to force a tool set for it.", w)...)
 	case m.tier.Locked:

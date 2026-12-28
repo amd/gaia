@@ -149,12 +149,12 @@ func TestTurnedOnThisSessionNeverReadsAsLoaded(t *testing.T) {
 	}
 }
 
-func TestTurnedOffThisSessionSaysTheSessionKeepsIt(t *testing.T) {
+func TestTurnedOffThisSessionExplainsStaleTools(t *testing.T) {
 	loadedAtLaunch(t)
 	f := &fakeStore{cfg: preflight.DeveloperModeConfig{Enabled: true}}
 	m := press(newWith(f.store(), Session{ModelID: RecommendedModel}, 120, 40), " ")
-	if got := view(m); !strings.Contains(got, "This session keeps it until GAIA is restarted.") {
-		t.Errorf("turning it off mid-session must say the session still has it:\n%s", got)
+	if got := view(m); !strings.Contains(got, "Off. Restart GAIA to remove the tools") || strings.Contains(got, "to apply it") {
+		t.Errorf("turning it off mid-session must explain when tools disappear:\n%s", got)
 	}
 }
 
@@ -260,11 +260,14 @@ func TestClaudeCodeCannotBeChosenWhereItIsNotInstalled(t *testing.T) {
 	}
 }
 
-func TestASavedCoderGaiaCannotRunIsShownNotReplaced(t *testing.T) {
-	f := &fakeStore{coder: preflight.DeveloperCoderConfig{Coder: "cursor"}, claude: true}
-	got := view(newWith(f.store(), Session{}, 100, 40))
-	if !strings.Contains(got, `developer_coder is "cursor"`) {
-		t.Errorf("a bad saved coder must be named:\n%s", got)
+func TestInvalidSettingsAreNamedWithoutValues(t *testing.T) {
+	const private = "private-value"
+	for _, cfg := range []preflight.DeveloperCoderConfig{{Coder: private}, {Model: private}} {
+		f := &fakeStore{coder: cfg, tier: preflight.FeatureTierConfig{Tier: private}, claude: true}
+		got := view(newWith(f.store(), Session{}, 100, 40))
+		if !strings.Contains(got, "developer_coder") || !strings.Contains(got, "feature_tier") || strings.Contains(got, private) {
+			t.Errorf("diagnostics must name only settings:\n%s", got)
+		}
 	}
 }
 
