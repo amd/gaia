@@ -74,6 +74,10 @@ std::shared_ptr<ShellSession> BashTools::newSession(const std::string& dir) {
 ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     ToolInfo info;
     info.name = "bash_execute";
+    info.shortDescription =
+        "Run a shell command in the task folder. cd and exports persist. Check cwd. With cmd.exe "
+        "write %%i in loops. Long output is clipped. Raise timeout_ms for slow commands. "
+        "Describe the purpose in plain words.";
     info.description =
         "Execute a shell command and return its output. "
         "The command runs in the detected shell (bash preferred, sh fallback). "

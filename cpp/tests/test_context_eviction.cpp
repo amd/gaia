@@ -522,7 +522,9 @@ constexpr const char* kCheapCacheModel = "fireworks.deepseek-v4p1-flash";
 struct WarningCapture : SilentConsole {
     std::vector<std::string> keys;
     std::vector<json> params;
-    void printKeyedWarning(const std::string&, const std::string& key, const json& p) override {
+    std::string text;
+    void printKeyedWarning(const std::string& message, const std::string& key, const json& p) override {
+        text = message;
         keys.push_back(key);
         params.push_back(p);
     }
@@ -677,6 +679,10 @@ TEST(ContextEviction, ARequestClearingCannotFitIsSentWithOneWarningNamingTheCap)
         EXPECT_EQ(step.value("window", 0), 16384);
     }
     ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
+    // This is already the first message. Starting a new chat cannot make it fit.
+    EXPECT_NE(chat.warnings->text.find("shorter message"), std::string::npos) << chat.warnings->text;
+    EXPECT_EQ(chat.warnings->text.find("new chat"), std::string::npos) << chat.warnings->text;
+    EXPECT_EQ(chat.warnings->text.find("older tool results"), std::string::npos) << chat.warnings->text;
     const json& p = chat.warnings->params.front();
     EXPECT_EQ(p.value("window", ""), "16384");
     EXPECT_EQ(p.value("room", ""), std::to_string(chat.overCap.front().value("room", 0L)));

@@ -72,6 +72,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--no-scratchpad": False,
     "--no-step-list": False,
     "--no-vision": False,
+    "--prompt-size": True,
     "--provider": True,
     "--reasoning-budget": True,
     "--reasoning-effort": True,

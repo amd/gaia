@@ -596,6 +596,7 @@ LemonadeHealth LemonadeClient::healthCheck() {
         // the chat model, in any order: report this client's model when it is
         // loaded, else the server's current chat model.
         const json* entry = loadedModel(h.raw, model_);
+        const bool requested = entry != nullptr;
         // Null until the server's first load.
         if (!entry && h.raw.contains("model_loaded") && h.raw["model_loaded"].is_string()) {
             entry = loadedModel(h.raw, h.raw["model_loaded"].get<std::string>());
@@ -606,6 +607,11 @@ LemonadeHealth LemonadeClient::healthCheck() {
         }
         if (entry && entry->is_object()) {
             h.modelId = entry->value("model_name", "");
+            // loadedModel also accepts an id. Keep the identifier that matched the
+            // request so the caller can associate this window with the right model.
+            if (requested && !modelIdsMatch(h.modelId, model_)) {
+                h.modelId = entry->at("id").get<std::string>();
+            }
             h.contextSize = loadedContextSize(*entry);
         }
     } catch (const json::exception&) {

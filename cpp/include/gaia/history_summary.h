@@ -38,7 +38,8 @@ GAIA_API std::optional<bool> envOverride();
 /// Tokens `bytes` of text are taken to cost: a third, more than any tokenizer makes of it.
 GAIA_API long tokensOf(size_t bytes);
 
-/// Size of a summary for a history budget of `budgetTokens`: an eighth, 512 to 2048.
+/// Size of a summary for a history budget of `budgetTokens`: an eighth, 512 to 2048,
+/// and a quarter of a budget under 2048, at least 256.
 GAIA_API int summaryCap(long budgetTokens);
 
 /// A summary read back from the message carrying it.

@@ -1492,6 +1492,22 @@ TEST_F(GaiacppCli, AStreamJsonRunThatThrowsStillEndsWithTheRecord) {
     EXPECT_EQ(out["error_kind"], "setup") << out.dump();
 }
 
+TEST_F(GaiacppCli, PromptSizeIsRefusedWhereThereIsNoCliPrompt) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    auto env = isolated();
+    const std::string args = " --prompt-size short --base-url " + mock.baseUrl();
+    const auto mcp = gaia::ProcessRunner::run(bin + " --mcp" + args, 30000, (dir_ / "work").string(), env);
+    EXPECT_EQ(mcp.exitCode, 2) << mcp.stderr_output;
+    EXPECT_NE(mcp.stderr_output.find("--prompt-size doesn't apply to --mcp"), std::string::npos);
+    env["GAIA_GAIA_SIDECAR_TOKEN"] = "test-token";
+    const auto daemon = gaia::ProcessRunner::run(bin + " --port 0" + args, 30000, (dir_ / "work").string(), env);
+    EXPECT_EQ(daemon.exitCode, 2) << daemon.stderr_output;
+    EXPECT_NE(daemon.stderr_output.find("--prompt-size doesn't apply to the GAIA daemon"), std::string::npos);
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     bench::MockLlmServer mock;
     const auto refused = [&](const std::string& args, const std::map<std::string, std::string>& env,
@@ -2447,11 +2463,14 @@ TEST_F(GaiacppCli, AHostedModelThroughLemonadeGetsTheProvidersWindowUnlessOneIsG
         ASSERT_EQ(run(mock, "", " -m fireworks.some-model --ctx-size 20000").exitCode, 0);
         EXPECT_EQ(windowIn(mock), "20000 t") << "a window that was asked for is kept";
     }
-    {
+    for (bool loaded : {false, true}) {
+        SCOPED_TRACE(loaded);
         bench::MockLlmServer mock;
+        // The default health response has mock-model loaded at 16384 tokens.
+        if (!loaded) mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
         mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
         ASSERT_EQ(run(mock, "").exitCode, 0);
-        EXPECT_EQ(windowIn(mock), "32768 t") << "a local model keeps the default";
+        EXPECT_EQ(windowIn(mock), loaded ? "16384 t" : "32768 t");
     }
 }
 
@@ -3374,8 +3393,10 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
     std::ofstream(dir_ / "work" / "second.txt") << "another file, so the prompt states how much there is to read";
     fs::create_directories(dir_ / "gaia-home");
     const auto configure = [&](const json& cfg) { std::ofstream(dir_ / "gaia-home" / "config.json") << cfg.dump(); };
-    const auto attempt = [&](const std::string& args, const std::map<std::string, std::string>& env) {
+    const auto attempt = [&](const std::string& args, const std::map<std::string, std::string>& env, bool loaded = false) {
         bench::MockLlmServer mock;
+        // Exercise a fresh load. A running server's window would win over saved settings.
+        if (!loaded) mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
         mock.setModelsList(R"({"data":[
             {"id":"mock-model","recipe":"llamacpp","downloaded":true},
             {"id":"other-model","recipe":"llamacpp","downloaded":true},
@@ -3408,6 +3429,8 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
     EXPECT_EQ(attempt(" --ctx-size 24000", {{"GAIA_CPP_CTX_SIZE", "44000"}}), "24000");
     EXPECT_EQ(attempt(" --ctx-size 24000", {{"GAIA_CPP_CTX_SIZE", "bad"}}), "24000");
     EXPECT_EQ(attempt(" --ctx-size 24000", pinned), "24000") << "a flag wins over both";
+    EXPECT_EQ(attempt("", none, true), "16384") << "someone else's loaded model keeps its window";
+    EXPECT_EQ(attempt(" --ctx-size 24000", none, true), "24000") << "unless this run asked for a larger one";
     EXPECT_EQ(attempt(" -m fireworks.big", pinned), "65536") << "a hosted model keeps its provider's window, capped";
     EXPECT_EQ(attempt(" -m venice.fast", pinned), attempt(" -m venice.fast", none))
         << "nor does it size one only the catalogue says is hosted";
@@ -3435,31 +3458,37 @@ TEST_F(GaiacppCli, AModelPickedInTheReplStartsAtItsOwnContextSize) {
                 {"cloud_reasoning_effort", "medium"}}.dump();
     std::ofstream(dir_ / "repl.txt") << "one\n/model other-model\ntwo\n/model tiny-model\nthree\n"
                                         "/model fireworks.big\nfour\n/exit\n";
-    bench::MockLlmServer mock;
-    mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true},{"id":"other-model","downloaded":true},
-        {"id":"fireworks.big","recipe":"cloud","max_context_window":200000}]})");
-    mock.pushResponses(withUsage(finalAnswer("ok"), 50, 0, 5), 8);
-    std::string bin = GAIACPP_BIN;
-    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
-    const auto r = gaia::ProcessRunner::run(
-        bin + " -m mock-model --base-url " + mock.baseUrl() + " --native-tools always --no-memory --no-skills --no-web < \"" +
-            (dir_ / "repl.txt").string() + "\"",
-        60000, (dir_ / "work").string(), isolated());
-    std::vector<std::string> seen;
-    for (const auto& sent : mock.receivedBodies()) {
-        const std::string marker = "Your context window holds ";
-        const size_t at = sent.rfind(marker);
-        if (at == std::string::npos) continue;
-        const json body = json::parse(sent);
-        const std::string row = body["model"].get<std::string>() + " " +
-                                std::to_string(std::atoi(sent.c_str() + at + marker.size())) + " " +
-                                body.value("reasoning_effort", "-");
-        if (seen.empty() || seen.back() != row) seen.push_back(row);
+    for (const bool loaded : {false, true}) {
+        SCOPED_TRACE(loaded);
+        bench::MockLlmServer mock;
+        // The default health reply reports mock-model already loaded with 16384 tokens.
+        if (!loaded) mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+        mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true},{"id":"other-model","downloaded":true},
+            {"id":"fireworks.big","recipe":"cloud","max_context_window":200000}]})");
+        mock.pushResponses(withUsage(finalAnswer("ok"), 50, 0, 5), 8);
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        const auto r = gaia::ProcessRunner::run(
+            bin + " -m mock-model --base-url " + mock.baseUrl() + " --native-tools always --no-memory --no-skills --no-web < \"" +
+                (dir_ / "repl.txt").string() + "\"",
+            60000, (dir_ / "work").string(), isolated());
+        std::vector<std::string> seen;
+        for (const auto& sent : mock.receivedBodies()) {
+            const std::string marker = "Your context window holds ";
+            const size_t at = sent.rfind(marker);
+            if (at == std::string::npos) continue;
+            const json body = json::parse(sent);
+            const std::string row = body["model"].get<std::string>() + " " +
+                                    std::to_string(std::atoi(sent.c_str() + at + marker.size())) + " " +
+                                    body.value("reasoning_effort", "-");
+            if (seen.empty() || seen.back() != row) seen.push_back(row);
+        }
+        EXPECT_EQ(seen, (std::vector<std::string>{loaded ? "mock-model 16384 -" : "mock-model 98304 -",
+                                                 "other-model 49152 -", "fireworks.big 200000 medium"}))
+            << r.stdout_output << r.stderr_output;
+        EXPECT_NE(r.stdout_output.find("below its 32768-token minimum"), std::string::npos)
+            << "a size that can't be used refuses the switch: " << r.stdout_output;
     }
-    EXPECT_EQ(seen, (std::vector<std::string>{"mock-model 98304 -", "other-model 49152 -", "fireworks.big 200000 medium"}))
-        << r.stdout_output << r.stderr_output;
-    EXPECT_NE(r.stdout_output.find("below its 32768-token minimum"), std::string::npos)
-        << "a size that can't be used refuses the switch: " << r.stdout_output;
 }
 
 TEST_F(GaiacppCli, AHostedModelIsSentTheCloudReasoningEffortSetInGaia) {

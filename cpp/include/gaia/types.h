@@ -371,6 +371,10 @@ struct ToolInfo {
     /// Arguments that only title the call for a person (a command's "description").
     /// The tool ignores them, and an approval or a no is remembered without them.
     std::vector<std::string> displayOnlyArgs;
+
+    /// Optional wording for native tool calls with a short prompt. A full prompt
+    /// or a client listing the tools always gets the original description.
+    std::string shortDescription;
 };
 
 // ---- LLM Usage Statistics ----
@@ -689,6 +693,13 @@ struct AgentConfig {
     /// is offered fewer tools and no prose copy of the tool list.
     std::string featureTier = "auto";
 
+    /// "auto", "full" or "short". The short prompt keeps the safety rules and drops the long working
+    /// and style guidance. "auto" is short only when the window can't hold the full prompt.
+    std::string promptSize = "auto";
+    /// A window under this can't hold the full prompt and its tools (about 11,500 tokens) and a chat too.
+    static constexpr int kFullPromptWindow = 16384;
+    GAIA_API bool shortPrompt() const;
+
     /// Resolve featureTier against ``modelId``.
     GAIA_API bool compactFeatures() const;
 
@@ -703,7 +714,7 @@ struct AgentConfig {
     std::string nativeToolsRemedy;
 
     /// The window tool output and history are sized to: the loaded one on the user's own
-    /// server when known, else contextSize.
+    /// server when known and not about to be reloaded (reloadBelowWindow), else contextSize.
     GAIA_API int budgetWindow() const;
 
     /// The window the model serves: the loaded one on the user's own server when known,
