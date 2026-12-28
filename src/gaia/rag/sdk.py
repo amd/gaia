@@ -95,12 +95,17 @@ from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.parsing import one_line, password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
+from gaia.utils.xlsx_formulas import (
+    UncalculatedFormula,
+    is_uncalculated,
+    uncalculated_formula,
+)
 
 #: Raise when settings files hide more: indexes built with less are rebuilt.
 _SETTINGS_MASK = 2
 
 #: Raise a format's number when its reader's text changes: older indexes are rebuilt.
-_READER_VERSIONS = {".docx": 2, ".pptx": 1, ".xlsx": 1}
+_READER_VERSIONS = {".docx": 2, ".pptx": 1, ".xlsx": 2}
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -293,8 +298,10 @@ def _workbook_too_large(name: str, what: str) -> SpreadsheetReadError:
     )
 
 
-def _check_xlsx_size(xlsx_path: str, name: str) -> None:
+def _check_xlsx_size(xlsx_path: str, name: str) -> bool:
     """Refuse a workbook whose unpacked size, rows or cells pass the caps.
+
+    Returns whether any formula in it has no saved result.
 
     Reads the zip's own size headers and streams the sheet XML, so nothing is
     held in memory. zipfile never unpacks a member past its declared size, so
@@ -319,6 +326,7 @@ def _check_xlsx_size(xlsx_path: str, name: str) -> None:
                 f"{XLSX_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB limit",
             )
         rows = cells = 0
+        uncalculated = False
         for member in members:
             if not _XLSX_SHEET_PART.fullmatch(member.filename):
                 continue
@@ -327,6 +335,7 @@ def _check_xlsx_size(xlsx_path: str, name: str) -> None:
                     tag = element.tag.rsplit("}", 1)[-1]
                     if tag == "c":
                         cells += 1
+                        uncalculated = uncalculated or is_uncalculated(element)
                         if cells > XLSX_MAX_CELLS:
                             raise _workbook_too_large(
                                 name, f"over {XLSX_MAX_CELLS:,} cells"
@@ -338,6 +347,7 @@ def _check_xlsx_size(xlsx_path: str, name: str) -> None:
                                 name, f"over {XLSX_MAX_ROWS:,} rows"
                             )
                         element.clear()
+    return uncalculated
 
 
 def _missing_package_hint(*packages: str) -> str:
@@ -3377,8 +3387,9 @@ These positions indicate where to split the text."""
             if magic == _OLE2_MAGIC or Path(xlsx_path).suffix.lower() == ".xls":
                 raise legacy
             try:
-                _check_xlsx_size(xlsx_path, name)
+                uncalculated = _check_xlsx_size(xlsx_path, name)
                 wb = openpyxl.load_workbook(xlsx_path, data_only=True)
+                formulas = openpyxl.load_workbook(xlsx_path) if uncalculated else None
             except InvalidFileException as e:
                 raise legacy from e
             # KeyError: the zip lacks a part every workbook has (xl/workbook.xml).
@@ -3394,6 +3405,8 @@ These positions indicate where to split the text."""
             has_values = False
 
             def _numeric(cell: str) -> bool:
+                if isinstance(cell, UncalculatedFormula):
+                    return True
                 return cell.strip().replace(".", "").replace("-", "").isdigit()
 
             for sheet in wb.worksheets:
@@ -3409,8 +3422,19 @@ These positions indicate where to split the text."""
                 # Collect rows, skipping entirely blank rows
                 rows = []
                 row_numbers = []
-                for number, row in enumerate(sheet.iter_rows(values_only=True), 1):
-                    cells = [one_line(str(c)) if c is not None else "" for c in row]
+                source = formulas[sheet.title] if formulas else None
+                for number, row in enumerate(sheet.iter_rows(), 1):
+                    cells = [
+                        one_line(str(c.value)) if c.value is not None else ""
+                        for c in row
+                    ]
+                    if source:
+                        for i, c in enumerate(row):
+                            if c.value is not None:
+                                continue
+                            text = uncalculated_formula(c, source.cell(c.row, c.column))
+                            if text is not None:
+                                cells[i] = text
                     if any(c.strip() for c in cells):
                         rows.append(cells)
                         row_numbers.append(number)
