@@ -130,11 +130,12 @@ def test_http_diagnosis_reaches_the_worker_without_request_details(
     tests, monkeypatch, code, operation, case
 ):
     calls = []
+    probe = "gmail" if code == "mail-thread/disclosure" else ""
     monkeypatch.setattr(
         checks,
         "mail_privacy",
         lambda folder: checks.MailFailure(
-            "mail_privacy", "assertion", failed=1, finding=code
+            "mail_privacy", "assertion", failed=1, finding=code, log_probe=probe
         ),
     )
     monkeypatch.setattr(
@@ -151,6 +152,12 @@ def test_http_diagnosis_reaches_the_worker_without_request_details(
     assert "httpx" in calls[0][1] and "private-8934" not in calls[0][1]
     assert MAIL_HTTP[code] in calls[0][1] and operation in calls[0][1]
     assert "returns None" not in calls[0][1]
+    if probe:
+        assert "GMAIL_API_BASE" in calls[0][1]
+        assert "diagnostic output" in calls[0][1]
+    assert json.loads((tests.repairs.service.root / "findings.json").read_text()) == {
+        code: 1
+    }
 
 
 @pytest.mark.parametrize(

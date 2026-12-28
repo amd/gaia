@@ -25,6 +25,7 @@ from gaia.engineering.check_runner import (
     UI_TEST,
     Check,
     MailFailure,
+    mail_hint,
     run,
 )
 from gaia.engineering.findings import BROWSER_LAYOUTS, MAIL_HTTP
@@ -81,9 +82,10 @@ def mail_privacy(folder: Path) -> Check:
         return Check("mail_privacy", "assertion", failed=1)
     if result.strip() == "instrumentation":
         return Check("mail_privacy", "unavailable")
-    if result.strip() in MAIL_HTTP:
+    code, separator, probe = result.strip().partition(":")
+    if (not separator or probe) and mail_hint(code, probe) is not None:
         return MailFailure(
-            "mail_privacy", "assertion", failed=1, finding=result.strip()
+            "mail_privacy", "assertion", failed=1, finding=code, log_probe=probe
         )
     return Check("mail_privacy", "failed")
 

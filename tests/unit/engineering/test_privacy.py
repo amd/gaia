@@ -114,6 +114,8 @@ def test_mail_repairs_use_a_fixture_without_contact_or_provider_details(area):
 def test_http_diagnostic_uses_the_backend_without_literal_mail_routes(area):
     prompt = coder.brief(Finding(area, "disclosure").task())
     assert "service._email_backend = GmailReadBackend" in prompt
+    assert "from gaia.mail_service import MailService" in prompt
+    assert "Gmail threads" in prompt and "Graph only" in prompt
     assert "stub MailService._email_call" not in prompt
     assert "GMAIL_API_BASE" in prompt and "GRAPH_API_BASE" in prompt
     assert "literal URLs" in prompt and "comments" in prompt

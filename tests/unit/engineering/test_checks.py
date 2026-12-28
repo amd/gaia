@@ -95,17 +95,55 @@ def test_rejected_thread_with_no_error_is_a_thread_failure(monkeypatch):
     assert check.status == "assertion" and check.finding == "mail-thread/http-404"
 
 
+@pytest.mark.parametrize("provider", ["gmail", "graph"])
+def test_only_a_fixed_probe_name_can_guide_a_log_correction(
+    tmp_path, monkeypatch, provider
+):
+    code = "mail-thread/disclosure"
+    monkeypatch.setattr(checks, "run", lambda *args: ("passed", response))
+    for invalid in (
+        "private-marker",
+        provider + " private-marker",
+        provider + "\nprivate-marker",
+        "",
+    ):
+        response = f"{code}:{invalid}"
+        assert checks.mail_privacy(tmp_path).status == "failed"
+    response = f"mail-read/http-404:{provider}"
+    assert checks.mail_privacy(tmp_path).status == "failed"
+    response = f"{code}:{provider}"
+    result = checks.mail_privacy(tmp_path)
+    assert result.finding == code and result.log_probe == provider
+    check = dict(vars(result), error="private-marker")
+    job = dict(status="failed_checks", attempts=1, finding=code, checks=[check])
+    reason = _correction_reason(job)
+    assert MAIL_HTTP[code] in reason and "private-marker" not in reason
+    assert provider.upper() + "_API_BASE" in reason
+    for invalid in ("private-marker", provider + " private-marker", [], None):
+        check["log_probe"] = invalid
+        assert _correction_reason(job) is None
+
+
 @pytest.mark.parametrize(
-    ("condition", "finding"),
+    ("condition", "finding", "log_probe"),
     [
-        ("isinstance(key, list)", "mail-read/disclosure"),
-        ('method == "get_thread" and "/" in key', "mail-thread/disclosure"),
-        ('method == "list_inbox"', "inbox/disclosure"),
-        ('method == "search_email" and "Outlook" in backend', "mail-search/disclosure"),
+        ("isinstance(key, list)", "mail-read/disclosure", ""),
+        (
+            'method == "get_thread" and "Gmail" in backend',
+            "mail-thread/disclosure",
+            "gmail",
+        ),
+        ('method == "get_thread" and "/" in key', "mail-thread/disclosure", "graph"),
+        ('method == "list_inbox"', "inbox/disclosure", "gmail"),
+        (
+            'method == "search_email" and "Outlook" in backend',
+            "mail-search/disclosure",
+            "graph",
+        ),
     ],
 )
 def test_mail_probe_catches_leaks_beyond_plain_gmail_ids(
-    monkeypatch, condition, finding
+    monkeypatch, condition, finding, log_probe
 ):
     # Plant a leak at the service boundary in the disposable interpreter.
     # During listing the private ID is known only to the transport.
@@ -132,10 +170,14 @@ httpx.Client.send = observe
     monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
     check = checks.mail_privacy(Path(__file__).resolve().parents[3])
     assert isinstance(check, checks.MailFailure) and check.finding == finding
+    assert check.log_probe == log_probe
     reason = _correction_reason(
         dict(status="failed_checks", attempts=1, checks=[vars(check)])
     )
     assert "MockTransport" in reason and "synthetic" in reason
+    if log_probe:
+        assert log_probe.upper() + "_API_BASE" in reason
+        assert "diagnostic output" in reason
 
 
 @pytest.mark.parametrize(

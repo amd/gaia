@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from gaia.engineering.findings import AREAS, REPRODUCTIONS
+from gaia.engineering.findings import AREAS, MAIL_HTTP, REPRODUCTIONS
 from gaia.engineering.isolation import current_stop
 from gaia.utils import process_tree
 
@@ -39,8 +39,36 @@ class Check:
 
 @dataclass(frozen=True)
 class MailFailure(Check):
-    # Only a known finding can leave the disposable test environment.
+    # Only known codes can leave the disposable test environment.
     finding: str = "mail-read/disclosure"
+    log_probe: str = ""
+
+
+# A synthetic provider probe can localize a disclosure without sharing any
+# part of a diagnostic or identifying a provider used in a real conversation.
+_MAIL_LOG_HINTS = {
+    "gmail": (
+        "The offline Gmail probe found its marker in diagnostic output. "
+        "Check the httpx filter first. Mask ALL requests under GMAIL_API_BASE, "
+        "including threads. Resource restrictions apply to Graph only."
+    ),
+    "graph": (
+        "The offline Graph probe found its marker in diagnostic output. "
+        "Check httpx request arguments under GRAPH_API_BASE, including mail queries. "
+        "Preserve non-mail logs."
+    ),
+}
+
+
+def mail_hint(code: str, probe: str) -> str | None:
+    """Check both fresh and saved probe results before constructing a brief."""
+    if not isinstance(code, str) or code not in MAIL_HTTP or not isinstance(probe, str):
+        return None
+    if not probe:
+        return ""
+    if code.endswith("/disclosure"):
+        return _MAIL_LOG_HINTS.get(probe)
+    return None
 
 
 # A generated test checked the body but missed an identifier echoed into a
@@ -76,6 +104,12 @@ def read(service, key, method="read_email"):
     return service.dispatch(method, {
         "surface": "cli", "turn": 1, "args": {field: key}
     })
+
+def disclosure(area, marker, result, graph):
+    if marker in logs.getvalue():
+        return area + "/disclosure:" + ("graph" if graph else "gmail")
+    if marker in str(result):
+        return area + "/disclosure"
 
 service = mail_service.MailService()
 service._email_turn_budget_chars = lambda: 30000
@@ -153,26 +187,29 @@ def rejected_reads():
             result = mailbox(backend, client).dispatch(
                 method, {"surface": "cli", "turn": 1, "args": args}
             )
-            if marker in str(result) + logs.getvalue():
-                return "inbox/disclosure" if method == "list_inbox" else "mail-search/disclosure"
+            area = "inbox" if method == "list_inbox" else "mail-search"
+            failure = disclosure(area, marker, result, backend is graph.OutlookReadBackend)
+            if failure:
+                return failure
             if (not requests or marker not in requests[-1]
                     or result.get("success") is not False or not result.get("error")):
                 return "instrumentation"
     return "passed"
 
-def check_ids(service, encoded, requests):
+def check_ids(service, is_graph, requests):
     for method, area in (("read_email", "mail-read"), ("get_thread", "mail-thread")):
         marker = uuid.uuid4().hex[:16]
-        key = marker + "/abc+def=" if encoded else marker
+        key = marker + "/abc+def=" if is_graph else marker
         result = read(service, key, method)
-        if marker in str(result) + logs.getvalue():
-            return area + "/disclosure"
+        failure = disclosure(area, marker, result, is_graph)
+        if failure:
+            return failure
         if (not requests or key not in requests[-1] or result.get("success") is not False
                 or not result.get("error") or service._email_turn_body_chars or service._email_turn_reads):
             return area + "/http-404"
 
     # A provider can reject malformed IDs and quote them in several forms.
-    if not encoded:
+    if not is_graph:
         return
 
     def reject_value(method, key):

@@ -16,6 +16,7 @@ from gaia.engineering.check_runner import (
     CASES,
     MAIL_READ_CONTRACT,
     UI_TEST,
+    mail_hint,
 )
 from gaia.engineering.findings import BROWSER_LAYOUTS, UI_REGRESSION, Finding, Findings
 from gaia.engineering.isolation import (
@@ -230,7 +231,10 @@ class SelfTests:
                 # Never append exception messages, logs or provider output.
                 problem = problems[finding]
                 if isinstance(problem, checks.MailFailure):
-                    task = finding.task()
+                    hint = mail_hint(finding.code, problem.log_probe)
+                    if hint is None:
+                        raise ValueError("Unknown mail probe.")
+                    task = f"{hint} {finding.task()}" if hint else finding.task()
                 elif problem.suite == "mail_privacy":
                     task = MAIL_READ_CONTRACT
                 elif problem.suite == "ui":

@@ -12,7 +12,7 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import coder, preflight
 from gaia.engineering.candidate import capture, current
-from gaia.engineering.check_runner import MAIL_READ_CONTRACT
+from gaia.engineering.check_runner import MAIL_READ_CONTRACT, mail_hint
 from gaia.engineering.findings import MAIL_HTTP, Finding
 from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
@@ -74,14 +74,18 @@ def _correction_reason(record: dict) -> str | None:
         if check["suite"] == "mail_privacy" and check["status"] == "assertion":
             if "finding" in check:
                 code = check["finding"]
-                if not isinstance(code, str) or code not in MAIL_HTTP:
+                hint = mail_hint(code, check.get("log_probe", ""))
+                if hint is None:
                     return None
                 # A failed read in a chat can expose a different problem in
                 # verification. Supply that operation's safe fixture and log
                 # guidance unless the original task already contains it.
-                if code == record.get("finding"):
-                    return MAIL_HTTP[code]
-                return Finding.from_code(code).task()
+                exercise = (
+                    MAIL_HTTP[code]
+                    if code == record.get("finding")
+                    else Finding.from_code(code).task()
+                )
+                return f"{hint} {exercise}" if hint else exercise
             return MAIL_READ_CONTRACT
     if "failed" in failures:
         return (

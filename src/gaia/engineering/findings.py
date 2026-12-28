@@ -127,11 +127,11 @@ _MAIL_LIST_HINT = (
     "then return empty labels. Fail the detail request. "
 )
 _MAIL_TRANSPORT_HINT = (
-    "For list_inbox and search_email omit paths and exception text in _get in "
-    "src/gaia/agents/tools/_email/gmail.py and src/gaia/agents/tools/_email/graph.py. Keep "
-    "type and status. In src/gaia/agents/tools/_email/__init__.py mask only the httpx INFO "
-    "URL for Gmail and Graph mail (me/messages, me/mailFolders, me/sendMail) with '[mail "
-    "request]'. Keep records, Graph events and unrelated logging."
+    "In src/gaia/agents/tools/_email/gmail.py and src/gaia/agents/tools/_email/graph.py "
+    "omit paths and exception text in _get for list_inbox and search_email. Keep type and "
+    "status. In src/gaia/agents/tools/_email/__init__.py mask httpx INFO URLs with '[mail "
+    "request]' for ALL Gmail requests. For Graph only, match me/messages, me/mailFolders, "
+    "me/sendMail. Keep events and unrelated logging."
 )
 
 # Each of these fixed exercises can be recovered later from just the code.
