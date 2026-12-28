@@ -166,6 +166,31 @@ TEST(DevServerTest, NamesTheFolderServed) {
     EXPECT_EQ(folder("cd \"$SITE\" && python -m http.server"), fs::path());
 }
 
+#ifdef _WIN32
+TEST(DevServerTest, OnlyLooksAtAScriptOnADriveLetter) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_dev_server_drive");
+    put(dir / "app.py", "from flask import Flask\napp = Flask(__name__)\napp.run()\n");
+    const std::string cwd = dir.u8string();
+    const std::string script = (dir / "app.py").generic_u8string();
+    EXPECT_TRUE(serverInCommand("python '" + script + "'", cwd));
+    // This file exists and serves, so finding no server shows it was not read.
+    EXPECT_FALSE(serverInCommand("python '//?/" + script + "'", cwd));
+    for (const char* command : {"python //server/share/a:b.py", "python '//?/UNC/server/share/x.py:s'",
+                                "cd //server/a:b && python x.py"}) {
+        EXPECT_FALSE(serverInCommand(command, cwd)) << command;
+    }
+    // The folder reported is the path a script would be looked up in: none here.
+    for (const char* command : {"python -m http.server -d //server/share/a:b.py",
+                                "python -m http.server -d '//?/UNC/server/share/x.py:s'",
+                                "cd //server/a:b && python -m http.server"}) {
+        const ServerMatch found = serverInCommand(command, cwd);
+        EXPECT_TRUE(found) << command;
+        EXPECT_EQ(found.folder, "") << command;
+    }
+    fs::remove_all(dir);
+}
+#endif
+
 // To cmd.exe an & runs one command after the other, and \ is part of a path.
 TEST(DevServerTest, ReadsALineAsCmdDoes) {
     EXPECT_TRUE(serverInCommand("npm run dev & echo done", "", /*posix=*/false));

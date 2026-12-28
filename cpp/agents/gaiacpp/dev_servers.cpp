@@ -230,7 +230,9 @@ std::string folderFrom(const std::string& base, const std::string& then) {
     const fs::path to = fs::u8path(paths::fromShellPath(paths::expandUser(then)));
     const std::string folder = (fs::u8path(paths::fromShellPath(base)) / to).lexically_normal().u8string();
 #ifdef _WIN32
-    if (folder.find(':') == std::string::npos) return "";  // Git Bash's own /tmp and /usr
+    // Git Bash's own /tmp and /usr have no drive letter.
+    const char drive = folder.size() > 1 && folder[1] == ':' ? folder[0] : '\0';
+    if (!((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z'))) return "";
 #endif
     return folder;
 }
