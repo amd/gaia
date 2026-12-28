@@ -209,6 +209,19 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
             if (!last.is_object()) last = json::object();
             if (last.value("cancelled", false)) return stopped(polls, true);
 
+            // A probe that may have launched a server should not start it again on every poll.
+            if (last.value("timed_out", false) && last.value("possible_server", false)) {
+                last["status"] = "error";
+                last["error"] = "The check timed out and may have started a server. Polling stopped. "
+                                "Check whether the page responds instead of starting the server in the check.";
+                last["condition_met"] = false;
+                last["has_errors"] = true;
+                last["command"] = command;
+                last["polls"] = polls;
+                last["elapsed_seconds"] = elapsed();
+                return last;
+            }
+
             // No exit code means the predicate never ran (refused, bad folder): polling it only burns the deadline.
             if (!last.contains("exit_code") && !last.value("timed_out", false)) {
                 last["condition_met"] = false;

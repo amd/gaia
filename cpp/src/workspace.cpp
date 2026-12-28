@@ -64,7 +64,9 @@ std::string spelled(const fs::path& abs) {
 #ifdef _WIN32
     s = gaia::detail::lowerAscii(std::move(s));
 #endif
-    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    // A drive keeps its slash: "c:" alone is the current folder on that drive.
+    const size_t least = abs.has_root_name() && s.size() > 2 && s[1] == ':' ? 3 : 1;
+    while (s.size() > least && s.back() == '/') s.pop_back();
     return s;
 }
 
@@ -103,9 +105,8 @@ std::string normalized(const fs::path& p) {
 bool under(const std::string& path, const std::string& root) {
     if (path.empty() || root.empty()) return false;
     if (path == root) return true;
-    if (root == "/") return true;
     return path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
-           path[root.size()] == '/';
+           (root.back() == '/' || path[root.size()] == '/');
 }
 
 // True for a \\host\share, //host/share, \\?\ or \\.\ path that lies under no root. Decided

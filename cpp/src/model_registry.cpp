@@ -277,7 +277,7 @@ const std::vector<std::pair<std::string, std::string>> features = {
     {"transcribe_media", "transcribe recordings"}, {"refine_transcript", "refine transcripts"},
     {"dictate_document", "turn documents into speech"}, {"text_to_speech", "save speech to a file"},
     {"generate_music", "make music"}, {"generate_sound_effect", "make sound effects"},
-    {"browser_open", "open pages in the browser pane"}, {"list_inbox", "list inbox messages"},
+    {"browser_open", "open pages in GAIA's own browser"}, {"list_inbox", "list inbox messages"},
     {"search_email", "search email"}, {"read_email", "read email"},
     {"search_skill_hub", "search the skill library"}, {"install_skill", "install skills"},
 };
@@ -318,15 +318,15 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
     }
     std::string block;
     if (!missing.empty()) {
-        block = " In this session the built-in tools cannot " + detail::join(missing, ", ") + ".";
+        block = "In this session you can't " + detail::join(missing, ", ") + ".";
     }
     if (compact && !imageModelSet) {
-        block += " The model in use, " + modelId +
+        block += std::string(block.empty() ? "" : " ") + "The model in use, " + modelId +
                  ", isn't offered creating pictures: that needs a larger model, which the user picks in the "
                  "model list.";
     }
     if (block.empty()) return "";
-    return "\n\n## Not available here\n" + block + " Asked for one of these, say so in a sentence and stop: don't work around it with the shell, "
+    return "\n\n## Only if asked for one of these\n" + block + " Never bring these up yourself. If asked, say so in a sentence and stop: don't work around it with the shell, "
                    "scripts or connector setup, and never make up a result.";
 }
 
