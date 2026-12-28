@@ -49,7 +49,7 @@ A **turn** is one request and everything done to answer it; a **step** is one mo
 1. **Start.** `processQuery()` refuses empty input and a second turn on the same agent, clears the last Stop, takes a snapshot of the settings, resets the run budget, and decides once whether tools go to the model natively or as text.
 2. **Each step.** Check whether to stop. Add any follow-up the user typed and any event a host posted. Rebuild the system prompt. Add a notice when steps run low. Call the model, retrying a failure that may pass.
 3. **The reply** is tool calls or text. All of a reply's tool calls (at most 24) are decoded before any runs.
-4. **Loop guard.** The agent refuses the fourth identical call in a row or the fourth repetition of a cycle of two or three calls (or a whole batch of up to 16). A second trip ends the turn with `stop_reason: "loop"`. For an unchanged read such as `file_read`, a search or a read-only shell command, the agent refuses the second identical call and stops on the third. A cleared file, output page or repeatable shell read can be retrieved once more. Another attempt after a second eviction ends the turn.
+4. **Loop guard.** The agent refuses the fourth identical call in a row or the fourth repetition of a cycle of two or three calls (or a whole batch of up to 16). A second trip ends the turn with `stop_reason: "loop"`. For an unchanged read such as `file_read`, a search or a read-only shell command, the agent refuses the second identical call and stops on the third. A cleared file, output page or repeatable shell read can be retrieved once more. Another attempt after a second eviction ends the turn. When the same tool keeps returning the same error, every third failure adds a note asking the model to look at the cause or change approach. A different error or a successful retry starts the count over. Changing folders alone does not. A test summary without an error is ignored.
 5. **Each tool call** goes through the [registry's checks](#tools-and-approvals), runs, and has secrets masked from its result before the model, the console or a log sees it.
 6. **The end.** Plain text is the answer. After empty replies or a loop, GAIA can spend one remaining step on a batch of native `file_write` calls before asking for the answer. It limits the schema and checks every call against the requested missing text files, then uses the usual approvals and undo recording. At the step limit, one call with tools switched off asks the model to sum up. The conversation is fitted to the window and the result returned with its [status and `stop_reason`](/spec/gaiacpp-wire-protocol#how-a-turn-ends).
 
@@ -59,6 +59,8 @@ On long code changes, a short plan stays in ordinary message text when old reaso
 
 **What can go wrong, and what happens:**
 
+The loop sees an *empty reply* if removing `<think>` blocks leaves no answer or if a non-streaming request returns no answer. With streaming on, GAIA checks for missing text and calls before the reply reaches the loop.
+
 | Problem | What the loop does |
 |---|---|
 | The model server fails (no connection, unreadable reply, HTTP 408, 409, 425, 429 or 5xx) | Tries again after 2, 4, 8, 16 and 30 seconds, up to `llmRetries` times (3 by default, 6 in `-p`). The limit is 3 when nothing answers or a cloud provider drops the connection, once when it times out or the PC looks offline |
@@ -67,6 +69,7 @@ On long code changes, a short plan stays in ordinary message text when old reaso
 | The server's TLS certificate fails verification (untrusted, expired, self-signed or for another host) | Ends the turn on the first attempt with that reason: retrying can't change a certificate |
 | A malformed tool call | Asks the model for a correction, including when a tool name is missing. Keeps any text already shown. A visible file draft prevents replay. After three malformed replies in a row, reports the problem or asks for a closing answer using earlier results |
 | An empty reply | Asked once more; a second ends the turn with `stop_reason: "empty"` |
+| A streaming request ends with `stop` or `tool_calls` but no text or usable calls, even in a single JSON body | Retries immediately up to twice, subject to `llmRetries`. An unfinished reply still gets the usual waits |
 | A reply cut off at its limit | The turn ends saying so; the closing answer gets at most 4096 tokens |
 | A tool that fails | The model gets the error and a reminder of the task |
 

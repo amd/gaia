@@ -89,6 +89,29 @@ app.whenReady().then(async () => {
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
   });
+  // Each control that can't be undone says so on the page, one way or another.
+  const riskyPort = await listen((req, res) => {
+    const did = "onclick=\"p.textContent += ' did:' + this.id\"";
+    const links = Array.from({ length: 130 }, (_, i) => `<a href="/${i}">Item ${i}</a> `).join("");
+    if (req.url === "/many") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Promo">${links}<svg width="50" height="20"><a href="/chart"><text y="15">Chart</text></a></svg><button>Place order</button>`);
+    // Nothing here can't be undone: what sits past the list's end is only what the user typed.
+    if (req.url === "/typed") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Quiet"><input aria-label="Reason to delete">${links}<input type="password" value="delete everything"><textarea>place order</textarea><div contenteditable>place order</div><button>Sort order</button>`);
+    if (req.url === "/pay") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Tip"><button>Pay</button>`);
+    return res.setHeader("Content-Type", "text/html").end(
+      `<meta charset="utf-8"><title>Account</title><p id="p"></p><button id="safe" ${did}>Show more</button>
+       <button id="aslink" role="link" ${did}>Submit</button><a id="hash" href="#!" ${did}>Send</a>
+       <button id="hidden" aria-label="Continue" ${did}>Delete account</button>
+       <button id="other" ${did}>Konto l\u00f6schen</button><a href="/gone">Delete my profile</a>
+       <form onsubmit="p.textContent += ' ordered'; return false"><input aria-label="Coupon"><button>Place order</button></form>`
+    );
+  });
+  const unsavedPort = await listen((req, res) =>
+    res.setHeader("Content-Type", "text/html").end(
+      req.url === "/form"
+        ? `<!doctype html><title>Form</title><input aria-label="Draft" oninput="onbeforeunload = (e) => e.preventDefault()"><a href="/next">Next</a>`
+        : `<!doctype html><title>${req.url}</title><p>This is ${req.url}</p>`
+    )
+  );
   // Far more text than one read holds: in the page, in a box that scrolls, and in one piece of text.
   const longPort = await listen((req, res) => {
     const lines = Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of the story goes on for a while.`);
@@ -153,6 +176,7 @@ app.whenReady().then(async () => {
 
   /** Run `queued` in one turn, allowing each approval. Returns what was asked and what the tools said. */
   let chat = SESSION;
+  let always = false;
   async function turn(...queued) {
     calls.push(...queued);
     const res = await post("/v1/gaia/query", {
@@ -172,7 +196,7 @@ app.whenReady().then(async () => {
         if (event.type === "tool_result") said.push(JSON.stringify(event.data));
         if (event.type !== "needs_confirmation") continue;
         asked.push(event.summary);
-        await post(`/v1/gaia/query/${event.run_id}/tool_decision`, { decision: "allow", confirm_id: event.confirm_id });
+        await post(`/v1/gaia/query/${event.run_id}/tool_decision`, { decision: always ? "always" : "allow", confirm_id: event.confirm_id });
       }
     }
     return { asked, said };
@@ -210,6 +234,18 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
+  // With the site always allowed, only what can't be undone asks.
+  const risky = {};
+  always = true;
+  risky.site = (await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/` }])).asked;
+  always = false;
+  for (const name of ["Show more", "Submit", "Send", "Continue", "Konto l\u00f6schen", "Delete my profile", "Coupon", "Promo", "Quiet", "Tip"]) {
+    const page = await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/${{ Promo: "many", Quiet: "typed", Tip: "pay" }[name] || ""}` }], ["browser_snapshot", {}]);
+    const [, at] = new RegExp(`(g\\d+e\\d+)\\W+(?:button|link|textbox)\\W+${name}`).exec(page.said.at(-1)) || [];
+    const step = /Coupon|Promo|Quiet|Tip/.test(name) ? ["browser_type", { ref: at, text: name === "Tip" ? "" : "TEN", press_enter: true }] : ["browser_click", { ref: at }];
+    const batch = await turn(["browser_batch", { steps: [{ tool: step[0].slice(8), args: step[1] }] }]);
+    risky[name] = { asked: (await turn(step)).asked, batch: batch.said.join() };
+  }
   const long = {};
   for (const name of ["page", "box", "app", "one", "indented", "menu"]) {
     const top = await turn(["browser_open", { url: `http://127.0.0.1:${longPort}/${name}` }]);
@@ -218,7 +254,22 @@ app.whenReady().then(async () => {
     const up = await turn(...Array(9).fill(["browser_scroll", { direction: "up", pages: 7 }]));
     long[name] = { top: top.said.join(), down: down.said.join(), end: end.said.at(-1), up: up.said.at(-1) };
   }
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long })}`);
+  // A form that warns before it is left: GAIA stays, and opens the next address beside it.
+  const form = `http://127.0.0.1:${unsavedPort}/form`;
+  const tabs = () => pane.getHost().listTabs(chat).tabs.map((t) => `${t.active ? "*" : ""}${new URL(t.url).pathname}`);
+  chat = "chat-pane-unsaved";
+  pane.getHost().setView(chat, true);
+  for (const at of ["first", "second"]) await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/${at}` }]);
+  const draft = await turn(["browser_open", { url: form }]);
+  await turn(["browser_type", { ref: /(g\d+e\d+)\W+\w+\W+Draft/.exec(draft.said.join())[1], text: "My draft" }]);
+  const unsaved = {};
+  unsaved.back = (await turn(["browser_back", {}])).said.join();
+  const link = /(g\d+e\d+)\W+link/.exec(unsaved.back)[1];
+  unsaved.link = (await turn(["browser_click", { ref: link }])).said.join();
+  unsaved.stayed = tabs();
+  unsaved.open = (await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/other` }])).said.join();
+  unsaved.tabs = tabs();
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, riskyPort, refused, opened, chosen, acted, followed, risky, long, unsaved })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

@@ -2963,12 +2963,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices",
-     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
+     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
      "",
      "settings.permissions"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices \342\200\272 Settings \342\206\222 Safety and privacy \342\206\222 Permissions in full",
-     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Auto, Workspace or Full access\n"
+     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Workspace or Full access, in Auto when new chats start in Ask,\n"
          "or with \"always allow\" answers, and lets you turn them off or revoke them; those end\n"
          "when GAIA restarts. Its **Allowed in every chat** list holds the answers kept\n"
          "for every chat, with **Remove** and **Remove all**. A removal applies to the\n"
@@ -3540,7 +3540,9 @@ constexpr SectionEntry kSections[] = {
          "- **Boxes a page opens show above the page.** When a page shows an `alert` or\n"
          "  `confirm`, or asks before you leave it, a bar above the page shows the\n"
          "  message with **OK** and **Cancel** (**Leave** and **Stay**). The page waits\n"
-         "  until someone answers. A page's `prompt()` box can't open in the desktop app:\n"
+         "  until someone answers. When a step of GAIA's own makes a page ask before\n"
+         "  leaving, GAIA stays on it, keeps what you typed, and opens the next address in\n"
+         "  a new tab. A page's `prompt()` box can't open in the desktop app:\n"
          "  Electron refuses it, and the page gets an error instead. GAIA can answer too; it\n"
          "  asks you first before pressing OK on another site's box or on one like\n"
          "  \"Delete account\?\". If GAIA opened the box and its turn ends without an\n"
@@ -3896,7 +3898,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings",
      "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
          "| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n"
-         "| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n"
+         "| **Safety and privacy** | **Permissions** | Every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in** | Permissions |\n"
          "|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n"
          "| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n"
          "|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n"
@@ -3994,7 +3996,7 @@ constexpr SectionEntry kSections[] = {
      "settings.images|settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Permissions",
-     "Every chat in Auto, Workspace or Full access or with \"always allow\" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.",
+     "Every chat in Workspace or Full access (and in Auto, when new chats start in Ask) or with \"always allow\" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.",
      "settings.permissions",
      "settings.permissions"},
     {"agent_ui",

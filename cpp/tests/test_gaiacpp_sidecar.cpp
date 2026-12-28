@@ -3314,7 +3314,8 @@ TEST_F(GaiacppSidecar, HelperReadsStayInTheirChatsOwnFolderWhileAnotherChatRuns)
     mock().pushResponse(answerReply("Chat B read other."));
     mock().pushResponse(answerReply("Helper read work note."));
     mock().pushResponse(answerReply("Chat A done."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // Require a real helper even though the task names just one tiny file.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--max-helpers", "1"}));
 
     Turn a(port_, queryBody("run-ha", "delegate read",
                             {{"session_id", "chat-ha"},

@@ -803,9 +803,11 @@ struct UnreadableLlmReply : std::runtime_error {
 };
 
 struct EmptyLlmReply : UnreadableLlmReply {
-    EmptyLlmReply(const std::string& what, UsageStats usage)
-        : UnreadableLlmReply(what), usage(std::move(usage)) {}
+    EmptyLlmReply(const std::string& what, UsageStats usage, const std::string& finishReason)
+        : UnreadableLlmReply(what), usage(std::move(usage)),
+          finished(finishReason == "stop" || finishReason == "tool_calls") {}
     UsageStats usage;
+    bool finished;  // the model ended it; without that, the server may be stopping or restarting
 };
 
 // A server may report only the total or only the two counts. Never charge
@@ -1253,6 +1255,17 @@ struct StreamSummary {
     bool reasoned = false;     // the model sent reasoning, whether or not it answered
 };
 
+bool hasReasoningText(const json& message) {
+    for (const char* key : {"reasoning_content", "reasoning"}) {
+        const auto text = message.find(key);
+        if (text != message.end() && text->is_string() &&
+            text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 StreamSummary summarizeStream(const std::string& raw) {
     StreamSummary summary;
     json serverContext;  // on the final choice event, ahead of the usage one
@@ -1274,13 +1287,7 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (finish != choice.end() && finish->is_string()) summary.finishReason = finish->get<std::string>();
         const auto delta = choice.find("delta");
         if (delta == choice.end() || !delta->is_object()) continue;
-        for (const char* key : {"reasoning_content", "reasoning"}) {
-            const auto text = delta->find(key);
-            if (text != delta->end() && text->is_string() &&
-                text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
-                summary.reasoned = true;
-            }
-        }
+        if (hasReasoningText(*delta)) summary.reasoned = true;
     }
     readServerContext(serverContext, summary.usage);
     return summary;
@@ -1857,12 +1864,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
         // Fallback: server returned a non-streaming response despite "stream":true.
         // Parse the raw response body as a regular chat completions reply.
+        StreamSummary summary;
         if (!rawResponse.empty()) {
             try {
                 const json responseJson = parseBoundedJson(rawResponse);
                 if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
                     const auto& choice = responseJson["choices"][0];
-                    if (choice.contains("message")) {
+                    if (choice.contains("message") && choice["message"].is_object()) {
                         const auto& message = choice["message"];
                         const auto reason = choice.find("finish_reason");
                         const auto finish = reason != choice.end() && reason->is_string()
@@ -1872,20 +1880,23 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                             && !message["tool_calls"].empty()) {
                             return nativeReply(responseJson, message, finish);
                         }
-                        if (message.contains("content") && message["content"].is_string()) {
+                        if (message.contains("content") && message["content"].is_string() &&
+                            !message["content"].get_ref<const std::string&>().empty()) {
                             return {message["content"].get<std::string>(),
                                     extractUsage(responseJson), {}, finish};
                         }
+                        // A whole JSON reply has no SSE events. Keep its finish reason and usage
+                        // even if a closing answer contains only unrequested calls.
+                        summary = {extractUsage(responseJson), finish, hasReasoningText(message)};
                     }
                 }
             } catch (const std::runtime_error&) {
                 throw; // malformed tool_calls — surface it, don't fall through
             } catch (const json::exception&) {
-                // Not a JSON reply: read it as the SSE stream it should have been, below.
+                summary = summarizeStream(rawResponse);
             }
         }
 
-        const StreamSummary summary = summarizeStream(rawResponse);
         if (summary.finishReason == "length") {
             throw ReplyLimitReached(
                 "The model reached its reply limit of " + std::to_string(cfg.replyTokenLimit()) +
@@ -1895,11 +1906,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 summary.reasoned, summary.usage);
         }
         if (summary.reasoned && !cfg.useNativeToolCalls()) {
-            throw EmptyLlmReply("Empty reply: " + reasoningOnlyHint(cfg), summary.usage);
+            throw EmptyLlmReply("Empty reply: " + reasoningOnlyHint(cfg), summary.usage, summary.finishReason);
         }
         throw EmptyLlmReply(summary.reasoned ? "The model sent reasoning but no answer"
                                              : "Streaming response contained no tokens",
-                            summary.usage);
+                            summary.usage, summary.finishReason);
     }
 
     // ---- Non-streaming path ----
@@ -1953,14 +1964,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 && !message["tool_calls"].empty()) {
                 return nativeReply(responseJson, message, finish);
             }
-            bool reasoned = false;
-            for (const char* key : {"reasoning_content", "reasoning"}) {
-                const auto text = message.find(key);
-                if (text != message.end() && text->is_string() &&
-                    text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
-                    reasoned = true;
-                }
-            }
+            const bool reasoned = hasReasoningText(message);
             if (message.contains("content") && message["content"].is_string()) {
                 return {message["content"].get<std::string>(), extractUsage(responseJson), {},
                         finish, reasoned};
@@ -2465,6 +2469,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     } chatCall{*this};
     int shrinkStage = 0;
     int attempt = 0;
+    int emptyReplies = 0;
     // The reasoning taken out of the history to see whether it was what the server refused.
     std::vector<std::pair<size_t, std::string>> withheld;
     bool triedWithout = false;
@@ -2720,24 +2725,29 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // Lemonade loads a dead engine again before it answers; a dropped connection may need no reload.
             const bool reloads = died && !(http && http->transport() == TransportFailure::Dropped);
             // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
-            const int allowed = fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
+            // A finished but empty reply came from a server that is up: ask again at once, and only twice.
+            const auto* emptyReply = dynamic_cast<const EmptyLlmReply*>(&e);
+            const bool empty = emptyReply && emptyReply->finished;
+            int& tries = empty ? emptyReplies : attempt;
+            const int allowed = empty                          ? std::min(cfg.llmRetries, 2)
+                                : fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
             // An engine that dies again at another length would only be reloaded to die once more.
-            if (reloads ? reloaded || cfg.llmRetries < 1 : attempt >= allowed) {
+            if (reloads ? reloaded || cfg.llmRetries < 1 : tries >= allowed) {
                 throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
             if (reloads) reloaded = true;
-            else ++attempt;
+            else ++tries;
             ++turnLlmRetries_;
             if (died) sendLonger = true;
             std::optional<int> retryAfter;
             if (http && (http->status() == 429 || http->status() == 503)) {
                 retryAfter = retry::retryAfterSeconds(http->retryAfter(), std::time(nullptr));
             }
-            int waitMs = retry::retryWaitMs(std::max(attempt, 1), retryAfter, randomFraction());
+            int waitMs = empty ? 0 : retry::retryWaitMs(std::max(attempt, 1), retryAfter, randomFraction());
             // Under a time limit the wait is cut to a quarter of the time left, and with under 3 s
             // left no retry is made: the backoff alone (2, 4, 8, 16, 30 s) once ran a 45 s task to
             // 106 s while its closing answer kept failing. A step's time left is counted to its
@@ -2757,9 +2767,9 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             } else {
                 console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
                                                         : dropped + " Retry ") +
-                                       std::to_string(attempt) + "/" +
-                                       std::to_string(allowed) + " in " +
-                                       std::to_string((waitMs + 999) / 1000) + "s" +
+                                       std::to_string(tries) + "/" +
+                                       std::to_string(allowed) +
+                                       (empty ? " now" : " in " + std::to_string((waitMs + 999) / 1000) + "s") +
                                        (retryAfter ? " (Retry-After)" : ""));
             }
             // Woken by the clock, not by counting naps: a runner that oversleeps each nap (macOS
@@ -4604,6 +4614,62 @@ std::optional<std::string> toolFailure(const json& r) {
     return std::nullopt;
 }
 
+// Python ends a traceback with the exception. A test runner or build often ends
+// with a pass count or target instead, so compare the diagnostic as a whole.
+std::string failureFingerprint(const std::string& error, const std::string& commandFailure, const json& result) {
+    constexpr size_t kMaxDiagnostic = 4096;
+    if (commandFailure.empty()) {
+        if (error.size() > kMaxDiagnostic || error == "the tool reported a failure without a message") return {};
+        return detail::trim(error);
+    }
+    const auto stream = [&](const char* key) -> const std::string& {
+        static const std::string empty;
+        const auto it = result.find(key);
+        return it != result.end() && it->is_string() ? it->get_ref<const std::string&>() : empty;
+    };
+    const auto& err = stream("stderr");
+    const auto& out = stream("stdout");
+    // Keep an exception with its message even when line numbers move. A bare
+    // AssertionError needs its source line to distinguish it from other assertions.
+    const auto& trace = err.empty() ? out : err;
+    if (trace.rfind("Traceback (most recent call last):", 0) == 0) {
+        const auto end = trace.find_last_not_of(" \t\r\n");
+        const auto nl = trace.rfind('\n', end);
+        if (nl != std::string::npos && end - nl <= kMaxDiagnostic) {
+            const auto line = trace.substr(nl + 1, end - nl);
+            static const std::regex exception(R"(^[\w.]+(?:Error|Exception):\s*\S)");
+            if (std::regex_search(line, exception)) return commandFailure + '\n' + line;
+        }
+    }
+    // A long common prefix, progress marks and totals do not identify the failure.
+    if (err.size() + out.size() > kMaxDiagnostic) return {};
+    static const std::regex noise(
+        R"([.FsExXu]+(?: +\[ *\d+%\])?|[-=_]+|Ran \d+ tests? in [\d.]+s|FAILED(?: \(.*\))?)"
+        R"(|[= ]*\d+ failed\b.*|\S*make(?:\[\d+\])?: \*\*\* .+ Error \d+)");
+    std::string diagnostic;
+    std::istringstream lines(err + '\n' + out);
+    for (std::string line; std::getline(lines, line);) {
+        line = detail::trim(line);
+        if (line.empty() || (line.size() <= 256 && std::regex_match(line, noise))) continue;
+        diagnostic += '\n' + line;
+    }
+    return diagnostic.empty() ? "" : commandFailure + diagnostic;
+}
+
+struct FailureStreak {
+    std::string diagnostic;
+    int count = 0;
+};
+
+constexpr int kSameFailureNote = 3;  // told at this many, and again at each multiple
+
+std::string sameFailureNote(int times) {
+    return "\n[" + std::to_string(times) +
+           " calls in this request have failed with this same error, so small changes to the same attempt are not "
+           "fixing it. Look at what causes it first: print the value or open the file the error names. Then try a "
+           "different approach. If you can't get past it, say what failed and what is unfinished.]";
+}
+
 // Steps-left levels at which the model hears about its budget. The fraction
 // keeps a level from firing early on a budget too small to hold it.
 struct BudgetLevel {
@@ -5271,6 +5337,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     detail::VisibleFileReads fileReads;
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
+    std::map<std::string, FailureStreak> failures;  // consecutive failures by tool in this turn
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
     auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
@@ -5291,6 +5358,22 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (call.ok()) coding.read(call.step);
             } else if (call.name != "bash_execute" || !call.succeeded || !isStandaloneTestRun(call.args, result)) {
                 coding.stop();
+            }
+        }
+        if (call.executed && !call.ok()) {
+            auto& streak = failures[call.name];
+            auto diagnostic = failureFingerprint(call.error, call.commandFailure, result);
+            if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0};
+            if (!streak.diagnostic.empty() && ++streak.count % kSameFailureNote == 0) {
+                msg.content += sameFailureNote(streak.count);
+            }
+        } else if (call.executed && failures.count(call.name)) {
+            // Moving between folders is not a successful retry of a failing command.
+            const auto field = call.args.find("command");
+            const auto command = call.name == "bash_execute" && field != call.args.end() && field->is_string()
+                                     ? field->get<std::string>() : "";
+            if (command.rfind("cd ", 0) != 0 || command.find_first_of(";&|\n") != std::string::npos) {
+                failures.erase(call.name);
             }
         }
         messages.push_back(std::move(msg));
@@ -5327,7 +5410,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::vector<Message> turnMessages = userMessages;
     struct TurnEndGuard {
         Agent* self;
-        ~TurnEndGuard() { self->onTurnEnd(); }
+        ~TurnEndGuard() {
+            self->toolRoom_.reset();
+            self->onTurnEnd();
+        }
     } turnEndGuard{this};
     // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
     // stops for a closing answer shortly before it.
@@ -6630,6 +6716,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
+
+        // Give tools the space left in this chat, including room for the next reply.
+        const int loaded = llmResult.usage.serverWindow;
+        const int window = loaded > 0 ? cappedLoadedWindow(cfg, loaded) : evictWindow;
+        const long used = lastPromptTokens > 0 ? lastContextTokens : requestEstimate(promptBytes(turnSystemPrompt));
+        toolRoom_ = (std::max)(0L, requestRoom(window, cfg.replyTokenLimit()) - used);
 
         if (!contextNoticeSent && cfg.stepBudgetNotices) {
             const auto& usage = llmResult.usage;

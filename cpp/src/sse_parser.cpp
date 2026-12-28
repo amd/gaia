@@ -254,9 +254,9 @@ bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
                 if (decoded && !piece.empty()) throw UnusableArguments{};
                 tc.arguments += piece;
                 grew = grew || !piece.empty();
-            } else if (args.is_object()) {
-                // Some OpenAI-compatible servers send arguments pre-decoded.
-                std::string whole = args.dump();
+            } else if (args.is_object() || (args.is_array() && args.empty())) {
+                // A decoded [] is an empty argument map, complete just like {}.
+                std::string whole = args.is_array() ? "{}" : args.dump();
                 if (tc.arguments.empty()) {
                     tc.arguments = std::move(whole);
                     decodedSlots_.insert(index);
