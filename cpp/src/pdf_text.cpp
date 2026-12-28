@@ -1292,15 +1292,30 @@ public:
     std::string read(const Obj& page, const Obj& resources) {
         glyphs_.clear();
         formRuns_ = 0;
-        const Obj contents = doc_.resolve(page.get("Contents") ? *page.get("Contents") : Obj());
+        activeForms_.clear();  // a damaged page can end inside a form
+        const Obj* source = page.get("Contents");
+        const Obj contents = doc_.resolve(source ? *source : Obj());
+        if (source && source->t != Obj::T::Null && contents.t != Obj::T::Stream && contents.t != Obj::T::Arr) {
+            throw std::runtime_error("its content is missing");
+        }
         std::string data;
         if (contents.t == Obj::T::Stream) {
             data = doc_.streamData(contents);
         } else if (contents.t == Obj::T::Arr) {
+            // Same rule as check_page_content in src/gaia/rag/pdf_utils.py.
+            bool missing = false, found = false;
             for (const Obj& part : *contents.arr) {
-                data += doc_.streamData(doc_.resolve(part));
+                const Obj piece = doc_.resolve(part);
+                if (piece.t == Obj::T::Null) {  // an absent part: the others still hold text
+                    missing = missing || part.t == Obj::T::Ref;
+                    continue;
+                }
+                if (piece.t != Obj::T::Stream) throw std::runtime_error("part of its content is not page content");
+                found = true;
+                data += doc_.streamData(piece);
                 data += '\n';
             }
+            if (missing && !found) throw std::runtime_error("its content is missing");
         }
         State st;
         run(data, resources, st, 0);
@@ -1736,31 +1751,79 @@ private:
     size_t formRuns_ = 0;
 };
 
-void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<std::pair<Obj, Obj>>& pages,
+struct PageNode {
+    Obj node, resources;
+    std::string damage;  // why the page's own entry can't be read, else empty
+};
+
+constexpr size_t kMaxPages = 100000;
+
+// Throws only before it adds a page, so the caller can hold the place of a node it can't read.
+void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<PageNode>& pages,
                   std::set<int>& seen, int depth) {
-    if (depth > 64 || pages.size() > 100000) return;
+    if (depth > 64 || pages.size() > kMaxPages) return;
     if (const Obj* r = node.get("Resources")) {
         const Obj res = doc.resolve(*r);
         if (res.dict) resources = res;
     }
     const Obj* kids = node.get("Kids");
-    const Obj* type = node.get("Type");
-    if (kids && !(type && type->isName("Page"))) {
+    const Obj* rawType = node.get("Type");
+    const Obj type = rawType ? doc.resolve(*rawType) : Obj();
+    if (type.t != Obj::T::Null && !type.isName("Pages") && !type.isName("Page")) {
+        throw std::runtime_error("its entry is not a page");
+    }
+    if (kids && !type.isName("Page")) {
         const Obj k = doc.resolve(*kids);
-        if (k.t != Obj::T::Arr) return;
+        if (k.t != Obj::T::Arr) throw std::runtime_error("its list of pages is missing");
+        const size_t before = pages.size();
+        std::vector<size_t> lost;
         for (const Obj& kid : *k.arr) {
+            if (pages.size() > kMaxPages) break;
             if (kid.t == Obj::T::Ref && !seen.insert(kid.ref).second) continue;
-            Obj child;
             try {
-                child = doc.resolve(kid);
-            } catch (const std::runtime_error&) {
-                continue;
+                const Obj child = doc.resolve(kid);
+                if (!child.dict || child.dict->empty()) throw std::runtime_error("its entry is missing");
+                collectPages(doc, child, resources, pages, seen, depth + 1);
+            } catch (const std::runtime_error& e) {
+                // A missing reference can appear in several positions. Keep a slot at each one.
+                if (kid.t == Obj::T::Ref) seen.erase(kid.ref);
+                lost.push_back(pages.size());
+                pages.push_back({Obj(), Obj(), e.what()});
             }
-            if (child.dict) collectPages(doc, child, resources, pages, seen, depth + 1);
+        }
+        if (lost.empty()) return;
+        // /Count says how many pages the lost entries held: none for a dangling one, several for a
+        // lost group. The pages after them keep their numbers.
+        Obj count;
+        try {
+            count = doc.resolve(node.get("Count") ? *node.get("Count") : Obj());
+        } catch (const std::runtime_error&) {
+            // No usable count: each lost entry stands for one page.
+        }
+        if (!count.isNum() || count.num < 0) return;
+        const size_t listed = std::min<size_t>(toOffset(count.num), kMaxPages);
+        const size_t found = pages.size() - before;
+        if (found > listed) {
+            const size_t surplus = std::min(found - listed, lost.size());
+            size_t next = lost.size() - surplus;
+            size_t to = lost[next];
+            for (size_t from = to; from < pages.size(); ++from) {
+                if (next < lost.size() && lost[next] == from) {
+                    ++next;
+                } else {
+                    pages[to++] = std::move(pages[from]);
+                }
+            }
+            pages.resize(to);
+        } else if (found < listed && pages.size() < kMaxPages) {
+            const PageNode same = pages[lost.back()];
+            pages.insert(pages.begin() + static_cast<long>(lost.back()),
+                         std::min(listed - found, kMaxPages - pages.size()), same);
         }
         return;
     }
-    pages.emplace_back(node, resources);
+    if (type.isName("Pages")) throw std::runtime_error("its list of pages is missing");
+    pages.push_back({node, resources, ""});
 }
 
 }  // namespace
@@ -1782,29 +1845,53 @@ std::string inflateRaw(const std::string& data, size_t maxBytes) {
     return out;
 }
 
-std::string pdfText(const std::string& bytes, size_t maxBytes) {
+std::string pdfText(const std::string& bytes, size_t maxBytes, std::vector<int>* damaged) {
     Document doc(bytes, maxBytes);
     const Obj catalog = doc.resolve(*doc.trailerGet("Root"));
     const Obj root = doc.resolve(*catalog.get("Pages"));
-    std::vector<std::pair<Obj, Obj>> pages;
+    std::vector<PageNode> pages;
     std::set<int> seen;
     if (const Obj* r = catalog.get("Pages"); r->t == Obj::T::Ref) seen.insert(r->ref);
     collectPages(doc, root, Obj(), pages, seen, 0);
     if (pages.empty()) throw std::runtime_error("it has no pages");
     PageReader reader(doc, maxBytes);
-    std::string out;
+    std::string out, firstDamage;
+    size_t unread = 0;
     for (size_t i = 0; i < pages.size(); ++i) {
         try {
-            out += reader.read(pages[i].first, pages[i].second);
+            if (!pages[i].damage.empty()) throw std::runtime_error(pages[i].damage);
+            out += reader.read(pages[i].node, pages[i].resources);
         } catch (const PdfTextTooLong&) {
             throw;
         } catch (const std::runtime_error& e) {
-            throw std::runtime_error("page " + std::to_string(i + 1) + " is damaged (" + e.what() + ")");
+            const std::string why = "page " + std::to_string(i + 1) + " is damaged (" + e.what() + ")";
+            if (!damaged) throw std::runtime_error(why);
+            if (unread++ == 0) firstDamage = why;
+            damaged->push_back(static_cast<int>(i + 1));
         }
         out += '\f';
         if (out.size() > maxBytes) throw PdfTextTooLong();
     }
+    if (unread == pages.size()) {
+        throw std::runtime_error(unread == 1 ? firstDamage : "every page is damaged; " + firstDamage);
+    }
     return out;
+}
+
+std::string pageRanges(const std::vector<int>& pages) {
+    std::string out;
+    for (size_t i = 0; i < pages.size(); ++i) {
+        const size_t first = i;
+        while (i + 1 < pages.size() && pages[i + 1] == pages[i] + 1) ++i;
+        out += (out.empty() ? "" : ", ") + std::to_string(pages[first]);
+        if (i > first) out += "-" + std::to_string(pages[i]);
+    }
+    return out;
+}
+
+std::string damagedPagesText(const std::vector<int>& pages) {
+    return (pages.size() == 1 ? "page " : "pages ") + pageRanges(pages) +
+           (pages.size() == 1 ? " is" : " are") + " damaged and couldn't be read";
 }
 
 }  // namespace gaia::detail

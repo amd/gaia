@@ -49,6 +49,7 @@
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/pdf_with_damaged_pages.h"
 #include "support/wait_until.h"
 
 using gaia::json;
@@ -7870,6 +7871,29 @@ TEST_F(GaiacppSidecar, AFailedPdfReaderReportsItsExitCodeWithoutLeakingDiagnosti
     EXPECT_EQ(summary.find('/'), std::string::npos) << summary;
     EXPECT_EQ(summary.find("partial"), std::string::npos) << summary;
 }
+
+#ifndef __APPLE__
+TEST_F(GaiacppSidecar, AnAttachedPdfWithADamagedPageIsReadAndThePageIsNamed) {
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(up);
+    fs::create_directories(root_ / "emptybin");
+    const fs::path pdf = up / "report.pdf";
+    std::ofstream(pdf, std::ios::binary) << gaia::test::pdfWithDamagedPages(25, {23});
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", (root_ / "emptybin").string()}}));
+    Turn t(port_, queryBody("run-idx-damaged", "check the file",
+                            {{"session_id", "chat-idx-damaged"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
+    EXPECT_EQ(data["indexed"][0].value("pages_damaged", ""), "23") << data.dump();
+    EXPECT_NE(data.value("summary", "").find("page 23 is damaged and couldn't be read"), std::string::npos) << data.dump();
+}
+#endif
 
 TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");

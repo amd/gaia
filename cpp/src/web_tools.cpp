@@ -1428,6 +1428,10 @@ json pageWindowOfText(const WebPageCache::Page& page, size_t offset, size_t maxC
 json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, const std::string& find,
                 bool kept) {
     json out = pageWindowOfText(page, offset, maxChars, find, kept);
+    if (!page.unread.empty()) {
+        const char* key = out.value("status", "") == "error" ? "error" : "note";
+        out[key] = out.contains(key) ? out.value(key, "") + " " + page.unread : page.unread;
+    }
     if (!page.cut) return out;
     const std::string cut = "The download was cut at 8 MB, so the rest of the page was not read.";
     if (out.value("status", "") == "error") {
@@ -2370,14 +2374,24 @@ std::string WebTools::forwardedUrl(const std::string& url) {
 
 namespace {
 
-// The text of a downloaded page. Empty with `error` set when the reply is not text.
+// The text of a downloaded page. Empty with `error` set when the reply is not text. `unread` says
+// which pages of a PDF could not be read.
 std::string pageText(const std::string& url, const std::string& type, const std::string& body, bool cut,
-                     std::string& error) {
+                     std::string& error, std::string& unread) {
     if (body.compare(0, 5, "%PDF-") == 0) {
         try {
-            std::string text = detail::pdfText(body, 4 * kMaxBodyBytes);
-            if (text.find_first_not_of(" \t\r\n\f") != std::string::npos) return text;
-            error = "The PDF at " + url + " has no text in it, so it is probably a scan.";
+            std::vector<int> damaged;
+            std::string text = detail::pdfText(body, 4 * kMaxBodyBytes, &damaged);
+            if (text.find_first_not_of(" \t\r\n\f") != std::string::npos) {
+                if (!damaged.empty()) {
+                    unread = "In this PDF, " + detail::damagedPagesText(damaged) +
+                             ". Their text is missing here, so tell the user when their question may depend on it.";
+                }
+                return text;
+            }
+            error = damaged.empty() ? "The PDF at " + url + " has no text in it, so it is probably a scan."
+                                    : "The PDF at " + url + " could not be read: " + detail::damagedPagesText(damaged) +
+                                          ", and the other pages have no text.";
         } catch (const std::exception& e) {
             error = "The PDF at " + url + " could not be read: " + e.what() + ".";
         }
@@ -2628,8 +2642,9 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
 
     const std::string type = detail::lowerAscii(resp.header("Content-Type"));
-    std::string notText;
-    WebPageCache::Page page{url, type, pageText(url, type, resp.body, cut, notText), cut};
+    std::string notText, unread;
+    WebPageCache::Page page{url, type, pageText(url, type, resp.body, cut, notText, unread), cut};
+    page.unread = unread;
     if (!notText.empty()) {
         return withContactedUrls(
             {{"status", "error"}, {"url", url}, {"content_type", type}, {"error", notText}});

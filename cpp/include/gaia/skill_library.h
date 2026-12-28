@@ -154,6 +154,9 @@ public:
     /// `applied` receives how many changes took effect.
     Skill loadEffective(const std::string& name, size_t* applied = nullptr) const;
 
+    /// A chat can turn off Python tools without closing the skill or unregistering its runner.
+    void setToolRunnerCheck(std::function<bool()> check) { toolRunnerCheck_ = std::move(check); }
+
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
 
@@ -257,11 +260,16 @@ private:
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
     AvailabilityCheck availability_;
+    std::function<bool()> toolRunnerCheck_;
     Skill checkedPromptSkill(const std::string& name, const Skill& meta) const;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta, bool userPin);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
     std::string toolsNotice(const Skill& skill) const;
+    /// Whether this agent can run the tools `skill` ships, through run_skill_tool.
+    bool runsToolsOf(const Skill& skill) const;
+    /// How to call `name`, when it is a tool of a skill in use; else "".
+    std::string skillToolHint(const std::string& name) const;
     /// Why the skill can't be offered to this model, or empty: it needs a tool withheld on this PC or,
     /// with compact_, one the tier withholds, or it can run none of the tools it needs.
     std::string cannotOffer(const Skill& skill) const;

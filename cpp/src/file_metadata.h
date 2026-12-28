@@ -9,6 +9,7 @@
 #include <fstream>
 #include <map>
 #include <string_view>
+#include <vector>
 #include <sys/stat.h>
 
 #include "gaia/file_tools.h"
@@ -203,8 +204,10 @@ inline json inspect(const std::string& path, std::ifstream& input) {
         result["mime_type"] = "application/pdf";
         if (size <= limit) {
             try {
-                const auto pages = detail::pdfText(raw, limit);
+                std::vector<int> damaged;
+                const auto pages = detail::pdfText(raw, limit, &damaged);
                 result["pages"] = std::count(pages.begin(), pages.end(), '\f');
+                if (!damaged.empty()) result["pages_damaged"] = detail::pageRanges(damaged);
             } catch (const std::runtime_error& e) {
                 result["pdf_notice"] = e.what();
             }

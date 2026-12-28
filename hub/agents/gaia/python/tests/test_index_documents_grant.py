@@ -122,3 +122,20 @@ def test_folder_before_file_does_not_widen_the_file_grant(tmp_path):
 
     assert agent.rag.indexed == [str(doc)]
     assert not agent.path_validator.is_path_allowed(str(sibling), prompt_user=False)
+
+
+def test_damaged_pages_of_a_named_document_are_reported(tmp_path):
+    doc = tmp_path / "report.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    agent = _agent(tmp_path)
+    note = "Page 2 is damaged and couldn't be read."
+    agent.rag.index_document = lambda path: {
+        "success": True,
+        "damaged_pages_note": note,
+    }
+    agent._clear_document_restore_failure = lambda path: None
+
+    messages = ChatAgent._index_documents(agent, [str(doc)])
+
+    assert messages == [f"report.pdf: {note}"]
+    assert str(doc) in agent.indexed_files

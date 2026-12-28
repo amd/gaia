@@ -262,6 +262,34 @@ func TestACorrectedCallToolExitsZero(t *testing.T) {
 	}
 }
 
+func TestOneShotRetryAfterSkillHint(t *testing.T) {
+	first := event.CanonicalToolCallEvent{
+		Type: "tool_call", Tool: "call_tool", Args: json.RawMessage(`{"name":"verify_workbook","arguments":{}}`),
+	}
+	const hint = "Tool 'verify_workbook' not found. It belongs to the office-docs skill: " +
+		"call run_skill_tool with skill=office-docs, tool=verify_workbook, arguments={file_path}."
+	retry := oneShotSkillCall("office-docs", "verify_workbook", true)
+	ok := event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(true, "")}
+	final := event.CanonicalFinalEvent{Type: "final", Answer: "Done."}
+	failed := event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(false, hint)}
+
+	res, _, _ := captureOneShot(t, first, failed, retry, ok, final)
+	if res.ExitCode != 0 || len(res.FailedTools) != 0 {
+		t.Errorf("corrected skill call: exit %d, failed %v", res.ExitCode, res.FailedTools)
+	}
+	res, _, _ = captureOneShot(t, first, failed, final)
+	if res.ExitCode != 1 || !slices.Equal(res.FailedTools, []string{"call_tool"}) {
+		t.Errorf("no retry: exit %d, failed %v", res.ExitCode, res.FailedTools)
+	}
+
+	// A failure inside a real tool must still be charged to that tool.
+	failed.Data = okEnvelope(false, "Tool 'verify_workbook' not found in the selected folder.")
+	res, _, _ = captureOneShot(t, first, failed, retry, ok, final)
+	if res.ExitCode != 1 || !slices.Equal(res.FailedTools, []string{"verify_workbook"}) {
+		t.Errorf("different error: exit %d, failed %v", res.ExitCode, res.FailedTools)
+	}
+}
+
 // A DIFFERENT tool succeeding is not evidence that the failed one recovered.
 func TestAnotherToolSucceedingDoesNotClearAFailure(t *testing.T) {
 	res, _, _ := captureOneShot(t,
