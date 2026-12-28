@@ -127,6 +127,18 @@ def create_worktree(repo: Path, worktrees_dir: Path) -> FixResult:
 
 
 def brief(problem: str) -> str:
+    # Tests copied from provider examples often include contact fields and
+    # account paths. Give the worker an alternative before it writes a patch.
+    mail = ""
+    lowered = problem.casefold()
+    if "mail" in lowered or "inbox" in lowered:
+        mail = (
+            "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
+            'Use service.dispatch(method, {"turn": 1, "surface": "cli", "args": args}) on that instance. '
+            "Its tools are private to the service. Do not use the global tool registry. "
+            "Omit contact fields, headers, addresses and provider routes, even invented ones. "
+            "Keep the test at the tool boundary unless the defect is in a specific backend. "
+        )
     return (
         "Repair the following behavior in this GAIA source worktree:\n\n"
         f"{problem.strip()}\n\n"
@@ -144,6 +156,7 @@ def brief(problem: str) -> str:
         "Check assertions and literal error messages against the implementation before finishing. "
         "For invalid input tests, use marker = 'invalid-example'. Do not introduce credential-like "
         "assignments, email addresses, URLs, machine paths or tokens even in sample code. "
+        f"{mail}"
         "Never echo malformed settings, secrets, private text or local paths. "
         "Leave edits uncommitted. The host will independently run tests. Reply in at most 60 words."
     )

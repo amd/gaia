@@ -62,6 +62,24 @@ def test_native_namespaces_are_not_network_addresses():
     assert public_task(task) == task
 
 
+@pytest.mark.parametrize("area", ["inbox", "mail-read", "mail-search"])
+def test_mail_repairs_use_a_fixture_without_contact_or_provider_details(area):
+    task = Finding(area, "failed").task()
+    prompt = coder.brief(task)
+    assert "MailService._email_call" in prompt
+    assert "service.dispatch(" in prompt and "global tool registry" in prompt
+    assert "provider routes" in prompt and "even invented" in prompt
+    assert "MailService._email_call" not in coder.brief("Fix a keyboard shortcut")
+    assert public_task(task) == task
+    if area == "mail-read":
+        assert "src/gaia/agents/tools/email_tools.py" in task
+        assert "empty body" in task
+    # A generated fixture must still pass the same scan as production code.
+    for value in ("sender@example.invalid", "/gmail/v1/users/me/labels"):
+        with pytest.raises(ValueError, match="private data"):
+            public_task(f'fixture = "{value}"')
+
+
 def test_private_feedback_cannot_supply_the_coders_input_or_record(
     tmp_path, monkeypatch, capsys
 ):

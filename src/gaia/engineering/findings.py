@@ -29,15 +29,15 @@ AREAS = {
     ),
     "mail-search": (
         "Mail search",
-        "Check search_email in src/gaia/mail_service.py and cpp/agents/gaiacpp/mail_tools.cpp. "
+        "Check search_email in src/gaia/agents/tools/email_tools.py via src/gaia/mail_service.py. "
         "Use a fake mailbox with two pages, one duplicate result and an empty final page. "
         "Preserve access checks and distinguish empty results from a failed lookup.",
     ),
     "mail-read": (
         "Reading a thread",
-        "Check read_email and get_thread in src/gaia/mail_service.py and cpp/agents/gaiacpp/mail_tools.cpp. "
-        "Use a synthetic three-message thread with one unavailable message. "
-        "Show partial coverage without inventing text or asking for broader access.",
+        "Check read_email and get_thread in src/gaia/agents/tools/email_tools.py via src/gaia/mail_service.py. "
+        "Use a synthetic three-message thread with one unavailable message and one valid empty body. "
+        "Show partial coverage without guessing what a provider returned or asking for broader access.",
     ),
     "skills": (
         "Skill selection",
@@ -89,6 +89,11 @@ AREAS = {
 # The only evidence carried forward from a turn is an allowlisted pair.
 # Vary the reproduction with the failure without attaching any source event.
 REPRODUCTIONS = {
+    "mail-read/failed": (
+        "Test a failed read followed by a successful read in the same turn. "
+        "Verify the first reports a useful error without repeating private input, "
+        "leaves the read budget intact and does not prevent the next read."
+    ),
     "response/repeated": "Replay repeated identical tool calls. Verify a bounded stop, distinct calls still work and no side effect repeats.",
     "response/empty": "Replay empty streamed replies with no tool calls. Check recovery on the next valid reply and a truthful stop if all replies stay empty.",
     "response/failed": "Send a malformed tool call followed by a valid one. Check recovery without executing invalid arguments or claiming a failed tool ran.",
