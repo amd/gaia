@@ -65,12 +65,19 @@ from gaia.agents.tools.text_files import (
     text_encoding,
 )
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
+from gaia.credential_shapes import holds_credentials
 from gaia.filesystem.name_match import fold_name, strip_accents
 from gaia.logger import get_logger
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.sizes import format_size
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.user_folders import documents_dir
+from gaia.utils.xlsx_formulas import (
+    NOT_CALCULATED,
+    UncalculatedFormula,
+    has_uncalculated_formulas,
+    rows_with_formulas,
+)
 
 logger = get_logger(__name__)
 
@@ -2504,7 +2511,8 @@ def _read_tabular_file(
     Returns:
         Tuple of (rows: List[Dict], columns: List[str], error: str or None,
         sheets: workbook sheet names and the one read; and a header_note, for
-        any format, when the first row may be data or column names repeat).
+        any format, when the first row may be data or column names repeat; a
+        formula_note when formulas have no saved result).
     """
     ext = Path(file_path).suffix.lower()
     rows: List[Dict[str, Any]] = []
@@ -2518,11 +2526,11 @@ def _read_tabular_file(
 
             import openpyxl
 
+            def source():
+                return BytesIO(snapshot) if snapshot is not None else file_path
+
             wb = openpyxl.load_workbook(
-                BytesIO(snapshot) if snapshot is not None else file_path,
-                read_only=True,
-                data_only=True,
-                keep_links=False,
+                source(), read_only=True, data_only=True, keep_links=False
             )
             names = list(wb.sheetnames)
             if sheet is None:
@@ -2540,16 +2548,39 @@ def _read_tabular_file(
                     )
                 ws = wb[match]
             sheets = {"sheet": ws.title, "sheets": names}
+            formulas = None
             try:
-                values = ws.iter_rows(values_only=True)
+                if has_uncalculated_formulas(source()):
+                    formulas = openpyxl.load_workbook(
+                        source(), read_only=True, keep_links=False
+                    )
+                values = rows_with_formulas(ws, formulas and formulas[ws.title])
                 ws_rows = list(
                     _bounded_rows(values) if snapshot is not None else values
                 )
             finally:
                 wb.close()
+                if formulas:
+                    formulas.close()
             if not ws_rows:
                 return [], [], None, sheets
-            header = _header_row_index(ws_rows)
+            uncalculated = sum(
+                isinstance(c, UncalculatedFormula) for row in ws_rows for c in row
+            )
+            if uncalculated:
+                sheets["formula_note"] = (
+                    f"{uncalculated} formula cell(s) have no saved result in this "
+                    f"file. They show as the formula marked {NOT_CALCULATED} and "
+                    "are in no total. Compute them from the other cells, or ask "
+                    "the user to open and save the file in Excel."
+                )
+            # A total row of formulas is all text, but it names no columns.
+            header = _header_row_index(
+                [
+                    tuple(None if isinstance(c, UncalculatedFormula) else c for c in r)
+                    for r in ws_rows[:HEADER_SEARCH_ROWS]
+                ]
+            )
             columns, repeats_note = _number_repeats(
                 [
                     str(c) if c is not None else f"Column_{i}"
@@ -2607,13 +2638,68 @@ def _read_tabular_file(
     return rows, columns, error, sheets
 
 
+_MAX_GROUP_TOTALS = 60
+
+
+def _group_label(cell: Any) -> str:
+    """Use the same label in the first summary and in an explicit group request."""
+    return ("" if cell is None else str(cell).strip()) or "(empty)"
+
+
+def _per_group_totals(
+    rows: List[Dict[str, Any]],
+    groupable: List[str],
+    numeric: List[str],
+    summary: Dict[str, Any],
+) -> tuple[Dict[str, Any], List[str]]:
+    """Sum the numeric columns per value of each column that fits the size limit.
+
+    Returns the sums and the groupable columns left out.
+    """
+    totals: Dict[str, Any] = {}
+    left_out = []
+    room = _MAX_GROUP_TOTALS
+    for col in groupable:
+        cells = (summary[col]["unique_values"] + 1) * len(numeric)
+        if cells > room:
+            left_out.append(col)
+            continue
+        sums: Dict[str, Dict[str, float]] = {}
+        for row in rows:
+            key = _group_label(row.get(col))
+            group = sums.setdefault(key, {})
+            for name in numeric:
+                value = _read_number(row.get(name))
+                if value is not None:
+                    group[name] = group.get(name, 0.0) + value
+        # File redaction covers values, not dictionary keys. Use explicit grouping
+        # for sensitive labels so they stay values and masking cannot merge groups.
+        if any(holds_credentials(label) for label in sums):
+            left_out.append(col)
+            continue
+        room -= cells
+        # A column with no numbers in this group has no total. A recorded zero counts.
+        totals[col] = {
+            key: {
+                name: round(group[name], 2) if name in group else None
+                for name in numeric
+            }
+            for key, group in sums.items()
+        }
+    return totals, left_out
+
+
 def _infer_column_type(values: list) -> str:
     """Infer the data type of a column from its values."""
     numeric_count = 0
     date_count = 0
     total = 0
+    uncalculated = False
 
     for val in values:
+        if isinstance(val, UncalculatedFormula):
+            uncalculated = True
+            continue
         if val is None or (isinstance(val, str) and val.strip() == ""):
             continue
         total += 1
@@ -2640,7 +2726,7 @@ def _infer_column_type(values: list) -> str:
             date_count += 1
 
     if total == 0:
-        return "empty"
+        return "uncalculated" if uncalculated else "empty"
     if numeric_count / total > 0.7:
         return "numeric"
     if date_count / total > 0.7:
@@ -2679,9 +2765,9 @@ def _read_number(val) -> Optional[float]:
     return -result if negative else result
 
 
-def _parse_numeric(val) -> float:
-    """A cell's amount for a running total; one without a number adds nothing."""
-    return _read_number(val) or 0.0
+def _round_total(value: Optional[float]) -> Optional[float]:
+    """Keep an unknown total distinct from a measured zero."""
+    return round(value, 2) if value is not None else None
 
 
 # UTF-8 bytes. gaiacpp clips a longer result, which would cut into the rows.
@@ -2759,8 +2845,9 @@ def analyze_tabular_file(
         str(fp), sheet, snapshot
     )
     sheet_fields = {}
-    if sheet_info and "header_note" in sheet_info:
-        sheet_fields["header_note"] = sheet_info["header_note"]
+    for note in ("header_note", "formula_note"):
+        if sheet_info and note in sheet_info:
+            sheet_fields[note] = sheet_info[note]
     if sheet_info and "sheet" in sheet_info:
         read, names = sheet_info["sheet"], sheet_info["sheets"]
         sheet_fields.update({"sheet": read, "sheets": names})
@@ -2992,16 +3079,21 @@ def analyze_tabular_file(
         groupable = [
             col
             for col, info in summary.items()
-            if info["type"] != "numeric" and 1 < info.get("unique_values", 0) <= 20
+            if info["type"] not in ("numeric", "uncalculated")
+            and 1 < info.get("unique_values", 0) <= 20
         ]
-        has_numeric = any(info["type"] == "numeric" for info in summary.values())
-        if groupable and has_numeric and not group_by:
+        numeric = [col for col, info in summary.items() if info["type"] == "numeric"]
+        if groupable and numeric and not group_by:
             # Models read the overall sum as the answer to "which X has the most".
-            result["per_group_totals"] = (
-                "Not computed in this summary. Call analyze_data_file "
-                f"again with group_by set to one of {groupable} to sum "
-                "every numeric column per value."
-            )
+            totals, left_out = _per_group_totals(rows, groupable, numeric, summary)
+            if totals:
+                result["per_group_totals"] = totals
+            if left_out:
+                result["per_group_totals_not_computed"] = (
+                    "Call analyze_data_file "
+                    f"again with group_by set to one of {left_out} to sum "
+                    "every numeric column per value."
+                )
 
         # Chosen last, once the size of everything else is known.
         result["rows_shown"] = result["sample_rows"] = None
@@ -3089,14 +3181,23 @@ def analyze_tabular_file(
 
             spending["primary_amount_column"] = primary_amount_col
             spending["total_transactions"] = len(amounts)
-            spending["total_spending"] = round(abs(sum(debits)), 2) if debits else 0
-            spending["total_income"] = round(sum(credits), 2) if credits else 0
-            spending["net"] = round(sum(amounts), 2)
+            if not amounts:
+                spending["message"] = (
+                    f"No numeric amounts in {primary_amount_col!r}. "
+                    "Totals for this column are unavailable."
+                )
+            spending["total_spending"] = round(abs(sum(debits)), 2) if amounts else None
+            spending["total_income"] = round(sum(credits), 2) if amounts else None
+            spending["net"] = round(sum(amounts), 2) if amounts else None
             spending["avg_transaction"] = (
-                round(sum(amounts) / len(amounts), 2) if amounts else 0
+                round(sum(amounts) / len(amounts), 2) if amounts else None
             )
-            spending["largest_expense"] = round(min(debits), 2) if debits else 0
-            spending["largest_income"] = round(max(credits), 2) if credits else 0
+            spending["largest_expense"] = (
+                round(min(debits, default=0), 2) if amounts else None
+            )
+            spending["largest_income"] = (
+                round(max(credits, default=0), 2) if amounts else None
+            )
 
             # Check for separate debit/credit columns
             debit_cols = [
@@ -3115,20 +3216,20 @@ def analyze_tabular_file(
             if debit_cols and credit_cols:
                 debit_col = debit_cols[0]
                 credit_col = credit_cols[0]
-                total_debits = 0.0
-                total_credits = 0.0
-                for row in rows:
-                    dv = row.get(debit_col)
-                    cv = row.get(credit_col)
-                    if dv is not None and str(dv).strip():
-                        total_debits += abs(_parse_numeric(dv))
-                    if cv is not None and str(cv).strip():
-                        total_credits += abs(_parse_numeric(cv))
+
+                def _absolute_total(column: str) -> Optional[float]:
+                    total = None
+                    for row in rows:
+                        value = _read_number(row.get(column))
+                        if value is not None:
+                            total = (total or 0.0) + abs(value)
+                    return _round_total(total)
+
                 spending["separate_columns_detected"] = True
                 spending["debit_column"] = debit_col
                 spending["credit_column"] = credit_col
-                spending["total_debits"] = round(total_debits, 2)
-                spending["total_credits"] = round(total_credits, 2)
+                spending["total_debits"] = _absolute_total(debit_col)
+                spending["total_credits"] = _absolute_total(credit_col)
 
             # Group by category/merchant
             if desc_cols:
@@ -3138,8 +3239,8 @@ def analyze_tabular_file(
                     desc = str(row.get(primary_desc_col, "")).strip()
                     if not desc:
                         desc = "Unknown"
-                    amount_val = _parse_numeric(row.get(primary_amount_col))
-                    if amount_val < 0:
+                    amount_val = _read_number(row.get(primary_amount_col))
+                    if amount_val is not None and amount_val < 0:
                         # Accumulate spending (as positive values)
                         category_spending[desc] = category_spending.get(desc, 0) + abs(
                             amount_val
@@ -3160,17 +3261,17 @@ def analyze_tabular_file(
             # Monthly breakdown if dates detected
             if date_cols:
                 primary_date_col = date_cols[0]
-                monthly_totals: Dict[str, float] = {}
+                monthly_totals: Dict[str, Optional[float]] = {}
                 monthly_spending: Dict[str, float] = {}
                 monthly_income: Dict[str, float] = {}
-                quarterly_totals: Dict[str, float] = {}
+                quarterly_totals: Dict[str, Optional[float]] = {}
                 quarterly_spending: Dict[str, float] = {}
                 quarterly_income: Dict[str, float] = {}
                 unplaced = 0
 
                 for row in rows:
                     date_val = row.get(primary_date_col)
-                    amount_val = _parse_numeric(row.get(primary_amount_col))
+                    amount_val = _read_number(row.get(primary_amount_col))
                     period = (
                         None
                         if date_val is None or str(date_val).strip() == ""
@@ -3192,11 +3293,12 @@ def analyze_tabular_file(
                             monthly_spending,
                             monthly_income,
                         )
-                    totals[key] = totals.get(key, 0) + amount_val
-                    if amount_val < 0:
-                        spent[key] = spent.get(key, 0) + abs(amount_val)
-                    else:
-                        income[key] = income.get(key, 0) + amount_val
+                    if amount_val is None:
+                        totals.setdefault(key, None)
+                        continue
+                    totals[key] = (totals.get(key) or 0.0) + amount_val
+                    spent[key] = spent.get(key, 0) + max(-amount_val, 0)
+                    income[key] = income.get(key, 0) + max(amount_val, 0)
 
                 for name, label, totals, spent, income in (
                     (
@@ -3219,9 +3321,9 @@ def analyze_tabular_file(
                     spending[name] = [
                         {
                             label: k,
-                            "net": round(totals.get(k, 0), 2),
-                            "spending": round(spent.get(k, 0), 2),
-                            "income": round(income.get(k, 0), 2),
+                            "net": _round_total(totals[k]),
+                            "spending": _round_total(spent.get(k)),
+                            "income": _round_total(income.get(k)),
                         }
                         for k in sorted(totals)
                     ]
@@ -3385,15 +3487,15 @@ def analyze_tabular_file(
             group_sums: Dict[str, Dict[str, float]] = {}
             group_counts: Dict[str, int] = {}
             for row in rows:
-                key = str(row.get(group_by, "")).strip() or "(empty)"
+                key = _group_label(row.get(group_by))
                 if key not in group_sums:
-                    group_sums[key] = {c: 0.0 for c in numeric_agg_cols}
+                    group_sums[key] = {}
                     group_counts[key] = 0
                 group_counts[key] += 1
                 for c in numeric_agg_cols:
-                    raw = row.get(c)
-                    if raw is not None and str(raw).strip():
-                        group_sums[key][c] += _parse_numeric(raw)
+                    value = _read_number(row.get(c))
+                    if value is not None:
+                        group_sums[key][c] = group_sums[key].get(c, 0.0) + value
             # Sort by the most "revenue-like" numeric column first.
             # Try keywords in priority order so "revenue" beats "unit_price".
             _SORT_PRIORITY = (
@@ -3415,7 +3517,8 @@ def analyze_tabular_file(
                 sort_col = numeric_agg_cols[0] if numeric_agg_cols else None
             sorted_groups = sorted(
                 group_sums.items(),
-                key=lambda kv: kv[1].get(sort_col, 0) if sort_col else 0,
+                # A missing total ranks below even a negative amount.
+                key=lambda kv: kv[1].get(sort_col, -math.inf) if sort_col else 0,
                 reverse=True,
             )
             group_by_result = []
@@ -3425,12 +3528,12 @@ def analyze_tabular_file(
                     "row_count": group_counts[grp_key],
                 }
                 for c in numeric_agg_cols:
-                    entry[f"{c}_total"] = round(grp_sums[c], 2)
+                    entry[f"{c}_total"] = _round_total(grp_sums.get(c))
                 group_by_result.append(entry)
             result["group_by"] = group_by
             result["group_by_sort_column"] = sort_col
             result["group_by_results"] = group_by_result
-            if group_by_result:
+            if group_by_result and sort_col and sort_col in sorted_groups[0][1]:
                 result["top_1"] = group_by_result[0]
 
     if "sample_rows" in result:
