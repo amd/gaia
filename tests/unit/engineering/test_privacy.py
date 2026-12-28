@@ -133,6 +133,21 @@ def test_http_diagnostic_uses_the_backend_without_literal_mail_routes(area):
     assert "MockTransport" not in coder.brief(Finding("inbox", "duplicate").task())
 
 
+def test_mail_redaction_example_keeps_multiline_credentials_blocked():
+    # A live correction called an ID "secret". The next line looked like
+    # its value. Keep the same protection for real multiline credentials.
+    for snippet in ("if secret:\n    hide(secret)", "secret:\n    synthetic-value"):
+        with pytest.raises(ValueError, match="private data"):
+            check_patch(snippet)
+    example = "if identifier:"
+    check_patch(example + "\n    hide(identifier)")
+    for symptom in ("failed", "disclosure"):
+        prompt = coder.brief(Finding("mail-read", symptom).task())
+        assert example in prompt
+        check_patch(prompt)
+    assert example not in coder.brief("Fix preview shutdown")
+
+
 def test_background_failures_report_the_operation_without_exception_text(
     tmp_path, monkeypatch, caplog
 ):

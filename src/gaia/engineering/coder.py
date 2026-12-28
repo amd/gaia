@@ -164,6 +164,8 @@ def brief(problem: str) -> str:
             "In tests omit contact fields, headers, addresses and provider routes, even invented ones. "
             "Never include account paths. "
             "Treat message and thread IDs as private. Never echo them in diagnostics or logs. "
+            "Use descriptive ID names in redaction code, e.g. 'if identifier:'. "
+            "A variable named 'secret' followed by a colon looks like a credential field. "
             "Keep provider error redaction. For local empty threads and read limits, pass ID-free "
             "text directly to _fail without hide. Preserve refusal flags, counts and recovery advice. "
             "Keep the test at the tool boundary unless the defect is in a specific backend. "
