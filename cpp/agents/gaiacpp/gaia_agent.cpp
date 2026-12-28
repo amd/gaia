@@ -79,8 +79,26 @@ namespace fs = std::filesystem;
 namespace {
 // Whether the user spoke of the temp folder themselves, so a path there may be the one they mean.
 bool namesTempFolder(const std::string& request) {
-    static const std::regex temp(R"((?:^|[^A-Za-z0-9])te?mp(?:dir)?(?![A-Za-z0-9]))", std::regex::icase);
+    static const std::regex temp(R"((?:^|[^A-Za-z0-9])(?:te?mp(?:dir)?|temporary[ \t]+(?:folder|directory))(?![A-Za-z0-9]))", std::regex::icase);
     return std::regex_search(request, temp);
+}
+
+// A reply such as "yes, go ahead" can refer to the last request. Ignore the agent's own context and
+// piped text. This only decides whether to ask, never whether permission has been granted.
+bool previousRequestNamesTemp(const std::vector<Message>& history) {
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        if (it->role != MessageRole::USER) continue;
+        const auto mentions = [](const std::string& text) {
+            const size_t end = (std::min)(text.find("[GAIA Memory Context"), text.find("[Text piped in with this request"));
+            return namesTempFolder(textForChecks(text.substr(0, end)));
+        };
+        if (!it->parts) return mentions(it->content);
+        for (const auto& part : *it->parts) {
+            if (part.kind == ContentPart::Kind::TEXT) return mentions(part.text);
+        }
+        return false;
+    }
+    return false;
 }
 
 // `outside`, a place the shell guard found, as the command wrote it when that was $TMPDIR/x or $TEMP/x.
@@ -1938,8 +1956,6 @@ void GaiaAgent::registerTools() {
             for (;;) {
                 const Workspace::Outside out = judge();
                 if (out.refusal.empty()) return "";
-                // A new temporary file has a folder of its own, so there is nothing to ask the user.
-                if (!out.instead.empty() && !namesTempFolder(turnRequest())) return out.refusal;
                 if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
                 asked = out.askPath;
                 const std::string norm = refusedPathKey(asked);
@@ -1952,6 +1968,9 @@ void GaiaAgent::registerTools() {
                     }
                 }
                 const bool opened = openGrantedPath_ && newFileGranted(asked) && openGrantedPath_(asked);
+                // A follow-up need not repeat the folder name. Honor an existing answer or Full access
+                // before suggesting a scratch file that will go away when the chat closes.
+                if (!opened && !out.instead.empty() && suggestScratchInstead()) return out.refusal;
                 if (!opened && !askPathAccess_(asked)) {
                     if (!norm.empty()) {
                         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -2577,6 +2596,11 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
     }
+}
+
+bool GaiaAgent::suggestScratchInstead() const {
+    return !options_.fullAccess && !(fullAccessCheck_ && fullAccessCheck_()) &&
+           !namesTempFolder(turnRequest()) && !previousRequestNamesTemp(history());
 }
 
 bool GaiaAgent::canAskForPaths() const {
@@ -9675,6 +9699,7 @@ std::vector<Span> literalText(const std::string& text) {
 // opens the shell's own `command`.
 bool powershellEscape(const std::string& text, size_t next) {
     if (next >= text.size()) return false;
+    if (text[next] == ' ' && next >= 2 && wordChar(text[next - 2])) return true;  // hello` world
     if (text[next] == 'e') return text.compare(next, 2, "e[") == 0;
     if (std::strchr("ntr", text[next]) && next + 1 < text.size() && std::islower(static_cast<unsigned char>(text[next + 1]))) {
         // `touch x` is a command: its second backquote closes it, where the one in a`nb`tc starts another escape.
@@ -9686,12 +9711,12 @@ bool powershellEscape(const std::string& text, size_t next) {
     return std::strchr("ntr0$`'(){}[],;#|&\r\n", text[next]) != nullptr || text.compare(next, 2, "\\\"") == 0;
 }
 
-// Past the `$(…)` at `at` of a double-quoted script when it is the shell's: it holds quotes of its own
-// ("$(cygpath -w "$PWD")"), which would end a script meant for PowerShell. Otherwise 0.
-size_t shellSubstitutionEnd(const std::string& text, size_t at) {
+// Leave a substitution to the shell if it has its own double quotes inside a double-quoted script,
+// names the shell's null device or uses operators that Windows PowerShell cannot read.
+size_t shellSubstitutionEnd(const std::string& text, size_t at, size_t limit, bool quoted) {
     constexpr size_t kLongest = 2048;
-    const size_t stop = (std::min)(text.size(), at + kLongest);
-    bool quotes = false;
+    const size_t stop = (std::min)(limit, at + kLongest);
+    bool shell = false;
     int depth = 0;
     for (size_t i = at + 1; i < stop; ++i) {
         const char c = text[i];
@@ -9700,15 +9725,18 @@ size_t shellSubstitutionEnd(const std::string& text, size_t at) {
         } else if (c == '\'' || c == '"') {
             size_t close = i + 1;
             while (close < stop && text[close] != c) {
-                quotes = quotes || text[close] == '"';
+                if (quoted && text[close] == '"') shell = true;
                 close += c == '"' && text[close] == '\\' ? 2 : 1;
             }
-            quotes = quotes || c == '"';
+            if (quoted && c == '"') shell = true;
             i = close;
+        } else if (c == '<' || (c == '/' && text.compare(i, 9, "/dev/null") == 0) ||
+                   ((c == '&' || c == '|') && i + 1 < stop && text[i + 1] == c)) {
+            shell = true;
         } else if (c == '(') {
             ++depth;
         } else if (c == ')' && --depth == 0) {
-            return quotes ? i + 1 : 0;
+            return shell ? i + 1 : 0;
         }
     }
     return 0;
@@ -9735,7 +9763,7 @@ size_t walkPowerShell(const std::string& text, size_t from, size_t stop, bool qu
             taken(i, true);
             if (i + 1 < stop && (text[i + 1] == '`' || text[i + 1] == '$')) taken(++i, true);
         } else if (c == '$') {
-            const size_t past = quoted && i + 1 < stop && text[i + 1] == '(' ? shellSubstitutionEnd(text, i) : 0;
+            const size_t past = i + 1 < stop && text[i + 1] == '(' ? shellSubstitutionEnd(text, i, stop, quoted) : 0;
             if (past) i = past - 1;
             else taken(i, false);
         }

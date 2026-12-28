@@ -11756,6 +11756,12 @@ TEST(GaiaAgentShellExpansion, APowerShellScriptKeepsItsOwnDollarsAndBackticks) {
         {R"x(pwsh -c "$s = 5; $s + 1")x", R"x(pwsh -c "\$s = 5; \$s + 1")x"},
         {R"x(powershell -Command "$ErrorActionPreference='Stop'; ${x}")x",
          R"x(powershell -Command "\$ErrorActionPreference='Stop'; \${x}")x"},
+        {R"x(pwsh -c "Write-Output $(Write-Output '<')")x", R"x(pwsh -c "Write-Output \$(Write-Output '<')")x"},
+        {R"x(pwsh -c "Write-Output $(wc -l < data.csv), $x")x",
+         R"x(pwsh -c "Write-Output $(wc -l < data.csv), \$x")x"},
+        {R"x(pwsh -c "Write-Output hello` world")x", R"x(pwsh -c "Write-Output hello\` world")x"},
+        {R"x(pwsh -c "Write-Output $(Write-Output '&& || /dev/null')")x",
+         R"x(pwsh -c "Write-Output \$(Write-Output '&& || /dev/null')")x"},
         // $env:NAME, braced or not, and the other scopes.
         {R"x(powershell -Command "$env:OS")x", R"x(powershell -Command "\$env:OS")x"},
         {R"x(powershell -Command "${env:OS}; $global:N")x", R"x(powershell -Command "\${env:OS}; \$global:N")x"},
@@ -11823,6 +11829,13 @@ TEST(GaiaAgentShellExpansion, APowerShellCommandLeavesTheShellWhatIsTheShells) {
              "powershell -Command \"Get-Item `pwd`\"",
              "powershell -Command \"`rm -rf made`\"",
              "powershell -Command \"Get-Item '`readlink a`', `tail -1 list`; `nproc`\"",
+             R"x(powershell -Command "Write-Output $(git rev-parse HEAD 2>/dev/null)")x",
+             R"x(powershell -Command "Write-Output $(cd sub && pwd)")x",
+             R"x(powershell -Command "Write-Output $(cat missing || echo none)")x",
+             R"x(powershell -Command "Write-Output ` pwd`")x",
+             R"x(powershell -Command "Write-Output $(wc -l < data.csv)")x",
+             R"x(pwsh -c "Write-Output $(wc -l < '$file')")x",
+             "pwsh -Command - <<EOF\nWrite-Output $(wc -l < data.csv)\nEOF",
              // Already right, or never expanded.
              R"x(powershell -Command '1..3 | ForEach-Object { $_ * 2 }')x",
              R"x(powershell -Command "\$_")x",
@@ -15767,6 +15780,10 @@ TEST(GaiaAgentScratchDir, ANewTemporaryFileIsPointedAtTheScratchFolder) {
         return r.value("error", "").rfind(text, 0) == 0;
     };
     const std::string name = "gaia-tmp-" + scratch.substr(scratch.rfind('-') + 1) + ".txt";
+    // In the desktop app the new-file card would otherwise decide the write before the folder check.
+    GaiaAgent::FileCards fileCards;
+    fileCards.shown = [] { return true; };
+    agent.setFileCards(std::move(fileCards));
     for (const std::string temp : {"/tmp/", "/var/tmp/"}) {
         const std::string first = "Refused: use " + scratch + "/" + name + " instead of " + temp + name + ". ";
         for (const json& r : {call("file_write", {{"path", temp + name}, {"content", "x"}}),
@@ -15774,15 +15791,14 @@ TEST(GaiaAgentScratchDir, ANewTemporaryFileIsPointedAtTheScratchFolder) {
             EXPECT_TRUE(starts(r, first)) << r.dump();
         }
 #ifdef _WIN32
-        // To the shell check, /tmp is a place only on a PC with a C:\tmp folder.
-        std::error_code ec;
-        if (!BashTools::detectShell().empty() && fs::exists(fs::u8path("C:" + temp), ec)) {
+        if (!BashTools::detectShell().empty()) {
             const json r = call("bash_execute", {{"command", "cat > " + temp + name + " <<'EOF'\nhi\nEOF"}});
             EXPECT_TRUE(starts(r, first)) << r.dump();
         }
 #endif
     }
     EXPECT_TRUE(folderAsks.empty()) << folderAsks.front();
+    EXPECT_EQ(cards, 0);
     EXPECT_FALSE(fs::exists("/tmp/" + name));
     EXPECT_FALSE(fs::exists(fs::temp_directory_path() / name));
 #ifdef _WIN32
@@ -15800,6 +15816,92 @@ TEST(GaiaAgentScratchDir, ANewTemporaryFileIsPointedAtTheScratchFolder) {
     EXPECT_TRUE(folderAsks.empty());
     // `..` could leave the folder, so no path is offered for it.
     EXPECT_FALSE(starts(call("file_read", {{"path", "/tmp/../" + name}}), "Refused: use "));
+}
+
+TEST(GaiaAgentScratchDir, AFollowUpHonorsFullAccessAndChecksSavedAnswersBeforeSuggestingScratch) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    for (const bool full : {false, true}) {
+        SCOPED_TRACE(full);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        ASSERT_FALSE(agent.scratchDir().empty());
+        const std::string path = "/tmp/" + fs::u8path(agent.scratchDir()).filename().u8string() + "-q2.txt";
+        ASSERT_FALSE(fs::exists(path));
+        const auto* write = agent.toolRegistry().findTool("file_write");
+        ASSERT_NE(write, nullptr);
+        if (!full) {
+            auto grants = std::make_shared<AllowedToolsStore>("");
+            const std::string key = standingGrantKey(*write, {{"path", resolveWriteTarget(path)}});
+            ASSERT_FALSE(key.empty());
+            grants->addAlwaysAllowed(key);
+            agent.setAllowedToolsStore(grants);
+        }
+        agent.setFullAccessCheck([full] { return full; });
+        // Record the final destination without writing outside the test project.
+        std::vector<std::string> opened, asked, written;
+        auto record = *write;
+        record.callback = [&written](const json& args) {
+            written.push_back(args.at("path").get<std::string>());
+            return json{{"success", true}};
+        };
+        ASSERT_TRUE(agent.toolRegistry().removeTool("file_write"));
+        agent.toolRegistry().registerTool(std::move(record));
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        agent.setGrantedPathOpener([&opened](const std::string& p) {
+            opened.push_back(p);
+            return true;
+        });
+        agent.setPathAccessPrompt([&asked](const std::string& p) {
+            asked.push_back(p);
+            return true;
+        });
+        const auto result = agent.toolRegistry().executeTool("file_write", {{"path", path}, {"content", "Q2"}});
+        const std::vector<std::string> expected{resolveWriteTarget(path)}, none;
+        EXPECT_EQ(opened, full ? none : expected) << result.dump();
+        EXPECT_EQ(asked, full ? expected : none) << result.dump();
+        EXPECT_EQ(written, std::vector<std::string>{path}) << result.dump();
+        EXPECT_FALSE(fs::exists(path));
+    }
+}
+
+TEST(GaiaAgentScratchDir, AskAboutAnExistingFileOrATemporaryFolderTheUserNamed) {
+    Workdir project;
+    CwdGuard cwd(fs::temp_directory_path());
+    Workdir temp;
+    std::ofstream(temp.path / "saved.txt") << "existing";
+    const std::string folder = "/tmp/" + temp.path.filename().u8string() + "/";
+    const auto check = [&](const std::string& previous, const std::string& request, const char* name, bool ask) {
+        SCOPED_TRACE(previous + " / " + request + " / " + name);
+        bench::MockLlmServer mock;
+        GaiaAgent agent(cfgFor(mock), optionsFor(project));
+        if (!previous.empty()) {
+            Message user, reply;
+            user.role = MessageRole::USER;
+            user.content = previous;
+            reply.role = MessageRole::ASSISTANT;
+            reply.content = "Do you want me to continue?";
+            agent.setHistory({user, reply});
+        }
+        const std::string path = folder + name;
+        mock.pushResponse(toolCallResponse("file_write", {{"path", path}, {"content", "Q2"}}));
+        mock.pushResponse(answer("I did not save the file."));
+        std::vector<std::string> asked;
+        agent.setPathAccessPrompt([&asked](const std::string& p) {
+            asked.push_back(p);
+            return false;
+        });
+        agent.processQuery(request);
+        const std::vector<std::string> expected{resolveWriteTarget(path)}, none;
+        EXPECT_EQ(asked, ask ? expected : none);
+    };
+    check("", "Save this in the temporary folder.", "new.txt", true);
+    check("Save this in /tmp.", "Yes, go ahead.", "new.txt", true);
+    check("", "Update the file.", "saved.txt", true);
+    check("Summarize this.\n\n[GAIA Memory Context]\n/tmp", "Yes, go ahead.", "new.txt", false);
+    EXPECT_EQ(readText(temp.path / "saved.txt"), "existing");
+    EXPECT_FALSE(fs::exists(temp.path / "new.txt"));
 }
 
 TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {

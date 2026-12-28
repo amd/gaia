@@ -1592,7 +1592,10 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
                                 fsCommands.count(programBefore(tokenAt));
         // D:x reads from a folder GAIA can only guess at, so a name missing there is no sign of a pattern.
         const bool driveRelative = cmdRelativeAt.count(tokenAt) && token[0] != '\\' && token[0] != '/';
-        if (inSystemDir(abs) || (!globbedTop && !driveRelative && looksLikePattern(abs))) continue;
+        // Git Bash knows /tmp even on Windows machines with no corresponding folder at the drive root.
+        if (inSystemDir(abs)) continue;
+        const std::string instead = scratchPathForNew(token);
+        if (instead.empty() && !globbedTop && !driveRelative && looksLikePattern(abs)) continue;
         if (looksLikeCmdSwitch(token)) {
             return refused(refusal(token) + " Commands here run in bash, where " + token +
                            " is a path, not a switch: use bash commands such as ls -R or find "
@@ -1610,7 +1613,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             // A virtual environment's python is asked about as its environment, not the interpreter it links to.
             place = venv;
         }
-        return Outside{refusal(token), place.empty() ? "" : resolveWriteTarget(place), scratchPathForNew(token)};
+        return Outside{refusal(token), place.empty() ? "" : resolveWriteTarget(place), instead};
     }
     // \\host\share, which the path pattern above does not see.
     for (size_t at = command.find("\\\\"); at != std::string::npos; at = command.find("\\\\", at + 1)) {
