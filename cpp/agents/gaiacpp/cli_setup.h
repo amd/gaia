@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include <gaia/approval_text.h>
 #include <gaia/process.h>
 #include <gaia/types.h>
 
@@ -91,6 +92,7 @@ inline bool isDesktopTool(const std::string& tool) {
 
 /// Tools a person must approve even where approvals are otherwise answered by a switch.
 inline bool needsPersonToApprove(const std::string& tool, const json& args = nullptr) {
+    if (tool == kMcpQuestionPrompt) return true;
     if (tool == "add_watch_directory" || tool == "download_file" || (tool == "file_write" && args.contains("from_document"))) return true;
     if (tool == "transcribe_media" && args.contains("file_path") && args["file_path"].is_string() &&
         MediaTools::onlineRecording(args["file_path"].get<std::string>())) return true;

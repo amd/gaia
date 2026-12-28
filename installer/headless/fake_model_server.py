@@ -48,6 +48,9 @@ tools returned (without its JSON punctuation) when ``echo_results`` is true, so
 a test reads what the model was told. Use ``tool_sequence`` for one call per
 model round, advancing after each result. With neither field the rule answers
 ``then`` immediately. Each reply waits ``delay`` seconds when specified.
+A rule with ``rounds``, a list of ``tool_calls`` lists, plays a model
+that takes several steps: each list is the reply once the one before it has its
+results, and ``then`` follows the last.
 
 With --catalog it plays a Lemonade on a PC that has downloaded nothing, for the
 first-run setup journey. Only --model ids start downloaded. /pull streams
@@ -633,7 +636,15 @@ def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     sequence = rule.get("tool_sequence", [])
     if len(results) < len(sequence):
         return {"tool_calls": [sequence[len(results)]], "delay": delay}
-    if rule.get("tool_calls") and not results:
+    if rule.get("rounds"):
+        done = sum(
+            1
+            for m in messages[asked + 1 :]
+            if m.get("role") == "assistant" and m.get("tool_calls")
+        )
+        if done < len(rule["rounds"]):
+            return {"tool_calls": rule["rounds"][done], "delay": delay}
+    elif rule.get("tool_calls") and not results:
         return {"tool_calls": rule["tool_calls"], "delay": delay}
     answer = rule.get("then", ANSWER)
     if rule.get("echo_results"):

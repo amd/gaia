@@ -2111,6 +2111,11 @@ class InitCommand:
 
         extras_str = ",".join(pip_extras)
         install_args = gaia_extra_requirements(pip_extras)
+        if not install_args:
+            self._print_success(
+                f"The [{extras_str}] extras need no packages on this platform"
+            )
+            return True
         try:
             frontend = resolve_pip_frontend()
         except PackageInstallerUnavailableError as e:

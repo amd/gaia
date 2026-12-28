@@ -47,6 +47,7 @@ struct SidecarOptions {
     bool noMedia = false;
     std::string transcribeModel, imageModel;
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
+    bool computerUse = false;  // --computer-use: each chat starts GAIA's computer-use server
     int ctxSize = 0;  // context window; 0 = 32768
     // What --native-tools asked for, for every chat's every turn. Empty keeps the
     // old choice: fireworks.* -> Always, others -> Auto.

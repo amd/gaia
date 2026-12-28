@@ -1025,9 +1025,10 @@ you have answered.
 
 A prompt too long for the screen, such as a multi-line script, scrolls with
 `↑`/`↓`/`PgUp`/`PgDn`: it shows which lines are on screen and keeps the answer
-keys in view. For an email, `y` only works once its last line has been on
-screen, because you are approving exactly what goes out. `n` and `Esc` work
-throughout.
+keys in view. For an email, a skill rewrite or a connector question, scroll
+through the full text before pressing `y`. For example, a connector can ask
+you to approve several changes in one request. You can decline at any point
+with `n` or `Esc`.
 
 A prompt nobody answers expires after 10 minutes. The agent is told it **timed
 out**, not that you refused, so it asks whether you still want it rather than
@@ -1197,6 +1198,10 @@ clears the highlight before you confirm either grant.
 Tools GAIA knows get a plain question (`Run
 this command?`, `Write this file?`, `Install this skill?`); any other tool reads
 `Allow <tool>?`. A `DESTRUCTIVE` prompt adds a warning line under the call.
+A connector (an MCP server) that stops mid-call to ask you something gets its own
+prompt, `Answer yes to this connector's question?`, with the server's words
+indented under a line saying they are not GAIA's. It has no `a`, and
+`--full-access` doesn't answer it: only your **y** sends a yes.
 
 **y** runs it once, **a** then **Enter** runs it and stops asking about that
 kind of call for the session, **n** or **esc** denies. Typing a message while the

@@ -235,6 +235,28 @@ def test_normal_upgrade_removes_legacy_agent(tmp_path):
     assert rejected.returncode != 0
     assert old in rejected.stderr and "amd-gaia>=" in rejected.stderr, rejected.stderr
 
+    # The old wheel does not require packaging. Make the new dependency
+    # available in the offline index without installing it into the old venv.
+    # Otherwise the resolver can silently retain both old distributions.
+    subprocess.run(
+        [
+            "uv",
+            "tool",
+            "run",
+            "--from",
+            "pip",
+            "pip",
+            "download",
+            "--only-binary=:all:",
+            "--no-deps",
+            "--dest",
+            str(core.parent),
+            "packaging>=22.0",
+        ],
+        check=True,
+        timeout=120,
+    )
+
     # Ask for just the wrapper by name. Its dependency must force the core upgrade.
     subprocess.run(
         [
