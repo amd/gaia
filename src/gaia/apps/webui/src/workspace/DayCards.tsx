@@ -125,7 +125,8 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
     const hand = Math.min(offset, hands - 1);
     const start = Math.min(hand * 3, ideas.length);
     const size = start < ideas.length ? Math.min(3, ideas.length - start) : 3;
-    const { order, cardEvents, reset } = useCardOrder(size);
+    const ids = deck.slice(start, start + size).map(c => c.id + ':' + (c.suggestion?.reason ?? 'example'));
+    const { order, cardEvents, reset } = useCardOrder(ids);
     const shown = order.map((i) => deck[start + i]);
     const reasons = shown.map((c) => c.suggestion?.reason);
     const observation = () => {
@@ -183,8 +184,6 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
         const ok = await save((d) => ({ ...d, dismissed: [key, ...d.dismissed.filter((k) => k !== key)].slice(0, 200) }));
         if (!ok) return;
         setFlip(undefined);
-        setOffset(0);
-        reset();
         setUndo(key);
         setNotice(undefined);
         more.current?.focus({ preventScroll: true });

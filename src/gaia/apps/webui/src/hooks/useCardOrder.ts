@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { durationMs, prefersReducedMotion } from '../utils/motion';
 
 /** Move one starter into the gap, preserving the order of its neighbors. */
@@ -19,30 +19,50 @@ interface Drag {
     from: number;
     to: number;
     moved: boolean;
+    cards: HTMLElement[];
 }
 
-export function useCardOrder(count = 3) {
-    const [slots, setSlots] = useState([0, 1, 2]);
-    // Keep the unused positions for the next hand. A drag or Alt+Arrow
-    // can only target a slot that's actually present on the screen.
-    const order = slots.filter((i) => i < count);
-    const setOrder = (shown: number[]) => setSlots([...shown, ...slots.filter((i) => i >= count)]);
+/** Keep the chosen order of surviving cards. A new result takes its
+ * ranked slot and Undo puts a returning card back where it was placed. */
+export function cardPositions(ids: string[], manual: string[]) {
+    const kept = manual.map(id => ids.indexOf(id)).filter(i => i >= 0);
+    let next = 0;
+    return ids.map((_, i) => kept.includes(i) ? kept[next++] : i);
+}
+
+export function useCardOrder(ids: string[]) {
+    // Only keep the last arrangement of up to three cards for this visit.
+    const [manual, remember] = useState<string[]>([]);
+    const order = cardPositions(ids, manual);
+    const setOrder = (shown: number[]) => remember(shown.map(i => ids[i]));
     const drag = useRef<Drag | null>(null);
     const suppressClick = useRef(false);
 
+    // Live results may replace, remove or reorder a card before pointerup.
+    // Invalidate the preview before paint, even when the captured node went
+    // away and will never receive lostpointercapture.
+    useLayoutEffect(() => {
+        const held = drag.current;
+        if (!held) return;
+        const row = held.cards[0].parentElement;
+        if (!row?.isConnected || row.children.length !== held.cards.length ||
+            held.cards.some((card, i) => row.children[i] !== card)) finish(held, false);
+    });
+
     function start(e: PointerEvent<HTMLElement>, from: number) {
-        suppressClick.current = false;
         if (e.button !== 0 || !e.isPrimary || drag.current) return;
+        suppressClick.current = false;
         const button = e.currentTarget;
         const row = button.parentElement!;
         if (row.children.length < 2) return;
-        const step = (row.children[1] as HTMLElement).offsetLeft - (row.children[0] as HTMLElement).offsetLeft;
+        const cards = Array.from(row.children) as HTMLElement[];
+        const step = cards[1].offsetLeft - cards[0].offsetLeft;
         if (!step || row.clientWidth < 480) return;
         const target = (e.target as HTMLElement).closest('button') ?? button;
         if (target.hasAttribute('data-no-drag')) return;
         target.setPointerCapture(e.pointerId);
         button.style.setProperty('--grip', String((e.clientX - button.getBoundingClientRect().left) / button.offsetWidth - .5));
-        drag.current = { id: e.pointerId, start: e.clientX, step, from, to: from, moved: false };
+        drag.current = { id: e.pointerId, start: e.clientX, step, from, to: from, moved: false, cards };
     }
 
     function move(e: PointerEvent<HTMLElement>) {
@@ -61,35 +81,41 @@ export function useCardOrder(count = 3) {
         if (held.to === Math.round(bounded)) return;
         held.to = Math.round(bounded);
         const preview = moveStarter(order, held.from, held.to);
-        Array.from(button.parentElement!.children).forEach((node, index) => {
-            if (node !== button) (node as HTMLElement).style.translate = `${(preview.indexOf(order[index]) - index) * held.step}px`;
+        held.cards.forEach((node, index) => {
+            if (node !== button) node.style.translate = `${(preview.indexOf(order[index]) - index) * held.step}px`;
         });
+    }
+
+    function finish(held: Drag, commit: boolean) {
+        drag.current = null;
+        suppressClick.current = !commit || held.moved;
+        const button = held.cards[held.from];
+        button.style.removeProperty('--grip');
+        if (!held.moved) return;
+        const remaining = parseFloat(button.style.translate) - (held.to - held.from) * held.step;
+        button.classList.remove('is-held');
+        // Clear every temporary target together. Animating them back on
+        // cancellation can put a second card under the next pointerdown.
+        for (const item of held.cards) {
+            item.style.transition = 'none';
+            item.style.translate = '';
+        }
+        requestAnimationFrame(() => {
+            for (const item of held.cards) item.style.transition = '';
+        });
+        if (!commit) return;
+        setOrder(moveStarter(order, held.from, held.to));
+        if (!prefersReducedMotion() && button.animate) {
+            button.animate([{ translate: `${remaining}px -8px` }, { translate: '0 0' }],
+                { duration: durationMs('--duration'), easing: getComputedStyle(button).getPropertyValue('--ease-spring').trim() });
+        }
     }
 
     function release(e: PointerEvent<HTMLElement>, cancelled = false) {
         const held = drag.current;
         if (!held || held.id !== e.pointerId) return;
-        drag.current = null;
-        if (!held.moved) return;
-        suppressClick.current = true;
-        const button = e.currentTarget;
-        const remaining = parseFloat(button.style.translate) - (cancelled ? 0 : (held.to - held.from) * held.step);
-        button.classList.remove('is-held');
-        for (const node of Array.from(button.parentElement!.children)) {
-            const item = node as HTMLElement;
-            // The DOM takes over the preview order at release, including tab order.
-            if (!cancelled) item.style.transition = 'none';
-            item.style.translate = '';
-        }
-        if (!cancelled) setOrder(moveStarter(order, held.from, held.to));
-        const row = button.parentElement!;
-        requestAnimationFrame(() => {
-            for (const node of Array.from(row.children)) (node as HTMLElement).style.transition = '';
-        });
-        if (!cancelled && !prefersReducedMotion() && button.animate) {
-            button.animate([{ translate: `${remaining}px -8px` }, { translate: '0 0' }],
-                { duration: durationMs('--duration'), easing: getComputedStyle(button).getPropertyValue('--ease-spring').trim() });
-        }
+        const sameLayout = held.cards[1].offsetLeft - held.cards[0].offsetLeft === held.step;
+        finish(held, !cancelled && sameLayout && held.cards[held.from] === e.currentTarget);
     }
 
     function cardEvents(index: number) {
@@ -100,6 +126,11 @@ export function useCardOrder(count = 3) {
             onLostPointerCapture: (e: PointerEvent<HTMLElement>) => release(e, true),
             onPointerCancel: (e: PointerEvent<HTMLElement>) => release(e, true),
             onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+                if (e.key === 'Escape' && drag.current) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return finish(drag.current, false);
+                }
                 if (!e.altKey || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
                 e.preventDefault();
                 const rtl = getComputedStyle(e.currentTarget).direction === 'rtl';
@@ -112,5 +143,5 @@ export function useCardOrder(count = 3) {
             },
         };
     }
-    return { order, cardEvents, reset: () => setSlots([0, 1, 2]) };
+    return { order, cardEvents, reset: () => remember([]) };
 }

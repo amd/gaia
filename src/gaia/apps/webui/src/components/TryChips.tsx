@@ -67,8 +67,9 @@ export function starterChoices(cards: StartCard[], t: ReturnType<typeof useT>) {
 
 export function TryChips({ cards = [], onPick, disabled, pending = false }: TryChipsProps) {
     const t = useT();
-    const { order, cardEvents } = useCardOrder();
     const starters = starterChoices(cards, t);
+    const ids = starters.map((item, i) => i + ':' + item.topic);
+    const { order, cardEvents } = useCardOrder(ids);
     return (
         <div className={`try-chips${pending ? ' is-pending' : ''}`} role="group"
             aria-label={t('newChat.cardsLabel')} aria-hidden={pending || undefined} inert={pending || undefined}>
@@ -76,7 +77,7 @@ export function TryChips({ cards = [], onPick, disabled, pending = false }: TryC
                 const { Icon, title, prompt, preview, tooltip, topic } = starters[id];
                 return (
                     <button
-                        key={id}
+                        key={ids[id]}
                         type="button"
                         className="try-chip"
                         data-scene={id}
