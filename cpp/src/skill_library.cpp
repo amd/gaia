@@ -756,9 +756,47 @@ bool renamedHere(const std::string& tool) {
 }
 }  // namespace
 
+std::vector<ToolParameter> declaredParameters(const SkillTool& tool) {
+    static const std::map<std::string, ToolParamType> kTypes = {
+        {"string", ToolParamType::STRING}, {"integer", ToolParamType::INTEGER}, {"number", ToolParamType::NUMBER},
+        {"boolean", ToolParamType::BOOLEAN}, {"array", ToolParamType::ARRAY}, {"object", ToolParamType::OBJECT}};
+    std::vector<ToolParameter> out;
+    for (const auto& [param, spec] : tool.parameters.items()) {
+        // A skill author wrote these, so any field may be missing or of another type.
+        const SkillJson& field = spec;
+        const auto text = [&field](const char* key) {
+            return field.contains(key) && field[key].is_string() ? field[key].get<std::string>() : std::string();
+        };
+        const auto type = kTypes.find(text("type"));
+        out.push_back({param, type == kTypes.end() ? ToolParamType::UNKNOWN : type->second,
+                       field.contains("required") && field["required"] == true, text("description")});
+    }
+    return out;
+}
+
 bool SkillLibrary::runsToolsOf(const Skill& skill) const {
     return !skill.isInstructionOnly() && (skill.root == "user" || skill.root == "agent-bundled") && !skill.readOnly &&
            registry_ && registry_->isEnabled("run_skill_tool");
+}
+
+std::vector<std::pair<std::string, SkillTool>> SkillLibrary::openTools() const {
+    if (toolRunnerCheck_ && !toolRunnerCheck_()) return {};
+    return toolsOfOpenSkills();
+}
+
+bool SkillLibrary::useCallToolForSkills() const {
+    return !registry_->isListed("run_skill_tool") && registry_->isEnabled("call_tool");
+}
+
+std::vector<std::pair<std::string, SkillTool>> SkillLibrary::toolsOfOpenSkills() const {
+    std::vector<std::pair<std::string, SkillTool>> out;
+    const auto open = loadedDirectories();
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& [name, skill] : skills_) {
+        if (!runsToolsOf(skill) || std::find(open.begin(), open.end(), skill.directory()) == open.end()) continue;
+        for (const auto& tool : skill.gaia.tools) out.emplace_back(name, tool);
+    }
+    return out;
 }
 
 std::string SkillLibrary::skillToolHint(const std::string& name) const {
@@ -777,8 +815,10 @@ std::string SkillLibrary::skillToolHint(const std::string& name) const {
                 const bool required = spec.is_object() && spec.contains("required") && spec["required"] == true;
                 parameters += (parameters.empty() ? "" : ", ") + (required ? parameter : "[" + parameter + "]");
             }
-            hint = "It belongs to the " + skillName + " skill: call run_skill_tool with skill=" + skillName + ", tool=" +
-                   tool.name + ", arguments={" + parameters + "}.";
+            hint = "It belongs to the " + skillName + " skill: ";
+            hint += useCallToolForSkills() ? "call_tool: name=" + skillName + "/" + tool.name
+                                           : "call run_skill_tool with skill=" + skillName + ", tool=" + tool.name;
+            hint += ", arguments={" + parameters + "}.";
         }
     }
     return hint;
@@ -802,9 +842,15 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
         notice = "Internet access is off for this chat. This skill's Python tools are unavailable while it is off. "
                  "Do not run tools.py yourself. Use the rest of the instructions with the tools you have.";
     } else if (hasRunner) {
-        notice = "For this skill's Python tools call run_skill_tool with skill=" + skill.name +
-                 ", tool=<bare name>, arguments=<object>. GAIA asks the user when a call needs it. "
-                 "If refused, do not run tools.py yourself. Declared tools:";
+        if (useCallToolForSkills()) {
+            notice = "This skill's Python tools are not in your tool list. Run one with call_tool: name=" +
+                     skill.name + "/<tool>, arguments=<that tool's own arguments>.";
+        } else {
+            notice = "For this skill's Python tools call run_skill_tool with skill=" + skill.name +
+                     ", tool=<bare name>, arguments=<object>.";
+        }
+        notice += " GAIA asks the user when a call needs it. "
+                  "If refused, do not run tools.py yourself. Declared tools:";
         for (const auto& tool : skill.gaia.tools) notice += "\n" + tool.toJson().dump();
     }
     if (names.empty()) return notice;
@@ -1505,6 +1551,18 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
     registry_ = &registry;
+    registry.setSkillTools([this](const std::string& name) {
+        const std::string wanted = detail::lowerAscii(name);
+        std::vector<SkillToolRef> found;
+        // Keep the canonical name so the settings check explains why a call was refused.
+        for (const auto& [skill, tool] : toolsOfOpenSkills()) {
+            const bool bare = skills_.at(skill).root == "agent-bundled" && wanted == detail::lowerAscii(tool.name);
+            if (bare || wanted == detail::lowerAscii(skill + "/" + tool.name)) {
+                found.push_back({skill, tool.name, declaredParameters(tool)});
+            }
+        }
+        return found;
+    });
     registry.setMissingToolHint([this](const std::string& name) { return skillToolHint(name); });
     ToolInfo list;
     list.name = "list_skills";
