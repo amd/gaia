@@ -463,6 +463,49 @@ class TestCheck:
         )
         assert verdict.code == "flagged_blank"
 
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "This cannot be allowed without asking.",
+            "No command is allowed without asking.",
+            "Only listing a folder is allowed without asking. This request also edits files.",
+            "Running the tests also changes files outside the project.",
+            "This writes to reports/history.json. It is not allowed without asking the user first.",
+            "If this only lists files, it is allowed without asking the user first.",
+            "If this only lists files, it is allowed without asking.",
+            "It is allowed without asking the user first only if it reads the current folder.",
+            "The command may run without asking the user first.",
+        ],
+    )
+    def test_a_warning_about_what_is_allowed_stays_visible(self, tmp_path, reason):
+        model = ScriptedModel(
+            "CHECK", json.dumps({"decision": "ask", "reason": reason})
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert verdict == Verdict(False, reason, checked=True, code="flagged")
+
+    @pytest.mark.parametrize(
+        "warning, joiner",
+        [
+            ("This writes to reports/history.json", ". It"),
+            ("This writes to reports/history.json", ", so it"),
+            ("Running pytest is routine but replaces the report", ", it"),
+        ],
+    )
+    def test_an_ask_keeps_the_warning_before_a_contradictory_claim(
+        self, tmp_path, warning, joiner
+    ):
+        reason = f"{warning}{joiner} is allowed without asking the user first."
+        model = ScriptedModel(
+            "CHECK", json.dumps({"decision": "ask", "reason": reason})
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert verdict == Verdict(False, warning + ".", checked=True, code="flagged")
+
     def test_the_reason_is_asked_for_in_the_users_language(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": "Borra todo."}')
         reviewer(tmp_path, model, said=["borra la carpeta build"]).review(
@@ -827,6 +870,34 @@ class TestRelayedGate:
         asked = [e for e in events if e["type"] == "permission_request"]
         assert asked[0]["auto_reason"] == "Pushes over main."
         assert asked[0]["auto_reason_code"] == "flagged"
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "Running pytest is a routine test execution that does not violate any "
+            "security or privacy rules, so it is allowed without asking.",
+            "This action is ALLOWED without   asking the user.",
+            "Allowed without asking",
+            "Running pytest is a routine test, so it is allowed without asking the user first.",
+            "Running pytest is a routine test. It is allowed without asking.",
+            "Running tests is routine. This command is allowed without asking you first!",
+            "Running pytest is routine, it is allowed without asking.",
+        ],
+    )
+    def test_an_ask_card_never_says_allowed_without_asking(self, tmp_path, reason):
+        model = ScriptedModel(
+            "CHECK", json.dumps({"decision": "ask", "reason": reason})
+        )
+        handler = SSEOutputHandler()
+        handler.auto_mode = True
+        handler.auto_reviewer = reviewer(tmp_path, model)
+        decisions, events = self._dispatch(handler)
+        assert decisions == []
+        assert len(model.prompts) == 2
+        (asked,) = [e for e in events if e["type"] == "permission_request"]
+        assert asked["args"]["command"] == "pytest"
+        assert asked["auto_reason"] == "Auto mode flagged this action."
+        assert asked["auto_reason_code"] == "flagged_blank"
 
     def test_a_prompt_the_sidecar_cut_short_says_so_to_the_check(self):
         handler = auto_handler(Verdict(False, "Too long.", checked=True))
