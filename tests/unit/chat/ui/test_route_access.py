@@ -60,6 +60,8 @@ PC_ONLY = {
     "GET /api/my-work/creations",
     "PUT /api/my-work",
     "PATCH /api/schedules/{name:path}",
+    "POST /api/my-work/creations/search",
+    "POST /api/my-work/exchanges",
     "POST /api/agent-programs/{program_id}/download",
     "POST /api/agents/install",
     "POST /api/auth/launch-code",

@@ -36,7 +36,7 @@ class _Record(BaseModel):
 class WorkLink(_Record):
     kind: Literal["chat", "document"]
     id: str = Field(min_length=1, max_length=256)
-    message_id: Optional[int] = Field(gt=0)
+    message_id: Optional[int] = Field(gt=0, le=2**63 - 1)
 
     @model_validator(mode="after")
     def valid_target(self):
@@ -53,6 +53,14 @@ class WorkProject(_Record):
     updated: int = Field(ge=0)
     archived: bool
     links: List[WorkLink] = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def unique_links(self):
+        if len({(link.kind, link.id, link.message_id) for link in self.links}) != len(
+            self.links
+        ):
+            raise ValueError("A project cannot have duplicate links.")
+        return self
 
 
 class WorkWatch(_Record):
@@ -127,6 +135,54 @@ def save_desk(desk: WorkDesk, db: ChatDatabase = Depends(get_db)) -> WorkDesk:
     return new
 
 
+class WorkExchangeRequest(_Record):
+    chat: Optional[str] = Field(min_length=1, max_length=256)
+    selected: List[int] = Field(max_length=500)
+    before: Optional[int] = Field(gt=0, le=2**63 - 1)
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if (self.chat is None) == (not self.selected):
+            raise ValueError("Choose one chat or a set of saved exchanges.")
+        if self.selected and self.before is not None:
+            raise ValueError("Only a chat can be paged.")
+        if any(not 0 < mid < 2**63 for mid in self.selected):
+            raise ValueError("Invalid message id.")
+        return self
+
+
+class WorkExchange(_Record):
+    session_id: str
+    message_id: int
+    created_at: str
+    excerpt: str
+
+
+class WorkExchanges(_Record):
+    items: List[WorkExchange]
+    before: Optional[int]
+
+
+@router.post("/exchanges")
+def exchanges(
+    request: WorkExchangeRequest, db: ChatDatabase = Depends(get_db)
+) -> WorkExchanges:
+    """Preview only answers the user asks to browse or has collected."""
+    rows, cursor = db.work_exchanges(request.chat, request.selected, request.before)
+    items = []
+    for row in rows:
+        text = row["excerpt"]
+        row["excerpt"] = " ".join(text[:240].split()) + ("…" if len(text) > 240 else "")
+        items.append(WorkExchange(**row))
+    return WorkExchanges(items=items, before=cursor)
+
+
+class WorkCreationFilter(_Record):
+    text: str = Field(max_length=240)
+    project: Optional[str] = Field(min_length=1, max_length=128)
+    before: Optional[int] = Field(gt=0, le=2**63 - 1)
+
+
 class WorkCreation(_Record):
     session_id: str
     message_id: int
@@ -151,37 +207,89 @@ def creations(
     File operations use the selected chat's live Outputs and Changes controls.
     Don't stat arbitrary recorded paths (including network drives) to list them.
     """
-    rows, cursor = db.creation_history(before)
+    return _creation_page(db, WorkCreationFilter(text="", project=None, before=before))
+
+
+@router.post("/creations/search")
+def find_creations(
+    request: WorkCreationFilter, db: ChatDatabase = Depends(get_db)
+) -> WorkCreations:
+    """Keep project ids and search text out of access logs."""
+    return _creation_page(db, request)
+
+
+def _creation_page(db: ChatDatabase, request: WorkCreationFilter) -> WorkCreations:
+    chats = None
+    picks = None
+    if request.project:
+        desk = _read(db.get_setting(_KEY))
+        project = next((p for p in desk.projects if p.id == request.project), None)
+        if not project:
+            raise HTTPException(404, "This project is no longer available.")
+        chats = [
+            link.id
+            for link in project.links
+            if link.kind == "chat" and link.message_id is None
+        ]
+        picks = {
+            link.message_id: link.id
+            for link in project.links
+            if link.message_id is not None
+        }
+    words = request.text.casefold().split()
+    cursor = request.before
     items = []
     unreadable = 0
-    for row in rows:
-        summary = row["summary"]
-        if not isinstance(summary, dict) or not all(
-            isinstance(summary.get(k, []), list) for k in ("outputs", "files")
-        ):
+    # Bound sparse searches as well as result count. Return the next cursor.
+    for _ in range(6 if words else 1):
+        rows, cursor = db.creation_history(
+            cursor, chats=chats, exchanges=list(picks) if picks else None
+        )
+        for row in rows:
+            if chats is not None and row["session_id"] not in chats:
+                if picks.get(row["id"]) != row["session_id"]:
+                    continue
+            found, bad = _recorded_paths(row, words)
+            items.extend(found)
+            unreadable += bad
+        if not cursor or len(items) >= 36:
+            break
+    return WorkCreations(items=items, before=cursor, unreadable=unreadable)
+
+
+def _recorded_paths(row: dict, words: List[str]) -> tuple[List[WorkCreation], int]:
+    items = []
+    unreadable = 0
+    summary = row["summary"]
+    if not isinstance(summary, dict) or not all(
+        isinstance(summary.get(k, []), list) for k in ("outputs", "files")
+    ):
+        return [], 1
+    seen = set()
+    for source in summary.get("outputs", []) + summary.get("files", []):
+        if not isinstance(source, dict):
             unreadable += 1
             continue
-        seen = set()
-        for source in summary.get("outputs", []) + summary.get("files", []):
-            if not isinstance(source, dict):
-                unreadable += 1
+        path = source.get("path")
+        if not isinstance(path, str) or not path.strip():
+            continue
+        if words:
+            fields = (path + " " + (row["title"] or "")).casefold()
+            if not all(word in fields for word in words):
                 continue
-            path = source.get("path")
-            if not isinstance(path, str) or not path.strip():
-                continue
-            # Only absolute paths identify the same file across different chats.
-            name = os.path.normcase(os.path.normpath(path))
-            key = name if os.path.isabs(path) else f"{row['session_id']}:{name}"
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append(
-                WorkCreation(
-                    session_id=row["session_id"],
-                    message_id=row["id"],
-                    created_at=row["created_at"],
-                    path=path,
-                    key=key,
-                )
+        # Only absolute paths identify the same file across different chats.
+        name = os.path.normcase(os.path.normpath(path))
+        key = name if os.path.isabs(path) else f"{row['session_id']}:{name}"
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append(
+            WorkCreation(
+                session_id=row["session_id"],
+                message_id=row["id"],
+                created_at=row["created_at"],
+                path=path,
+                key=key,
             )
-    return WorkCreations(items=items, before=cursor, unreadable=unreadable)
+        )
+    return items, unreadable

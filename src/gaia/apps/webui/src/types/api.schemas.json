@@ -21221,6 +21221,49 @@
     "title": "WorkCreation",
     "type": "object"
   },
+  "WorkCreationFilter": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      },
+      "project": {
+        "anyOf": [
+          {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Project"
+      },
+      "text": {
+        "maxLength": 240,
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text",
+      "project",
+      "before"
+    ],
+    "title": "WorkCreationFilter",
+    "type": "object"
+  },
   "WorkCreations": {
     "additionalProperties": false,
     "properties": {
@@ -21316,6 +21359,110 @@
     "title": "WorkDesk",
     "type": "object"
   },
+  "WorkExchange": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "title": "Created At",
+        "type": "string"
+      },
+      "excerpt": {
+        "title": "Excerpt",
+        "type": "string"
+      },
+      "message_id": {
+        "title": "Message Id",
+        "type": "integer"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "message_id",
+      "created_at",
+      "excerpt"
+    ],
+    "title": "WorkExchange",
+    "type": "object"
+  },
+  "WorkExchangeRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      },
+      "chat": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chat"
+      },
+      "selected": {
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 500,
+        "title": "Selected",
+        "type": "array"
+      }
+    },
+    "required": [
+      "chat",
+      "selected",
+      "before"
+    ],
+    "title": "WorkExchangeRequest",
+    "type": "object"
+  },
+  "WorkExchanges": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/WorkExchange"
+        },
+        "title": "Items",
+        "type": "array"
+      }
+    },
+    "required": [
+      "items",
+      "before"
+    ],
+    "title": "WorkExchanges",
+    "type": "object"
+  },
   "WorkInProgress": {
     "description": "Work that quitting or unloading the model would cut short.",
     "properties": {
@@ -21367,6 +21514,7 @@
         "anyOf": [
           {
             "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
             "type": "integer"
           },
           {

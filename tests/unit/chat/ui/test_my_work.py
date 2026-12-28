@@ -33,6 +33,8 @@ def test_the_pc_owns_its_projects(client):
         pc = TestClient(client.app, client=("127.0.0.1", 50000), headers=headers)
         assert pc.get(ROOT).status_code == 403
         assert pc.get(f"{ROOT}/creations").status_code == 403
+        assert pc.post(f"{ROOT}/creations/search", json={}).status_code == 403
+        assert pc.post(f"{ROOT}/exchanges", json={}).status_code == 403
         assert pc.put(ROOT, json={}).status_code == 403
 
 
@@ -139,3 +141,111 @@ def test_cursor_does_not_skip_an_older_write_or_repeat_a_new_one(client, db):
     assert [item["message_id"] for item in older["items"]] == [first]
     assert older["before"] is None
     assert client.get(f"{ROOT}/creations?before=-1").status_code == 422
+
+
+def test_one_exchange_can_be_selected_without_copying_an_unrelated_discussion(
+    client, db
+):
+    chat = db.create_session("Pricing")
+    db.add_message(chat["id"], "user", "A private question")
+    one = db.add_message(chat["id"], "assistant", "Invite 12 teams")
+    two = db.add_message(chat["id"], "assistant", "Hiring " * 100)
+    hidden = record(db, db.create_session("Secret", private=True), "tax.pdf")
+    scheduled = record(db, db.create_session("Check", kind="scheduled"), "other.pdf")
+    browse = {"chat": chat["id"], "selected": [], "before": None}
+    rows = client.post(f"{ROOT}/exchanges", json=browse).json()
+    assert rows["before"] is None
+    assert [a["message_id"] for a in rows["items"]] == [two, one]
+    assert rows["items"][0]["excerpt"].endswith("…")
+    assert len(rows["items"][0]["excerpt"]) <= 241
+    links = {"chat": None, "selected": [one, hidden, scheduled], "before": None}
+    picked = client.post(f"{ROOT}/exchanges", json=links)
+    assert [v["excerpt"] for v in picked.json()["items"]] == ["Invite 12 teams"]
+    assert "Hiring" not in picked.text
+    assert "private question" not in picked.text
+    db.update_session(chat["id"], private=True)
+    for req in (browse, links):
+        assert client.post(f"{ROOT}/exchanges", json=req).json()["items"] == []
+    mixed = {**browse, "selected": [one]}
+    assert client.post(f"{ROOT}/exchanges", json=mixed).status_code == 422
+
+
+def test_long_chats_open_on_the_latest_exchange(client, db):
+    chat = db.create_session("Alpha")
+    for i in range(23):
+        db.add_message(chat["id"], "assistant", f"Answer {i}")
+    query = {"chat": chat["id"], "selected": [], "before": None}
+    first = client.post(f"{ROOT}/exchanges", json=query).json()
+    assert len(first["items"]) == 20
+    query["before"] = first["before"]
+    last = client.post(f"{ROOT}/exchanges", json=query).json()
+    assert last["before"] is None
+    assert [x["excerpt"] for x in last["items"]] == ["Answer 2", "Answer 1", "Answer 0"]
+
+
+def test_sparse_file_history_resumes_at_the_first_unexamined_message(client, db):
+    chat = db.create_session("Old project")
+    first = record(db, chat, "/deliveries/first.pdf")
+    # A year of unrelated questions and no file writes in the latest window.
+    with db._transaction():
+        db._conn.executemany(
+            "INSERT INTO messages (session_id, role, content) VALUES (?, 'user', 'hello')",
+            [(chat["id"],)] * 1000,
+        )
+    page = client.get(f"{ROOT}/creations").json()
+    assert page["items"] == []
+    assert page["before"] == first + 1
+    older = client.get(f"{ROOT}/creations", params={"before": page["before"]}).json()
+    assert [row["message_id"] for row in older["items"]] == [first]
+    assert older["before"] is None
+    found = client.post(
+        f"{ROOT}/creations/search",
+        json={"text": "deliveries", "before": None, "project": None},
+    ).json()
+    assert found["items"] == older["items"]
+    assert found["before"] is None
+
+
+def test_search_older_creations_and_scope_them_by_whole_or_selected_chats(client, db):
+    chat = db.create_session("Weekly review")
+    one = record(db, chat, "/Board/Q3/Résumé.pdf")
+    record(db, chat, "/Hiring/Q3/Résumé.pdf")
+    other = db.create_session("Staff")
+    two = record(db, other, "/Staff/Q3.txt")
+    for i in range(120):
+        record(db, db.create_session("Unrelated"), f"/data/out-{i}.txt")
+    record(db, db.create_session("Secret", private=True), "/Board/Q3/Résumé.pdf")
+    path = f"{ROOT}/creations/search"
+    query = {"text": "review q3 résumé board", "project": None, "before": None}
+    found = client.post(path, json=query).json()
+    assert found["before"] is None
+    assert [i["message_id"] for i in found["items"]] == [one]
+    assert "Weekly" not in str(found)
+    query.update(text="", project="one")
+    assert client.post(path, json=query).status_code == 404
+    project = {
+        "id": "one",
+        "name": "Launch",
+        "links": [
+            {"kind": "chat", "id": chat["id"], "message_id": one},
+            {"kind": "chat", "id": other["id"], "message_id": None},
+        ],
+        "notes": "",
+        "next_step": "",
+        "archived": False,
+        "updated": 200,
+    }
+    desk = client.get(ROOT).json()
+    saved = client.put(ROOT, json={**desk, "projects": [project]})
+    assert saved.status_code == 200
+    rows = client.post(path, json=query).json()["items"]
+    assert [r["message_id"] for r in rows] == [two, one]
+    project["links"][0]["id"] = "mismatched"
+    assert (
+        client.put(ROOT, json={**saved.json(), "projects": [project]}).status_code
+        == 200
+    )
+    rows = client.post(path, json=query).json()["items"]
+    assert [r["message_id"] for r in rows] == [two]
+    project["links"].append(project["links"][0])
+    assert client.put(ROOT, json={**desk, "projects": [project]}).status_code == 422

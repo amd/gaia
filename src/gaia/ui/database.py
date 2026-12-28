@@ -3037,25 +3037,82 @@ class ChatDatabase:
                 )
             return result.rowcount == 1
 
-    def creation_history(
-        self, before: Optional[int], limit: int = 100
+    def work_exchanges(
+        self,
+        chat: Optional[str],
+        selected: List[int],
+        before: Optional[int],
     ) -> tuple[List[Dict[str, Any]], Optional[int]]:
-        """Page over recorded writes, independent of the chat list's sort order.
-
-        Seek using the message primary key. Avoid transcript reads and parsing
-        every no-file answer. Limit time under the lock to one page of SQL.
-        """
-        upper = before if before is not None else 2**63 - 1
+        """Return only a short preview for a user-opened picker or saved links."""
+        if chat is not None:
+            match = "m.session_id = ? AND m.id < ?"
+            params = [chat, before or 2**63 - 1]
+            limit = 20
+        elif selected:
+            match = "m.id IN (" + ",".join("?" for _ in selected) + ")"
+            params = selected
+            limit = len(selected)
+        else:
+            return [], None
         with self._lock:
             rows = self._conn.execute(
-                """
-                SELECT m.id, m.session_id, m.created_at, m.turn_summary
+                f"""
+                SELECT m.id AS message_id, m.session_id, m.created_at,
+                       substr(m.content, 1, 241) AS excerpt
                 FROM messages m JOIN sessions s ON s.id = m.session_id
-                WHERE m.id < ? AND s.private = 0 AND s.kind = 'chat'
-                  AND m.role = 'assistant' AND instr(m.turn_summary, '"path"') > 0
+                WHERE s.private = 0 AND s.kind = 'chat' AND m.role = 'assistant'
+                  AND {match}
                 ORDER BY m.id DESC LIMIT ?
                 """,
-                (upper, limit + 1),
+                (*params, limit + 1),
+            ).fetchall()
+        cursor = rows[limit - 1]["message_id"] if len(rows) > limit else None
+        return [dict(row) for row in rows[:limit]], cursor
+
+    def creation_history(
+        self,
+        before: Optional[int],
+        limit: int = 100,
+        *,
+        chats: Optional[List[str]] = None,
+        exchanges: Optional[List[int]] = None,
+    ) -> tuple[List[Dict[str, Any]], Optional[int]]:
+        """Seek by message id and limit time under the lock to one page of SQL."""
+        scope = ""
+        upper = before if before is not None else 2**63 - 1
+        params: List[Any] = []
+        if chats is not None or exchanges is not None:
+            conditions = []
+            if chats:
+                conditions.append(
+                    "m.session_id IN (" + ",".join("?" for _ in chats) + ")"
+                )
+                params.extend(chats)
+            if exchanges:
+                conditions.append("m.id IN (" + ",".join("?" for _ in exchanges) + ")")
+                params.extend(exchanges)
+            if not conditions:
+                return [], None
+            scope = " AND (" + " OR ".join(conditions) + ")"
+        with self._lock:
+            # LIMIT alone can read every summary in a database with very few
+            # file writes. Find a boundary using rowids alone. Seek from it on
+            # the next page even if there were no matches in this window.
+            boundary = self._conn.execute(
+                "SELECT id FROM messages WHERE id < ? ORDER BY id DESC LIMIT 1 OFFSET 1000",
+                (upper,),
+            ).fetchone()
+            lower = boundary[0] if boundary else 0
+            rows = self._conn.execute(
+                f"""
+                SELECT m.id, m.session_id, m.created_at, m.turn_summary, s.title
+                FROM messages m JOIN sessions s ON s.id = m.session_id
+                WHERE m.id < ? AND m.id > ? AND s.private = 0 AND s.kind = 'chat'
+                  AND m.role = 'assistant' AND instr(m.turn_summary, '"path"') > 0
+                  {scope}
+                ORDER BY m.id DESC LIMIT ?
+                """,
+                (upper, lower, *params, limit + 1),
             ).fetchall()
         results = []
         for row in rows[:limit]:
@@ -3066,7 +3123,10 @@ class ChatDatabase:
                 # The consumer reports how many records could not be read.
                 item["summary"] = None
             results.append(item)
-        return results, rows[limit - 1]["id"] if len(rows) > limit else None
+        cursor = lower + 1 if boundary else None
+        if len(rows) > limit:
+            cursor = rows[limit - 1]["id"]
+        return results, cursor
 
     def set_setting(self, key: str, value: Optional[str]) -> None:
         """Set a setting value. Pass None to delete the key."""
