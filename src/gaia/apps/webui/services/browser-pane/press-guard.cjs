@@ -124,13 +124,13 @@ class PressGuard {
     }
   }
 
-  async look(frame, selector, action) {
+  async look(frame, selector, action, timeoutData) {
     const args = [selector, action.kind !== "click", action.kind === "fill" ? action.text : null].map((a) => JSON.stringify(a)).join(",");
     const reading = frame.executeJavaScript(`(${LOOK_JS})(${args})`, false).catch(() => null);
     let timer;
     const timeout = new Promise((done) => { timer = setTimeout(done, LOOK_TIMEOUT_MS, "slow"); });
     const seen = await Promise.race([reading, timeout]).finally(() => clearTimeout(timer));
-    if (seen === "slow") throw new BridgeError("timeout", "Nothing was pressed: the page took too long to answer. Read the page, then try again.");
+    if (seen === "slow") throw new BridgeError("timeout", "Nothing was pressed: the page took too long to answer. Read the page, then try again.", timeoutData);
     return seen && typeof seen === "object" && seen.id ? { ...seen, shown: this.hash(seen.shown) } : null;
   }
 
@@ -139,7 +139,8 @@ class PressGuard {
     if (!(action.kind === "click" || (action.kind === "fill" && action.pressEnter) || ["Enter", "Space"].includes(action.key))) return null;
     const turn = this.turns.get(chat) || { sent: new Set(), tabs: new Set() };
     this.turns.set(chat, turn);
-    const seen = await this.look(frame, selector, action);
+    // Here even a fill followed by Enter has not typed yet. settled() looks again after input.
+    const seen = await this.look(frame, selector, action, { beforeInput: true });
     if (this.turns.get(chat) !== turn) throw new BridgeError("not_actionable", "Nothing was pressed: this turn ended while reading the page.");
     if (!seen) return null;
     const press = { ...seen, chat, turn, frame, selector, action, at: Date.now(), requests: [], opened: [], unchanged: false };

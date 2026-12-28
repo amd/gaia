@@ -34,7 +34,9 @@ import {
     Clock,
     type LucideIcon,
 } from 'lucide-react';
+import type { Components } from 'react-markdown';
 import { drawMarkdown } from './render/drawMarkdown';
+import { isolateFilenames } from './render/filenameDirection';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
@@ -382,6 +384,8 @@ export interface ActivityRow extends AgentStep {
     planStatuses?: PlanItemStatus[];
     /** The finished reasoning that led to this call, opened from the call's row. */
     thought?: ActivityRow;
+    /** Nobody can say whether the call went through. */
+    uncertain?: boolean;
 }
 
 /**
@@ -670,10 +674,10 @@ const SUMMARY_KINDS = 3;
  * On a turn that went on and `answered`, a call that failed is said calmly ("1 didn't work",
  * "Tried searching web 3 times"); the row itself still says it failed.
  */
-export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false): string {
+export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false, maxKinds = SUMMARY_KINDS): string {
     const rows = worthSaying(all, answered);
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
-    return t.compose((sayIn) => summaryIn(rows, sayIn, answered));
+    return t.compose((sayIn, code) => summaryIn(rows, sayIn, code, answered, maxKinds));
 }
 
 /** Tools whose count names things ("Read 3 web pages"), so calls on the same thing count once. */
@@ -722,8 +726,8 @@ function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
     return sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n });
 }
 
-function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string }[] = [];
+function summaryIn(rows: ActivityRow[], sayIn: Say, code: string, answered: boolean, maxKinds: number): string {
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string; uncertain?: boolean }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
     const notSaved = new Map<string, number>();
@@ -761,7 +765,8 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         // "Checked git" is said once however many looks it took.
         const n = label.ref === 'activity.checkedGit' ? 0 : row.count ?? 1;
         const failures = row.type === 'tool' && row.success === false && !declinedCall(row) && !row.timedOut ? n : 0;
-        const id = `${label.ref}:${JSON.stringify(label.params ?? {})}`;
+        // By its words, not its key: two tools can do the same thing for the person.
+        const id = `${sayIn(label.ref, label.params)}:${!!row.uncertain}`;
         // The same page read four times is one page: what it was read for is in the row.
         const target = counted ? (row.narration ?? row.detail ?? `#${row.id}`) : undefined;
         const made = target && FILE_WRITING_TOOLS.has(bareTool(row.tool)) ? new Set(failures ? [] : [target]) : undefined;
@@ -772,7 +777,7 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
             if (target) seen.targets?.add(target);
             made?.forEach((file) => seen.made?.add(file));
         }
-        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, made, tool: failedLabel ? row.tool : undefined });
+        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, made, tool: failedLabel ? row.tool : undefined, uncertain: row.uncertain });
     }
     // "Saved 1 thing to memory, 1 failed" would claim it saved; a kind that only failed says so in its own words.
     const allFailed = (k: (typeof kinds)[number]) => !!k.failedLabel && k.failures === k.count;
@@ -790,10 +795,12 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         // "Read web page 4 times", not "Read 4 web pages", when it was one page.
         else if (things === 1) text = sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: count });
         else text = countedPhrase(label, things, sayIn);
+        // German keeps a noun's capital.
+        if (k.uncertain) text = sayIn('activity.possibly', { label: code === 'de' ? text : lower(text) });
         const refused = k.tool ? notSaved.get(k.tool) : undefined;
         return refused ? sayIn('activity.someNotSaved', { text, n: refused }) : text;
     };
-    const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
+    const parts = kinds.slice(0, maxKinds).map((k, i) => {
         const text = phrase(k);
         return i === 0 ? text : lower(text);
     });
@@ -1643,10 +1650,16 @@ function FlowDone({ step }: { step: AgentStep }) {
 
 // ── Flow: a note the agent wrote between steps ────────────────────────────
 
+const NOTE_COMPONENTS: Components = {
+    p: ({ children }) => <p>{isolateFilenames(children)}</p>,
+    li: ({ children, className }) => <li className={className}>{isolateFilenames(children)}</li>,
+};
+
 function FlowNote({ text, className = 'flow-note' }: { text: string; className?: string }) {
     const note = useMemo(() => drawMarkdown({
         remarkPlugins: [remarkGfm],
         rehypePlugins: [rehypeRemoteImageLinks],
+        components: NOTE_COMPONENTS,
         disallowedElements: [...SAFE_DISALLOWED_ELEMENTS],
         urlTransform: safeUrlTransform,
         children: text,
