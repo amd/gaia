@@ -27,6 +27,7 @@
 #include "gaia/secrets.h"
 #include "gaia/visible_text.h"
 #include "gaia/web_tools.h"
+#include "html_text.h"
 #include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
@@ -1865,25 +1866,6 @@ std::string epubMember(const std::string& base, std::string href) {
     return member;
 }
 
-// Normalize XHTML before using the HTML reader. An empty <script/> in
-// XHTML must not conceal the rest of a chapter as an unclosed HTML script.
-std::string epubChapterText(std::string_view markup) {
-    std::string html;
-    XmlTag tag;
-    for (size_t pos = 0; nextXmlTag(markup, pos, tag, &html); pos = tag.end) {
-        if (tag.local.empty()) continue;
-        html += tag.closing ? "</" : "<";
-        html += tag.local;
-        html += '>';
-        if (tag.selfClosing) {
-            html += "</";
-            html += tag.local;
-            html += '>';
-        }
-    }
-    return detail::trim(WebTools::htmlToText(html));
-}
-
 std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& path) {
     ZipArchive book(path, "EPUB", ".epub");
     const auto metadata = [&](const std::string& member) {
@@ -1957,7 +1939,7 @@ std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& 
         tagsLeft -= tags;
         // In HTML a script can contain literal '<' characters. Only the
         // XHTML media type has XML quoting and self-closing element rules.
-        auto text = item->second.xhtml ? epubChapterText(markup) : detail::trim(WebTools::htmlToText(markup));
+        auto text = detail::trim(detail::htmlPageText(markup, item->second.xhtml));
         if (!text.empty()) chapters.emplace_back(static_cast<int>(chapters.size()) + 1, std::move(text));
     }
     if (chapters.empty()) throw std::runtime_error("The EPUB contains no readable text chapters.");

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/chunking.h"
+#include "html_text.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -300,13 +301,13 @@ const std::set<std::string>& plainTextExtensions() {
 }
 
 const std::set<std::string>& sourceExtensions() {
-    // Mirrors the code/web branch of RAGSDK._extract_text_from_file.
+    // Mirrors the code/web branch of RAGSDK._extract_text_from_file, plus .xhtml.
     static const std::set<std::string> exts = {
         ".py",    ".pyw",   ".java",  ".cpp",  ".cc",     ".cxx",   ".hpp",  ".h",
         ".c",     ".cs",    ".go",    ".rs",   ".rb",     ".php",   ".swift", ".kt",
         ".kts",   ".scala", ".js",    ".jsx",  ".ts",     ".tsx",   ".mjs",  ".cjs",
         ".vue",   ".svelte",".astro", ".css",  ".scss",   ".sass",  ".less", ".styl",
-        ".stylus",".html",  ".htm",   ".svg",  ".sh",     ".bash",  ".bat",  ".ps1",
+        ".stylus",".html",  ".htm",   ".xhtml", ".svg",  ".sh",     ".bash",  ".bat",  ".ps1",
         ".r",     ".sql",   ".yaml",  ".yml",   ".xml",  ".toml",   ".ini",   ".cfg",  ".conf",
         ".env",   ".properties",      ".gradle",          ".cmake", ".mk",   ".make",
     };
@@ -748,7 +749,21 @@ ExtractedText extractFile(const std::string& filePath) {
             "\n" + supportedSummary());
     }
 
-    return extractPlainTextFile(filePath);
+    ExtractedText result = extractPlainTextFile(filePath);
+    if (ext == ".html" || ext == ".htm" || ext == ".xhtml") {
+        const bool blank = result.text.empty();
+        std::string title;
+        result.text = stripUnicode(detail::htmlPageText(result.text, ext == ".xhtml", &title));
+        if (result.text.empty() && !blank) {
+            throw std::runtime_error(
+                "The web page has no readable text: " + filePath +
+                "\nIt probably fills itself in with JavaScript. Open it in a browser and save it as a PDF, "
+                "or copy its text into a file.");
+        }
+        title = stripUnicode(title);
+        if (!title.empty()) result.text.insert(0, "# " + title + "\n\n");
+    }
+    return result;
 }
 
 std::vector<std::string> chunkFile(const std::string& filePath,
