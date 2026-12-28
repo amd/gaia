@@ -10626,11 +10626,21 @@ bool GaiaAgent::claimsMemorySave(const std::string& answer) {
     static const std::regex denied = memoryActionDenial(verb, past);
     static const std::regex itemDenied = memoryActionDenial(verb, past, true);
     static const std::regex noted(R"(^\W*noted\b)", std::regex::icase);
+    // "I'll remember it in this chat" promises no storage. Keep "after this chat" and "for next time".
+    static const std::regex chatOnly(
+        R"(\bi(?:'ll|\s+will)\s+(?:(?:also|now)\s+)?(?:remember|note)\b)"
+        R"((?=\s+(?:(?:it|that|this|them|these|those|(?:your|the)(?:\s+[\w'-]+){1,3})\s+)?)"
+        R"((?:(?:only|just)\s+)?(?:in|during|for|within)\s+(?:the\s+rest\s+of\s+)?(?:this|our)\s+)"
+        R"((?:current\s+)?(?:chat|conversation|run|session)(?:\s+only)?\s*$))",
+        std::regex::icase);
     const std::string text = memoryClaimText(answer);
     if (std::regex_search(text, denied)) return false;
     const bool turnsMemoryOn = std::regex_search(text, memoryBackOn());
-    const bool ignoreNoted = std::regex_search(text, memoryOff) || std::regex_search(text, itemDenied);
+    const bool memoryIsOff = std::regex_search(text, memoryOff);
+    const bool ignoreNoted = memoryIsOff || std::regex_search(text, itemDenied);
     for (std::string& sentence : claimSentences(text)) {
+        // Remove only the limited promise. The same sentence can still say "I've saved it".
+        if (memoryIsOff) sentence = std::regex_replace(sentence, chatOnly, "Acknowledged");
         // Only a bare "Noted" can just acknowledge the request. "I've noted it in memory" is explicit.
         if (ignoreNoted && std::regex_search(sentence, noted)) {
             // "Noted in memory" claims a save. Advice after "memory is off" can mention memory again.

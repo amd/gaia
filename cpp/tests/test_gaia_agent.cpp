@@ -6559,6 +6559,11 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
                               "Noted, although memory is disabled.",
                               "Noted, but memory is off, so please enable memory first.",
                               "Noted but memory is off.",
+                              "Noted. Memory is off for this run, so I'll remember it only in this conversation.",
+                              "Noted, but memory is off, so I'll remember your dog's name for this chat only.",
+                              "Memory is disabled. I will also note that during our current session.",
+                              "Memory is off. Noted, I'll remember it for the rest of this run.",
+                              "Noted — memory is off, so I’ll remember it just within this chat.",
                               "Noted. That wasn't stored.",
                               "Noted. I haven't saved anything to memory.",
                               "Noted. Since memory is off, I can only use that in this chat.",
@@ -6575,6 +6580,15 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
     }
     for (const char* reply : {"Noted. No problem!", "Noted. Nothing was erased.",
                               "I've saved your dog's name. Memory is off for this chat.",
+                              "I've saved it, and I'll remember it in this chat. Memory is off.",
+                              "Memory is off. I'll store it and I'll remember it in this chat.",
+                              "Memory is off. I'll save it for this conversation.",
+                              "Memory is off. I'll remember it after this chat.",
+                              "Memory is off. I'll remember it for next time.",
+                              "Memory is off. I'll remember it in this chat and future chats.",
+                              "Memory is off. I'll remember it in this chat. I've stored it.",
+                              "Noted in memory, but memory is off, so I'll remember it in this chat.",
+                              "I'll remember it in this chat.",
                               "Memory is disabled. I've stored your dog's name.",
                               "Noted. I've saved your dog's name. Memory is off.",
                               "Noted in memory. Memory is disabled.",
@@ -6605,6 +6619,7 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
     }
     for (const char* reply : {"I've erased everything. Nothing was saved about your job.",
                               "I've erased everything I remember about you. Memory is off for this chat.",
+                              "I've erased everything. Memory is off, so I'll remember it only in this chat.",
                               "Memory is disabled. Your memories have been erased.",
                               "I've erased everything. I couldn't delete the photo.",
                               "I've erased everything. I couldn't delete that photo.",
@@ -6687,6 +6702,14 @@ TEST(GaiaAgentTest, ADeniedMemoryChangeNeitherRunsTheToolNorAddsACorrection) {
         EXPECT_EQ(result["result"], eraseReply);
         EXPECT_EQ(result["tool_calls"], 0);
         EXPECT_EQ(mock.receivedBodies().size(), 2u);
+        checkStore();
+
+        const std::string chatOnly = "Noted. Memory is off for this run, so I'll remember it only in this conversation.";
+        mock.pushResponse(answer(chatOnly));
+        result = agent.processQuery("Remember that my dog is called Pixel.");
+        EXPECT_EQ(result["result"], chatOnly);
+        EXPECT_EQ(result["tool_calls"], 0);
+        EXPECT_EQ(mock.receivedBodies().size(), 3u);
         checkStore();
     }
 }
