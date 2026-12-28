@@ -15,6 +15,7 @@ import json
 import os
 import re
 import time
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
@@ -182,6 +183,11 @@ def _web_url(url: Any) -> bool:
     )
 
 
+def _path_key(path: str) -> str:
+    """Compare reported paths without opening any more files."""
+    return os.path.normcase(os.path.normpath(path))
+
+
 class TurnLedger:
     """Collects one turn's tool calls as the SSE handler sees them."""
 
@@ -189,6 +195,7 @@ class TurnLedger:
         self._calls: List[Dict[str, Any]] = []
         self._temporary: set[Path] = set()
         self._file_error = False
+        self._pending_changes: Optional[List[str]] = None
 
     def tool_started(self, tool: str) -> None:
         self._calls.append({"tool": tool, "args": {}, "done": False})
@@ -344,14 +351,17 @@ class TurnLedger:
                     hidden = file_snapshots.temporary_paths_for_turn(
                         session_id, turn_id
                     )
-                except file_snapshots.SnapshotInProgress:
+                except file_snapshots.SnapshotInProgress as exc:
                     if not stopped:
                         raise
+                    pending = exc.paths
                     continue
                 self._temporary = {Path(os.path.realpath(p)) for p in hidden}
                 return
             # The tool results are already confirmed. Keep those files and the
             # rest of the stopped answer even if working copies may be among them.
+            # Prioritize the last reports so early drafts cannot fill every slot.
+            self._pending_changes = pending
             logger.warning("Undo still pending after Stop. Keeping reported files.")
         except (file_snapshots.SnapshotError, OSError, ValueError) as exc:
             logger.error("Could not check this turn's file list: %s", exc)
@@ -456,6 +466,26 @@ class TurnLedger:
             failed[path] = str(reason or "").removeprefix("error: ").strip()
         return list(failed.items())
 
+    def _reported_after_stop(self, candidates: Dict[str, str]) -> Iterable[str]:
+        """Rank only tool-confirmed paths. A pending change is never proof of a write."""
+
+        # Undo includes command results, but keeps each path at its first
+        # change. Direct tools report re-edits. Take turns so neither list
+        # can use up all 30 slots before the other contributes.
+        def matches(paths: List[str]) -> Iterable[str]:
+            for path in reversed(paths):
+                key = _path_key(path)
+                if key in candidates:
+                    yield key
+
+        changes = matches(self._pending_changes or [])
+        writes = matches(self._written())
+        for pair in zip_longest(changes, writes):
+            for key in pair:
+                if key is not None and key in candidates:
+                    yield candidates.pop(key)
+        yield from candidates.values()
+
     def _produced(self, attached_documents: Iterable[str]) -> List[Dict[str, Any]]:
         """Things the turn made besides files: images, indexed documents,
         memories and schedules, for the session panel's Outputs (#5277)."""
@@ -464,6 +494,23 @@ class TurnLedger:
         seen_documents = {Path(os.path.realpath(p)) for p in attached_documents}
         seen_documents.update(self._temporary)
         documents_left = _MAX_FILES
+        pending_index: Dict[str, str] = {}
+
+        def add_documents(paths: Iterable[Any]) -> None:
+            nonlocal documents_left
+            for path in paths:
+                if not documents_left:
+                    break
+                if not isinstance(path, str) or not path:
+                    continue
+                path = os.path.expanduser(path)
+                key = Path(os.path.realpath(path))
+                if key in seen_documents:
+                    continue
+                seen_documents.add(key)
+                documents_left -= 1
+                out.append({"kind": "document", "name": key.name, "path": path})
+
         for call in self._finished():
             tool, args, data = call["tool"], call["args"], call["data"]
             status = data.get("status") if isinstance(data, dict) else None
@@ -528,18 +575,13 @@ class TurnLedger:
                 if tool == "index_document":
                     self._collect_indexed_result(data, indexed)
                 # The native tool accepts a folder and reports each file it indexed.
-                for path in indexed or (args.get(_INDEX_TOOLS[tool]),):
-                    if not documents_left:
-                        break
-                    if not isinstance(path, str) or not path:
-                        continue
-                    path = os.path.expanduser(path)
-                    key = Path(os.path.realpath(path))
-                    if key in seen_documents:
-                        continue
-                    seen_documents.add(key)
-                    documents_left -= 1
-                    out.append({"kind": "document", "name": key.name, "path": path})
+                candidates = indexed or (args.get(_INDEX_TOOLS[tool]),)
+                if self._pending_changes is None:
+                    add_documents(candidates)
+                else:
+                    for path in candidates:
+                        if isinstance(path, str) and path:
+                            pending_index[_path_key(path)] = path
             elif tool == "remember" and isinstance(args.get("fact"), str):
                 out.append(
                     {
@@ -577,6 +619,8 @@ class TurnLedger:
                             "detail": command[:200],
                         }
                     )
+        if pending_index:
+            add_documents(self._reported_after_stop(pending_index))
         # A folder can fill the document allowance in one call. Preserve the
         # order of the other results and give them their own allowance.
         other_left = _MAX_FILES
@@ -621,10 +665,13 @@ class TurnLedger:
         seen = set()
         # Match resolved paths as the Outputs panel does, before the summary's
         # file limit. Otherwise intermediate copies can crowd out the result.
-        for path in [*written_files, *self._written()]:
-            if self._file_error:
+        paths: Iterable[str] = [*written_files, *self._written()]
+        if self._pending_changes is not None:
+            paths = self._reported_after_stop({_path_key(path): path for path in paths})
+        for path in paths:
+            if self._file_error or len(files) == _MAX_FILES:
                 break
-            key = os.path.normcase(os.path.normpath(path))
+            key = _path_key(path)
             if key in seen or not os.path.isfile(path):
                 continue
             seen.add(key)
@@ -641,7 +688,7 @@ class TurnLedger:
         out: Dict[str, Any] = {
             "pages": self._pages(),
             "documents": documents,
-            "files": files[:_MAX_FILES],
+            "files": files,
             "sites": self._sites(),
             "outputs": self._produced(attached_documents),
             "live_data": self.live_data(),

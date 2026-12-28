@@ -76,6 +76,10 @@ class SnapshotNotFound(SnapshotError):
 class SnapshotInProgress(SnapshotError):
     """The native recorder has started this turn but has not sealed its file list."""
 
+    def __init__(self, paths: List[str]) -> None:
+        super().__init__("The file list for this answer was not finished.")
+        self.paths = paths
+
 
 class RestoreConflict(SnapshotError):
     """A file changed after the turn, so undoing it would lose that change."""
@@ -725,7 +729,7 @@ def temporary_paths_for_turn(session_id: str, turn_id: str) -> List[str]:
     ):
         raise SnapshotError("The file list for this answer is unreadable.")
     if "finished_at" in manifest and manifest["finished_at"] is None:
-        raise SnapshotInProgress("The file list for this answer was not finished.")
+        raise SnapshotInProgress([f["path"] for f in files])
     finished = manifest.get("finished_at")
     if not isinstance(finished, str) or not finished.strip():
         raise SnapshotError("The file list has no valid completion time.")

@@ -154,6 +154,9 @@ def _relay_to_a_sidecar_that_edits(
                     )
                 # Both a file tool and a command may leave an indexed draft.
                 indexed = [{"file": str(p), "chunks": 1} for p in paths]
+                if index_only:
+                    # Folder traversal order need not match the order of writes.
+                    indexed.reverse()
                 relay._dispatch_one(
                     handler,
                     {
@@ -277,14 +280,17 @@ def test_my_work_keeps_the_report_after_many_temporary_writes(
     assert history.items[0].message_id == answer["id"]
 
 
-@pytest.mark.parametrize("finishes", [True, False])
+@pytest.mark.parametrize(
+    "finishes,count,index_only",
+    [(True, 1, False), (False, 1, False), (False, 31, False), (False, 31, True)],
+)
 def test_stop_after_a_write_keeps_the_report_in_creations(
-    relayed, monkeypatch, finishes
+    relayed, monkeypatch, finishes, count, index_only
 ):
     from gaia.ui.routers.my_work import creations
 
     db, session, created, deleted = relayed
-    draft = created.with_name("scratch.md")
+    drafts = [created.with_name(f"scratch-{i}.md") for i in range(count)]
     reads = []
 
     def stop(handler, path):
@@ -313,7 +319,7 @@ def test_stop_after_a_write_keeps_the_report_in_creations(
         monkeypatch.setattr(fs, "temporary_paths_for_turn", read_then_finish)
 
     _relay_to_a_sidecar_that_edits(
-        monkeypatch, "2.19", created, deleted, [draft], stop=stop
+        monkeypatch, "2.19", created, deleted, drafts, index_only, stop=stop
     )
     answer = _run_relayed_turn(db, session)
     assert answer["stopped"]
@@ -323,11 +329,15 @@ def test_stop_after_a_write_keeps_the_report_in_creations(
     assert "model" in summary and "cost" in summary
     assert [p["title"] for p in summary["pages"]] == ["Sales figures"]
     assert 1 < len(reads) <= 5
-    expected = {str(created)} if finishes else {str(draft), str(created)}
-    assert {item["path"] for item in summary["files"]} == expected
-    assert {item["path"] for item in summary["outputs"]} == expected
+    expected = [str(created)]
+    if not finishes:
+        expected.extend(str(p) for p in reversed(drafts[-29:]))
+    assert [item["path"] for item in summary["files"]] == (
+        [] if index_only else expected
+    )
+    assert [item["path"] for item in summary["outputs"]] == expected
     history = creations(before=None, db=db)
-    assert {item.path for item in history.items} == expected
+    assert [item.path for item in history.items] == expected
     assert all(item.message_id == answer["id"] for item in history.items)
 
 

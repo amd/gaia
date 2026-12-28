@@ -82,6 +82,81 @@ def test_damaged_native_file_list_preserves_cost_and_model(
     assert summary["model"]["name"] == LOCAL.model_name
 
 
+def test_pending_stop_prioritizes_recorded_writes_across_indexes_only(
+    tmp_path, monkeypatch
+):
+    from gaia.agents.base import file_snapshots as fs
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    report = tmp_path / "report.md"
+    other = tmp_path / "not-reported.md"
+    with fs.recording_turn("review") as rec:
+        for file in (report, other):
+            fs.before_change(file, "file_write")
+            file.write_text("saved", encoding="utf-8")
+    path = rec.dir / "manifest.json"
+    manifest = json.loads(path.read_text("utf-8"))
+    manifest["finished_at"] = None
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    ledger = TurnLedger()
+    _call(ledger, "remember", {"fact": "Use metric units"}, {"status": "stored"})
+    files = [{"file": str(tmp_path / f"{n}.md")} for n in range(40)]
+    _call(ledger, "index_document", {}, {"status": "success", "indexed": files})
+    _call(ledger, "generate_image", {}, {"image_path": str(tmp_path / "chart.png")})
+    _call(ledger, "index_document", {}, {"status": "success", "file_path": str(report)})
+    ledger.finish_native_files("review", rec.turn_id, stopped=True)
+    summary = ledger.summary(location=LOCAL)
+    outputs = summary["outputs"]
+    docs = [item["path"] for item in outputs if item["kind"] == "document"]
+    assert len(docs) == 30 and docs[0] == str(report)
+    assert str(other) not in docs and not summary["files"]
+    assert [o["kind"] for o in outputs if o["kind"] != "document"] == [
+        "memory",
+        "image",
+    ]
+
+
+def test_pending_stop_keeps_a_command_result_after_many_direct_writes(
+    tmp_path, monkeypatch
+):
+    from gaia.agents.base import file_snapshots as fs
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    ledger = TurnLedger()
+    drafts = [tmp_path / f"chart-{i}.svg" for i in range(31)]
+    deck = tmp_path / "Briefing.pptx"
+    notes = tmp_path / "Speaker notes.md"
+    with fs.recording_turn("board") as rec:
+        fs.before_change(notes, "file_write")
+        notes.write_text("outline", encoding="utf-8")
+        _call(ledger, "write_file", {"file_path": str(notes)}, {"success": True})
+        for draft in drafts:
+            fs.before_change(draft, "file_write")
+            draft.write_text("chart", encoding="utf-8")
+            _call(ledger, "write_file", {"file_path": str(draft)}, {"success": True})
+        fs.before_change(deck, "run_command")
+        deck.write_bytes(b"presentation")
+        _call(ledger, "run_command", {"command": "make slides"}, {"status": "success"})
+        # A second edit updates the same Undo entry in place.
+        fs.before_change(notes, "file_edit")
+        notes.write_text("final", encoding="utf-8")
+        _call(ledger, "edit_file", {"file_path": str(notes)}, {"success": True})
+    manifest = rec.dir / "manifest.json"
+    record = json.loads(manifest.read_text("utf-8"))
+    record["finished_at"] = None
+    manifest.write_text(json.dumps(record), encoding="utf-8")
+    indexed = [{"file": str(p)} for p in [*drafts[:15], deck, notes, *drafts[15:]]]
+    _call(ledger, "index_document", {}, {"status": "success", "indexed": indexed})
+    ledger.finish_native_files("board", rec.turn_id, stopped=True)
+
+    summary = ledger.summary(location=None, written_files=[str(deck)])
+    for key in ("outputs", "files"):
+        assert len(summary[key]) == 30
+        assert [f["path"] for f in summary[key][:2]] == [str(deck), str(notes)]
+        assert len({f["path"] for f in summary[key]}) == 30
+
+
 def test_turn_without_an_undo_record_can_still_index_a_document(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
     path = str(tmp_path / "report.md")
