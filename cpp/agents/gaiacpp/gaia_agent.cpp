@@ -298,6 +298,7 @@ void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
     const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
     // Without both, nothing could ever find or call a held-back tool.
     const bool findable = usable("search_tools") && usable("call_tool");
+    if (findable && named.empty()) return;
     const std::vector<std::string> heldBack = heldBackTools_;
     for (const std::string& name : heldBack) {
         if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
@@ -972,10 +973,7 @@ bool GaiaAgent::mcpSettingsChanged() const {
 }
 
 void GaiaAgent::registerTools() {
-    // A new registration starts a new run: whatever the last run held back is
-    // listed again, and its starting set is picked afresh on its first turn.
     heldBackTools_.clear();
-    startingSetPicked_ = false;
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
@@ -2273,11 +2271,11 @@ void GaiaAgent::registerTools() {
                    : std::function<std::string(const std::string&)>()));
         }
     }
-    // Hold back every tool outside the critical set: it costs no prompt room
-    // until the run's first turn picks it in or the model reaches it through
-    // call_tool. The sent list is then fixed for the run, so the prompt cache
-    // behind it survives every step. A small model rarely goes looking, so a tool
-    // that answers an ordinary question belongs in the critical set.
+    // Hold back every tool outside the critical set: it costs no prompt room, and
+    // the model reaches it through call_tool. The sent list is then the same for
+    // every request, so the prompt cache behind it survives into the next chat. A
+    // small model rarely goes looking, so a tool that answers an ordinary question
+    // belongs in the critical set.
     if (!fastMode() && dynamicToolsEnabled()) {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
@@ -2936,21 +2934,28 @@ constexpr const char* kLeftByChats =
 constexpr const char* kToRead = "How much there is to read: ";
 constexpr const char* kAllowed = "The user allowed these in this chat: ";
 
+constexpr const char* kToolHints =
+    "\nTools outside your list that may fit. If one does, run it with call_tool(name, arguments), no search needed:";
+
+// The turn context saved with a user message, "" when it has none.
+std::string turnNote(const Message& m) {
+    std::string text = m.content;
+    if (m.parts) {
+        text.clear();
+        for (const auto& part : *m.parts) {
+            if (part.kind == ContentPart::Kind::TEXT) text += part.text;
+        }
+    }
+    const size_t fence = text.rfind("[GAIA Memory Context");
+    return fence == std::string::npos ? "" : text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence);
+}
+
 // The folder lines `history` last stated in a turn context, "" when it never did.
 std::string lastFolderNote(const std::vector<Message>& history) {
     for (auto m = history.rbegin(); m != history.rend(); ++m) {
         if (m->role != MessageRole::USER) continue;
-        std::string text = m->content;
-        if (m->parts) {
-            text.clear();
-            for (const auto& part : *m->parts) {
-                if (part.kind == ContentPart::Kind::TEXT) text += part.text;
-            }
-        }
-        const size_t fence = text.rfind("[GAIA Memory Context");
-        if (fence == std::string::npos) continue;
         std::string note;
-        std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
+        std::istringstream lines(turnNote(*m));
         for (std::string line; std::getline(lines, line);) {
             if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0 || line.rfind(kAllowed, 0) == 0) {
                 note += line + "\n";
@@ -3815,6 +3820,30 @@ bool mentionsDocument(const std::string& request) {
 
 }  // namespace
 
+std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
+    std::vector<std::string> reachable;
+    for (const auto& name : heldBackTools_) {
+        if (canReachTool(name)) reachable.push_back(name);
+    }
+    const std::string request = history_summary::userWords(turnRequest());
+    auto names = toolsForRequest(reachable, request);
+    // Attached or named, a document can be summarized without a search for the tool first.
+    const std::string summarize = "summarize_document";
+    if (docs_ && !options_.documentsOff && (!docs_->files().empty() || mentionsDocument(request)) &&
+        std::count(reachable.begin(), reachable.end(), summarize) && !std::count(names.begin(), names.end(), summarize)) {
+        names.push_back(summarize);
+    }
+    std::string lines;
+    for (const auto& name : names) {
+        const std::string line = "\n" + toolHintLine(*tools().findTool(name));
+        const bool stated = std::any_of(priorTurns.begin(), priorTurns.end(), [&](const Message& m) {
+            return m.role == MessageRole::USER && turnNote(m).find(line + "\n") != std::string::npos;
+        });
+        if (!stated) lines += line;
+    }
+    return lines.empty() ? "" : kToolHints + lines;
+}
+
 void GaiaAgent::onTurnStart() {
     // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
     std::string folders = describeUserFolders();
@@ -3834,27 +3863,8 @@ void GaiaAgent::onTurnStart() {
         lastShellChange_ = 0;
     }
     if (foldersChanged) rebuildSystemPrompt();
-    // Pick the run's starting set once, from its first request, before anything
-    // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
-    // run finds mid-task is reached through call_tool, so the sent list (and
-    // the prompt cache behind it) cannot change under a long task.
-    if (!startingSetPicked_) {
-        startingSetPicked_ = true;
-        const auto picked = startingToolSet(toolRegistry(), turnRequest());
-        for (const auto& name : picked) {
-            heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
-                                 heldBackTools_.end());
-        }
-        // A document can be attached before the first question. In that case
-        // "summarize it" should work without spending a turn discovering the
-        // tool. Keep the same list for subsequent turns.
-        if (docs_ && !options_.documentsOff && !heldBackTools_.empty() &&
-            (!docs_->files().empty() || mentionsDocument(turnRequest()))) {
-            offerListedTools({"summarize_document"});
-        } else if (!picked.empty()) {
-            rebuildSystemPrompt();
-        }
-    }
+    // A host may have taken search_tools or call_tool away without offering the rest.
+    if (!heldBackTools_.empty()) offerListedTools({});
     {
         std::lock_guard<std::mutex> lock(egressMu_);
         egress_.reset();
@@ -3909,7 +3919,7 @@ void GaiaAgent::onTurnStart() {
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         // Listed follows the same decision, except for a held-back tool: the tier
         // switching it on must not list it mid-run, or the sent list changes under
-        // the prompt cache. A held-back tool the run picked is no longer held back.
+        // the prompt cache.
         const bool heldBack =
             std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
         const bool wantListed = on && !heldBack;
@@ -3946,6 +3956,7 @@ void GaiaAgent::onTurnStart() {
         code_->select(ProjectIndex::Trigger::Turn, trustedIndexRoot(), config(), workspace_);
     }
     const auto priorTurns = fastMode() ? std::vector<Message>{} : history();
+    turnToolHints_ = toolHints(priorTurns);
     const auto previous = skillSuggester_->takePrevious(priorTurns);
     skillMatchNote_.clear();
     if (skills_) {
@@ -4152,6 +4163,7 @@ std::string GaiaAgent::turnContext() const {
     if (!documents.empty()) context += "\n" + documents;
     if (fastMode()) return context;
     context += skillMatchNote_;
+    context += turnToolHints_;
     context += capabilityNote();
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;

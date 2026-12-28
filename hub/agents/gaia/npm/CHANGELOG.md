@@ -43,6 +43,11 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **A new chat on a local model starts without reading the whole prompt again.**
+  `gaiacpp` added tools to its list to match the first request, so most new chats
+  waited while the model read about 15,000 tokens. The list now stays the same, and the
+  tools that fit are named beside the message and run through `call_tool`, with the
+  same approvals.
 - **The next message starts sooner in Light and Balanced.** With
   `--no-full-model-server` the model server keeps one conversation in memory, and
   `gaiacpp`'s own question about whether a job needs a list of stages pushed it out

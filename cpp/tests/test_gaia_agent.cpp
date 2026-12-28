@@ -8530,7 +8530,126 @@ TEST(GaiaAgentTest, DynamicToolsOfferTheSummaryToolForAttachedOrNamedDocuments) 
     for (const auto& [request, offered] : std::map<std::string, bool>{{"What is book.epub about?", true}, {"Hello.", false}}) {
         GaiaAgent agent(cfg, optionsFor(w));
         agent.processQuery(request);
-        EXPECT_EQ(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "summarize_document"), offered) << request;
+        const auto sent = json::parse(mock.receivedBodies().back());
+        EXPECT_FALSE(has(toolNamesIn(sent), "summarize_document")) << request;
+        EXPECT_EQ(sent["messages"].back()["content"].get<std::string>().find("\n- summarize_document(") != std::string::npos,
+                  offered) << request;
+    }
+}
+
+// A local model reads its prompt again from the first byte that differs from the chat before.
+TEST(GaiaAgentTest, EveryFirstRequestSendsTheSameToolsAndSystemMessage) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    // What is asked, and the held-back tool named beside it.
+    const std::vector<std::pair<std::string, std::string>> requests = {
+        {"Hello.", ""},
+        {"Write a birthday message for my mom, she loves gardening", ""},
+        {"Summarize the files in my Documents folder", "summarize_document"},
+        {"List the files here", "list_files"},
+        {"take a screenshot", "take_screenshot"},
+        {"make a spreadsheet", "summarize_document"},
+        {"What is on my clipboard?", "read_clipboard"},
+    };
+    struct Case {
+        std::string name, tier;
+        NativeToolCalls native;
+    };
+    for (const auto& c : std::vector<Case>{{"full", "full", NativeToolCalls::Always},
+                                           {"compact", "compact", NativeToolCalls::Always},
+                                           {"JSON text protocol", "full", NativeToolCalls::Never}}) {
+        json first;
+        for (const auto& [request, named] : requests) {
+            SCOPED_TRACE(c.name + ": " + request);
+            bench::MockLlmServer mock;
+            mock.pushResponse(answer(R"({"answer": "Done."})"));
+            auto cfg = cfgFor(mock);
+            cfg.nativeToolCalls = c.native;
+            cfg.featureTier = c.tier;
+            auto options = optionsFor(w);
+            options.screenshots = true;
+            options.desktop = true;
+            GaiaAgent agent(cfg, options);
+            agent.processQuery(request);
+            ASSERT_FALSE(mock.receivedBodies().empty());
+            const json sent = json::parse(mock.receivedBodies().front());
+            if (first.is_null()) first = sent;
+            EXPECT_EQ(sent.value("tools", json()).dump(), first.value("tools", json()).dump());
+            EXPECT_EQ(sent["messages"][0].dump(), first["messages"][0].dump());
+            const auto message = sent["messages"].back()["content"].get<std::string>();
+            EXPECT_EQ(message.find("call_tool(name, arguments)") != std::string::npos, !named.empty()) << message;
+            if (!named.empty()) {
+                EXPECT_NE(message.find("\n- " + named + "("), std::string::npos) << message;
+            }
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AToolNamedBesideTheMessageRunsEitherWayWithTheSameChecks) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.featureTier = "full";
+    auto options = optionsFor(w);
+    options.desktop = true;
+    GaiaAgent agent(cfg, options);
+    int cards = 0;
+    agent.setToolConfirmCallback([&](const std::string& tool, const json&) {
+        EXPECT_EQ(tool, "read_clipboard");
+        ++cards;
+        return ToolConfirmResult::DENY;
+    });
+    ASSERT_EQ(agent.tools().findTool("read_clipboard")->policy, ToolPolicy::CONFIRM);
+
+    mock.pushResponse(answer("Hi."));
+    agent.processQuery("Hello.");
+    const auto first = json::parse(mock.receivedBodies().back());
+    // Named on a later turn too. The model may call it by its own name, though it isn't listed.
+    mock.pushResponse(toolCallResponse("read_clipboard", json::object(), "c1"));
+    mock.pushResponse(answer("You declined."));
+    agent.processQuery("What is on my clipboard?");
+    EXPECT_EQ(cards, 1);
+    const auto direct = json::parse(mock.receivedBodies().back());
+    EXPECT_NE(direct["messages"].back().dump().find("declined by the user"), std::string::npos) << direct["messages"].back();
+    EXPECT_NE(direct["messages"].dump().find("- read_clipboard("), std::string::npos);
+    EXPECT_EQ(direct["tools"], first["tools"]);
+    EXPECT_EQ(direct["messages"][0], first["messages"][0]);
+
+    mock.pushResponse(toolCallResponse("call_tool", {{"name", "read_clipboard"}, {"arguments", json::object()}}, "c2"));
+    mock.pushResponse(answer("You declined."));
+    agent.processQuery("Please read my clipboard again.");
+    EXPECT_EQ(cards, 2);
+    const auto wrapped = json::parse(mock.receivedBodies().back());
+    EXPECT_NE(wrapped["messages"].back().dump().find("declined by the user"), std::string::npos) << wrapped["messages"].back();
+    EXPECT_EQ(wrapped["tools"], first["tools"]);
+    // Still in the chat from the turn before, so not said again.
+    const auto all = wrapped["messages"].dump();
+    EXPECT_EQ(all.find("- read_clipboard("), all.rfind("- read_clipboard("));
+}
+
+TEST(GaiaAgentTest, WithoutCallToolEveryHeldBackToolIsListed) {
+    Workdir w;
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    json first;
+    for (const std::string request : {"Hello.", "List the files here"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.featureTier = "full";
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.toolRegistry().withholdTools({"call_tool"});
+        agent.processQuery(request);
+        const auto sent = json::parse(mock.receivedBodies().back());
+        EXPECT_TRUE(has(toolNamesIn(sent), "list_files")) << request;
+        EXPECT_EQ(sent["messages"].back()["content"].get<std::string>().find("call_tool"), std::string::npos);
+        if (first.is_null()) first = sent;
+        EXPECT_EQ(sent["tools"], first["tools"]);
     }
 }
 
