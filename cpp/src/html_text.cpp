@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <set>
+#include <string_view>
+#include <unordered_map>
 
 namespace gaia::detail {
 namespace {
@@ -91,6 +93,33 @@ private:
         return html_.size();
     }
 
+    static bool unread(std::string_view name) {
+        return name == "script" || name == "style" || name == "noscript" || name == "svg" ||
+               name == "template" || name == "iframe";
+    }
+
+    size_t nameEnd(size_t start) const {
+        while (start < low_.size() && !isSpace(low_[start]) && low_[start] != '>' && low_[start] != '/') ++start;
+        return start;
+    }
+
+    // XHTML can use a different namespace prefix on every element. Scan once for the
+    // last closing tag of each qualified name, so an absent one costs a lookup.
+    bool hasClosingTag(std::string_view name, size_t from) {
+        if (!indexed_) {
+            const std::string_view page(low_);
+            for (size_t at = page.find("</", from); at != kNone; at = page.find("</", at + 2)) {
+                const size_t start = at + 2;
+                const auto key = page.substr(start, nameEnd(start) - start);
+                const size_t colon = key.find(':');
+                if (colon != kNone && unread(key.substr(colon + 1))) lastClose_[key] = at;
+            }
+            indexed_ = true;
+        }
+        const auto it = lastClose_.find(name);
+        return it != lastClose_.end() && it->second >= from;
+    }
+
     // Past the end tag of `name`, or none. "</head" is not found in "</header>".
     size_t pastElement(const std::string& name, size_t from) {
         const std::string open = "</" + name;
@@ -106,21 +135,24 @@ private:
     size_t tag(size_t at) {
         const bool closing = html_[at + 1] == '/';
         const size_t start = at + (closing ? 2 : 1);
-        size_t stop = start;
-        while (stop < low_.size() && !isSpace(low_[stop]) && low_[stop] != '>' && low_[stop] != '/') ++stop;
+        const size_t stop = nameEnd(start);
         std::string name = low_.substr(start, stop - start);
         if (xhtml_) name.erase(0, name.find(':') + 1);  // no prefix: npos + 1 is 0
         const size_t end = tagEnd(stop);
         const bool selfClosing = html_[end - 1] == '>' && html_[end - 2] == '/';
 
-        static const std::set<std::string> unread = {"script", "style", "noscript", "svg", "template", "iframe"};
-        if (unread.count(name)) {
+        if (unread(name)) {
             if (closing || (selfClosing && (xhtml_ || name == "svg"))) return end;
             // XHTML compares the entire tag name, including its namespace prefix.
             const std::string qualified = low_.substr(start, stop - start);
-            const size_t past = unclosed_.count(qualified) ? kNone : pastElement(qualified, end);
-            if (past != kNone) return past;
-            unclosed_.insert(qualified);
+            const bool prefixed = qualified != name;
+            const bool possible = prefixed ? hasClosingTag(qualified, end) : !unclosed_.count(name);
+            if (possible) {
+                // When a match exists we skip past it, so these searches never overlap.
+                const size_t past = pastElement(qualified, end);
+                if (past != kNone) return past;
+                if (!prefixed) unclosed_.insert(name);
+            }
             // Never closed: what follows a script is still script, but the rest can be page.
             return name == "script" || name == "style" ? html_.size() : end;
         }
@@ -177,6 +209,8 @@ private:
     std::string out_;
     std::set<std::string> missing_;
     std::set<std::string> unclosed_;
+    bool indexed_ = false;
+    std::unordered_map<std::string_view, size_t> lastClose_;  // keys refer to the immutable low_
     size_t cell_ = kNone;  // where the open cell's text starts in out_
     bool inRow_ = false;
 };

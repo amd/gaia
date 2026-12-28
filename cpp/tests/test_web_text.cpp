@@ -347,7 +347,28 @@ TEST(WebText, BrokenMarkupKeepsThePagesText) {
               "Caf\xC3\xA9 \xC2\xA3" "5 \xC2\xB0" "C coop &bogus; &eacute;");
 }
 
+TEST(WebText, PrefixedContainersCloseOnlyWithTheirOwnNameAndOnlyOnce) {
+    EXPECT_EQ(htmlPageText("a<x:svg>hidden</y:svg>still hidden</X:SVG>b<x:svg>visible", true), "abvisible");
+    const std::string partial = htmlPageText("<x:svg>keep</x:svgTitle><y:svg>hidden</y:svg >tail", true);
+    EXPECT_NE(partial.find("keep"), std::string::npos);
+    EXPECT_EQ(partial.find("hidden"), std::string::npos);
+    EXPECT_NE(partial.find("tail"), std::string::npos);
+}
+
 TEST(WebText, PageWorkGrowsInStepWithThePage) {
+    expectLinear(
+        "XHTML with different namespace prefixes",
+        [](size_t bytes) {
+            std::string page;
+            page.reserve(bytes + 32);
+            for (size_t n = 0; page.size() < bytes; ++n) page += "<p" + std::to_string(n) + ":svg>";
+            return page;
+        },
+        [](const std::string& page) {
+            volatile size_t sink = htmlPageText(page, true).size();
+            (void)sink;
+        });
+    if (HasFatalFailure()) return;
     for (const char* unit : {"<", "<a ", "<!--", "<script></scripty", "<svg></svgx", "<template></temp", "<p class=\"",
                              "<a b='\"", "a='", "<td>", "<td>x<p>", "<table><tr><td>", "<![CDATA[", "&eacute;",
                              "<title>"}) {
