@@ -522,7 +522,9 @@ constexpr const char* kCheapCacheModel = "fireworks.deepseek-v4p1-flash";
 struct WarningCapture : SilentConsole {
     std::vector<std::string> keys;
     std::vector<json> params;
-    void printKeyedWarning(const std::string&, const std::string& key, const json& p) override {
+    std::string text;
+    void printKeyedWarning(const std::string& message, const std::string& key, const json& p) override {
+        text = message;
         keys.push_back(key);
         params.push_back(p);
     }
@@ -677,6 +679,10 @@ TEST(ContextEviction, ARequestClearingCannotFitIsSentWithOneWarningNamingTheCap)
         EXPECT_EQ(step.value("window", 0), 16384);
     }
     ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
+    // This is already the first message. Starting a new chat cannot make it fit.
+    EXPECT_NE(chat.warnings->text.find("shorter message"), std::string::npos) << chat.warnings->text;
+    EXPECT_EQ(chat.warnings->text.find("new chat"), std::string::npos) << chat.warnings->text;
+    EXPECT_EQ(chat.warnings->text.find("older tool results"), std::string::npos) << chat.warnings->text;
     const json& p = chat.warnings->params.front();
     EXPECT_EQ(p.value("window", ""), "16384");
     EXPECT_EQ(p.value("room", ""), std::to_string(chat.overCap.front().value("room", 0L)));
@@ -940,3 +946,45 @@ TEST(ContextEviction, EarlierTurnsBecomeRetrievalStubsInsteadOfKeepingKeyLines) 
     EXPECT_NE(third.find("read twelve files"), std::string::npos);
     EXPECT_LT(third.size() / 3, 16384u);
 }
+
+// Reading one file a turn, the engine may clear old results now and then, but not every turn: each clean-up
+// makes a local model read the rest of the chat again before its first word.
+TEST(ContextEviction, ALongChatClearsOldResultsInBatchesNotOnePerTurn) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    constexpr int kTurns = 48;
+    for (int n = 1; n <= kTurns; ++n) {
+        mock.pushResponse(callTool("t" + std::to_string(n), "read_file", {{"n", n}}));
+        mock.pushResponse(answerWith("ok"));
+    }
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 65536;
+    cfg.maxHistoryMessages = 0;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    for (int n = 1; n <= kTurns; ++n) agent.processQuery("read file " + std::to_string(n));
+    const auto bodies = mock.receivedBodies();
+    std::vector<int> brokeAt;
+    json last;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const json messages = json::parse(bodies[i])["messages"];
+        // The newest message of each request carries that turn's notes, so it may read differently later.
+        for (size_t k = 1; !last.is_null() && k + 1 < last.size() && k < messages.size(); ++k) {
+            if (messages[k] == last[k]) continue;
+            brokeAt.push_back(static_cast<int>(i));
+            break;
+        }
+        last = messages;
+    }
+    EXPECT_FALSE(brokeAt.empty()) << "the chat never grew enough to clear anything";
+    EXPECT_LE(brokeAt.size(), 5u) << ::testing::PrintToString(brokeAt);
+}
+
+// A local model reuses what it has read up to the first change. An id that changed every turn made each
+// new message read the whole chat again: minutes on a laptop.

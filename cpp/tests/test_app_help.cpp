@@ -102,7 +102,9 @@ TEST(AppHelpTest, TheGaiaAgentOffersItWithoutAskingAndTellsTheModelToUseIt) {
     GaiaAgent agent(c, o);
     ASSERT_TRUE(agent.tools().hasTool("app_help"));
     EXPECT_EQ(agent.tools().findTool("app_help")->policy, ToolPolicy::ALLOW);
-    EXPECT_NE(agent.systemPrompt().find("call app_help first"), std::string::npos);
+    EXPECT_NE(agent.systemPrompt().find("app_help {\"topic\"}"), std::string::npos) << "the short prompt";
+    c.promptSize = "full";
+    EXPECT_NE(GaiaAgent(c, o).systemPrompt().find("call app_help first"), std::string::npos);
 
     json neither = agent.toolRegistry().executeTool("app_help", json{{"topic", "turn on dark mode"}});
     EXPECT_EQ(neither["status"], "success");

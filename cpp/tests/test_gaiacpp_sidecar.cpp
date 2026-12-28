@@ -4304,7 +4304,7 @@ TEST_F(FewerCards, OnlyAChatThatAsksIsToldToCheckItsWorkWithoutQuestions) {
     const std::string asking = "5. Verify, without asking the user for more than the job needs.";
     const std::string free = "5. Verify. After a change, re-read the file, run the test or the program, and look at the output.";
     for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("Done."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FEATURE_TIER", std::string("full")}}));
     run("r1", kDeny);
     auto full = send("POST", "/v1/gaia/sessions/chat-fewer/bypass", bearer(), R"({"enabled":true})");
     ASSERT_TRUE(full && full->status == 200);
@@ -9452,18 +9452,14 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     ASSERT_TRUE(t.waitDone()) << t.describe();
     ASSERT_GE(mock().requestCount(), 1);
     const json body = json::parse(mock().receivedBodies().back());
-    const std::string prompt = body["messages"][0]["content"].get<std::string>();
-    // The full tier lists the extra tools in its schemas and, by name, in the prose list.
-    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
-    ASSERT_NE(toolsPos, std::string::npos);
-    EXPECT_NE(prompt.find("env_inspect", toolsPos), std::string::npos);
-    EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
+    EXPECT_EQ(body["messages"][0]["content"].get<std::string>().find("==== AVAILABLE TOOLS ===="), std::string::npos)
+        << "the tools field already lists them";
     std::set<std::string> offered;
     for (const auto& tool : body.value("tools", json::array())) {
         offered.insert(tool["function"].value("name", ""));
     }
     EXPECT_TRUE(offered.count("env_inspect")) << "full tier must offer env_inspect";
-    EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
+    EXPECT_FALSE(offered.count("index_codebase")) << "held back until a request needs it";
 }
 
 // ---- Browser cards name what they click ----

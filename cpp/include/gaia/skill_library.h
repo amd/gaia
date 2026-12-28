@@ -125,6 +125,7 @@ public:
     /// The system-prompt catalog ("==== SKILLS ====" + one line per listed
     /// skill), or "" when there are none. Bodies of skills loaded through the
     /// SkillLoader seam follow it.
+    /// Omit the catalog when this run cannot load skills.
     std::string renderPrompt() const;
 
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
@@ -164,6 +165,12 @@ public:
     using BundleVerifier = std::function<bool(const Skill&)>;
     void setBundleVerifier(BundleVerifier verify) { verifyBundle_ = std::move(verify); }
     void setCatalogEnabled(bool enabled) { catalogEnabled_ = enabled; }
+    /// Give each listed skill one sentence when the prompt must stay short.
+    /// `combining` keeps the long header, which tells a larger model to load every skill that fits.
+    void setBriefCatalog(bool brief, bool combining = false) {
+        briefCatalog_ = brief;
+        combiningHeader_ = combining;
+    }
     bool offered(const Skill& skill) const;
     std::set<std::string> activeNames() const;
 
@@ -287,6 +294,8 @@ private:
     bool trustedMatch(const Skill& skill) const;
     std::optional<Skill> checkedMatch(const std::string& name, bool fullAccess) const;
     bool catalogEnabled_ = true;
+    bool briefCatalog_ = false;
+    bool combiningHeader_ = false;
     std::map<std::string, int> autoLoaded_;  // turns left including the current turn
     std::set<std::string> userPins_;  // explicit session or slash-command activations
     std::set<std::string> deferred_;  // loaded but omitted from this turn's prompt
