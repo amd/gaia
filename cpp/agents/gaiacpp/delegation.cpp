@@ -436,10 +436,12 @@ const std::vector<std::string>& HelperAgent::toolNames() {
 
 void HelperAgent::registerTools() {
     auto& reg = toolRegistry();
+    auto read = FileIOTools::fileRead([](const std::string&) {
+        return "Report this file as unread to the agent that asked. Do not guess what it says.";
+    });
     if (!singleFile_.empty()) {
         // The parent has not made an inference yet. Bind this worker to
         // exactly its share, including retries, with no search capability.
-        auto read = FileIOTools::fileRead();
         if (workspace_) read = Workspace::confine(std::move(read), workspace_, {"path"});
         read.callback = [run = read.callback, assigned = singleFile_](const json& args) {
             const auto path = fs::u8path(assigned);
@@ -456,7 +458,7 @@ void HelperAgent::registerTools() {
         return;
     }
     if (workspace_) {
-        reg.registerTool(Workspace::confine(FileIOTools::fileRead(), workspace_, {"path"}));
+        reg.registerTool(Workspace::confine(read, workspace_, {"path"}));
         // A missing path means the chat folder, not the process launch
         // directory. Check the directory the tool will actually walk, even
         // when it comes from the pattern instead of a separate path.
@@ -471,7 +473,7 @@ void HelperAgent::registerTools() {
         };
         reg.registerTool(std::move(search));
     } else {
-        reg.registerTool(FileIOTools::fileRead());
+        reg.registerTool(read);
         reg.registerTool(FileIOTools::fileSearch());
     }
 }

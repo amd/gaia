@@ -989,7 +989,9 @@ constexpr SectionEntry kSections[] = {
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
      "  If the first send fails after you switch chats, check **New chat**.\n"
          "  Open **An earlier message was not sent** to review it. Finish your current\n"
-         "  draft first, then choose **Restore draft**. You decide when to send.\n"
+         "  draft first, then choose **Restore draft**. A folder you've picked since\n"
+         "  stays, and permissions or Internet access may be stricter. Review them\n"
+         "  before you send.\n"
          "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
          "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
          "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
@@ -1139,7 +1141,10 @@ constexpr SectionEntry kSections[] = {
          "Press Enter while GAIA is still starting and the message waits above the box,\n"
          "marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\n"
          "it back into the box and **Remove** drops it. It is still there if the window\n"
-         "reloads or GAIA restarts while it waits. If GAIA can't start, the message stays\n"
+         "reloads or GAIA restarts while it waits, except in a private chat,\n"
+         "where closing or reloading the window loses it. One typed before your chats have\n"
+         "loaded is saved once they have. Close or reload the window before then and it is\n"
+         "lost. If GAIA can't start, the message stays\n"
          "and the bar at the top says why. The **+** menu turns on once GAIA is ready.",
      "",
      ""},
@@ -1168,7 +1173,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Each chat keeps its own queue. Switch to another chat and the queued messages\n"
          "still go out when their chat's reply ends, and the chat list shows how many are\n"
-         "waiting. They survive a reload of the app too. A message that can't be sent\n"
+         "waiting. They survive a reload of the app too, except in a\n"
+         "private chat. A message that can't be sent\n"
          "stays in the queue marked **Not sent**, with the reason and **Send again**, and\n"
          "the messages after it wait so the order holds. Deleting a chat deletes its\n"
          "queued messages when the delete commits; they stay queued through the\n"
@@ -1358,9 +1364,13 @@ constexpr SectionEntry kSections[] = {
          "Once you make a draft private, GAIA keeps it in this window only. You can\n"
          "switch chats and come back to it. Closing or reloading the window loses that\n"
          "unsent draft, even if you turned **Private** back off. Send or clear it to\n"
-         "start a new draft with the current setting. Messages you already queued still\n"
-         "follow the queue rules above. If you left before a private\n"
-         "chat could open, a failed message stays hidden until you choose to review it.",
+         "start a new draft with the current setting. If you left before a private\n"
+         "chat could open, a failed message stays hidden until you choose to review it.\n"
+         "\n"
+         "Messages waiting in a private chat's queue still go out on their own, but they\n"
+         "aren't saved. A note under them says they wait only in this window: close or\n"
+         "reload it, and any that haven't been sent are lost. Turn **Private** off and\n"
+         "GAIA saves the ones still waiting.",
      "",
      ""},
     {"agent_ui",
@@ -3636,8 +3646,8 @@ constexpr SectionEntry kSections[] = {
          "  offers **Always allow** there and doesn't ask for the chat's dev servers.\n"
          "  Until a frame's site is approved, the frame is left out of what GAIA reads,\n"
          "  and GAIA takes no picture of a page that shows it; a dev server's frame needs\n"
-         "  no approval for that. Fast and light leaves the frame out without saying so;\n"
-         "  open that site on its own to approve it. A sandboxed or `data:` frame has no\n"
+         "  no approval for that. In Fast and light, GAIA is told which sites were left\n"
+         "  out and can ask for the one it needs. A sandboxed or `data:` frame has no\n"
          "  site to approve, so GAIA never reads or acts in one.",
      "",
      ""},

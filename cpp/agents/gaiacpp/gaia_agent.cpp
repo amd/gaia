@@ -1367,6 +1367,18 @@ void GaiaAgent::registerTools() {
     const ToolInfo read = FileIOTools::fileRead([this](const std::string& ext) -> std::string {
         if (ext == ".xlsx" && featureAvailable("analyze_data_file"))
             return "Use analyze_data_file: it returns a small table's rows, and totals for a large one.";
+        if (options_.documentsOff || !featureAvailable("query_documents")) return "";
+        if (ext == ".pdf") {
+            if (featureAvailable("index_document"))
+                return "Use index_document if the PDF isn't indexed yet, then query_documents to read it. "
+                       "If the name doesn't end in .pdf, ask for a copy with a .pdf extension before indexing.";
+            return "Use query_documents if this PDF is already indexed with a .pdf extension.";
+        }
+        if (ext == ".docx" || ext == ".pptx" || ext == ".xlsx" || ext == ".epub") {
+            if (featureAvailable("index_document"))
+                return "Use index_document if the file isn't indexed yet, then query_documents to read it.";
+            return "Use query_documents if this file is already indexed.";
+        }
         return "";
     });
     if (options_.fullAccess) {
@@ -1977,6 +1989,12 @@ void GaiaAgent::registerTools() {
                 tool.name == "browser_click" ? browserPane_->linkTarget(detail::trimAllSpace(args.value("ref", "")))
                                              : args.value(tool.name == "browser_browse" ? "start_url" : "url", ""));
             if (const std::string why = url.empty() ? "" : browserPane_->openRefusal(url); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
+            }
+        }
+        if (browserPane_ && tool.name == "browser_snapshot") {
+            const std::string site = detail::trimAllSpace(args.value("frame_site", ""));
+            if (const std::string why = site.empty() ? "" : browserPane_->frameRefusal(site); !why.empty()) {
                 return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
         }
@@ -13496,7 +13514,11 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         if (!lastFeedback.empty()) {
             userPrompt << "Last action: " << lastFeedback << "\n";
         }
-        userPrompt << "\nLatest snapshot:\n" << latestSnapshot;
+        std::string shownSnapshot = latestSnapshot;
+        // The browsing worker has no browser_snapshot to call.
+        const std::string hint = BrowserPaneSession::kFrameSiteHint;
+        if (const size_t at = shownSnapshot.rfind(hint); at != std::string::npos) shownSnapshot.erase(at, hint.size());
+        userPrompt << "\nLatest snapshot:\n" << shownSnapshot;
 
         const AgentConfig cfg = config();
         const int maxTokens = cfg.maxTokens > 0 ? std::min(cfg.maxTokens, 2048) : 2048;

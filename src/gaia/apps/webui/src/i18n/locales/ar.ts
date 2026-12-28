@@ -214,7 +214,7 @@ const messages: Messages = {
     'newChat.unsentChecking': 'جارٍ التحقق من المستندات المرفقة…',
     'newChat.unsentFailed': 'تعذر على GAIA التحقق من المرفقات. مسودتك ما زالت هنا.',
     'newChat.unsentMissing': 'لم تعد بعض الملفات في «المستندات». سيتم إرفاق الملفات المتاحة فقط.',
-    'newChat.unsentHint': 'تعيد الاستعادة المجلد والملفات وإعدادات المحادثة التي اخترتها. راجعها قبل الإرسال.',
+    'newChat.unsentHint': 'تعيد الاستعادة هذه المسودة. يبقى المجلد الذي اخترته بعدها كما هو، وقد تكون الأذونات أو الوصول إلى الإنترنت أكثر تقييدًا. راجعها قبل الإرسال.',
     'newChat.unsentFull': 'كان لهذه المسودة وصول كامل.',
     'newChat.unsavedStorage': 'تعذّر حفظ مسودة على هذا الجهاز. انسخ النص الذي لم ترسله قبل إغلاق النافذة.',
     'newChat.unsentWindow': 'هذه المسودة متاحة في هذه النافذة فقط.',
@@ -435,6 +435,7 @@ const messages: Messages = {
     // Messages typed while GAIA answers, above the composer
     'queue.count': 'في الانتظار ({n})',
     'queue.afterReply': 'بعد هذا الرد',
+    'queue.windowOnly': 'في الانتظار في هذه النافذة فقط. ما لم يُرسَل عند إغلاقها يضيع.',
     'queue.listAria': 'رسائل تنتظر الإرسال',
     'queue.sending': 'جارٍ إضافتها إلى الرد الجاري…',
     'queue.delivered': 'أُضيفت إلى الرد الجاري. يقرؤها GAIA في خطوته التالية.',
