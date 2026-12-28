@@ -190,6 +190,18 @@ TEST_F(ToolRegistryTest, AGuessedNameNeverDropsWhatTheModelSent) {
     EXPECT_EQ(registry.executeTool("List_Automations", {{"message", "x"}})["count"], 0) << "its own name is no guess";
 }
 
+TEST_F(ToolRegistryTest, ADisabledGuessKeepsTheDisabledNotice) {
+    registry.registerTool("delegate_task", "Delegate", [](const json&) -> json {
+        ADD_FAILURE() << "A disabled tool must not run";
+        return json{};
+    });
+    ASSERT_TRUE(registry.setEnabled("delegate_task", false));
+
+    const json result = registry.executeTool("task", {{"brief", "Read the report"}});
+    EXPECT_EQ(result.at("status"), "error");
+    EXPECT_EQ(result.at("error"), "Tool 'delegate_task' is disabled");
+}
+
 TEST_F(ToolRegistryTest, AConnectorToolStillRunsWithoutItsPrefix) {
     ToolInfo tool;
     tool.name = "mcp_notes_search";

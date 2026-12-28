@@ -180,7 +180,7 @@ std::string signatureOf(const ToolInfo& tool) {
 }  // namespace
 
 std::string ToolRegistry::guessRefusal(const std::string& name, const ToolInfo& guessed, const json& args) const {
-    if (guessed.mcpServer || !args.is_object() || toLower(name) == toLower(guessed.name)) return "";
+    if (!guessed.enabled || guessed.mcpServer || !args.is_object() || toLower(name) == toLower(guessed.name)) return "";
     const auto known = [&](const std::string& key) {
         return std::any_of(guessed.parameters.begin(), guessed.parameters.end(),
                            [&](const ToolParameter& p) { return p.name == key; });
