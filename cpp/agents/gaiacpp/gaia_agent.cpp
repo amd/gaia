@@ -13145,6 +13145,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         const std::string actionRef =
             (action == "click" || action == "type") ? trimBrowseStr(cmd.value("ref", "")) : std::string();
         const std::string actionLabel = !actionRef.empty() ? browserPane_->labelForRef(actionRef) : std::string();
+        const std::string actionContext = !actionRef.empty() ? browserPane_->contextForRef(actionRef) : std::string();
         const std::string actionRole = !actionRef.empty() ? browserPane_->roleForRef(actionRef) : std::string();
         const int actionTextLen =
             (action == "type" && cmd.contains("text") && cmd["text"].is_string())
@@ -13388,13 +13389,14 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 sameUrlLabelClicks.clear();
             }
             if (action == "click" && !beforeUrl.empty() && lastUrl == beforeUrl) {
-                const std::string slot = stripRefGeneration(actionRef);
+                const std::string slot = stripRefGeneration(actionRef) +
+                                         (isDestructiveBrowserLabel(actionLabel) ? "" : "\n" + actionContext);
                 int maxRepeat = 0;
-                if (!slot.empty()) {
+                if (!actionRef.empty()) {
                     maxRepeat = std::max(maxRepeat, ++sameUrlSlotClicks[slot]);
                 }
                 if (!actionLabel.empty()) {
-                    const std::string lowerLbl = detail::lowerAscii(actionLabel);
+                    const std::string lowerLbl = detail::lowerAscii(actionLabel) + "\n" + actionContext;
                     maxRepeat = std::max(maxRepeat, ++sameUrlLabelClicks[lowerLbl]);
                 }
                 if (maxRepeat == 2) {
