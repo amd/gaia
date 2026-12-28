@@ -100,6 +100,22 @@ function Capture({ kind, id, scene }: { kind: 'tests' | 'repairs'; id: string; s
     </figure>;
 }
 
+function CheckResult({ item }: { item: Check }) {
+    const t = useT();
+    // For a regression check, the host counts assertions that *failed*
+    // on the original source. They are not additional passing tests.
+    const baseline = ['regression', 'ui_regression', 'native_regression'].includes(item.suite);
+    return <li>
+        <bdi>{baseline ? t('settings.repair.original') : item.suite}</bdi>
+        {baseline
+            ? item.status === 'passed' && <span>{t('settings.repair.reproduced', { count: item.passed })}</span>
+            : <span>{t('settings.repair.totals', { passed: item.passed, failed: item.failed })}</span>}
+        {item.status !== 'passed' && <bdi className="settings-error">
+            {item.status === 'not_reproduced' ? t('settings.repair.notReproduced') : item.status}
+        </bdi>}
+    </li>;
+}
+
 function Evidence({ checks, scenes, kind, id }: {
     checks?: Check[]; scenes?: Scene[]; kind: 'tests' | 'repairs'; id: string;
 }) {
@@ -108,11 +124,7 @@ function Evidence({ checks, scenes, kind, id }: {
     const scene = scenes?.[index] ?? scenes?.[0];
     return <>
         {!!checks?.length && <ul className="repair-checks">
-            {checks.map(item => <li key={item.suite}>
-                <bdi>{item.suite}</bdi>
-                <span>{t('settings.repair.totals', { passed: item.passed, failed: item.failed })}</span>
-                {item.status !== 'passed' && <bdi className="settings-error">{item.status}</bdi>}
-            </li>)}
+            {checks.map(item => <CheckResult item={item} key={item.suite} />)}
         </ul>}
         {scene && scenes && <div className="repair-scenes">
             <label>

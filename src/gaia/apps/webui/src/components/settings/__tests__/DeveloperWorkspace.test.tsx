@@ -195,6 +195,30 @@ describe('Local repair controls', () => {
         await waitFor(() => expect(button('Run tests')).toBeEnabled());
     });
 
+    it.each(['regression', 'ui_regression', 'native_regression'])('reports %s on the original separately from passing tests', async suite => {
+        data.repairs = [{ ...fix, checks: [
+            { suite: 'pytest', status: 'passed', passed: 55, failed: 0 },
+            { suite, status: 'passed', passed: 1, failed: 0 },
+        ] }];
+        render(<DeveloperWorkspace native />);
+        await panel(/^Fixes/);
+        expect(screen.getByText('Original code')).toBeInTheDocument();
+        expect(screen.getByText('Failures reproduced · 1')).toBeInTheDocument();
+        expect(screen.getByText('55 passed · 0 failed')).toBeInTheDocument();
+        expect(screen.queryByText('1 passed · 0 failed')).not.toBeInTheDocument();
+    });
+
+    it('does not claim a baseline failure if the test also passed before the fix', async () => {
+        data.repairs = [{ ...fix, status: 'failed_checks', checks: [
+            { suite: 'regression', status: 'not_reproduced', passed: 0, failed: 1 },
+        ] }];
+        render(<DeveloperWorkspace native />);
+        await panel(/^Fixes/);
+        expect(screen.getByText('Could not reproduce')).toBeInTheDocument();
+        expect(screen.queryByText('0 passed · 1 failed')).not.toBeInTheDocument();
+        expect(screen.queryByText('Review draft PR')).not.toBeInTheDocument();
+    });
+
     it('distinguishes leftover temporary files from a build failure', async () => {
         data.preview = { fix_id: id, revision, status: 'failed', stage: 'cleanup' };
         render(<DeveloperWorkspace native />);
