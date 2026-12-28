@@ -701,7 +701,9 @@ describe('Chat App Integration', () => {
     });
 
     it('starts a chat with the prompt and tracks its originating composer', () => {
-      expect(appContent).toContain('const startChat = useCallback(async (text: string, origin?: ChatOrigin)');
+      // File Browser can also pass its own selection. The composer still owns its origin.
+      expect(appContent).toMatch(/const startChat = useCallback\(async \(text: string, origin\?: ChatOrigin\b/);
+      expect(appContent).toContain('origin ? undefined : reserveExternalChoices(documents)');
       expect(appContent).toContain('origin.sessionId = session.id');
     });
 

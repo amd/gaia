@@ -664,6 +664,9 @@ describe('a new chat sent several times before it opens', () => {
         mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
             fail = () => reject(new Error('not connected'));
         }));
+        mocked.listDocuments.mockResolvedValue({
+            documents: [{ ...prepareBrowserFile(), id: 'doc-only' }], total: 1, total_size_bytes: 21, total_chunks: 1,
+        });
         const options = {
             draftPermissionMode: recovery === 'after returning' ? 'ask' as const : 'full_access' as const,
             draftPermissionModeChosen: true, draftInternet: false, draftFolder: '/home/me/local',
@@ -773,7 +776,116 @@ describe('a new chat sent several times before it opens', () => {
         fireEvent.click(screen.getByRole('button', { name: /Ask GAIA about these/i }));
     }
 
+    function showInterruptedDocuments(...ids: string[]) {
+        const choices = {
+            draftPermissionMode: 'ask' as const, draftPermissionModeChosen: true, draftInternet: false,
+            draftFolder: null, draftDocumentIds: ids, researchOn: false,
+        };
+        const kept = keepInterrupted({ text: 'Check the figures', privateChat: false, files: [], choices });
+        useChatStore.setState({ unsentDrafts: [kept] });
+        render(<App />);
+        return kept;
+    }
+
+    it('checks a restored draft against the current library and sends only surviving document IDs', async () => {
+        const doc = prepareBrowserFile();
+        const result = { documents: [doc], total: 1, total_size_bytes: 21, total_chunks: 1 };
+        const kept = showInterruptedDocuments('gone', doc.id);
+        await waitFor(() => expect(useChatStore.getState().documents).toEqual([doc]));
+        let finish!: () => void;
+        mocked.listDocuments.mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => resolve(result);
+        }));
+        await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        const restore = screen.getByRole('button', { name: 'Restore draft' });
+        expect(restore).toBeDisabled();
+        expect(interruptedDrafts()).toContainEqual(kept);
+        await act(async () => finish());
+        expect(restore).toBeEnabled();
+        expect(screen.getByText(/no longer in Documents/)).toBeVisible();
+        await userEvent.click(restore);
+        expect(screen.getByLabelText('Message')).toHaveValue(kept.text);
+        expect(screen.getByText(/no longer in Documents/)).toBeVisible();
+        expect(useChatStore.getState().draftDocumentIds).toEqual([doc.id]);
+        expect(interruptedDrafts().find(d => d.saved === kept.saved)?.choices.draftDocumentIds).toEqual([doc.id]);
+        expect(mocked.createSession).not.toHaveBeenCalled();
+        await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(mocked.setInternet).toHaveBeenCalledWith('sess-new-0001', false));
+        expect(mocked.createSession.mock.calls[0][0]).toMatchObject({ document_ids: [doc.id] });
+    });
+
+    it('ignores an older launch reply and never restores over new typing', async () => {
+        const doc = prepareBrowserFile();
+        let launch!: () => void;
+        mocked.listDocuments.mockImplementationOnce(() => new Promise(resolve => {
+            launch = () => resolve({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
+        }));
+        const kept = showInterruptedDocuments(doc.id);
+        await userEvent.click(await screen.findByRole('button', { name: /An earlier message was not sent/ }));
+        const restore = screen.getByRole('button', { name: 'Restore draft' });
+        await waitFor(() => expect(restore).toBeEnabled());
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'Different question' } });
+        await act(async () => launch());
+        expect(restore).toBeDisabled();
+        expect(useChatStore.getState().documents).toEqual([doc]);
+        expect(interruptedDrafts()).toContainEqual(kept);
+        expect(box).toHaveValue('Different question');
+        fireEvent.change(box, { target: { value: '' } });
+        await userEvent.click(restore);
+        expect(useChatStore.getState().draftDocumentIds).toEqual([doc.id]);
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+    });
+
+    it('does not reattach a deleted file when another view publishes an older list', async () => {
+        const doc = prepareBrowserFile();
+        const empty = { documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 };
+        mocked.listDocuments.mockResolvedValue(empty);
+        const kept = showInterruptedDocuments(doc.id);
+        await userEvent.click(await screen.findByRole('button', { name: /An earlier message was not sent/ }));
+        const restore = screen.getByRole('button', { name: 'Restore draft' });
+        await waitFor(() => expect(restore).toBeEnabled());
+        expect(screen.getByText(/no longer in Documents/)).toBeVisible();
+        let fresh!: () => void;
+        mocked.listDocuments.mockImplementationOnce(() => new Promise(resolve => {
+            fresh = () => resolve(empty);
+        }));
+        act(() => useChatStore.getState().setDocuments([doc]));
+        expect(restore).toBeDisabled();
+        expect(interruptedDrafts()).toContainEqual(kept);
+        await act(async () => fresh());
+        await userEvent.click(restore);
+        expect(useChatStore.getState().draftDocumentIds).toEqual([]);
+        expect(screen.getByLabelText('Message')).toHaveValue(kept.text);
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+    });
+
+    it.each(['unavailable', 'incomplete'])('keeps a draft when the library is %s and permits a fresh check', async (reason) => {
+        const kept = showInterruptedDocuments('deleted');
+        await waitFor(() => expect(mocked.listDocuments).toHaveBeenCalled());
+        if (reason === 'unavailable') mocked.listDocuments.mockRejectedValueOnce(new Error('offline'));
+        else mocked.listDocuments.mockResolvedValueOnce({ documents: [], total: 1, total_size_bytes: 21, total_chunks: 1 });
+        await userEvent.click(await screen.findByRole('button', { name: /An earlier message was not sent/ }));
+        const restore = screen.getByRole('button', { name: 'Restore draft' });
+        expect(restore).toBeDisabled();
+        expect(interruptedDrafts()).toContainEqual(kept);
+        expect(screen.getByLabelText('Message')).toHaveValue('');
+        mocked.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
+        await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+        await waitFor(() => expect(restore).toBeEnabled());
+        await userEvent.click(restore);
+        expect(screen.getByLabelText('Message')).toHaveValue(kept.text);
+        expect(useChatStore.getState().draftDocumentIds).toEqual([]);
+        expect(mocked.createSession).not.toHaveBeenCalled();
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+    });
+
     async function returnToOfflineDraft() {
+        const doc = prepareBrowserFile();
+        mocked.listDocuments.mockResolvedValue({
+            documents: [doc, { ...doc, id: 'doc-original', filename: 'original.txt', filepath: '/home/docs/original.txt' }],
+            total: 2, total_size_bytes: 42, total_chunks: 2,
+        });
         const choices = {
             draftPermissionMode: 'workspace' as const, draftPermissionModeChosen: true, draftInternet: false,
             draftFolder: '/home/me/local', draftDocumentIds: ['doc-original'], researchOn: true,
