@@ -10598,6 +10598,11 @@ TEST(GaiaAgentTest, FiguresFromADataFileWithNoProgramAreSentBack) {
     const std::vector<GaiaAgent::CallSeen> totalled = {
         {"file_read", {{"path", "sales.csv"}}, "{\"summary\":\"Computed from all 12 data rows:\"}"}};
     EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("Total revenue was $1,234,500.", totalled));
+    const std::vector<GaiaAgent::CallSeen> analyzed = {{"analyze_data_file", {{"path", "sales.csv"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("Total revenue was $1,234,500.", analyzed)) << "the tool computed it";
+    const std::vector<GaiaAgent::CallSeen> analysisFailed = {
+        {"analyze_data_file", {{"path", "sales.csv"}}, "", false}, {"file_read", {{"path", "sales.csv"}}}};
+    EXPECT_TRUE(GaiaAgent::uncomputedFiguresNote("Total revenue was $1,234,500.", analysisFailed));
     const std::vector<GaiaAgent::CallSeen> readMd = {{"file_read", {{"path", "notes.md"}}}};
     EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is 3 items.", readMd)) << "no data file";
     const std::vector<GaiaAgent::CallSeen> indexedAndQueriedXlsx = {
