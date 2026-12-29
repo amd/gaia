@@ -3352,7 +3352,7 @@ TEST(GaiaAgentTest, SummaryKeepsTheDamageWarningWhenTheModelOmitsIt) {
     cfg.nativeToolCalls = NativeToolCalls::Always;
     GaiaAgent agent(cfg, optionsFor(w));
     const auto file = w.path / "report.pdf";
-    std::ofstream(file, std::ios::binary) << test::pdfWithDamagedPages(3, {2});
+    std::ofstream(file, std::ios::binary) << test::pdfWithDamagedPages(3, {2}, {}, {}, {3});
     {
         testsupport::EnvGuard path("PATH");
         path.set(w.path.string());
@@ -3366,6 +3366,7 @@ TEST(GaiaAgentTest, SummaryKeepsTheDamageWarningWhenTheModelOmitsIt) {
     EXPECT_NE(shown.find("Marker3"), std::string::npos) << result.dump();
     EXPECT_NE(shown.find("This is a partial summary"), std::string::npos) << shown;
     EXPECT_NE(shown.find("Damaged pages that couldn't be read 2."), std::string::npos) << shown;
+    EXPECT_NE(shown.find("Damaged pages that were only partly read 3."), std::string::npos) << shown;
 }
 #endif
 

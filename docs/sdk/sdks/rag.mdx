@@ -104,7 +104,9 @@ inaccurate. To try again after either limit, index a fresh export of the PDF.
 
 A damaged page in a PDF doesn't stop the rest from being indexed.
 `index_document` then returns `damaged_pages` (a list of page numbers) and
-`damaged_pages_note`, a sentence naming them. Other pages keep their numbers. A
+`damaged_pages_note`, a sentence naming them. Other pages keep their numbers.
+When part of a page can still be read, that part is indexed and the page is
+listed in `partly_read_pages` instead; the note names it as only partly read. A
 PDF with a damaged page and no readable text fails with `pdf_status:
 "corrupted"`.
 

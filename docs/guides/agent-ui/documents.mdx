@@ -115,9 +115,12 @@ If a document was moved, renamed or deleted, or another program has it locked,
 GAIA says it can't read it instead of answering from its old text.
 
 If some pages of a PDF are damaged, GAIA reads the others and names the pages it
-couldn't read. On a Mac, or a PC with `pdftotext` installed, such a page may be
-listed as having no text instead. To get those pages too, save a new copy of
-the PDF from a viewer, or get it again from its source.
+couldn't read. When only part of a page can be read, GAIA keeps that part and
+says the page was only partly read, so check that page yourself before you rely
+on a number or a total from it. On a Mac, or a PC with `pdftotext` installed, a
+damaged page may be listed as having no text, or not be named at all. To get
+the missing text, save a new copy of the PDF from a viewer, or get it again from
+its source.
 
 If the PDF reader times out, split the file into smaller PDFs and try again.
 If it stops with an exit code, open the PDF in a viewer, save a new copy

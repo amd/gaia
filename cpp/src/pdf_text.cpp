@@ -96,6 +96,7 @@ public:
     void run() {
         int last = 0;
         do {
+            blockStart_ = pos_;
             last = bits(1);
             const int type = bits(2);
             if (type == 0) stored();
@@ -104,6 +105,11 @@ public:
             else throw std::runtime_error("bad deflate block type");
         } while (!last);
     }
+
+    /// The input stopped where the next block would start, so no block was cut.
+    bool stoppedBetweenBlocks() const { return blockStart_ == n_ && bitcnt_ == 0; }
+    /// The input the last block left unread.
+    size_t pos() const { return pos_; }
 
 private:
     int bits(int need) {
@@ -245,6 +251,7 @@ private:
     const unsigned char* in_;
     size_t n_;
     size_t pos_ = 0;
+    size_t blockStart_ = 0;
     int bitbuf_ = 0;
     int bitcnt_ = 0;
     size_t max_;
@@ -501,53 +508,127 @@ private:
 // ---------------------------------------------------------------------------
 // Stream filters
 
-std::string ascii85(const std::string& in) {
-    std::string out;
-    uint32_t tuple = 0;
+// What a filter knew about the end of its data. Same rule as _decode_filter in src/gaia/rag/pdf_utils.py.
+enum class Ending {
+    Marked,    // it reached the end marker, so nothing is missing
+    Unmarked,  // the data ran out between two pieces, and only the marker is missing
+    Damaged,   // it could not be decoded to its end
+};
+struct Decoded {
+    std::string data;  // what decoded, up to the damage
+    Ending end = Ending::Unmarked;
+};
+
+bool blankFrom(const std::string& in, size_t i) {
+    while (i < in.size() && isWhite(in[i])) ++i;
+    return i >= in.size();
+}
+
+Decoded flate(const std::string& in, size_t maxOut) {
+    Decoded out;
+    if (in.find_first_not_of("\t\n\f\r ") == std::string::npos) return out;
+    out.end = Ending::Damaged;
+    if (in.size() < 2) return out;
+    const auto* p = reinterpret_cast<const unsigned char*>(in.data());
+    const bool zlib = (p[0] & 0x0F) == 8 && ((p[0] << 8) | p[1]) % 31 == 0;
+    const size_t head = zlib ? 2 : 0;
+    Inflater inf(p + head, in.size() - head, maxOut, out.data);
+    try {
+        inf.run();
+    } catch (const std::runtime_error&) {
+        if (inf.stoppedBetweenBlocks()) out.end = Ending::Unmarked;
+        return out;
+    }
+    out.end = Ending::Marked;
+    const size_t sum = head + inf.pos();
+    if (!zlib || sum + 4 > in.size()) return out;
+    // Flipped bits often decode to the end; only the checksum tells. Some writers leave it zero.
+    const uint32_t stored = (uint32_t{p[sum]} << 24) | (p[sum + 1] << 16) | (p[sum + 2] << 8) | p[sum + 3];
+    uint32_t a = 1, b = 0;
+    for (unsigned char c : out.data) {
+        a = (a + c) % 65521;
+        b = (b + a) % 65521;
+    }
+    if (stored != 0 && stored != ((b << 16) | a)) out.end = Ending::Damaged;
+    return out;
+}
+
+Decoded ascii85(const std::string& in) {
+    Decoded out;
+    uint64_t tuple = 0;
     int count = 0;
-    for (size_t i = 0; i < in.size(); ++i) {
+    size_t i = 0;
+    while (i < in.size() && isWhite(in[i])) ++i;
+    if (in.compare(i, 2, "<~") == 0) i += 2;
+    for (; i < in.size(); ++i) {
         const unsigned char c = in[i];
-        if (c == '~') break;
+        if (c == '~') {
+            size_t next = i + 1;
+            while (next < in.size() && isWhite(in[next])) ++next;
+            if (next < in.size() && in[next] == '>') ++next;
+            out.end = blankFrom(in, next) ? Ending::Marked : Ending::Damaged;
+            break;
+        }
         if (isWhite(c)) continue;
         if (c == 'z' && count == 0) {
-            out.append(4, '\0');
+            out.data.append(4, '\0');
             continue;
         }
-        if (c < '!' || c > 'u') throw std::runtime_error("bad ASCII85 data");
+        if (c < '!' || c > 'u') {
+            out.end = Ending::Damaged;
+            break;
+        }
         tuple = tuple * 85 + (c - '!');
         if (++count == 5) {
-            for (int k = 3; k >= 0; --k) out.push_back(static_cast<char>((tuple >> (k * 8)) & 0xFF));
+            if (tuple > 0xFFFFFFFFu) {
+                out.end = Ending::Damaged;
+                return out;
+            }
+            for (int k = 3; k >= 0; --k) out.data.push_back(static_cast<char>((tuple >> (k * 8)) & 0xFF));
             tuple = 0;
             count = 0;
         }
     }
     if (count > 1) {
         for (int k = count; k < 5; ++k) tuple = tuple * 85 + 84;
-        for (int k = 0; k < count - 1; ++k) out.push_back(static_cast<char>((tuple >> ((3 - k) * 8)) & 0xFF));
+        if (tuple > 0xFFFFFFFFu) {
+            out.end = Ending::Damaged;
+            return out;
+        }
+        for (int k = 0; k < count - 1; ++k) {
+            out.data.push_back(static_cast<char>((tuple >> ((3 - k) * 8)) & 0xFF));
+        }
     }
     return out;
 }
 
-std::string asciiHex(const std::string& in) {
-    std::string out;
+Decoded asciiHex(const std::string& in) {
+    Decoded out;
     int hi = -1;
-    for (unsigned char c : in) {
-        if (c == '>') break;
+    for (size_t i = 0; i < in.size(); ++i) {
+        const unsigned char c = in[i];
+        if (c == '>') {
+            if (out.end != Ending::Damaged) out.end = blankFrom(in, i + 1) ? Ending::Marked : Ending::Damaged;
+            break;
+        }
         const int v = hexVal(c);
-        if (v < 0) continue;
+        if (v < 0) {
+            if (!isWhite(c)) out.end = Ending::Damaged;
+            continue;
+        }
         if (hi < 0) {
             hi = v;
         } else {
-            out.push_back(static_cast<char>(hi * 16 + v));
+            out.data.push_back(static_cast<char>(hi * 16 + v));
             hi = -1;
         }
     }
-    if (hi >= 0) out.push_back(static_cast<char>(hi * 16));
+    if (hi >= 0) out.data.push_back(static_cast<char>(hi * 16));
     return out;
 }
 
-std::string lzw(const std::string& in, bool early, size_t maxOut) {
-    std::string out;
+Decoded lzw(const std::string& in, bool early, size_t maxOut) {
+    Decoded out;
     std::vector<std::string> table;
     auto reset = [&] {
         table.assign(258, std::string());
@@ -573,17 +654,24 @@ std::string lzw(const std::string& in, bool early, size_t maxOut) {
             prev.clear();
             continue;
         }
-        if (code == 257) break;
+        if (code == 257) {
+            out.end = Ending::Marked;
+            break;
+        }
         std::string entry;
         if (code < table.size()) {
             entry = table[code];
         } else if (code == table.size() && !prev.empty()) {
             entry = prev + prev[0];
         } else {
-            throw std::runtime_error("bad LZW data");
+            out.end = Ending::Damaged;
+            break;
         }
-        out += entry;
-        if (out.size() > maxOut) throw std::runtime_error("decompressed data is too large");
+        if (out.data.size() + entry.size() > maxOut) {
+            out.end = Ending::Damaged;
+            break;
+        }
+        out.data += entry;
         if (!prev.empty() && table.size() < 4096) table.push_back(prev + entry[0]);
         prev = entry;
         const size_t next = table.size() + (early ? 1 : 0);
@@ -594,17 +682,25 @@ std::string lzw(const std::string& in, bool early, size_t maxOut) {
     return out;
 }
 
-std::string runLength(const std::string& in) {
-    std::string out;
+Decoded runLength(const std::string& in) {
+    Decoded out;
     size_t i = 0;
     while (i < in.size()) {
-        const int len = static_cast<unsigned char>(in[i++]);
-        if (len == 128) break;
+        const size_t len = static_cast<unsigned char>(in[i++]);
+        if (len == 128) {
+            out.end = Ending::Marked;
+            break;
+        }
+        if (i + (len < 128 ? len + 1 : 1) > in.size()) {
+            out.end = blankFrom(in, i - 1) ? Ending::Unmarked : Ending::Damaged;
+            if (len < 128) out.data.append(in, i, std::string::npos);
+            break;
+        }
         if (len < 128) {
-            out.append(in, i, len + 1);
+            out.data.append(in, i, len + 1);
             i += len + 1;
-        } else if (i < in.size()) {
-            out.append(257 - len, in[i++]);
+        } else {
+            out.data.append(257 - len, in[i++]);
         }
     }
     return out;
@@ -649,6 +745,9 @@ int intOf(const Obj* o, int fallback) { return o && o->isNum() ? toInt(o->num) :
 // ---------------------------------------------------------------------------
 // The document
 
+constexpr size_t kZeroedTail = 16;
+constexpr size_t kMinStreamLimit = 64u * 1024u * 1024u;
+
 class Document {
 public:
     Document(const std::string& d, size_t maxBytes) : d_(d), max_(maxBytes) {
@@ -676,9 +775,14 @@ public:
 
     const Obj* trailerGet(const char* key) const { return trailer_.get(key); }
 
-    std::string streamData(const Obj& stream) {
+    // The stream's data, as far as it decodes. Sets @p cut when some of it is lost.
+    std::string streamData(const Obj& stream, bool* cut = nullptr) {
         if (stream.t != Obj::T::Stream) return std::string();
-        std::string data = rawStream(stream);
+        bool whole = true;
+        std::string data = rawStream(stream, whole);
+        // A run of zeros at the end was never saved to the disk.
+        const size_t used = data.find_last_not_of('\0');
+        if (data.size() - (used == std::string::npos ? 0 : used + 1) >= kZeroedTail) whole = false;
         Obj filters = resolve(stream.get("Filter") ? *stream.get("Filter") : Obj());
         Obj parms = resolve(stream.get("DecodeParms") ? *stream.get("DecodeParms") : Obj());
         std::vector<Obj> fl, pa;
@@ -691,29 +795,29 @@ public:
                 pa.push_back(parms.t == Obj::T::Arr && i < parms.arr->size() ? resolve((*parms.arr)[i]) : Obj());
             }
         }
+        // The text limit can be far below what one large drawing decodes to.
+        const size_t limit = std::max(max_, kMinStreamLimit);
         for (size_t i = 0; i < fl.size(); ++i) {
             const std::string f = resolve(fl[i]).s;
+            Decoded out;
             if (f == "FlateDecode" || f == "Fl") {
-                std::string out;
-                try {
-                    out = inflate(data, max_);
-                } catch (const std::runtime_error&) {
-                    // A truncated stream still yields the text before the break.
-                    out = partialInflate(data);
-                }
-                data = std::move(out);
+                out = flate(data, limit);
             } else if (f == "LZWDecode" || f == "LZW") {
-                const Obj* ec = pa[i].get("EarlyChange");
-                data = lzw(data, intOf(ec, 1) != 0, max_);
+                out = lzw(data, intOf(pa[i].get("EarlyChange"), 1) != 0, limit);
             } else if (f == "ASCII85Decode" || f == "A85") {
-                data = ascii85(data);
+                out = ascii85(data);
             } else if (f == "ASCIIHexDecode" || f == "AHx") {
-                data = asciiHex(data);
+                out = asciiHex(data);
             } else if (f == "RunLengthDecode" || f == "RL") {
-                data = runLength(data);
+                out = runLength(data);
+            } else if (f == "Crypt") {
+                out.data = data;  // only encrypted files, refused earlier, change data here
             } else {
-                return std::string();  // an image codec: no text inside
+                out.end = Ending::Damaged;  // an image codec: no text inside
             }
+            data = std::move(out.data);
+            // Data that reached its own end marker is whole, even if what followed it was cut off.
+            if (out.end != Ending::Unmarked) whole = out.end == Ending::Marked;
             if ((f == "FlateDecode" || f == "Fl" || f == "LZWDecode" || f == "LZW") && pa[i].dict) {
                 const int predictor = intOf(pa[i].get("Predictor"), 1);
                 if (predictor >= 10) {
@@ -722,6 +826,7 @@ public:
                 }
             }
         }
+        if (cut && !whole) *cut = true;
         return data;
     }
 
@@ -732,20 +837,6 @@ private:
         int container = 0;
         int index = 0;
     };
-
-    std::string partialInflate(const std::string& data) const {
-        std::string out;
-        if (data.size() < 2) return out;
-        const auto* p = reinterpret_cast<const unsigned char*>(data.data());
-        const bool zlib = (p[0] & 0x0F) == 8 && ((p[0] << 8) | p[1]) % 31 == 0;
-        Inflater inf(p + (zlib ? 2 : 0), data.size() - (zlib ? 2 : 0), max_, out);
-        try {
-            inf.run();
-        } catch (const std::runtime_error&) {
-            // Keep what decoded before the damage.
-        }
-        return out;
-    }
 
     bool rootOk() {
         const Obj* root = trailer_.get("Root");
@@ -822,7 +913,9 @@ private:
         if (s.t != Obj::T::Stream || !s.get("Type") || !s.get("Type")->isName("XRef")) {
             throw std::runtime_error("bad xref stream");
         }
-        const std::string data = streamData(s);
+        bool cut = false;
+        const std::string data = streamData(s, &cut);
+        if (cut) throw std::runtime_error("damaged xref stream");
         const Obj w = resolve(s.get("W") ? *s.get("W") : Obj());
         if (w.t != Obj::T::Arr || w.arr->size() < 3) throw std::runtime_error("bad xref stream widths");
         int widths[3];
@@ -949,7 +1042,8 @@ private:
         return o;
     }
 
-    std::string rawStream(const Obj& s) {
+    // Clears @p whole when the file ends before the stream does.
+    std::string rawStream(const Obj& s, bool& whole) {
         const size_t start = s.streamPos;
         size_t len = std::string::npos;
         if (const Obj* l = s.get("Length")) {
@@ -969,6 +1063,7 @@ private:
         if (len == std::string::npos || start + len > d_.size() || !endsAt(start + len)) {
             const size_t e = d_.find("endstream", start);
             if (e == std::string::npos) {
+                whole = len != std::string::npos && start + len <= d_.size();
                 len = d_.size() - start;
             } else {
                 size_t end = e;
@@ -1011,8 +1106,8 @@ private:
         } else {
             const Obj stm = object(e->second.container);
             if (stm.t != Obj::T::Stream) throw std::runtime_error("bad object stream");
-            auto& data = objStmData_[e->second.container];
-            if (data.empty()) data = streamData(stm);
+            auto& [data, cut] = objStmData_[e->second.container];
+            if (data.empty()) data = streamData(stm, &cut);
             const int first = intOf(stm.get("First"), 0);
             Lexer lx(data, 0);
             const int n = intOf(stm.get("N"), 0);
@@ -1025,7 +1120,10 @@ private:
                     break;
                 }
             }
-            if (offset == std::string::npos || offset >= data.size()) return Obj();
+            if (offset == std::string::npos || offset >= data.size()) {
+                if (cut) throw std::runtime_error("the part of the file that describes it is damaged");
+                return Obj();
+            }
             Lexer at(data, offset);
             o = at.object(true);
         }
@@ -1038,7 +1136,11 @@ private:
     std::map<int, Entry> xref_;
     Obj trailer_;
     std::unordered_map<int, Obj> cache_;
-    std::unordered_map<int, std::string> objStmData_;
+    struct ObjStm {
+        std::string data;
+        bool cut = false;
+    };
+    std::unordered_map<int, ObjStm> objStmData_;
     std::set<int> resolving_;
 };
 
@@ -1163,6 +1265,7 @@ struct Font {
     double widthScale = 0.001;                     // Type 3 fonts carry their own matrix
     bool symbolic = false;
     int standard = -1;  // index into kStandardWidths for a standard font listing no widths
+    bool cut = false;   // some of its character map is lost, so its text may be too
 };
 
 // Which standard font metrics fit @p baseFont: -2 for Courier, -1 for none.
@@ -1289,40 +1392,74 @@ class PageReader {
 public:
     PageReader(Document& doc, size_t maxBytes) : doc_(doc), max_(maxBytes) {}
 
+    // What can be read of the page. lost() then says why some of it may be missing.
     std::string read(const Obj& page, const Obj& resources) {
         glyphs_.clear();
+        lost_.clear();
         formRuns_ = 0;
         activeForms_.clear();  // a damaged page can end inside a form
-        const Obj* source = page.get("Contents");
-        const Obj contents = doc_.resolve(source ? *source : Obj());
-        if (source && source->t != Obj::T::Null && contents.t != Obj::T::Stream && contents.t != Obj::T::Arr) {
-            throw std::runtime_error("its content is missing");
+        try {
+            const std::string data = pageContent(page);
+            State st;
+            run(data, resources, st, 0);
+        } catch (const PdfTextTooLong&) {
+            throw;
+        } catch (const std::runtime_error& e) {
+            lose(e.what());
         }
-        std::string data;
-        if (contents.t == Obj::T::Stream) {
-            data = doc_.streamData(contents);
-        } else if (contents.t == Obj::T::Arr) {
-            // Same rule as check_page_content in src/gaia/rag/pdf_utils.py.
-            bool missing = false, found = false;
-            for (const Obj& part : *contents.arr) {
-                const Obj piece = doc_.resolve(part);
-                if (piece.t == Obj::T::Null) {  // an absent part: the others still hold text
-                    missing = missing || part.t == Obj::T::Ref;
-                    continue;
-                }
-                if (piece.t != Obj::T::Stream) throw std::runtime_error("part of its content is not page content");
-                found = true;
-                data += doc_.streamData(piece);
-                data += '\n';
-            }
-            if (missing && !found) throw std::runtime_error("its content is missing");
-        }
-        State st;
-        run(data, resources, st, 0);
         return layout();
     }
 
+    /// Why the page last read may miss some of its text; empty when all of it was read.
+    const std::string& lost() const { return lost_; }
+
 private:
+    void lose(const std::string& why) {
+        if (lost_.empty()) lost_ = why;
+    }
+
+    std::string contentData(const Obj& stream) {
+        bool cut = false;
+        std::string data = doc_.streamData(stream, &cut);
+        if (cut) lose("some of its content can't be decoded");
+        return data;
+    }
+
+    // Same rule as check_page_content in src/gaia/rag/pdf_utils.py.
+    std::string pageContent(const Obj& page) {
+        const Obj* source = page.get("Contents");
+        const Obj contents = doc_.resolve(source ? *source : Obj());
+        if (contents.t == Obj::T::Stream) return contentData(contents);
+        if (contents.t != Obj::T::Arr) {
+            if (source && source->t != Obj::T::Null) lose("its content is missing");
+            return std::string();
+        }
+        std::string data;
+        bool missing = false, found = false;
+        for (const Obj& part : *contents.arr) {
+            Obj piece;
+            try {
+                piece = doc_.resolve(part);
+            } catch (const std::runtime_error& e) {
+                lose(e.what());
+                continue;
+            }
+            if (piece.t == Obj::T::Null) {  // an absent part: the others still hold text
+                missing = missing || part.t == Obj::T::Ref;
+                continue;
+            }
+            if (piece.t != Obj::T::Stream) {
+                lose("part of its content is not page content");
+                continue;
+            }
+            found = true;
+            data += contentData(piece);
+            data += '\n';
+        }
+        if (missing && !found) lose("its content is missing");
+        return data;
+    }
+
     struct State {
         Matrix ctm = kIdentity;
         double tc = 0, tw = 0, th = 1, tl = 0, ts = 0, fs = 0;
@@ -1345,7 +1482,7 @@ private:
             font->codeBytes = 2;
             if (enc.t == Obj::T::Stream) {
                 Font cmap;
-                parseCMap(doc_.streamData(enc), cmap);
+                parseCMap(doc_.streamData(enc, &font->cut), cmap);
                 font->codeBytes = cmap.codeBytes;
             }
             const Obj desc = doc_.resolve(fd.get("DescendantFonts") ? *fd.get("DescendantFonts") : Obj());
@@ -1430,7 +1567,7 @@ private:
         if (tu.t == Obj::T::Stream) {
             Font cmap;
             cmap.codeBytes = font->codeBytes;
-            parseCMap(doc_.streamData(tu), cmap);
+            parseCMap(doc_.streamData(tu, &font->cut), cmap);
             font->toUnicode = std::move(cmap.toUnicode);
             font->hasToUnicode = !font->toUnicode.empty();
         }
@@ -1444,6 +1581,7 @@ private:
             st.font = fallback;
         }
         const Font& f = *st.font;
+        if (f.cut && !bytes.empty()) lose("the character map of a font it uses is damaged");
         const int nb = f.codeBytes;
         for (size_t i = 0; i + nb <= bytes.size(); i += nb) {
             uint32_t code = 0;
@@ -1590,7 +1728,7 @@ private:
                         }
                         const Obj res = doc_.resolve(x.get("Resources") ? *x.get("Resources") : Obj());
                         if (ref->t == Obj::T::Ref) activeForms_.insert(ref->ref);
-                        run(doc_.streamData(x), res.dict ? res : resources, inner, depth + 1);
+                        run(contentData(x), res.dict ? res : resources, inner, depth + 1);
                         if (ref->t == Obj::T::Ref) activeForms_.erase(ref->ref);
                     }
                 }
@@ -1749,6 +1887,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<Font>> fontCache_;
     std::set<int> activeForms_;
     size_t formRuns_ = 0;
+    std::string lost_;
 };
 
 struct PageNode {
@@ -1845,7 +1984,8 @@ std::string inflateRaw(const std::string& data, size_t maxBytes) {
     return out;
 }
 
-std::string pdfText(const std::string& bytes, size_t maxBytes, std::vector<int>* damaged) {
+std::string pdfText(const std::string& bytes, size_t maxBytes, std::vector<int>* damaged,
+                    std::vector<int>* partlyRead) {
     Document doc(bytes, maxBytes);
     const Obj catalog = doc.resolve(*doc.trailerGet("Root"));
     const Obj root = doc.resolve(*catalog.get("Pages"));
@@ -1860,7 +2000,14 @@ std::string pdfText(const std::string& bytes, size_t maxBytes, std::vector<int>*
     for (size_t i = 0; i < pages.size(); ++i) {
         try {
             if (!pages[i].damage.empty()) throw std::runtime_error(pages[i].damage);
-            out += reader.read(pages[i].node, pages[i].resources);
+            const std::string text = reader.read(pages[i].node, pages[i].resources);
+            if (!reader.lost().empty()) {
+                if (!damaged || text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                    throw std::runtime_error(reader.lost());
+                }
+                (partlyRead ? partlyRead : damaged)->push_back(static_cast<int>(i + 1));
+            }
+            out += text;
         } catch (const PdfTextTooLong&) {
             throw;
         } catch (const std::runtime_error& e) {
@@ -1889,9 +2036,15 @@ std::string pageRanges(const std::vector<int>& pages) {
     return out;
 }
 
-std::string damagedPagesText(const std::vector<int>& pages) {
-    return (pages.size() == 1 ? "page " : "pages ") + pageRanges(pages) +
-           (pages.size() == 1 ? " is" : " are") + " damaged and couldn't be read";
+std::string damagedPagesText(const std::vector<int>& pages, const std::vector<int>& partlyRead) {
+    const auto named = [](const std::vector<int>& list, const char* what) {
+        if (list.empty()) return std::string();
+        const bool one = list.size() == 1;
+        return (one ? "page " : "pages ") + pageRanges(list) + (one ? " is" : " are") + " damaged and " + what;
+    };
+    const std::string unread = named(pages, "couldn't be read");
+    const std::string partly = named(partlyRead, "only partly read");
+    return unread + (unread.empty() || partly.empty() ? "" : ", and ") + partly;
 }
 
 }  // namespace gaia::detail

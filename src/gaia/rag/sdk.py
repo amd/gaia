@@ -1377,7 +1377,13 @@ class RAGSDK:
         pages = metadata.get("damaged_pages")
         if pages:
             stats["damaged_pages"] = pages
-            stats["damaged_pages_note"] = damaged_pages_note(pages)
+        partly_read = metadata.get("partly_read_pages")
+        if partly_read:
+            stats["partly_read_pages"] = partly_read
+        if pages or partly_read:
+            stats["damaged_pages_note"] = damaged_pages_note(
+                pages or [], partly_read or []
+            )
 
     @staticmethod
     def _waiting_for_images(metadata: Dict[str, Any]) -> bool:
@@ -1436,7 +1442,8 @@ class RAGSDK:
             for page in reader.pages:
                 _beat()
                 try:
-                    check_page_content(page)
+                    if check_page_content(page):
+                        return True
                 except Exception as exc:  # pylint: disable=broad-except
                     # A PDF library can report several errors for a missing stream.
                     if _stop_behind(exc) is not None or isinstance(exc, MemoryError):
@@ -2431,6 +2438,8 @@ class RAGSDK:
             - page_warnings: dict[int, str], why each degraded page is listed
             - damaged_pages: list[int], the degraded pages whose text could not
               be read at all; present only when there are any
+            - partly_read_pages: list[int], the degraded pages that lost some of
+              their text; present only when there are any
 
         Raises:
             EncryptedPDFError: PDF needs a password to open.
@@ -2556,6 +2565,7 @@ class RAGSDK:
             unavailable = self._vision_unavailable(vlm_available)
             degraded_pages = []
             damaged_pages = []
+            partly_read_pages = []
             page_warnings = {}
             table_header = None
             attempts = _VisionAttempts(
@@ -2578,8 +2588,20 @@ class RAGSDK:
                 # Step 1: Extract text with pypdf
                 text_warning = None
                 try:
-                    check_page_content(page)
-                    pypdf_text = normalize_arabic_pdf_text(extract_pdf_page_text(page))
+                    damage = check_page_content(page)
+                    fonts_used: set = set()
+                    pypdf_text = normalize_arabic_pdf_text(
+                        extract_pdf_page_text(page, fonts_used)
+                    )
+                    lost = damage.lost_text(fonts_used)
+                    if lost and not pypdf_text.strip():
+                        raise ValueError(lost)
+                    if lost:
+                        text_warning = (
+                            f"page {i} is damaged, only part was read: {lost}"
+                        )
+                        self.log.warning("%s: %s", file_name, text_warning)
+                        partly_read_pages.append(i)
                 except LimitReachedError:
                     raise
                 except MemoryError:
@@ -2790,6 +2812,8 @@ class RAGSDK:
                 metadata["page_warnings"] = page_warnings
                 if damaged_pages:
                     metadata["damaged_pages"] = damaged_pages
+                if partly_read_pages:
+                    metadata["partly_read_pages"] = partly_read_pages
                 self.log.warning(
                     "%s: %d of %d page(s) may be incomplete: %s",
                     file_name,
@@ -4085,6 +4109,8 @@ These positions indicate where to split the text."""
                 metadata["page_warnings"] = pdf_metadata.get("page_warnings", {})
             if pdf_metadata.get("damaged_pages"):
                 metadata["damaged_pages"] = pdf_metadata["damaged_pages"]
+            if pdf_metadata.get("partly_read_pages"):
+                metadata["partly_read_pages"] = pdf_metadata["partly_read_pages"]
             return text, metadata
 
         # PowerPoint files

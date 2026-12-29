@@ -5,6 +5,7 @@
 
 import re
 import unicodedata
+from typing import Optional, Set
 
 # Arabic Presentation Forms-A and -B: per-position glyph codes many PDF writers
 # (Word, Chrome) emit instead of base letters. Chrome also reports some kanji
@@ -34,13 +35,18 @@ _SHOW_TEXT_OPERATORS = (b"Tj", b"TJ", b"'", b'"')
 _SAME_LINE_PT = 2.0
 
 
-def extract_pdf_page_text(page) -> str:
-    """A pypdf page's text, with right-to-left lines put in reading order."""
+def extract_pdf_page_text(page, fonts_used: Optional[Set[str]] = None) -> str:
+    """A pypdf page's text, with right-to-left lines put in reading order.
+
+    The names of the fonts it selects are added to *fonts_used*.
+    """
     pieces = []
     starts = []
     in_show = [False]
 
-    def before_operator(operator, _operands, cm, tm):
+    def before_operator(operator, operands, cm, tm):
+        if operator == b"Tf" and operands and fonts_used is not None:
+            fonts_used.add(str(operands[0]))
         in_show[0] = operator in _SHOW_TEXT_OPERATORS
         if in_show[0]:
             starts.append(_device_position(cm, tm))
