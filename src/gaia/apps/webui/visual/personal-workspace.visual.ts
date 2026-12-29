@@ -2123,7 +2123,7 @@ test('move a due reminder to tomorrow, undo and edit it with a keyboard', async 
 });
 
 test('review a changed chat without ending the watch, then undo', async ({ page }) => {
-    const chats = [{ ...chat(0, 'Quotes'), message_count: 12 }];
+    const chats = [{ ...chat(0, 'Quotes'), message_count: 12, unread: true }];
     const watch = { id: chats[0].id, kind: 'chat' as const, note: 'Has anyone replied?', due: null,
         seen: '10/', paused: false, shelved: true };
     const app = await desktop(page, { chats, desk: { ...empty(), watches: [watch] } });
@@ -2161,7 +2161,7 @@ test('a fast Done after opening a reminder still lets you undo when the choice s
 
 test('reviewing a project shows every changed source, holds them through save and restores both on undo', async ({ page }) => {
     const hold = gate();
-    const chats = [{ ...chat(0, 'April revenue'), message_count: 4 }, { ...chat(1, 'New hires'), message_count: 8 }];
+    const chats = [{ ...chat(0, 'April revenue'), message_count: 4, unread: true }, { ...chat(1, 'New hires'), message_count: 8, unread: true }];
     const project = { id: 'planning', name: 'Quarterly plan', notes: '', next_step: '', updated: NOW.valueOf(), archived: false,
         links: chats.map(c => ({ kind: 'chat' as const, id: c.id, message_id: null })) };
     const watch = { id: project.id, kind: 'project' as const, note: 'Update the slides', due: null,
@@ -2683,7 +2683,7 @@ test('a new project cannot save a missing selection and keeps the name after rem
 
 test('adding from a file card waits for verification and keeps earlier project updates unread', async ({ page }) => {
     const bill = file('today', 'Balance.csv', 'Finance');
-    const chatA = { ...chat(0, 'Team numbers'), message_count: 8 };
+    const chatA = { ...chat(0, 'Team numbers'), message_count: 8, unread: true };
     const project = { id: 'report', name: 'Quarterly review', notes: '', next_step: '', updated: NOW.valueOf(),
         archived: false, links: [{ kind: 'chat' as const, id: chatA.id, message_id: null }] };
     const watch = { id: project.id, kind: 'project' as const, note: '', due: null, seen: JSON.stringify(['4/']),

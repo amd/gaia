@@ -13992,10 +13992,14 @@ for (const locale of ['en', 'de', 'ar'] as const) {
 }
 
 for (const locale of ['en', 'ar'] as const) {
-    for (const width of [900, 1000, 1200]) {
-        test(`no menu in a chat opens behind the sidebar or a panel (${locale}, ${width}px)`, async ({ page }) => {
+    for (const [width, pane] of [[390, false], [900, false], [1000, false], [1200, false], [900, true], [1000, true]] as const) {
+        test(`no menu in a chat opens behind the sidebar or a panel (${locale}, ${width}px${pane ? ', browser open' : ''})`, async ({ page }) => {
             await page.setViewportSize({ width, height: 640 });
-            await open(page, `#${ANSWER_SESSION}`, locale, RUN_MODE_STATES[0].before);
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await RUN_MODE_STATES[0].before(p);
+                if (pane) await withBrowserPane(p);
+            });
+            if (pane) await expect(page.locator('.browser-pane')).toBeVisible();
             await expect(page.locator('.run-mode-chip-wrap')).toBeVisible();
             const covered: string[] = [];
             const buttons = page.locator('.main-content button[aria-haspopup]:visible');
@@ -14025,6 +14029,20 @@ for (const locale of ['en', 'ar'] as const) {
         });
     }
 }
+
+test('an open menu stays in the window when the message box grows', async ({ page }) => {
+    await page.setViewportSize({ width: 760, height: 560 });
+    await open(page, '', 'en');
+    await page.locator('.composer-add').click();
+    const menu = page.locator('.add-menu');
+    await expect(menu).toBeVisible();
+    await page.getByLabel('Message', { exact: true }).fill('A long line that wraps. '.repeat(24));
+    await expect(menu).toBeVisible();
+    await expect.poll(() => menu.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= window.innerHeight;
+    })).toBe(true);
+});
 
 for (const locale of ['en', 'ar'] as const) {
     test(`document tabs show no scrollbar, fade where more tabs wait, and move with the wheel (${locale})`, async ({ page }) => {

@@ -284,7 +284,7 @@
 
 .composer-status .composer-chip-label { flex-shrink: 0; max-width: 100%; }
 
-.composer-options { width: min(268px, 100vw - 32px); min-width: 0; }
+.composer-options { width: min(268px, var(--popover-span, calc(100vw - 32px))); min-width: 0; }
 .composer-options .popover-item { align-items: center; gap: 10px; padding-block: 10px; }
 .composer-options svg { flex: none; color: var(--text-secondary); }
 /* Keep the choices still so the next click can land as soon as the menu opens. */
@@ -326,7 +326,7 @@
 .composer-add svg { transition: transform var(--duration) var(--ease); }
 .composer-add.is-open svg { transform: rotate(45deg); }
 
-.add-menu { min-width: min(320px, calc(100vw - 32px)); }
+.add-menu { min-width: min(320px, var(--popover-span, calc(100vw - 32px))); }
 
 .add-menu .popover-item { gap: 10px; }
 

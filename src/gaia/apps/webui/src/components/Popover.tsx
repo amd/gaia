@@ -32,7 +32,8 @@ function clippingBox(el: HTMLElement): DOMRect | null {
 function visibleSpan(el: HTMLElement): [number, number] {
     let left = 0;
     let right = window.innerWidth;
-    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    // A box that clips but isn't positioned doesn't clip the panel, so start at the one it hangs from.
+    for (let p = el.offsetParent as HTMLElement | null; p && p !== document.body; p = p.parentElement) {
         const style = getComputedStyle(p);
         if (style.overflowX !== 'visible') {
             const box = p.getBoundingClientRect();
@@ -49,6 +50,7 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
     const ref = useRef<HTMLDivElement>(null);
     const [side, setSide] = useState(placement);
     const [room, setRoom] = useState<number | null>(null);
+    const [span, setSpan] = useState<number | null>(null);
     const [shift, setShift] = useState(0);
 
     // Flip when the preferred side can't hold the menu, and cap it to the room it has.
@@ -75,15 +77,12 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
             const naturalLeft = parent.getBoundingClientRect().left + parent.clientLeft - parent.scrollLeft + el.offsetLeft;
             // Keep the box inside the gutter; one too wide for it keeps its inline start.
             const width = el.offsetWidth;
-            let [from, to] = visibleSpan(el);
-            // Nothing to gain from a column narrower than the panel: the window decides.
-            if (to - from < width) [from, to] = [0, window.innerWidth];
-            const gap = Math.min(EDGE_GAP, (to - from - width) / 2);
-            const usable = window.innerWidth - 2 * EDGE_GAP;
+            const [from, to] = visibleSpan(el);
+            setSpan(Math.max(0, Math.floor(to - from - 32)));
             const rtl = getComputedStyle(el).direction === 'rtl';
-            const left = width > usable
-                ? (rtl ? window.innerWidth - EDGE_GAP - width : EDGE_GAP)
-                : Math.min(Math.max(naturalLeft, from + gap), to - gap - width);
+            const left = width > to - from - 2 * EDGE_GAP
+                ? (rtl ? to - EDGE_GAP - width : from + EDGE_GAP)
+                : Math.min(Math.max(naturalLeft, from + EDGE_GAP), to - EDGE_GAP - width);
             setShift(left - naturalLeft);
         };
         place();
@@ -96,7 +95,19 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
             if (target) sized?.observe(target);
         }
         window.addEventListener('resize', place);
+        // A growing message box or an arriving notice moves the anchor without resizing anything above.
+        let at = '';
+        let frame = 0;
+        const follow = () => {
+            const box = anchor.current?.getBoundingClientRect();
+            const now = `${box?.left},${box?.top}`;
+            if (at && now !== at) place();
+            at = now;
+            frame = requestAnimationFrame(follow);
+        };
+        frame = requestAnimationFrame(follow);
         return () => {
+            cancelAnimationFrame(frame);
             observer.disconnect();
             sized?.disconnect();
             window.removeEventListener('resize', place);
@@ -136,6 +147,7 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
             className={`popover popover-${side} popover-${align}${className ? ` ${className}` : ''}`}
             style={{
                 ...(room === null ? {} : { '--popover-room': `${room}px` }),
+                ...(span === null ? {} : { '--popover-span': `${span}px` }),
                 // popoverIn animates transform, so keep placement on a separate property.
                 ...(shift ? { translate: `${shift}px` } : {}),
             } as CSSProperties}

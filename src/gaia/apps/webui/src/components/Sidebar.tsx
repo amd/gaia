@@ -898,6 +898,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                         <input
                             ref={searchRef}
                             type="search"
+                            maxLength={200}
                             value={query}
                             onChange={(e) => {
                                 setQuery(e.target.value);
