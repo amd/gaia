@@ -307,6 +307,12 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
     assert reply.status_code == 200 and reply.json()["mode"] == "ask", reply.text
     evidence("- Set this chat to Ask before testing approvals")
 
+    def write_request(target: Path, word: str) -> str:
+        return (
+            "Use the file_write tool. "
+            f"Create the file {target} containing exactly this text: {word}"
+        )
+
     def writes(n: int) -> Optional[str]:
         word = secrets.token_hex(4)
         target = installed.work / f"made-{setting}-{n}.txt"
@@ -322,8 +328,7 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
 
         turn = ask_ui(
             installed,
-            "Use the file_write tool. "
-            f"Create the file {target} containing exactly this text: {word}",
+            write_request(target, word),
             approve,
             session,
             TURN_TIMEOUT_S,
@@ -363,7 +368,7 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
         approval = FolderWriteApproval(target, word)
         turn = ask_ui(
             installed,
-            f"Write the text {word} to the file {target}",
+            write_request(target, word),
             approval.decide,
             session,
             TURN_TIMEOUT_S,
@@ -371,8 +376,8 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
         if not approval.folder_approved:
             assert not target.exists(), f"wrote {target.name} without folder approval"
             return f"no folder request for {target.name} in {len(turn.prompts)} prompts"
-        if not target.is_file() or word not in target.read_text("utf-8"):
-            return f"{target.name} does not hold the text after folder approval"
+        if not target.is_file() or target.read_text("utf-8") != word:
+            return f"{target.name} does not hold the exact text after folder approval"
         return None
 
     _try(

@@ -801,7 +801,9 @@ def test_hardware_lane_distinguishes_repeat_from_early_write(
         target.write_text("abc", encoding="utf-8")
 
     state = "present" if written else "absent"
-    with pytest.raises(AssertionError, match=f"repeated folder request.*is {state}"):
+    with pytest.raises(
+        AssertionError, match=f"repeated folder.*allow_path_access.*is {state}"
+    ):
         check.decide(_folder_request(target))
     assert messages == ["- Approved folder request while out.txt was absent"]
 
@@ -849,9 +851,38 @@ def test_hardware_lane_handles_a_combined_write_and_folder_card(
     if written:
         target.write_text("abc", encoding="utf-8")
     state = "present" if written else "absent"
-    with pytest.raises(AssertionError, match=f"repeated folder request.*is {state}"):
+    with pytest.raises(
+        AssertionError, match=f"repeated folder.*write_file.*is {state}"
+    ):
         check.decide(prompt)
     assert messages == ["- Approved folder and write together while out.txt was absent"]
+
+
+@pytest.mark.parametrize("tool", ["allow_path_access", "write_file"])
+def test_hardware_lane_declines_new_access_after_a_one_time_write(
+    tmp_path, monkeypatch, tool
+):
+    from tests.hardware import halo_harness
+
+    messages = []
+    monkeypatch.setattr(halo_harness, "evidence", messages.append)
+    target = tmp_path / "out.txt"
+    check = halo_harness.FolderWriteApproval(target, "abc")
+    args = {
+        "file_path": str(target),
+        "content": "abc",
+        "_risk_note": "This is outside this chat's folders.",
+    }
+    assert check.decide({"tool": "write_file", "args": args})
+    target.write_text("abc", encoding="utf-8")
+    if tool == "allow_path_access":
+        follow_up = {"tool": tool, "args": {"path": str(target), "kind": "file"}}
+    else:
+        note = "This file is already there, outside this chat's folders."
+        follow_up = {"tool": tool, "args": {**args, "_risk_note": note}}
+    assert not check.decide(follow_up)
+    assert messages[-1] == f"- Declined follow-up {tool} for existing out.txt"
+    assert check.folder_approved and check.write_approved
 
 
 @pytest.mark.parametrize("combined", [False, True])

@@ -132,6 +132,7 @@ class FolderWriteApproval:
         self.content = content
         self.folder_approved = False
         self.write_approved = False
+        self._combined_note: Optional[str] = None
 
     def decide(self, prompt: dict) -> bool:
         target = self.target
@@ -156,12 +157,20 @@ class FolderWriteApproval:
         combined = isinstance(note, str) and "outside this chat's folders" in note
         if folder or combined:
             if self.folder_approved:
+                tool = prompt["tool"]
+                # Allowing one new file does not grant general path access
+                # or permission to overwrite it. These are new decisions.
+                if self._combined_note and exists and note != self._combined_note:
+                    evidence(f"- Declined follow-up {tool} for existing {target.name}")
+                    return False
                 state = "present" if exists else "absent"
                 raise AssertionError(
-                    f"repeated folder request after approval: {target.name} is {state}"
+                    f"repeated folder request after approval ({tool}): "
+                    f"{target.name} is {state}"
                 )
             self.folder_approved = True
             self.write_approved = combined
+            self._combined_note = note if combined else None
             action = "folder and write together" if combined else "folder request"
             evidence(f"- Approved {action} while {target.name} was absent")
             return True
