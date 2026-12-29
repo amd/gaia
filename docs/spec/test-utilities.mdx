@@ -9,7 +9,8 @@ title: "Test Utilities"
 <Note>
 **Component:** Test Utilities (ScriptedLLMClient, MockVLMClient, fixtures)
 **Module:** `gaia.testing`
-**Import:** `from gaia.testing import ScriptedLLMClient, MockVLMClient, create_test_agent, temp_db`
+**Import:** `from gaia.testing import ScriptedLLMClient, MockVLMClient, create_test_agent`
+**Database fixture:** `from gaia.database import temp_db`
 </Note>
 ---
 
@@ -398,9 +399,9 @@ from gaia.testing import (
     MockLLMProvider,
     MockVLMClient,
     create_test_agent,
-    temp_db,
     temp_directory,
 )
+from gaia.database import temp_db
 from gaia import Agent
 
 def test_mock_llm_can_be_imported():
@@ -530,7 +531,7 @@ def test_agent_processes_query():
 
 ```python
 import pytest
-from gaia.testing import temp_db
+from gaia.database import temp_db
 from gaia import Agent, DatabaseMixin
 
 def test_customer_agent_creates_record(tmp_path):
@@ -631,7 +632,8 @@ def test_agent_processes_new_files():
 
 ```python
 import pytest
-from gaia.testing import temp_db, temp_directory, MockLLMProvider
+from gaia.database import temp_db
+from gaia.testing import temp_directory, MockLLMProvider
 
 @pytest.fixture
 def mock_llm():
@@ -666,7 +668,8 @@ Add new section:
 
 ### Testing Your Agents
 
-**Import:** `from gaia.testing import MockLLMProvider, temp_db, create_test_agent`
+**Import:** `from gaia.testing import MockLLMProvider, create_test_agent`
+**Database fixture:** `from gaia.database import temp_db`
 
 **Purpose:** Test agents without real LLMs, databases, or network calls.
 
