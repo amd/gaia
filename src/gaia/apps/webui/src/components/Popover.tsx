@@ -99,7 +99,19 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
             if (target) sized?.observe(target);
         }
         window.addEventListener('resize', place);
+        // A growing message box or an arriving notice moves the anchor without resizing anything above.
+        let at = '';
+        let frame = 0;
+        const follow = () => {
+            const box = anchor.current?.getBoundingClientRect();
+            const now = `${box?.left},${box?.top}`;
+            if (at && now !== at) place();
+            at = now;
+            frame = requestAnimationFrame(follow);
+        };
+        frame = requestAnimationFrame(follow);
         return () => {
+            cancelAnimationFrame(frame);
             observer.disconnect();
             sized?.disconnect();
             window.removeEventListener('resize', place);

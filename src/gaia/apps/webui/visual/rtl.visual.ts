@@ -492,6 +492,17 @@ const audit = async (page: Page): Promise<string[]> => {
             }
         }
 
+        // Something that opens over the page has to be on top of it; only another such layer may cover it.
+        const floating = '.popover, .info-bubble, .modal, [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [role="tooltip"]';
+        for (const el of document.querySelectorAll<HTMLElement>(floating)) {
+            const style = getComputedStyle(el);
+            if (!shown(el) || !['absolute', 'fixed'].includes(style.position) || style.pointerEvents === 'none' || style.opacity === '0') continue;
+            const box = el.getBoundingClientRect();
+            const hidden = [box.left + 10, (box.left + box.right) / 2, box.right - 10].flatMap((x) => [box.top + 10, (box.top + box.bottom) / 2, box.bottom - 10].map((y) => document.elementFromPoint(x, y)))
+                .find((top) => top && !el.contains(top) && !top.contains(el) && !top.closest(floating));
+            if (hidden) problems.push(`opens behind ${label(hidden)}: ${label(el)}`);
+        }
+
         for (const el of document.querySelectorAll('body *')) {
             if (!shown(el)) continue;
             const box = el.getBoundingClientRect();
@@ -13977,7 +13988,7 @@ for (const locale of ['en', 'de', 'ar'] as const) {
 }
 
 for (const locale of ['en', 'ar'] as const) {
-    for (const [width, pane] of [[900, false], [1000, false], [1200, false], [900, true], [1000, true]] as const) {
+    for (const [width, pane] of [[390, false], [900, false], [1000, false], [1200, false], [900, true], [1000, true]] as const) {
         test(`chat buttons with aria-haspopup open clear of the sidebar${pane ? ' and browser pane' : ''} (${locale}, ${width}px)`, async ({ page }) => {
             await page.setViewportSize({ width, height: 640 });
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
@@ -14034,6 +14045,20 @@ for (const locale of ['en', 'ar'] as const) {
         });
     }
 }
+
+test('an open menu stays in the window when the message box grows', async ({ page }) => {
+    await page.setViewportSize({ width: 760, height: 560 });
+    await open(page, '', 'en');
+    await page.locator('.composer-add').click();
+    const menu = page.locator('.add-menu');
+    await expect(menu).toBeVisible();
+    await page.getByLabel('Message', { exact: true }).fill('A long line that wraps. '.repeat(24));
+    await expect(menu).toBeVisible();
+    await expect.poll(() => menu.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= window.innerHeight;
+    })).toBe(true);
+});
 
 for (const locale of ['en', 'ar'] as const) {
     test(`document tabs show no scrollbar, fade where more tabs wait, and move with the wheel (${locale})`, async ({ page }) => {

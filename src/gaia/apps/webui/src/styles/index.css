@@ -707,6 +707,8 @@ textarea:focus-visible {
     backdrop-filter: blur(12px);
 }
 .sidebar-toggle:hover { background: var(--bg-hover); }
+/* An open menu can reach the corner on a small window and must stay readable. */
+.app:has(.popover) .sidebar-toggle { z-index: 0; }
 
 /* ── Loading Spinner ─────────────────────────────────────────────── */
 
