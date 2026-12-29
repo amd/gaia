@@ -617,36 +617,43 @@ can leave models in the shared Hugging Face cache or a separate folder you
 chose during setup.
 
 To remove GAIA data such as chats and settings, back up what you want to keep
-and close the app. If you installed the terminal, preview the list with
-`gaia uninstall --purge --dry-run`. For a desktop installer, use the
-[command for your platform](/guides/install#uninstalling) with `--dry-run`
-added. For npm, see the commands below. Check the list before following the
-[cleanup guide](/guides/install#tiered-cleanup-with-gaia-uninstall).
+and close the app. Check what will be removed before confirming. The
+[cleanup guide](/guides/install#tiered-cleanup-with-gaia-uninstall) explains
+which files each option removes. For a desktop installer, follow the
+[steps for your platform](/guides/install#uninstalling). For npm, use the
+preview in the npm tab. If you installed the GAIA terminal, its preview
+lists the affected files without changing them.
+
+```bash
+gaia uninstall --purge --dry-run
+```
 
 On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. [Uninstalling](/guides/install#uninstalling) covers every platform and what is kept.
 
 <Accordion title="Ubuntu, npm and Python CLI uninstall commands">
 
-On Ubuntu, `sudo apt remove gaia-desktop`.
+Removing the Ubuntu package leaves your personal data in place.
+
+```bash
+sudo apt remove gaia-desktop
+```
 
 <Tabs>
   <Tab title="npm">
     After the first full launch of `gaia-ui`, use the installed copy to preview
     cleanup even if your terminal cannot find `gaia`.
 
-    On Windows, in PowerShell, run
-
-    ```powershell
+    <CodeGroup>
+    ```powershell Windows (PowerShell)
     & "$HOME\.gaia\venv\Scripts\gaia.exe" uninstall --purge --dry-run
     ```
 
-    On macOS or Linux, run
-
-    ```bash
+    ```bash macOS and Linux
     ~/.gaia/venv/bin/gaia uninstall --purge --dry-run
     ```
+    </CodeGroup>
 
-    To remove only the npm package and keep your data, run
+    Removing just the npm package keeps your chats, settings and models.
 
     ```bash
     npm uninstall -g @amd-gaia/agent-ui
@@ -654,6 +661,8 @@ On Ubuntu, `sudo apt remove gaia-desktop`.
   </Tab>
 
   <Tab title="Python CLI">
+    Uninstalling the Python package also keeps your personal data.
+
     ```bash
     uv pip uninstall amd-gaia
     ```

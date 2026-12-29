@@ -3975,18 +3975,27 @@ constexpr SectionEntry kSections[] = {
          "chose during setup.\n"
          "\n"
          "To remove GAIA data such as chats and settings, back up what you want to keep\n"
-         "and close the app. If you installed the terminal, preview the list with\n"
-         "`gaia uninstall --purge --dry-run`. For a desktop installer, use the\n"
-         "command for your platform with `--dry-run`\n"
-         "added. For npm, see the commands below. Check the list before following the\n"
-         "cleanup guide.\n"
+         "and close the app. Check what will be removed before confirming. The\n"
+         "cleanup guide explains\n"
+         "which files each option removes. For a desktop installer, follow the\n"
+         "steps for your platform. For npm, use the\n"
+         "preview in the npm tab. If you installed the GAIA terminal, its preview\n"
+         "lists the affected files without changing them.\n"
+         "\n"
+         "```bash\n"
+         "gaia uninstall --purge --dry-run\n"
+         "```\n"
          "\n"
          "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
      "",
      "settings.model"},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands",
-     "On Ubuntu, `sudo apt remove gaia-desktop`.",
+     "Removing the Ubuntu package leaves your personal data in place.\n"
+         "\n"
+         "```bash\n"
+         "sudo apt remove gaia-desktop\n"
+         "```",
      "",
      ""},
     {"agent_ui",
@@ -3994,19 +4003,15 @@ constexpr SectionEntry kSections[] = {
      "After the first full launch of `gaia-ui`, use the installed copy to preview\n"
          "cleanup even if your terminal cannot find `gaia`.\n"
          "\n"
-         "On Windows, in PowerShell, run\n"
-         "\n"
-         "```powershell\n"
+         "```powershell Windows (PowerShell)\n"
          "& \"$HOME\\.gaia\\venv\\Scripts\\gaia.exe\" uninstall --purge --dry-run\n"
          "```\n"
          "\n"
-         "On macOS or Linux, run\n"
-         "\n"
-         "```bash\n"
+         "```bash macOS and Linux\n"
          "~/.gaia/venv/bin/gaia uninstall --purge --dry-run\n"
          "```\n"
          "\n"
-         "To remove only the npm package and keep your data, run\n"
+         "Removing just the npm package keeps your chats, settings and models.\n"
          "\n"
          "```bash\n"
          "npm uninstall -g @amd-gaia/agent-ui\n"
@@ -4015,7 +4020,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 Python CLI",
-     "```bash\n"
+     "Uninstalling the Python package also keeps your personal data.\n"
+         "\n"
+         "```bash\n"
          "uv pip uninstall amd-gaia\n"
          "```",
      "",
