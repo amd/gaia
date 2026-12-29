@@ -84,6 +84,17 @@ whenever a person finds a bug the pass missed.
   which file the tool opened and the result of an operation on its contents.
 - The Context meter matches what was sent.
 
+- Damage part of a file as well as all of it. Corrupt half of one PDF page and ask for a
+  row in the lost half. GAIA must say the page is damaged or only partly read, never
+  "blank" and never a confident total from the half it could read (#12124).
+- Ask GAIA to forget a fact, then ask for the fact in a new chat. "Forgot it" is true
+  only when a search of earlier chats doesn't bring it back either (#12127).
+- Ask for something that needs a command that never ends, such as following a log. The
+  turn should not sit until the time limit, and the advice should not be to wait longer
+  (#12128).
+- After a stopped, timed-out or crashed command, list the programs GAIA started. None
+  should be left, except ones it sent to the background on purpose.
+
 ## Scheduled tasks
 
 - In a throwaway profile, give a one-time reminder an invalid value for a recurring

@@ -230,6 +230,13 @@ results separate from fixture tests.
   tool. Use `app_state.py last --full` to check step labels, success and the answer.
   Open the tool details to verify the inputs and results. The NPU's Gemma claimed
   saves, wipes and reminders it never made (#10983, #10991).
+- **Test what the guide promises, on the engine that ships.** Read the guide page for
+  the area and try each "GAIA does" and "GAIA never" sentence. The guide said forgotten
+  facts stay out of past-chat search. The retired Python agent had rules for it and
+  gaiacpp had none (#12127).
+- **Suspect your own test first.** A check that hangs, or a process left running, may come
+  from the test script. Give each parallel part its own folder, close its input
+  (`< /dev/null`), and match a leftover process to its command line before you file it.
 - **Vary one thing at a time.** Run the same input on the available GPU, NPU and Loom
   models and each supported harness. Check which model answered. A difference tells
   you where to investigate. For command-line checks, use the shipped executable with
