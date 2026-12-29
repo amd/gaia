@@ -1582,7 +1582,8 @@ void GaiaAgent::registerTools() {
                         {"surface", appSurface()}, {"attended", !(unattendedCheck_ && unattendedCheck_())},
                         {"session", browserPane_ ? json(options_.sessionId) : json(nullptr)},
                         {"pane_file", browserPane_ ? json(browserPaneFile()) : json(nullptr)},
-                        {"sites", browserPane_ ? browserPane_->allowedOrigins() : std::vector<std::string>{}}};
+                        {"sites", browserPane_ ? browserPane_->allowedOrigins() : std::vector<std::string>{}},
+                        {"read_sites", browserPane_ ? browserPane_->readOnlyOrigins() : std::vector<std::string>{}}};
         }, [this] { return isCancelled(); });
     }
     registerDataTool(toolRegistry(), ws);

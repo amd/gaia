@@ -84,6 +84,11 @@ public:
     bool isOriginAllowed(const std::string& origin) const;
     std::vector<std::string> allowedOrigins() const;
 
+    /// Record a site the user let GAIA read inside another page. It is not approval to act there.
+    void allowReading(const std::string& origin);
+    bool mayRead(const std::string& origin) const;
+    std::vector<std::string> readOnlyOrigins() const;
+
     /// Reveal the chat's browser pane without navigating anywhere yet.
     json showPane();
 
@@ -106,7 +111,7 @@ public:
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
     json snapshot(const std::string& cursorLabel = "");
 
-    /// Approve the embedded pages from `site` and read the active tab with them. Ask the user first.
+    /// Let the chat read embedded pages from `site`, and read the active tab with them. Ask the user first.
     json snapshotWithFrame(const std::string& site);
 
     /// Click an element by snapshot ref ("g1e3") or picked ref ("p1").
@@ -234,6 +239,9 @@ private:
     json takeSnapshot(const std::string& cursorLabel = "");
     std::string formatSnapshot(const json& merged) const;
     std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;
+    std::vector<std::string> originsToReadLocked() const;
+    /// The approved sites, and the site of the frame `target` is in: its step has been approved by now.
+    std::vector<std::string> originsToActOnLocked(const std::optional<RefMeta>& target) const;
     std::string findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const;
 
     std::string sessionId_;
@@ -260,6 +268,7 @@ private:
     bool lastClickDestructive_ = false;
     json pressed_ = json::array();
     std::set<std::string> approvedOrigins_;
+    std::set<std::string> readOnlyOrigins_;
     bool touched_ = false;
 };
 

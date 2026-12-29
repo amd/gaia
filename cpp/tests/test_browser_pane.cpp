@@ -3745,6 +3745,7 @@ struct RefusalRig {
     gaia::json embedded = gaia::json::array();        // what the pane reports for the page's frames
     gaia::json embeddedSites = gaia::json::array();
     gaia::json lastRead;                              // the last request to read the page
+    gaia::json lastAct;                               // the last step sent to the page
 
     gaia::json control;                               // also on the page, as g1e9
     bool alwaysAllow = false;                         // the user picks "Always allow" on every card that offers it
@@ -3788,7 +3789,8 @@ struct RefusalRig {
         bridge.Post("/v1/origin", [this, reply](const httplib::Request&, httplib::Response& res) {
             reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"origin", gaia::browserOriginOf(tabUrl)}, {"frameOrigins", embeddedSites}});
         });
-        bridge.Post("/v1/act", [this, reply](const httplib::Request&, httplib::Response& res) {
+        bridge.Post("/v1/act", [this, reply](const httplib::Request& req, httplib::Response& res) {
+            lastAct = gaia::json::parse(req.body);
             if (!actError.empty()) {
                 res.status = 409;
                 reply(res, {{"error", {{"code", actError}, {"message", "Not there"}}}});
@@ -4119,11 +4121,110 @@ TEST(BrowserPaneFrameTest, AnUnapprovedEmbeddedSiteIsNamedAndReadOnlyOnceTheUser
     EXPECT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example/card"}}).value("status", ""), "ok");
     EXPECT_EQ(rig.cards, before + 1);
     EXPECT_NE(rig.lastRead["allowedOrigins"].dump().find("https://pay.example"), std::string::npos);
+    EXPECT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, before + 1) << "asked again about a site the user already agreed to";
     // Nothing to read there, so agreeing opens nothing.
     const auto absent = rig.run("browser_snapshot", {{"frame_site", "https://other.example"}});
     EXPECT_EQ(absent.value("status", ""), "error") << absent.dump();
     EXPECT_EQ(rig.cards, before + 1) << "asked about a site the page doesn't embed";
     EXPECT_EQ(rig.lastRead["allowedOrigins"].dump().find("other.example"), std::string::npos);
+}
+
+TEST(BrowserPaneFrameTest, AnEmbeddedSitesCardCoversReadingAndIsSkippedOnceAlwaysAllowed) {
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-refuse");
+    gaia::ToolRegistry reg;
+    bool always = false;
+    gaia::BrowserPaneSession::registerTools(
+        reg, session, [&always](const std::string& origin) { return always && origin == "https://pay.example"; });
+    const gaia::ToolInfo* tool = reg.findTool("browser_snapshot");
+    ASSERT_NE(tool, nullptr);
+    const gaia::json args = {{"frame_site", "https://pay.example/card"}};
+    EXPECT_EQ(gaia::grantKeyOf(*tool, args), "") << "the card offers Allow once only";
+    EXPECT_TRUE(tool->needsConfirm(args));
+    always = true;
+    EXPECT_FALSE(tool->needsConfirm(args));
+    EXPECT_TRUE(tool->needsConfirm({{"frame_site", "https://other.example"}}));
+}
+
+TEST(BrowserPaneFrameTest, LettingGaiaReadAnEmbeddedSiteDoesNotLetItActThere) {
+    RefusalRig rig;
+    rig.embeddedSites = {"https://pay.example"};
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://pay.example/card"}, {"origin", "https://pay.example"}, {"ok", true},
+                            {"value", {{"text", "Card"}, {"elements", gaia::json::array({{{"ref", "g1e1"}, {"role", "button"}, {"name", "Show more"}}})}}}});
+    ASSERT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example"}}).value("status", ""), "ok");
+
+    ASSERT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.lastAct["allowedOrigins"].dump().find("pay.example"), std::string::npos) << rig.lastAct;
+    int cards = rig.cards;
+    ASSERT_EQ(rig.run("browser_click", {{"ref", "f1g1e1"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, cards + 1);
+    EXPECT_NE(rig.lastAct["allowedOrigins"].dump().find("https://pay.example"), std::string::npos)
+        << "the click the user just approved must be able to land";
+
+    // Now the same site as the open page.
+    rig.tabUrl = "https://pay.example/";
+    const int acts = rig.acts;
+    cards = rig.cards;
+    for (const gaia::json step : {gaia::json{{"tool", "click"}, {"args", {{"ref", "g1e3"}}}},
+                                  gaia::json{{"tool", "type"}, {"args", {{"ref", "g1e3"}, {"text", "x"}}}},
+                                  gaia::json{{"tool", "open"}, {"args", {{"url", "https://pay.example/"}}}}}) {
+        const auto res = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+        EXPECT_EQ(res.value("stopped_at_step", 0), 1) << res;
+        EXPECT_NE(res.value("stopped_reason", "").find("is not approved yet"), std::string::npos) << res;
+    }
+    EXPECT_EQ(rig.acts, acts);
+    // It asks, rather than refusing.
+    EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, cards + 1);
+    EXPECT_EQ(rig.acts, acts + 1);
+}
+
+TEST(BrowserPaneFrameTest, BrowsingAsksBeforeActingOnASiteItMayOnlyRead) {
+    using gaia::json;
+    for (const bool approved : {false, true}) {
+        SCOPED_TRACE(approved);
+        const auto answer = [](const json& action) {
+            const json message = {{"role", "assistant"}, {"content", action.dump()}};
+            return json{{"choices", json::array({{{"message", message}, {"finish_reason", "stop"}}})}}.dump();
+        };
+        bench::MockLlmServer mock;
+        const json model = {{"model_name", "Gemma-4-E4B-it-GGUF"}, {"recipe_options", {{"ctx_size", 65536}}}};
+        mock.setHealth(json{{"status", "ok"}, {"all_models_loaded", json::array({model})}}.dump());
+        std::string* tab = nullptr;
+        mock.setResponder([&](const std::string&) -> std::string {
+            if (mock.requestCount() > 1) return answer({{"action", "done"}, {"summary", "Finished"}});
+            *tab = "https://pay.example/";  // the page went to the embedded site by itself
+            return answer({{"action", "click"}, {"ref", "g1e3"}});
+        });
+        EnvGuard traceOff("GAIA_BROWSER_TRACE_LOG", "off");
+        gaia::AgentConfig cfg;
+        cfg.baseUrl = mock.baseUrl();
+        cfg.modelId = "Gemma-4-E4B-it-GGUF";
+        cfg.contextSize = 65536;
+        cfg.streaming = false;
+        RefusalRig rig(true, cfg);
+        tab = &rig.tabUrl;
+        rig.embeddedSites = {"https://pay.example"};
+        if (approved) {
+            ASSERT_EQ(rig.run("browser_open", {{"url", "https://pay.example/"}}).value("status", ""), "ok");
+            rig.tabUrl = "https://example.com/";
+        }
+        ASSERT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example"}}).value("status", ""), "ok");
+        const int cards = rig.cards;
+        const json res = rig.run("browser_browse", {{"goal", "Read about the site"}, {"max_steps", 3}});
+        EXPECT_EQ(res.value("status", ""), "ok") << res;
+        EXPECT_EQ(rig.acts, 1) << res;
+        EXPECT_EQ(rig.cards, cards + (approved ? 1 : 2)) << "one card to browse, and one to act on a site GAIA may only read";
+    }
+}
+
+TEST(BrowserPaneFrameTest, AFrameThatMovedIsNotCalledUnanswered) {
+    RefusalRig rig;
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://other.example/"}, {"origin", "https://example.com"}, {"ok", false},
+                            {"error", "Not read"}, {"moved", true}});
+    const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
+    EXPECT_NE(page.find("moved to another site while GAIA was reading it"), std::string::npos) << page;
+    EXPECT_EQ(page.find("didn't answer"), std::string::npos) << page;
 }
 
 TEST(BrowserPaneFrameTest, AnEmbeddedPageIsNamedByTheSiteItActsAs) {
