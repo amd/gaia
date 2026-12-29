@@ -3821,6 +3821,7 @@ class InitCommand:
             )
 
             if is_llm and min_ctx:
+                from gaia.llm.context_choice import saved_context_size
                 from gaia.llm.lemonade_client import (
                     PIN_UNLOAD_SETTLE_DEADLINE_S,
                     is_cloud_model_entry,
@@ -3834,10 +3835,21 @@ class InitCommand:
                 min_ctx = resolve_ctx_size(
                     model=model_id, device="npu" if self.profile == "npu" else "gpu"
                 )
-                requested_ctx = original_ctx or min_ctx
                 already_loaded = client.check_model_loaded(model_id)
                 # Even /load without /unload can replace the owner's window.
                 users_server = self._uses_saved_server()
+                # A cold automatic load must meet the same floor we check below.
+                # Keep explicit choices and restore an evicted owner's exact size.
+                if (
+                    users_server
+                    and not already_loaded
+                    and not original_ctx
+                    and min_ctx < _SMALLEST_SHARED_WINDOW
+                    and not os.environ.get("GAIA_CTX_SIZE", "").strip()
+                    and saved_context_size(model_id) is None
+                ):
+                    min_ctx = _SMALLEST_SHARED_WINDOW
+                requested_ctx = original_ctx or min_ctx
                 keep_window = already_loaded and users_server
                 if already_loaded and not keep_window:
                     # The next load's memory check needs the old one to be gone.
