@@ -3821,13 +3821,13 @@ constexpr SectionEntry kSections[] = {
          "  and **PC specs and settings**. After **Report this**, choose **The error**\n"
          "  to include it. Long errors and logs can be shortened. Read each attachment in\n"
          "  the preview before sending.\n"
-         "- **GAIA masks attachments on your PC first.** It takes out the keys it\n"
-         "  recognizes, email addresses and your home folder. In the settings, web\n"
-         "  addresses, accounts, file paths and cloud providers you added show only as\n"
-         "  \"(set)\". A chat or a log can\n"
-         "  still name files or people, so read it before you send. Keys and your home\n"
-         "  folder are taken out of your message too; if that changes it, GAIA shows the\n"
-         "  result and waits for you to press **Send** again.\n"
+         "- **GAIA masks sensitive text on your PC.** In chats, logs, error reports and\n"
+         "  system details, it removes keys it recognizes, email addresses and your home\n"
+         "  folder. In the settings, web addresses, accounts, file paths and cloud\n"
+         "  providers you added show only as \"(set)\". Chats and logs can still name\n"
+         "  files or people. GAIA also removes recognized keys and your home folder\n"
+         "  from your message. If the text changes, GAIA shows you the result and waits\n"
+         "  for you to press **Send** again.\n"
          "- **Want a reply\?** Add your email.\n"
          "- **How long it is kept.** Your email and everything you attach (chat, logs,\n"
          "  error, PC specs, files) are deleted after 90 days. Your message and the app\n"
@@ -3835,30 +3835,31 @@ constexpr SectionEntry kSections[] = {
          "  a public GitHub issue. To have a report deleted, email\n"
          "  gaia@amd.com with the reference number shown after\n"
          "  you send.\n"
-         "- **Your internet address isn't kept with the report.** Like any website, the\n"
-         "  server sees it. To limit abuse it keeps a one-way code made from it, apart",
+         "- **Your internet address isn't kept with the report.** Like any website, the",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Send feedback \342\200\272 What is sent, and how to leave parts out",
-     "  from the reports, and deletes it within two days.",
+     "  server sees it. To limit abuse it keeps a one-way code made from it, apart\n"
+         "  from the reports, and deletes it within two days.",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Send feedback \342\200\272 Add a screenshot, images or documents",
      "- **Include a screenshot of GAIA** adds a picture of GAIA's own window, taken\n"
          "  just before the feedback window opened. It is off until you tick it, and shows\n"
-         "  as a small picture you can select to enlarge. Pages in the browser pane aren't\n"
-         "  in it. It is offered only in the desktop app.\n"
+         "  as a small picture you can select to enlarge. Clear the checkbox to leave it\n"
+         "  out of the report. You can add it back while the feedback window is open.\n"
+         "  The picture excludes pages in the browser pane. Only the desktop app offers it.\n"
          "- **Add image or document** takes PNG, JPEG and WebP images, and PDF, Word,\n"
          "  PowerPoint, Excel, text, Markdown, log and CSV files. You can also drag files\n"
          "  in, or paste an image.\n"
          "- **Limits:** 4 files, 1.5 MB each and 3 MB together, the screenshot included.\n"
          "  GAIA makes images smaller and saves them as JPEG, which also drops where a\n"
          "  photo was taken.\n"
-         "- **Files are sent exactly as they are.** GAIA can't take names, keys or private\n"
-         "  details out of them, so check them first. They stay in GAIA's memory until you\n"
-         "  send, remove them or close GAIA.",
+         "- **Check files and screenshots before sending.** GAIA can't remove names,\n"
+         "  keys or private details from them. GAIA keeps the files you add in memory\n"
+         "  while you work on the report.",
      "",
      ""},
     {"agent_ui",
