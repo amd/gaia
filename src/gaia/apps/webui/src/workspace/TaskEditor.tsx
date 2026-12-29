@@ -95,7 +95,7 @@ export function TaskEditor({ page }: { page: Editor }) {
         if (await save(d => writeTask(d, current, undefined))) settle();
     };
     const when = (at: number) => new Date(at).toLocaleString(dateLocale(t), { dateStyle: 'medium', timeStyle: 'short' });
-    const draft = (kind: 'message' | 'calendar') => {
+    const draft = (kind: 'message' | 'followUp' | 'calendar') => {
         if (!current || changed(form) || stale) return;
         const deadline = dueLabel(current, now, t, true);
         const target = [current.title, deadline && t.bare('work.task.dueOn', { when: deadline })].filter(Boolean).join(' · ');
@@ -199,7 +199,7 @@ export function TaskEditor({ page }: { page: Editor }) {
                     <button className="work-secondary" type="button" disabled={saving || stale} onClick={() => void remove()}>{t('work.task.remove')}</button>
                 </> : <>
                     {!changed(form) && current.status !== 'done' && <>
-                        <button type="button" disabled={saving || stale} className="work-secondary" onClick={() => draft('message')}>
+                        <button type="button" disabled={saving || stale} className="work-secondary" onClick={() => draft(current.status === 'waiting' ? 'followUp' : 'message')}>
                             <Mail size={15} />{t('work.task.follow')}
                         </button>
                         <button type="button" disabled={saving || stale} className="work-secondary" onClick={() => draft('calendar')}>

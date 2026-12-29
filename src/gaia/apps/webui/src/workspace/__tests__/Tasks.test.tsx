@@ -103,6 +103,16 @@ describe('task list inside My work', () => {
         expect(api).not.toHaveBeenCalled();
     });
 
+    it.each([['open', false], ['waiting', true]] as const)('for a task that is %s, a drafted message asks for the next step: %s', (status, asks) => {
+        setState({ desk: fixture([{ ...task(), title: 'Thank the plumber', status }]) });
+        const prepare = vi.fn(() => true);
+        show(prepare);
+        if (status === 'waiting') click(/^Waiting/);
+        click(/Thank the plumber/);
+        click('Draft a message');
+        expect(/next step/.test(JSON.stringify(prepare.mock.calls))).toBe(asks);
+    });
+
     it('keeps edits after a conflict reload removes the original task, requiring a new explicit destination', async () => {
         api.mockRejectedValueOnce(new ApiError('Conflict', 409, 'Stale', null));
         api.mockResolvedValueOnce({ ...fixture([]), revision: 2 });
