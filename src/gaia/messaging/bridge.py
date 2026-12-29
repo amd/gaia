@@ -11,6 +11,7 @@ enable permission bypass through this bridge.
 from __future__ import annotations
 
 import json
+import math
 import queue
 import subprocess
 import threading
@@ -546,8 +547,10 @@ class AgentChannel:
             ("poll_seconds", poll_seconds),
             ("restart_window", restart_window),
         ):
-            if value <= 0:
-                raise ValueError(f"{name} must be > 0 seconds, got {value}")
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(
+                    f"{name} must be a finite number > 0 seconds, got {value}"
+                )
         self._idle_limit = idle_limit
         self._max_restarts = max_restarts
         self._restart_window = restart_window
