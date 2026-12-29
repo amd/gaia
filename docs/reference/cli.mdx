@@ -853,6 +853,11 @@ datasets and Spaces. Leftover lock files alone do not count as downloads.
 [Remove individual models](/guides/install#tiered-cleanup-with-gaia-uninstall)
 first or omit both options to keep the downloads.
 
+`--purge-hf-cache` also stops before deleting anything if `HF_HUB_CACHE` or
+`HF_HOME/hub` is a drive root, your home folder or a parent of it, or holds
+files that are not part of a Hugging Face cache. The message names the variable
+to fix.
+
 Every `--purge` checks for shared downloads in folders marked for removal.
 If GAIA reports an overlap, move the downloads you want to keep before
 uninstalling. If GAIA cannot read a file or folder, check its permissions.
