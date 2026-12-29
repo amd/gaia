@@ -273,6 +273,10 @@ before saving your choices or installing anything. Clear the variable for this
 terminal and run the command again. In PowerShell, use
 `Remove-Item Env:LEMONADE_BASE_URL`. In Bash or Zsh, use `unset LEMONADE_BASE_URL`.
 
+`--plan` and `--check` use the current server. To switch before previewing or
+checking models, run `gaia init --gaia-lemonade --server-only` first. Then run
+`gaia init --plan` or `gaia init --check` separately.
+
 ### Try backends GAIA hasn't tested
 
 GAIA offers only the backends it has tested: llama.cpp on Vulkan for the GPU, and

@@ -1311,6 +1311,7 @@ def test_gaia_lemonade_requires_a_server_setup(
     "flags",
     [
         (),
+        ("--profile", "npu"),
         ("--server-only",),
         ("--check",),
         ("--check", "--json"),
@@ -1338,11 +1339,124 @@ def test_gaia_lemonade_refuses_an_override_before_setup(
     check.assert_not_called()
     choices.assert_not_called()
     output = capsys.readouterr()
-    assert "Unset LEMONADE_BASE_URL" in output.err
-    assert "gaia init --gaia-lemonade" in output.err
+    if "--check" in flags or "--plan" in flags:
+        assert "current server" in output.err
+        assert "--gaia-lemonade --server-only" in output.err
+    else:
+        assert "run the same command again" in output.err
+    assert "unset lemonade_base_url" in output.err.lower()
     assert URL not in output.err + output.out
     assert "Using GAIA's own" not in output.err + output.out
     assert home.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "profile, yes, retry",
+    [
+        ("gaia", True, "gaia init --gaia-lemonade --yes"),
+        ("npu", True, "gaia init --profile npu --gaia-lemonade --yes"),
+        ("npu", False, "gaia init --profile npu --gaia-lemonade"),
+    ],
+)
+def test_retry_keeps_the_unsaved_server_choice(home, profile, yes, retry):
+    _saved(home, lemonade_mode="external", lemonade_base_url=URL)
+    cmd = InitCommand(profile=profile, gaia_lemonade=True, yes=yes)
+    with (
+        patch.object(cmd, "_start_embedded_server", return_value=False) as start,
+        patch.object(cmd, "_check_configured_server", return_value=False) as external,
+        patch.object(cmd, "_ensure_profile_agent"),
+        patch.object(cmd, "_print_error") as error,
+    ):
+        assert cmd._run_setup() == 1
+    start.assert_called_once()
+    external.assert_not_called()
+    assert _config(home)["lemonade_mode"] == "external"
+    assert f"`{retry}`" in error.call_args.args[0]
+    assert cmd._flagship_install_command() == retry
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--plan",),
+        ("--plan", "--use-model", TINY_DEFAULT_MODEL_NAME),
+        ("--check",),
+        ("--check", "--load"),
+    ],
+)
+def test_gaia_lemonade_cannot_preview_the_old_server(monkeypatch, home, capsys, flags):
+    _saved(home, lemonade_mode="external", lemonade_base_url=URL)
+    before = home.read_bytes()
+    with (
+        patch.object(InitCommand, "run") as run,
+        patch("gaia.installer.init_command.check_setup_status") as check,
+        patch("gaia.cli._init_model_choices", return_value=0) as choices,
+    ):
+        assert _gaia_init(monkeypatch, "--gaia-lemonade", *flags) == 2
+    run.assert_not_called()
+    choices.assert_not_called()
+    check.assert_not_called()
+    error = capsys.readouterr().err
+    assert flags[0] in error and "--gaia-lemonade" in error
+    assert "current server" in error
+    assert home.read_bytes() == before
+
+
+@pytest.mark.parametrize("flag", ["--skip-model", "--download-model", "--use-model"])
+@pytest.mark.parametrize("ready", [True, False])
+def test_gaia_lemonade_defers_model_choices_until_the_switch(
+    home, monkeypatch, flag, ready
+):
+    _saved(home, lemonade_mode="external", lemonade_base_url=URL)
+    events = []
+
+    def start():
+        events.append("start")
+        return ready
+
+    def choose(*args):
+        events.append("model")
+
+    with (
+        patch.object(InitCommand, "_start_embedded_server", side_effect=start),
+        patch("gaia.ui.setup_plan.set_model_skipped", side_effect=choose),
+        patch("gaia.ui.setup_plan.extra_model_fit_warnings", return_value=[]),
+        patch("gaia.cli._init_use_model", side_effect=choose),
+    ):
+        code = _gaia_init(
+            monkeypatch, "--gaia-lemonade", "--server-only", flag, DEFAULT_MODEL_NAME
+        )
+    assert code == (0 if ready else 1)
+    assert events == (["start", "model"] if ready else ["start"])
+
+
+@pytest.mark.parametrize(
+    "options, instruction",
+    [
+        ({"skip_models": True}, "`gaia init --gaia-lemonade --skip-models --yes`"),
+        (
+            {"skip_chat_model": True},
+            "`gaia init --gaia-lemonade --skip-chat-model --yes`",
+        ),
+        (
+            {"extra_models": [DEFAULT_MODEL_NAME]},
+            "original command with all its options",
+        ),
+        ({"choose_model": lambda: None}, "original command with all its options"),
+    ],
+)
+def test_gaia_lemonade_retry_keeps_model_limits(home, options, instruction):
+    _saved(home, lemonade_mode="external", lemonade_base_url=URL)
+    cmd = InitCommand(gaia_lemonade=True, yes=True, **options)
+    with (
+        patch.object(cmd, "_start_embedded_server", return_value=False),
+        patch.object(cmd, "_ensure_profile_agent"),
+        patch.object(cmd, "_print_error") as error,
+    ):
+        assert cmd._run_setup() == 1
+    assert instruction in error.call_args.args[0]
+    assert instruction in cmd._retry_target(agent=True)
+    assert _config(home)["lemonade_mode"] == "external"
 
 
 def test_gaia_lemonade_override_leaves_damaged_settings_in_place(monkeypatch, home):

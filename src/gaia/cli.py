@@ -4203,8 +4203,8 @@ afterwards (or `swebench <run_dir>` does, later).
         action="store_true",
         help="Use GAIA's own Lemonade Server and save that choice (skips the "
         "offer to use one already running). If LEMONADE_BASE_URL selects "
-        "a server, unset it first. Run separately from --agent-only and "
-        "--profile mcp.",
+        "a server, unset it first. Run separately from --agent-only, "
+        "--profile mcp, --plan and --check.",
     )
     init_parser.add_argument(
         "--skip-chat-model",
@@ -6755,17 +6755,23 @@ Let me know your answer!
                 file=sys.stderr,
             )
             sys.exit(2)
-        # Model choices can write settings, and --plan and --check skip InitCommand.
-        if own_server and (chooses or args.plan or args.check):
-            from gaia.config import GaiaConfigError
-            from gaia.installer.init_command import validate_gaia_lemonade
-
-            try:
-                validate_gaia_lemonade(getattr(args, "lemonade_url", None))
-            except (GaiaConfigError, ValueError) as e:
-                print(f"Error: {e}", file=sys.stderr)
-                sys.exit(2 if args.check or args.plan else 1)
-        if chooses or args.plan:
+        # Neither preview switches servers. Don't inspect or load models on
+        # the old server when asked to switch to GAIA's own.
+        if own_server and (args.plan or args.check):
+            preview = "--plan" if args.plan else "--check"
+            print(
+                f"Error: {preview} uses the current server and cannot switch "
+                "servers with --gaia-lemonade. To switch first, unset "
+                "LEMONADE_BASE_URL if it selects a server, run "
+                "`gaia init --gaia-lemonade --server-only`, then repeat "
+                f"{preview} without --gaia-lemonade.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        # Skipping or adding a model checks the selected server's catalog.
+        # Wait for the new server before reading it or saving choices.
+        defer_choices = own_server and chooses
+        if args.plan or (chooses and not defer_choices):
             log_manager.configure_agent_console(debug=getattr(args, "verbose", False))
             exit_code = _init_model_choices(args, profile)
             if exit_code is not None:
@@ -6817,6 +6823,13 @@ Let me know your answer!
 
         from gaia.installer.init_command import run_init
 
+        def choose_after_start():
+            if defer_choices:
+                result = _init_model_choices(args, profile)
+                if result is not None:
+                    return result
+            return _init_use_model(args) if args.use_model else None
+
         # init draws its own progress; INFO records belong in the log file.
         log_manager.configure_agent_console(debug=getattr(args, "verbose", False))
         exit_code = run_init(
@@ -6837,7 +6850,9 @@ Let me know your answer!
             keep_trying=args.keep_trying,
             extra_models=args.download_model,
             server_only=getattr(args, "server_only", False),
-            choose_model=(lambda: _init_use_model(args)) if args.use_model else None,
+            choose_model=(
+                choose_after_start if args.use_model or defer_choices else None
+            ),
         )
         sys.exit(exit_code)
 
