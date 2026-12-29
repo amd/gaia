@@ -162,7 +162,7 @@ def _lemond_config(ctx_size: Optional[int] = None) -> Dict[str, object]:
 
 
 def _models_dir() -> str:
-    """The models folder chosen in setup, else Lemonade's Hugging Face default."""
+    """The models folder the user chose, else Lemonade's Hugging Face default."""
     from gaia.config import GaiaConfig
     from gaia.llm.models_folder import DEFAULT_MODELS_DIR
 

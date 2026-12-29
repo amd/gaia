@@ -904,6 +904,25 @@ def test_a_models_folder_is_used_and_the_new_plan_returned(
     assert DEFAULT_MODEL_NAME in _plan_ids(r.json())
 
 
+@pytest.mark.parametrize("busy", ["setup", "settings download"])
+def test_the_models_folder_stays_put_while_something_downloads(
+    client, running, monkeypatch, busy
+):
+    from gaia.llm import models_folder
+    from gaia.ui.routers import system
+
+    running(BIG_GPU)
+    chosen = []
+    monkeypatch.setattr(models_folder, "use_models_folder", chosen.append)
+    if busy == "setup":
+        monkeypatch.setattr(setup_router.runner, "busy", lambda: True)
+    else:
+        monkeypatch.setitem(system._download_progress, "m", {"state": "downloading"})
+    r = client.post("/api/setup/models-folder", json={"path": "D:/hf"}, headers=UI)
+    assert r.status_code == 409 and chosen == []
+    assert "Wait for it or cancel it" in r.json()["detail"]
+
+
 def test_choosing_a_models_folder_answers_only_this_pc(running):
     app = FastAPI()
     app.include_router(setup_router.router)

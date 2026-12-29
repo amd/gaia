@@ -3567,6 +3567,7 @@ const messages: Messages = {
     'settings.models.keep': 'Behalten',
     'settings.models.removed': '{name} entfernt; {size} frei geworden.',
     'settings.models.unavailable': 'Der lokale Modellserver antwortet nicht, daher kann GAIA die Modelle auf diesem PC noch nicht auflisten.',
+    'settings.models.folderOwnServer': 'GAIA nutzt deinen eigenen Lemonade Server und kann den Modellordner daher nicht ändern. Ändere ihn in Lemonade.',
     'settings.models.downloads': 'Downloads',
     'settings.memory.lede': 'GAIA merkt sich Fakten, Vorlieben und frühere Unterhaltungen chatübergreifend, nur auf diesem PC. Private Chats (das Augensymbol in einem Chat) werden nie gemerkt.',
     'settings.memory.searchNotice': 'GAIA durchsucht das Chatgedächtnis nach Wörtern.',
@@ -5802,8 +5803,9 @@ const messages: Messages = {
     'images.settings.downloadFailedUnknown': 'Lemonade hat keinen Grund genannt.',
 
     // Setup: use models already on this PC
-    'setup.modelsFolder.title': 'Vorhandene Modelle auf diesem PC nutzen',
-    'setup.modelsFolder.note': 'Wenn ein anderes Lemonade auf diesem PC bereits Modelle heruntergeladen hat, wähle den Ordner, in dem sie liegen. GAIA nutzt diese Modelle statt sie erneut herunterzuladen und legt neue ebenfalls dort ab.',
+    'setup.modelsFolder.title': 'Vorhandene Modelle auf diesem PC nutzen oder auf einem anderen Laufwerk speichern',
+    'setup.modelsFolder.note': 'Wähle den Ordner, in dem GAIA seine Modelle speichert, zum Beispiel einen leeren auf einem Laufwerk mit mehr Platz. Wenn ein anderes Lemonade auf diesem PC bereits Modelle heruntergeladen hat, wähle dessen Ordner: GAIA nutzt diese Modelle, statt sie erneut herunterzuladen.',
+    'setup.modelsFolder.stays': 'Beim Wechsel des Ordners werden keine Modelle verschoben. Bereits heruntergeladene bleiben im alten Ordner, daher musst du einige eventuell erneut herunterladen.',
     'setup.modelsFolder.example': 'C:\\Users\\you\\.cache\\huggingface\\hub',
     'setup.modelsFolder.path': 'Modellordner',
     'setup.modelsFolder.browse': 'Ordner wählen…',

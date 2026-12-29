@@ -602,7 +602,7 @@ def setup_vision_model(
 
 
 class ModelsFolderRequest(BaseModel):
-    """A folder of models another Lemonade downloaded, or null for the default."""
+    """The folder to keep models in, or null for the default."""
 
     path: Optional[str] = None
 
@@ -617,9 +617,20 @@ def setup_models_folder(
     """Keep GAIA's own Lemonade's models in *path*; returns the new plan.
 
     Models already there count as downloaded, so setup doesn't fetch them again.
+    Models in the old folder stay there.
     """
     from gaia.llm.models_folder import ModelsFolderError, use_models_folder
 
+    from .system import download_running
+
+    if runner.busy() or download_running():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Setup or a model download is running, so the models folder can't "
+                "be changed now. Wait for it or cancel it, then try again."
+            ),
+        )
     try:
         use_models_folder(body.path)
     except ModelsFolderError as e:

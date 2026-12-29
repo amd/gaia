@@ -17,6 +17,7 @@ import { diskShortText, diskShortTitle, driveName } from '../setup/diskSpace';
 import { formatSize } from '../setup/format';
 import { GpuMemoryPanel } from '../setup/GpuMemoryPanel';
 import { ModelChecklist, SelectionSummary, tooBigText } from '../setup/ModelChecklist';
+import { ModelsFolderForm } from '../setup/ModelsFolderForm';
 import {
     cantRunHere, catalogOf, chooseChat, fitWarnings, initialSelection, isVision, onlyTight, pendingDownloads,
     searchChange, shortfall, skipChanges, toggle, type Selection,
@@ -219,6 +220,13 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
         }
     }, [t]);
 
+    const folderChanged = () => {
+        forgetModelChecks();
+        setNotice(null);
+        void useModelStore.getState().refresh();
+        void loadPlan(true);
+    };
+
     const retry = useCallback((id: string, kind: SetupModelProgress['error_kind']) => {
         void (async () => {
             try {
@@ -293,6 +301,10 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
                                 </button>
                             </div>
                         </>
+                    )}
+                    {plan?.lemonade.mode === 'external' && <p className="settings-hint">{t('settings.models.folderOwnServer')}</p>}
+                    {plan?.lemonade.mode === 'gaia' && plan.lemonade.reachable && (
+                        <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={folderChanged} />
                     )}
                     {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
                     {notice && !notice.ok && <ErrorNotice message={notice.text} />}

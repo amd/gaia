@@ -57,6 +57,27 @@ describe('Settings > Models on this PC', () => {
         expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
     });
 
+    it('changes the models folder and reads the plan again', async () => {
+        render(<LocalModelsSections />);
+        fireEvent.click(await screen.findByRole('button', { name: /keep them on another drive/ }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'Models folder' }), { target: { value: 'E:\\models' } });
+        const next = plan([{ ...QWEN, downloaded: false }, EMBED]);
+        mocked.chooseSetupModelsFolder.mockResolvedValue(next);
+        mocked.getSetupPlan.mockResolvedValue({ ...next, lemonade: { ...next.lemonade, models_folder: 'E:\\models' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+        expect(await screen.findByText('E:\\models')).toBeInTheDocument();
+        expect(mocked.chooseSetupModelsFolder).toHaveBeenCalledExactlyOnceWith('E:\\models');
+        expect(row('Qwen3.6-35B-A3B')).not.toHaveAccessibleName(/On this PC/);
+    });
+
+    it("says GAIA can't change the folder of the user's own server", async () => {
+        const own = AFTER_SETUP();
+        mocked.getSetupPlan.mockResolvedValue({ ...own, lemonade: { ...own.lemonade, mode: 'external' } });
+        render(<LocalModelsSections />);
+        expect(await screen.findByText(/your own Lemonade Server, so it can’t change the folder/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /keep them on another drive/ })).toBeNull();
+    });
+
     it('stages a skipped model, shows the download in the Apply label, and downloads it after Apply', async () => {
         mocked.skipSetupModel.mockResolvedValue(plan([on(QWEN), GEMMA, on(EMBED), GPT_OSS]));
         mocked.downloadSetupModel.mockResolvedValue({ state: 'idle', models: [progress({ id: GEMMA.id, roles: ['vision'], state: 'downloading', bytes_total: 5.97e9 })] });

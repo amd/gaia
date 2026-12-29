@@ -11135,7 +11135,7 @@
     "type": "object"
   },
   "ModelsFolderRequest": {
-    "description": "A folder of models another Lemonade downloaded, or null for the default.",
+    "description": "The folder to keep models in, or null for the default.",
     "properties": {
       "path": {
         "anyOf": [

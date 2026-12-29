@@ -9,7 +9,7 @@ import { useT } from '../../i18n/useT';
 const reason = (err: unknown) =>
     err instanceof api.ApiError ? err.detail || err.message : err instanceof Error ? err.message : String(err);
 
-/** Models another Lemonade on this PC downloaded: GAIA's own server keeps its models there, so they aren't fetched again. */
+/** The folder GAIA's own server keeps models in: an empty one on another drive, or one another Lemonade filled. */
 export function ModelsFolderForm({ folder, onChanged }: { folder: string | null; onChanged: () => void }) {
     const t = useT();
     const [open, setOpen] = useState(!!folder);
@@ -82,6 +82,7 @@ export function ModelsFolderForm({ folder, onChanged }: { folder: string | null;
                             </div>
                         </>
                     )}
+                    <p className="setup-choice-note">{t('setup.modelsFolder.stays')}</p>
                     {error && <p className="setup-error" role="alert">{error}</p>}
                 </form>
             )}

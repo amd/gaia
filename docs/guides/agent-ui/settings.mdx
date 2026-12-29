@@ -523,7 +523,7 @@ When there's no room left, GAIA says **The disk is full**, names the drive, and 
 
 - **Free some space on that drive**, then do it again. You don't need to restart GAIA. A document that failed for this reason has **Retry**
 - **An answer that couldn't be saved stays on screen** with a note under it. Copy it before you send another message or leave the chat, because GAIA has no other copy
-- **Models take the most room.** Remove ones you don't use in **Settings → Models → Model provider**, under **Manage downloads and disk space**
+- **Models take the most room.** Remove ones you don't use in **Settings → Models → Model provider**, under **Manage downloads and disk space**. To put new downloads on a bigger drive, [choose another models folder](/guides/install#use-models-already-on-this-pc) there
 
 </Accordion>
 
@@ -594,7 +594,8 @@ downloads and disk space**, select **EmbeddingGemma 300M** and press
 If your environment blocks `huggingface.co`, pre-seed the cache on a
 machine with internet access and copy it to the target machine, or set
 `HF_HOME` to point at a pre-populated cache directory before launching
-the UI.
+the UI. A [models folder you chose](/guides/install#use-models-already-on-this-pc)
+in setup or Settings wins over `HF_HOME`.
 
 </Accordion>
 

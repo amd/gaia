@@ -326,7 +326,8 @@ class GaiaConfig:
         lemonade_api_key_stored: Its API key is in the OS credential store.
             The key itself is never written here.
         lemonade_models_dir: The Hugging Face hub folder GAIA's own Lemonade
-            keeps models in, chosen in setup to reuse models already on the PC.
+            keeps models in, chosen in setup or Settings to use another drive
+            or reuse models already on the PC.
             ``None`` is Lemonade's default. See :mod:`gaia.llm.models_folder`.
         lemonade_env_url_ignored: The ``LEMONADE_BASE_URL`` value the person
             chose GAIA's own server over in the Agent UI. While the variable

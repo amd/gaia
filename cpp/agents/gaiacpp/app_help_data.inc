@@ -542,7 +542,8 @@ constexpr SectionEntry kSections[] = {
          "Every choice can be changed later in **Settings \342\206\222 Models \342\206\222 Model provider**: the default chat\n"
          "model and the models on this PC under **Manage downloads and disk space**\n"
          "(tick a skipped model and **Apply** to download it; **Remove** deletes one\n"
-         "only after you confirm), **GPU memory** on integrated-GPU PCs, and the\n"
+         "only after you confirm), the folder they're kept in,\n"
+         "**GPU memory** on integrated-GPU PCs, and the\n"
          "downloads in progress, which also show in the sidebar while they run.\n"
          "\n"
          "The **Default chat model** list offers the same models as the **Models** list on\n"
@@ -4517,7 +4518,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- **Free some space on that drive**, then do it again. You don't need to restart GAIA. A document that failed for this reason has **Retry**\n"
          "- **An answer that couldn't be saved stays on screen** with a note under it. Copy it before you send another message or leave the chat, because GAIA has no other copy\n"
-         "- **Models take the most room.** Remove ones you don't use in **Settings \342\206\222 Models \342\206\222 Model provider**, under **Manage downloads and disk space**",
+         "- **Models take the most room.** Remove ones you don't use in **Settings \342\206\222 Models \342\206\222 Model provider**, under **Manage downloads and disk space**. To put new downloads on a bigger drive, choose another models folder there",
      "",
      "settings.model"},
     {"agent_ui",
@@ -4588,7 +4589,8 @@ constexpr SectionEntry kSections[] = {
          "If your environment blocks `huggingface.co`, pre-seed the cache on a\n"
          "machine with internet access and copy it to the target machine, or set\n"
          "`HF_HOME` to point at a pre-populated cache directory before launching\n"
-         "the UI.",
+         "the UI. A models folder you chose\n"
+         "in setup or Settings wins over `HF_HOME`.",
      "",
      "settings.model"},
     {"agent_ui",

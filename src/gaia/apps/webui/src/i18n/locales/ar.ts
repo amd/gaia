@@ -3404,8 +3404,9 @@ const messages: Messages = {
     'setup.offer.noAnswer': 'تعذر التحقق من تشغيل خادم النماذج في {url}: لم يستجب في الوقت المحدد.',
     'setup.offer.checkAgain': 'التحقق مرة أخرى',
     'setup.offer.otherServer': "استخدام خادم نماذج على جهاز آخر",
-    'setup.modelsFolder.title': "استخدام النماذج الموجودة على هذا الجهاز",
-    'setup.modelsFolder.note': "إذا كان Lemonade آخر على هذا الجهاز قد نزّل نماذج من قبل، فاختر المجلد الذي يحفظها فيه. يستخدم GAIA تلك النماذج بدل تنزيلها مرة أخرى، ويحفظ النماذج الجديدة هناك أيضًا.",
+    'setup.modelsFolder.title': "استخدام النماذج الموجودة على هذا الجهاز أو حفظها على قرص آخر",
+    'setup.modelsFolder.note': "اختر المجلد الذي يحفظ فيه GAIA نماذجه، مثل مجلد فارغ على قرص فيه مساحة أكبر. إذا كان Lemonade آخر على هذا الجهاز قد نزّل نماذج من قبل، فاختر مجلده: يستخدم GAIA تلك النماذج بدل تنزيلها مرة أخرى.",
+    'setup.modelsFolder.stays': "لا يؤدي تغيير المجلد إلى نقل أي نماذج. تبقى النماذج التي نُزّلت من قبل في المجلد القديم، لذا قد تحتاج إلى تنزيل بعضها مرة أخرى.",
     'setup.modelsFolder.example': "C:\\Users\\you\\.cache\\huggingface\\hub",
     'setup.modelsFolder.path': "مجلد النماذج",
     'setup.modelsFolder.browse': "اختر مجلدًا…",
@@ -3889,6 +3890,7 @@ const messages: Messages = {
     'settings.models.keep': 'الإبقاء عليه',
     'settings.models.removed': 'أُزيل {name}؛ تحررت {size}.',
     'settings.models.unavailable': 'خادم النماذج المحلي لا يستجيب، لذا لا يستطيع GAIA عرض النماذج على هذا الجهاز بعد.',
+    'settings.models.folderOwnServer': 'يستخدم GAIA خادم Lemonade الخاص بك، لذا لا يستطيع تغيير المجلد الذي تُحفظ فيه النماذج. غيّره في Lemonade.',
     'settings.models.downloads': 'التنزيلات',
 
     // Settings: the other panes

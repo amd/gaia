@@ -3406,8 +3406,9 @@ export const enMessages = {
     'setup.offer.noAnswer': "Couldn't check whether your model server at {url} is running: it didn't answer in time.",
     'setup.offer.checkAgain': 'Check again',
     'setup.offer.otherServer': "Use a model server on another PC",
-    'setup.modelsFolder.title': "Use models already on this PC",
-    'setup.modelsFolder.note': "If another Lemonade on this PC already downloaded models, choose the folder it keeps them in. GAIA uses those models instead of downloading them again, and saves new ones there too.",
+    'setup.modelsFolder.title': "Use models already on this PC, or keep them on another drive",
+    'setup.modelsFolder.note': "Choose the folder GAIA keeps its models in, such as an empty one on a drive with more room. If another Lemonade on this PC already downloaded models, choose its folder: GAIA uses those models instead of downloading them again.",
+    'setup.modelsFolder.stays': "Changing the folder doesn't move any models. The ones already downloaded stay in the old folder, so you may need to download some again.",
     'setup.modelsFolder.example': "C:\\Users\\you\\.cache\\huggingface\\hub",
     'setup.modelsFolder.path': "Models folder",
     'setup.modelsFolder.browse': "Choose folder…",
@@ -3891,6 +3892,7 @@ export const enMessages = {
     'settings.models.keep': 'Keep',
     'settings.models.removed': 'Removed {name}; {size} freed.',
     'settings.models.unavailable': 'The local model server isn’t answering, so GAIA can’t list the models on this PC yet.',
+    'settings.models.folderOwnServer': 'GAIA is using your own Lemonade Server, so it can’t change the folder the models are kept in. Change it in Lemonade.',
     'settings.models.downloads': 'Downloads',
 
     // Settings: the other panes
