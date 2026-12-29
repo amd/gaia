@@ -100,6 +100,16 @@ describe('FeedbackDialog', () => {
         expect(screen.getByText('5,001 / 5,000')).toBeInTheDocument();
     });
 
+    it('counts and previews the pasted text the inbox will keep', async () => {
+        await open();
+        const message = '😀'.repeat(MAX_FEEDBACK);
+        type('\uFEFF ' + message + '\n');
+        await settle();
+        expect(button('Send')).toBeEnabled();
+        expect(screen.getByText('5,000 / 5,000')).toBeInTheDocument();
+        expect(mocked.previewFeedback).toHaveBeenLastCalledWith(expect.objectContaining({ message }));
+    });
+
     it('sends with Ctrl+Enter, once however often it is pressed', async () => {
         mocked.sendFeedback.mockReturnValue(new Promise(() => {}));
         await open();

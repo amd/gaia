@@ -174,6 +174,34 @@ class TestCleanText:
         assert payload["logs"] == "l"
         assert payload["system"] == "s"
 
+    def test_pasted_text_matches_the_inbox_at_both_edges(self):
+        text = "\ufeff \u2003\ufeffA\ufeffB\ufeff\n\ufeff"
+        payload = feedback.build_payload(
+            text,
+            transcript=text,
+            logs=text,
+            system=text,
+            email="\ufeffuser@example.org",
+        )
+        for field in ("message", "transcript", "logs", "system"):
+            assert payload[field] == "A\ufeffB"
+        assert payload["email"] == "user@example.org"
+
+    def test_a_file_marker_alone_is_not_a_message(self):
+        with pytest.raises(feedback.FeedbackError, match="Write what happened"):
+            feedback.build_payload(" \ufeff\n")
+
+    def test_clipping_at_a_space_still_matches_the_inbox(self, monkeypatch):
+        for limit in ("MAX_TRANSCRIPT", "MAX_LOGS", "MAX_SYSTEM"):
+            monkeypatch.setattr(feedback, limit, 5)
+        payload = feedback.build_payload(
+            "Report", transcript="old last", logs="first\nlast", system="info rest"
+        )
+        assert payload["transcript"] == "last"
+        assert payload["logs"] == "last"
+        assert payload["system"] == "info"
+        assert feedback._clip("name next", 5) == "name"
+
 
 class TestBodySize:
     def test_sends_utf8_not_escapes(self):
@@ -417,10 +445,22 @@ class TestSend:
         assert args == ("https://amd-gaia.ai/api/feedback",)
         assert kwargs["data"] == '{"message": "hi"}'.encode()
         assert kwargs["headers"]["content-type"] == "application/json; charset=utf-8"
+        assert kwargs["proxies"] is None
         assert kwargs["timeout"] == feedback.TIMEOUT_S
         assert kwargs["allow_redirects"] is False
         # The version may have been left out of the report, so it isn't here either.
         assert kwargs["headers"]["user-agent"] == "gaia"
+
+    @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+    def test_a_local_feedback_inbox_uses_the_direct_route(self, monkeypatch, host):
+        from gaia.this_pc import DIRECT
+
+        url = f"http://{host}:8787/api/feedback"
+        monkeypatch.setenv("GAIA_FEEDBACK_URL", url)
+        post = self._reply(monkeypatch, 201, {"id": 12})
+        feedback.send({"message": "hi"})
+        assert post.call_args.args == (url,)
+        assert post.call_args.kwargs["proxies"] == DIRECT
 
     def test_a_repeat_returns_the_first_id(self, monkeypatch):
         self._reply(monkeypatch, 200, {"id": 3, "duplicate": True})

@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
+from gaia.this_pc import proxies_for
+
 FEEDBACK_URL = "https://amd-gaia.ai/api/feedback"
 #: Where people write about issues, collaboration or feature requests (as the README says).
 HELP_EMAIL = "gaia@amd.com"
@@ -111,8 +113,21 @@ def _redact_attachment(text: str) -> str:
     return _EMAIL_IN_TEXT.sub(_EMAIL_MASK, _redact(text))
 
 
+def _trim(text: str) -> str:
+    """Match the dialog and inbox's trim(), including pasted byte order marks.
+
+    Python's strip() leaves U+FEFF at the edges. Preserve it within the text.
+    """
+    start, end = 0, len(text)
+    while start < end and (text[start].isspace() or text[start] == "\ufeff"):
+        start += 1
+    while end > start and (text[end - 1].isspace() or text[end - 1] == "\ufeff"):
+        end -= 1
+    return text[start:end]
+
+
 def _clean(text: str) -> str:
-    return _CONTROLS.sub("", text).strip()
+    return _trim(_CONTROLS.sub("", text))
 
 
 def _safe_key(key: str) -> str:
@@ -147,8 +162,7 @@ def _without_places(value: Any, key: str = "") -> Any:
 def _clip(value: Optional[str], limit: int = MAX_META) -> Optional[str]:
     if value is None:
         return None
-    value = str(value).strip()
-    return value[:limit] or None
+    return _trim(_clean(str(value))[:limit]) or None
 
 
 def _harness() -> str:
@@ -406,7 +420,7 @@ def build_payload(
     payload: Dict[str, Any] = {"message": text} if text else {}
     if kind:
         payload["kind"] = kind
-    email = (email or "").strip()
+    email = _trim(email or "")
     if email:
         # The intake's own rule (workers/admin/src/feedback.ts EMAIL).
         if len(email) > MAX_EMAIL or not _EMAIL.fullmatch(email):
@@ -414,11 +428,11 @@ def build_payload(
         payload["email"] = email
     transcript, logs, system = (_clean(t or "") for t in (transcript, logs, system))
     if transcript:
-        payload["transcript"] = transcript[-MAX_TRANSCRIPT:]
+        payload["transcript"] = _trim(transcript[-MAX_TRANSCRIPT:])
     if logs:
-        payload["logs"] = logs[-MAX_LOGS:]
+        payload["logs"] = _trim(logs[-MAX_LOGS:])
     if system:
-        payload["system"] = system[:MAX_SYSTEM]
+        payload["system"] = _trim(system[:MAX_SYSTEM])
     kept = {k: v for k, v in (meta or {}).items() if v}
     if kept:
         payload["meta"] = kept
@@ -437,6 +451,7 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
         resp = requests.post(
             url,
             data=encode(payload),
+            proxies=proxies_for(url),
             timeout=TIMEOUT_S,
             # A redirect could hand the text to another host, or drop it as a GET.
             allow_redirects=False,

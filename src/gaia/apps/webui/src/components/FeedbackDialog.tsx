@@ -92,12 +92,12 @@ export function FeedbackDialog() {
     const trimmed = draft.message.trim();
     const email = draft.email.trim();
     // Code points, as the intake counts them: an emoji is one character, not two.
-    const chars = [...draft.message].length;
+    const chars = [...trimmed].length;
     const tooLong = chars > MAX_FEEDBACK;
 
     const request = useMemo((): FeedbackRequest => ({
         // Over the limit nothing can be sent, but the rest still shows.
-        message: tooLong ? '' : draft.message,
+        message: tooLong ? '' : trimmed,
         kind: draft.kind,
         // A half-typed address is refused when sending, not while it is typed.
         email: EMAIL.test(email) ? email : null,
@@ -108,7 +108,7 @@ export function FeedbackDialog() {
         leave_out: draft.leaveOut,
         error: draft.logs ? reported : null,
         surface: feedbackSurface(),
-    }), [tooLong, draft.message, draft.kind, email, draft.logs, draft.system, draft.leaveOut, reported, sessionId, withChat]);
+    }), [tooLong, trimmed, draft.kind, email, draft.logs, draft.system, draft.leaveOut, reported, sessionId, withChat]);
     const requestKey = useMemo(() => JSON.stringify(request), [request]);
 
     const firstLoad = useRef(true);
