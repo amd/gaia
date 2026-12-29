@@ -8069,7 +8069,11 @@ def handle_gateway_command(args):
             return
 
         if action == "uninstall":
-            manager.uninstall()
+            manager.uninstall(
+                on_selection_cleared=lambda: print(
+                    "Cleared the saved model choices that used this gateway."
+                )
+            )
             print("✅ Gateway provider removed from Lemonade.")
             return
 
