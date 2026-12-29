@@ -132,7 +132,9 @@ used by other apps.
 If the selected caches have no downloads but GAIA finds models elsewhere, it stops
 before deleting anything. [Remove the models you choose](/guides/install#tiered-cleanup-with-gaia-uninstall)
 first or omit both options to keep them. If folders overlap, move downloads
-you want to keep before retrying. Check access to any file or folder GAIA
+you want to keep before retrying. If GAIA refuses to delete the Hugging Face
+folder, correct the `HF_HUB_CACHE` or `HF_HOME` variable it names, or omit
+`--purge-hf-cache`. Check access to any file or folder GAIA
 cannot read. For a damaged settings file, `gaia repair settings` sets the file
 aside and restores defaults.
 
