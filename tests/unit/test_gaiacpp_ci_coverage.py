@@ -92,6 +92,25 @@ def fetch():
 # ── frozen core ──
 
 
+@pytest.mark.parametrize(
+    "workflow,job",
+    [
+        ("build_core.yml", "freeze"),
+        ("build_core.yml", "rc-flagship"),
+        ("build_core.yml", "real-engine"),
+        ("build-installers.yml", "build"),
+    ],
+)
+def test_installer_checkout_uses_the_triggering_commit_unless_overridden(workflow, job):
+    # A late job may start after GitHub deletes refs/pull/<number>/merge.
+    checkouts = [
+        step["with"]["ref"]
+        for step in _job(workflow, job)["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert checkouts == ["${{ inputs.ref || inputs.tag || github.sha }}"]
+
+
 def test_frozen_core_installs_and_repairs_this_commits_engine():
     job = _job("build_core.yml", "freeze")
     step = job["steps"][_running(job, "installer.core.native_install_check")]
