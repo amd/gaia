@@ -124,7 +124,16 @@ wheel's manifest and prints anything that has been altered:
 
 **Fix**: Run `gaia uninstall --purge` with the `gaia` inside the app, before you uninstall it. The [installation guide](/guides/install#uninstalling) has the command for each platform.
 
-Add `--purge-lemonade` to also uninstall a system-wide Lemonade Server. The option `--purge-models` removes only the old Lemonade cache. If GAIA says the old cache has no downloads and lists shared folders, [remove the models you choose](/guides/install#tiered-cleanup-with-gaia-uninstall) first, or omit both model cleanup options to keep them. If GAIA reports that folders overlap, move the downloads you want to keep before retrying.
+Add `--purge-lemonade` to also uninstall a system-wide Lemonade Server.
+`--purge-models` removes only the old Lemonade cache. `--purge-hf-cache` removes
+the entire Hugging Face hub cache, including other apps' downloads.
+
+If the selected caches have no models but a separate folder does, GAIA stops
+before deleting anything. [Remove the models you choose](/guides/install#tiered-cleanup-with-gaia-uninstall)
+first or omit both options to keep them. If folders overlap, move downloads
+you want to keep before retrying. Check access to any file or folder GAIA
+cannot read. For a damaged settings file, `gaia repair settings` sets the file
+aside and restores defaults.
 
 ## How to attach the install log to a bug report
 

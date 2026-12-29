@@ -1643,7 +1643,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Uninstall",
-        "On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. Uninstalling covers every platform and what is kept.",
+        "If you want to free space, remove individual models **before** uninstalling.\nOpen **Settings → Models → Model provider → Manage downloads and disk space**.\nOther apps may use the same files. Removing the app or deleting `~/.gaia`\ncan leave models in the shared Hugging Face cache or a separate folder you\nchose during setup.\n\nTo remove GAIA data such as chats and settings, preview\n`gaia uninstall --purge --dry-run` while the command is still installed.\nCheck the list, back up anything you want to keep and follow the\ncleanup guide.\n\nOn Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. Uninstalling covers every platform and what is kept.",
     ),
     (
         "agent_ui",
@@ -1653,12 +1653,12 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Uninstall › Ubuntu, npm and Python CLI uninstall commands › npm",
-        '```bash\nnpm uninstall -g @amd-gaia/agent-ui\n```\n\nTo also remove all GAIA data (sessions, config, downloaded models):\n\n```bash\n# macOS / Linux\nrm -rf ~/.gaia\n\n# Windows (PowerShell)\nRemove-Item -Recurse -Force "$env:USERPROFILE\\.gaia"\n```',
+        "```bash\nnpm uninstall -g @amd-gaia/agent-ui\n```",
     ),
     (
         "agent_ui",
         "The desktop app › Uninstall › Ubuntu, npm and Python CLI uninstall commands › Python CLI",
-        '```bash\nuv pip uninstall amd-gaia\n```\n\nTo also remove all GAIA data:\n\n```bash\n# macOS / Linux\nrm -rf ~/.gaia\n\n# Windows (PowerShell)\nRemove-Item -Recurse -Force "$env:USERPROFILE\\.gaia"\n```',
+        "```bash\nuv pip uninstall amd-gaia\n```",
     ),
     (
         "agent_ui",

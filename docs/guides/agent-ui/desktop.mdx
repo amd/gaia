@@ -610,6 +610,17 @@ The version list only shows releases that have an installer for your current pla
 
 ## Uninstall
 
+If you want to free space, remove individual models **before** uninstalling.
+Open **Settings → Models → Model provider → Manage downloads and disk space**.
+Other apps may use the same files. Removing the app or deleting `~/.gaia`
+can leave models in the shared Hugging Face cache or a separate folder you
+chose during setup.
+
+To remove GAIA data such as chats and settings, preview
+`gaia uninstall --purge --dry-run` while the command is still installed.
+Check the list, back up anything you want to keep and follow the
+[cleanup guide](/guides/install#tiered-cleanup-with-gaia-uninstall).
+
 On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. [Uninstalling](/guides/install#uninstalling) covers every platform and what is kept.
 
 <Accordion title="Ubuntu, npm and Python CLI uninstall commands">
@@ -621,31 +632,11 @@ On Ubuntu, `sudo apt remove gaia-desktop`.
     ```bash
     npm uninstall -g @amd-gaia/agent-ui
     ```
-
-    To also remove all GAIA data (sessions, config, downloaded models):
-
-    ```bash
-    # macOS / Linux
-    rm -rf ~/.gaia
-
-    # Windows (PowerShell)
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.gaia"
-    ```
   </Tab>
 
   <Tab title="Python CLI">
     ```bash
     uv pip uninstall amd-gaia
-    ```
-
-    To also remove all GAIA data:
-
-    ```bash
-    # macOS / Linux
-    rm -rf ~/.gaia
-
-    # Windows (PowerShell)
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.gaia"
     ```
   </Tab>
 </Tabs>

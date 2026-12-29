@@ -88,6 +88,7 @@ from typing import Callable, List, Optional
 from gaia.config import (
     GAIA_HOME_HOLDS_USER_HOME,
     GAIA_HOME_IS_FS_ROOT,
+    DamagedConfigError,
     UnsafeGaiaHomeError,
     unsafe_gaia_home_reason,
 )
@@ -1001,21 +1002,27 @@ def _configured_models_folder(home: Optional[Path]) -> Optional[Path]:
         doc = json.loads(config.read_text(encoding="utf-8"))
     except FileNotFoundError:
         doc = {}
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
         raise _ModelCleanupBlocked(
-            f"Cannot check the model folder in {config}. Check the file first."
+            f"Cannot read the model settings in {config}. {exc}. "
+            "Check the file permissions before trying again."
         ) from exc
-    chosen = doc.get("lemonade_models_dir") if isinstance(doc, dict) else None
-    if not isinstance(doc, dict) or (
-        chosen is not None and not isinstance(chosen, str)
-    ):
-        raise _ModelCleanupBlocked(f"Check lemonade_models_dir in {config}.")
-
+    except ValueError as exc:
+        raise _ModelCleanupBlocked(str(DamagedConfigError(config, str(exc)))) from exc
+    if not isinstance(doc, dict):
+        raise _ModelCleanupBlocked(
+            str(DamagedConfigError(config, "expected a JSON object"))
+        )
+    chosen = doc.get("lemonade_models_dir")
+    if chosen is not None and not isinstance(chosen, str):
+        raise _ModelCleanupBlocked(
+            f"Set lemonade_models_dir in {config} to a folder path or null."
+        )
     return Path(chosen) if chosen else None
 
 
 def _has_entries(folder: Path) -> bool:
-    """Check only the first entry, even for a very large model store."""
+    """Even non-model files matter when checking for overlapping paths."""
     try:
         with os.scandir(folder) as entries:
             return next(entries, None) is not None
@@ -1023,29 +1030,81 @@ def _has_entries(folder: Path) -> bool:
         return False
 
 
+def _has_downloads(folder: Path) -> bool:
+    """Look for model files, ignoring empty revisions, manifests and locks."""
+    if not _has_entries(folder):
+        return False
+    weights = (
+        ".gguf",
+        ".safetensors",
+        ".onnx",
+        ".onnx.data",
+        ".bin",
+        ".pt",
+        ".pth",
+        ".ckpt",
+    )
+    # Only enter model repositories, never unrelated projects in a shared cache.
+    # On Windows, snapshots can hold real files instead of links to blobs.
+    pending = [folder]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                name = entry.name.lower()
+                if entry.is_file():
+                    if name.removesuffix(".partial").endswith(weights):
+                        return True
+                    # The hub stores large downloads by digest, without an extension.
+                    if current.name == "blobs" and re.fullmatch(
+                        r"[0-9a-f]{64}(?:\.incomplete)?", name
+                    ):
+                        return True
+                    continue
+                if current == folder and not name.startswith("models--"):
+                    continue
+                if name.startswith(".") or name == "refs":
+                    continue
+                if entry.is_dir(follow_symlinks=False) and not _is_link(
+                    Path(entry.path)
+                ):
+                    pending.append(Path(entry.path))
+    return False
+
+
 def _plan_model_cleanup(plan: UninstallPlan, home: Optional[Path]) -> None:
-    """Protect shared downloads on every purge and explain --purge-models."""
+    """Protect shared downloads on every purge and explain the selected caches."""
     legacy = plan.purge_models_path
     hub = _huggingface_cache_dir(home)
     chosen = _configured_models_folder(home)
+    selected = {}
+    if legacy is not None:
+        selected[legacy] = f"the legacy Lemonade cache ({legacy})"
+    if plan.purge_hf_cache_path is not None:
+        selected[hub] = f"the Hugging Face hub cache ({hub})"
     kept = []
     try:
-        for path in (legacy, plan.purge_hf_cache_path):
-            if path is not None and _is_link(path):
+        for path in selected:
+            if _is_link(path):
                 raise _ModelCleanupBlocked(
                     f"The model folder {path} is a link. Check its target first."
                 )
-        has_legacy = legacy is not None and _has_entries(legacy)
-        has_hub = plan.purge_hf_cache_path is not None and _has_entries(hub)
-        # An ordinary purge can also contain a folder selected during setup.
-        for folder in dict.fromkeys([hub, chosen]):
+        found = any(_has_downloads(path) for path in selected)
+        # A hub-only request can leave older Lemonade downloads untouched.
+        folders = [hub, chosen]
+        if plan.purge_hf_cache_path is not None and legacy is None:
+            folders.append(_lemonade_models_dir(home))
+        # Even files that are not models matter if a purge overlaps the folder.
+        for folder in dict.fromkeys(folders):
             if folder is None or not _has_entries(folder):
                 continue
             target = folder.resolve()
-            if has_hub and target.is_relative_to(hub.resolve()):
+            if plan.purge_hf_cache_path is not None and target.is_relative_to(
+                hub.resolve()
+            ):
                 continue
-            for path in (legacy, plan.purge_hf_cache_path, *plan.unique_paths()):
-                if path is None or not _exists(path) or _is_link(path):
+            for path in (*selected, *plan.unique_paths()):
+                if not _exists(path) or _is_link(path):
                     continue
                 deleting = path.resolve()
                 if target.is_relative_to(deleting) or deleting.is_relative_to(target):
@@ -1053,13 +1112,16 @@ def _plan_model_cleanup(plan: UninstallPlan, home: Optional[Path]) -> None:
                         f"Shared model folder {folder} overlaps {path}. "
                         "Move the models you want to keep before uninstalling."
                     )
-            kept.append(str(folder))
+            if selected and _has_downloads(folder):
+                kept.append(str(folder))
     except (OSError, ValueError) as exc:
+        location = getattr(exc, "filename", None) or "the model folders"
+        reason = getattr(exc, "strerror", None) or str(exc)
         raise _ModelCleanupBlocked(
-            "Cannot inspect the model folders. Check their paths and permissions."
+            f"Cannot inspect {location}. {reason}. Check paths and permissions."
         ) from exc
 
-    if legacy is None:
+    if not selected:
         return
     if kept:
         plan.model_notice = (
@@ -1069,14 +1131,14 @@ def _plan_model_cleanup(plan: UninstallPlan, home: Optional[Path]) -> None:
             "To remove individual downloads before uninstalling, open Settings "
             "> Models > Model provider > Manage downloads and disk space."
         )
-        if not has_legacy and not has_hub:
+        if not found:
             raise _ModelCleanupBlocked(
-                f"No downloads in the legacy Lemonade cache ({legacy}). "
+                f"No downloads in {' or '.join(selected.values())}. "
                 f"{plan.model_notice} {remedy} "
                 "To keep them, rerun without --purge-models or --purge-hf-cache."
             )
         plan.notes.append(remedy)
-    elif not has_legacy and not has_hub:
+    elif not found:
         plan.model_notice = "No downloaded models found in the selected caches."
 
 
@@ -1882,7 +1944,10 @@ def execute_plan(
 
     _print(printer=printer)
     if all_ok:
-        _print(f"gaia uninstall: {plan.model_notice or 'done.'}", printer=printer)
+        message = "gaia uninstall: done."
+        if plan.model_notice:
+            message += " " + plan.model_notice
+        _print(message, printer=printer)
         return EXIT_OK
 
     _print(

@@ -3968,9 +3968,20 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall",
-     "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
+     "If you want to free space, remove individual models **before** uninstalling.\n"
+         "Open **Settings \342\206\222 Models \342\206\222 Model provider \342\206\222 Manage downloads and disk space**.\n"
+         "Other apps may use the same files. Removing the app or deleting `~/.gaia`\n"
+         "can leave models in the shared Hugging Face cache or a separate folder you\n"
+         "chose during setup.\n"
+         "\n"
+         "To remove GAIA data such as chats and settings, preview\n"
+         "`gaia uninstall --purge --dry-run` while the command is still installed.\n"
+         "Check the list, back up anything you want to keep and follow the\n"
+         "cleanup guide.\n"
+         "\n"
+         "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands",
      "On Ubuntu, `sudo apt remove gaia-desktop`.",
@@ -3980,16 +3991,6 @@ constexpr SectionEntry kSections[] = {
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 npm",
      "```bash\n"
          "npm uninstall -g @amd-gaia/agent-ui\n"
-         "```\n"
-         "\n"
-         "To also remove all GAIA data (sessions, config, downloaded models):\n"
-         "\n"
-         "```bash\n"
-         "# macOS / Linux\n"
-         "rm -rf ~/.gaia\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Remove-Item -Recurse -Force \"$env:USERPROFILE\\.gaia\"\n"
          "```",
      "",
      ""},
@@ -3997,16 +3998,6 @@ constexpr SectionEntry kSections[] = {
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 Python CLI",
      "```bash\n"
          "uv pip uninstall amd-gaia\n"
-         "```\n"
-         "\n"
-         "To also remove all GAIA data:\n"
-         "\n"
-         "```bash\n"
-         "# macOS / Linux\n"
-         "rm -rf ~/.gaia\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Remove-Item -Recurse -Force \"$env:USERPROFILE\\.gaia\"\n"
          "```",
      "",
      ""},

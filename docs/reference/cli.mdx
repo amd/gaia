@@ -846,16 +846,18 @@ gaia uninstall --purge --purge-lemonade --yes
 ```
 </CodeGroup>
 
-When the old cache has no downloads and GAIA lists shared folders,
-[remove individual downloads](/guides/install#tiered-cleanup-with-gaia-uninstall)
-first, or omit both model cleanup options to keep them. With `--purge-models`
-alone added to `--purge`, GAIA stops in this situation before removing anything.
+If the selected caches have no models but another shared folder does,
+GAIA names the folder and stops before deleting anything. This applies to
+`--purge-models`, `--purge-hf-cache` or both. Leftover lock files alone do
+not count as downloads. [Remove individual models](/guides/install#tiered-cleanup-with-gaia-uninstall)
+first or omit both options to keep the downloads.
 
 Every `--purge` checks for shared downloads in folders marked for removal.
 If GAIA reports an overlap, move the downloads you want to keep before
-uninstalling. If it cannot read your model folder setting, check the named
-configuration file first. A stopped uninstall exits 1. A preview with
-`--dry-run` explains what would happen and exits 0.
+uninstalling. If GAIA cannot read a file or folder, check its permissions.
+For a damaged settings file, `gaia repair settings` sets the file aside and
+restores defaults. A stopped uninstall exits 1. A preview with `--dry-run`
+explains what would happen and exits 0.
 
 <Warning>
 `--purge` permanently deletes your chat history, uploaded documents, what GAIA
