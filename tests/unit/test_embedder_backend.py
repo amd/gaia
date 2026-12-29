@@ -509,13 +509,14 @@ def test_an_unreadable_options_file_fails_loudly(tmp_path, not_macos):
         manager.write_config()
 
 
+@pytest.mark.parametrize("pattern", ["token_embd", "^token_embd"])
 def test_embedded_lemonade_strips_saved_gpu_table_placement_even_with_vulkan(
-    tmp_path, not_macos
+    tmp_path, not_macos, pattern
 ):
-    """Upgrade cleanup: strip --override-tensor token_embd=Vulkan0 saved by earlier RCs."""
+    """Upgrade cleanup: strip the placement in every form an earlier GAIA saved."""
     saved = {
         "llamacpp_backend": "vulkan",
-        "llamacpp_args": with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
+        "llamacpp_args": f"{EMBEDDER_LLAMACPP_ARGS} --override-tensor {pattern}=Vulkan0",
     }
     options = _options_after_write_config(tmp_path, {DEFAULT_EMBEDDING_MODEL: saved})
 
@@ -523,6 +524,18 @@ def test_embedded_lemonade_strips_saved_gpu_table_placement_even_with_vulkan(
         "llamacpp_backend": "vulkan",
         "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
     }
+
+
+@pytest.mark.parametrize("pattern", ["token_embd", "^token_embd"])
+@pytest.mark.parametrize("target", ["Vulkan01", "Vulkan0,blk.*=CPU"])
+def test_embedded_lemonade_keeps_a_user_tensor_mapping(
+    tmp_path, not_macos, pattern, target
+):
+    """A prefix match is not a standalone flag saved by GAIA."""
+    args = f"{EMBEDDER_LLAMACPP_ARGS} --override-tensor {pattern}={target}"
+    saved = {"llamacpp_args": args, "llamacpp_backend": "vulkan"}
+    options = _options_after_write_config(tmp_path, {DEFAULT_EMBEDDING_MODEL: saved})
+    assert options[DEFAULT_EMBEDDING_MODEL]["llamacpp_args"] == args
 
 
 @pytest.mark.parametrize("backend", ["cpu", "rocm", None])
