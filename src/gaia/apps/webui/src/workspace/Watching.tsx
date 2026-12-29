@@ -108,13 +108,16 @@ export function Watching() {
                     const activity = state !== 'changed' ? '' : updates.length > 1
                         ? t('work.sourceChanges', { count: updates.length })
                         : updates.length ? titleOf(updates[0].link, index) : activityDetail(w, w.seen, index, t);
-                    const title = titleOf(w, index);
+                    // The person can still stop following it, but a private chat's file is not named here.
+                    const secret = w.kind === 'document' && (index.restricted.has(sourceKey(w))
+                        || (!!index.unchecked && (index.docs.get(w.id)?.sessions_using ?? 0) > 0));
+                    const title = secret ? t('work.privateFile') : titleOf(w, index);
                     return <div className="work-row work-follows" key={sourceKey(w)}>
                         <button type="button" className="work-main" onClick={() => navigate({ view: 'watch', source: w })}>
                             <Eye size={17} />
                             <span className="work-row-text">
                                 <bdi>{title || t('work.unavailable')}</bdi>
-                                <small>{[distinguish(w, index), w.shelved && t('work.away'), w.note, activity, when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
+                                <small>{secret ? t(`work.kind.${w.kind}`) : [distinguish(w, index), w.shelved && t('work.away'), w.note, activity, when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
                             </span>
                             <span className={due(w) ? 'work-changed' : 'work-caption'}>{t(`work.state.${state}`)}</span>
                         </button>

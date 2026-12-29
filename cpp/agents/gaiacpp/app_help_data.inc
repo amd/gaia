@@ -2324,7 +2324,9 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder.\n"
          "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. You keep following them. A chat you have already opened and read is not reported again.\n"
-         "- **While you\342\200\231re writing**, the small number beside **My work** opens the updates ready for review. Everything you follow is in **Following**, including when home suggestions are off. To pause or stop following something, open it and choose **Edit** if the reminder is showing.\n"
+         "- **While you\342\200\231re writing**, the small number beside **My work** opens the updates ready for review. Everything you follow is in **Following**, including when home suggestions are off, except projects you have archived. To pause or stop following something, open it and choose **Edit** if the reminder is showing.\n"
+         "\n"
+         "If My work says this version of GAIA can\342\200\231t read your saved work, update GAIA first. **Start fresh, keep the old copy** gives you an empty My work and leaves the old one stored on this PC.\n"
          "\n"
          "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Following something never starts a recurring task.",
      "",

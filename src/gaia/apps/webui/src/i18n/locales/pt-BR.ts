@@ -106,6 +106,7 @@ const messages: Messages = {
     'work.problem.projects': 'Você tem 500 projetos, o máximo do Meu trabalho. Exclua um antigo para adicionar outro.',
     'work.problem.watches': 'Você segue 500 itens, o máximo do Meu trabalho. Deixe de seguir um para adicionar outro.',
     'work.problem.links': 'Um projeto aceita até 500 links. Remova alguns para adicionar mais.',
+    'work.privateFile': 'Um arquivo de uma conversa privada',
     'work.startFresh': 'Recomeçar e manter a cópia antiga',
     'work.task.withheld': 'Algumas tarefas não aparecem aqui porque o projeto usa uma conversa privada ou os arquivos dela. Abra o projeto para vê-las.',
     'work.problem.invalid': 'Confira os nomes, o tamanho das notas e a quantidade de links.',

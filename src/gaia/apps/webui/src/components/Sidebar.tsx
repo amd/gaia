@@ -585,9 +585,11 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     }, [updateSessionInList]);
 
     // A reply that lands while you're looking at the chat is already read.
+    const working = useWorkStore((s) => !!s.request);
+    const covered = showMemory || showUsage || working;
     const currentUnread = sessions.find((s) => s.id === currentSessionId)?.unread;
     useEffect(() => {
-        if (!currentSessionId || !currentUnread) return;
+        if (!currentSessionId || !currentUnread || covered) return;
         if (document.hasFocus()) {
             markRead(currentSessionId);
             return;
@@ -595,7 +597,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
         const onFocus = () => markRead(currentSessionId);
         window.addEventListener('focus', onFocus, { once: true });
         return () => window.removeEventListener('focus', onFocus);
-    }, [currentSessionId, currentUnread, markRead]);
+    }, [currentSessionId, currentUnread, covered, markRead]);
 
     // Keep the last moved or restored row visible after its focus effect clears.
     const [revealedId, setRevealedId] = useState<string | null>(null);

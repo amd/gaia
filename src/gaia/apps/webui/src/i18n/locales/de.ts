@@ -106,6 +106,7 @@ const messages: Messages = {
     'work.problem.projects': 'Du hast 500 Projekte, mehr passen nicht in Meine Arbeit. Lösche ein altes, um ein neues hinzuzufügen.',
     'work.problem.watches': 'Du folgst 500 Einträgen, mehr sind nicht möglich. Beende einen, um einen neuen hinzuzufügen.',
     'work.problem.links': 'Ein Projekt fasst bis zu 500 Verweise. Entferne einige, um neue hinzuzufügen.',
+    'work.privateFile': 'Eine Datei aus einem privaten Chat',
     'work.startFresh': 'Neu beginnen, alte Kopie behalten',
     'work.task.withheld': 'Einige Aufgaben stehen hier nicht, weil ihr Projekt einen privaten Chat oder dessen Dateien nutzt. Öffne das Projekt, um sie zu sehen.',
     'work.problem.invalid': 'Prüfe Namen, Länge der Notizen und Anzahl der Verweise.',

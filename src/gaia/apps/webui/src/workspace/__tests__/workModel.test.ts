@@ -531,6 +531,24 @@ describe('follow-up state and project lifecycle', () => {
         expect(suggestions(at({ message_count: 5 }), dismissed, quiet, now)[0].reason).toBe('finished');
     });
 
+    it('does not mistake a file list that has not arrived for a deleted file', () => {
+        const early = { ...workSources([chat('alpha')], [], [], [project]), filesUnread: true };
+        expect(observed({ kind: 'project', id: project.id }, early)).toBeNull();
+        expect(watchState(wake, early, now)).toBe('missing');
+    });
+
+    it('lists an archived project as archived even while files are checked', () => {
+        const old = { ...project, archived: true };
+        const pending = { ...workSources([chat('alpha')], [file('beta')], [], [old]), library: 'failed' as const };
+        expect(shelvedProjects({ ...workspace, projects: [old] }, pending, now).size).toBe(0);
+    });
+
+    it('never names a changed file that has become private', () => {
+        const secret = workSources([chat('alpha'), chat('p', { private: true, document_ids: ['beta'] })], [file('beta', { file_size: 101 })], [], [project]);
+        expect(changedLinks(wake, secret)).toEqual([]);
+        expect(watchState(wake, secret, now)).toBe('watching');
+    });
+
     it('never offers a file that would hide the project it joins', () => {
         const index = workSources([chat('p', { private: true, document_ids: ['tax'] })], [file('tax', { sessions_using: 1 }), file('open')], [], []);
         expect(sourceChoices(index, []).map(link => link.id)).toEqual(['open']);

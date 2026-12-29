@@ -324,6 +324,15 @@ describe('row status', () => {
         }
     });
 
+    it('leaves a reply unread while another page covers its chat', async () => {
+        vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+        useChatStore.setState({ sessions: [chat('a', 'Fresh reply', { last_run_status: 'done', unread: true })], currentSessionId: 'a', showUsageDashboard: true });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        expect(mockedApi.markSessionRead).not.toHaveBeenCalled();
+        act(() => useChatStore.setState({ showUsageDashboard: false }));
+        await waitFor(() => expect(mockedApi.markSessionRead).toHaveBeenCalledWith('a'));
+    });
+
     it('reopening a chat clears its unread state', async () => {
         vi.spyOn(document, 'hasFocus').mockReturnValue(true);
         useChatStore.setState({

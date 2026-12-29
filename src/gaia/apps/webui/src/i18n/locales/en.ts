@@ -110,6 +110,7 @@ export const enMessages = {
     'work.problem.projects': 'You have 500 projects, the most My work can hold. Delete an old one to add another.',
     'work.problem.watches': 'You follow 500 things, the most My work can hold. Stop following one to add another.',
     'work.problem.links': 'A project can hold up to 500 links. Remove some to add more.',
+    'work.privateFile': 'A file from a private chat',
     'work.startFresh': 'Start fresh, keep the old copy',
     'work.task.withheld': 'Some tasks aren’t listed here because their project uses a private chat or its files. Open the project to see them.',
     'work.problem.invalid': 'Check the names, note lengths and number of links.',

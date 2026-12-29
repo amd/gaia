@@ -254,6 +254,22 @@ describe('task list inside My work', () => {
         expect(screen.queryByText('Review the brief')).toBeNull();
     });
 
+    it('does not blame a private chat when the file check failed', () => {
+        const linked = { ...project, links: [{ kind: 'document' as const, id: 'd', message_id: null }] };
+        setState({ desk: { ...fixture(), projects: [linked] }, library: 'failed' });
+        show();
+        expect(screen.queryByText(/Some tasks aren’t listed here/)).toBeNull();
+    });
+
+    it('follows a private file without naming it', () => {
+        const doc = { id: 'tax', filename: 'Tax.pdf', filepath: 'C:/Home/Tax.pdf', indexed_at: '', indexing_status: 'complete', file_size: 1, sessions_using: 1 } as unknown as Document;
+        useChatStore.setState({ documents: [doc], sessions: [{ id: 'p', private: true, document_ids: ['tax'] } as unknown as Session] });
+        setState({ desk: { ...fixture(), watches: [{ kind: 'document', id: 'tax', note: 'Refund', seen: 'x', due: null, paused: false, shelved: false }] }, request: { tab: 'watching' } });
+        show();
+        expect(screen.getByText('A file from a private chat')).toBeVisible();
+        expect(document.body.textContent).not.toMatch(/Tax\.pdf|Refund/);
+    });
+
     it('keeps a project on the list when its reminder moves to tomorrow', async () => {
         const watch = { kind: 'project' as const, id: project.id, note: '', seen: '', due: 1000, paused: false, shelved: false };
         setState({ desk: { ...fixture(), watches: [watch] }, request: { watch: { kind: 'project', id: project.id } } });

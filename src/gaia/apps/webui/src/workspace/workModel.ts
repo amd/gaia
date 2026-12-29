@@ -40,6 +40,8 @@ export interface Sources {
     library: 'ready' | 'checking' | 'failed';
     /** The chat list hasn't arrived, so a missing chat may still be a private one. */
     unchecked?: boolean;
+    /** The library hasn't answered yet, so an absent file isn't a deleted one. */
+    filesUnread?: boolean;
     /** Public at the last check, for lists that must not empty during a routine one. */
     lastPublic?: Set<string>;
     folders: Map<string, string>;
@@ -292,6 +294,7 @@ export function observed(source: Source, index: Sources): string | null {
         case 'project': {
             const p = index.projects.get(id);
             if (!p || p.archived || pendingFiles(source, index)) return null;
+            if (index.filesUnread && p.links.some(l => l.kind === 'document' && !index.docs.has(l.id))) return null;
             const seen = p.links.map((link) => observed(link, index));
             // One deleted chat must not stop the project from following the rest.
             if (seen.length && (index.unchecked || seen.every((v) => v === null))) return null;
@@ -313,8 +316,9 @@ function alreadyRead(source: Source, index: Sources) {
 
 export function watchState(watch: WorkWatch, index: Sources, now: number) {
     if (watch.paused) return 'paused';
+    if (watch.kind === 'project' && index.projects.get(watch.id)?.archived) return 'missing';
     if (pendingFiles(watch, index)) return index.library === 'checking' ? 'checking' : 'unchecked';
-    if (!titleOf(watch, index) || (watch.kind === 'project' && index.projects.get(watch.id)?.archived)) return 'missing';
+    if (!titleOf(watch, index)) return 'missing';
     if (watch.due !== null) return now >= watch.due ? 'due' : 'later';
     const latest = observed(watch, index);
     if (latest === null) return 'missing';
@@ -364,6 +368,7 @@ export function projectChanges(watch: WorkWatch, index: Sources) {
     if (!old || !links || old.length !== links.length) return [];
     const changes = new Map<string, { link: WorkLink; seen: string }>();
     for (const [i, link] of links.entries()) {
+        if (index.restricted.has(sourceKey(link))) continue;
         const current = observed(link, index);
         if (current !== null && current !== old[i] && !alreadyRead(link, index)) {
             changes.set(sourceKey(link), { link: { ...link, message_id: null }, seen: old[i] });

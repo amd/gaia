@@ -95,7 +95,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
             && matches(task.title, task.owner, task.notes, index.projects.get(task.project_id)?.name,
                 taskDay(task) ?? '', task.planned_date ?? ''));
     }, [desk.tasks, projects, search, index]);
-    const withheld = !project && !checking && !search && desk.projects.some(p => !p.archived && !projects.includes(p)
+    const withheld = !project && ready && index.library === 'ready' && !search && desk.projects.some(p => !p.archived && !projects.includes(p)
         && desk.tasks?.some(task => task.project_id === p.id && task.status !== 'done'));
     const agenda = useMemo(() => tasks.map(task => taskTiming(held.get(task.id)?.place ?? task, now)), [tasks, held, now]);
     const rows = useMemo(() => {

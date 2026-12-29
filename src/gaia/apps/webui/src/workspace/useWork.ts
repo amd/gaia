@@ -7,7 +7,7 @@ import { log } from '../utils/logger';
 import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore } from '../stores/workStore';
-import { draftEditTimes, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
+import { draftEditTimes, NEW_CHAT_DRAFT_KEY, readDraft, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
 import { takeDraftProject } from './projectLink';
 import { workSources, type Activity } from './workModel';
 import type { WorkDesk, WorkProject } from '../types/api.gen';
@@ -31,7 +31,7 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
     useEffect(() => useChatStore.subscribe((next, prev) => {
         if (next.currentSessionId === prev.currentSessionId) return;
         const work = useWorkStore.getState();
-        if (next.currentSessionId && !work.drafting) takeDraftProject();
+        if (next.currentSessionId && !work.drafting && !readDraft(NEW_CHAT_DRAFT_KEY)) takeDraftProject();
         if (work.jump && work.jump.id !== next.currentSessionId) work.reveal(null);
     }), []);
     useEffect(() => {
@@ -118,12 +118,13 @@ export function useSources(surface?: 'cards') {
     const projects = useWorkStore((s) => s.desk?.projects ?? NONE);
     const library = useWorkStore(s => s.library);
     const ready = useWorkStore(s => s.sessionsReady);
+    const filesRead = useChatStore(s => s.documentsRead);
     const verified = ready && library === 'ready';
     const sessions = useChatStore((s) => s.sessions);
     const documents = useChatStore((s) => s.documents);
     const schedules = useScheduleStore((s) => s.schedules);
-    const sources = useMemo(() => workSources(sessions, documents, schedules, projects),
-        [sessions, documents, schedules, projects]);
+    const sources = useMemo(() => ({ ...workSources(sessions, documents, schedules, projects), filesUnread: !filesRead }),
+        [sessions, documents, schedules, projects, filesRead]);
     // Only keep the exact, already visible sources for a foreground
     // refresh. A new project, owner or file must pass its own check.
     const shown = useRef<typeof sources | null>(null);

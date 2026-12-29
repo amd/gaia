@@ -435,6 +435,8 @@ interface ChatState {
 
     // Documents
     documents: Document[];
+    /** False until the library first answers. An absent file isn't a deleted one before that. */
+    documentsRead: boolean;
     setDocuments: (docs: Document[], read?: number) => boolean;
 
     // Connection / system status
@@ -955,15 +957,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     // Documents
     documents: [],
+    documentsRead: false,
     setDocuments: (docs, read = startDocumentRead()) => {
         if (read <= appliedRead) return false;
         appliedRead = read;
         const names = get().draftUploadNames;
-        if (!names.size) set({ documents: docs });
+        if (!names.size) set({ documents: docs, documentsRead: true });
         else {
             const pending = new Map(names);
             for (const doc of docs) pending.delete(doc.id);
-            set({ documents: docs, draftUploadNames: pending });
+            set({ documents: docs, documentsRead: true, draftUploadNames: pending });
         }
         return true;
     },

@@ -998,7 +998,7 @@ function App() {
             setNewChatSeed((n) => n + 1);
         }
         // The project stays while someone rewrites the message, not for the next one.
-        if (!useWorkStore.getState().drafting) takeDraftProject();
+        if (!useWorkStore.getState().drafting && !readDraft(NEW_CHAT_DRAFT_KEY)) takeDraftProject();
         const store = useChatStore.getState();
         const outgoing = store.currentSessionId;
         // The caller may be inserting a skill into the same box.
