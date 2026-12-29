@@ -101,7 +101,9 @@ whether it fits this PC. **Details** has where it runs, such as "GPU · Vulkan"
 or "NPU · FLM", and the speed measured here. You don't pick the device: each
 model is built for one. A loaded model shows the device Lemonade reports for
 it, and says so plainly if that isn't the expected one (a GPU model that fell
-back to the CPU runs slowly). **Context size** goes up to the
+back to the CPU runs slowly). On Linux, if your account can't open the GPU, the
+chat says the model is running on the CPU and how to fix it; see
+[Troubleshooting](/reference/troubleshooting). **Context size** goes up to the
 largest window that fits; **Automatic** is GAIA's choice, and a size you pick
 is kept for that model. For a model GAIA has no memory figures for, you can
 pick from 32K up to the window it was trained for. GAIA can't check those fit

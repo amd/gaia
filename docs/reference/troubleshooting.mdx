@@ -606,12 +606,16 @@ error. To run the chat model in the cloud instead, see
   <Accordion title="Linux: GAIA says your account can't open the GPU" icon="lock">
     Linux lists the GPU for every account, but only accounts that can open its
     `/dev/dri/renderD*` device can run models on it. Until yours can, models run on the CPU
-    and replies are slow. See which group owns the device, add your account to it (usually
-    `render`), then sign out and back in:
+    and replies are slow; both apps say so once in each chat. See which group owns the
+    device, add your account to it (usually `render`), then sign out and back in:
     ```bash
     ls -l /dev/dri/renderD*
     sudo usermod -aG render $USER
     ```
+    Then restart GAIA, because its background service can keep running through a sign-out
+    without the new group: run `gaia daemon restart`, or restart the PC. If your model server
+    runs under another account, that account is the one that needs access.
+
     If the account can open the device and llama.cpp still finds no GPU, install the GPU's
     Vulkan driver: `mesa-vulkan-drivers` on Ubuntu and Fedora, `vulkan-radeon` on Arch.
   </Accordion>
