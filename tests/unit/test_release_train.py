@@ -297,8 +297,13 @@ def test_a_clean_build_passes_and_lists_every_destination(tmp_path, flavors):
     assert f"amd_gaia-{rc.pep440}.tar.gz" in sums
     assert f"amd_gaia-{final.pep440}.tar.gz" not in sums
     assert "twin-diff" in "\n".join(report.checks)
-    # The install scripts verify the terminal binary against this file.
     for f in flavors:
+        intel = artifacts_for("darwin-x64", f.npm)[0][0]
+        assert (f.name, intel) in names
+        package = art / f"{f.name}-tui-installers-macos" / intel
+        sums = (tmp_path / "out" / f"SHA256SUMS-{f.tag}").read_text()
+        assert f"{rt.sha256(package)}  {intel}" in sums
+        # The install scripts verify the terminal binary against this file.
         assert (f.name, rt.TUI_SUMS) in names
         lines = (tmp_path / "out" / f.name / rt.TUI_SUMS).read_text().splitlines()
         assert len(lines) == len(rt.TUI_PLATFORMS)
@@ -323,12 +328,12 @@ def test_a_missing_best_effort_sidecar_drops_its_lock_entry(tmp_path, flavors):
     lock = json.loads((flagship / "binaries.lock.json").read_text())
     assert "darwin-x64" not in lock["components"]["sidecar"]["platforms"]
     report = run_verify(tmp_path, art, flagship)
+    assert report.errors == []
     assert any("gaia-agent-darwin-x64" in w for w in report.warnings)
-    # The final ships without its Intel .pkg; a candidate does not ship at all.
-    final_pkg = artifacts_for("darwin-x64", flavors[1].npm)[0][0]
-    rc_pkg = artifacts_for("darwin-x64", flavors[0].npm)[0][0]
-    assert any(final_pkg in w for w in report.warnings)
-    assert len(report.errors) == 1 and rc_pkg in report.errors[0]
+    for f in flavors:
+        intel = artifacts_for("darwin-x64", f.npm)[0][0]
+        assert any(intel in w for w in report.warnings)
+        assert all(a.name != intel for a in report.artifacts)
 
 
 def test_a_missing_required_sidecar_refuses_to_lock(tmp_path, flavors):
@@ -425,11 +430,26 @@ def test_a_malformed_archive_is_reported_not_raised(tmp_path, flavors):
     assert (tmp_path / "out" / "release-manifest.json").is_file()
 
 
-def test_a_missing_required_artifact_fails(tmp_path, flavors):
+@pytest.mark.parametrize(
+    "platform,folder",
+    [
+        ("win-x64", "windows-setup"),
+        ("darwin-arm64", "tui-installers-macos"),
+        ("linux-x64", "tui-installers-linux"),
+    ],
+)
+def test_missing_required_installers_fail_both_builds(
+    tmp_path, flavors, platform, folder
+):
     art, flagship = build_art(tmp_path, flavors)
-    (art / "rc-windows-setup" / artifacts_for("win-x64", flavors[0].npm)[0][0]).unlink()
+    missing = []
+    for f in flavors:
+        for name, _ in artifacts_for(platform, f.npm):
+            (art / f"{f.name}-{folder}" / name).unlink()
+            missing.append(name)
     report = run_verify(tmp_path, art, flagship)
-    assert any("was not built" in e for e in report.errors)
+    for name in missing:
+        assert any(f"{name} was not built" in e for e in report.errors)
 
 
 def test_the_flagship_package_must_ship_the_generated_lock(tmp_path, flavors):
