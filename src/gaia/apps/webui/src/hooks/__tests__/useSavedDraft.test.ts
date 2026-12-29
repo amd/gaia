@@ -1,9 +1,10 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { useSavedDraft } from '../useSavedDraft';
+import { useChatDraft, useSavedDraft } from '../useSavedDraft';
+import { chatDraftKey, clearSavedDraft } from '../../utils/savedDraft';
 
 afterEach(() => localStorage.clear());
 
@@ -33,6 +34,53 @@ describe('useSavedDraft', () => {
         rerender({ k: 'chat:a' });
         expect(result.current[0]).toBe('for a');
         expect(localStorage.getItem('gaia:draft:chat:b')).toBe('for b');
+    });
+
+    it('never writes the previous chat’s text under the next chat’s key, even briefly', () => {
+        const { result, rerender } = renderHook(({ k }) => useSavedDraft(k), { initialProps: { k: 'chat:a' } });
+        act(() => result.current[1]('instructions for a'));
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            rerender({ k: 'chat:b' });
+            expect(writes).not.toHaveBeenCalledWith('gaia:draft:chat:b', 'instructions for a');
+        } finally {
+            writes.mockRestore();
+        }
+    });
+
+    it('keeps the current text through privacy changes and chat switches until cleared', () => {
+        const { result, rerender } = renderHook(({ id, privateChat }) => useChatDraft(id, privateChat), {
+            initialProps: { id: 'notes', privateChat: false },
+        });
+        act(() => result.current[1]('make slides'));
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            rerender({ id: 'notes', privateChat: true });
+            expect(result.current[0]).toBe('make slides');
+            expect(localStorage.getItem('gaia:draft:chat:notes')).toBeNull();
+            act(() => result.current[1]((s) => s + ' with diagrams'));
+            rerender({ id: 'other', privateChat: true });
+            expect(result.current[0]).toBe('');
+            rerender({ id: 'notes', privateChat: true });
+            expect(result.current[0]).toBe('make slides with diagrams');
+            rerender({ id: 'notes', privateChat: false });
+            expect(result.current[0]).toBe('make slides with diagrams');
+            expect(writes).not.toHaveBeenCalled();
+            act(() => result.current[1](''));
+            act(() => result.current[1]('next task'));
+            expect(localStorage.getItem('gaia:draft:chat:notes')).toBe('next task');
+        } finally {
+            writes.mockRestore();
+            clearSavedDraft(chatDraftKey('notes'));
+        }
+    });
+
+    it('forgets an unsent private draft when its chat is deleted', () => {
+        const first = renderHook(() => useChatDraft('temporary', true));
+        act(() => first.result.current[1]('make slides'));
+        first.unmount();
+        clearSavedDraft(chatDraftKey('temporary'));
+        expect(renderHook(() => useChatDraft('temporary', true)).result.current[0]).toBe('');
     });
 
     it("the user's saved words win over a suggested prefill", () => {

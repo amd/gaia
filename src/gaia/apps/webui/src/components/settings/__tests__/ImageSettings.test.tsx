@@ -156,6 +156,23 @@ describe('ImageSettings', () => {
         expect(screen.getByRole('button', { name: 'Download again' })).toBeTruthy();
     });
 
+    it.each([false, true])('waits for low disk confirmation on the image model (accept %s)', async (accept) => {
+        mockedApi.getImageSettings.mockResolvedValue({ ...SETTINGS, model: 'SDXL-Turbo' });
+        vi.mocked(downloadModel).mockRejectedValueOnce(new ApiError('x', 409, 'x', null, [], {
+            code: 'low_disk', acknowledge: 'acknowledge_low_disk', message: 'server text',
+            need_gb: 6.5, free_gb: 8, free_up_gb: 8.5, reserve_gb: 10, path: 'D:/hub',
+        })).mockResolvedValue({ status: 'downloading', model: 'SDXL-Turbo' });
+        render(<ImageSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Download now' }));
+        const dialog = await screen.findByRole('alertdialog');
+        expect(dialog).toHaveTextContent('1.5 GB free on D:');
+        expect(downloadModel).toHaveBeenCalledExactlyOnceWith('SDXL-Turbo');
+        fireEvent.click(within(dialog).getByRole('button', { name: accept ? 'Download anyway' : 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        if (accept) expect(downloadModel).toHaveBeenLastCalledWith('SDXL-Turbo', false, false, true);
+        else expect(downloadModel).toHaveBeenCalledTimes(1);
+    });
+
     it('says why a download could not start', async () => {
         mockedApi.getImageSettings.mockResolvedValue({ ...SETTINGS, model: 'SDXL-Turbo' });
         vi.mocked(downloadModel).mockRejectedValue(new ApiError('x', 400, 'Lemonade refused the pull', null));

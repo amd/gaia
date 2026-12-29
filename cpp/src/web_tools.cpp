@@ -27,6 +27,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -54,6 +55,7 @@
 #include "gaia/json_utils.h"
 #include "gaia/mcp_registry.h"
 #include "gaia/process.h"
+#include "html_text.h"
 #include "pdf_text.h"
 #include "replace_file.h"
 #include "retry_after.h"
@@ -506,6 +508,13 @@ void replaceAll(std::string& s, const std::string& from, const std::string& to) 
     s = std::move(out);
 }
 
+const std::unordered_map<std::string, const char*>& namedCharacters() {
+    static const std::unordered_map<std::string, const char*> names = {
+#include "html_entities.inc"
+    };
+    return names;
+}
+
 std::string decodeHtmlEntities(std::string s) {
     for (const auto& [ent, rep] : std::initializer_list<std::pair<const char*, const char*>>{
              {"&nbsp;", " "},
@@ -550,6 +559,17 @@ std::string decodeHtmlEntities(std::string s) {
                     // An entity naming half of a UTF-16 pair is dropped.
                     if (detail::isUnicodeScalar(cp)) detail::appendUtf8(out, cp);
                     i = semi + 1;
+                    continue;
+                }
+            }
+        } else if (s[i] == '&') {
+            size_t end = i + 1;  // no name is longer than "thetasym"
+            while (end < s.size() && end < i + 9 && std::isalnum(static_cast<unsigned char>(s[end]))) ++end;
+            if (end < s.size() && s[end] == ';') {
+                const auto named = namedCharacters().find(s.substr(i + 1, end - i - 1));
+                if (named != namedCharacters().end()) {
+                    out += named->second;
+                    i = end + 1;
                     continue;
                 }
             }
@@ -1408,6 +1428,10 @@ json pageWindowOfText(const WebPageCache::Page& page, size_t offset, size_t maxC
 json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, const std::string& find,
                 bool kept) {
     json out = pageWindowOfText(page, offset, maxChars, find, kept);
+    if (!page.unread.empty()) {
+        const char* key = out.value("status", "") == "error" ? "error" : "note";
+        out[key] = out.contains(key) ? out.value(key, "") + " " + page.unread : page.unread;
+    }
     if (!page.cut) return out;
     const std::string cut = "The download was cut at 8 MB, so the rest of the page was not read.";
     if (out.value("status", "") == "error") {
@@ -2350,14 +2374,24 @@ std::string WebTools::forwardedUrl(const std::string& url) {
 
 namespace {
 
-// The text of a downloaded page. Empty with `error` set when the reply is not text.
+// The text of a downloaded page. Empty with `error` set when the reply is not text. `unread` says
+// which pages of a PDF could not be read.
 std::string pageText(const std::string& url, const std::string& type, const std::string& body, bool cut,
-                     std::string& error) {
+                     std::string& error, std::string& unread) {
     if (body.compare(0, 5, "%PDF-") == 0) {
         try {
-            std::string text = detail::pdfText(body, 4 * kMaxBodyBytes);
-            if (text.find_first_not_of(" \t\r\n\f") != std::string::npos) return text;
-            error = "The PDF at " + url + " has no text in it, so it is probably a scan.";
+            std::vector<int> damaged;
+            std::string text = detail::pdfText(body, 4 * kMaxBodyBytes, &damaged);
+            if (text.find_first_not_of(" \t\r\n\f") != std::string::npos) {
+                if (!damaged.empty()) {
+                    unread = "In this PDF, " + detail::damagedPagesText(damaged) +
+                             ". Their text is missing here, so tell the user when their question may depend on it.";
+                }
+                return text;
+            }
+            error = damaged.empty() ? "The PDF at " + url + " has no text in it, so it is probably a scan."
+                                    : "The PDF at " + url + " could not be read: " + detail::damagedPagesText(damaged) +
+                                          ", and the other pages have no text.";
         } catch (const std::exception& e) {
             error = "The PDF at " + url + " could not be read: " + e.what() + ".";
         }
@@ -2380,7 +2414,7 @@ std::string pageText(const std::string& url, const std::string& type, const std:
     for (const char* charset : {"iso-8859-1", "windows-1252"}) western = western || type.find(charset) != std::string::npos;
     std::string text = kind == TextKind::Utf16 ? decodeLegacyText(body) : body;
     if (western && kind != TextKind::Utf16) repairLegacyBytes(text);
-    return html ? WebTools::htmlToText(text) : text;
+    return html ? detail::htmlPageText(text) : text;
 }
 
 }  // namespace
@@ -2608,8 +2642,9 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
 
     const std::string type = detail::lowerAscii(resp.header("Content-Type"));
-    std::string notText;
-    WebPageCache::Page page{url, type, pageText(url, type, resp.body, cut, notText), cut};
+    std::string notText, unread;
+    WebPageCache::Page page{url, type, pageText(url, type, resp.body, cut, notText, unread), cut};
+    page.unread = unread;
     if (!notText.empty()) {
         return withContactedUrls(
             {{"status", "error"}, {"url", url}, {"content_type", type}, {"error", notText}});

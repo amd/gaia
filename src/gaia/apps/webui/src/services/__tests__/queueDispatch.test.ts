@@ -13,7 +13,7 @@ import { refreshActiveRuns, startActiveRunsPoll } from '../activeRuns';
 import { useChatStore } from '../../stores/chatStore';
 import * as messageQueue from '../../utils/messageQueue';
 import type { QueuedMessage } from '../../utils/messageQueue';
-import type { StreamEvent } from '../../types';
+import type { Session, StreamEvent } from '../../types';
 import type { StatusOutcome } from '../statusPoll';
 import {
     QUEUE_BUSY_WAIT_MS,
@@ -520,7 +520,54 @@ describe('sending in the background', () => {
 });
 
 describe('after a reload', () => {
+    const KEY = 'gaia-chat-message-queues';
+    const chat = (id: string, isPrivate: boolean) => ({ id, private: isPrivate }) as Session;
+    const waiting = (id: number, text: string): QueuedMessage => ({ id, text, state: 'queued' });
+    const savedTexts = (id: string) =>
+        (JSON.parse(localStorage.getItem(KEY) ?? '{}')[id] as QueuedMessage[] | undefined)?.map((m) => m.text);
+
+    /** A window that just opened, before its chat list loads. */
+    async function openWindow(saved: Record<string, QueuedMessage[]> = {}) {
+        localStorage.setItem(KEY, JSON.stringify(saved));
+        vi.resetModules();
+        return (await import('../../stores/chatStore')).useChatStore;
+    }
+
+    it('never saves a message queued before its chat is listed as private', async () => {
+        const store = await openWindow();
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            store.getState().updateQueue(A, () => [waiting(1, 'typed early')]);
+            store.getState().setSessions([chat(A, true)]);
+            store.getState().updateQueue(A, (q) => [...q, waiting(2, 'typed later')]);
+            expect(store.getState().messageQueues[A]).toHaveLength(2);
+            expect(writes).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('typed'));
+        } finally {
+            writes.mockRestore();
+        }
+    });
+
+    it.each(['listed', 'added'])('saves a message queued early once its chat is %s as not private', async (how) => {
+        const store = await openWindow();
+        store.getState().updateQueue(A, () => [waiting(1, 'typed early')]);
+        expect(savedTexts(A)).toBeUndefined();
+        if (how === 'listed') store.getState().setSessions([chat(A, false)]);
+        else store.getState().addSession(chat(A, false));
+        expect(savedTexts(A)).toEqual(['typed early']);
+    });
+
+    it('keeps messages already saved for a chat that is not listed yet', async () => {
+        const store = await openWindow({ [A]: [waiting(4, 'from before')], [B]: [waiting(5, 'also from before')] });
+        store.getState().updateQueue(A, (q) => [...q, waiting(6, 'typed early')]);
+        expect(savedTexts(A)).toEqual(['from before']);
+        expect(savedTexts(B)).toEqual(['also from before']);
+        store.getState().setSessions([chat(A, false), chat(B, true)]);
+        expect(savedTexts(A)).toEqual(['from before', 'typed early']);
+        expect(savedTexts(B)).toBeUndefined();
+    });
+
     it('keeps every chat\'s queue', async () => {
+        useChatStore.getState().setSessions([chat(A, false), chat(B, false)]);
         queue(A, ['survives', 'queued']);
         queue(B, ['offered', 'sending']);
         const saved = localStorage.getItem('gaia-chat-message-queues');

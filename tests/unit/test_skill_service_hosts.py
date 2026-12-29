@@ -891,6 +891,18 @@ def test_the_pane_skill_says_when_the_chat_has_no_pane(service):
     assert reply["status"] == "error" and "GAIA desktop" in reply["error"]
 
 
+def test_the_pane_tools_use_the_window_the_call_names(service, tmp_path):
+    # The environment names one window's browser; the call comes from another.
+    own = FakeBridge()
+    own.serve(5000)
+    try:
+        path = own.write_discovery(tmp_path / "own" / "browser-pane.json")
+        _call(service, "browser-pane/browser_logs", {}, pane_file=str(path))
+        assert own.requests and not service.bridge.requests
+    finally:
+        own.close()
+
+
 def test_a_new_site_asks_until_the_chat_allowed_it(service, monkeypatch):
     # Without this chat's dev server, the page is a site like any other.
     monkeypatch.setattr(
@@ -901,6 +913,28 @@ def test_a_new_site_asks_until_the_chat_allowed_it(service, monkeypatch):
     site = checked["shown"]["_site"]
     checked, _ = _call(service, "browser-pane/browser_logs", {}, sites=[site])
     assert checked["asks"] is False
+
+
+def test_a_site_it_may_only_read_shows_in_a_picture_and_still_asks(service):
+    site = "https://pay.example"
+    page = fixture("origin_loopback.json")
+    service.bridge.replies["origin"] = {**page, "frameOrigins": [site]}
+    for read_sites in ([], [site]):
+        _call(service, "browser-pane/browser_screenshot", {}, read_sites=read_sites)
+        sent = service.bridge.last("screenshot")["body"]["allowedOrigins"]
+        assert (site in sent) is bool(read_sites)
+
+    # The same site as the open page: a step there needs its own yes.
+    service.bridge.replies["origin"] = {
+        **page,
+        "url": f"{site}/",
+        "origin": site,
+        "frameOrigins": [],
+    }
+    checked, _ = _call(
+        service, "browser-pane/browser_press", {"key": "End"}, read_sites=[site]
+    )
+    assert checked["asks"] is True
 
 
 def _project(folder, script="server.js", port=4173):

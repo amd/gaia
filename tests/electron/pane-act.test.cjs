@@ -1024,6 +1024,47 @@ describe("elements inside frames", () => {
     expect(inputSent(cdp)).toHaveLength(3);
   });
 
+  test.each([
+    ["a srcdoc frame", "about:srcdoc", "http://localhost:5000", { ok: true, origin: "http://localhost:5000" }],
+    ["a blank frame", "about:blank", "http://localhost:5000", { ok: true, origin: "http://localhost:5000" }],
+    ["a sandboxed frame", "http://localhost:5000/frame-0.html", "null", { ok: false, origin: null }],
+  ])("reading %s reports the site it acts as, not the one in its address", async (_what, url, origin, expected) => {
+    const { host, wc } = makeHost();
+    const { leaf } = frameChain(wc);
+    Object.assign(leaf, { url, origin });
+    const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
+    expect(read.frames).toHaveLength(2);
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", url, ...expected });
+  });
+
+  test("a frame that moves to another site while it is read is left out", async () => {
+    const { host, wc } = makeHost();
+    const { leaf } = frameChain(wc);
+    leaf.executeJavaScript.mockImplementation(async () => {
+      leaf.origin = "https://widget.example";
+      return { text: "from the new site" };
+    });
+    const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
+    expect(read.frames[0].ok).toBe(true);
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", ok: false, moved: true, error: expect.stringMatching(/moved to another site/) });
+    expect(read.frames[1]).not.toHaveProperty("value");
+  });
+
+  test.each([
+    ["moves to another site", "https://widget.example", true],
+    ["stays where it is", null, undefined],
+  ])("a frame whose read fails and that %s says whether it moved", async (_what, to, moved) => {
+    const { host, wc } = makeHost();
+    const { leaf } = frameChain(wc);
+    leaf.executeJavaScript.mockImplementation(async () => {
+      if (to) leaf.origin = to;
+      throw new Error("Render frame was disposed");
+    });
+    const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", ok: false });
+    expect(read.frames[1].moved).toBe(moved);
+  });
+
   test("a gone frame is element_not_found", () => {
     const { wc } = makeHost();
     expect(() => frameFor(wc, "7:7")).toThrow(expect.objectContaining({ code: "element_not_found" }));

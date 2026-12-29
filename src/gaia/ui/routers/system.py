@@ -2329,6 +2329,7 @@ class DownloadModelRequest(BaseModel):
     model_name: str
     force: bool = False
     load_after: bool = False
+    acknowledge_low_disk: bool = False
 
 
 def _dismiss_download_failure(model_name: str) -> int:
@@ -2388,8 +2389,11 @@ async def download_model_endpoint(body: DownloadModelRequest):
     maintain.
 
     Set ``force=True`` to re-download even if the file already exists
-    (repairs corrupted or incomplete downloads).
+    (repairs corrupted or incomplete downloads). A 409 with ``low_disk``
+    asks for ``acknowledge_low_disk`` before starting this model.
     """
+    from gaia.ui import setup_plan
+
     model_name = body.model_name.strip()
     if not model_name:
         raise HTTPException(status_code=400, detail="model_name must not be empty")
@@ -2397,6 +2401,16 @@ async def download_model_endpoint(body: DownloadModelRequest):
         await _pull_body(model_name)
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not body.acknowledge_low_disk:
+        try:
+            warning = await asyncio.to_thread(
+                setup_plan.provider_download_warning, model_name, body.force
+            )
+        except setup_plan.SetupPlanError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if warning:
+            raise HTTPException(status_code=409, detail=warning)
 
     task = asyncio.create_task(
         _stream_lemonade_pull(model_name, body.force, body.load_after)

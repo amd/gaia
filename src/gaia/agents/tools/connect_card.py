@@ -48,7 +48,7 @@ MAIL_TOOLS = frozenset(
 )
 
 #: Where a person connects an account, by the name they see on screen.
-CONNECTORS_PLACE = "Connectors in the sidebar"
+CONNECTORS_PLACE = "Settings > Connectors"
 
 #: What the model is told in the Agent UI. The same chat can be read on a phone,
 #: which draws no button, so the note places it in the desktop app.

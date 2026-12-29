@@ -21,7 +21,7 @@ def full_setup_plan(**over):
         "memory_gb": None,
         "memory_source": None,
         "capacity_gb": None,
-        "disk": {"path": None, "free_gb": None, "source": None},
+        "disk": {"path": None, "free_gb": None, "reserve_gb": 10.0, "source": None},
         "download_gb": None,
         "disk_warning": None,
         "skipped_models": [],

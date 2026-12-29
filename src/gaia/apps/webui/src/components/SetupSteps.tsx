@@ -162,30 +162,33 @@ export function ReadySummary({ plan, chatModel, gpu }: ReadyProps) {
     const pending = gpu?.pending;
     const chat = catalog.find((e) => e.id === chatModel);
     return (
-        <dl className="setup-summary-list">
-            {chatModel && (
-                <div><dt>{t('setup.ready.chat')}</dt><dd><bdi>{name(chatModel)}</bdi>{chat?.recipe === 'flm' ? ` (${t('setup.models.npu')})` : ''}</dd></div>
-            )}
-            <div>
-                <dt>{t('setup.ready.vision')}</dt>
-                <dd>{vision?.downloaded ? <bdi>{vision.name}</bdi> : t('setup.ready.visionOff', { name: vision?.name ?? 'Gemma-4-E4B-it' })}</dd>
-            </div>
-            {docs && (
+        <details className="setup-model-details" open={!!pending || skipped.length > 0}>
+            <summary>{t('tour.modelDetails')}</summary>
+            <dl className="setup-summary-list">
+                {chatModel && (
+                    <div><dt>{t('setup.ready.chat')}</dt><dd><bdi>{name(chatModel)}</bdi>{chat?.recipe === 'flm' ? ` (${t('setup.models.npu')})` : ''}</dd></div>
+                )}
                 <div>
-                    <dt>{t('setup.ready.documents')}</dt>
-                    <dd><bdi>{docs.name}</bdi>{' · '}{t('setup.ready.documentsSearchNote')}</dd>
+                    <dt>{t('setup.ready.vision')}</dt>
+                    <dd>{vision?.downloaded ? <bdi>{vision.name}</bdi> : t('setup.ready.visionOff', { name: vision?.name ?? 'Gemma-4-E4B-it' })}</dd>
                 </div>
-            )}
-            {skipped.length > 0 && (
-                <div><dt>{t('setup.ready.notInstalled')}</dt><dd>{skipped.map((e) => e.name).join(', ')}</dd></div>
-            )}
-            {pending?.state === 'restart_required' && (
-                <div className="is-warn"><dt>{t('setup.ready.gpu')}</dt><dd><AlertTriangle size={13} aria-hidden="true" /> {restartLine(t, gpu ? gpuGbAtSetting(gpu, pending.setting_gb) : null)}</dd></div>
-            )}
-            {pending?.state === 'took_effect' && (
-                <div><dt>{t('setup.ready.gpu')}</dt><dd>{gpu?.gpu_gb != null ? t('setup.ready.gpuNow', { gb: formatMemorySize(gpu.gpu_gb) }) : t('setup.ready.gpuChanged')}</dd></div>
-            )}
-        </dl>
+                {docs && (
+                    <div>
+                        <dt>{t('setup.ready.documents')}</dt>
+                        <dd><bdi>{docs.name}</bdi>{' · '}{t('setup.ready.documentsSearchNote')}</dd>
+                    </div>
+                )}
+                {skipped.length > 0 && (
+                    <div><dt>{t('setup.ready.notInstalled')}</dt><dd>{skipped.map((e) => e.name).join(', ')}</dd></div>
+                )}
+                {pending?.state === 'restart_required' && (
+                    <div className="is-warn"><dt>{t('setup.ready.gpu')}</dt><dd><AlertTriangle size={13} aria-hidden="true" /> {restartLine(t, gpu ? gpuGbAtSetting(gpu, pending.setting_gb) : null)}</dd></div>
+                )}
+                {pending?.state === 'took_effect' && (
+                    <div><dt>{t('setup.ready.gpu')}</dt><dd>{gpu?.gpu_gb != null ? t('setup.ready.gpuNow', { gb: formatMemorySize(gpu.gpu_gb) }) : t('setup.ready.gpuChanged')}</dd></div>
+                )}
+            </dl>
+        </details>
     );
 }
 

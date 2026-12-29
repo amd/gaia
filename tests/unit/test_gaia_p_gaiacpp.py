@@ -272,6 +272,79 @@ def test_gaiacpp_exit_code_is_gaias(monkeypatch, gaiacpp, started, code):
     assert _main(monkeypatch, ["-p", "hi"]) == code
 
 
+@pytest.mark.parametrize("output", ["text", "json", "stream-json"])
+def test_older_engine_explains_how_to_update_without_retrying(
+    monkeypatch, gaiacpp, started, capsys, output
+):
+    started.code = 2
+    flags = MagicMock(return_value={"--model", "--output-format"})
+    monkeypatch.setattr(fetch, "native_flagship_flags", flags)
+    args = ["-p", "hi", "--harness", "gaiapy", "--output-format", output]
+    assert _main(monkeypatch, args) == 2
+    (argv,) = started
+    assert "--deny-gated" in argv
+    flags.assert_called_once_with(gaiacpp)
+    captured = capsys.readouterr()
+    for text in (
+        str(gaiacpp),
+        "--deny-gated",
+        "gaia agent-program download",
+        "GAIA_GAIACPP_PATH",
+    ):
+        assert text in captured.err
+    if output == "text":
+        assert not captured.out
+    else:
+        error = json.loads(captured.out)
+        assert error["is_error"] and error["error_kind"] == "setup"
+        assert "gaia agent-program download" in error["result"]
+
+
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_supported_engine_keeps_its_own_result(
+    monkeypatch, gaiacpp, started, capsys, code
+):
+    started.code = code
+    flags = MagicMock(return_value={"--deny-gated"})
+    monkeypatch.setattr(fetch, "native_flagship_flags", flags)
+    assert _main(monkeypatch, ["-p", "hi", "--harness", "gaiapy"]) == code
+    assert len(started) == 1
+    assert flags.call_count == int(code == 2)
+    assert "gaia agent-program download" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "tail", [["--", "--deny-gated"], ["--model", "--deny-gated", "--", "hello"]]
+)
+def test_deny_gated_as_data_does_not_trigger_an_update_check(
+    monkeypatch, gaiacpp, tail
+):
+    flags = MagicMock()
+    monkeypatch.setattr(fetch, "native_flagship_flags", flags)
+    assert harness_cli._print_update_hint([str(gaiacpp), "-p", *tail]) is None
+    flags.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        PlatformError("could not read the engine options"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte"),
+    ],
+)
+def test_failed_help_check_keeps_the_original_usage_error(
+    monkeypatch, gaiacpp, started, capsys, failure
+):
+    started.code = 2
+    flags = MagicMock(side_effect=failure)
+    monkeypatch.setattr(fetch, "native_flagship_flags", flags)
+    assert _main(monkeypatch, ["-p", "hi", "--harness", "gaiapy"]) == 2
+    captured = capsys.readouterr()
+    assert str(failure) in captured.err
+    assert "gaia agent-program download" not in captured.err
+    assert not captured.out and len(started) == 1
+
+
 def test_full_access_also_skips_permissions_as_it_does_in_gaia(
     monkeypatch, gaiacpp, started
 ):
@@ -764,6 +837,19 @@ def test_legacy_skip_permissions_keeps_folder_scope(monkeypatch, gaiacpp, starte
             "hi",
         ]
     ]
+
+
+def test_chat_query_update_hint_names_chat(monkeypatch, gaiacpp, started, capsys):
+    started.code = 2
+    flags = MagicMock(return_value={"--model"})
+    monkeypatch.setattr(fetch, "native_flagship_flags", flags)
+    assert _main(monkeypatch, ["chat", "--query", "hello"]) == 2
+    captured = capsys.readouterr()
+    assert "gaia: The gaiacpp" in captured.err
+    assert "gaia agent-program download" in captured.err
+    assert "gaia -p:" not in captured.err and not captured.out
+    assert len(started) == 1
+    flags.assert_called_once_with(gaiacpp)
 
 
 def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):

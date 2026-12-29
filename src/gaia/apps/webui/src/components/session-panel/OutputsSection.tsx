@@ -171,13 +171,14 @@ function OutputsList({ sessionId, outputs, changes, latestFiles = [], latestMess
     };
 
     const shown = all ? items : items.slice(0, OUTPUTS_SHOWN);
+    const listLabel = items.some((item) => item.observed_only) ? t('out.observedList') : t('out.listLabel');
     return (
         <>
-            <ul className="sp-list" aria-label={t('out.listLabel')}>
+            <ul className="sp-list" aria-label={listLabel}>
                 {shown.map((item) => {
                     const { label, Icon } = KIND[item.kind];
                     const key = item.path && fileKey(item.path);
-                    const change = key ? changes?.get(key) : undefined;
+                    const change = key && !item.observed_only ? changes?.get(key) : undefined;
                     const file = key ? latest.get(key) : undefined;
                     const now = file && status.get(file.path);
                     const gone = now?.exists === false && item.change !== 'deleted';
@@ -206,6 +207,7 @@ function OutputsList({ sessionId, outputs, changes, latestFiles = [], latestMess
                                 <span className="sp-meta">
                                     {meta}
                                 </span>
+                                {item.observed_only && <span className="sp-meta">{t('out.observed')}</span>}
                                 {change && <ChangeDetails file={change} showLabel={!changed || change.change !== item.change} />}
                                 <span className="sp-item-actions">
                                     {item.message_id != null && (
@@ -217,12 +219,12 @@ function OutputsList({ sessionId, outputs, changes, latestFiles = [], latestMess
                                                     setActionError(t('out.notLoaded'));
                                                 }
                                             }}
-                                            aria-label={t('out.goToAria', { name: visibleName(item.name) })}
+                                            aria-label={t(item.observed_only ? 'out.goToObserved' : 'out.goToAria', { name: visibleName(item.name) })}
                                         >
                                             <CornerDownRight size={11} aria-hidden="true" /> {t('sp.goToTurn')}
                                         </button>
                                     )}
-                                    {canOpen && item.kind === 'file' && isDocumentPath(item.path) && (
+                                    {canOpen && !item.observed_only && item.kind === 'file' && isDocumentPath(item.path) && (
                                         <button type="button" className="sp-action" onClick={() => useArtifactStore.getState().show(sessionId, item.path as string)}>
                                             <PanelRight size={11} aria-hidden="true" /> {t('docPane.openHere')}
                                         </button>

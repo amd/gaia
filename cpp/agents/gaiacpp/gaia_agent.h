@@ -47,6 +47,7 @@ class TurnMarker;
 class SkillSuggester;
 class ProjectContext;
 class ProjectIndex;
+enum class ServerPane;
 
 class GaiaAgent : public Agent {
 public:
@@ -138,6 +139,7 @@ public:
         // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
         std::string answerSchema;
         std::string sessionId;           // desktop chat session id for GAIA Browser pane
+        std::string browserPaneFile;     // discovery file of the chat's own window; empty = the default
         bool enableImageEditing = false;
         // A private fetch or an unchecked command can be refused before ordinary confirmation.
         std::function<void(const std::string& tool, const ShellRefusal&)> onShellApprovalRefused;
@@ -311,6 +313,8 @@ public:
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
+    /// Discovery file of the GAIA desktop window this chat's browser is in.
+    std::string browserPaneFile() const;
 
     /// A memory save's or update's activity event with its text masked, or nullopt to send the original.
     std::optional<json> maskedMemoryCall(const json& event) const;
@@ -436,6 +440,7 @@ protected:
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
@@ -590,7 +595,7 @@ public:
                                                           const std::vector<CallSeen>& calls);
 
     /// The answer tells the user something was kept in memory ("I have remembered that…",
-    /// "Noted."), with no denial in the same sentence.
+    /// "Noted.") without saying elsewhere that nothing was saved.
     static bool claimsMemorySave(const std::string& answer);
     /// The answer tells the user memory was erased ("I have erased everything I remember about you").
     static bool claimsMemoryErase(const std::string& answer);
@@ -773,7 +778,9 @@ private:
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
+    bool hasToolDiscovery() const;
     bool canReachTool(const std::string& name) const;
+    ServerPane devServerPane() const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
@@ -823,6 +830,8 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    /// `name` as the prompt may give it: a tool the model isn't sent has to be found first.
+    std::string toolToUse(const std::string& name) const;
     std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
@@ -876,12 +885,12 @@ private:
     std::vector<GuardedRefusal> guardedRefusals_;
     std::vector<PendingGuardRemoval> pendingGuardRemovals_;  // locks to remove once their edit succeeds
     long turnCount_ = 0;
-    // Tools held back from the sent list for this run's starting set. Picked on
-    // the first turn from the request's words; setListed is restored when the
-    // run resets (registerTools). The per-turn tier gate reads this list so
-    // switching a held-back tool on never lists it mid-run.
+    // Tools held back from the sent list. The settings decide it, never a request.
+    // The per-turn tier gate reads this list so switching a held-back tool on
+    // never lists it mid-run.
     std::vector<std::string> heldBackTools_;
-    bool startingSetPicked_ = false;
+    std::string turnToolHints_;  // the held-back tools that fit this turn's request, for turnContext()
+    std::string toolHints(const std::vector<Message>& priorTurns) const;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;
@@ -980,6 +989,7 @@ private:
     std::string ownFilesReadNote(const std::string& command, const std::function<std::string()>& outsidePlace);
     /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
     bool holdsOnlyOurs(const std::string& folder) const;
+    bool suggestScratchInstead() const;
     bool folderAnswered(const char* family, const std::string& target) const;
     /// True when this call's file outside the folders is allowed, or will be asked about on its own card.
     bool settlesOutsideFile(const ToolInfo& tool, const json& args);
@@ -1016,6 +1026,7 @@ private:
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
         int llmRetries = 0, rateLimited = 0;
+        bool smallReadSentBack = false;  // once per request: asked again, it runs
         UsageStats usage;
         double wallSeconds = 0.0;
     };

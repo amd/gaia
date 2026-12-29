@@ -126,16 +126,14 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
     ToolInfo info;
     info.name = "wait_for_condition";
     info.description =
-        "Wait until a shell command succeeds instead of sleeping and re-checking: give it a command that exits 0 "
-        "once the thing is ready, and it polls every 5s, giving up at 120s by default, 600s at most. One agent "
-        "step covers the whole wait: don't re-poll in the loop. Returns 'condition_met', the probe count, and "
-        "the last probe's output. Deadline expiry is an error, not a quiet False.";
+        "Wait until something is ready, in one call: runs a shell command again and again until it exits 0. "
+        "Running out of time is an error.";
     info.parameters = {
         {"command", ToolParamType::STRING, true,
-         "The predicate: exits 0 once the condition holds, non-zero until then. Runs like bash_execute."},
-        {"working_directory", ToolParamType::STRING, false, "Directory to run the predicate in"},
-        {"timeout", ToolParamType::INTEGER, false, "Give up after this many seconds (max 600)"},
-        {"poll_interval", ToolParamType::INTEGER, false, "Seconds between checks (5-60)"},
+         "Exits 0 once it is ready, non-zero until then."},
+        {"working_directory", ToolParamType::STRING, false, "Folder to run it in"},
+        {"timeout", ToolParamType::INTEGER, false, "Seconds before giving up (default 120, max 600)"},
+        {"poll_interval", ToolParamType::INTEGER, false, "Seconds between checks (5-60, default 5)"},
     };
     info.policy = shell.policy;
     info.grantScope = shell.grantScope;
@@ -208,6 +206,19 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
             ++polls;
             if (!last.is_object()) last = json::object();
             if (last.value("cancelled", false)) return stopped(polls, true);
+
+            // A probe that may have launched a server should not start it again on every poll.
+            if (last.value("timed_out", false) && last.value("possible_server", false)) {
+                last["status"] = "error";
+                last["error"] = "The check timed out and may have started a server. Polling stopped. "
+                                "Check whether the page responds instead of starting the server in the check.";
+                last["condition_met"] = false;
+                last["has_errors"] = true;
+                last["command"] = command;
+                last["polls"] = polls;
+                last["elapsed_seconds"] = elapsed();
+                return last;
+            }
 
             // No exit code means the predicate never ran (refused, bad folder): polling it only burns the deadline.
             if (!last.contains("exit_code") && !last.value("timed_out", false)) {
