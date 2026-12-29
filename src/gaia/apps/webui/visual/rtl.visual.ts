@@ -212,6 +212,7 @@ for (const locale of ['en', 'ar']) {
         finish();
         for (const draft of [earlier, earlier + ' only']) {
             await expect(recovery).toBeVisible();
+            expect(await audit(page)).toEqual([]);
             await expect(box).toHaveValue('');
             await recovery.locator('button').first().click();
             await expect(recovery.locator('blockquote')).toHaveText(draft);
@@ -576,8 +577,8 @@ const audit = async (page: Page): Promise<string[]> => {
 
         // index.css mirrors direction arrows once, by class. A second flip points them backwards.
         for (const arrow of document.querySelectorAll('svg:is(.lucide-chevron-right, .lucide-chevron-left, .lucide-arrow-left, .lucide-arrow-right):dir(rtl)')) {
-            const { scale, transform } = getComputedStyle(arrow);
-            if (scale.startsWith('-1') && transform.startsWith('matrix(-1')) problems.push(`arrow mirrored twice: ${label(arrow.parentElement!)}`);
+            const { scale, transform, rotate } = getComputedStyle(arrow);
+            if (scale.startsWith('-1') && (rotate === '180deg' || transform.startsWith('matrix(-1'))) problems.push(`arrow mirrored twice: ${label(arrow.parentElement!)}`);
         }
 
         // The English of a label is quieter than its translation, and still readable.
