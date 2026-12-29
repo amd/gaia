@@ -32,6 +32,19 @@ A person returning after three months should be able to recognize a piece of wor
 - An executive opens a finished report from its preview. A date leads back to the exchange that produced it. An engineer reviews the source for a change before sharing it. Following work and approving an outside action are separate decisions.
 - A shop owner selects an invoice from the right folder and reviews an editable question. A climber switches off suggestions for a trip they finished. An unwanted recommendation must be as easy to correct as a useful one is to accept.
 
+### From a conversation to a deadline
+
+1. **Finish the exchange.** A manager asks GAIA to compare two launch plans. The empty composer can suggest “Which option best fits my constraints, and what would I give up?” The suggestion comes from this exchange on the device. Press the forward arrow to take it, edit it, or type something else. Enter on an empty box sends nothing.
+2. **Make a commitment.** In **Autumn release**, add “Confirm speaker notes.” Plan to work on Tuesday, set the deadline to Thursday at 3 PM, put Ravi in **Owner** and choose **Waiting**. A project holds many tasks. A chat can contribute to multiple projects.
+3. **Make the handoff.** Open **My work → Tasks**. On Tuesday the task is in **Today**, beside any overdue tasks from other projects. **Draft follow-up** and **Find time** put editable requests in a new chat. The title and deadline travel with the draft. The owner's name, notes and links stay private. Neither action contacts Ravi or books a meeting.
+4. **Close the loop.** Complete on Wednesday. Compare Wednesday’s completion with Thursday’s deadline under **Completed**. Undo restores **Waiting**. Reopening a completed task returns it to **Open** with its dates. An eligible Home card opens the exact row even when several tasks share a title.
+
+### Privacy and future collaboration
+
+Today the desktop profile owns each task. **Owner** is a label. A task has its own stable ID, one parent project ID, status, a planned calendar day, one optional deadline, and timestamps for creation, updates and completion. Timed deadlines are instants. Date-only deadlines run through the local calendar day. Workspace revisions protect simultaneous edits, and a dropped create response can be reconciled by ID.
+
+Future guest access needs a separately authorized, project-scoped service with membership, explicit roles and revocation. Bind assignments to verified identities separately from local owner labels. Share only selected task fields. Require separate grants for each linked document or exchange. Keep the personal workspace endpoint local and exclude private notes, watch history, drafts and unrelated chats from guest responses. A shared revision must be checked on each edit. These access controls are a design boundary for future work. This version does not support guest accounts or shared task editing.
+
 ## How it works
 
 | Information | What the interface can do with it |
@@ -39,6 +52,7 @@ A person returning after three months should be able to recognize a piece of wor
 | Session id, title, icon, draft presence and local edit time, status, attached document ids, unread flag, timestamp | Rank eligible continuations. Return by id. Never read an inactive draft to rank it. |
 | Indexed document id, filename, state and context | Offer a specific document, disambiguate duplicates, attach only on a direct choice. |
 | Project id, label, references to chat and optional message ids, saved decisions, next step, status | Maintain a reversible set of links and a short handoff. Historical conversations keep their identity and original content. |
+| Task id, project id, title, owner label, status, planned day, deadline and completion time | Show one agenda across projects, open the precise task and compare completion with the deadline. Never grant access or contact anyone by entering a name. |
 | Watch id, source, observed revision or date, acknowledgment, pause state | Compare observed changes. Collapse repeated updates. Surface the original source, reason, readiness and controls. |
 | Output path, turn id, session id and recorded time | Group revisions by evidence. Resolve open, reveal and preview through existing file permissions. Distinguish records from restorable content. |
 | User feedback, accepted and dismissed suggestions, memory state | Adapt what is offered. Explain the reason and provide a reset. Avoid transcripts, hidden monitoring or a second copy of private data. |

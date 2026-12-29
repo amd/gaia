@@ -151,8 +151,12 @@ export function useWorkTime(desk: WorkDesk | null) {
         const check = () => setNow(Date.now());
         const midnight = new Date(now);
         midnight.setHours(24, 0, 0, 0);
-        const next = desk?.watches.reduce((at, w) =>
+        let next = desk?.watches.reduce((at, w) =>
             !w.paused && w.due && w.due > now ? Math.min(at, w.due) : at, midnight.valueOf());
+        if (next) for (const task of desk?.tasks ?? []) {
+            if (task.status !== 'done' && task.due_at !== null && task.due_at > now)
+                next = Math.min(next, task.due_at);
+        }
         const timer = next && Number.isFinite(next)
             ? window.setTimeout(check, Math.max(1, Math.min(2147483647, next - Date.now()))) : undefined;
         window.addEventListener('focus', check);

@@ -436,7 +436,7 @@
 .work-choice small { display: block; margin-top: 3px; }
 .work-choice input { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--accent); }
 .work-field { display: block; font-size: var(--fs-ui); font-weight: var(--fw-text); margin-bottom: 14px; }
-.work-field input, .work-field textarea, .work-brief textarea {
+.work-field input, .work-field textarea, .work-field select, .work-brief textarea {
     display: block;
     font: var(--fw-text) var(--fs-body)/1.5 var(--font-sans);
     margin-top: 6px;

@@ -21439,6 +21439,14 @@
         "title": "Revision",
         "type": "integer"
       },
+      "tasks": {
+        "items": {
+          "$ref": "#/components/schemas/WorkTask"
+        },
+        "maxItems": 5000,
+        "title": "Tasks",
+        "type": "array"
+      },
       "watches": {
         "items": {
           "$ref": "#/components/schemas/WorkWatch"
@@ -21686,6 +21694,129 @@
       "links"
     ],
     "title": "WorkProject",
+    "type": "object"
+  },
+  "WorkTask": {
+    "additionalProperties": false,
+    "description": "An independently addressable project task. Owner is a local label.\n\nKeep this record free of private workspace state and source links. A future\nproject member needs separate authorization, never a matching display name.\nCalendar days float locally. A timed deadline is one absolute instant.",
+    "properties": {
+      "completed_at": {
+        "anyOf": [
+          {
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Completed At"
+      },
+      "created_at": {
+        "maximum": 253402300799999.0,
+        "minimum": 0.0,
+        "title": "Created At",
+        "type": "integer"
+      },
+      "due_at": {
+        "anyOf": [
+          {
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Due At"
+      },
+      "due_date": {
+        "anyOf": [
+          {
+            "maxLength": 10,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Due Date"
+      },
+      "id": {
+        "maxLength": 96,
+        "minLength": 1,
+        "pattern": "\\S",
+        "title": "Id",
+        "type": "string"
+      },
+      "notes": {
+        "maxLength": 2000,
+        "title": "Notes",
+        "type": "string"
+      },
+      "owner": {
+        "maxLength": 100,
+        "title": "Owner",
+        "type": "string"
+      },
+      "planned_date": {
+        "anyOf": [
+          {
+            "maxLength": 10,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Planned Date"
+      },
+      "project_id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Project Id",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "open",
+          "waiting",
+          "done"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "title": {
+        "maxLength": 240,
+        "minLength": 1,
+        "pattern": "\\S",
+        "title": "Title",
+        "type": "string"
+      },
+      "updated": {
+        "maximum": 253402300799999.0,
+        "minimum": 0.0,
+        "title": "Updated",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id",
+      "project_id",
+      "title",
+      "owner",
+      "notes",
+      "status",
+      "planned_date",
+      "due_date",
+      "due_at",
+      "created_at",
+      "updated",
+      "completed_at"
+    ],
+    "title": "WorkTask",
     "type": "object"
   },
   "WorkWatch": {

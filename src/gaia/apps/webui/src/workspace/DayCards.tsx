@@ -165,7 +165,12 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
             new Date(stamp(index.chats.get(id)?.updated_at ?? null)).toLocaleDateString(dateLocale(t), { day: 'numeric' })) : undefined,
         title: s.kind === 'repeat' ? t.bare(('work.again.' + s.id) as MessageKey) : s.title,
         prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.id) as MessageKey) : undefined,
-        label: s.reason === 'input' && activity.awaiting[s.id] === 'permission' ? t.bare('row.status.waiting') :
+        label: s.agenda === 'late' ? t.bare('work.task.late') :
+            s.agenda === 'plan' ? t.bare('work.task.onPlan') :
+            s.agenda === 'today' && s.deadline !== undefined ? t.bare('work.task.dueOn', {
+                when: new Date(s.deadline).toLocaleTimeString(dateLocale(t), { hour: 'numeric', minute: '2-digit' }),
+            }) :
+            s.reason === 'input' && activity.awaiting[s.id] === 'permission' ? t.bare('row.status.waiting') :
             s.reason === 'input' && activity.awaiting[s.id] === 'question' ? t.bare('row.status.question') :
             s.kind === 'watch' && s.count && s.count > 1 ? t('work.sourceChanges', { count: s.count }) :
             s.weekly && s.kind === 'repeat' ? t.bare('work.weekly') :
@@ -199,6 +204,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
         if (reasons.includes('input')) return t('work.today.input');
         if (reasons.includes('due')) return t('work.today.due');
         if (reasons.includes('changed')) return t('work.today.changed');
+        if (reasons.includes('task')) return t('work.today.task');
         if (hand > 0) return t('work.anotherDeal');
         if (reasons.includes('draft')) return t(reasons.includes('finished') ? 'work.today.resultDraft' : 'work.today.draft');
         const results = reasons.filter(reason => reason === 'finished').length;
@@ -231,7 +237,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
             onOpen(chat);
         } else if (s?.kind === 'project' || s?.kind === 'group') {
             takeCard(event.currentTarget, true);
-            open(s.kind === 'project' ? { project: s.id } : { group: s.id });
+            open(s.kind === 'project' ? { project: s.id, task: s.taskId } : { group: s.id });
         }
         else if (s?.kind === 'watch') {
             const watch = desk.watches.find((w) => sourceKey(w) === s.id);

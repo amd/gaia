@@ -9,10 +9,11 @@ import { log } from '../utils/logger';
 
 /** An in-memory destination. Search text is never stored with a project link. */
 export type WorkJump = WorkLink & { match?: string };
-export type WorkTab = 'projects' | 'chats' | 'creations' | 'watching' | 'archive';
+export type WorkTab = 'projects' | 'tasks' | 'chats' | 'creations' | 'watching' | 'archive';
 export interface WorkRequest {
     tab?: WorkTab;
     project?: string;
+    task?: string;
     file?: string;
     /** The user chose a specific source or a proposed group to collect. */
     add?: WorkLink;
@@ -46,7 +47,7 @@ interface WorkState {
 
 function checked(desk: WorkDesk | undefined): WorkDesk {
     if (!desk || !Number.isSafeInteger(desk.revision) || !Array.isArray(desk.projects) ||
-        !Array.isArray(desk.watches) || !Array.isArray(desk.choices) || !Array.isArray(desk.dismissed) ||
+        (desk.tasks !== undefined && !Array.isArray(desk.tasks)) || !Array.isArray(desk.watches) || !Array.isArray(desk.choices) || !Array.isArray(desk.dismissed) ||
         !['personal', 'examples', 'hidden'].includes(desk.mode)) throw new Error('Invalid My work response');
     return desk;
 }

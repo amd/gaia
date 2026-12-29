@@ -9,6 +9,7 @@ file contents, directory traversal, file opens, extra grants or background tasks
 from __future__ import annotations
 
 import os
+from datetime import date
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -76,18 +77,65 @@ class WorkWatch(_Record):
     shelved: bool
 
 
+_LAST_MS = 253402300799999  # End of year 9999, UTC.
+
+
+class WorkTask(_Record):
+    """An independently addressable project task. Owner is a local label.
+
+    Keep this record free of private workspace state and source links. A future
+    project member needs separate authorization, never a matching display name.
+    Calendar days float locally. A timed deadline is one absolute instant.
+    """
+
+    id: str = Field(min_length=1, max_length=96, pattern=r"\S")
+    project_id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=240, pattern=r"\S")
+    owner: str = Field(max_length=100)
+    notes: str = Field(max_length=2000)
+    status: Literal["open", "waiting", "done"]
+    planned_date: Optional[str] = Field(max_length=10)
+    due_date: Optional[str] = Field(max_length=10)
+    due_at: Optional[int] = Field(ge=0, le=_LAST_MS)
+    created_at: int = Field(ge=0, le=_LAST_MS)
+    updated: int = Field(ge=0, le=_LAST_MS)
+    completed_at: Optional[int] = Field(ge=0, le=_LAST_MS)
+
+    @model_validator(mode="after")
+    def valid_dates(self):
+        for day in (self.planned_date, self.due_date):
+            if day is not None and date.fromisoformat(day).isoformat() != day:
+                raise ValueError("Use calendar dates in YYYY-MM-DD format.")
+        if self.due_at is not None and self.due_date is not None:
+            raise ValueError("Choose one deadline.")
+        if (self.status == "done") != (self.completed_at is not None):
+            raise ValueError("Only completed tasks need a completion time.")
+        if self.updated < self.created_at or (
+            self.completed_at is not None
+            and not self.created_at <= self.completed_at <= self.updated
+        ):
+            raise ValueError("Invalid task timeline.")
+        return self
+
+
 class WorkDesk(_Record):
     revision: int = Field(ge=0)
     mode: Literal["personal", "examples", "hidden"]
     projects: List[WorkProject] = Field(max_length=500)
+    tasks: List[WorkTask] = Field(default_factory=list, max_length=5000)
     watches: List[WorkWatch] = Field(max_length=500)
     dismissed: List[str] = Field(max_length=200)
     choices: List[str] = Field(max_length=40)
 
     @model_validator(mode="after")
     def unique_entries(self):
-        if len({p.id for p in self.projects}) != len(self.projects):
+        project_ids = {p.id for p in self.projects}
+        if len(project_ids) != len(self.projects):
             raise ValueError("Duplicate project.")
+        if len({t.id for t in self.tasks}) != len(self.tasks):
+            raise ValueError("Duplicate task.")
+        if any(t.project_id not in project_ids for t in self.tasks):
+            raise ValueError("Every task must belong to a project.")
         if len({(w.kind, w.id) for w in self.watches}) != len(self.watches):
             raise ValueError("Duplicate watch.")
         if any(len(x) > 320 for x in self.dismissed + self.choices):
@@ -123,13 +171,18 @@ def load_desk(db: ChatDatabase = Depends(get_db)) -> WorkDesk:
 def save_desk(desk: WorkDesk, db: ChatDatabase = Depends(get_db)) -> WorkDesk:
     """Keep two open windows from silently overwriting one another's edits."""
     old = db.get_setting(_KEY)
+    previous = _read(old)
+    if previous.revision != desk.revision or (
+        previous.tasks and "tasks" not in desk.model_fields_set
+    ):
+        raise HTTPException(
+            409, "My work changed in another window. Reload and review."
+        )
     new = desk.model_copy(update={"revision": desk.revision + 1})
     raw = new.model_dump_json()
     if len(raw.encode("utf-8")) > _MAX_BYTES:
         raise HTTPException(413, "My work is full. Shorten a note or remove old links.")
-    if _read(old).revision != desk.revision or not db.compare_and_set_setting(
-        _KEY, old, raw
-    ):
+    if not db.compare_and_set_setting(_KEY, old, raw):
         raise HTTPException(
             409, "My work changed in another window. Reload and review."
         )

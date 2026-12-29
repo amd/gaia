@@ -12,7 +12,7 @@ export type Print = 'product' | 'deck' | 'code' | 'invoice' | 'family' | 'ski' |
     'inbox-triage' | 'cards.try.recipe' | 'data-analysis' | 'document-brief' | 'cards.try.checklist' |
     'research-report' | 'check-in' | 'conversation' | 'ledger' | 'planner' | 'shop' | 'celebration';
 export type Reason = 'input' | 'draft' | 'finished' | 'failed' | 'pinned' | 'resume' | 'file' |
-    'group' | 'next' | 'changed' | 'due' | 'repeat' | 'continueProject' | 'running';
+    'group' | 'next' | 'task' | 'changed' | 'due' | 'repeat' | 'continueProject' | 'running';
 export interface Suggestion {
     key: string;
     kind: 'chat' | 'document' | 'project' | 'watch' | 'group' | 'repeat';
@@ -20,6 +20,9 @@ export interface Suggestion {
     title: string;
     print: Print;
     reason: Reason;
+    taskId?: string;
+    agenda?: 'late' | 'today' | 'plan';
+    deadline?: number;
     detail?: string;
     count?: number;
     weekly?: boolean;

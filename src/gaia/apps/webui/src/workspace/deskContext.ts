@@ -9,6 +9,7 @@ import type { Activity, Source, Sources } from './workModel';
 export type Page =
     | { view: 'list'; tab: WorkTab }
     | { view: 'project'; id: string }
+    | { view: 'task'; project?: string; id?: string }
     | { view: 'edit'; id?: string; add?: WorkLink; group?: string }
     | { view: 'choose'; link: WorkLink }
     | { view: 'watch'; source: Source; shelve?: boolean }
@@ -41,6 +42,7 @@ export interface DeskActions {
     navigate: (next: Page, replace?: boolean) => void;
     dirty: (changed: boolean) => void;
     cancel: () => void;
+    finish: () => void;
     openChat: (link: WorkJump) => void;
     prepare: (text: string, docs: string[], project?: string) => void;
     schedule: (prompt?: string, name?: string) => void;

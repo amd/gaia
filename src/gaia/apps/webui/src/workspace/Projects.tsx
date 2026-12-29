@@ -10,6 +10,8 @@ import type { WorkLink, WorkProject } from '../types/api.gen';
 import { useDesk, type Page } from './deskContext';
 import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups';
 import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
+import { Tasks, TaskProgress } from './Tasks';
+import { tasksByProject } from './taskModel';
 import { WorkPrint } from './WorkPrint';
 import { Pocket, ProjectStart } from './ProjectStart';
 import { chatFileLabel, chatTag, linkKey, searchableProject, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
@@ -26,6 +28,7 @@ function ProjectSummary({ project }: { project: WorkProject }) {
 export function Projects({ archived = false }: { archived?: boolean }) {
     const t = useT();
     const { desk, index, navigate, query, learn, now } = useDesk();
+    const grouped = useMemo(() => tasksByProject(desk.tasks), [desk.tasks]);
     const away = shelvedProjects(desk, index, now);
     const projects = desk.projects.filter((p) => p.archived === archived && !away.has(p.id) &&
         (!query || searchableProject(p, index)) &&
@@ -60,7 +63,7 @@ export function Projects({ archived = false }: { archived?: boolean }) {
                     <span className="work-cover">
                         <strong><bdi>{p.name}</bdi></strong>
                         <span><bdi>{p.next_step || p.notes}</bdi></span>
-                        <small><ProjectSummary project={p} /></small>
+                        <small>{grouped.has(p.id) ? <TaskProgress tasks={grouped.get(p.id)!} /> : <ProjectSummary project={p} />}</small>
                     </span>
                 </button>}
             </WorkList>
@@ -87,7 +90,10 @@ export function ProjectBook({ id }: { id: string }) {
         }
     };
     const remove = async () => {
-        if (await save((d) => withWatch({ ...d, projects: d.projects.filter((item) => item.id !== id) }, source))) {
+        if (await save((d) => withWatch({
+            ...d, projects: d.projects.filter((item) => item.id !== id),
+            tasks: d.tasks?.filter(item => item.project_id !== id),
+        }, source))) {
             navigate({ view: 'list', tab: 'archive' });
         }
     };
@@ -137,6 +143,7 @@ export function ProjectBook({ id }: { id: string }) {
                     onClick={() => navigate({ view: 'watch', source })}>{t('work.manageWatch')}</button>
             </div>
         )}
+        <Tasks project={p} />
         <div className="work-spread work-pages-open">
             <section>
                 <div className="work-memo">

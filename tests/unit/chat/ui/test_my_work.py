@@ -76,6 +76,98 @@ def test_two_windows_cannot_clobber_the_same_decision(client):
     )
 
 
+@pytest.fixture
+def project_desk(client):
+    desk = client.get(ROOT).json()
+    project = {
+        "id": "launch",
+        "name": "Product launch",
+        "archived": False,
+        "updated": 1000,
+        "links": [],
+        "notes": "Private notes",
+        "next_step": "",
+    }
+    # A pre-task client has no tasks key.
+    desk.pop("tasks")
+    saved = client.put(ROOT, json={**desk, "projects": [project]})
+    assert saved.status_code == 200
+    result = saved.json()
+    assert result["tasks"] == []
+    result["tasks"] = [
+        {
+            "id": "review",
+            "project_id": project["id"],
+            "title": "Read the draft",
+            "status": "waiting",
+            "owner": "Jules",
+            "notes": "Confirm the date.",
+            "due_date": "2028-02-29",
+            "due_at": None,
+            "planned_date": "2028-02-23",
+            "created_at": 910,
+            "updated": 999,
+            "completed_at": None,
+        }
+    ]
+    return result
+
+
+def test_tasks_survive_old_clients_and_stale_windows(client, db, project_desk):
+    first = client.put(ROOT, json=project_desk).json()
+    assert first["tasks"] == project_desk["tasks"]
+    assert "Private notes" not in str(first["tasks"])
+    legacy = {k: v for k, v in first.items() if k != "tasks"}
+    assert client.put(ROOT, json=legacy).status_code == 409
+    done = dict(
+        first["tasks"][0],
+        status="done",
+        due_date=None,
+        due_at=1200,
+        updated=1311,
+        completed_at=1301,
+    )
+    second = client.put(ROOT, json={**first, "tasks": [done]})
+    assert second.status_code == 200
+    assert client.put(ROOT, json=first).status_code == 409
+    assert my_work.load_desk(db).tasks[0].model_dump() == done
+    assert client.get(ROOT).json()["projects"] == first["projects"]
+    assert client.put(ROOT, json={**second.json(), "projects": []}).status_code == 422
+    assert client.put(ROOT, json={**second.json(), "tasks": []}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"title": "   "},
+        {"project_id": "other"},
+        {"status": "done"},
+        {"status": "done", "completed_at": 899},
+        {"status": "done", "completed_at": 1000},
+        {"completed_at": 987},
+        {"updated": 1},
+        {"due_date": "2026-02-29"},
+        {"planned_date": "20261231"},
+        {"due_at": 1100},
+        {"due_at": 253402300800000, "due_date": None},
+        {"owner": "x" * 101},
+        {"grants": ["other"]},
+        {"chat_id": "a"},
+    ],
+)
+def test_invalid_task_leaves_desk_unchanged(client, project_desk, change):
+    before = client.get(ROOT).json()
+    project_desk["tasks"][0].update(change)
+    assert client.put(ROOT, json=project_desk).status_code == 422
+    assert client.get(ROOT).json() == before
+
+
+def test_duplicate_task_ids_rejected_even_across_projects(client, project_desk):
+    project_desk["projects"].append(dict(project_desk["projects"][0], id="home"))
+    project_desk["tasks"].append(dict(project_desk["tasks"][0], project_id="home"))
+    assert client.put(ROOT, json=project_desk).status_code == 422
+
+
 def test_writes_are_atomic_between_db_connections(db, tmp_path):
     other = ChatDatabase(str(tmp_path / "personal.db"))
     try:

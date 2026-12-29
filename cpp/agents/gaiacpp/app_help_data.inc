@@ -1123,7 +1123,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The line under an answer",
-     "On the desktop, choose the bookmark **Save exchange to project** under an answer to keep just that question and answer with a project.\n"
+     "After an answer, a suggested question can appear in the empty message box. Click **Use suggestion** or press the Right arrow (Left in a right-to-left interface) to put it in your draft. Edit it before sending, type your own question, or press Escape to dismiss it. GAIA uses the current exchange on this device. It makes no extra model request.\n"
+         "\n"
+         "On the desktop, choose the bookmark **Save exchange to project** under an answer to keep just that question and answer with a project.\n"
          "\n"
          "Under each answer, a line says how long it took and where it ran, for example \"Answered in 40 s on your GPU\". Hover or click it for the details.",
      "",
@@ -2294,6 +2296,18 @@ constexpr SectionEntry kSections[] = {
          "4. Choose **Put in composer**. Check the text, files and model before you send. Linking a chat to a project does not give the model every message in that project.\n"
          "\n"
          "If the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions \342\206\222 Archive**. You can bring it back from **My work \342\206\222 Archive \342\206\222 Restore**. Archiving also ends the follow-up on the project.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Track tasks across projects",
+     "Open a project and choose **Add task**. A title is enough. You can also open **My work \342\206\222 Tasks \342\206\222 Add task** and choose a project.\n"
+         "\n"
+         "- **Work on** is the day you plan to start. **Due date** is the deadline. For example, work on a presentation on Tuesday and set the deadline to Thursday at 3 PM. A date without a time stays current until the end of that day. A timed deadline displays in your local time.\n"
+         "- **Today** brings overdue tasks, work due today and unfinished plans through today together. **Waiting** keeps a handoff visible. Putting a name in **Owner** keeps track of who has the next step. It gives them no access and sends no notification.\n"
+         "- Open a saved task and choose **Draft follow-up** or **Find time**. Review the request in the message box. Only the task title and any deadline go into the draft. Opening a draft leaves your calendar and messages unchanged.\n"
+         "- Check a task off to record when you finished. **Undo** restores its last status. Open **Completed** to compare the finish time with the deadline or reopen the task. Archiving a project keeps its tasks with it. Deleting the project removes its tasks.\n"
+         "\n"
+         "Tasks are saved on this PC. When personal suggestions are on, a task from your plan can come back on a Home card. Open it to find that exact task. For a recurring check by GAIA, use **Scheduled**.",
      "",
      ""},
     {"agent_ui",

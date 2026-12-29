@@ -5,6 +5,7 @@ import { visibleName } from '../utils/calendarApproval.core';
 import type { WorkDesk } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { isPlaceholderTitle } from '../utils/sessionTitle';
+import { byAgenda, taskTiming, type TimedTask } from './taskModel';
 import { proposedGroups } from './groups';
 import {
     changedLinks, chatActivity, chatFileLabel, chatTag, completedKey, DAY, distinguish, engineeringPrint, filePrint, folderOf, iconPrint, readyFile, sourceKey, stamp, titleOf, topic, watchState,
@@ -106,6 +107,18 @@ export function suggestions(
         } else if (watch.shelved && !watch.paused && state !== 'missing') away.add(sourceKey(watch));
     }
 
+    // Offer a single agenda item. A watch, private link, archived project,
+    // explicit dismissal or a project set aside also applies to its tasks.
+    let nextTask: TimedTask | undefined;
+    for (const task of desk.tasks ?? []) {
+        if (task.status === 'done') continue;
+        const p = index.projects.get(task.project_id);
+        const key = 'project:' + task.project_id;
+        if (!p || p.archived || hiddenProjects.has(p.id) || away.has(key) || watching.has(key)
+            || hidden.has(key) || completed('project', p.id) || hidden.has('task:' + task.id + ':' + task.updated)) continue;
+        const item = taskTiming(task, now);
+        if (item.group <= 2 && (!nextTask || byAgenda(item, nextTask) < 0)) nextTask = item;
+    }
     for (const p of index.projects.values()) {
         const key = 'project:' + p.id;
         const shelved = p.archived || away.has(key);
@@ -115,6 +128,13 @@ export function suggestions(
             if (link.kind === 'document') attached.add(link.id);
         }
         if (shelved || watching.has(key) || hiddenProjects.has(p.id) || completed('project', p.id)) continue;
+        if (nextTask?.task.project_id === p.id) {
+            const { task, late, todayDue } = nextTask;
+            offer({ key: 'task:' + task.id + ':' + task.updated, kind: 'project', id: p.id, title: task.title,
+                detail: p.name, taskId: task.id, print: topic(task.title + ' ' + p.name), reason: 'task', at: now, rank: 100,
+                agenda: late ? 'late' : todayDue ? 'today' : 'plan', deadline: task.due_at ?? undefined });
+            continue;
+        }
         if (now - p.updated > 45 * DAY && !p.next_step) continue;
         offer({ key, kind: 'project', id: p.id, title: p.name, print: topic(p.name),
             reason: p.next_step ? 'next' : 'continueProject', detail: p.next_step,

@@ -3,6 +3,7 @@
 
 import { useMemo, type ReactNode } from 'react';
 import { useT } from '../i18n/useT';
+import { taskDay } from './taskModel';
 import { useDesk } from './deskContext';
 import { CreationRows, useCreationResults } from './Creations';
 import { useChatResults } from './WorkChats';
@@ -24,7 +25,7 @@ export function WorkSearch() {
     const { desk, query, index, navigate } = useDesk();
     const chats = useChatResults();
     const files = useCreationResults(query);
-    const { projects, documents, watches, group } = useMemo(() => {
+    const { projects, documents, tasks, watches, group } = useMemo(() => {
         const matches = matchTerms(query);
         const projects = desk.projects.filter((project) => {
             if (project.archived || !searchableProject(project, index)) return false;
@@ -38,12 +39,15 @@ export function WorkSearch() {
             const title = titleOf(item, index);
             return !!title && matches(title, item.note, distinguish(item, index), item.kind === 'chat' ? chatTag(item.id, index) : undefined);
         });
-        return { projects, documents, watches, group: fileGroup(documents, index.folders) };
-    }, [desk.projects, desk.watches, index, query]);
+        const allowed = new Set(desk.projects.filter(p => !p.archived && searchableProject(p, index)).map(p => p.id));
+        const tasks = (desk.tasks ?? []).filter(task => allowed.has(task.project_id)
+            && matches(task.title, task.notes, task.owner, taskDay(task) ?? '', task.planned_date ?? ''));
+        return { projects, documents, tasks, watches, group: fileGroup(documents, index.folders) };
+    }, [desk.projects, desk.tasks, desk.watches, index, query]);
     const filePage = group ? 8 : 4;
     const haveFiles = files.rows.length > 0 || !!files.next || files.error || files.bad > 0;
     const checking = chats.loading || (files.loading && !haveFiles) || index.library === 'checking';
-    const any = projects.length || documents.length || chats.rows.length || watches.length || haveFiles;
+    const any = projects.length || tasks.length || documents.length || chats.rows.length || watches.length || haveFiles;
 
     const matches = matchTerms(query);
     return <>
@@ -55,6 +59,13 @@ export function WorkSearch() {
                     return <Forward key={p.id} title={p.name} query={query} detail={related || p.next_step || p.notes}
                         go={() => navigate({ view: 'project', id: p.id })} />;
                 }}
+            </WorkList>
+        </Results>}
+        {tasks.length > 0 && <Results title={t.bare('work.tab.tasks')}>
+            <WorkList items={tasks} rowId={task => 'task:' + task.id} page={4}>
+                {task => <Forward key={task.id} title={task.title} query={query}
+                    detail={[index.projects.get(task.project_id)?.name, task.owner, t(`work.task.${task.status}`)].filter(Boolean).join(' · ')}
+                    go={() => navigate({ view: 'task', id: task.id, project: task.project_id })} />}
             </WorkList>
         </Results>}
         {documents.length > 0 && <Results title={t.bare('work.libraryHits')} note={group && (

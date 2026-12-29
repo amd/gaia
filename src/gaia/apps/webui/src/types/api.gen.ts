@@ -444,6 +444,7 @@ export interface ApiSchemas {
   WorkInProgress: WorkInProgress;
   WorkLink: WorkLink;
   WorkProject: WorkProject;
+  WorkTask: WorkTask;
   WorkWatch: WorkWatch;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
@@ -5130,6 +5131,10 @@ export interface WorkDesk {
   projects: WorkProject[];
   revision: number;
   /**
+   * @maxItems 5000
+   */
+  tasks?: WorkTask[];
+  /**
    * @maxItems 500
    */
   watches: WorkWatch[];
@@ -5150,6 +5155,27 @@ export interface WorkLink {
   id: string;
   kind: "chat" | "document";
   message_id: number | null;
+}
+/**
+ * An independently addressable project task. Owner is a local label.
+ *
+ * Keep this record free of private workspace state and source links. A future
+ * project member needs separate authorization, never a matching display name.
+ * Calendar days float locally. A timed deadline is one absolute instant.
+ */
+export interface WorkTask {
+  completed_at: number | null;
+  created_at: number;
+  due_at: number | null;
+  due_date: string | null;
+  id: string;
+  notes: string;
+  owner: string;
+  planned_date: string | null;
+  project_id: string;
+  status: "open" | "waiting" | "done";
+  title: string;
+  updated: number;
 }
 /**
  * A comparison to make when the app receives its normal updates.

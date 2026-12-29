@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowLeft, BookOpen, Eye, Files, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, ListChecks, Eye, Files, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -16,6 +16,8 @@ import { useActivity, useSources, useWorkTime } from './useWork';
 import { isChat, watchState } from './workModel';
 import { ChooseProject, ProjectBook, ProjectEditor, Projects } from './Projects';
 import { WatchEditor, Watching } from './Watching';
+import { Tasks } from './Tasks';
+import { TaskEditor } from './TaskEditor';
 import { WorkChats } from './WorkChats';
 import { Creations } from './Creations';
 import { WorkSearch } from './WorkSearch';
@@ -23,7 +25,7 @@ import { Brief } from './Brief';
 import './MyWork.css';
 
 const tabs = [
-    ['projects', BookOpen], ['creations', Files], ['chats', MessagesSquare], ['watching', Eye], ['archive', Archive],
+    ['projects', BookOpen], ['tasks', ListChecks], ['creations', Files], ['chats', MessagesSquare], ['watching', Eye], ['archive', Archive],
 ] as const;
 
 function firstPage(request: WorkRequest | null): Page {
@@ -64,6 +66,7 @@ function Preferences() {
 function content(page: Page) {
     switch (page.view) {
         case 'project': return <ProjectBook id={page.id} />;
+        case 'task': return <TaskEditor page={page} />;
         case 'edit': return <ProjectEditor page={page} />;
         case 'choose': return <ChooseProject link={page.link} />;
         case 'watch': return <WatchEditor source={page.source} shelve={page.shelve} />;
@@ -73,6 +76,7 @@ function content(page: Page) {
             switch (page.tab) {
                 case 'archive': return <Projects archived />;
                 case 'projects': return <Projects />;
+                case 'tasks': return <Tasks />;
                 case 'chats': return <WorkChats />;
                 case 'creations': return <Creations />;
                 case 'watching': return <Watching />;
@@ -92,7 +96,8 @@ export function MyWork({ onOpen, onPrepare }: {
     // Each screen can have a different return point. Do not keep hidden
     // lists, DOM nodes or search excerpts alive while reading a detail.
     const [places] = useState(() => new WeakMap<Page, ListPlace>());
-    const [returnTo, setReturnTo] = useState<ListPlace>();
+    const [returnTo, setReturnTo] = useState<ListPlace | undefined>(() =>
+        request?.project && request.task ? { id: 'task:' + request.task, action: 'edit-task' } : undefined);
     const finishReturn = useCallback(() => setReturnTo(undefined), []);
     const index = useSources();
     const active = useActivity();
@@ -145,6 +150,7 @@ export function MyWork({ onOpen, onPrepare }: {
         });
     }, []);
     const back = () => {
+        setConfirm(null);
         setEditing(false);
         setStatus('');
         if (trail.length === 1) close();
@@ -209,7 +215,7 @@ export function MyWork({ onOpen, onPrepare }: {
         desk, index, active, now, query: text.trim(), save, saving, navigate,
         returnTo: waitForLibrary ? undefined : returnTo, returnFilter: returnTo?.filter,
         finishReturn, remember: place => places.set(page, place),
-        dirty: setEditing, cancel: exit, openChat, prepare, schedule, notice: setStatus, learn: ready && memory === 'on' && !privateChat,
+        dirty: setEditing, cancel: exit, finish: back, openChat, prepare, schedule, notice: setStatus, learn: ready && memory === 'on' && !privateChat,
     };
     const proposal = page.view === 'edit' && !!page.group;
     if (proposal && actions?.learn) checked.current = page;
@@ -298,7 +304,7 @@ export function MyWork({ onOpen, onPrepare }: {
                     {(!gateGroup || checked.current === page) && (actions ? <DeskContext.Provider value={actions}>
                         <div className="work-page" key={page.view === 'list' ? page.tab : page.view}
                             inert={page.view === 'project' && saving || undefined} aria-busy={saving}>
-                            {page.view === 'list' && actions.query && !ready
+                            {page.view === 'list' && (actions.query || page.tab === 'tasks') && !ready
                                 ? <p className="work-hint" role="status">{t('work.chatRefresh')}</p>
                                 : across ? <WorkSearch key={actions.query} /> : content(page)}
                         </div>
