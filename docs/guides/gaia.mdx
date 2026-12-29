@@ -300,7 +300,9 @@ The programs the agent starts (shell commands, MCP servers, CLI installs and sig
 
 `GET /health`, `GET /version`, and `GET /v1/gaia/version` skip the token — they're the probes a host polls before any token is in play, and none of them exposes your data. `Host` and `Origin` still apply to them.
 
-If neither token variable is set, the sidecar refuses to start and says which variables to set. The GAIA daemon and the npm package's `startSidecar` and `gaia serve` always mint a token for you. Only for a sidecar you run by hand while developing can you set `GAIA_SIDECAR_ALLOW_NO_TOKEN=1` to start it without one; it then logs a loud warning, and `Host` and `Origin` stay enforced. Full details, including how to read the token when you spawn the sidecar yourself, are in the package's [SPEC.md §5.4](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md).
+If you start `gaiacpp` by hand, supply a token through `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN`. With only `--host` and `--port` and neither variable set, `gaiacpp` opens a terminal chat and starts no HTTP service. It ignores `GAIA_SIDECAR_ALLOW_NO_TOKEN`.
+
+The GAIA daemon and the npm package's `startSidecar` and `gaia serve` supply a token by default. See [SPEC.md §5.4](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md) for how to use it.
 
 ## Troubleshooting
 
