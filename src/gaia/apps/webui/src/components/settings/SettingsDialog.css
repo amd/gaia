@@ -334,10 +334,6 @@
     color: var(--text-muted);
 }
 
-[dir='rtl'] .settings-link-chevron {
-    transform: scaleX(-1);
-}
-
 .settings-pane-lede {
     color: var(--text-secondary);
     font-size: 13.5px;
@@ -1229,10 +1225,6 @@
 
 .settings-setup-row-value {
     display: block;
-}
-
-[dir='rtl'] .settings-setup-chevron {
-    transform: scaleX(-1);
 }
 
 /* ── Messaging ─────────────────────────────────────────────────── */

@@ -574,6 +574,12 @@ const audit = async (page: Page): Promise<string[]> => {
             seen.add(label(el));
         }
 
+        // index.css mirrors direction arrows once, by class. A second flip points them backwards.
+        for (const arrow of document.querySelectorAll('svg:is(.lucide-chevron-right, .lucide-chevron-left, .lucide-arrow-left, .lucide-arrow-right):dir(rtl)')) {
+            const { scale, transform } = getComputedStyle(arrow);
+            if (scale.startsWith('-1') && transform.startsWith('matrix(-1')) problems.push(`arrow mirrored twice: ${label(arrow.parentElement!)}`);
+        }
+
         // The English of a label is quieter than its translation, and still readable.
         const paint = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
         const rgb = (color: string): number[] => {

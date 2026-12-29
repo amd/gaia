@@ -171,7 +171,6 @@
     transition: transform var(--duration-fast) var(--ease);
 }
 
-.sp-chevron:dir(rtl) { transform: scaleX(-1); }
 .sp-chevron.is-open { transform: rotate(90deg); }
 
 .sp-section-body {
