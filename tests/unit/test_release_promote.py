@@ -174,6 +174,8 @@ def test_compare_separates_different_bytes_from_missing_uploads(
     out, err = capsys.readouterr()
     assert f"**{different}** with different checksums" in out
     assert f"**{missing}** without a published checksum" in out
+    heading = "<summary>No published checksum under the expected name</summary>"
+    assert (heading in out) == bool(missing)
     assert "::warning::" not in out
     assert f"::warning::{matched} of 2 verified assets" in err
     assert f"{different} with different checksums" in err

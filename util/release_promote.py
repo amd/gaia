@@ -258,7 +258,7 @@ def render(c: Comparison, tag: str, run_url: str) -> str:
     ]
     for title, names in (
         ("Differ", c.differ),
-        ("Missing", c.missing),
+        ("No published checksum under the expected name", c.missing),
         ("Not in the manifest", c.unverified),
     ):
         if names:
