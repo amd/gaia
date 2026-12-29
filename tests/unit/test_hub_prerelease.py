@@ -753,6 +753,48 @@ class TestInitCommandRepairsHubBinary:
         assert not cmd._agent_kept
         assert all("keeping it" not in c.args[0] for c in warn.call_args_list)
 
+    @pytest.mark.parametrize("candidate", [False, True], ids=["published", "candidate"])
+    @pytest.mark.parametrize("missing", [True, False], ids=["gone", "damaged"])
+    def test_broken_launcher_needs_retry_when_no_build_can_replace_it(
+        self, tmp_path, monkeypatch, capsys, candidate, missing
+    ):
+        from gaia.hub import catalog
+        from gaia.installer.init_command import AGENT_KEPT_EXIT, InitCommand
+
+        binary, _, _ = self._make_0600_install(tmp_path, monkeypatch)
+        if missing:
+            binary.unlink()
+        else:
+            binary.write_bytes(b"damaged")
+        source = SimpleNamespace(tag=TAG, sha256_for=lambda _plat: None)
+        unavailable = installer.UnsupportedPlatformError("no build for arm64")
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(cmd, "_ensure_profile_agent"),
+            patch.object(
+                prerelease,
+                "flagship_source",
+                return_value=source if candidate else None,
+            ),
+            patch.object(
+                installer, "published_artifact_sha256", side_effect=unavailable
+            ),
+            patch.object(
+                catalog,
+                "load_index",
+                return_value=SimpleNamespace(agents=[{"id": "gaia"}]),
+            ),
+            patch.object(installer, "install", side_effect=unavailable) as install,
+            patch.object(cmd, "_print_warning") as warn,
+        ):
+            assert cmd.refresh_agent() == AGENT_KEPT_EXIT
+        install.assert_called_once_with("gaia", trusted=True)
+        assert not cmd._agent_kept
+        assert all("results from it" not in c.args[0] for c in warn.call_args_list)
+        last = capsys.readouterr().err.strip().splitlines()[-1]
+        assert "missing or damaged" in last
+        assert "no build for arm64" in last
+
     @pytest.mark.parametrize("state", ["present", "gone", "damaged"])
     def test_offline_candidate_only_keeps_a_working_launcher(
         self, tmp_path, monkeypatch, state

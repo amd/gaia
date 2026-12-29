@@ -4889,6 +4889,7 @@ class InitCommand:
             # into run()'s handler and exits non-zero (#2358): an install that
             # was attempted and failed must stay loud.
             self._no_agent_build_for_machine = True
+            self._check_unreplaced_launcher(agent_id, replacing, exc)
             self._print_warning(
                 f"The '{agent_id}' agent has no build for this machine: {exc}"
             )
@@ -4996,6 +4997,19 @@ class InitCommand:
             return False
         return self._verify_hub_agent_binary(agent_id, installed)
 
+    def _check_unreplaced_launcher(
+        self, agent_id: str, installed, cause: Exception
+    ) -> None:
+        """A missing build is optional, but a broken existing launcher needs a retry."""
+        if installed is not None and not self._verify_hub_agent_binary(
+            agent_id, installed
+        ):
+            self._agent_kept = False
+            self._agent_problem = (
+                f"The installed '{agent_id}' launcher is missing or damaged and "
+                f"no compatible replacement is available: {cause}"
+            )
+
     def _verify_hub_agent_binary(self, agent_id: str, installed) -> bool:
         """Verify checksum and repair executable bits for a Hub binary install.
 
@@ -5068,7 +5082,8 @@ class InitCommand:
                 f"Release candidate {rc_source.tag} has no '{agent_id}' agent build "
                 f"for this machine: {exc}"
             )
-            if installed is not None:
+            self._check_unreplaced_launcher(agent_id, installed, exc)
+            if installed is not None and not self._agent_problem:
                 self._print_warning(
                     f"The installed '{agent_id}' agent ({installed.version}) is not "
                     f"this candidate's; results from it do not reflect "
