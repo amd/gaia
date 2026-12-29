@@ -188,6 +188,12 @@ before it: is `gaiacpp` on this machine, is the local model server (Lemonade)
 reachable, and do the models **load**. The gate stops at the first failure — a
 missing model server makes "do the models load" meaningless.
 
+If the graphics driver is one GAIA knows crashes local models, the gate adds a
+**GPU driver** row naming the GPU and driver and the version to update to. It
+doesn't block chat. While GAIA's own model server still uses the fast GPU path
+that crashes, `f` switches it to a slower, safe GPU mode and checks again (see
+[Local models crash or run slowly on a Radeon 8060S](/reference/troubleshooting#local-models-crash-or-run-slowly-on-a-radeon-8060s-with-an-old-driver)).
+
 An all-green machine lands in chat without a keypress, naming the chat model on
 its way out. Because the last check loads the models, that takes a few seconds
 when they are already in memory and longer right after a reboot — time the first

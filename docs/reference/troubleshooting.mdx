@@ -554,6 +554,33 @@ error. To run the chat model in the cloud instead, see
 ## Model Issues
 
 <AccordionGroup>
+  <Accordion title="Local models crash or run slowly on a Radeon 8060S with an old driver" icon="microchip">
+    On Windows, AMD Radeon 8060S, 8050S and 8040S graphics with AMD driver
+    32.0.12078.30 or older crash llama.cpp's Vulkan cooperative-matrix path: a
+    local model loads, then stops on its first reply, or runs slowly. Driver
+    32.0.31041.1004 runs it correctly. Linux is not affected.
+
+    GAIA checks the driver and, when it is one of these, says so in setup, in
+    the Agent UI above the chat, in the terminal UI's readiness gate, and in
+    `gaia init`:
+
+    - **Best fix:** update the AMD graphics driver (AMD Software: Adrenalin
+      Edition) to 32.0.31041.1004 or newer from
+      [amd.com](https://www.amd.com/en/support/download/drivers.html), then
+      restart GAIA.
+    - **Until then:** GAIA's own model server runs with cooperative matrix off
+      on these drivers by itself, a slower but safe setting. If you turned it
+      back on, the Agent UI's **Use safe GPU mode** button, or `f` at the
+      terminal UI's readiness gate, turns it off again and restarts the server.
+      From a terminal, `gaia init --vulkan-coopmat auto` does the same.
+    - **A Lemonade you run yourself:** GAIA can't change it. Start it with
+      `GGML_VK_DISABLE_COOPMAT=1` set until the driver is updated.
+
+    `gaia init --check --json` reports what GAIA found under `gpu_driver`. When
+    no driver version can be read, GAIA reports it as unknown and warns about
+    nothing.
+  </Accordion>
+
   <Accordion title="Model appears corrupted or gives errors" icon="file-circle-exclamation">
     Models can become corrupted from partial downloads or disk issues. Re-run init with force-models:
     ```bash

@@ -75,6 +75,59 @@ type Status struct {
 	// ModelListUnread is a StageServer whose server answers but sends a model
 	// list GAIA cannot read; setup cannot fix it.
 	ModelListUnread bool `json:"model_list_unread"`
+	// GPUDriver is what setup found about this PC's graphics driver; nil from
+	// a gaia too old to say.
+	GPUDriver *GPUDriver `json:"gpu_driver"`
+}
+
+// GPU is the graphics adapter setup read.
+type GPU struct {
+	Name          string `json:"name"`
+	DriverVersion string `json:"driver_version"`
+	OS            string `json:"os"`
+}
+
+// DriverProblem is a graphics driver known to crash local models.
+type DriverProblem struct {
+	ID                string `json:"id"`
+	Symptom           string `json:"symptom"`
+	KnownGoodDriver   string `json:"known_good_driver"`
+	CoopmatWorkaround bool   `json:"coopmat_workaround"`
+	DownloadURL       string `json:"download_url"`
+}
+
+// GPUDriver is the `gpu_driver` object of `gaia init --check --json`.
+type GPUDriver struct {
+	GPU     *GPU           `json:"gpu"`
+	Summary string         `json:"summary"`
+	Problem *DriverProblem `json:"problem"`
+	// GAIAServer is GAIA running its own model server, the one safe GPU mode
+	// can restart.
+	GAIAServer         bool `json:"gaia_server"`
+	WorkaroundInEffect bool `json:"workaround_in_effect"`
+}
+
+// SafeGPUModeArgs lets GAIA turn Vulkan cooperative matrix off for a known-bad
+// driver (and back on once it is updated), restarting GAIA's own
+// model server with it.
+func SafeGPUModeArgs() []string {
+	return []string{"init", "--server-only", "--yes", "--vulkan-coopmat", "auto"}
+}
+
+// SafeGPUMode runs SafeGPUModeArgs and returns what it printed.
+func SafeGPUMode(ctx context.Context) (string, error) {
+	bin, err := Binary()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, CheckTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, SafeGPUModeArgs()...).CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("switching to safe GPU mode failed (%w). GAIA said: %s",
+			err, LastMeaningfulLine(string(out)))
+	}
+	return string(out), nil
 }
 
 // AgentReasonPrefix starts the reason `gaia init --check` gives for a missing

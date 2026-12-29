@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gaia.installer.lemonade_installer import (
     InstallResult,
     LemonadeInfo,
@@ -20,6 +22,22 @@ from gaia.installer.lemonade_installer import (
 )
 from gaia.ui.build import WebuiBuildResult, WebuiBuildStatus
 from gaia.version import LEMONADE_VERSION
+
+
+@pytest.fixture(autouse=True)
+def _no_gpu_driver_probe(monkeypatch):
+    """The GPU-driver check has its own tests (test_gpu_drivers.py); here it
+    must not add a /system-info call or a server restart to every flow."""
+    from gaia.llm import gpu_drivers
+
+    report = gpu_drivers.build_driver_report(
+        {"devices": {}}, None, gaia_server=True, environ={}
+    )
+    monkeypatch.setattr(
+        "gaia.installer.init_command.gpu_driver_report", lambda client: report
+    )
+    monkeypatch.setattr(gpu_drivers, "apply_vulkan_coopmat", lambda: False)
+
 
 # Lemonade /system-info for a PC too small for the large default (16 GB Mac), so
 # `gaia init` keeps choosing Gemma 4 E4B as these tests assume.
