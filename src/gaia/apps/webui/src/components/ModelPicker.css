@@ -344,6 +344,26 @@
 .run-mode-expand:hover { background: var(--bg-hover); color: var(--text-primary); }
 /* A mode's models sit under its name, set in from the edge the list starts on. */
 .run-mode-models { padding-inline-start: 14px; }
+
+/* In a narrow chat, stack the info and state controls so translated tags and model variants stay readable. */
+@container composer-status (max-width: 360px) {
+    .run-mode-models .popover-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        row-gap: 0;
+        justify-items: center;
+    }
+
+    .run-mode-models .popover-row > .popover-item { grid-row: span 2; }
+
+    .run-mode-models .popover-item-title.is-model,
+    .run-mode-models .popover-item-body.is-inline .mc-chip {
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
 .run-mode-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
 .composer-chip.run-mode-customize { padding-inline: 6px; }
 

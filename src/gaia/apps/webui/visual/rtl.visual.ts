@@ -14002,6 +14002,19 @@ for (const locale of ['en', 'ar'] as const) {
                 }
                 await menu.evaluate((el) => Promise.all(el.getAnimations().filter((a) => a.timeline === document.timeline).map((a) => a.finished)));
                 await nextFrames(page);
+                if (isModel && pane) {
+                    // Check the contents too. A translated support tag could cover the info button
+                    // and the ends of model names could disappear even when the menu itself fit.
+                    const rows = menu.locator('.run-mode-models .popover-item');
+                    await expect(rows.locator('.mc-chip').first()).toBeVisible();
+                    const spills = await rows.locator('.mc-chip, .popover-item-title.is-model').evaluateAll((els) =>
+                        els.filter((el) => {
+                            const button = el.closest('.popover-item')!.getBoundingClientRect();
+                            const r = el.getBoundingClientRect();
+                            return r.left < button.left - 1 || r.right > button.right + 1 || el.scrollWidth > el.clientWidth + 1;
+                        }).map((el) => el.textContent));
+                    expect(spills).toEqual([]);
+                }
                 if (width === 1000 && isModel) {
                     await shot(page, `model-menu-${locale}-${pane ? 'with-browser' : 'chat'}`);
                 }
