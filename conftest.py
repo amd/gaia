@@ -463,6 +463,10 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
     )
     config.addinivalue_line(
         "markers",
+        "gpu_host_probe: run gaia.llm.gpu_linux.access_problem itself",
+    )
+    config.addinivalue_line(
+        "markers",
         "speech_platform_gate: judge whether GAIA offers its voice by this "
         "machine's real platform",
     )
@@ -700,6 +704,15 @@ def _no_npu_host_probe(request, monkeypatch):
     if request.node.get_closest_marker("npu_host_probe"):
         return
     monkeypatch.setattr(npu_linux, "problems", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _gpu_opens(request, monkeypatch):
+    """Judge every load as on a PC whose GPU this account can open."""
+    from gaia.llm import gpu_linux
+
+    if not request.node.get_closest_marker("gpu_host_probe"):
+        monkeypatch.setattr(gpu_linux, "access_problem", lambda *_a: None)
 
 
 _REAL_CURRENT_PLATFORM = {}
