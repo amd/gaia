@@ -63,6 +63,7 @@ PC_ONLY = {
     "POST /api/my-work/chats/search",
     "POST /api/my-work/creations/search",
     "POST /api/my-work/exchanges",
+    "POST /api/my-work/set-aside",
     "POST /api/agent-programs/{program_id}/download",
     "POST /api/agents/install",
     "POST /api/auth/launch-code",

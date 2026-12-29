@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Exercise My work through the desktop routes against a real SQLite database."""
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -186,6 +188,23 @@ def test_unknown_data_is_preserved_on_read_and_write_errors(client, db):
     assert client.get(ROOT).status_code == 500
     assert client.put(ROOT, json=first).status_code == 500
     assert db.get_setting(my_work._KEY) == "corrupt"
+    assert client.get(ROOT).json()["detail"]["status"] == "unreadable"
+
+
+def test_an_unreadable_desk_can_be_set_aside_without_losing_it(client, db):
+    first = client.get(ROOT).json()
+    saved = client.put(ROOT, json=first).json()
+    assert client.post(f"{ROOT}/set-aside").json() == saved  # readable: untouched
+    raw = json.dumps({**saved, "from_a_newer_version": 1})
+    db.set_setting(my_work._KEY, raw)
+    assert client.post(f"{ROOT}/set-aside").json() == first
+    assert client.get(ROOT).json() == first
+    kept = db._conn.execute(
+        "SELECT value FROM settings WHERE key LIKE ?", (my_work._KEY + ".unreadable.%",)
+    ).fetchall()
+    assert [row[0] for row in kept] == [raw]
+    client.headers["X-Gaia-UI"] = ""
+    assert client.post(f"{ROOT}/set-aside").status_code == 403
 
 
 def record(db, session, path, **extra):

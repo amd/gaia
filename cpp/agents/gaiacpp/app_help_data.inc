@@ -2293,9 +2293,9 @@ constexpr SectionEntry kSections[] = {
          "1. Open **My work \342\206\222 Projects \342\206\222 New project**. Give it a name and a **Next step**, such as \342\200\234Decide whether to extend the beta.\342\200\235 Select the chats and library files you want to keep together. You can also choose **Review group** when GAIA notices that chats share a library file. Review the sources before you save.\n"
          "2. In the mixed chat, choose **Save exchange to project** under the answer about the date. To keep a whole chat instead, open its sidebar menu and choose **Add to project**.\n"
          "3. Open the project and choose **Start a chat**. Review the question. Choose any notes, excerpts or documents you want to include. Clear **Keep the new chat in this project** if this conversation should stand alone.\n"
-         "4. Choose **Put in composer**. Check the text, files and model before you send. Linking a chat to a project does not give the model every message in that project.\n"
+         "4. Choose **Continue in new chat**. Check the text, files and model before you send. Linking a chat to a project does not give the model every message in that project.\n"
          "\n"
-         "If the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions \342\206\222 Archive**. You can bring it back from **My work \342\206\222 Archive \342\206\222 Restore**. Archiving also stops following the project.\n"
+         "If the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions \342\206\222 Archive**. You can bring it back from **My work \342\206\222 Archive \342\206\222 Restore**. A reminder on the project waits in the archive too, and returns when you restore it.\n"
          "\n"
          "When a **Next step** is ready to act on, open the project and choose **Make it a task**. The step moves to the project\342\200\231s task list.",
      "",
@@ -2323,7 +2323,7 @@ constexpr SectionEntry kSections[] = {
      "Open a chat\342\200\231s menu and choose **Follow**. For a project or library file, open **My work \342\206\222 Following \342\206\222 Follow something**.\n"
          "\n"
          "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder.\n"
-         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. You keep following them.\n"
+         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. You keep following them. A chat you have already opened and read is not reported again.\n"
          "- **While you\342\200\231re writing**, the small number beside **My work** opens the updates ready for review. Everything you follow is in **Following**, including when home suggestions are off. To pause or stop following something, open it and choose **Edit** if the reminder is showing.\n"
          "\n"
          "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Following something never starts a recurring task.",

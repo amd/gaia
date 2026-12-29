@@ -244,6 +244,46 @@ describe('task list inside My work', () => {
         expect(within(screen.getByLabelText('Project')).getByText('Launch')).toBeTruthy();
     });
 
+    it('says why a task is missing instead of claiming there are none', () => {
+        const hidden = { ...project, links: [{ kind: 'chat' as const, id: 'p', message_id: null }] };
+        useChatStore.setState({ sessions: [{ id: 'p', private: true, document_ids: [] } as unknown as Session] });
+        setState({ desk: { ...fixture(), projects: [hidden] } });
+        show();
+        expect(screen.getByText(/Some tasks aren’t listed here/)).toBeVisible();
+        expect(screen.queryByText('Write down the first thing on your mind')).toBeNull();
+        expect(screen.queryByText('Review the brief')).toBeNull();
+    });
+
+    it('keeps a project on the list when its reminder moves to tomorrow', async () => {
+        const watch = { kind: 'project' as const, id: project.id, note: '', seen: '', due: 1000, paused: false, shelved: false };
+        setState({ desk: { ...fixture(), watches: [watch] }, request: { watch: { kind: 'project', id: project.id } } });
+        show();
+        click('Tomorrow');
+        await screen.findByText('Back tomorrow');
+        expect(getState().desk?.watches[0]).toMatchObject({ shelved: false });
+        expect(getState().desk!.watches[0].due).toBeGreaterThan(Date.now());
+    });
+
+    it('names the task limit when a new task does not fit', async () => {
+        setState({ desk: fixture(Array.from({ length: 5000 }, (_, i) => task('t' + i))) });
+        show();
+        change('Add a task', 'Buy milk');
+        click('Add');
+        expect(await screen.findByText(/You have 5,000 tasks/)).toBeVisible();
+        expect(api).not.toHaveBeenCalled();
+    });
+
+    it('offers a way on when the saved work cannot be read', async () => {
+        setState({ desk: null });
+        api.mockRejectedValueOnce(new ApiError('x', 500, 'x', 'unreadable'));
+        show();
+        expect(await screen.findByRole('alert')).toHaveTextContent('It is still on this PC');
+        api.mockResolvedValueOnce({ ...fixture([]), revision: 0, projects: [] });
+        click('Start fresh, keep the old copy');
+        expect(await screen.findByLabelText('Add a task')).toBeVisible();
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
     it('focuses the requested task past page one even when every title is identical', () => {
         const tasks = Array.from({ length: 20 }, (_, i) => task('task-' + i.toString().padStart(2, '0')));
         setState({ desk: fixture(tasks), request: { project: 'release', task: 'task-17' } });

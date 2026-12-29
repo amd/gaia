@@ -11,6 +11,7 @@ import { dateLocale, type Translate } from '../i18n/translator';
 import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkDesk, WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
+import { offerFile } from './groups';
 import { Blank } from './ProjectStart';
 import { Forward, LinkedRow, Titled, WorkList, matches, when } from './WorkParts';
 import { changedLink, chatTag, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
@@ -76,13 +77,15 @@ export function Watching() {
         : s.kind === 'chat' && index.repeatedTitles.has(s.id)
             ? [distinguish(s, index), row ? when(index.chats.get(s.id)?.updated_at ?? null, t, true) : chatTag(s.id, index)].filter(Boolean).join(' · ')
             : undefined;
-    const watches = desk.watches.filter((w) => !query ||
+    // An archived project keeps its reminder for when it is restored.
+    const kept = desk.watches.filter((w) => w.kind !== 'project' || !index.projects.get(w.id)?.archived);
+    const watches = kept.filter((w) => !query ||
         (searchableWatch(w, index) && matches(query, titleOf(w, index), w.note, detail(w))));
     const schedules = [...index.schedules.values()].filter((s) => matches(query, s.name));
     const list: Source[] = choosing ? [
         ...desk.projects.filter((p) => !p.archived && (!query || searchableProject(p, index))).map(({ id }) => ({ kind: 'project' as const, id })),
         ...[...index.chats.keys()].map((id) => ({ kind: 'chat' as const, id })),
-        ...[...index.docs.keys()].filter(id => !query || index.publicFiles.has(id)).map((id) => ({ kind: 'document' as const, id })),
+        ...[...index.docs.values()].filter(doc => offerFile(doc, index)).map(({ id }) => ({ kind: 'document' as const, id })),
     ].filter((s) => !query || matches(query, titleOf(s, index), detail(s))) : [];
     const due = (w: WorkWatch) => ['changed', 'due'].includes(watchState(w, index, now));
     return <>
@@ -280,7 +283,9 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         }
         if (!existing || !ready || (action === 'review' && seen === null)) return;
         const next = action === 'later'
-            ? { ...existing, due: new Date(tomorrow() + 'T00:00:00').valueOf(), shelved: true }
+            ? { ...existing, due: new Date(tomorrow() + 'T00:00:00').valueOf(),
+                // Putting a project away also takes it off the Projects list, which nobody asked for here.
+                shelved: source.kind !== 'project' || existing.shelved }
             : action === 'review' ? { ...existing, seen: seen!, shelved: false } : undefined;
         const key = action !== 'later' && completedKey(source, index);
         // Opening a card can still have its choice queued. Undo must refer

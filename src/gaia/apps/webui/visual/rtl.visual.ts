@@ -493,6 +493,17 @@ const audit = async (page: Page): Promise<string[]> => {
             }
         }
 
+        // Something that opens over the page has to be on top of it; only another such layer may cover it.
+        const floating = '.popover, .info-bubble, .modal, [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [role="tooltip"]';
+        for (const el of document.querySelectorAll<HTMLElement>(floating)) {
+            const style = getComputedStyle(el);
+            if (!shown(el) || !['absolute', 'fixed'].includes(style.position) || style.pointerEvents === 'none' || style.opacity === '0') continue;
+            const box = el.getBoundingClientRect();
+            const hidden = [box.left + 10, (box.left + box.right) / 2, box.right - 10].flatMap((x) => [box.top + 10, (box.top + box.bottom) / 2, box.bottom - 10].map((y) => document.elementFromPoint(x, y)))
+                .find((top) => top && !el.contains(top) && !top.contains(el) && !top.closest(floating));
+            if (hidden) problems.push(`opens behind ${label(hidden)}: ${label(el)}`);
+        }
+
         for (const el of document.querySelectorAll('body *')) {
             if (!shown(el)) continue;
             const box = el.getBoundingClientRect();

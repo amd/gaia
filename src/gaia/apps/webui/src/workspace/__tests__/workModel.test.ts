@@ -461,7 +461,7 @@ describe('follow-up state and project lifecycle', () => {
         const gone = workSources([chat('alpha', { private: true })], [file('beta')], [], [project]);
         expect(watchState(wake, same, now)).toBe('watching');
         expect(changedLink(wake, edited)).toEqual(project.links[1]);
-        expect(watchState(wake, gone, now)).toBe('missing');
+        expect(watchState(wake, gone, now)).toBe('watching');
         expect(changedLink(wake, gone)).toBeUndefined();
         expect(watchState({ ...wake, seen: '{' }, initial, now)).toBe('missing');
     });
@@ -493,7 +493,49 @@ describe('follow-up state and project lifecycle', () => {
         expect(readyFollowUps(desk, initial, now - 1)).toBe(0);
         expect(readyFollowUps(desk, initial, now)).toBe(2);
         expect(readyFollowUps(desk, privateFiles, now)).toBe(0);
-        expect(readyFollowUps(desk, workSources([chat('alpha')], [], [], [project]), now)).toBe(0);
+        // A deleted file takes its own reminder along, never the project's.
+        expect(readyFollowUps(desk, workSources([chat('alpha')], [], [], [project]), now)).toBe(1);
+        // Until the chat list arrives, a missing chat may be a private one.
+        expect(readyFollowUps(desk, { ...workSources([], [file('beta')], [], [project]), unchecked: true }, now)).toBe(1);
+    });
+
+    it('keeps following the other sources after one is deleted', () => {
+        const left = workSources([], [file('beta')], [], [project]);
+        expect(watchState(wake, left, now)).toBe('watching');
+        const edited = workSources([], [file('beta', { file_size: 101 })], [], [project]);
+        expect(watchState(wake, edited, now)).toBe('changed');
+        expect(changedLinks(wake, edited)).toEqual([project.links[1]]);
+        expect(suggestions(edited, workspace, quiet, now)).toMatchObject([{ reason: 'changed' }]);
+        const reviewed = { ...wake, seen: observed(wake, edited)! };
+        expect(watchState(reviewed, edited, now)).toBe('watching');
+        expect(watchState(wake, workSources([], [], [], [project]), now)).toBe('missing');
+    });
+
+    it('does not report a chat the person has already read', () => {
+        const item = follow(initial, { kind: 'chat', id: 'alpha' });
+        const reply = (unread: boolean) => workSources([chat('alpha', { message_count: 9, unread })], [file('beta')], [], [project]);
+        for (const watch of [item, wake]) {
+            expect(watchState(watch, reply(true), now)).toBe('changed');
+            expect(watchState(watch, reply(false), now)).toBe('watching');
+        }
+        expect(readyFollowUps({ ...workspace, watches: [item, wake] }, reply(false), now)).toBe(0);
+    });
+
+    it('shows the next result of a chat whose last one was dismissed', () => {
+        const at = (fields: Partial<Session>) => workSources([chat('solo', { unread: true, last_run_status: 'done', ...fields })], [], [], []);
+        const card = suggestions(at({}), home, quiet, now)[0];
+        const dismissed = { ...home, dismissed: [card.key] };
+        expect(card.reason).toBe('finished');
+        expect(suggestions(at({}), dismissed, quiet, now)).toEqual([]);
+        expect(suggestions(at({ unread: false }), dismissed, quiet, now)).toEqual([]);
+        expect(suggestions(at({ message_count: 5 }), dismissed, quiet, now)[0].reason).toBe('finished');
+    });
+
+    it('never offers a file that would hide the project it joins', () => {
+        const index = workSources([chat('p', { private: true, document_ids: ['tax'] })], [file('tax', { sessions_using: 1 }), file('open')], [], []);
+        expect(sourceChoices(index, []).map(link => link.id)).toEqual(['open']);
+        // A routine check empties the public list for a moment. The choices stay.
+        expect(sourceChoices({ ...index, publicFiles: new Set(), lastPublic: index.publicFiles }, [])).toHaveLength(1);
     });
 
     it('keeps an explicit snooze even when another project is active, unless an answer is needed', () => {
@@ -602,7 +644,9 @@ describe('follow-up state and project lifecycle', () => {
 
     it('archives without removing original sources and avoids treating added links as activity', () => {
         const archived = withProject(workspace, { ...project, archived: true }, initial);
-        expect(archived.watches).toEqual([]);
+        expect(archived.watches).toEqual(workspace.watches);
+        const away = workSources([chat('alpha')], [file('beta')], [], archived.projects);
+        expect(readyFollowUps({ ...archived, watches: [{ ...wake, due: now }] }, away, now)).toBe(0);
         expect(initial.chats.size).toBe(1);
         expect(initial.docs.size).toBe(1);
         const shorter = { ...project, links: project.links.slice(0, 1) };

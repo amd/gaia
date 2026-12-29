@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import type { Document } from '../types';
 import type { WorkDesk, WorkLink, WorkProject } from '../types/api.gen';
 import { linkKey, readyFile, sourceKey, stamp, watchState, type Sources } from './workModel';
 
@@ -41,12 +42,17 @@ export function shelvedProjects(desk: WorkDesk, index: Sources, now: number) {
     return ids;
 }
 
+/** A private chat's file would hide the whole project from Tasks, search and Home. */
+export function offerFile(doc: Document, index: Sources) {
+    return (index.lastPublic ?? index.publicFiles).has(doc.id);
+}
+
 export function sourceChoices(index: Sources, links: WorkLink[]) {
     const selected = new Set(links.map(linkKey));
     const options = [...index.chats.values()].map((chat) => ({
         link: { id: chat.id, kind: 'chat', message_id: null } as WorkLink, at: stamp(chat.updated_at),
     }));
-    for (const doc of index.docs.values()) options.push({
+    for (const doc of index.docs.values()) if (offerFile(doc, index)) options.push({
         link: { id: doc.id, kind: 'document', message_id: null }, at: stamp(doc.last_accessed_at || doc.indexed_at),
     });
     return options.filter((item) => !selected.has(linkKey(item.link)))

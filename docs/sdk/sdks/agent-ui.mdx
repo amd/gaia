@@ -1107,7 +1107,7 @@ evaluation chats. A project link identifies a source and grants no file access.
   <Accordion title="GET /api/my-work">
     Read the saved projects, watches and card preferences for this profile.
     A new workspace starts at revision zero. An unreadable workspace returns
-    **500** and keeps the stored data intact.
+    **500** with the status `unreadable` and keeps the stored data intact.
 
     ```json
     {"revision":0,"mode":"personal","projects":[],"watches":[],"dismissed":[],"choices":[]}
@@ -1124,6 +1124,12 @@ evaluation chats. A project link identifies a source and grants no file access.
     current workspace and let the user review the differences. **413** means
     the saved JSON would exceed 2,000,000 bytes. **422** indicates an invalid
     record, such as two links to the same answer in one project.
+  </Accordion>
+
+  <Accordion title="POST /api/my-work/set-aside">
+    Start again after an `unreadable` **500**. The old record is kept in the
+    profile under its own key and an empty workspace is returned. A workspace
+    that can be read is returned unchanged.
   </Accordion>
 
   <Accordion title="POST /api/my-work/chats/search">

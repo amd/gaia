@@ -32,7 +32,7 @@ export function useRecoveryProject(required: boolean) {
     const status = useWorkStore((s) => {
         if (!required) return 'ready';
         if (s.loading) return 'waiting';
-        if (s.unavailable || s.problem === 'load' || s.problem === 'conflict') return 'failed';
+        if (s.unavailable || s.problem === 'load' || s.problem === 'unreadable' || s.problem === 'conflict') return 'failed';
         return s.desk ? 'ready' : 'request';
     });
     const retry = useWorkStore((s) => s.load);

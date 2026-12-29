@@ -671,6 +671,21 @@ describe('a new chat sent several times before it opens', () => {
         expect(mocked.uploadFile).toHaveBeenCalledOnce();
     });
 
+    it('keeps the project while the message is rewritten, but not for the next new chat', async () => {
+        const project = { id: 'p', name: 'Move house', updated: 1, next_step: '', notes: '', archived: false, links: [] };
+        const desk = { projects: [project], mode: 'personal' as const, revision: 0, choices: [], watches: [], dismissed: [] };
+        mocked.apiFetch.mockResolvedValue(desk);
+        render(<App />);
+        const box = await screen.findByLabelText('Message');
+        await waitFor(() => expect(box).toBeEnabled());
+        await userEvent.type(box, 'Suggested words');
+        act(() => useWorkStore.setState({ draftProject: 'p', desk }));
+        await userEvent.clear(box);
+        expect(useWorkStore.getState().draftProject).toBe('p');
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(useWorkStore.getState().draftProject).toBeNull();
+    });
+
     it.each(['active', 'archived', 'unlink', 'retry'])('rechecks the project on return after a failed handoff (%s)', async (state) => {
         const older = session({ id: 'other', title: 'Other work', agent_type: 'gaia' });
         const project = { id: 'p', name: 'Move house', updated: 1, next_step: '', notes: '', archived: false, links: [] };

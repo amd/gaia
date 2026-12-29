@@ -87,12 +87,14 @@ function content(page: Page) {
     }
 }
 
-export function MyWork({ onOpen, onPrepare }: {
+export function MyWork({ onOpen, onPrepare, onDraft }: {
     onOpen: (id: string) => void;
     onPrepare: (text: string, docs: string[], project?: string) => boolean;
+    /** Go back to the unsent new chat. */
+    onDraft?: () => void;
 }) {
     const t = useT();
-    const { desk, request, saving, loading, problem, library, load, save, close, held, reveal } = useWorkStore();
+    const { desk, request, saving, loading, problem, library, load, startFresh, save, close, held, reveal } = useWorkStore();
     const ready = useWorkStore((s) => s.sessionsReady);
     const [trail, setTrail] = useState<Page[]>(() => [firstPage(request)]);
     const page = trail[trail.length - 1];
@@ -298,6 +300,7 @@ export function MyWork({ onOpen, onPrepare }: {
                 {problem && <div role="alert" className="work-status">
                     <span>{t(`work.problem.${problem}`)}</span>
                     <button type="button" className="work-secondary" onClick={() => void load()} disabled={loading}>{t('work.reload')}</button>
+                    {problem === 'unreadable' && <button type="button" className="work-secondary" onClick={() => void startFresh()} disabled={loading}>{t('work.startFresh')}</button>}
                 </div>}
                 {actions && <UnsavedTasks desk={actions.desk} index={actions.index} project={page.view === 'project' ? page.id : undefined} onSettled={() => requestAnimationFrame(() => {
                     if (document.activeElement !== document.body) return;
@@ -305,6 +308,10 @@ export function MyWork({ onOpen, onPrepare }: {
                 })} />}
                 {status && <div role="status" className="work-status">
                     <span>{status}</span>
+                    {status === t('work.occupied') && <button type="button" className="work-secondary" onClick={() => guard(() => {
+                        close();
+                        if (useChatStore.getState().currentSessionId) onDraft?.();
+                    })}>{t('work.openDraft')}</button>}
                     <button className="btn-icon-sm" onClick={() => setStatus('')} aria-label={t('work.dismiss')}><X size={15} /></button>
                 </div>}
                 {confirm && <div className="work-status" role="alert">

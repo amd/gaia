@@ -29,6 +29,30 @@ beforeEach(() => {
     setState({ ...useWorkStore.getInitialState(), desk: blank() });
 });
 
+describe('limits and unreadable data', () => {
+    it.each([
+        ['tasks', 5001], ['projects', 501], ['watches', 501],
+    ] as const)('names the limit on %s before asking the server', async (field, n) => {
+        const full = (desk: WorkDesk) => ({ ...desk, [field]: Array.from({ length: n }, (_, i) => ({ id: String(i), links: [] })) }) as unknown as WorkDesk;
+        expect(await getState().save(full, 'task')).toBe(false);
+        expect(getState().problem).toBe(field);
+        expect(api).not.toHaveBeenCalled();
+    });
+
+    it('offers a fresh start only for a record this version cannot read', async () => {
+        api.mockRejectedValueOnce(new ApiError('x', 500, 'x', null));
+        await getState().load();
+        expect(getState().problem).toBe('load');
+        api.mockRejectedValueOnce(new ApiError('x', 500, 'x', 'unreadable'));
+        await getState().load();
+        expect(getState().problem).toBe('unreadable');
+        api.mockResolvedValueOnce(blank());
+        await getState().startFresh();
+        expect(api).toHaveBeenLastCalledWith('POST', '/my-work/set-aside');
+        expect(getState()).toMatchObject({ problem: null, desk: { projects: [] }, loading: false });
+    });
+});
+
 describe('edits shared by windows', () => {
     it('saves each rapid click from the last acknowledged version', async () => {
         api.mockImplementation((_method, _path, body) => accept(body));

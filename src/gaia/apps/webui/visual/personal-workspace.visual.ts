@@ -2255,11 +2255,11 @@ test('the brief stays editable when a watched file disappears in another window'
     await panel.locator('textarea').fill(question);
     app.docs.splice(0);
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
-    await expect(panel.getByRole('button', { name: 'Put in composer' })).toBeDisabled();
+    await expect(panel.getByRole('button', { name: 'Continue in new chat' })).toBeDisabled();
     await expect(panel.locator('textarea')).toHaveValue(question);
     await panel.getByRole('button', { name: 'Continue without this file' }).click();
     await expect(panel).toContainText('no longer includes a file');
-    await panel.getByRole('button', { name: 'Put in composer' }).click();
+    await panel.getByRole('button', { name: 'Continue in new chat' }).click();
     await expect(composer(page)).toHaveValue(question);
     await expect(page.locator('.new-chat-doc')).toHaveCount(0);
     expect(app.issues).toEqual([]);
@@ -2271,7 +2271,7 @@ test('deleting a file elsewhere keeps a removable attachment and blocks the firs
     await face(page, report.filename).click();
     const question = 'Compare the supplier rates';
     await pane(page).locator('textarea').fill(question);
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     await expect(composer(page)).toHaveValue(question);
     await expect(page.locator('.new-chat-doc')).toContainText(report.filename);
     app.docs.splice(0);
@@ -2381,7 +2381,7 @@ test('retry a failed library check without sending or losing the selected file o
     await face(page, report.filename).click();
     const draft = 'Check these monthly numbers';
     await pane(page).locator('textarea').fill(draft);
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     await expect(composer(page)).toHaveValue(draft);
     let offline = true;
     await page.route(u => u.pathname === '/api/documents', r => offline
@@ -2419,7 +2419,7 @@ for (const route of ['select the project file', 'open the file directly']) {
         }
         const draft = 'Compare our wholesale and retail prices.';
         await panel.locator('textarea').fill(draft);
-        const prepare = panel.getByRole('button', { name: 'Put in composer' });
+        const prepare = panel.getByRole('button', { name: 'Continue in new chat' });
         await expect(prepare).toBeEnabled();
         app.docs.splice(0);
         await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
@@ -2478,7 +2478,7 @@ test('a denied workspace still checks the selected library file before sending',
     const app = await desktop(page, { docs: [report] });
     await face(page, report.filename).click();
     await pane(page).locator('textarea').fill('Review this quote');
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     const read = gate();
     const hold = gate();
     await page.route(u => u.pathname === '/api/my-work', r =>
@@ -2506,7 +2506,7 @@ test('a changed customer folder shows both paths without sending a different inv
     await face(page, 'Fair Farm').click();
     const draft = 'Were the two payments applied?';
     await pane(page).locator('textarea').fill(draft);
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     await page.setViewportSize({ width: 576, height: 585 });
     const send = page.locator('.composer-send');
     const hold = gate();
@@ -2543,7 +2543,7 @@ test('a foreground click on Send waits for the attachment and submits only once'
     await face(page, report.filename).click();
     const draft = 'Check this receipt';
     await pane(page).locator('textarea').fill(draft);
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     const wait = gate();
     const reading = gate();
     let submissions = 0;
@@ -2599,7 +2599,7 @@ for (const oldFirst of [true, false]) {
         await face(page, bill.filename).click();
         const question = 'Was the sale profitable?';
         await pane(page).locator('textarea').fill(question);
-        await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+        await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
         const verify = gate();
         const checking = gate();
         app.docs.splice(0);

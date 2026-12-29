@@ -8,6 +8,7 @@ import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore } from '../stores/workStore';
 import { draftEditTimes, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
+import { takeDraftProject } from './projectLink';
 import { workSources, type Activity } from './workModel';
 import type { WorkDesk, WorkProject } from '../types/api.gen';
 
@@ -30,6 +31,7 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
     useEffect(() => useChatStore.subscribe((next, prev) => {
         if (next.currentSessionId === prev.currentSessionId) return;
         const work = useWorkStore.getState();
+        if (next.currentSessionId && !work.drafting) takeDraftProject();
         if (work.jump && work.jump.id !== next.currentSessionId) work.reveal(null);
     }), []);
     useEffect(() => {
@@ -130,8 +132,8 @@ export function useSources(surface?: 'cards') {
         else if (verified) shown.current = sources;
     }, [surface, ready, verified, sources, library]);
     const keep = ready && library === 'checking' && shown.current === sources;
-    return useMemo(() => verified || keep ? sources : { ...sources, library, publicFiles: new Set<string>() },
-        [verified, keep, sources, library]);
+    return useMemo(() => verified || keep ? sources : { ...sources, library, unchecked: !ready, publicFiles: new Set<string>(), lastPublic: sources.publicFiles },
+        [verified, keep, sources, library, ready]);
 }
 
 export function useActivity(): Activity {

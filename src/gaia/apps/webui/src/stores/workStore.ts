@@ -22,7 +22,8 @@ export interface WorkRequest {
     preferences?: boolean;
 }
 
-type Problem = 'load' | 'conflict' | 'save' | 'full' | 'invalid';
+type Limit = 'tasks' | 'projects' | 'watches' | 'links';
+type Problem = 'load' | 'conflict' | 'save' | 'full' | 'invalid' | 'unreadable' | Limit;
 type Change = (current: WorkDesk) => WorkDesk;
 /** Both leave the screen usable. `task` is one small change that reports its own failure. */
 export type Background = 'feedback' | 'task';
@@ -39,6 +40,8 @@ interface WorkState {
     open: (request?: WorkRequest) => void;
     close: () => void;
     load: () => Promise<void>;
+    /** Only for a record this version can't read. The server keeps the old copy. */
+    startFresh: () => Promise<void>;
     save: (change: Change, background?: Background) => Promise<boolean>;
     held: boolean;
     draftProject: string | null;
@@ -61,6 +64,15 @@ const noAccess = {
 const status = (err: unknown) => err instanceof ApiError ? err.httpStatus : 0;
 const refusal = (code: number): Problem =>
     code === 409 ? 'conflict' : code === 413 ? 'full' : code === 422 ? 'invalid' : 'save';
+
+// The server's own limits. Say which one was reached instead of blaming a name or a note.
+const most = { tasks: 5000, projects: 500, watches: 500, links: 500 };
+function overLimit(desk: WorkDesk, was: WorkDesk): Limit | undefined {
+    if ((desk.tasks?.length ?? 0) > most.tasks) return 'tasks';
+    if (desk.projects.length > most.projects) return 'projects';
+    if (desk.watches.length > most.watches) return 'watches';
+    if (desk.projects !== was.projects && desk.projects.some(p => p.links.length > most.links)) return 'links';
+}
 
 // The profile lives on this PC. A lost reply must not freeze the editor.
 // Revision checks also cover the case where an aborted write reached disk.
@@ -94,7 +106,7 @@ export const useWorkStore = create<WorkState>((set, get) => {
             if (request !== reads) return;
             const unavailable = status(err) === 403;
             if (!unavailable) log.ui.warn('Could not load My work', status(err));
-            set({ loading: false, unavailable, problem: unavailable ? null : 'load',
+            set({ loading: false, unavailable, problem: unavailable ? null : err instanceof ApiError && err.reason === 'unreadable' ? 'unreadable' : 'load',
                 ...(unavailable && noAccess) });
         }
     };
@@ -110,6 +122,16 @@ export const useWorkStore = create<WorkState>((set, get) => {
             reading = refresh();
             return reading;
         },
+        startFresh: async () => {
+            ++reads;
+            set({ loading: true });
+            try {
+                set({ desk: checked(await apiFetch<WorkDesk>('POST', '/my-work/set-aside')), problem: null, loading: false });
+            } catch (err) {
+                log.ui.warn('Could not start My work afresh', status(err));
+                set({ loading: false });
+            }
+        },
         save: (change, background) => {
             const task = background === 'task';
             if (!get().desk || (get().problem === 'conflict' && !task)) return Promise.resolve(false);
@@ -123,6 +145,11 @@ export const useWorkStore = create<WorkState>((set, get) => {
                 const write = async (base: WorkDesk) => {
                     const changed = change(base);
                     if (changed === base) return true;
+                    const limit = overLimit(changed, base);
+                    if (limit) {
+                        set({ problem: limit });
+                        return false;
+                    }
                     const saved = await profile('PUT', changed);
                     if (saved.revision !== base.revision + 1) throw new Error('Unexpected My work revision');
                     set({ desk: saved, problem: null });

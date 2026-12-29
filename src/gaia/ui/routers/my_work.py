@@ -9,6 +9,7 @@ file contents, directory traversal, file opens, extra grants or background tasks
 from __future__ import annotations
 
 import os
+import time
 from datetime import date
 from typing import List, Literal, Optional
 
@@ -157,7 +158,11 @@ def _read(raw: Optional[str]) -> WorkDesk:
         return WorkDesk.model_validate_json(raw)
     except ValidationError as exc:
         raise HTTPException(
-            500, "Could not read My work. Its saved data has been left in place."
+            500,
+            {
+                "status": "unreadable",
+                "message": "Could not read My work. Its saved data has been left in place.",
+            },
         ) from exc
 
 
@@ -165,6 +170,22 @@ def _read(raw: Optional[str]) -> WorkDesk:
 def load_desk(db: ChatDatabase = Depends(get_db)) -> WorkDesk:
     """Get the current version. A chat reference alone reveals no chat text."""
     return _read(db.get_setting(_KEY))
+
+
+@router.post("/set-aside")
+def set_aside_desk(db: ChatDatabase = Depends(get_db)) -> WorkDesk:
+    """Start again when the saved record can't be read, keeping it under its own key."""
+    old = db.get_setting(_KEY)
+    try:
+        return _read(old)
+    except HTTPException:
+        fresh = _read(None)
+    db.set_setting(f"{_KEY}.unreadable.{time.time_ns()}", old)
+    if not db.compare_and_set_setting(_KEY, old, fresh.model_dump_json()):
+        raise HTTPException(
+            409, "My work changed in another window. Reload and review."
+        )
+    return fresh
 
 
 @router.put("")

@@ -239,6 +239,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'POST /api/my-work/chats/search': 'pc',
     'POST /api/my-work/creations/search': 'pc',
     'POST /api/my-work/exchanges': 'pc',
+    'POST /api/my-work/set-aside': 'pc',
     'POST /api/providers': 'not_on_listener',
     'POST /api/providers/key-store/retry': 'not_on_listener',
     'POST /api/providers/local/custom': 'not_on_listener',

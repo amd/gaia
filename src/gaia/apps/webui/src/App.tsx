@@ -26,7 +26,7 @@ import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
 import { useWorkStore } from './stores/workStore';
-import { collectNewChat } from './workspace/projectLink';
+import { collectNewChat, takeDraftProject } from './workspace/projectLink';
 import { useWorkAccess } from './workspace/useWork';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
@@ -997,6 +997,8 @@ function App() {
             setDraftText('');
             setNewChatSeed((n) => n + 1);
         }
+        // The project stays while someone rewrites the message, not for the next one.
+        if (!useWorkStore.getState().drafting) takeDraftProject();
         const store = useChatStore.getState();
         const outgoing = store.currentSessionId;
         // The caller may be inserting a skill into the same box.
@@ -1465,7 +1467,7 @@ function App() {
             {paneApi && <BrowserPane api={paneApi} />}
             {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
-            {showMyWork && <Suspense fallback={null}><MyWork onOpen={openChatFromNotification} onPrepare={prepareProject} /></Suspense>}
+            {showMyWork && <Suspense fallback={null}><MyWork onOpen={openChatFromNotification} onPrepare={prepareProject} onDraft={newChat} /></Suspense>}
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={(prompt, ids) => startChat(prompt, undefined, ids)} /></Suspense>}
