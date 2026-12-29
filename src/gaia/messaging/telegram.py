@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
 import os
 import re
 import signal
@@ -282,8 +283,10 @@ class TelegramAdapter:
     ):
         if idle_limit is None:
             idle_limit = float(stream_timeout_from_env())
-        if idle_limit <= 0:
-            raise ValueError(f"idle_limit must be > 0 seconds, got {idle_limit}")
+        if not math.isfinite(idle_limit) or idle_limit <= 0:
+            raise ValueError(
+                f"idle_limit must be a finite number > 0 seconds, got {idle_limit}"
+            )
         #: Seconds a reply may go without a new chunk before it is stopped.
         self._idle_limit = idle_limit
         # Refused here rather than at start(): an adapter that cannot serve
