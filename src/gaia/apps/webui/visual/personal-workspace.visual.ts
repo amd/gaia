@@ -135,6 +135,160 @@ test('a product manager collects only the relevant answer and edits a brief with
     expect(app.issues).toEqual([]);
 });
 
+function taskDesk(total: number): WorkDesk {
+    const updated = NOW.getTime() - day;
+    const project = {
+        id: 'studio', name: 'Autumn release', notes: 'Private project notes',
+        next_step: '', updated, archived: false, links: [],
+    };
+    return {
+        ...empty(), projects: [project, { ...project, id: 'home', name: 'School trip' }],
+        tasks: Array.from({ length: total }, (_, i) => ({
+            id: 'todo-' + i, project_id: i < 4 ? 'studio' : 'home',
+            title: i ? 'Follow up on request ' + i : 'Confirm speaker notes',
+            owner: 'Ravi', notes: '', status: 'open' as const, planned_date: null, due_date: null,
+            due_at: i === 0 ? updated : null, created_at: updated, updated, completed_at: null,
+        })),
+    };
+}
+
+test('a project task is planned, completed and reopened in the same agenda', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const app = await desktop(page, { desk: taskDesk(7), theme: 'dark' });
+    await face(page, 'Confirm speaker notes').click();
+    const panel = pane(page);
+    const rows = panel.locator('.work-task-row');
+    await expect(rows.first().locator('.work-main')).toBeFocused();
+    await expect(rows.first()).toContainText('Confirm speaker notes');
+
+    await panel.getByRole('button', { name: 'Add task' }).click();
+    const title = panel.getByLabel('Task', { exact: true });
+    await expect(title).toBeFocused();
+    await title.fill('Book rehearsal room');
+    await panel.getByLabel('Work on', { exact: true }).fill('2026-10-15');
+    await panel.getByLabel('Due date').fill('2026-10-20');
+    await panel.getByLabel('Due time').fill('14:30');
+    await panel.getByLabel('Owner').fill('Alex');
+    await panel.getByLabel('Task notes').fill('Private room code');
+    await panel.getByRole('combobox', { name: 'Status' }).selectOption('waiting');
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    const created = rows.filter({ hasText: 'Book rehearsal room' });
+    const saved = () => app.desk.tasks?.find(t => t.title === 'Book rehearsal room');
+    await expect(created).toContainText('Waiting');
+    await expect(created).toContainText('Alex');
+    await expect(created).toContainText('Planned');
+    expect(saved()).toMatchObject({ project_id: 'studio', status: 'waiting', planned_date: '2026-10-15' });
+
+    const firstCheck = NOW.getTime() + 60_000;
+    const finished = firstCheck + 60_000;
+    await page.clock.setFixedTime(firstCheck);
+    await created.getByRole('checkbox').press('Space');
+    const undo = panel.getByRole('button', { name: 'Undo', exact: true });
+    await expect(undo).toBeEnabled();
+    await expect(undo).toBeFocused();
+    await undo.click();
+    await expect(created.getByRole('checkbox')).toBeEnabled();
+    await expect(created).toContainText('Waiting');
+    await expect(undo).toHaveCount(0);
+    expect(saved()).toMatchObject({ status: 'waiting', completed_at: null });
+
+    await page.clock.setFixedTime(finished);
+    await created.getByRole('checkbox').press('Space');
+    await expect(undo).toBeEnabled();
+    await expect(undo).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    await openWork(page);
+    await panel.getByRole('button', { name: 'Tasks', exact: true }).click();
+    await expect(rows).toHaveCount(7);
+    await expect(rows.filter({ hasText: 'School trip' })).toHaveCount(3);
+    await panel.getByRole('button', { name: /Completed\s*1/ }).click();
+    await expect(created).toContainText('Completed');
+    await expect(created).toContainText('Due');
+    expect(saved()?.due_at).toBe(await page.evaluate(() => Date.parse('2026-10-20T14:30')));
+    expect(saved()?.completed_at).toBe(finished);
+
+    await created.getByRole('checkbox').click();
+    await expect(created).toHaveCount(0);
+    await panel.getByRole('button', { name: /^Today/ }).click();
+    await expect(created).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 780 });
+    await created.locator('.work-main').click();
+    await panel.getByRole('button', { name: 'Find time' }).click();
+    await expect(composer(page)).toHaveValue(/Book rehearsal room/);
+    await expect(composer(page)).not.toHaveValue(/Alex|Private|Autumn release/);
+    expect(app.desk.tasks).toHaveLength(8);
+    expect(saved()).toMatchObject({ status: 'open', completed_at: null });
+    expect(app.issues).toEqual([]);
+});
+
+test('a crowded project opens the chosen row and a narrow RTL agenda stays searchable', async ({ page }) => {
+    const desk = taskDesk(1_000);
+    // The first 17 have been dismissed. Their titles are identical on purpose.
+    for (const [i, item] of desk.tasks!.entries()) {
+        item.project_id = 'studio';
+        item.due_at = NOW.getTime() - 5000 + i;
+        item.owner = 'صاحب العمل ' + i;
+        item.title = 'مراجعة مسودة الاتفاقية ومراجعة تغييرات الجهة الأخرى';
+        if (i < 17) desk.dismissed.push('task:' + item.id + ':' + item.updated);
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const app = await desktop(page, { desk, locale: 'ar', memory: true });
+    await page.locator('.day-paper[data-reason=task] .day-face').click();
+    const panel = pane(page);
+    await expect(panel.locator('.work-task-row:focus-within [data-task]')).toHaveAttribute('data-task', 'todo-17');
+    await expect(panel.locator('.work-task-row')).toHaveCount(6);
+    await expect.poll(() => app.writes.length).toBe(1);
+    await expect(panel.locator('[aria-busy="true"]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+
+    await page.locator('.sb-nav-item[data-destination="my-work"]').click();
+    await panel.locator('.work-tabs button').filter({ hasText: 'المهام' }).click();
+    await expect(panel.locator('.work-task-row')).toHaveCount(24);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await panel.getByRole('searchbox').fill('999');
+    await expect(panel.locator('.work-task-row')).toHaveCount(1);
+    await expect(panel.locator('.work-task-row [data-task]')).toHaveAttribute('data-task', 'todo-999');
+    const body = panel.locator('.work-body');
+    expect(await body.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await panel.locator('.work-task-row .work-main').click();
+    await expect(panel.locator('.work-task-form')).toBeVisible();
+    expect(await body.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+
+    // Only the Home card preference should change.
+    expect(app.writes).toHaveLength(1);
+    expect(app.desk.choices).toHaveLength(1);
+    expect(app.desk.tasks).toEqual(desk.tasks);
+    expect(app.desk.projects).toEqual(desk.projects);
+    expect(app.desk.dismissed).toEqual(desk.dismissed);
+    expect(app.issues).toEqual([]);
+});
+
+test('a useful next question stays out of the draft until accepted', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const source = chat(0, 'Review release');
+    const app = await desktop(page, { chats: [source] });
+    await answersLike(page, source.id, { messages: [
+        { ...MESSAGES.messages[0], session_id: source.id, content: 'Review PR #721' },
+        { id: 2, session_id: source.id, role: 'assistant', content: 'Two tests are missing.', created_at: ago(0), rag_sources: null },
+    ], total: 2 });
+    await page.locator('.sb-row-title').filter({ hasText: source.title }).click();
+    const box = page.locator('.composer-input:visible');
+    const suggestion = 'Which changes in PR #721 need a closer look?';
+    await expect(box).toHaveAttribute('placeholder', suggestion);
+    await page.setViewportSize({ width: 390, height: 780 });
+    await expect.poll(() => box.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+    await box.press('Enter');
+    await expect(box).toHaveValue('');
+    await expect(page.getByRole('button', { name: 'Use suggestion' })).toBeVisible();
+    await box.press('ArrowRight');
+    await expect(box).toHaveValue(suggestion);
+    await box.fill('Just check the mobile view');
+    await expect(box).toHaveValue('Just check the mobile view');
+    expect(app.issues).toEqual([]);
+});
+
 test('a family file never flashes while the first chat list is late', async ({ page }) => {
     const sessions = gate();
     const desk = empty();
