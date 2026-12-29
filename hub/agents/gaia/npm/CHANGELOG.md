@@ -82,6 +82,12 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   now makes that same `run_skill_tool` call, with the same confirmation and events,
   and `search_tools` finds it.
 
+### Fixed
+
+- **A message of one exact length no longer stops the model server on AMD GPUs
+  under Windows.** The graphics driver could crash on it, so the crash looked
+  random. `gaiacpp` now keeps the few matrices involved on the CPU.
+
 ## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
