@@ -21,6 +21,7 @@
 #include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "gpu_linux.h"
 #include "hardware_facts.h"
 #include "lemonade_error.h"
 #include "path_utils.h"
@@ -1110,7 +1111,14 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
             if (effectiveBackend == "vulkan") {
                 const json* devices = findObject(info, "devices");
                 if (devices && gpuCountInDevices(*devices) == 1) {
-                    llamacppArgs = withGpuTokenEmbd(llamacppArgs);
+                    // Lemonade lists a GPU this account can't open; llama.cpp then has no Vulkan0.
+                    const std::string blocked = gpu_linux::accessProblem();
+                    if (blocked.empty()) {
+                        llamacppArgs = withGpuTokenEmbd(llamacppArgs);
+                    } else {
+                        std::cerr << "[Lemonade] " << modelName << " will run on the CPU, slowly. " << blocked
+                                  << std::endl;
+                    }
                 }
             }
         } catch (const HttpError& e) {
