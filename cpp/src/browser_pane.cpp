@@ -1462,29 +1462,41 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
     }
 
     if (alreadyOnUrl) {
-        // Tab is already on this exact URL: approve origin and snapshot without reloading,
-        // so unsaved form fields on the page are preserved.
+        // Tab is already on this exact URL: a page that answers is not reloaded, so unsaved
+        // form fields on it are preserved. The pane reloads one that froze or crashed.
+        bool reloaded = false;
+        try {
+            reloaded = postBridge("reopen", {{"sessionId", sid}, {"tabId", activeId}, {"allowedOrigins", originsJson}})
+                           .value("reloaded", false);
+        } catch (const BridgeHttpError& e) {
+            if (e.code() != "unknown_op") throw;  // an older desktop app can only read the page
+        }
         allowOrigin(origin);
         {
             std::lock_guard<std::mutex> lock(mu_);
             touched_ = true;
         }
-        return takeSnapshot("Observing page...");
+        json out = takeSnapshot("Observing page...");
+        if (reloaded) out["message"] = "The page had stopped responding, so GAIA reloaded it. Text typed in it before is lost.";
+        return out;
     }
 
-    std::string kept;
+    std::string note;
     if (reuseActive) {
         try {
-            postBridge("navigate", {
+            const json reply = postBridge("navigate", {
                 {"sessionId", sid},
                 {"tabId", activeId},
                 {"to", url},
                 {"allowedOrigins", originsJson},
             });
+            if (reply.value("endedFrozen", false)) {
+                note = "The page before it had stopped responding, so GAIA ended it, and text typed in it is lost.";
+            }
         } catch (const BridgeHttpError& e) {
             if (e.code() != "dialog_open" || !stayOnUnsavedPage()) throw;
             reuseActive = false;
-            kept = "The page before it has changes that aren't saved, so it stays open in its own tab.";
+            note = "The page before it has changes that aren't saved, so it stays open in its own tab.";
         }
     }
     if (!reuseActive) {
@@ -1505,7 +1517,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         sameSlotClickStreak_ = 0;
     }
     json out = takeSnapshot("Observing page...");
-    if (!kept.empty()) out["message"] = kept;
+    if (!note.empty()) out["message"] = note;
     return out;
 }
 
@@ -2108,9 +2120,11 @@ json BrowserPaneSession::find(const std::string& text) {
         {"frames", "all"},
         {"allowedOrigins", json(origins)},
     });
-    if (!res.contains("frames") || !res["frames"].is_array() || res["frames"].empty() ||
-        !res["frames"][0].value("ok", false)) {
+    if (!res.contains("frames") || !res["frames"].is_array() || res["frames"].empty()) {
         throw std::runtime_error("Could not search the page in the browser pane.");
+    }
+    if (!res["frames"][0].value("ok", false)) {
+        throw std::runtime_error("Could not search the page in the browser pane: " + res["frames"][0].value("error", "unknown"));
     }
     const json& val = res["frames"][0]["value"];
     constexpr size_t kMaxMatches = 10;
@@ -2742,6 +2756,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 }
                 latestSnap = openUrl(url);
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "open"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
+                if (latestSnap.contains("message")) stepResults.back()["message"] = latestSnap["message"];
             } else if (toolName == "click") {
                 const std::string ref = detail::trimAllSpace(args.value("ref", ""));
                 const std::string curOrigin = currentOrigin();

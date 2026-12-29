@@ -471,8 +471,16 @@ export interface BridgeOps {
   };
   navigate: {
     req: { sessionId: string; tabId: TabRef; to: string | "back" | "forward" | "reload"; allowedOrigins: AllowedOrigins };
-    /** A back step can change the page before its load or follow-up read fails. */
-    res: { tabId: TabId; url: string; title: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; openedUnapproved?: boolean; dialog?: PageDialog };
+    /**
+     * A back step can change the page before its load or follow-up read fails.
+     * endedFrozen: the page before had stopped responding, so it was ended and what was typed in it is lost.
+     */
+    res: { tabId: TabId; url: string; title: string; endedFrozen?: boolean; uncertain?: boolean; after?: string[]; blockedUrl?: string; openedUnapproved?: boolean; dialog?: PageDialog };
+  };
+  /** Open the address the tab already shows. Loads it again only when the page froze or crashed; a page that answers keeps what was typed in it. */
+  reopen: {
+    req: { sessionId: string; tabId: TabRef; allowedOrigins: AllowedOrigins };
+    res: { reloaded: boolean };
   };
   /** The script is Python's own (the snapshot or find script), never model text. */
   evaluate: {

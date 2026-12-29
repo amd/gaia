@@ -34,7 +34,7 @@ async function run() {
       USER_DATA: path.join(home, "app"), FOLDER: folder,
     };
     // SIGKILL: on SIGTERM Electron quits, which waits on a box a page left open.
-    const limits = { timeout: 300_000, killSignal: "SIGKILL" };
+    const limits = { timeout: 420_000, killSignal: "SIGKILL" };
     const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, ...limits }).catch((err) => {
       if (!err.killed) throw err;
       throw new Error(`Electron did not finish in ${limits.timeout / 1000} s, so it was stopped:\n${err.stdout}${err.stderr}`);
@@ -131,6 +131,18 @@ test("a frozen page doesn't stop the next one from opening", async () => {
   const { frozen } = await ran();
   assert.match(frozen.said, /\?Jump/);
   assert.equal(frozen.orders, 1);
+});
+
+test("a frozen page comes back when its address is opened again, reloaded or left with Back", async () => {
+  const { reopened } = await ran();
+  assert.equal(reopened.kept, "Pat", "a page that answers keeps what was typed");
+  assert.doesNotMatch(reopened.alive, /reloaded/);
+  assert.match(reopened.read, /isn't responding[^]*call browser_open with http/);
+  assert.match(reopened.same, /reloaded it\. Text typed in it before is lost/);
+  assert.match(reopened.same, /Draft/);
+  assert.equal(reopened.cleared, "");
+  assert.match(reopened.reload, /\/form$/);
+  assert.match(reopened.back, /This is \/second/);
 });
 
 test("a slow first page in a new tab is waited for, not asked for twice", async () => {

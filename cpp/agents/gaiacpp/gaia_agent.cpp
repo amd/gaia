@@ -12918,12 +12918,17 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
     };
 
     // Initial page load or snapshot.
+    const auto openedFeedback = [&](const json& res) {
+        const std::string message = res.value("message", "");
+        return "Opened " + lastUrl + (message.empty() ? "" : ". " + message);
+    };
     if (!startUrl.empty()) {
         const std::string normUrl = normalizeBrowserUrl(startUrl);
         browserPane_->checkInternetPolicy(normUrl);
         browserPane_->allowOrigin(browserOriginOf(normUrl));
-        recordSnapshot(browserPane_->openUrl(normUrl));
-        lastFeedback = "Opened " + lastUrl;
+        const json opened = browserPane_->openUrl(normUrl);
+        recordSnapshot(opened);
+        lastFeedback = openedFeedback(opened);
         appendUserInteractedNote();
     } else {
         bool blankTab = false;
@@ -13403,7 +13408,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                                : toolRegistry().executeTool("browser_open", {{"url", normUrl}});
                 if (res.value("status", "") == "ok") {
                     recordSnapshot(res);
-                    lastFeedback = "Opened " + lastUrl;
+                    lastFeedback = openedFeedback(res);
                     actionSucceeded = true;
                 } else {
                     lastFeedback = "Open blocked: " + res.value("error", "denied");

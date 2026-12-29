@@ -11,6 +11,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -65,6 +66,13 @@ struct EnvGuard {
 #endif
     }
 };
+
+// The open page answers, so opening its address again leaves it as it is.
+void keepOpenPage(httplib::Server& bridge) {
+    bridge.Post("/v1/reopen", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"reloaded": false})", "application/json");
+    });
+}
 
 } // namespace
 
@@ -410,6 +418,7 @@ TEST(BrowserPanePhase1Test, HrefUnifiedGrantDestructiveGuardScrollAndBatch) {
     std::vector<std::pair<std::string, gaia::json>> calls;
 
     httplib::Server server;
+    keepOpenPage(server);
     refuseNoUrl(server);
     auto registerOp = [&](const std::string& op, std::function<gaia::json(const gaia::json&)> fn) {
         server.Post("/v1/" + op, [&, op, fn](const httplib::Request& req, httplib::Response& res) {
@@ -607,6 +616,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
 
     // Mock browser-pane bridge serving page 1 -> page 2 -> scroll.
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -831,6 +841,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseReloadsModelOn404Eviction) {
     int chatCalls = 0;
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -1172,6 +1183,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseEarlyExitStepsTakenAndLengthFeedback) {
     std::vector<std::string> llmUserPrompts;
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -1677,6 +1689,7 @@ TEST(BrowserPanePhase3Test, AStepSaysWhetherThePageGotIt) {
 
 TEST(BrowserPanePhase3Test, OuterClickGuardStopsRepeatedSameSlotToggleAcrossGenerations) {
     httplib::Server bridge;
+    keepOpenPage(bridge);
     const std::string token = "outer-repeat-tok";
     int evalGen = 0;
 
@@ -1742,6 +1755,7 @@ TEST(BrowserPanePhase3Test, OuterClickGuardStopsRepeatedSameSlotToggleAcrossGene
 
 TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     const std::string token = "browse-loop-tok";
     int evalGen = 0;
@@ -2260,6 +2274,7 @@ TEST(BrowserPaneLoginHandoffTest, BrowserBrowseExitsOnWaitForLoginAction) {
     std::atomic<int> llmCalls{0};
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -3161,6 +3176,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseHandlesUnactedClickAndTypeHonestlyAndSu
     int llmStep = 0;
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -3376,6 +3392,7 @@ TEST(BrowserPaneLoginHandoffTest, BrowserBrowseRejectsBogusWaitForLoginOnSignedI
     int llmStep = 0;
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -3528,6 +3545,7 @@ TEST(BrowserPaneUploadAndReloadTest, OpenUrlSkipsReloadOnSameUrlSnapshotHonorsSt
     const std::string activeUrl = "https://chrome.google.com/webstore/devconsole/item/edit";
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
         res.set_content(gaia::json({
@@ -3649,6 +3667,7 @@ TEST(BrowserPaneUploadAndReloadTest, OpenUrlSkipsReloadOnSameUrlSnapshotHonorsSt
     auto openRes = reg.executeTool("browser_open", {{"url", activeUrl}});
     EXPECT_EQ(openRes.value("status", ""), "ok");
     EXPECT_EQ(navigateCalls, 0);
+    EXPECT_FALSE(openRes.contains("message")) << openRes.dump();
 
     // 3. browser_upload ALWAYS requires confirmation (allowAlways == false) and emits valid OpenAI array items schema.
     const auto* uploadInfo = reg.findTool("browser_upload");
@@ -3759,6 +3778,9 @@ struct RefusalRig {
     std::pair<std::string, std::string> readError;    // code and message for reading the page once a step was done
     int loads = 0;
     int cards = 0;
+    bool frozen = false;                              // the page gives no answer until it is loaded again
+    bool knowsReopen = true;                          // false: an older desktop app
+    gaia::json lastReopen;
 
     explicit RefusalRig(bool knowsCheckUrl = true, gaia::AgentConfig cfg = {}) {
         const auto reply = [](httplib::Response& res, const gaia::json& body) {
@@ -3780,11 +3802,22 @@ struct RefusalRig {
         bridge.Post("/v1/navigate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             tabUrl = gaia::json::parse(req.body).value("to", "");
             ++loads;
+            const bool ended = std::exchange(frozen, false);
             if (tabUrl == "back" && dropActReply) {
                 res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
                 return;
             }
-            reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}});
+            gaia::json body = {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}};
+            if (ended) body["endedFrozen"] = true;
+            reply(res, body);
+        });
+        bridge.Post("/v1/reopen", [this, reply](const httplib::Request& req, httplib::Response& res) {
+            if (!knowsReopen) {
+                res.status = 404;
+                return reply(res, {{"error", {{"code", "unknown_op"}, {"message", "Unknown bridge op"}}}});
+            }
+            lastReopen = gaia::json::parse(req.body);
+            reply(res, {{"reloaded", std::exchange(frozen, false)}});
         });
         bridge.Post("/v1/origin", [this, reply](const httplib::Request&, httplib::Response& res) {
             reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"origin", gaia::browserOriginOf(tabUrl)}, {"frameOrigins", embeddedSites}});
@@ -3808,6 +3841,10 @@ struct RefusalRig {
         });
         bridge.Post("/v1/evaluate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             lastRead = gaia::json::parse(req.body);
+            if (frozen) {
+                const gaia::json main = {{"frameId", nullptr}, {"url", tabUrl}, {"ok", false}, {"error", "The page isn't responding."}};
+                return reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"frames", gaia::json::array({main})}});
+            }
             if (acts > 0 && !readError.first.empty()) {
                 res.status = 409;
                 return reply(res, {{"error", {{"code", readError.first}, {"message", readError.second}}}});
@@ -3965,6 +4002,44 @@ TEST(BrowserPaneRefusalTest, OlderDesktopAppStillOpensPages) {
     RefusalRig rig(/*knowsCheckUrl=*/false);
     EXPECT_EQ(rig.run("browser_open", {{"url", "http://localhost:5500/"}}).value("status", ""), "ok");
     EXPECT_EQ(rig.cards, 1);
+}
+
+TEST(BrowserPaneFrozenPageTest, OpeningTheSameAddressGetsAFrozenPageBackAndSaysTextWasLost) {
+    RefusalRig rig;
+    const gaia::json page = {{"url", rig.tabUrl}};
+    EXPECT_FALSE(rig.run("browser_open", page).contains("message")) << "a page that answers is only read";
+
+    rig.frozen = true;
+    for (const char* tool : {"browser_snapshot", "browser_find"}) {
+        const auto read = rig.run(tool, {{"text", "x"}});
+        EXPECT_NE(read.value("error", "").find("The page isn't responding."), std::string::npos) << tool << read.dump();
+    }
+    const auto opened = rig.run("browser_open", page);
+    EXPECT_EQ(opened.value("status", ""), "ok") << opened.dump();
+    EXPECT_NE(opened.value("message", "").find("reloaded it. Text typed in it before is lost"), std::string::npos) << opened.dump();
+    EXPECT_EQ(rig.loads, 0) << "the pane decides whether to load it again";
+    EXPECT_EQ(rig.lastReopen.value("tabId", ""), "t");
+    EXPECT_EQ(rig.lastReopen["allowedOrigins"], gaia::json::array({"https://example.com"}));
+
+    rig.frozen = true;
+    const gaia::json step = {{"tool", "open"}, {"args", page}};
+    const auto batch = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+    EXPECT_NE(batch["steps"][0].value("message", "").find("is lost"), std::string::npos) << batch.dump();
+}
+
+TEST(BrowserPaneFrozenPageTest, LeavingAFrozenPageSaysItWasEnded) {
+    RefusalRig rig;
+    rig.frozen = true;
+    const auto opened = rig.run("browser_open", {{"url", "https://example.com/next"}});
+    EXPECT_NE(opened.value("message", "").find("GAIA ended it, and text typed in it is lost"), std::string::npos) << opened.dump();
+}
+
+TEST(BrowserPaneFrozenPageTest, AnOlderDesktopAppStillReadsTheOpenPage) {
+    RefusalRig rig;
+    rig.knowsReopen = false;
+    const auto opened = rig.run("browser_open", {{"url", rig.tabUrl}});
+    EXPECT_EQ(opened.value("status", ""), "ok") << opened.dump();
+    EXPECT_EQ(rig.loads, 0);
 }
 
 // Whatever goes wrong once the page got a step, the model must hear that it was done, or it does it again.
