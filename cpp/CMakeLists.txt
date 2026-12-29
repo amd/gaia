@@ -722,6 +722,7 @@ if(GAIA_BUILD_TESTS)
     add_executable(tests_mock
         tests/support/private_temp.cpp
         tests/test_types.cpp
+        tests/test_benchmark_memory.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
         tests/test_scratchpad_tools.cpp
