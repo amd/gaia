@@ -138,11 +138,18 @@ describe('ResourceMonitor', () => {
         expect(temp).not.toBeChecked();
     });
 
-    it('requires sustained CPU activity and a CPU reading unless throttling is reported', () => {
+    it('reveals a board reading under sustained load when the PC cannot report throttling', () => {
+        const board = { ...USAGE.temperature!, throttled: null, speed_percent: null };
+        expect(activeHardware({ ...cpuHeat, temperature: board })).toEqual(['temp']);
+        expect(activeHardware({ ...USAGE, temperature: board })).toEqual([]);
+        expect(activeHardware({ ...cpuHeat, temperature: { ...board, celsius: null } })).toEqual([]);
+        expect(activeHardware({ ...cpuHeat, temperature: { ...board, throttled: false } })).toEqual([]);
+    });
+
+    it('requires sustained CPU activity and a reading unless throttling is reported', () => {
         expect(activeHardware({ ...cpuHeat, cpu: USAGE.cpu })).toEqual([]);
         expect(activeHardware({ ...cpuHeat, cpu: null })).toEqual([]);
         expect(activeHardware({ ...cpuHeat, temperature: null })).toEqual([]);
-        expect(activeHardware({ ...cpuHeat, temperature: USAGE.temperature })).toEqual([]);
         expect(activeHardware({ ...cpuHeat, temperature: { ...cpuHeat.temperature!, throttled: false } })).toEqual(['temp']);
     });
 

@@ -309,10 +309,10 @@ export function activeHardware(usage: ResourceUsage): TileKind[] {
     for (const net of usage.networks ?? []) {
         if (busy(net.recv_history, 1e6) || busy(net.send_history, 1e6)) kinds.add('network');
     }
-    // Linux can report CPU degrees without a package throttle counter.
+    // A board sensor may be the only reading, with no throttle signal to reveal it.
     const heat = usage.temperature;
-    const busyCpu = heat?.source === 'cpu' && heat.celsius != null && usage.cpu && busy(usage.cpu.history, 20);
-    if (heat?.throttled || busyCpu) kinds.add('temp');
+    const showOnLoad = heat?.celsius != null && (heat.source === 'cpu' || heat.throttled == null);
+    if (heat?.throttled || (showOnLoad && usage.cpu && busy(usage.cpu.history, 20))) kinds.add('temp');
     return [...kinds];
 }
 
