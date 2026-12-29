@@ -12,7 +12,7 @@ import pytest
 from gaia import cli, feedback_cli
 from gaia.config import GaiaConfig
 from gaia.llm.lemonade_client import InsufficientMemoryError, LemonadeServerDownError
-from gaia.llm.local_only import CloudDisabledError
+from gaia.llm.local_only import CloudDisabledError, NetworkPolicy
 from gaia.llm.providers.lemonade import (
     LemonadeCloudAccountError,
     LemonadeOutputCorruptedError,
@@ -77,6 +77,10 @@ class TestCommandLine:
             GaiaConfig, "config_path", staticmethod(lambda p=None: self.path)
         )
         self.monkeypatch = monkeypatch
+        self._policy(NetworkPolicy.CLOUD_ALLOWED)
+
+    def _policy(self, policy):
+        self.monkeypatch.setattr("gaia.llm.local_only.effective_policy", lambda: policy)
 
     def _in_a_terminal(self):
         # In the test itself: pytest swaps sys.stderr between setup and the call.
@@ -105,6 +109,13 @@ class TestCommandLine:
 
     def test_follows_the_setting(self, capsys):
         self.path.write_text('{"feedback_after_errors": false}', encoding="utf-8")
+        assert self._line(capsys, ["llm", "hi"]) == ""
+
+    @pytest.mark.parametrize(
+        "policy", [NetworkPolicy.LOCAL_AI_ONLY, NetworkPolicy.OFFLINE]
+    )
+    def test_silent_when_the_command_it_names_would_be_refused(self, capsys, policy):
+        self._policy(policy)
         assert self._line(capsys, ["llm", "hi"]) == ""
 
     def test_an_uncaught_error_prints_it_below_the_traceback(self, monkeypatch, capsys):

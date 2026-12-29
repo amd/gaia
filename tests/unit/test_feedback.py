@@ -183,10 +183,10 @@ class TestDetails:
         "model, shown",
         [
             ("amd.some-model", "amd.some-model"),
-            (
-                "fireworks.accounts/fireworks/models/x",
-                "fireworks.accounts/fireworks/models/x",
-            ),
+            ("fireworks.accounts/fireworks/models/x", "fireworks.x"),
+            ("fireworks.accounts/acme-corp/models/x", "custom model"),
+            ("amd.some-org/some-model", "amd.some-model"),
+            ("fireworks.", "custom model"),
             ("acme-gateway.gpt-9", "custom model"),
             ("mymodel", "custom model"),
         ],

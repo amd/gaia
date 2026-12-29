@@ -11,8 +11,8 @@ interface ErrorBoundaryProps {
     area: string;
     /** A change clears a shown error without remounting healthy children. */
     resetKey?: string;
-    /** `compact` keeps a sidebar's width; `window` replaces the whole app. */
-    variant?: 'fill' | 'compact' | 'window';
+    /** `compact` keeps a sidebar's width; `window` replaces the whole app; `hidden` shows nothing. */
+    variant?: 'fill' | 'compact' | 'window' | 'hidden';
     /** Shown with the fallback, for what the replaced screen would have held. */
     beside?: ReactNode;
     children: ReactNode;
@@ -46,6 +46,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     render(): ReactNode {
         if (this.state.hasError) {
+            if (this.props.variant === 'hidden') return null;
             return (
                 <>
                     <ErrorFallback variant={this.props.variant ?? 'fill'} onRetry={() => this.setState({ hasError: false })} />

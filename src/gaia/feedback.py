@@ -213,16 +213,22 @@ def _harness() -> str:
 
 
 def _model_name(model: str) -> str:
-    """*model* when it is GAIA's own or a built-in provider's; one the user added,
-    or one from a provider they added, can name a file, a project or a company."""
+    """*model* when it is GAIA's own or a built-in provider's, without the account
+    path a hosted id can carry; one the user added, or one from a provider or an
+    account they added, can name a file, a project or a company."""
     from gaia.llm.hybrid import HYBRID_MODEL_ID
     from gaia.llm.lemonade_client import MODELS, LemonadeClient
 
     known = {m.model_id for m in MODELS.values()}
     known.update(LemonadeClient.SD_MODELS, (HYBRID_MODEL_ID,))
+    if model in known:
+        return model
     provider, _, upstream = model.partition(".")
-    listed = model in known or (provider in BUILT_IN_PROVIDERS and upstream)
-    return model if listed else "custom model"
+    path = upstream.rstrip("/").split("/")
+    own_account = path[0] == "accounts" and path[1:2] != [provider]
+    if provider not in BUILT_IN_PROVIDERS or not path[-1] or own_account:
+        return "custom model"
+    return f"{provider}.{path[-1]}"
 
 
 def system_meta(surface: str, model: Optional[str] = None) -> Dict[str, Optional[str]]:

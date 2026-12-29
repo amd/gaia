@@ -3858,8 +3858,9 @@ constexpr SectionEntry kSections[] = {
          "  GAIA makes images smaller and saves them as JPEG, which also drops where a\n"
          "  photo was taken.\n"
          "- **Check files and screenshots before sending.** GAIA can't remove names,\n"
-         "  keys or private details from them. GAIA keeps the files you add in memory\n"
-         "  while you work on the report.",
+         "  keys or private details from them. A document also keeps its own details, such\n"
+         "  as the author's name. GAIA keeps the files you add in memory while you work on\n"
+         "  the report.",
      "",
      ""},
     {"agent_ui",

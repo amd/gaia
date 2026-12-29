@@ -11,7 +11,7 @@ const path = require("path");
 const { ipcMain } = require("electron"); // mocked via moduleNameMapper
 
 const WEBUI = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui");
-const { CAPTURE_CHANNEL, MAX_BYTES, registerIpcHandlers } = require(path.join(WEBUI, "services", "feedback-screenshot.cjs"));
+const { CAPTURE_CHANNEL, HIDE_PAGE_STILL, MAX_BYTES, PAINT_WAIT_MS, registerIpcHandlers } = require(path.join(WEBUI, "services", "feedback-screenshot.cjs"));
 
 function picture({ width = 1200, height = 800, bytes = () => 10, empty = false } = {}) {
   const image = {
@@ -26,10 +26,23 @@ function picture({ width = 1200, height = 800, bytes = () => 10, empty = false }
 let window;
 let image;
 let handler;
+/** What the window was asked to do, in order. */
+let steps;
 
 beforeEach(() => {
   image = picture();
-  window = { isDestroyed: () => false, webContents: { capturePage: jest.fn(async () => image) } };
+  steps = [];
+  const step = (name, result) => jest.fn(async () => { steps.push(name); return result?.(); });
+  window = {
+    isDestroyed: () => false,
+    webContents: {
+      isDestroyed: () => false,
+      insertCSS: step("hide", () => "css-1"),
+      executeJavaScript: step("paint"),
+      capturePage: step("capture", () => image),
+      removeInsertedCSS: step("show"),
+    },
+  };
   const handle = jest.spyOn(ipcMain, "handle");
   registerIpcHandlers({ getWindow: () => window });
   handler = handle.mock.calls.find(([channel]) => channel === CAPTURE_CHANNEL)[1];
@@ -53,6 +66,34 @@ test("refuses a browser pane page, a frame inside the window, and a closed windo
   window = null;
   await expect(handler({ sender: webContents })).rejects.toThrow(/own window/);
   expect(webContents.capturePage).not.toHaveBeenCalled();
+});
+
+test("hides the still of a web page until the picture is taken", async () => {
+  await ask();
+  expect(steps).toEqual(["hide", "paint", "capture", "show"]);
+  expect(window.webContents.insertCSS).toHaveBeenCalledWith(HIDE_PAGE_STILL);
+  expect(window.webContents.removeInsertedCSS).toHaveBeenCalledWith("css-1");
+  const pane = fs.readFileSync(path.join(WEBUI, "src", "components", "browser-pane", "BrowserPane.tsx"), "utf8");
+  expect(pane).toContain(`className="${HIDE_PAGE_STILL.match(/^\.([\w-]+)/)[1]}"`);
+});
+
+test("shows the still again when the capture fails", async () => {
+  window.webContents.capturePage.mockRejectedValueOnce(new Error("no surface"));
+  await expect(ask()).rejects.toThrow("no surface");
+  expect(steps).toEqual(["hide", "paint", "show"]);
+});
+
+test("takes no picture when the window never redraws, and shows the still again", async () => {
+  jest.useFakeTimers();
+  try {
+    window.webContents.executeJavaScript.mockReturnValueOnce(new Promise(() => {}));
+    const refused = expect(ask()).rejects.toThrow(/did not redraw/);
+    await jest.advanceTimersByTimeAsync(PAINT_WAIT_MS);
+    await refused;
+    expect(steps).toEqual(["hide", "show"]);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("shrinks a large window, then lowers the quality until it fits", async () => {

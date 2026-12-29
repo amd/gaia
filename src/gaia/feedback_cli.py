@@ -19,6 +19,7 @@ _HEADLESS_COMMANDS = ("mcp", "api", "daemon", "eval", "feedback")
 def suggest_feedback(exc: BaseException, argv: Sequence[str]) -> None:
     """After an unexpected error, print one line naming ``gaia feedback``."""
     from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.feedback import blocked_by
     from gaia.unexpected import is_unexpected
 
     if not sys.stderr.isatty() or not is_unexpected(exc):
@@ -30,7 +31,8 @@ def suggest_feedback(exc: BaseException, argv: Sequence[str]) -> None:
     ):
         return
     try:
-        offer = GaiaConfig.load().feedback_after_errors
+        # Local only and Offline refuse the command it names.
+        offer = GaiaConfig.load().feedback_after_errors and not blocked_by()
     except GaiaConfigError:
         # The setting can't be read, so its answer might be no.
         return

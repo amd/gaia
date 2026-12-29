@@ -43,7 +43,12 @@ watchTitleBarScrim();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-        <ErrorBoundary area="app" variant="window" beside={<><FeedbackPrompt /><FeedbackDialog /></>}>
+        <ErrorBoundary
+            area="app"
+            variant="window"
+            // The feedback dialog may be what crashed; the crash screen has to outlive it.
+            beside={<ErrorBoundary area="feedback" variant="hidden"><FeedbackPrompt /><FeedbackDialog /></ErrorBoundary>}
+        >
             {isInstallScreen() ? <EngineInstallScreen /> : <App />}
         </ErrorBoundary>
     </React.StrictMode>,
