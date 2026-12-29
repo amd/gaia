@@ -4,8 +4,9 @@
 """A Linux GPU Lemonade lists but this account can't use (#12072)."""
 
 import json
+import stat
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import responses
@@ -168,3 +169,74 @@ def test_the_servers_log_says_whether_llamacpp_found_a_gpu(
     error, _ = _load(client, crash)
     assert ("found no GPU it can use" in error) is this_load
     assert ("update your graphics driver" in error) is not this_load
+
+
+def test_log_rotating_before_load_does_not_block_model(client, monkeypatch):
+    log = Mock()
+    log.is_file.return_value = True
+    log.stat.side_effect = FileNotFoundError("log rotated")
+    monkeypatch.setattr(lc, "embedded_lemonade_log_path", lambda _url=None: log)
+    with patch.object(lc.log, "debug") as debug:
+        error, sent = _load(client, _loads)
+    assert error is None and len(sent) == 1
+    assert any("log rotated" in str(c) for c in debug.call_args_list)
+
+
+def test_busy_log_does_not_hide_the_server_error(client, monkeypatch):
+    log = Mock()
+    log.is_file.return_value = True
+    log.stat.return_value.st_mode = stat.S_IFREG
+    log.stat.return_value.st_size = 10
+    log.open.side_effect = PermissionError("log busy")
+    monkeypatch.setattr(lc, "embedded_lemonade_log_path", lambda _url=None: log)
+    with patch.object(lc.log, "warning") as warned:
+        error, sent = _load(client, _crashes)
+    assert len(sent) == 1 and "llama-server failed to start" in error
+    assert any("log busy" in str(c) for c in warned.call_args_list)
+
+
+def test_log_stat_error_does_not_reuse_an_older_gpu_error(
+    client, monkeypatch, tmp_path
+):
+    old = tmp_path / "lemond.log"
+    old.write_text(ENGINE_SAID)
+    unreadable = Mock()
+    # On Python 3.14 is_file() can return False for a permissions error.
+    unreadable.is_file.return_value = False
+    unreadable.stat.side_effect = PermissionError("cannot check size")
+    paths = Mock(side_effect=[unreadable, old])
+    monkeypatch.setattr(lc, "embedded_lemonade_log_path", paths)
+
+    with patch.object(lc.log, "warning") as warned:
+        error, sent = _load(client, _crashes)
+    assert len(sent) == 1 and "llama-server failed to start" in error
+    assert "found no GPU it can use" not in error
+    assert any("cannot check size" in str(c) for c in warned.call_args_list)
+
+
+def test_first_load_can_read_the_newly_created_log(monkeypatch, tmp_path):
+    log = tmp_path / "lemond.log"
+    monkeypatch.setattr(lc, "embedded_lemonade_log_path", lambda _url=None: log)
+    start = lc._server_log_size(BASE)
+    log.write_bytes(ENGINE_SAID.encode())
+    assert lc._server_log_since(BASE, start) == ENGINE_SAID
+
+
+def test_no_matching_server_at_start_does_not_read_another_log(monkeypatch, tmp_path):
+    unrelated = tmp_path / "lemond.log"
+    unrelated.write_text(ENGINE_SAID)
+    paths = Mock(side_effect=[None, unrelated])
+    monkeypatch.setattr(lc, "embedded_lemonade_log_path", paths)
+    assert lc._server_log_since(BASE, lc._server_log_size(BASE)) == ""
+    paths.assert_called_once_with(BASE)
+
+
+def test_log_tail_after_truncation_is_limited_to_the_latest_bytes(
+    monkeypatch, tmp_path
+):
+    log = tmp_path / "lemond.log"
+    monkeypatch.setattr(lc, "embedded_lemonade_log_path", lambda _url=None: log)
+    log.write_bytes(b"x" * (300 * 1024))
+    start = lc._server_log_size(BASE)
+    log.write_bytes(b"old line" + b"y" * (256 * 1024 - 3) + b"end")
+    assert lc._server_log_since(BASE, start) == "y" * (256 * 1024 - 3) + "end"
