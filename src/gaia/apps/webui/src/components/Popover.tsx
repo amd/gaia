@@ -28,6 +28,22 @@ function clippingBox(el: HTMLElement): DOMRect | null {
     return null;
 }
 
+/** The left and right edges a panel can be seen between: the window's, or those of a column that cuts it off sooner. */
+function visibleSpan(el: HTMLElement): [number, number] {
+    let left = 0;
+    let right = window.innerWidth;
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+        const style = getComputedStyle(p);
+        if (style.overflowX !== 'visible') {
+            const box = p.getBoundingClientRect();
+            left = Math.max(left, box.left);
+            right = Math.min(right, box.right);
+        }
+        if (style.position === 'fixed') break;
+    }
+    return [left, right];
+}
+
 /** A small anchored panel that closes on Escape or an outside click, and returns focus. */
 export function Popover({ open, onClose, anchor, label, placement = 'above', align = 'start', className, children }: PopoverProps) {
     const ref = useRef<HTMLDivElement>(null);
@@ -51,19 +67,23 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
             const flip = el.scrollHeight > preferred && other > preferred;
             setSide(flip ? (placement === 'above' ? 'below' : 'above') : placement);
             setRoom(Math.max(0, Math.floor(flip ? other : preferred)));
-            // Slide sideways so a wide panel anchored near one edge stays inside the window.
+            // Slide sideways so a wide panel anchored near one edge stays in view.
             // Layout ignores the opening transform and any shift from the previous measurement.
             const parent = el.offsetParent;
             // The panel is position: absolute (Popover.css), so offsetParent is null only while it is closed or hidden.
             if (!parent) return;
             const naturalLeft = parent.getBoundingClientRect().left + parent.clientLeft - parent.scrollLeft + el.offsetLeft;
-            // Keep the box inside the window gutter; one too wide for it keeps its inline start.
+            // Keep the box inside the gutter; one too wide for it keeps its inline start.
             const width = el.offsetWidth;
+            let [from, to] = visibleSpan(el);
+            // Nothing to gain from a column narrower than the panel: the window decides.
+            if (to - from < width) [from, to] = [0, window.innerWidth];
+            const gap = Math.min(EDGE_GAP, (to - from - width) / 2);
             const usable = window.innerWidth - 2 * EDGE_GAP;
             const rtl = getComputedStyle(el).direction === 'rtl';
             const left = width > usable
                 ? (rtl ? window.innerWidth - EDGE_GAP - width : EDGE_GAP)
-                : Math.min(Math.max(naturalLeft, EDGE_GAP), window.innerWidth - EDGE_GAP - width);
+                : Math.min(Math.max(naturalLeft, from + gap), to - gap - width);
             setShift(left - naturalLeft);
         };
         place();
