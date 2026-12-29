@@ -392,7 +392,7 @@ class TestUnsupportedPlatformDoesNotFailTheRun:
 
         cmd = self._cmd()
         with (
-            patch.object(InitCommand, "_is_hub_agent_available", return_value=False),
+            patch.object(hub_installer, "read_sentinel", return_value=None),
             patch(
                 "gaia.hub.catalog.load_index",
                 return_value=SimpleNamespace(
