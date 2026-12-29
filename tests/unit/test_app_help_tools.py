@@ -402,6 +402,21 @@ def test_asking_about_any_settings_tab_answers(label):
     assert result["sections"], label
 
 
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        ("Why is my CPU temperature missing?", ("20%", "Choose stats")),
+        ("How do I show my CPU temperature?", ("Temp", "Choose stats")),
+        ("How do I change from Celsius to Fahrenheit?", ("Choose stats", "°F")),
+    ],
+)
+def test_temperature_help_explains_how_to_show_or_change_the_reading(
+    question, expected
+):
+    sections = _ask(question)["sections"]
+    assert any(all(term in s["text"] for term in expected) for s in sections)
+
+
 def test_run_mode_opens_the_model_provider_tab():
     assert {"open": "settings.model"} in _items(
         _ask("how do I switch to cloud run mode")
