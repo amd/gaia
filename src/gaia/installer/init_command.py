@@ -4799,6 +4799,7 @@ class InitCommand:
         import requests
 
         from gaia.hub import catalog as hub_catalog
+        from gaia.hub import installer as hub_installer
         from gaia.hub import prerelease
 
         agent_id = FLAGSHIP_AGENT_ID
@@ -4812,7 +4813,10 @@ class InitCommand:
             offline = isinstance(
                 exc.__cause__, (requests.ConnectionError, requests.Timeout)
             )
-            if not offline or not self._is_hub_agent_available(agent_id):
+            installed = hub_installer.read_sentinel(agent_id) if offline else None
+            if installed is None or not self._verify_hub_agent_binary(
+                agent_id, installed
+            ):
                 raise
             self._agent_problem = str(exc)
             self._agent_kept = True
@@ -4825,14 +4829,10 @@ class InitCommand:
             self._ensure_release_candidate_flagship(agent_id, rc_source)
             return
 
-        from gaia.hub import installer as hub_installer
-
         replacing = None
-        if self._is_hub_agent_available(agent_id):
-            installed = hub_installer.read_sentinel(agent_id)
-            if not self._installed_agent_is_stale(
-                agent_id, installed
-            ) and self._verify_hub_agent_binary(agent_id, installed):
+        installed = hub_installer.read_sentinel(agent_id)
+        if installed is not None:
+            if self._can_keep_hub_agent(agent_id, installed):
                 self._print_success(f"{agent_id} agent is installed")
                 return
             # The hub publishes other bytes (or the local copy failed integrity check).
@@ -4889,6 +4889,7 @@ class InitCommand:
             # into run()'s handler and exits non-zero (#2358): an install that
             # was attempted and failed must stay loud.
             self._no_agent_build_for_machine = True
+            self._check_unreplaced_launcher(agent_id, replacing, exc)
             self._print_warning(
                 f"The '{agent_id}' agent has no build for this machine: {exc}"
             )
@@ -4956,15 +4957,14 @@ class InitCommand:
             return AGENT_KEPT_EXIT
         return 0
 
-    def _installed_agent_is_stale(self, agent_id: str, installed) -> bool:
-        """True when the installed build isn't the one the hub publishes now.
+    def _can_keep_hub_agent(self, agent_id: str, installed) -> bool:
+        """Only keep a working launcher, even when the hub is unreachable.
 
-        A release candidate's flagship carries the final release's version
-        number, so only the bytes tell them apart. A hub that can't be read
-        leaves the working install in place, and says so.
+        A release candidate and a published build can share a version number.
+        Compare their bytes before repairing a file we might replace anyway.
         """
-        if installed is None or not installed.artifact_sha256:
-            return False
+        if not installed.artifact_sha256:
+            return self._verify_hub_agent_binary(agent_id, installed)
         import requests
 
         from gaia.hub import catalog as hub_catalog
@@ -4980,6 +4980,8 @@ class InitCommand:
             requests.RequestException,
             ValueError,
         ) as exc:
+            if not self._verify_hub_agent_binary(agent_id, installed):
+                return False
             self._agent_problem = (
                 f"Could not compare the '{agent_id}' agent with the download "
                 f"server: {exc}"
@@ -4990,8 +4992,23 @@ class InitCommand:
                 f"`{self._flagship_install_command()}` again to retry."
             )
             self._agent_kept = True
+            return True
+        if want and want.lower() != installed.artifact_sha256.lower():
             return False
-        return bool(want) and want.lower() != installed.artifact_sha256.lower()
+        return self._verify_hub_agent_binary(agent_id, installed)
+
+    def _check_unreplaced_launcher(
+        self, agent_id: str, installed, cause: Exception
+    ) -> None:
+        """A missing build is optional, but a broken existing launcher needs a retry."""
+        if installed is not None and not self._verify_hub_agent_binary(
+            agent_id, installed
+        ):
+            self._agent_kept = False
+            self._agent_problem = (
+                f"The installed '{agent_id}' launcher is missing or damaged and "
+                f"no compatible replacement is available: {cause}"
+            )
 
     def _verify_hub_agent_binary(self, agent_id: str, installed) -> bool:
         """Verify checksum and repair executable bits for a Hub binary install.
@@ -5012,14 +5029,13 @@ class InitCommand:
         try:
             if sidecar_fetch.hub_installed_binary(agent_id) is None:
                 log.warning(
-                    "Installed '%s' agent binary is missing or unreadable; "
-                    "reinstalling",
+                    "Installed '%s' agent binary is missing or unreadable",
                     agent_id,
                 )
                 return False
         except IntegrityError as exc:
             log.warning(
-                "Installed '%s' agent failed integrity check; reinstalling: %s",
+                "Installed '%s' agent failed integrity check: %s",
                 agent_id,
                 exc,
             )
@@ -5066,7 +5082,8 @@ class InitCommand:
                 f"Release candidate {rc_source.tag} has no '{agent_id}' agent build "
                 f"for this machine: {exc}"
             )
-            if installed is not None:
+            self._check_unreplaced_launcher(agent_id, installed, exc)
+            if installed is not None and not self._agent_problem:
                 self._print_warning(
                     f"The installed '{agent_id}' agent ({installed.version}) is not "
                     f"this candidate's; results from it do not reflect "

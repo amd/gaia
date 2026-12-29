@@ -465,7 +465,6 @@ class TestFinalReleaseReplacesACandidatesBuild:
         )
         with (
             patch.object(prerelease, "flagship_source", return_value=None),
-            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
             patch.object(installer, "read_sentinel", return_value=sentinel),
             patch.object(installer, "published_artifact_sha256", **lookup),
             patch.object(installer, "install") as install,
@@ -587,7 +586,6 @@ class TestInitCommandRepairsHubBinary:
         cmd = InitCommand(profile="gaia", yes=True)
         with (
             patch.object(prerelease, "flagship_source", return_value=None),
-            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
             patch.object(installer, "read_sentinel", return_value=sentinel),
             patch.object(installer, "published_artifact_sha256", return_value=digest),
             patch.object(installer, "install") as install,
@@ -629,7 +627,6 @@ class TestInitCommandRepairsHubBinary:
         cmd = InitCommand(profile="gaia", yes=True)
         with (
             patch.object(prerelease, "flagship_source", return_value=None),
-            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
             patch.object(installer, "read_sentinel", return_value=current),
             patch.object(installer, "published_artifact_sha256", return_value=SHA),
             patch.object(
@@ -700,7 +697,6 @@ class TestInitCommandRepairsHubBinary:
         cmd = InitCommand(profile="gaia", yes=True)
         with (
             patch.object(prerelease, "flagship_source", return_value=None),
-            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
             patch.object(installer, "read_sentinel", return_value=current),
             patch.object(installer, "published_artifact_sha256", return_value=SHA),
             patch.object(
@@ -712,6 +708,145 @@ class TestInitCommandRepairsHubBinary:
             patch.object(InitCommand, "_restart_replaced_agent"),
         ):
             cmd._ensure_hub_agent_package()
+        install.assert_called_once_with("gaia", trusted=True)
+
+    @pytest.mark.parametrize("missing", [True, False], ids=["gone", "damaged"])
+    @pytest.mark.parametrize("offline", [True, False], ids=["offline", "recovered"])
+    def test_never_reports_a_broken_launcher_as_kept(
+        self, tmp_path, monkeypatch, missing, offline
+    ):
+        from gaia.hub import catalog
+        from gaia.installer.init_command import AGENT_KEPT_EXIT, InitCommand
+
+        binary, _, _ = self._make_0600_install(tmp_path, monkeypatch)
+        if missing:
+            binary.unlink()
+        else:
+            binary.write_bytes(b"damaged")
+
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(prerelease, "flagship_source", return_value=None),
+            patch.object(
+                installer,
+                "published_artifact_sha256",
+                side_effect=requests.ConnectionError("version unavailable"),
+            ),
+            patch.object(
+                catalog,
+                "load_index",
+                side_effect=requests.ConnectionError("offline") if offline else None,
+                return_value=SimpleNamespace(agents=[{"id": "gaia"}]),
+            ),
+            patch.object(installer, "install") as install,
+            patch.object(cmd, "_print_warning") as warn,
+            patch.object(cmd, "_restart_replaced_agent"),
+            patch.object(cmd, "_ensure_profile_agent"),
+        ):
+            assert cmd.refresh_agent() == (AGENT_KEPT_EXIT if offline else 0)
+
+        if offline:
+            install.assert_not_called()
+        else:
+            install.assert_called_once_with("gaia", trusted=True)
+        assert bool(cmd._agent_problem) == offline
+        assert not cmd._agent_kept
+        assert all("keeping it" not in c.args[0] for c in warn.call_args_list)
+
+    @pytest.mark.parametrize("candidate", [False, True], ids=["published", "candidate"])
+    @pytest.mark.parametrize("missing", [True, False], ids=["gone", "damaged"])
+    def test_broken_launcher_needs_retry_when_no_build_can_replace_it(
+        self, tmp_path, monkeypatch, capsys, candidate, missing
+    ):
+        from gaia.hub import catalog
+        from gaia.installer.init_command import AGENT_KEPT_EXIT, InitCommand
+
+        binary, _, _ = self._make_0600_install(tmp_path, monkeypatch)
+        if missing:
+            binary.unlink()
+        else:
+            binary.write_bytes(b"damaged")
+        source = SimpleNamespace(tag=TAG, sha256_for=lambda _plat: None)
+        unavailable = installer.UnsupportedPlatformError("no build for arm64")
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(cmd, "_ensure_profile_agent"),
+            patch.object(
+                prerelease,
+                "flagship_source",
+                return_value=source if candidate else None,
+            ),
+            patch.object(
+                installer, "published_artifact_sha256", side_effect=unavailable
+            ),
+            patch.object(
+                catalog,
+                "load_index",
+                return_value=SimpleNamespace(agents=[{"id": "gaia"}]),
+            ),
+            patch.object(installer, "install", side_effect=unavailable) as install,
+            patch.object(cmd, "_print_warning") as warn,
+        ):
+            assert cmd.refresh_agent() == AGENT_KEPT_EXIT
+        install.assert_called_once_with("gaia", trusted=True)
+        assert not cmd._agent_kept
+        assert all("results from it" not in c.args[0] for c in warn.call_args_list)
+        last = capsys.readouterr().err.strip().splitlines()[-1]
+        assert "missing or damaged" in last
+        assert "no build for arm64" in last
+
+    @pytest.mark.parametrize("state", ["present", "gone", "damaged"])
+    def test_offline_candidate_only_keeps_a_working_launcher(
+        self, tmp_path, monkeypatch, state
+    ):
+        from gaia.installer.init_command import AGENT_KEPT_EXIT, InitCommand
+
+        binary, _, _ = self._make_0600_install(tmp_path, monkeypatch)
+        if state == "gone":
+            binary.unlink()
+        elif state == "damaged":
+            binary.write_bytes(b"bad launcher")
+        ready = state == "present"
+        error = prerelease.PrereleaseFlagshipError("release unavailable")
+        error.__cause__ = requests.ConnectionError("offline")
+        cmd = InitCommand(profile="gaia", yes=True)
+
+        with (
+            patch.object(cmd, "_ensure_profile_agent"),
+            patch.object(prerelease, "flagship_source", side_effect=error),
+            patch.object(installer, "install") as install,
+            patch.object(cmd, "_print_warning") as warn,
+        ):
+            assert cmd.refresh_agent() == AGENT_KEPT_EXIT
+        install.assert_not_called()
+        assert cmd._agent_kept == ready
+        kept = any("keeping the installed" in c.args[0] for c in warn.call_args_list)
+        assert kept == ready
+        if ready and os.name != "nt":
+            assert binary.stat().st_mode & stat.S_IXUSR
+
+    def test_known_upgrade_does_not_repair_the_outgoing_launcher(
+        self, tmp_path, monkeypatch
+    ):
+        from gaia.hub import catalog
+        from gaia.installer.init_command import InitCommand
+
+        self._make_0600_install(tmp_path, monkeypatch)
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(prerelease, "flagship_source", return_value=None),
+            patch.object(installer, "published_artifact_sha256", return_value=SHA),
+            patch.object(
+                catalog,
+                "load_index",
+                return_value=SimpleNamespace(agents=[{"id": "gaia"}]),
+            ),
+            patch.object(installer, "install") as install,
+            patch.object(cmd, "_verify_hub_agent_binary") as verify,
+            patch.object(cmd, "_restart_replaced_agent"),
+        ):
+            cmd._ensure_hub_agent_package()
+        verify.assert_not_called()
         install.assert_called_once_with("gaia", trusted=True)
 
     def test_published_branch_clears_stale_problem_after_repair_reinstall(self):
@@ -727,20 +862,12 @@ class TestInitCommandRepairsHubBinary:
         )
         cmd = InitCommand(profile="gaia", yes=True)
 
-        def stale_after_network_error(_agent_id, _installed):
-            cmd._agent_problem = "Could not check hub"
-            cmd._agent_kept = True
-            return False
+        cmd._agent_problem = "Could not check hub"
+        cmd._agent_kept = True
 
         with (
             patch.object(prerelease, "flagship_source", return_value=None),
-            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
             patch.object(installer, "read_sentinel", return_value=current),
-            patch.object(
-                InitCommand,
-                "_installed_agent_is_stale",
-                side_effect=stale_after_network_error,
-            ),
             patch.object(
                 sidecar_fetch,
                 "hub_installed_binary",
