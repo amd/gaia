@@ -50,7 +50,7 @@
 }
 .day-link:hover { color: var(--text-primary); background: var(--bg-hover); }
 .day-link svg { flex-shrink: 0; }
-.day-link bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.day-link bdi { overflow: hidden; text-overflow: clip; animation: fade-cut-inline both; animation-timeline: scroll(self inline); white-space: nowrap; }
 
 .day-examples {
     color: var(--text-secondary);
@@ -70,7 +70,6 @@
     gap: 6px;
 }
 .day-heading { margin-bottom: 9px; }
-.day-back:dir(rtl) { transform: scaleX(-1); }
 .day-heading h2 {
     display: flex;
     align-items: center;
@@ -177,7 +176,7 @@
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
-    text-overflow: ellipsis;
+    text-overflow: clip; animation: fade-cut-inline both; animation-timeline: scroll(self inline);
 }
 .day-title { font: var(--fw-title) clamp(15px, 2.4cqi, 19px)/1.3 var(--font-greeting); }
 /* A branch or edition at the end can be the only difference between cards. */
@@ -198,6 +197,9 @@
 .day-label svg { flex-shrink: 0; color: var(--accent); }
 .day-label span { flex-shrink: 0; max-width: calc(100% - 22px); }
 .day-label bdi { margin-inline-start: auto; }
+/* The card decides the side its title sits on, whatever language the title is in. */
+:is(.day-title, .day-clue) > bdi { display: block; text-align: left; }
+.day-paper:dir(rtl) :is(.day-title, .day-clue) > bdi { text-align: right; }
 .day-turn {
     position: absolute;
     inset-block-start: 5px;
@@ -246,9 +248,9 @@
 .day-earlier button:hover { background: var(--bg-hover); }
 .day-earlier time { color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .day-earlier time span:last-child { display: none; }
-.day-earlier button bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.day-earlier svg { flex-shrink: 0; color: var(--accent); margin-inline-start: auto; }
+.day-earlier button bdi { overflow: hidden; white-space: nowrap; text-overflow: clip; animation: fade-cut-inline both; animation-timeline: scroll(self inline); }
 .day-earlier:dir(rtl) button svg { transform: scaleX(-1); }
+.day-earlier svg { flex-shrink: 0; color: var(--accent); margin-inline-start: auto; }
 .day-earlier:dir(rtl) time span:first-child { display: none; }
 .day-earlier:dir(rtl) time span:last-child { display: inline; }
 .day-paper[data-kind="repeat"] .day-tools { padding-top: 1px; border-block-start: 1px solid var(--border-light); }

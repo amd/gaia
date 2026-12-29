@@ -16,6 +16,7 @@ import { historyLookup } from './historyLookup';
 import { nextCreationResults } from '../stores/workStore';
 import type { WorkCreation, WorkLink } from '../types/api.gen';
 import { useDesk } from './deskContext';
+import { Blank } from './ProjectStart';
 import { FileStack, WorkList, matchTerms, when, workHit } from './WorkParts';
 import { chatRevision, duplicateFolders, fileGroup, filePrint, folderOf, type Sources } from './workModel';
 import { WorkPrint } from './WorkPrint';
@@ -223,7 +224,7 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
     const results = useCreationResults(query, scope);
     return <div>
         {!scope && <div className="work-row work-section"><h2>{t('work.tab.creations')}</h2></div>}
-        <p className="work-hint">{t('work.creationsHelp')}</p>
+        {results.rows.length > 0 && <p className="work-hint">{t('work.creationsHelp')}</p>}
         <div className={results.stack ? 'work-found' : undefined}>
             {results.stack}
             <div><CreationRows results={results} scope={scope} query={query} /></div>
@@ -282,7 +283,7 @@ export function useCreationResults(query: string, scope?: Scope) {
     return {
         pages, folders, row, commonTime, restoring: !!restore && (!!phase || earlier),
         stack: group && <FileStack group={group} count={next || bad ? undefined : rows.length}
-            date={commonTime && when(recorded(commonTime), t)} />,
+            date={commonTime && when(recorded(commonTime), t, true)} />,
         rows, lookup, loading: phase !== null, earlier: phase === 'earlier', error, bad, next,
         more: () => setCursor(next), reload: () => retry(attempt + 1),
     };
@@ -324,14 +325,14 @@ export function CreationRows({ results, scope, query, compact }: {
         {bad > 0 && <p role="alert">{t('work.partial')}</p>}
         {!restoring && (rows.length > 0 || (!error && !loading)) && <WorkList items={lines} initialRow={initial}
             page={compact ? stack ? 8 : 4 : 36} key={scope ? 'project' : query}
-            empty={next ? t('work.noRecent') : query && !scope ? undefined : t('work.noCreations')}>
+            empty={next ? t('work.noRecent') : query && !scope ? undefined : scope ? t('work.noCreations') : <Blank print="product">{t('work.noCreations')}</Blank>}>
             {({ start: i, series }) => {
                 const entries = rows[i];
                 const { key, path, created_at } = entries[0];
                 const expanded = active === key;
                 const name = visibleName(filename(path));
                 const print = filePrint({ filename: name, filepath: path });
-                const date = !results.commonTime && when(recorded(created_at), t);
+                const date = !results.commonTime && when(recorded(created_at), t, true);
                 if (series) {
                     const selected = series.files.find(f => f.key === active);
                     const unfolded = !!selected || (typeof active === 'object' && active.series === key);

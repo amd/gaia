@@ -7,10 +7,12 @@ import { apiFetch } from '../../services/api';
 import { ApiError } from '../../services/apiErrors';
 import { useChatStore } from '../../stores/chatStore';
 import { useWorkStore } from '../../stores/workStore';
-import type { Session } from '../../types';
+import type { Document, Session } from '../../types';
 import type { WorkDesk, WorkProject, WorkTask } from '../../types/api.gen';
 import { MyWork } from '../MyWork';
+import { addTask, useQuickLine } from '../quickLine';
 import { localDay } from '../taskModel';
+import { workSources } from '../workModel';
 
 vi.mock('../../hooks/useMemoryStatus', () => ({ useMemoryStatus: () => ({ memory: 'on', checking: false }) }));
 vi.mock('../../services/api', () => ({ apiFetch: vi.fn() }));
@@ -39,13 +41,14 @@ beforeEach(() => {
     });
     setState({ ...useWorkStore.getInitialState(), desk: fixture(), sessionsReady: true, request: { tab: 'tasks' } });
     useChatStore.setState({ ...useChatStore.getInitialState(), sessions: [] });
+    useQuickLine.setState(useQuickLine.getInitialState(), true);
 });
 
 describe('task list inside My work', () => {
     it('adds a planned day and timed deadline, checks off, undoes, edits and deletes the same project task', async () => {
         setState({ desk: fixture([]), request: { project: project.id } });
         show();
-        click('Add task');
+        click('Add with details');
         expect(screen.getByLabelText('Task')).toHaveFocus();
         change('Task', '  Send final copy  ');
         change('Owner', 'Ari');
@@ -90,7 +93,7 @@ describe('task list inside My work', () => {
         expect(read()?.due_date).toBe(task().due_date);
     });
 
-    it.each(['Draft follow-up', 'Find time'])('only puts a reviewable, minimal prompt in a draft for %s', label => {
+    it.each(['Draft a message', 'Find time'])('only puts a reviewable, minimal prompt in a draft for %s', label => {
         const prepare = vi.fn(() => true);
         show(prepare);
         click(/Review the brief/);
@@ -122,7 +125,7 @@ describe('task list inside My work', () => {
     it('keeps a new task draft when its whole project disappears', () => {
         setState({ request: { project: project.id } });
         show();
-        click('Add task');
+        click('Add with details');
         change('Task', 'Preserve my title');
         act(() => setState({ desk: { ...fixture([]), projects: [] } }));
         expect(screen.getByLabelText('Task')).toHaveValue('Preserve my title');
@@ -141,7 +144,7 @@ describe('task list inside My work', () => {
             throw new Error('Lost response');
         });
         show();
-        click('Add task');
+        click('Add with details');
         change('Task', 'First version');
         click('Save');
         const reload = await screen.findByRole('button', { name: 'Reload' });
@@ -198,7 +201,7 @@ describe('task list inside My work', () => {
         const next = { ...project, id: 'trip', name: 'Trip' };
         setState({ desk: { ...fixture([]), projects: [project, next] } });
         show();
-        click('Add task');
+        click('Add with details');
         change('Project', project.id);
         change('Task', 'Confirm dates');
         expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
@@ -223,7 +226,7 @@ describe('task list inside My work', () => {
             setState({ sessionsReady: true });
         });
         expect(screen.getAllByRole('checkbox')).toHaveLength(1);
-        click('Add task');
+        click('Add with details');
         expect(screen.queryByText('Private project')).toBeNull();
         expect(within(screen.getByLabelText('Project')).getByText('Launch')).toBeTruthy();
     });
@@ -234,5 +237,538 @@ describe('task list inside My work', () => {
         show();
         expect(screen.getAllByRole('checkbox')).toHaveLength(6);
         expect(document.activeElement?.closest('.work-row')?.querySelector('[data-task]')).toHaveAttribute('data-task', 'task-17');
+    });
+
+    /** Saves wait here until the test lets them finish, one at a time. */
+    const slowSaves = () => {
+        const waiting: ((outcome?: Error) => void)[] = [];
+        api.mockImplementation((_method, _url, body) => new Promise((resolve, reject) => {
+            const data = body as WorkDesk;
+            waiting.push(problem => problem ? reject(problem) : resolve({ ...data, revision: data.revision + 1 }));
+        }));
+        return async (problem?: Error) => {
+            await waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+            await act(async () => { waiting.shift()!(problem); });
+        };
+    };
+    const named = (id: string, title: string, extra: Partial<WorkTask> = {}) => ({ ...task(id), title, status: 'open' as const, ...extra });
+    const box = (name: RegExp) => screen.getByRole('checkbox', { name });
+    const undoText = () => document.querySelector('.work-task-undo [role=status]')?.textContent;
+
+    it('fills a box at once and keeps every tick made while the first is still saving', async () => {
+        const release = slowSaves();
+        setState({ desk: fixture([named('a', 'One'), named('b', 'Two'), named('c', 'Three')]) });
+        show();
+        for (const name of [/One/, /Two/, /Three/]) {
+            fireEvent.click(box(name));
+            expect(box(name)).toBeChecked();
+        }
+        expect(getState().desk?.tasks?.some(t => t.status === 'done')).toBe(false);
+        await release(); await release(); await release();
+        await screen.findByText('All caught up');
+        expect(getState().desk?.tasks?.map(t => t.status)).toEqual(['done', 'done', 'done']);
+    });
+
+    it('takes back the last tick first, then the one before it', async () => {
+        setState({ desk: fixture([named('a', 'One'), named('b', 'Two')]) });
+        show();
+        fireEvent.click(box(/One/));
+        await waitFor(() => expect(undoText()).toContain('One'));
+        fireEvent.click(box(/Two/));
+        await waitFor(() => expect(undoText()).toContain('Two'));
+        click('Undo');
+        await waitFor(() => expect(undoText()).toContain('One'));
+        expect(await screen.findByRole('checkbox', { name: /Two/ })).not.toBeChecked();
+        click('Undo');
+        await screen.findByRole('checkbox', { name: /One/ });
+        expect(getState().desk?.tasks?.map(t => t.status)).toEqual(['open', 'open']);
+    });
+
+    it('puts a tick back and names the task when its save fails, even if a later one lands', async () => {
+        const release = slowSaves();
+        setState({ desk: fixture([named('a', 'One'), named('b', 'Two')]) });
+        show();
+        fireEvent.click(box(/One/));
+        fireEvent.click(box(/Two/));
+        await release(new Error('Disk busy'));
+        await release();
+        expect(await screen.findByText(/“One” wasn’t updated/)).toBeVisible();
+        await waitFor(() => expect(box(/One/)).not.toBeChecked());
+        await waitFor(() => expect(screen.queryByRole('checkbox', { name: /Two/ })).toBeNull());
+        expect(getState().desk?.tasks?.map(t => t.status)).toEqual(['open', 'done']);
+    });
+
+    it('returns a waiting task to waiting when a tick is taken straight back', async () => {
+        const release = slowSaves();
+        show();
+        fireEvent.click(screen.getByRole('checkbox'));
+        fireEvent.click(screen.getByRole('checkbox'));
+        expect(screen.getByRole('checkbox')).not.toBeChecked();
+        await release(); await release();
+        await waitFor(() => expect(getState().desk?.revision).toBe(3));
+        expect(read()).toMatchObject({ status: 'waiting', completed_at: null });
+    });
+
+    it('moves a keyboard user on to the next task', async () => {
+        setState({ desk: fixture([named('a', 'One', { created_at: 1 }), named('b', 'Two', { created_at: 2 })]) });
+        show();
+        box(/One/).focus();
+        fireEvent.click(box(/One/));
+        await waitFor(() => expect(screen.queryByRole('checkbox', { name: /One/ })).toBeNull());
+        expect(box(/Two/)).toHaveFocus();
+    });
+
+    const line = () => screen.getByLabelText('Add a task');
+    const write = (title: string) => { fireEvent.change(line(), { target: { value: title } }); fireEvent.submit(line()); };
+
+    it('accepts a first task with no project and keeps the next one in the same place', async () => {
+        setState({ desk: { ...fixture([]), projects: [] } });
+        show();
+        write('Buy stamps');
+        write('  Call Dana  ');
+        expect(line()).toHaveValue('');
+        expect(line()).toHaveFocus();
+        await screen.findByRole('checkbox', { name: /Call Dana/ });
+        const { desk } = getState();
+        expect(desk?.projects.map(p => p.name)).toEqual(['My tasks']);
+        expect(desk?.tasks?.map(t => [t.title, t.project_id])).toEqual(
+            ['Buy stamps', 'Call Dana'].map(title => [title, desk?.projects[0].id]));
+    });
+
+    it('plans a quick task for today and lets it be taken back', async () => {
+        setState({ desk: fixture([]) });
+        show();
+        change('When', 'today');
+        write('Water the plants');
+        await screen.findByRole('checkbox', { name: /Water the plants/ });
+        expect(screen.getByRole('heading', { name: 'Added' })).toBeVisible();
+        expect(read()).toMatchObject({ planned_date: localDay(Date.now()), due_date: null, project_id: project.id });
+        click('Undo');
+        await waitFor(() => expect(getState().desk?.tasks).toEqual([]));
+    });
+
+    it('keeps the words of a quick task that was not saved and adds it once on retry', async () => {
+        setState({ desk: fixture([]) });
+        api.mockRejectedValueOnce(new Error('Disk busy'));
+        show();
+        write('Do not lose me');
+        expect(await screen.findByText('“Do not lose me” wasn’t added.')).toBeVisible();
+        click('Try again');
+        await screen.findByRole('checkbox', { name: /Do not lose me/ });
+        expect(getState().desk?.tasks).toHaveLength(1);
+        expect(screen.queryByText(/wasn’t added/)).toBeNull();
+    });
+
+    it('carries the quick line into the full form and asks before dropping it', () => {
+        setState({ desk: fixture([]) });
+        show();
+        fireEvent.change(line(), { target: { value: 'Plan the offsite' } });
+        change('When', 'tomorrow');
+        click('Add with details');
+        expect(screen.getByLabelText('Task')).toHaveValue('Plan the offsite');
+        expect(screen.getByLabelText('Work on')).toHaveValue(localDay(Date.now(), 1));
+        click('Back');
+        expect(screen.getByText('Discard your unsaved changes?')).toBeVisible();
+    });
+
+    it('sorts the list under day headings and never repeats them in the dates', () => {
+        const day = (n: number) => localDay(Date.now(), n);
+        setState({ desk: fixture([
+            named('a', 'Late one', { due_date: day(-1) }), named('b', 'Due one', { due_date: day(0) }),
+            named('c', 'Planned one', { due_date: null, planned_date: day(0) }),
+            named('d', 'Next one', { due_date: day(1) }), named('e', 'Loose one', { due_date: null }),
+        ]) });
+        show();
+        expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['Overdue', 'Today', 'Upcoming', 'No date']);
+        const dates = Array.from(document.querySelectorAll('.work-task-dates')).map(d => d.textContent);
+        expect(dates.slice(1)).toEqual(['Due today', '', 'Due tomorrow', '']);
+        expect(dates[0]).not.toMatch(/overdue/i);
+        expect(screen.queryByRole('button', { name: /Waiting|Completed/ })).toBeNull();
+    });
+
+    it('saves an edit only when there is one, also with Ctrl+Enter', async () => {
+        show();
+        click(/Review the brief/);
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+        change('Task', 'Review the deck');
+        expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+        fireEvent.keyDown(screen.getByLabelText('Task notes'), { key: 'Enter', ctrlKey: true });
+        await waitFor(() => expect(read()?.title).toBe('Review the deck'));
+    });
+
+    it('empties the search on the first Escape and closes on the second', () => {
+        show();
+        const search = screen.getByRole('searchbox');
+        search.focus();
+        fireEvent.change(search, { target: { value: 'brief' } });
+        fireEvent.keyDown(search, { key: 'Escape' });
+        expect(search).toHaveValue('');
+        expect(getState().request).not.toBeNull();
+        fireEvent.keyDown(search, { key: 'Escape' });
+        expect(getState().request).toBeNull();
+    });
+
+    it('turns a next step into a task in one save', async () => {
+        setState({ desk: { ...fixture([]), projects: [{ ...project, next_step: 'Confirm the date' }] }, request: { project: project.id } });
+        show();
+        click('Make it a task');
+        await screen.findByRole('checkbox', { name: /Confirm the date/ });
+        expect(getState().desk).toMatchObject({ revision: 2, projects: [{ next_step: '' }], tasks: [{ title: 'Confirm the date' }] });
+        expect(screen.queryByRole('button', { name: 'Make it a task' })).toBeNull();
+    });
+
+    const garden: WorkProject = { ...project, id: 'garden', name: 'Garden' };
+    const tax: WorkProject = { ...project, id: 'tax', name: 'Tax', links: [{ kind: 'document', id: 'w2', message_id: null }] };
+    const doc = { id: 'w2', filename: 'W2.pdf', filepath: 'C:/Tax/W2.pdf' } as Document;
+    const enter = (title: string) => {
+        fireEvent.change(line(), { target: { value: title } });
+        fireEvent.submit(line().closest('form')!);
+    };
+    const titles = () => getState().desk?.tasks?.map(item => item.title);
+
+    it('files a quick task where its writer chose, even while library files are being checked', async () => {
+        useChatStore.setState({ documents: [doc] });
+        setState({ desk: { ...fixture([{ ...named('t', 'File the return'), project_id: 'tax' }]), projects: [garden, tax] } });
+        show();
+        expect(screen.getByLabelText('Project')).toHaveValue('tax');
+        act(() => setState({ library: 'checking' }));
+        expect(screen.getByLabelText('Project')).toHaveValue('tax');
+        enter('Ask about the refund');
+        await waitFor(() => expect(titles()).toContain('Ask about the refund'));
+        expect(getState().desk?.tasks?.find(item => item.title === 'Ask about the refund')?.project_id).toBe('tax');
+        expect(getState().desk?.projects).toHaveLength(2);
+    });
+
+    it('waits for the first library check before it guesses a project, and keeps the words', () => {
+        useChatStore.setState({ documents: [doc] });
+        setState({ library: 'checking', desk: { ...fixture([]), projects: [tax] } });
+        show();
+        enter('Ask about the refund');
+        expect(api).not.toHaveBeenCalled();
+        expect(line()).toHaveValue('Ask about the refund');
+        expect(screen.queryByText('Tax')).toBeNull();
+        act(() => setState({ library: 'ready' }));
+        expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
+    });
+
+    it('says so when a save fails after its list has closed, and can still add the task', async () => {
+        const next = slowSaves();
+        show();
+        enter('Pay the deposit');
+        click('Projects');
+        await next(new ApiError('Down', 500, 'Down', null));
+        expect(await screen.findByRole('alert')).toHaveTextContent('“Pay the deposit” wasn’t added.');
+        click('Try again');
+        await next();
+        await waitFor(() => expect(titles()).toContain('Pay the deposit'));
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('keeps half-typed words through a chat refresh, a search and another tab', () => {
+        show();
+        fireEvent.change(line(), { target: { value: 'Call the pl' } });
+        line().focus();
+        act(() => setState({ sessionsReady: false }));
+        expect(line()).toHaveValue('Call the pl');
+        expect(line()).toHaveFocus();
+        expect(screen.queryByText('Review the brief')).toBeNull();
+        act(() => setState({ sessionsReady: true }));
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'brief' } });
+        expect(screen.queryByRole('textbox', { name: 'Add a task' })).toBeNull();
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+        expect(line()).toHaveValue('Call the pl');
+        click('Projects');
+        click('Tasks');
+        expect(line()).toHaveValue('Call the pl');
+    });
+
+    it('archives a project without undoing what another window wrote in it', async () => {
+        const theirs = { ...fixture(), revision: 5, projects: [{ ...project, notes: 'Written elsewhere', updated: 9 }] };
+        api.mockRejectedValueOnce(new ApiError('Conflict', 409, 'Stale', null)).mockResolvedValueOnce(theirs);
+        setState({ request: { project: project.id } });
+        show();
+        fireEvent.click(screen.getByRole('checkbox', { name: /Review the brief/ }));
+        click('More project actions');
+        click('Archive');
+        await waitFor(() => expect(getState().desk?.projects[0].archived).toBe(true));
+        expect(getState().desk?.projects[0].notes).toBe('Written elsewhere');
+        expect(read()?.status).toBe('done');
+    });
+
+    it('undoes one change on a double-click', async () => {
+        setState({ desk: fixture([named('a', 'One'), named('b', 'Two')]) });
+        show();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Complete “One”' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Complete “Two”' }));
+        await waitFor(() => expect(getState().desk?.tasks?.every(item => item.status === 'done')).toBe(true));
+        const undo = await screen.findByRole('button', { name: 'Undo' });
+        fireEvent.click(undo, { detail: 1 });
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }), { detail: 2 });
+        await screen.findByRole('checkbox', { name: /^Complete/ });
+        expect(getState().desk?.tasks?.filter(item => item.status === 'done')).toHaveLength(1);
+    });
+
+    it('shows a new task at the top of a long list', async () => {
+        setState({ request: { project: project.id }, desk: fixture(Array.from({ length: 9 }, (_, i) => named('n' + i, 'Task ' + i, { due_date: null }))) });
+        show();
+        enter('Right here');
+        const box = await screen.findByRole('checkbox', { name: 'Complete “Right here”' });
+        expect(box).toBe(screen.getAllByRole('checkbox')[0]);
+        expect(screen.getByRole('heading', { name: 'Added' })).toBeVisible();
+    });
+
+    it('does not mistake a tick for someone else editing the project', async () => {
+        const next = slowSaves();
+        setState({ request: { project: project.id } });
+        show();
+        fireEvent.click(screen.getByRole('checkbox', { name: /Review the brief/ }));
+        click('More project actions');
+        fireEvent.click(screen.getAllByRole('button', { name: 'Edit project' })[0]);
+        await next();
+        change('Next step', 'Ship it');
+        expect(screen.queryByRole('alert')).toBeNull();
+        click('Save project');
+        await next();
+        await waitFor(() => expect(getState().desk?.projects[0].next_step).toBe('Ship it'));
+        expect(read()?.status).toBe('done');
+    });
+
+    it('keeps the first completion date when a finished task is ticked straight back', async () => {
+        setState({ desk: fixture([named('a', 'Old win', { status: 'done', completed_at: 1234 })]) });
+        show();
+        click(/^Completed/);
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Reopen “Old win”' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Complete “Old win”' }));
+        await waitFor(() => expect(getState().desk?.revision).toBe(3));
+        expect(read()).toMatchObject({ status: 'done', completed_at: 1234 });
+    });
+
+    it('leaves a view chosen while the task was still saving', async () => {
+        const next = slowSaves();
+        setState({ desk: fixture([named('a', 'Done one', { status: 'done', completed_at: 5 }), named('b', 'Due one', { due_date: localDay(Date.now()) })]) });
+        show();
+        click(/^Completed/);
+        enter('Someday soon');
+        click(/^Today/);
+        await next();
+        expect(screen.getByRole('button', { name: /^Today/ })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('gives a task a new home when its project went away before the retry', async () => {
+        api.mockRejectedValueOnce(new ApiError('Down', 500, 'Down', null));
+        show();
+        enter('Keep me');
+        await screen.findByRole('alert');
+        act(() => setState({ desk: { ...fixture([]), projects: [{ ...project, archived: true }] } }));
+        click('Try again');
+        await waitFor(() => expect(titles()).toEqual(['Keep me']));
+        const [archived, made] = [project.id, getState().desk!.projects.find(p => p.name === 'My tasks')!.id];
+        expect(made).not.toBe(archived);
+        expect(read()?.project_id).toBe(made);
+    });
+
+    it('takes back the list a first task made, unless it holds something else', async () => {
+        setState({ desk: { ...fixture([]), projects: [] } });
+        show();
+        enter('Oops');
+        fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+        await waitFor(() => expect(getState().desk).toMatchObject({ projects: [], tasks: [] }));
+    });
+
+    it('says when a plan has slipped', () => {
+        setState({ desk: fixture([named('a', 'Slipped', { due_date: null, planned_date: localDay(Date.now(), -1) })]) });
+        show();
+        expect(document.querySelector('.work-task-dates')).toHaveTextContent('Planned · Yesterday');
+    });
+
+    const secret: WorkProject = { ...project, id: 'secret', name: 'Divorce', links: [{ kind: 'chat', id: 'p', message_id: null }] };
+    const privateChat = { id: 'p', private: true, document_ids: [] } as unknown as Session;
+    const down = () => new ApiError('Down', 500, 'Down', null);
+
+    it('names no project and saves nothing until the chat list says what is private', () => {
+        setState({ sessionsReady: false, desk: { ...fixture([{ ...named('s', 'Call lawyer'), project_id: 'secret' }]), projects: [garden, secret] } });
+        show();
+        expect(document.body).not.toHaveTextContent('Divorce');
+        enter('Buy seeds');
+        expect(api).not.toHaveBeenCalled();
+        expect(line()).toHaveValue('Buy seeds');
+        act(() => {
+            useChatStore.setState({ sessions: [privateChat] });
+            setState({ sessionsReady: true });
+        });
+        expect(document.body).not.toHaveTextContent('Divorce');
+        expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
+    });
+
+    it('starts a new list when the old My tasks holds a private chat', async () => {
+        useChatStore.setState({ sessions: [privateChat] });
+        setState({ desk: { ...fixture([]), projects: [{ ...secret, name: 'My tasks' }] } });
+        show();
+        enter('Buy seeds');
+        await screen.findByRole('checkbox', { name: 'Complete “Buy seeds”' });
+        expect(read()?.project_id).not.toBe('secret');
+    });
+
+    it('waits for the first library check even when another project is in sight', () => {
+        useChatStore.setState({ documents: [doc] });
+        setState({ library: 'checking', desk: { ...fixture([{ ...named('t', 'File the return'), project_id: 'tax' }]), projects: [{ ...garden, name: 'My tasks' }, tax] } });
+        show();
+        enter('Ask refund');
+        expect(api).not.toHaveBeenCalled();
+        act(() => setState({ library: 'ready' }));
+        expect(screen.getByLabelText('Project')).toHaveValue('tax');
+    });
+
+    it('does not bring back a failed add after its task turned up and was deleted', async () => {
+        api.mockRejectedValueOnce(down());
+        show();
+        enter('Pay rent');
+        await screen.findByRole('alert');
+        const lost = useQuickLine.getState().unsaved[0].task!;
+        act(() => setState({ desk: { ...fixture([lost]), revision: 2 } }));
+        expect(screen.queryByRole('alert')).toBeNull();
+        act(() => setState({ desk: { ...fixture([]), revision: 3 } }));
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('names a failed task from a private project only on its own page', async () => {
+        useChatStore.setState({ sessions: [privateChat] });
+        api.mockRejectedValueOnce(down());
+        setState({ desk: { ...fixture([]), projects: [garden, secret] }, request: { tab: 'projects' } });
+        show();
+        click(/Divorce/);
+        enter('Call lawyer');
+        expect(await screen.findByRole('alert')).toHaveTextContent('Call lawyer');
+        click('Back');
+        expect(await screen.findByRole('alert')).toHaveTextContent('A task in a private project wasn’t saved.');
+        expect(document.body).not.toHaveTextContent('Call lawyer');
+    });
+
+    it('makes one task and no complaint when Make it a task is double-clicked', async () => {
+        setState({ desk: { ...fixture([]), projects: [{ ...project, next_step: 'Confirm the date' }] }, request: { project: project.id } });
+        show();
+        const make = screen.getByRole('button', { name: 'Make it a task' });
+        fireEvent.click(make);
+        fireEvent.click(make);
+        await screen.findByRole('checkbox', { name: /Confirm the date/ });
+        expect(titles()).toEqual(['Confirm the date']);
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('says nothing when a failed tick was already taken back', async () => {
+        const next = slowSaves();
+        setState({ desk: fixture([named('a', 'One')]) });
+        show();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Complete “One”' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Reopen “One”' }));
+        await next(down());
+        await act(async () => { await new Promise(done => setTimeout(done, 400)); });
+        expect(read()?.status).toBe('open');
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('goes back to the first page to show a new task', async () => {
+        setState({ request: { project: project.id }, desk: fixture(Array.from({ length: 9 }, (_, i) => named('n' + i, 'Task ' + i, { due_date: null }))) });
+        show();
+        fireEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]);
+        expect(screen.queryByRole('checkbox', { name: 'Complete “Task 0”' })).toBeNull();
+        enter('Right here');
+        await waitFor(() => expect(screen.getAllByRole('checkbox')[0]).toHaveAccessibleName('Complete “Right here”'));
+    });
+
+    it('never saves a follow-up over a newer one from another window', async () => {
+        const watch = { kind: 'project' as const, id: project.id, seen: '', due: Date.now() + 9e8, paused: false, shelved: false, note: 'Mine' };
+        const theirs = { ...fixture(), revision: 5, watches: [{ ...watch, note: 'Theirs' }] };
+        api.mockRejectedValueOnce(new ApiError('Conflict', 409, 'Stale', null)).mockResolvedValueOnce(theirs);
+        const base = { ...fixture(), watches: [watch] };
+        setState({ desk: base });
+        const { save } = getState();
+        const tick = save(d => ({ ...d, tasks: d.tasks!.map(item => ({ ...item, updated: 9 })) }), 'task');
+        setState({ request: { tab: 'watching' } });
+        show();
+        fireEvent.click(document.querySelector<HTMLElement>('.work-row .work-main')!);
+        fireEvent.change(document.querySelector('.work-fields textarea, .work-fields input:not([type])')!, { target: { value: 'My version' } });
+        fireEvent.submit(document.querySelector('.work-fields')!.closest('form')!);
+        await act(async () => { await tick; });
+        await waitFor(() => expect(getState().desk?.watches[0].note).toBe('Theirs'));
+    });
+
+    it('leaves a deleted project without taking My work down', async () => {
+        setState({ request: { tab: 'archive' }, desk: { ...fixture(), projects: [{ ...project, archived: true }] } });
+        show();
+        click(/^Launch/);
+        click('Delete project');
+        click('Delete project');
+        await waitFor(() => expect(getState().desk?.projects).toEqual([]));
+        expect(screen.getByRole('dialog')).toBeVisible();
+    });
+
+    it('stays open when another window deletes the project on screen', () => {
+        setState({ request: { project: project.id } });
+        show();
+        act(() => setState({ desk: { ...fixture([]), revision: 9, projects: [] } }));
+        expect(screen.getByRole('dialog')).toBeVisible();
+    });
+
+    it('waits for a project made since the last check instead of guessing another', () => {
+        useChatStore.setState({ documents: [doc] });
+        useQuickLine.setState({ known: ['garden'] });
+        setState({ library: 'checking', desk: { ...fixture([{ ...named('t', 'File the return'), project_id: 'tax' }]), projects: [garden, tax] } });
+        show();
+        enter('Ask refund');
+        expect(api).not.toHaveBeenCalled();
+        expect(line()).toHaveValue('Ask refund');
+        act(() => setState({ library: 'ready' }));
+        expect(screen.getByLabelText('Project')).toHaveValue('tax');
+    });
+
+    it('keeps the keyboard on its row when a slow add lands', async () => {
+        const next = slowSaves();
+        setState({ request: { project: project.id }, desk: fixture(Array.from({ length: 9 }, (_, i) => named('n' + i, 'Task ' + i, { due_date: null }))) });
+        show();
+        enter('Right here');
+        fireEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]);
+        expect(document.activeElement).toHaveAttribute('data-task');
+        await next();
+        await waitFor(() => expect(titles()).toContain('Right here'));
+        await screen.findByRole('button', { name: 'Undo' });
+        expect(document.activeElement).toHaveAttribute('data-task');
+    });
+
+    it('asks before putting away a follow-up that another window just changed', async () => {
+        const watch = { kind: 'project' as const, id: project.id, seen: '', due: Date.now() + 9e8, paused: false, shelved: false, note: 'Mine' };
+        setState({ request: { project: project.id }, desk: { ...fixture(), watches: [watch] } });
+        show();
+        click('More project actions');
+        click('Put away until…');
+        act(() => setState({ desk: { ...fixture(), revision: 5, watches: [{ ...watch, note: 'Theirs' }] } }));
+        fireEvent.submit(document.querySelector('.work-fields')!.closest('form')!);
+        await act(async () => {});
+        expect(getState().desk?.watches[0].note).toBe('Theirs');
+        expect(screen.getByRole('alert')).toBeVisible();
+    });
+
+    it('gives the keyboard a place when a new task pushes its row to the next page', async () => {
+        const next = slowSaves();
+        setState({ request: { project: project.id }, desk: fixture(Array.from({ length: 9 }, (_, i) => named('n' + i, 'Task ' + i, { due_date: null }))) });
+        show();
+        enter('Right here');
+        screen.getAllByRole('checkbox')[5].focus();
+        await next();
+        await screen.findByRole('button', { name: 'Undo' });
+        expect(line()).toHaveFocus();
+    });
+
+    it('keeps a private task unnamed after another window deletes its project', async () => {
+        useChatStore.setState({ sessions: [privateChat] });
+        setState({ desk: { ...fixture([]), projects: [garden, secret] } });
+        useQuickLine.setState({ unsaved: [] });
+        show();
+        api.mockRejectedValueOnce(down());
+        await act(async () => { await addTask(named('x', 'Call lawyer', { project_id: 'secret' }), 'My tasks', workSources([privateChat], [], [], [garden, secret])); });
+        expect(screen.getByRole('alert')).toHaveTextContent('A task in a private project wasn’t saved.');
+        act(() => setState({ desk: { ...fixture([]), revision: 9, projects: [garden] } }));
+        expect(screen.getByRole('alert')).toBeVisible();
+        expect(document.body).not.toHaveTextContent('Call lawyer');
     });
 });

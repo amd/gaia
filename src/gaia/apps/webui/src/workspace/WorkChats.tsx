@@ -8,6 +8,7 @@ import { findWorkChats } from '../stores/workStore';
 import type { WorkChatHits } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { useDesk } from './deskContext';
+import { Blank } from './ProjectStart';
 import { SourceInfo, WatchButton, WorkList, matchTerms, sourceAction, when } from './WorkParts';
 import { chatActivity, chatFileLabel, chatRevision, chatTag, type Sources } from './workModel';
 
@@ -83,23 +84,23 @@ export function WorkChats() {
     return <>
         <div className="work-editor-head">
             <h2>{t('work.tab.chats')}</h2>
-            <div className="work-actions">
+            {index.chats.size > 0 && <div className="work-actions">
                 {(['all', 'drafts', 'input', 'unread'] as const).map((key) =>
                     <button key={key} type="button" className="work-secondary" aria-pressed={key === filter}
                         onClick={() => setFilter(key)}>{t(`work.filter.${key}`)}</button>)}
-            </div>
+            </div>}
         </div>
-        <p className="work-hint">{t('work.chatHelp')}</p>
+        {index.chats.size > 0 && <p className="work-hint">{t('work.chatHelp')}</p>}
         {failed && <p role="alert">{t('work.searchFailed')}</p>}
         {loading && <p role="status" className="work-caption"><Search size={14} />{t('work.loading')}</p>}
         {truncated && <p className="work-hint">{t('work.narrow')}</p>}
         {(!loading || rows.length > 0) && <WorkList items={rows} pending={loading}
-            rowId={r => 'chat:' + r.chat.id} filter={filter} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
+            rowId={r => 'chat:' + r.chat.id} filter={filter} key={query + filter} empty={!query && !index.chats.size ? <Blank print="conversation">{t('work.noChats')}</Blank> : undefined}>
             {({ chat, input, draft, detail, jumpTo, at }) => {
                 const link = { id: chat.id, kind: 'chat', message_id: null } as const;
                 return <div key={chat.id} className="work-row">
                     <button className="work-main" title={chat.title} onClick={() => openChat({ ...link, ...jumpTo })}>
-                        <SourceInfo link={link} detail={detail || when(at, t)} query={query} />
+                        <SourceInfo link={link} detail={detail || when(at, t, index.repeatedTitles.has(chat.id))} query={query} />
                         {input ? <span className="work-changed">{t('work.reason.input')}</span>
                             : draft ? <FilePenLine size={16} aria-label={t('work.reason.draft')} />
                                 : chat.unread && <span className="work-dot" role="img" aria-label={t('work.filter.unread')} />}

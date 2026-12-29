@@ -87,7 +87,7 @@ export function WorkSearch() {
             <WorkList items={chats.rows} pending={chats.loading} rowId={r => 'chat:' + r.chat.id} page={4}>
                 {({ chat, detail, jumpTo }) => <LinkedRow key={chat.id} query={query} jumpTo={jumpTo}
                     link={{ kind: 'chat', id: chat.id, message_id: null }}
-                    detail={detail || when(chat.updated_at, t)} canAdd />}
+                    detail={detail || when(chat.updated_at, t, index.repeatedTitles.has(chat.id))} canAdd />}
             </WorkList>
         </Results>}
         {chats.failed && <p role="alert">{t('work.searchFailed')}</p>}

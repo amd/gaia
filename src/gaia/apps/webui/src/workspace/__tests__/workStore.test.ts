@@ -113,6 +113,40 @@ describe('edits shared by windows', () => {
         expect(getState().desk).toEqual({ ...latest, revision: 3, choices: ['invoice'] });
     });
 
+    it('puts one task change on top of what another window saved', async () => {
+        const latest = { ...blank(), projects: [original], revision: 2 };
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce(latest)
+            .mockImplementationOnce((_method, _path, body) => accept(body));
+        expect(await getState().save(add('invoice'), 'task')).toBe(true);
+        expect(getState()).toMatchObject({ problem: null, desk: { ...latest, revision: 3, choices: ['invoice'] } });
+        expect(api).toHaveBeenCalledTimes(3);
+    });
+
+    it('stops after one more try and asks for a reload when the other window keeps saving', async () => {
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce({ ...blank(), revision: 2 }).mockRejectedValueOnce(reject(409));
+        expect(await getState().save(add('invoice'), 'task')).toBe(false);
+        expect(getState().problem).toBe('conflict');
+        expect(api).toHaveBeenCalledTimes(3);
+    });
+
+    it('leaves the task itself to say it was not saved, unless the reason needs more words', async () => {
+        api.mockRejectedValueOnce(reject(500));
+        expect(await getState().save(add('invoice'), 'task')).toBe(false);
+        expect(getState().problem).toBeNull();
+        api.mockRejectedValueOnce(reject(413));
+        expect(await getState().save(add('invoice'), 'task')).toBe(false);
+        expect(getState().problem).toBe('full');
+    });
+
+    it('never replaces a task another window has changed', async () => {
+        const edited = () => { throw new Error('Task changed'); };
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce({ ...blank(), revision: 2 });
+        let calls = 0;
+        expect(await getState().save((d) => calls++ ? edited() : add('invoice')(d), 'task')).toBe(false);
+        expect(api).toHaveBeenCalledTimes(2);
+        expect(getState().desk?.revision).toBe(2);
+    });
+
     it.each([[413, 'full'], [422, 'invalid'], [500, 'save']] as const)('surfaces a %i response', async (status, problem) => {
         api.mockRejectedValueOnce(reject(status));
         expect(await getState().save(add('invoice'))).toBe(false);

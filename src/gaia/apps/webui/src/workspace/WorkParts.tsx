@@ -10,6 +10,7 @@ import type { WorkLink } from '../types/api.gen';
 import { useT } from '../i18n/useT';
 import { dateLocale, type Translate } from '../i18n/translator';
 import { useDesk } from './deskContext';
+import { localDay } from './taskModel';
 import { chatFileLabel, chatTag, distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, type Print, type Source, type Sources } from './workModel';
 import { WorkPrint } from './WorkPrint';
 
@@ -36,13 +37,24 @@ export function matches(query: string, ...fields: (string | undefined)[]) {
     return matchTerms(query)(...fields);
 }
 
-export function when(value: string | number | null, t: Translate) {
+/** A date the way a person would say it. `exact` keeps the time of day where
+ * two rows can otherwise read the same. */
+export function when(value: string | number | null, t: Translate, exact = false) {
     if (!value) return '';
     const time = typeof value === 'number' ? value : stamp(value);
     if (!time) return '';
     const date = new Date(time);
     if (Number.isNaN(date.valueOf())) return '';
-    return date.toLocaleString(dateLocale(t), { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const now = new Date();
+    const day = localDay(time);
+    const near = day === localDay(now.valueOf()) ? t.bare('work.task.today')
+        : day === localDay(now.valueOf(), -1) ? t.bare('work.when.yesterday')
+        : day === localDay(now.valueOf(), 1) ? t.bare('work.task.tomorrow') : undefined;
+    const label = near ?? date.toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric',
+        year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+    // A chosen day is stored as its midnight. Nobody picked twelve o'clock.
+    if (date.getHours() + date.getMinutes() === 0 || (!near && !exact)) return label;
+    return t.bare('work.when.at', { day: label, time: date.toLocaleTimeString(dateLocale(t), { hour: 'numeric', minute: '2-digit' }) });
 }
 
 export function FileStack({ group, count, tip, date }: {
@@ -64,8 +76,10 @@ export function FileStack({ group, count, tip, date }: {
     </div>;
 }
 
-export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, pending, initialRow = 0 }: {
+export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, pending, initialRow = 0, newest }: {
     initialRow?: number;
+    /** A row just put first. The list goes back to its first page to show it. */
+    newest?: string;
     rowId?: (item: T) => string; filter?: string; pending?: boolean;
     items: T[]; children: (item: T, i: number) => ReactNode; page?: number; empty?: ReactNode;
 }) {
@@ -97,6 +111,10 @@ export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, 
         row.classList.add('work-bookmark');
         target.addEventListener('blur', () => row.classList.remove('work-bookmark'), { once: true });
     }, [anchor, start, returnTo]);
+    useLayoutEffect(() => {
+        // Never take away the row someone has moved on to.
+        if (newest && !list.current?.contains(document.activeElement)) go(0);
+    }, [newest]);
     const paging = useRef(false);
     // Focus when the new rows mount. A deferred frame can steal focus
     // from the next action and send Enter to a different revision.
@@ -137,7 +155,7 @@ export function SourceInfo({ link, detail, query, showFile = true }: {
     const repeated = link.kind === 'chat' && index.repeatedTitles.has(link.id);
     const clue = repeated && showFile && link.message_id == null ? chatFileLabel(link.id, index) : undefined;
     const tag = repeated ? chatTag(link.id, index) : undefined;
-    const time = repeated ? when(index.chats.get(link.id)?.updated_at ?? null, t) : '';
+    const time = repeated ? when(index.chats.get(link.id)?.updated_at ?? null, t, true) : '';
     const folder = doc && (index.folders.get(link.id) || folderOf(doc.filepath));
     const hint = doc && detail && !query ? [detail, folder].filter(Boolean).join(' · ') :
         detail || (doc ? folder :
@@ -229,7 +247,7 @@ export function Forward({ title, detail, go, query }: { title: string; detail?: 
     return (
         <button type="button" className="work-main work-forward" onClick={go}>
             <span className="work-row-text"><bdi>{workHit(title, query)}</bdi>{detail && <small><bdi>{workHit(detail, query)}</bdi></small>}</span>
-            <ChevronRight size={17} className="work-back" />
+            <ChevronRight size={17} />
         </button>
     );
 }

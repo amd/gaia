@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { visibleName } from '../utils/calendarApproval.core';
-import { useMemo, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowUpRight, CalendarClock, Check, ChevronDown, ChevronRight, Files, FolderPlus, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Archive, ArchiveRestore, ArrowUpRight, CalendarClock, Check, ChevronDown, ChevronRight, Files, FolderPlus, ListPlus, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { MoreMenu } from '../components/MoreMenu';
 import { useT } from '../i18n/useT';
 import type { WorkLink, WorkProject } from '../types/api.gen';
@@ -11,10 +11,11 @@ import { useDesk, type Page } from './deskContext';
 import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups';
 import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
 import { Tasks, TaskProgress } from './Tasks';
-import { tasksByProject } from './taskModel';
+import { captureTask, newTask, tasksByProject } from './taskModel';
+import { notSaved, useQuickLine } from './quickLine';
 import { WorkPrint } from './WorkPrint';
-import { Pocket, ProjectStart } from './ProjectStart';
-import { chatFileLabel, chatTag, linkKey, searchableProject, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
+import { Blank, Pocket, ProjectStart } from './ProjectStart';
+import { chatFileLabel, chatTag, editProject, linkKey, sameProject, searchableProject, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
 import { Creations } from './Creations';
 import { ChooseAnswer, useCollectedAnswers } from './Exchanges';
 
@@ -50,13 +51,13 @@ export function Projects({ archived = false }: { archived?: boolean }) {
                 <strong>{t('work.groupTitle')}</strong>
                 <small>{t.plural('work.chatCount', proposal.count)} · <bdi>{index.docs.get(proposal.id)?.filename}</bdi></small>
             </span>
-            <span className="work-detail-link">{t('work.reviewGroup')}<ChevronRight size={14} className="work-back" /></span>
+            <span className="work-detail-link">{t('work.reviewGroup')}<ChevronRight size={14} /></span>
         </button>}
         {!archived && !!away.size && <Forward title={t('work.away')} detail={t('work.awayHelp')}
             go={() => navigate({ view: 'list', tab: 'watching' })} />}
         <div className="work-folders">
             <WorkList items={projects} rowId={p => 'project:' + p.id} key={query} page={18} empty={query ? undefined :
-                archived ? t('work.archiveEmpty') : <>{t('work.projectsEmpty')}</>}>
+                archived ? <Blank print="collection">{t('work.archiveEmpty')}</Blank> : <>{t('work.projectsEmpty')}</>}>
                 {(p) => <button key={p.id} className="work-folder" data-tone={tone(p.id)}
                     onClick={() => navigate({ view: 'project', id: p.id })}>
                     <span className="work-insert"><WorkPrint name={topic(p.name)} title={p.name} /></span>
@@ -73,11 +74,13 @@ export function Projects({ archived = false }: { archived?: boolean }) {
 
 export function ProjectBook({ id }: { id: string }) {
     const t = useT();
-    const { index, desk, navigate, now, save, saving, returnTo } = useDesk();
+    const { index, desk, navigate, now, save, saving, returnTo, notice } = useDesk();
     const p = index.projects.get(id);
     const { excerpts, loaded, error, retry } = useCollectedAnswers(p?.links ?? []);
     const [deleting, setDeleting] = useState(false);
     const [files, setFiles] = useState(!!returnTo?.creation);
+    const book = useRef<HTMLDivElement>(null);
+    const promoting = useRef(false);
     const source = { kind: 'project', id } as const;
     const watch = desk.watches.find((w) => w.kind === 'project' && w.id === id);
     const state = watch && watchState(watch, index, now);
@@ -85,26 +88,48 @@ export function ProjectBook({ id }: { id: string }) {
     const wholeChats = p.links.filter((l) => l.kind === 'chat' && !l.message_id).map((l) => l.id);
     const exchanges = p.links.filter((l) => l.kind === 'chat' && l.message_id !== null);
     const archive = async () => {
-        if (await save((d) => withProject(d, { ...p, archived: !p.archived, updated: Date.now() }, index))) {
+        if (await save((d) => editProject(d, id, () => ({ archived: !p.archived }), index))) {
             navigate({ view: 'list', tab: p.archived ? 'projects' : 'archive' });
         }
+    };
+    /** The step moves. Its text leaves the memo only in the save that adds the task. */
+    const promote = async () => {
+        if (promoting.current) return;
+        promoting.current = true;
+        const step = p.next_step.trim();
+        const title = Array.from(step).slice(0, 240).join('');
+        const task = { ...newTask(title, id, null), notes: title === step ? '' : step };
+        const saved = await save(d => {
+            const now = d.projects.find(item => item.id === id);
+            if (now?.next_step !== p.next_step) throw new Error('Next step changed');
+            const next = captureTask(d, task);
+            return { ...next, projects: next.projects.map(item => item.id === id ? { ...item, next_step: '' } : item) };
+        }, 'task');
+        promoting.current = false;
+        if (saved) notice(t('work.task.stepAdded'));
+        else notSaved({ id: task.id, title, project_id: id });
+        requestAnimationFrame(() => {
+            if (document.activeElement === document.body) book.current?.querySelector<HTMLElement>('.work-quick input')?.focus({ preventScroll: true });
+        });
     };
     const remove = async () => {
         if (await save((d) => withWatch({
             ...d, projects: d.projects.filter((item) => item.id !== id),
             tasks: d.tasks?.filter(item => item.project_id !== id),
         }, source))) {
+            // Its tasks are gone, and so is any that never saved.
+            useQuickLine.setState(({ unsaved }) => ({ unsaved: unsaved.filter(item => item.project_id !== id) }));
             navigate({ view: 'list', tab: 'archive' });
         }
     };
     return <>
-        <div className="work-book" data-tone={tone(id)}>
+        <div ref={book} className="work-book" data-tone={tone(id)}>
             <div className="work-jacket">
                 <div className="work-book-print"><WorkPrint name={topic(p.name)} title={p.name} /></div>
             </div>
             <section>
                 <div className="work-caption"><ProjectSummary project={p} /></div>
-                <h2 dir="auto">{p.name}</h2>
+                <h2><bdi>{p.name}</bdi></h2>
                 <div className="work-actions">
                     {p.archived ? (
                         <button type="button" className="work-primary" onClick={archive} disabled={saving}>
@@ -146,12 +171,17 @@ export function ProjectBook({ id }: { id: string }) {
         <Tasks project={p} />
         <div className="work-spread work-pages-open">
             <section>
-                <div className="work-memo">
+                {p.next_step && <div className="work-memo">
                     <h3>{t('work.nextStep')}</h3>
-                    <p className="work-note" dir="auto">{p.next_step || t('work.noStep')}</p>
-                </div>
-                <h3>{t('work.notes')}</h3>
-                <p className="work-note" dir="auto">{p.notes || t('work.noNotes')}</p>
+                    <p className="work-note"><bdi>{p.next_step}</bdi></p>
+                    {!p.archived && <button type="button" className="work-memo-task" disabled={saving} onClick={() => void promote()}>
+                        <ListPlus size={15} />{t('work.task.fromStep')}
+                    </button>}
+                </div>}
+                {p.notes && <>
+                    <h3>{t('work.notes')}</h3>
+                    <p className="work-note"><bdi>{p.notes}</bdi></p>
+                </>}
                 <div className="work-signature">
                     <small>{t('work.updated')} · {when(p.updated, t)}</small>
                     {!p.archived && <button type="button" onClick={() => navigate({ view: 'edit', id })}>
@@ -194,7 +224,7 @@ export function ChooseProject({ link }: { link: WorkLink }) {
     const choose = async (p: WorkProject) => {
         if (verifying && !linked(p)) return;
         if (linked(p) ||
-            await save((d) => withProject(d, { ...p, links: [...p.links, link], updated: Date.now() }, index))) {
+            await save((d) => editProject(d, p.id, now => linked(now) ? {} : { links: [...now.links, link] }, index))) {
             navigate({ view: 'project', id: p.id }, true);
         }
     };
@@ -234,8 +264,8 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
     const [picker, setPicker] = useState<string>();
     const { excerpts, error, retry } = useCollectedAnswers(form.links);
     const [query, setQuery] = useState('');
-    const [confirmed, setConfirmed] = useState<number>();
-    const stale = existing && existing.updated !== start.updated && confirmed !== existing.updated;
+    const [confirmed, setConfirmed] = useState<WorkProject>();
+    const stale = existing && !sameProject(existing, start) && !(confirmed && sameProject(existing, confirmed));
     const sources = useMemo(() => sourceChoices(index, form.links), [index, form.links]);
     // Preserve existing links so an unavailable item never prevents editing
     // the notes. A newly selected file must still exist when first linked.
@@ -261,7 +291,11 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
     const submit = async () => {
         if (!form.name.trim() || saving || stale || blocked) return;
         const saved = { ...form, name: form.name.trim(), updated: Date.now() };
-        if (await save((d) => withProject(d, saved, index))) navigate({ view: 'project', id: form.id }, true);
+        if (await save((d) => {
+            const now = d.projects.find((p) => p.id === saved.id);
+            if (existing && (!now || !sameProject(now, existing))) throw new Error('Project changed');
+            return withProject(d, saved, index);
+        })) navigate({ view: 'project', id: form.id }, true);
     };
     return <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <div className="work-editor-head">
@@ -279,7 +313,7 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
         {stale && <div role="alert" className="work-status">
             <div><strong>{t('work.newVersion')}</strong><p>{existing.name} · {existing.next_step}</p>
                 <p className="work-note">{existing.notes}</p></div>
-            <button type="button" className="work-secondary" onClick={() => setConfirmed(existing.updated)}>
+            <button type="button" className="work-secondary" onClick={() => setConfirmed(existing)}>
                 {t('work.useEdits')}
             </button>
         </div>}

@@ -202,6 +202,9 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
             return t('work.today.permission');
         }
         if (reasons.includes('input')) return t('work.today.input');
+        // Three different reasons need one plain heading. Each card says its own.
+        const kinds = new Set(reasons);
+        if (kinds.size > 1 && ['due', 'changed', 'task'].some(r => kinds.has(r as typeof reasons[number]))) return t('work.today.mixed');
         if (reasons.includes('due')) return t('work.today.due');
         if (reasons.includes('changed')) return t('work.today.changed');
         if (reasons.includes('task')) return t('work.today.task');

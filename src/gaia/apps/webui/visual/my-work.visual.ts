@@ -1,0 +1,190 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+/** My work tasks in a real browser: quick, slow, refused, crowded and by keyboard. */
+
+import { expect, test, type Page } from '@playwright/test';
+
+import { mockApi, NOW, useLocale, useTheme } from './fixtures';
+import { calendarDay, emptyDesk, fullDesk, withWork, type WorkScene } from './work-scenes';
+
+const later = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms); });
+
+async function tasks(page: Page, scene: WorkScene = {}, theme: 'light' | 'dark' = 'light') {
+    await page.clock.setFixedTime(NOW);
+    await mockApi(page);
+    await useLocale(page, 'en');
+    await useTheme(page, theme);
+    const state = await withWork(page, scene);
+    await page.goto('/');
+    await page.locator('.new-chat .composer-input').waitFor();
+    await page.locator('[data-destination="my-work"]').click();
+    await page.locator('.work-tabs button').nth(1).click();
+    const panel = page.locator('.work-panel');
+    await expect(panel.getByRole('textbox', { name: 'Add a task' })).toBeVisible();
+    return { state, panel, line: panel.getByRole('textbox', { name: 'Add a task' }) };
+}
+
+test('three quick ticks on a slow disk all stay ticked', async ({ page }) => {
+    const { state, panel } = await tasks(page, { onSave: async () => { await later(500); } });
+    for (const title of ['Send beta invites', 'Draft the press release', 'Measure the pantry']) {
+        const box = panel.getByRole('checkbox', { name: `Complete “${title}”` });
+        await box.click();
+        // The tick shows at once, long before the save lands.
+        await expect(panel.getByRole('checkbox', { name: new RegExp(`“${title}”`) })).toBeChecked({ timeout: 250 });
+    }
+    await expect.poll(() => state.desk.tasks!.filter((t) => t.status === 'done').length, { timeout: 8000 }).toBe(4);
+});
+
+test('five tasks typed in a row all arrive, in one new list', async ({ page }) => {
+    const { state, panel, line } = await tasks(page, { desk: emptyDesk(), onSave: async () => { await later(300); } });
+    const words = ['Water the ferns', 'Return the drill', 'Call mum', 'Book the dentist', 'Find the passport'];
+    for (const word of words) {
+        await page.keyboard.type(word);
+        await page.keyboard.press('Enter');
+        await expect(line).toHaveValue('');
+        await expect(line).toBeFocused();
+    }
+    await expect.poll(() => state.desk.tasks!.map((t) => t.title).sort(), { timeout: 8000 }).toEqual([...words].sort());
+    expect(state.desk.projects.map((p) => p.name)).toEqual(['My tasks']);
+    for (const word of words) await expect(panel.getByRole('checkbox', { name: `Complete “${word}”` })).toBeVisible();
+});
+
+test('a refused task is kept and Try again saves it once', async ({ page }) => {
+    let refuse = true;
+    const { state, panel, line } = await tasks(page, { onSave: async () => refuse ? { status: 500 } : undefined });
+    await line.fill('Pay the deposit');
+    await line.press('Enter');
+    const alert = panel.getByRole('alert').filter({ hasText: 'Pay the deposit' });
+    await expect(alert).toBeVisible();
+    refuse = false;
+    await alert.getByRole('button').first().click();
+    await expect(alert).toHaveCount(0);
+    expect(state.desk.tasks!.filter((t) => t.title === 'Pay the deposit')).toHaveLength(1);
+});
+
+test('a tick that cannot be saved goes back and says which task', async ({ page }) => {
+    const { panel } = await tasks(page, { onSave: async () => ({ status: 500 }) });
+    await panel.getByRole('checkbox', { name: 'Complete “Measure the pantry”' }).click();
+    await expect(panel.getByRole('alert').filter({ hasText: 'Measure the pantry' })).toBeVisible();
+    await expect(panel.getByRole('checkbox', { name: 'Complete “Measure the pantry”' })).not.toBeChecked();
+});
+
+test('a task added while another window saves keeps both changes', async ({ page }) => {
+    let clash = true;
+    const { state, line } = await tasks(page, {
+        onSave: async (_body, desk) => {
+            if (!clash) return;
+            clash = false;
+            desk.projects[0].next_step = 'Changed in another window';
+            desk.revision++;
+        },
+    });
+    await line.fill('Order the cake');
+    await line.press('Enter');
+    await expect.poll(() => state.desk.tasks!.some((t) => t.title === 'Order the cake'), { timeout: 8000 }).toBe(true);
+    expect(state.desk.projects[0].next_step).toBe('Changed in another window');
+});
+
+test('a list can be added to, ticked and undone without a mouse', async ({ page }) => {
+    const { state, panel, line } = await tasks(page);
+    await line.focus();
+    await page.keyboard.type('Buy stamps');
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('combobox', { name: 'When' })).toBeFocused();
+    await page.keyboard.press('T');
+    await line.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => state.desk.tasks!.find((t) => t.title === 'Buy stamps')?.planned_date).toBe(calendarDay(0));
+    await panel.getByRole('checkbox', { name: 'Complete “Buy stamps”' }).focus();
+    await page.keyboard.press('Space');
+    await expect.poll(() => state.desk.tasks!.find((t) => t.title === 'Buy stamps')?.status).toBe('done');
+    // Focus never falls back to the page.
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.work-panel'))).toBe(true);
+    await panel.getByRole('button', { name: 'Undo' }).press('Enter');
+    await expect.poll(() => state.desk.tasks!.find((t) => t.title === 'Buy stamps')?.status).toBe('open');
+});
+
+test('a task refused after I moved on is still offered back, with the keyboard kept in place', async ({ page }) => {
+    let refuse = true;
+    const { state, panel, line } = await tasks(page, { onSave: async () => { await later(400); return refuse ? { status: 500 } : undefined; } });
+    await line.fill('Pay the deposit');
+    await line.press('Enter');
+    await panel.locator('.work-tabs button').first().click();
+    const alert = panel.getByRole('alert').filter({ hasText: 'Pay the deposit' });
+    await expect(alert).toBeVisible();
+    refuse = false;
+    await alert.getByRole('button', { name: 'Try again' }).focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => state.desk.tasks!.filter((t) => t.title === 'Pay the deposit').length).toBe(1);
+    await expect(alert).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.work-panel'))).toBe(true);
+});
+
+test('a double-click on Undo takes back one tick', async ({ page }) => {
+    const { state, panel } = await tasks(page);
+    const done = () => state.desk.tasks!.filter((t) => t.status === 'done').length;
+    for (const title of ['Send beta invites', 'Measure the pantry']) await panel.getByRole('checkbox', { name: `Complete “${title}”` }).click();
+    await expect.poll(done).toBe(3);
+    await expect(panel.locator('.work-task-undo [role=status]')).toContainText('Measure the pantry');
+    await panel.getByRole('button', { name: 'Undo' }).dblclick();
+    await expect.poll(done).toBe(2);
+    await later(600);
+    expect(done()).toBe(2);
+});
+
+test('half a task survives a look at another tab', async ({ page }) => {
+    const { panel, line } = await tasks(page);
+    await line.pressSequentially('Call the pl');
+    await panel.locator('.work-tabs button').first().click();
+    await panel.locator('.work-tabs button').nth(1).click();
+    await expect(line).toHaveValue('Call the pl');
+});
+
+test('a new task appears at the top of a crowded project', async ({ page }) => {
+    const desk = fullDesk();
+    const [first] = desk.tasks!;
+    desk.tasks = Array.from({ length: 14 }, (_, i) => ({ ...first, id: `d0000000-0000-4000-8000-${String(i).padStart(12, '0')}`, title: `Task ${i + 1}` }));
+    const { panel } = await tasks(page, { desk });
+    await panel.locator('.work-tabs button').first().click();
+    await panel.locator('.work-folder').first().click();
+    await panel.getByRole('textbox', { name: 'Add a task' }).fill('Right here');
+    await page.keyboard.press('Enter');
+    await expect(panel.locator('.work-task-row').first()).toContainText('Right here');
+    await expect(panel.locator('.work-task-row').first()).toBeInViewport();
+    if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/added-on-top.png` });
+});
+
+test('Escape clears the search before it closes My work', async ({ page }) => {
+    const { panel } = await tasks(page);
+    const search = panel.getByRole('searchbox');
+    await search.fill('beta');
+    await search.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(panel).toBeVisible();
+    await search.press('Escape');
+    await expect(panel).toHaveCount(0);
+});
+
+for (const [name, width, height, scheme] of [
+    ['a short window', 1280, 560, 'light'], ['a phone', 390, 780, 'light'], ['dark', 1280, 800, 'dark'],
+] as const) {
+    test(`sixty tasks stay readable in ${name}`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height });
+        const desk = fullDesk();
+        const [first] = desk.tasks!;
+        desk.tasks = Array.from({ length: 60 }, (_, i) => ({
+            ...first, id: `d0000000-0000-4000-8000-${String(i).padStart(12, '0')}`, title: `Task ${i + 1}`,
+            due_date: null, planned_date: i % 4 === 3 ? null : calendarDay((i % 4) - 1),
+        }));
+        const { panel, line } = await tasks(page, { desk }, scheme);
+        await page.setViewportSize({ width, height });
+        await expect(line).toBeInViewport();
+        await expect(panel.locator('.work-task-row').first()).toBeInViewport();
+        // Nothing scrolls sideways, whatever the width.
+        expect(await panel.evaluate((el) => [el, ...el.querySelectorAll('.work-body')]
+            .every((box) => box.scrollWidth <= box.clientWidth + 1))).toBe(true);
+        if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/sixty-${name.replace(/ /g, '-')}.png` });
+        await panel.locator('.work-body').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+        if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/sixty-${name.replace(/ /g, '-')}-end.png` });
+    });
+}

@@ -193,7 +193,6 @@
     background: var(--bg-hover);
     color: var(--text-primary);
 }
-.composer-next:dir(rtl) button:first-child svg { transform: scaleX(-1); }
 @media (prefers-reduced-motion: no-preference) {
     .composer-next { animation: composer-offer var(--duration-fast) var(--ease); }
     @keyframes composer-offer {

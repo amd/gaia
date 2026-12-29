@@ -443,6 +443,20 @@ export function withWatch(desk: WorkDesk, source: Source, value?: WorkWatch): Wo
     return { ...desk, watches: value ? [value, ...rest] : rest };
 }
 
+/** What a person can edit. Ticking a task also moves `updated`, which is no
+ * reason to say the project changed. */
+export function sameProject(a: WorkProject, b: WorkProject) {
+    return a.name === b.name && a.notes === b.notes && a.next_step === b.next_step && a.archived === b.archived
+        && JSON.stringify(a.links) === JSON.stringify(b.links);
+}
+
+/** Change part of a project as it is now, never from an older copy. */
+export function editProject(desk: WorkDesk, id: string, edit: (now: WorkProject) => Partial<WorkProject>, index: Sources): WorkDesk {
+    const now = desk.projects.find(p => p.id === id);
+    if (!now) throw new Error('Project unavailable');
+    return withProject(desk, { ...now, ...edit(now), updated: Math.max(now.updated + 1, Date.now()) }, index);
+}
+
 export function withProject(desk: WorkDesk, project: WorkProject, index: Sources): WorkDesk {
     const old = desk.projects.find((p) => p.id === project.id);
     const projects = [project, ...desk.projects.filter((p) => p.id !== project.id)];

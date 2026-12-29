@@ -272,7 +272,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Find your way around",
-     "- On the desktop, My work brings projects, results and follow-ups together. The little number beside it opens items ready for review.\n"
+     "- On the desktop, My work brings projects, tasks and results together, with anything you follow. The little number beside it opens items ready for review.\n"
          "- The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers if you leave it open.\n"
          "- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n"
          "- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n"
@@ -810,7 +810,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 My work",
-     "Keep the chats, answers and files for a project together on your desktop. Use **Creations** to retrace a file to the answer that made it. Choose **Keep an eye on this** to bring something back on a date or when its activity changes.\n"
+     "Keep the chats, answers and files for a project together on your desktop. Use **Creations** to retrace a file to the answer that made it. Type a task and press **Enter** to add it to your list. Choose **Follow** to bring something back on a date or when its activity changes.\n"
          "\n"
          "Organize and follow your work",
      "",
@@ -2295,35 +2295,43 @@ constexpr SectionEntry kSections[] = {
          "3. Open the project and choose **Start a chat**. Review the question. Choose any notes, excerpts or documents you want to include. Clear **Keep the new chat in this project** if this conversation should stand alone.\n"
          "4. Choose **Put in composer**. Check the text, files and model before you send. Linking a chat to a project does not give the model every message in that project.\n"
          "\n"
-         "If the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions \342\206\222 Archive**. You can bring it back from **My work \342\206\222 Archive \342\206\222 Restore**. Archiving also ends the follow-up on the project.",
+         "If the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions \342\206\222 Archive**. You can bring it back from **My work \342\206\222 Archive \342\206\222 Restore**. Archiving also stops following the project.\n"
+         "\n"
+         "When a **Next step** is ready to act on, open the project and choose **Make it a task**. The step moves to the project\342\200\231s task list.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 My work \342\200\272 Track tasks across projects",
-     "Open a project and choose **Add task**. A title is enough. You can also open **My work \342\206\222 Tasks \342\206\222 Add task** and choose a project.\n"
+     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The task is on your list straight away and the box is ready for the next one. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. If you have no projects yet, the task goes into one called **My tasks**. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words and shows **Try again**, even if you have moved to another tab.\n"
          "\n"
-         "- **Work on** is the day you plan to start. **Due date** is the deadline. For example, work on a presentation on Tuesday and set the deadline to Thursday at 3 PM. A date without a time stays current until the end of that day. A timed deadline displays in your local time.\n"
+         "For a deadline, an owner or notes, choose **Add with details** (the **\342\213\257** button). Your typed words come with you. Owner, status and notes are under **More details**.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Track tasks across projects",
+     "- **Work on** is the day you plan to start. **Due date** is the deadline. For example, work on a presentation on Tuesday and set the deadline to Thursday at 3 PM. A date without a time stays current until the end of that day. A timed deadline displays in your local time.\n"
+         "- **Open** groups your tasks under **Overdue**, **Today**, **Upcoming** and **No date**.\n"
          "- **Today** brings overdue tasks, work due today and unfinished plans through today together. **Waiting** keeps a handoff visible. Putting a name in **Owner** keeps track of who has the next step. It gives them no access and sends no notification.\n"
-         "- Open a saved task and choose **Draft follow-up** or **Find time**. Review the request in the message box. Only the task title and any deadline go into the draft. Opening a draft leaves your calendar and messages unchanged.\n"
-         "- Check a task off to record when you finished. **Undo** restores its last status. Open **Completed** to compare the finish time with the deadline or reopen the task. Archiving a project keeps its tasks with it. Deleting the project removes its tasks.\n"
+         "- Open a saved task and choose **Draft a message** or **Find time**. Review the request in the message box. Only the task title and any deadline go into the draft. Opening a draft leaves your calendar and messages unchanged.\n"
+         "- Check a task off to record when you finished. You can check off several in a row. **Undo** takes back the latest one first and restores its last status. If a change can\342\200\231t be saved, GAIA says which task and puts it back. Open **Completed** to compare the finish time with the deadline or reopen the task. Archiving a project keeps its tasks with it. Deleting the project removes its tasks.\n"
          "\n"
          "Tasks are saved on this PC. When personal suggestions are on, a task from your plan can come back on a Home card. Open it to find that exact task. For a recurring check by GAIA, use **Scheduled**.",
      "",
      ""},
     {"agent_ui",
-     "Documents, files and history \342\200\272 My work \342\200\272 Keep an eye on a chat, project or file",
-     "Open a chat\342\200\231s menu and choose **Keep an eye on this**. For a project or library file, open **My work \342\206\222 Watching \342\206\222 Follow something**.\n"
+     "Documents, files and history \342\200\272 My work \342\200\272 Follow a chat, project or file",
+     "Open a chat\342\200\231s menu and choose **Follow**. For a project or library file, open **My work \342\206\222 Following \342\206\222 Follow something**.\n"
          "\n"
          "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder.\n"
-         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. GAIA will keep watching.\n"
-         "- **While you\342\200\231re writing**, the small number beside **My work** opens the follow-ups ready for review. You can always find yours in **Watching**, including when home suggestions are off. To pause or stop a follow-up, open it and choose **Edit follow-up** if the reminder is showing.\n"
+         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. You keep following them.\n"
+         "- **While you\342\200\231re writing**, the small number beside **My work** opens the updates ready for review. Everything you follow is in **Following**, including when home suggestions are off. To pause or stop following something, open it and choose **Edit** if the reminder is showing.\n"
          "\n"
-         "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Saving a follow-up alone never starts a recurring task.",
+         "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Following something never starts a recurring task.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 My work \342\200\272 Find a decision when all you remember is one word",
-     "Open **My work** and search for a word, such as `Baker`. It might be in a project note, a follow-up, a conversation, a library filename or the name or folder of a spreadsheet you made. Private chats stay out of My work.\n"
+     "Open **My work** and search for a word, such as `Baker`. It might be in a project note, a note on something you follow, a conversation, a library filename or the name or folder of a spreadsheet you made. Private chats stay out of My work.\n"
          "\n"
          "1. Check the matching line under each result. Open the ski weekend project to review the plan. Press **Esc** to return to the same search.\n"
          "2. Choose the line about the cabin to open that part of the conversation. GAIA briefly highlights the matching words. If formatting splits them up, look for an outline around the message. Your draft in that chat stays in the message box.\n"
@@ -2347,14 +2355,14 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 My work \342\200\272 Choose what appears under the message box",
      "With Memory on, **New chat** can suggest a draft, an update on something you follow or a next step from a project. Select **Why this suggestion\?** on a card to see the reason. You can dismiss it or choose **More ideas** without changing your message.\n"
          "\n"
-         "In **My work \342\206\222 Home suggestions**, choose **Use my work**, **Examples only** or **Hide suggestions**. **Reset suggestions** clears your past topic choices and dismissals. It leaves your projects, conversations and follow-ups intact. Private chats stay out of personal suggestions. GAIA can use the presence of a saved draft and its local edit time to offer a shortcut. It does not read your unsent words to choose suggestions. Find older drafts and results in **My work \342\206\222 Chats \342\206\222 Drafts** or **Unread**.\n"
+         "In **My work \342\206\222 Home suggestions**, choose **Use my work**, **Examples only** or **Hide suggestions**. **Reset suggestions** clears your past topic choices and dismissals. It leaves your projects, conversations and the things you follow intact. Private chats stay out of personal suggestions. GAIA can use the presence of a saved draft and its local edit time to offer a shortcut. It does not read your unsent words to choose suggestions. Find older drafts and results in **My work \342\206\222 Chats \342\206\222 Drafts** or **Unread**.\n"
          "\n"
          "Suppose you used **Choir rehearsal notes** on the last two Fridays. This Friday you may see both dates on one card. Choose **Continue chat** for the most recent one, or select **2 chats** to pick a date. **Dismiss** puts both away. **Undo** brings them back. The original chats stay in place.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats",
-     "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. On the desktop, open My work for projects, files you made and follow-ups. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to find a chat by its title or by anything said in it.\n"
+     "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. On the desktop, open My work for projects, tasks, files you made and things you follow. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to find a chat by its title or by anything said in it.\n"
          "While the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
      "",
      ""},
@@ -2385,7 +2393,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
-     "  or **Keep an eye on this**. Deleting a chat hides it at once and shows a toast with **Undo**\n"
+     "  or **Follow**. Deleting a chat hides it at once and shows a toast with **Undo**\n"
          "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
          "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same\n"
          "  menu, and Delete acts at once the same way.",

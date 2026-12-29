@@ -13,10 +13,12 @@ import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore, type WorkRequest, type WorkTab } from '../stores/workStore';
 import { DeskContext, useDesk, type DeskActions, type ListPlace, type Page } from './deskContext';
 import { useActivity, useSources, useWorkTime } from './useWork';
-import { isChat, watchState } from './workModel';
+import { isChat, searchableProject, watchState } from './workModel';
 import { ChooseProject, ProjectBook, ProjectEditor, Projects } from './Projects';
 import { WatchEditor, Watching } from './Watching';
 import { Tasks } from './Tasks';
+import { UnsavedTasks } from './QuickTask';
+import { useQuickLine } from './quickLine';
 import { TaskEditor } from './TaskEditor';
 import { WorkChats } from './WorkChats';
 import { Creations } from './Creations';
@@ -126,6 +128,11 @@ export function MyWork({ onOpen, onPrepare }: {
     useEffect(() => {
         if (!useWorkStore.getState().desk) void load();
     }, [load]);
+    useEffect(() => {
+        if (desk && ready && index.library === 'ready') {
+            useQuickLine.setState({ known: desk.projects.filter(p => !p.archived && searchableProject(p, index)).map(p => p.id) });
+        }
+    }, [desk, ready, index]);
     const guard = (go: () => void) => {
         if (saving) return;
         if (editing) setConfirm({ go });
@@ -189,7 +196,10 @@ export function MyWork({ onOpen, onPrepare }: {
         // or now-private result leaves focus in the ordinary search box.
         if (returnTo && body.current?.querySelector('.work-bookmark:focus-within')) return;
         body.current?.scrollTo?.({ top: 0 });
-        const focus = search.current ?? body.current?.querySelector<HTMLElement>('[data-focus]') ?? body.current;
+        // Tasks open ready to write one down.
+        const line = page.view === 'list' && page.tab === 'tasks' && !returnTo
+            ? body.current?.querySelector<HTMLElement>('.work-quick input') : null;
+        const focus = line ?? search.current ?? body.current?.querySelector<HTMLElement>('[data-focus]') ?? body.current;
         focus?.focus({ preventScroll: true });
     }, [page]);
     const openChat: DeskActions['openChat'] = (link) => {
@@ -233,9 +243,9 @@ export function MyWork({ onOpen, onPrepare }: {
                 onPointerDownCapture={returnTo && finishReturn} onKeyDownCapture={returnTo && finishReturn}
                 onWheelCapture={returnTo && finishReturn}
                 onFocusCapture={returnTo && (e => { if (e.target !== search.current && e.target !== body.current) finishReturn(); })}>
-                <header className="work-head">
+                <header className="work-head" data-inside={page.view !== 'list' || undefined}>
                     {page.view !== 'list' && <button className="btn-icon" aria-label={t('work.back')} onClick={exit}>
-                        <ArrowLeft className="work-back" size={18} />
+                        <ArrowLeft size={18} />
                     </button>}
                     <h1>{t('work.title')}</h1>
                     {page.view === 'list' && <label className="work-search">
@@ -243,6 +253,12 @@ export function MyWork({ onOpen, onPrepare }: {
                         <input ref={search} aria-label={searchLabel} placeholder={searchLabel}
                             type="search" maxLength={240} value={text}
                             onKeyDown={(e) => {
+                                // The first Escape empties the search. The next one closes the window.
+                                if (e.key === 'Escape' && text && !confirm && !e.nativeEvent.isComposing) {
+                                    e.preventDefault();
+                                    setText('');
+                                    return;
+                                }
                                 if (!across || e.key !== 'ArrowDown' || e.nativeEvent.isComposing) return;
                                 const firstHit = body.current?.querySelector<HTMLButtonElement>('.work-found button.work-main:enabled');
                                 if (firstHit) {
@@ -269,8 +285,9 @@ export function MyWork({ onOpen, onPrepare }: {
                     </button>}
                     {tabs.map(([tab, Icon]) => <button type="button" key={tab} aria-current={!across && page.tab === tab ? 'page' : undefined}
                         onClick={() => select(tab)}>
-                        <Icon size={16} />{t.bare(`work.tab.${tab}`)}
-                        {tab === 'watching' && changed && <span className="work-dot" role="img" aria-label={t('work.reason.changed')} />}
+                        <span className="work-tab-icon"><Icon size={16} />
+                            {tab === 'watching' && changed && <span className="work-dot" role="img" aria-label={t('work.reason.changed')} />}
+                        </span>{t.bare(`work.tab.${tab}`)}
                     </button>)}
                 </nav>}
                 {library === 'failed' && <div role="alert" className="work-status">
@@ -282,6 +299,10 @@ export function MyWork({ onOpen, onPrepare }: {
                     <span>{t(`work.problem.${problem}`)}</span>
                     <button type="button" className="work-secondary" onClick={() => void load()} disabled={loading}>{t('work.reload')}</button>
                 </div>}
+                {actions && <UnsavedTasks desk={actions.desk} index={actions.index} project={page.view === 'project' ? page.id : undefined} onSettled={() => requestAnimationFrame(() => {
+                    if (document.activeElement !== document.body) return;
+                    (body.current?.querySelector<HTMLElement>('.work-quick input') ?? body.current)?.focus({ preventScroll: true });
+                })} />}
                 {status && <div role="status" className="work-status">
                     <span>{status}</span>
                     <button className="btn-icon-sm" onClick={() => setStatus('')} aria-label={t('work.dismiss')}><X size={15} /></button>
@@ -304,7 +325,7 @@ export function MyWork({ onOpen, onPrepare }: {
                     {(!gateGroup || checked.current === page) && (actions ? <DeskContext.Provider value={actions}>
                         <div className="work-page" key={page.view === 'list' ? page.tab : page.view}
                             inert={page.view === 'project' && saving || undefined} aria-busy={saving}>
-                            {page.view === 'list' && (actions.query || page.tab === 'tasks') && !ready
+                            {page.view === 'list' && actions.query && !ready
                                 ? <p className="work-hint" role="status">{t('work.chatRefresh')}</p>
                                 : across ? <WorkSearch key={actions.query} /> : content(page)}
                         </div>

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { dateLocale, type Translate } from '../i18n/translator';
-import type { WorkDesk, WorkTask } from '../types/api.gen';
+import type { WorkDesk, WorkProject, WorkTask } from '../types/api.gen';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -53,6 +53,10 @@ export function taskTiming(task: WorkTask, now: number) {
     return { task, group, order, late, todayDue, plannedNow };
 }
 
+/** The headings a list is read by. A task planned for today sits with the
+ * ones due today. Only a deadline, or a plan that has slipped, says its day. */
+export const sections = ['late', 'today', 'today', 'upcoming', 'someday'] as const;
+
 export type TimedTask = ReturnType<typeof taskTiming>;
 export const byAgenda = (a: TimedTask, b: TimedTask) =>
     a.group - b.group || a.order - b.order || deadline(a.task) - deadline(b.task)
@@ -61,6 +65,7 @@ export const byAgenda = (a: TimedTask, b: TimedTask) =>
 export function dayLabel(day: string, now: number, t: Translate, absolute = false) {
     if (!absolute && day === localDay(now)) return t.bare('work.task.today');
     if (!absolute && day === localDay(now, 1)) return t.bare('work.task.tomorrow');
+    if (!absolute && day === localDay(now, -1)) return t.bare('work.when.yesterday');
     const d = new Date(day + 'T12:00');
     return d.toLocaleDateString(dateLocale(t), { day: 'numeric', month: 'short',
         year: absolute || d.getFullYear() !== new Date(now).getFullYear() ? 'numeric' : undefined });
@@ -73,6 +78,19 @@ export function dueLabel(task: WorkTask, now: number, t: Translate, absolute = f
     if (task.due_at === null) return label;
     return label + ' · ' + new Date(task.due_at).toLocaleTimeString(dateLocale(t),
         { hour: 'numeric', minute: '2-digit', timeZoneName: absolute ? 'short' : undefined });
+}
+
+/** The short date beside a task. The heading above it already says Overdue,
+ * and a plan for today adds nothing under Today. */
+export function dueText(task: WorkTask, now: number, t: Translate, late = false) {
+    const day = taskDay(task);
+    if (!day) return '';
+    if (late) return dueLabel(task, now, t);
+    const near = day === localDay(now) ? t.bare('work.reason.task')
+        : day === localDay(now, 1) ? t.bare('work.task.dueTomorrow') : undefined;
+    if (!near) return t.bare('work.task.dueOn', { when: dueLabel(task, now, t) });
+    return task.due_at === null ? near : near + ' · ' + new Date(task.due_at).toLocaleTimeString(dateLocale(t),
+        { hour: 'numeric', minute: '2-digit' });
 }
 
 export function progress(tasks: WorkTask[] = []) {
@@ -114,4 +132,29 @@ export function writeTask(desk: WorkDesk, before: WorkTask | undefined, after: W
     const projects = desk.projects.map(p => p.id === target.project_id
         ? { ...p, updated: Math.max(p.updated + 1, after?.updated ?? Date.now()) } : p);
     return { ...desk, projects, tasks };
+}
+
+/** Write down one new task. `home` names the project that collects tasks
+ * whose own project is gone or was never chosen. It is made when first needed.
+ * A task must never land in a home its writer can't see. */
+export function captureTask(desk: WorkDesk, task: WorkTask, home?: string, visible: (p: WorkProject) => boolean = () => true): WorkDesk {
+    const own = desk.projects.find(p => p.id === task.project_id);
+    if (home === undefined || (own && !own.archived)) return writeTask(desk, undefined, task);
+    const place = homeProject(desk.projects.filter(visible), home);
+    if (place) return writeTask(desk, undefined, { ...task, project_id: place.id });
+    const project: WorkProject = {
+        id: own ? crypto.randomUUID() : task.project_id, name: home, notes: '', next_step: '', updated: task.created_at, archived: false, links: [],
+    };
+    return writeTask({ ...desk, projects: [project, ...desk.projects] }, undefined, { ...task, project_id: project.id });
+}
+
+export function homeProject(projects: WorkProject[], name: string) {
+    return projects.find(p => !p.archived && p.name === name);
+}
+
+export function newTask(title: string, project: string, plan: string | null, at = Date.now()): WorkTask {
+    return {
+        id: crypto.randomUUID(), project_id: project, title, owner: '', notes: '', status: 'open',
+        planned_date: plan, due_date: null, due_at: null, created_at: at, updated: at, completed_at: null,
+    };
 }

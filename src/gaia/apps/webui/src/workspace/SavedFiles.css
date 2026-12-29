@@ -128,7 +128,6 @@
     height: 36px;
     border-radius: 8px;
 }
-.saved-file-pages:dir(rtl) svg { transform: scaleX(-1); }
 .saved-sheet .saved-sheet-confirm {
     display: flex;
     align-items: center;

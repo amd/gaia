@@ -59,7 +59,7 @@ export function ChooseAnswer({ chat, choose }: { chat: string; choose: (link: Wo
                 : !page.items.length ? <p>{t('work.noAnswers')}</p> : page.items.map((item) =>
                     <button key={item.message_id} type="button" className="work-answer"
                         onClick={() => choose({ kind: 'chat', id: chat, message_id: item.message_id })}>
-                        <small><Bookmark size={14} />{when(item.created_at, t)}</small>
+                        <small><Bookmark size={14} />{when(item.created_at, t, true)}</small>
                         <bdi>{item.excerpt || t('work.exchange', { id: item.message_id })}</bdi>
                     </button>)}
         <div className="work-actions">

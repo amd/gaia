@@ -19,6 +19,7 @@ import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WR
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
 import * as R from './reading-scenes';
+import { withWork } from './work-scenes';
 import { SETTINGS_GROUPS, groupOf, hasOwnPage } from '../src/components/settings/settingsGroups';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 import type { SettingsSection } from '../src/stores/chatStore';
@@ -1669,8 +1670,8 @@ for (const locale of ['en', 'ar']) {
         await expect(menu.getByRole('menuitem')).toHaveCount(8);
         // Arabic also shows the English control name, in its own bidi isolate.
         const actions = locale === 'ar'
-            ? [/إضافة إلى مشروع.*Add to project/, /تابع هذا.*Keep an eye on this/]
-            : [/^Add to project$/, /^Keep an eye on this$/];
+            ? [/إضافة إلى مشروع.*Add to project/, /متابعة.*Follow/]
+            : [/^Add to project$/, /^Follow$/];
         for (const name of actions) await expect(menu.getByRole('menuitem', { name })).toBeVisible();
         const idEl = menu.locator('.sb-row-menu-id');
         await expect(idEl).toHaveAttribute('dir', 'ltr');
@@ -15692,5 +15693,60 @@ for (const dir of ['ltr', 'rtl'] as const) {
         await call('move', { x: 150, y: 200, label: labels[3] });
         await page.setViewportSize({ width: 300, height: 215 });
         await expect.poll(async () => (await look()).cut, 'a pane made smaller places it again').toBe(false);
+    });
+}
+
+/** Controls cut off by the panel's own edge, which the window-edge check cannot see. */
+const pastTheEdge = (page: Page) => page.locator('.work-panel').evaluate((panel) => {
+    const edge = panel.getBoundingClientRect();
+    return [...panel.querySelectorAll<HTMLElement>('.work-body :is(button, input, select)')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        // A row that scrolls sideways may hold more than it shows.
+        return r.width > 0 && !el.closest('.work-task-filters, .work-tabs') && (r.left < edge.left - 1 || r.right > edge.right + 1);
+    }).map((el) => `past the panel's edge: ${el.textContent || el.getAttribute('aria-label')}`);
+});
+
+/** Where a right-pointing chevron ends up pointing: [0, 1] is down. */
+const tip = (arrow: Locator) => arrow.evaluate((el) => {
+    const { scale, rotate, transform } = getComputedStyle(el);
+    const [x, y = x] = scale === 'none' ? [1] : scale.split(' ').map(Number);
+    const m = new DOMMatrix().rotate(rotate === 'none' ? 0 : parseFloat(rotate)).scale(x, y).multiply(new DOMMatrix(transform));
+    return [Math.round(m.a) + 0, Math.round(m.b) + 0];
+});
+
+/** The app mirrors direction arrows once, by class. A second flip points them backwards. */
+const flippedTwice = (page: Page) => page.locator('.work-panel svg:is(.lucide-chevron-right, .lucide-chevron-left, .lucide-arrow-left, .lucide-arrow-right):dir(rtl)')
+    .evaluateAll((arrows) => arrows.filter((a) => {
+        const { scale, transform } = getComputedStyle(a);
+        return scale.startsWith('-1') && transform.startsWith('matrix(-1');
+    }).map((a) => `arrow mirrored twice in ${a.parentElement!.className}`));
+
+for (const [locale, width] of [['ar', 1400], ['en', 1400], ['de', 1400], ['ar', 390], ['de', 390]] as const) {
+    test(`every My work tab and a project keep names beside their rows (${locale}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await open(page, '', locale, async (p) => { await withWork(p); });
+        if (width < 500) await page.locator('.sidebar-toggle').click();
+        await page.locator('[data-destination="my-work"]').click();
+        const tabs = page.locator('.work-tabs button');
+        const found: string[] = [];
+        // On a phone the closed sidebar lives off screen, window edge and all.
+        const check = async (where: string) => found.push(...[...(await audit(page))
+            .filter((p) => width > 500 || !/class="sb-|^off screen/.test(p)), ...await flippedTwice(page), ...await pastTheEdge(page)].map((p) => `${where}: ${p}`));
+        for (let i = 0; i < await tabs.count(); i++) {
+            await tabs.nth(i).click();
+            await expect(page.locator('.work-page h2').first()).toBeVisible();
+            await check(`tab ${i}`);
+        }
+        await tabs.first().click();
+        await page.locator('.work-folder').first().click();
+        await expect(page.locator('.work-book')).toBeVisible();
+        await check('project');
+        await page.locator('.work-tasks [data-work-action="edit-task"]').first().click();
+        await expect(page.locator('.work-task-form')).toBeVisible();
+        const more = page.locator('.work-task-more');
+        if (!await more.evaluate((el: HTMLDetailsElement) => el.open)) await more.locator('summary').click();
+        await expect.poll(() => tip(more.locator('summary > svg'))).toEqual([0, 1]);
+        await check('task form');
+        expect(found).toEqual([]);
     });
 }

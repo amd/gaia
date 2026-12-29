@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState } from 'react';
-import { CalendarDays, Mail, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarDays, ChevronRight, Mail, Trash2 } from 'lucide-react';
 import { dateLocale } from '../i18n/translator';
 import { useT } from '../i18n/useT';
 import { useWorkStore } from '../stores/workStore';
@@ -42,7 +42,8 @@ export function TaskEditor({ page }: { page: Editor }) {
         date: original ? taskDay(original) ?? '' : '',
         time: original?.due_at != null ? localTime(original.due_at) : '',
     }));
-    const [form, setForm] = useState(start);
+    const [form, setForm] = useState(() => ({ ...start, ...(!original && page.draft) }));
+    const [detailed] = useState(() => !!(start.owner || start.notes || start.status !== 'open'));
     const [removing, setRemoving] = useState(false);
     const [accepted, setAccepted] = useState<number>();
     const changed = (value: typeof form) => (Object.keys(start) as (keyof typeof start)[]).some(k => start[k] !== value[k]);
@@ -52,6 +53,8 @@ export function TaskEditor({ page }: { page: Editor }) {
         dirty(copying || changed(value));
         setRemoving(false);
     };
+    // Words carried over from the quick line are unsaved work too.
+    useEffect(() => { if (page.draft?.title) dirty(true); }, [page, dirty]);
     const project = projects.find(p => p.id === form.project);
     if (page.id && !original) return <p role="alert">{t('work.unavailable')}</p>;
     const archived = !!project?.archived && startedArchived;
@@ -64,7 +67,8 @@ export function TaskEditor({ page }: { page: Editor }) {
     const timed = form.date === start.date && form.time === start.time && original?.due_at != null
         ? original.due_at : timedDeadline(form.date, form.time);
     const invalidTime = !!form.time && timed === null;
-    const blocked = missing || !project || !form.title.trim() || archived || saving || stale || invalidTime;
+    const blocked = missing || !project || !form.title.trim() || archived || saving || stale || invalidTime
+        || (editing && !changed(form));
     const submit = async () => {
         if (blocked || !project || removing) return;
         const at = Date.now();
@@ -91,7 +95,13 @@ export function TaskEditor({ page }: { page: Editor }) {
         // labels, private notes, or recipients are carried to the new chat.
         prepare(t.bare(`work.task.${kind}`, { title: target }), []);
     };
-    return <form className="work-task-form" onSubmit={e => { e.preventDefault(); void submit(); }}>
+    return <form className="work-task-form" onSubmit={e => { e.preventDefault(); void submit(); }}
+        onKeyDown={e => {
+            if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            // The browser's own checks stop a half-typed date here too.
+            e.currentTarget.requestSubmit();
+        }}>
         <div className="work-editor-head">
             <h2>{t(archived ? 'work.tab.tasks' : current ? 'work.task.edit' : 'work.task.add')}</h2>
             <div className="work-actions">
@@ -129,7 +139,7 @@ export function TaskEditor({ page }: { page: Editor }) {
             {parent ? <p className="work-caption"><bdi>{project?.name}</bdi></p> :
                 <label className="work-field">{t('work.kind.project')}
                     <select required disabled={!ready || (!!current && !missing)} value={project?.id ?? ''} onChange={e => patch({ project: e.target.value })}>
-                        <option value="" disabled>{t('work.task.select')}</option>
+                        <option value="" disabled>{t.bare('work.task.select')}</option>
                         {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
                 </label>}
@@ -143,12 +153,14 @@ export function TaskEditor({ page }: { page: Editor }) {
                 <label className="work-field">{t('work.task.due')}
                     <input type="date" max="9999-12-31" value={form.date} onChange={e => patch({ date: e.target.value, time: e.target.value ? form.time : '' })} />
                 </label>
-                <label className="work-field">{t('work.task.time')}
-                    <input type="time" disabled={!form.date} value={form.time} onChange={e => patch({ time: e.target.value })} />
-                </label>
+                {form.date && <label className="work-field">{t('work.task.time')}
+                    <input type="time" value={form.time} onChange={e => patch({ time: e.target.value })} />
+                </label>}
             </div>
             {invalidTime && <p role="alert">{t('work.task.invalidTime')}</p>}
             {form.date && form.plan > form.date && <p className="work-hint" role="status">{t('work.task.afterDue')}</p>}
+            <details className="work-task-more" open={detailed}>
+            <summary><ChevronRight size={15} />{t('work.task.more')}</summary>
             <div className="work-task-fields">
                 <label className="work-field">{t('work.task.owner')}
                     <input dir="auto" maxLength={100} value={form.owner} aria-describedby="work-owner-help"
@@ -156,7 +168,7 @@ export function TaskEditor({ page }: { page: Editor }) {
                 </label>
                 <label className="work-field">{t('work.task.status')}
                     <select value={form.status} onChange={e => patch({ status: e.target.value as WorkTask['status'] })}>
-                        {(['open', 'waiting', 'done'] as const).map(s => <option key={s} value={s}>{t(`work.task.${s}`)}</option>)}
+                        {(['open', 'waiting', 'done'] as const).map(s => <option key={s} value={s}>{t.bare(`work.task.${s}`)}</option>)}
                     </select>
                 </label>
             </div>
@@ -164,6 +176,7 @@ export function TaskEditor({ page }: { page: Editor }) {
             <label className="work-field">{t('work.task.notes')}
                 <textarea dir="auto" rows={2} maxLength={2000} value={form.notes} onChange={e => patch({ notes: e.target.value })} />
             </label>
+            </details>
         </fieldset>
         {current && !missing && <>
             <p className="work-caption">{t('work.task.created', { when: when(current.created_at) })}

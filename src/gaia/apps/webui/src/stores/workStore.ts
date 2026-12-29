@@ -24,6 +24,8 @@ export interface WorkRequest {
 
 type Problem = 'load' | 'conflict' | 'save' | 'full' | 'invalid';
 type Change = (current: WorkDesk) => WorkDesk;
+/** Both leave the screen usable. `task` is one small change that reports its own failure. */
+export type Background = 'feedback' | 'task';
 
 interface WorkState {
     desk: WorkDesk | null;
@@ -37,7 +39,7 @@ interface WorkState {
     open: (request?: WorkRequest) => void;
     close: () => void;
     load: () => Promise<void>;
-    save: (change: Change, background?: 'feedback') => Promise<boolean>;
+    save: (change: Change, background?: Background) => Promise<boolean>;
     held: boolean;
     draftProject: string | null;
     drafting: boolean;
@@ -109,24 +111,40 @@ export const useWorkStore = create<WorkState>((set, get) => {
             return reading;
         },
         save: (change, background) => {
-            if (!get().desk || get().problem === 'conflict') return Promise.resolve(false);
+            const task = background === 'task';
+            if (!get().desk || (get().problem === 'conflict' && !task)) return Promise.resolve(false);
             ++reads;
             pendingWrites++;
             if (!background) pendingEdits++;
             set({ saving: pendingEdits > 0, loading: false });
             const run = async () => {
                 const { desk, problem } = get();
-                if (!desk || problem === 'conflict') return false;
-                try {
-                    const changed = change(desk);
-                    if (changed === desk) return true;
+                if (!desk || (problem === 'conflict' && !task)) return false;
+                const write = async (base: WorkDesk) => {
+                    const changed = change(base);
+                    if (changed === base) return true;
                     const saved = await profile('PUT', changed);
-                    if (saved.revision !== desk.revision + 1) throw new Error('Unexpected My work revision');
+                    if (saved.revision !== base.revision + 1) throw new Error('Unexpected My work revision');
                     set({ desk: saved, problem: null });
                     return true;
+                };
+                // The change checks its own task again, so it can never cover another window's edit.
+                const onLatest = async () => {
+                    const latest = await profile('GET');
+                    set({ desk: latest, problem: null });
+                    return write(latest);
+                };
+                try {
+                    if (problem === 'conflict') return await onLatest();
+                    return await write(desk).catch((err) => {
+                        if (task && status(err) === 409) return onLatest();
+                        throw err;
+                    });
                 } catch (err) {
                     log.ui.warn('Could not save My work', status(err));
-                    set(status(err) === 403 ? noAccess : { problem: refusal(status(err)) });
+                    const reason = refusal(status(err));
+                    if (status(err) === 403) set(noAccess);
+                    else if (!task || reason !== 'save') set({ problem: reason });
                     return false;
                 }
             };

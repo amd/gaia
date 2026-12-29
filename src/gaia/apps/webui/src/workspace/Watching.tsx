@@ -8,8 +8,9 @@ import { useT } from '../i18n/useT';
 import { formatSize } from '../utils/format';
 import { dateLocale, type Translate } from '../i18n/translator';
 import { useScheduleStore } from '../stores/scheduleStore';
-import type { WorkWatch } from '../types/api.gen';
+import type { WorkDesk, WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
+import { Blank } from './ProjectStart';
 import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
 import { changedLink, chatTag, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
 
@@ -51,7 +52,7 @@ export function activityDetail(source: Source, seen: string, index: Sources, t: 
             return t('work.sizeChange', { before: formatSize(size), after: formatSize(file.file_size) });
         }
         if (file.indexing_status === 'complete' && fields[0] !== file.indexed_at && file.indexed_at) {
-            const at = when(file.indexed_at, t);
+            const at = when(file.indexed_at, t, true);
             if (at) return t('work.indexedAt', { at });
         }
     }
@@ -72,7 +73,7 @@ export function Watching() {
     const [choosing, setChoosing] = useState(returnFilter === 'choose');
     const detail = (s: Source, row = false) => s.kind === 'document' ? visibleName(index.docs.get(s.id)?.filepath ?? '')
         : s.kind === 'chat' && index.repeatedTitles.has(s.id)
-            ? [distinguish(s, index), row ? when(index.chats.get(s.id)?.updated_at ?? null, t) : chatTag(s.id, index)].filter(Boolean).join(' · ')
+            ? [distinguish(s, index), row ? when(index.chats.get(s.id)?.updated_at ?? null, t, true) : chatTag(s.id, index)].filter(Boolean).join(' · ')
             : undefined;
     const watches = desk.watches.filter((w) => !query ||
         (searchableWatch(w, index) && matches(query, titleOf(w, index), w.note, detail(w))));
@@ -90,14 +91,14 @@ export function Watching() {
                 <Eye size={16} />{t(choosing ? 'work.cancel' : 'work.newWatch')}
             </button>
         </div>
-        <p className="work-hint">{t('work.watchHelp')}</p>
+        {(choosing || watches.length > 0) && <p className="work-hint">{t('work.watchHelp')}</p>}
         {choosing ? <WorkList items={list} key={'choose:' + query} rowId={sourceKey} filter="choose">
             {(s) => <Forward title={titleOf(s, index) ?? t('work.unavailable')} key={sourceKey(s)}
                 detail={detail(s, true) || t(`work.kind.${s.kind}`)}
                 go={() => navigate({ view: 'watch', source: s })} />}
         </WorkList> : <>
             <WorkList rowId={w => 'watch:' + sourceKey(w)} key={query} items={watches.sort((a, b) => Number(due(b)) - Number(due(a)) || (a.due ?? Infinity) - (b.due ?? Infinity))}
-                empty={query ? undefined : t('work.noWatches')}>
+                empty={query ? undefined : <Blank print="check-in">{t('work.noWatches')}</Blank>}>
                 {(w) => {
                     const state = watchState(w, index, now);
                     const updates = state === 'changed' ? projectChanges(w, index) : [];
@@ -122,12 +123,12 @@ export function Watching() {
                 <button className="work-secondary" onClick={() => schedule()}>{t('work.manageSchedules')}<ArrowUpRight size={14} /></button>
             </div>
             <p className="work-hint">{t('work.scheduleHelp')}</p>
-            <WorkList items={schedules} rowId={s => 'schedule:' + s.id} key={'schedule:' + query} empty={query ? undefined : t('work.noSchedules')}>
+            {(schedules.length > 0 || query) && <WorkList items={schedules} rowId={s => 'schedule:' + s.id} key={'schedule:' + query}>
                 {(s) => <Forward key={s.id} title={s.name}
                     detail={s.status !== 'active' ? t('work.state.inactive')
-                        : s.last_error ? t('work.reason.failed') : when(s.next_run_at, t)}
+                        : s.last_error ? t('work.reason.failed') : when(s.next_run_at, t, true)}
                     go={() => navigate({ view: 'watch', source: { kind: 'schedule', id: s.id } })} />}
-            </WorkList>
+            </WorkList>}
         </>}
     </>;
 }
@@ -252,10 +253,16 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const change = existing && changedLink(existing, index);
     const due = dated ? new Date(day + 'T00:00:00').valueOf() : null;
     const invalid = pendingFiles(source, index) || (dated ? !due || due <= Date.now() : seen === null || empty);
-    const stale = edited && version !== current;
+    const stale = (edited || shelve) && version !== current;
     const mark = () => { dirty(true); setEdited(true); };
+    /** Save only over the follow-up on screen, never over a newer one from another window. */
+    const replace = (d: WorkDesk, next?: WorkWatch) => {
+        const latest = d.watches.find((w) => sourceKey(w) === sourceKey(source));
+        if (JSON.stringify(latest ?? null) !== current) throw new Error('Follow-up changed');
+        return withWatch(d, source, next);
+    };
     const finish = async (next?: WorkWatch) => {
-        if (await save((d) => withWatch(d, source, next))) {
+        if (await save((d) => replace(d, next))) {
             navigate({ view: 'list', tab: 'watching' });
         }
     };
@@ -267,7 +274,7 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         if (saving) return;
         if (action === 'undo') {
             if (!receipt || receipt.revision !== desk.revision) return;
-            if (await save(d => withWatch({ ...d, dismissed: receipt.dismissed }, source, receipt.previous))) {
+            if (await save(d => replace({ ...d, dismissed: receipt.dismissed }, receipt.previous))) {
                 setReceipt(undefined);
             }
             return;
@@ -284,7 +291,7 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
             undo = { previous: existing, action, revision: d.revision + 1, dismissed: d.dismissed, due: next?.due };
             const dismissed = key && d.mode === 'personal'
                 ? [key, ...d.dismissed.filter(k => k !== key)].slice(0, 200) : d.dismissed;
-            return withWatch({ ...d, dismissed }, source, next);
+            return replace({ ...d, dismissed }, next);
         });
         if (saved) setReceipt(undo);
     };
@@ -295,7 +302,7 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         <span className="work-caption">{t(away ? 'work.shelve' : 'work.watch')}</span>
         <h2><bdi>{title || t('work.unavailable')}</bdi></h2>
         {source.kind === 'chat' && index.repeatedTitles.has(source.id) &&
-            <small><bdi>{distinguish(source, index)}</bdi> · {when(index.chats.get(source.id)?.updated_at ?? null, t)}</small>}
+            <small><bdi>{distinguish(source, index)}</bdi> · {when(index.chats.get(source.id)?.updated_at ?? null, t, true)}</small>}
         {source.kind === 'document' && <small><bdi>{visibleName(index.docs.get(source.id)?.filepath ?? '')}</bdi></small>}
         {existing && <div className="work-status">
             <span>{t(`work.state.${state!}`)} {when(existing.due, t)}</span>

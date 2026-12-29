@@ -28,7 +28,25 @@
 }
 .work-head { padding-block: 19px 13px; gap: 6px; flex-wrap: wrap; }
 .work-head h1 { margin: 0; margin-inline-end: auto; font: var(--fw-title) 27px/1.2 var(--font-greeting); }
-.work-back:dir(rtl) { transform: scaleX(-1); }
+/* Inside a page its own name leads. My work steps back to being the way out. */
+.work-head[data-inside] { padding-block: 11px 3px; }
+.work-panel .work-head[data-inside] h1 { font: var(--fw-text) var(--fs-ui)/1.4 var(--font-sans); color: var(--text-secondary); }
+.work-tab-icon { position: relative; display: grid; }
+.work-tab-icon > .work-dot { position: absolute; top: -3px; inset-inline-end: -5px; box-shadow: 0 0 0 2px var(--bg-primary); }
+/* The faint English beside a translation has to read on a filled button. */
+.work-primary .i18n-gloss.i18n-gloss { color: inherit; }
+.work-blank {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    max-width: 380px;
+    margin: clamp(10px, 5dvh, 44px) auto 24px;
+    text-align: center;
+    font-size: var(--fs-body);
+    color: var(--text-secondary);
+    text-wrap: balance;
+}
+.work-blank .work-pocket { width: 108px; }
 .work-search {
     padding-inline: 11px;
     width: min(360px, 49%);
@@ -49,6 +67,14 @@
     font: inherit;
 }
 .work-search input:focus-visible { outline: none; }
+.work-search input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+    background: var(--text-secondary);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 .work-search:focus-within, .work-field :is(input, textarea):focus-visible {
     outline: 2px solid var(--accent-solid);
     outline-offset: 1px;
@@ -274,6 +300,8 @@
 .work-sheet .work-actions { margin-block: 5px; }
 .work-sheet > button:not(.work-main) { align-self: start; }
 .work-row, .work-forward { border-bottom: 1px solid var(--border-light); }
+/* A rounded corner bends the line under it. Keep the corners for the pressed shape. */
+.work-main.work-forward { border-end-start-radius: 0; border-end-end-radius: 0; }
 .work-row { gap: 6px; padding-block: 4px; }
 .work-main {
     width: 100%;
@@ -295,12 +323,17 @@
     gap: 3px;
     text-align: start;
 }
-.work-row-text > bdi, .work-row-text small, .work-proposal strong {
+.work-row-text > bdi, .work-row-text > small, .work-proposal strong {
     display: block;
     overflow: hidden;
     white-space: nowrap;
-    text-overflow: ellipsis;
+    /* The row decides the side a name sits on, whatever language the name is in. */
+    text-align: left;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
+.work-panel:dir(rtl) :is(.work-row-text > bdi, .work-row-text > small, .work-proposal strong) { text-align: right; }
 .work-row-text[data-file-label] > bdi {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -370,6 +403,18 @@
     height: 17px;
     background: var(--bg-primary);
 }
+.work-memo-task {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    margin-inline-start: -7px;
+    padding: 6px 7px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-ui);
+    color: var(--accent);
+}
+.work-memo-task:hover { background: var(--bg-hover); }
 .work-panel .work-memo h3 { color: var(--text-secondary); font-size: var(--fs-label); }
 .work-panel .work-memo p.work-note { margin: 0; font: var(--fw-title) 22px/1.35 var(--font-greeting); }
 .work-signature, .work-signature button, .work-proofs, .work-return {
@@ -449,6 +494,14 @@
     min-width: 0;
     resize: vertical;
 }
+.work-field select, .work-quick select {
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23807d76' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    padding-inline-end: 32px;
+}
+:is(.work-field, .work-quick) select:dir(rtl) { background-position: left 9px center; }
 .work-set { display: contents; }
 .work-pages {
     display: flex;
@@ -648,7 +701,9 @@
 .work-cover strong, .work-cover > span {
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 .work-cover strong { font: var(--fw-title) 19px/1.3 var(--font-greeting); }
 .work-cover > span { margin-block-end: 9px; font-size: var(--fs-ui); color: var(--text-secondary); }
@@ -892,6 +947,16 @@
     .work-page { padding-top: 13px; }
     .work-body { padding-inline: 14px; }
     .work-page > form > .work-editor-head { position: static; }
+}
+/* A narrow window has no room to float inside another one. */
+@media (max-width: 560px) {
+    .work-panel.modal-panel, .work-panel.modal-panel:is(:has(.work-follow), :has(.work-brief)) {
+        width: 100vw;
+        height: 100dvh;
+        max-height: none;
+        border: 0;
+        border-radius: 0;
+    }
 }
 @media (max-height: 545px) {
     .work-panel .work-head, .work-panel .work-tabs button { padding-block: 5px; }

@@ -114,8 +114,8 @@ test('a product manager collects only the relevant answer and edits a brief with
     expect(app.desk.projects).toHaveLength(0);
     await panel.getByRole('button', { name: 'Save project' }).click();
     await expect(panel.locator('.work-book')).toBeVisible();
-    await expect(panel.getByRole('button', { name: 'Keep an eye on this', exact: true })).toHaveCount(1);
-    await expect(panel.getByRole('button', { name: /Keep an eye on this.*Beta feedback/ })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Follow', exact: true })).toHaveCount(1);
+    await expect(panel.getByRole('button', { name: /Follow.*Beta feedback/ })).toBeVisible();
     const project = app.desk.projects[0];
     expect(project.links.filter(l => l.id === chats[1].id)).toEqual([{ kind: 'chat', id: chats[1].id, message_id: 6 }]);
     await panel.locator('.work-book .work-primary').first().click();
@@ -404,7 +404,7 @@ test('a returning climber can flip, undo a dismissal and opt out without losing 
     await expect(paper).toBeVisible();
     expect(app.desk.dismissed).toEqual([]);
     await expect(page.locator('.day-desk')).toBeInViewport();
-    expect(await page.locator('.day-desk').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
+    expect(await page.locator('.day-desk').evaluate(el => el.getAnimations({ subtree: true }).filter((a) => a.timeline instanceof DocumentTimeline).length)).toBe(0);
     await page.locator('.day-heading').getByRole('button', { name: 'Home suggestions' }).click();
     await pane(page).getByText('Examples only').click();
     await expect(page.locator('.day-desk')).toHaveCount(0);
@@ -1220,7 +1220,7 @@ test('going back to unread work preserves the filter and the control that opened
     const unread = panel.getByRole('button', { name: 'Unread', exact: true });
     await unread.click();
     await panel.getByRole('button', { name: 'Next', exact: true }).click();
-    const target = panel.getByRole('button', { name: 'Keep an eye on this · Estimate 83', exact: true });
+    const target = panel.getByRole('button', { name: 'Follow · Estimate 83', exact: true });
     await target.click();
     await panel.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(unread).toHaveAttribute('aria-pressed', 'true');
@@ -1252,7 +1252,7 @@ for (const next of ['wait', 'type', 'tab', 'fail', 'title'] as const) {
         await search.fill('Alpine');
         const found = panel.getByRole('region', { name: 'Chats' });
         await found.getByRole('button', { name: 'Next' }).click();
-        const watch = found.getByRole('button', { name: /Keep an eye on this.*(Trip 7|Alpine notes)/ });
+        const watch = found.getByRole('button', { name: /Follow.*(Trip 7|Alpine notes)/ });
         await watch.click();
         await panel.getByRole('button', { name: 'Back', exact: true }).click();
         try {
@@ -1284,7 +1284,7 @@ for (const next of ['wait', 'type', 'tab', 'fail', 'title'] as const) {
     });
 }
 
-for (const section of ['Projects', 'Watching'] as const) {
+for (const section of ['Projects', 'Following'] as const) {
     test('Back waits for all matching ' + section + ' while the first project checks its file', async ({ page }) => {
         const doc = file('d', 'Delivery.pdf', 'Documents');
         const projects = Array.from({ length: 5 }, (_, i) => ({
@@ -1633,7 +1633,7 @@ test('a parent puts a reminder away, sees why it returns and finishes it without
     const app = await desktop(page, { chats: [chat(0, title)] });
     const panel = pane(page);
     await page.locator('.day-paper[data-kind=chat] .day-turn').click();
-    await page.locator('.day-reverse').getByRole('button', { name: 'Keep an eye on this' }).click();
+    await page.locator('.day-reverse').getByRole('button', { name: 'Follow' }).click();
     await panel.getByText('On a date I choose').click();
     await panel.locator('input[type=date]').fill('2026-10-19');
     await panel.locator('input[type=checkbox]').check();
@@ -1719,7 +1719,7 @@ test('same-time invoice chats lead with the customer and keep the original title
     await query.fill('#' + chats[1].id.slice(-6));
     await expect(panel.locator('.work-main')).toHaveCount(1);
     await expect(panel.locator('.work-main')).toContainText('Harbor Cafe');
-    await panel.getByRole('button', { name: /Keep an eye.*Harbor Cafe/ }).click();
+    await panel.getByRole('button', { name: /Follow.*Harbor Cafe/ }).click();
     await expect(panel.locator('.work-sheet')).toContainText('Harbor Cafe');
     expect(app.writes).toEqual([]);
     expect(app.issues).toEqual([]);
@@ -1790,7 +1790,7 @@ for (const action of ['wait', 'type'] as const) {
         if (action === 'wait') await panel.getByRole('button', { name: 'Chats', exact: true }).click();
         const search = panel.getByRole('searchbox');
         await search.fill('Studio');
-        const watch = panel.getByRole('button', { name: /Keep an eye.*Invoice review.*Studio/ });
+        const watch = panel.getByRole('button', { name: /Follow.*Invoice review.*Studio/ });
         await expect(watch).toBeVisible();
         await watch.click();
         const library = gate();
@@ -1814,7 +1814,7 @@ for (const action of ['wait', 'type'] as const) {
         }
         if (action === 'wait') await expect(watch).toBeFocused();
         else {
-            await expect(panel.getByRole('button', { name: /Keep an eye.*Invoice review.*Retail/ })).toBeVisible();
+            await expect(panel.getByRole('button', { name: /Follow.*Invoice review.*Retail/ })).toBeVisible();
             await expect(search).toBeFocused();
         }
         expect(app.issues).toEqual([]);
@@ -1847,7 +1847,7 @@ test('watching can tell apart two chats and two invoices with the same names', a
     await expect(page.getByRole('button', { name: /Back today.*Studio/ })).toHaveCount(1);
     await openWork(page);
     const panel = pane(page);
-    await panel.getByRole('button', { name: /Watching/ }).click();
+    await panel.getByRole('button', { name: /Following/ }).click();
     await expect(panel.getByRole('button', { name: /May.pdf.*Retail/ })).toHaveCount(1);
     await panel.getByRole('button', { name: 'Follow something' }).click();
     const tag = '#' + chats[1].id.slice(-6);
@@ -2105,7 +2105,7 @@ test('move a due reminder to tomorrow, undo and edit it with a keyboard', async 
     await face(page, chats[0].title).press('Enter');
     const panel = pane(page);
     await expect(panel.locator('.work-follow-note')).toContainText(watch.note);
-    expect(await panel.locator('.work-calendar').evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+    expect(await panel.locator('.work-calendar').evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.timeline instanceof DocumentTimeline).length)).toBe(0);
     expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     await panel.getByRole('button', { name: 'Tomorrow', exact: true }).press('Enter');
     await expect(panel.getByRole('heading', { name: 'Back tomorrow' })).toBeFocused();
@@ -2115,7 +2115,7 @@ test('move a due reminder to tomorrow, undo and edit it with a keyboard', async 
     await panel.getByRole('button', { name: 'Undo' }).press('Enter');
     await expect(panel.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
     expect(app.desk.watches[0]).toEqual(watch);
-    await panel.getByRole('button', { name: 'Edit follow-up' }).click();
+    await panel.getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(panel.getByRole('textbox', { name: 'Note to myself' })).toHaveValue(watch.note);
     expect(app.issues).toEqual([]);
 });
@@ -2130,7 +2130,7 @@ test('review a changed chat without ending the watch, then undo', async ({ page 
     await expect(panel).toContainText('2 more messages');
     await expect(panel.getByRole('button', { name: 'Tomorrow' })).toHaveCount(0);
     await panel.getByRole('button', { name: 'Mark reviewed' }).click();
-    await expect(panel).toContainText('keep watching');
+    await expect(panel).toContainText('Still following');
     expect(app.desk.watches).toMatchObject([{ seen: '12/', paused: false, shelved: false }]);
     await panel.getByRole('button', { name: 'Undo' }).click();
     await expect(panel.getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
@@ -2205,7 +2205,7 @@ test('a requested follow-up is reachable while writing even with personal cards 
     const draft = 'Can you draft a packing list?';
     await composer(page).fill(draft);
     await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
-    const shortcut = page.getByRole('button', { name: 'Follow-ups to review (1)' });
+    const shortcut = page.getByRole('button', { name: 'Updates to review (1)' });
     await expect(shortcut).toBeVisible();
     await expect(shortcut).toHaveText('1');
     await expect(shortcut).not.toContainText(watch.note);
@@ -2232,12 +2232,12 @@ test('a library watch checks for a re-index on return without a scheduled job', 
     app.docs[0] = { ...report, file_size: 9854 };
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
     await expect(page.locator('.day-paper[data-reason=changed]')).toContainText(report.filename);
-    await page.getByRole('button', { name: 'Follow-ups to review (1)' }).click();
+    await page.getByRole('button', { name: 'Updates to review (1)' }).click();
     const panel = pane(page);
     await panel.getByRole('button', { name: /Fees.pdf/ }).click();
     await expect(panel).toContainText(watch.note);
     await panel.getByRole('button', { name: 'Mark reviewed' }).click();
-    await expect(panel).toContainText('keep watching');
+    await expect(panel).toContainText('Still following');
     expect(app.desk.watches).toMatchObject([{ seen: [report.indexed_at, 'complete', 9854].join('/') }]);
     expect(app.issues).toEqual([]);
 });
@@ -2451,7 +2451,7 @@ test('Watching cannot mark an old library version reviewed while verifying a new
     await pending;
     await openWork(page);
     const panel = pane(page);
-    await panel.getByRole('button', { name: /Watching/ }).click();
+    await panel.getByRole('button', { name: /Following/ }).click();
     const row = panel.locator('.work-row').filter({ hasText: report.filename });
     await expect(row).toContainText('Checking files');
     await row.locator('button').click();
@@ -2821,7 +2821,7 @@ test('one search finds a project, follow-up, chat, library file and creation wit
     const search = panel.getByRole('searchbox');
     await search.fill('Baker');
     await expect(panel.getByRole('region', { name: 'Projects' })).toContainText('Ski weekend');
-    await expect(panel.getByRole('region', { name: 'Watching' })).toContainText(paid.note);
+    await expect(panel.getByRole('region', { name: 'Following' })).toContainText(paid.note);
     await expect(panel.getByRole('region', { name: 'Chats' })).toContainText('Baker cabin sleeps four');
     await expect(panel.getByRole('region', { name: 'Creations' })).toContainText('Baker costs.xlsx');
     await expect(panel.getByRole('region', { name: 'Library files' })).toContainText('Baker shuttle.pdf');
@@ -2833,7 +2833,7 @@ test('one search finds a project, follow-up, chat, library file and creation wit
     await expect(panel.locator('.work-book')).toContainText('Ski weekend');
     await page.keyboard.press('Escape');
     await expect(search).toHaveValue('Baker');
-    for (const [tab, expected] of [['Projects', 'Ski weekend'], ['Watching', paid.note], ['Archive', 'Baker archived']]) {
+    for (const [tab, expected] of [['Projects', 'Ski weekend'], ['Following', paid.note], ['Archive', 'Baker archived']]) {
         await panel.getByRole('button', { name: tab, exact: true }).click();
         await expect(panel).toContainText(expected);
         await expect(panel).not.toContainText('private');
@@ -2858,7 +2858,7 @@ test('search keeps a saved project when a linked chat is deleted', async ({ page
     await openWork(page);
     const panel = pane(page);
     await panel.getByRole('searchbox').fill('Winter carpool');
-    await expect(panel.getByRole('region', { name: 'Watching' })).toContainText(watch.note);
+    await expect(panel.getByRole('region', { name: 'Following' })).toContainText(watch.note);
     await panel.getByRole('region', { name: 'Projects' }).getByRole('button', { name: /Winter carpool/ }).click();
     await expect(panel.locator('.work-memo')).toContainText(project.next_step);
     await expect(panel.locator('.work-row')).toContainText('This item is no longer available.');
