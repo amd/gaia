@@ -22,6 +22,7 @@ import { BrowserSettings } from './BrowserSettings';
 import { PrivacySettings } from './PrivacySettings';
 import { NotificationSettings } from './NotificationSettings';
 import { ReadAloudSettings } from './ReadAloudSettings';
+import { SettingsLocaleTarget } from '../LocaleLoadError';
 import '../SettingsModal.css';
 import './SettingsDialog.css';
 import { useT, type Translate } from '../../i18n/useT';
@@ -355,6 +356,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                         </div>
                     </div>
                 </div>}
+                <SettingsLocaleTarget />
             </div>
         </div>
     );

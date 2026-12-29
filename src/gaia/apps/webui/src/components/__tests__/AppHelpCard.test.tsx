@@ -33,6 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     act(() => useChatStore.setState(initial, true));
 });
@@ -217,6 +218,26 @@ describe('device settings', () => {
         expect(screen.getByRole('radio', { name: 'Light' })).toHaveAttribute('aria-checked', 'true');
         fireEvent.click(screen.getByRole('radio', { name: 'Dark' }));
         expect(setThemePreference).toHaveBeenCalledWith('dark');
+    });
+
+    it('can arrow back to English before the selected language arrives', async () => {
+        const registry = await import('../../i18n/registry');
+        let finish!: () => void;
+        const loading = new Promise<void>((resolve) => { finish = resolve; });
+        vi.spyOn(registry, 'isLocaleLoaded').mockReturnValueOnce(false);
+        vi.spyOn(registry, 'loadLocale').mockReturnValueOnce(loading);
+        show({ setting: 'language' });
+        const [english, arabic] = screen.getAllByRole('radio');
+        english.focus();
+        fireEvent.keyDown(english, { key: 'ArrowDown' });
+        expect(arabic).toHaveFocus();
+        expect(arabic).toHaveAttribute('aria-checked', 'true');
+        expect(useChatStore.getState().locale).toBe('en');
+        fireEvent.keyDown(arabic, { key: 'ArrowUp' });
+        await act(async () => { finish(); });
+        expect(english).toHaveFocus();
+        expect(english).toHaveAttribute('aria-checked', 'true');
+        expect(useChatStore.getState()).toMatchObject({ locale: 'en', pendingLocale: null });
     });
 
     it('language lists every locale and picks one', () => {

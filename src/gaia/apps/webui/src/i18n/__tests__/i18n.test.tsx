@@ -5,12 +5,14 @@ import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enMessages } from '../locales/en';
-import { LOCALES, getLocale, localeOptionLabel, ref, setVariantPrefix, stripIsolates, translate, type MessageKey } from '../registry';
+import { LOCALES, getLocale, getLocaleMeta, localeOptionLabel, ref, setVariantPrefix, stripIsolates, translate, type MessageKey } from '../registry';
+import { ALL_LOCALES } from '../allLocales';
 import { PALETTES } from '../../utils/palette';
 import { translator, useT } from '../useT';
 import { readLocale, useChatStore } from '../../stores/chatStore';
 import { readsAs } from '../../test/readsAs';
 import { GeneralSettings } from '../../components/settings/GeneralSettings';
+import { LanguagePicker } from '../../components/setup/LanguagePicker';
 
 const EN_KEYS = Object.keys(enMessages).sort();
 const ar =(key: MessageKey, params?: Parameters<typeof translate>[2]) => stripIsolates(translate('ar', key, params));
@@ -22,7 +24,7 @@ afterEach(() => {
 });
 
 describe('locale registry', () => {
-    it.each(LOCALES.map((l) => [l.meta.code, l] as const))('%s has exactly the English keys, each translated', (_code, locale) => {
+    it.each(ALL_LOCALES.map((l) => [l.meta.code, l] as const))('%s has exactly the English keys, each translated', (_code, locale) => {
         expect(Object.keys(locale.messages).sort()).toEqual(EN_KEYS);
         for (const key of EN_KEYS as MessageKey[]) {
             expect(locale.messages[key].trim(), key).not.toBe('');
@@ -46,10 +48,15 @@ describe('locale registry', () => {
     it('refuses an unregistered code instead of guessing', () => {
         expect(() => getLocale('xx')).toThrow(/Unknown UI locale "xx"/);
     });
+
+    it('lists the same languages, with the same metadata, that it can load', () => {
+        expect(ALL_LOCALES.map((l) => l.meta)).toEqual(LOCALES.map((l) => l.meta));
+        for (const locale of ALL_LOCALES) expect(getLocaleMeta(locale.meta.code)).toBe(locale.meta);
+    });
 });
 
 describe('right-to-left messages keep a Latin phrase in order', () => {
-    const rtl = LOCALES.filter((l) => l.meta.dir === 'rtl');
+    const rtl = ALL_LOCALES.filter((l) => l.meta.dir === 'rtl');
     it.each(rtl.map((l) => [l.meta.code, l] as const))('%s writes sizes and versions so they read left to right', (_code, locale) => {
         for (const [key, text] of Object.entries(locale.messages)) {
             // "412 MB" in an RTL line reads "MB 412": a size comes as one {param}, which is isolated.
@@ -212,6 +219,46 @@ describe('useT and the language setting', () => {
         expect(screen.getByLabelText(readsAs('اللغة (Language)'))).toHaveValue('ar');
         expect(screen.getByRole('heading', { name: readsAs('عام (General)') })).toBeInTheDocument();
         expect(screen.getByText(readsAs('أردوازي (Slate)'))).toBeInTheDocument();
+    });
+
+    describe.each([
+        { place: 'Settings', Picker: GeneralSettings },
+        { place: 'Setup', Picker: LanguagePicker },
+    ])('$place language picker', ({ Picker }) => {
+        afterEach(() => { vi.restoreAllMocks(); });
+
+        it.each(['loads', 'fails'])('can switch back to English before Arabic %s', async (outcome) => {
+            useChatStore.getState().setLocale('en');
+            // The test setup preloads all translations. Hold just this request.
+            const registry = await import('../registry');
+            let finish!: () => void;
+            let fail!: (error: Error) => void;
+            const loading = new Promise<void>((resolve, reject) => {
+                finish = resolve;
+                fail = reject;
+            });
+            vi.spyOn(registry, 'isLocaleLoaded').mockReturnValueOnce(false);
+            vi.spyOn(registry, 'loadLocale').mockReturnValueOnce(loading);
+            render(<Picker />);
+            const select = screen.getByRole('combobox', { name: 'Language' });
+            await userEvent.selectOptions(select, 'ar');
+            // A native select won't fire another change if English is still selected.
+            expect(select).toHaveValue('ar');
+            expect(useChatStore.getState().locale).toBe('en');
+            expect(document.documentElement.dir).toBe('ltr');
+            expect(localStorage.getItem('gaia-chat-locale')).toBe('en');
+
+            await userEvent.selectOptions(select, 'en');
+            expect(select).toHaveValue('en');
+            await act(async () => {
+                if (outcome === 'loads') finish();
+                else fail(new Error('missing language file'));
+            });
+            expect(select).toHaveValue('en');
+            expect(useChatStore.getState()).toMatchObject({ locale: 'en', failedLocale: null });
+            expect(document.documentElement.dir).toBe('ltr');
+            expect(localStorage.getItem('gaia-chat-locale')).toBe('en');
+        });
     });
 
     it('names every palette in English exactly as the palette list does', () => {

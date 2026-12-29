@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { expect, test as base, type Page } from '@playwright/test';
 
+import '../src/i18n/allLocales';
 import { translate, type MessageKey, type Params } from '../src/i18n/registry';
 
 const HERE = dirname(fileURLToPath(import.meta.url));

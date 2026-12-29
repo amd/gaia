@@ -3,6 +3,8 @@
 
 /* global jest */
 
+require('@webui/i18n/allLocales');
+
 // Native-only modules that `@/ui` imports and Jest can't load; a test that needs one's behavior mocks it itself.
 jest.mock('react-native-keyboard-controller', () => jest.requireActual('react-native-keyboard-controller/jest'));
 jest.mock('react-native-gesture-handler', () => ({
