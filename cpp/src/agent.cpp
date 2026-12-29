@@ -4631,6 +4631,8 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
     const auto& out = stream("stdout");
     // Keep an exception with its message even when line numbers move. A bare
     // AssertionError needs its source line to distinguish it from other assertions.
+    // CalledProcessError only reports the child's exit status while the real compiler
+    // or test failure is on stdout, so let it fall through to the full comparison.
     const auto& trace = err.empty() ? out : err;
     if (trace.rfind("Traceback (most recent call last):", 0) == 0) {
         const auto end = trace.find_last_not_of(" \t\r\n");
@@ -4638,7 +4640,9 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
         if (nl != std::string::npos && end - nl <= kMaxDiagnostic) {
             const auto line = trace.substr(nl + 1, end - nl);
             static const std::regex exception(R"(^[\w.]+(?:Error|Exception):\s*\S)");
-            if (std::regex_search(line, exception)) return commandFailure + '\n' + line;
+            if (std::regex_search(line, exception) && line.find("CalledProcessError") == std::string::npos) {
+                return commandFailure + '\n' + line;
+            }
         }
     }
     // A long common prefix, progress marks and totals do not identify the failure.
@@ -4659,13 +4663,18 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
 struct FailureStreak {
     std::string diagnostic;
     int count = 0;
-    int warnedStep = 0;          // step whose tool result first carried sameFailureNote (0 = not warned yet)
-    int afterWarning = 0;        // matching failures in replies sent strictly after warnedStep
-    bool failingWasReadOnly = false;
+    int warnedStep = 0;       // step whose tool result first carried sameFailureNote (0 = not warned yet)
+    int afterWarning = 0;     // later replies after warnedStep that hit this same failure
+    int lastCountedStep = 0;  // step last counted toward afterWarning (at most one per reply)
+};
+
+struct ToolFailures {
+    FailureStreak action;    // non-read-only calls
+    FailureStreak readOnly;  // read-only inspection calls (`cat`, `ls`, `head`, `file_read`, ...)
 };
 
 constexpr int kSameFailureNote = 3;           // told at this many, and again at each multiple
-constexpr int kSameFailureStopAfterNote = 4;  // post-warning failures in later replies before ending the turn
+constexpr int kSameFailureStopAfterNote = 4;  // post-warning replies with the same failure before ending the turn
 
 std::string sameFailureNote(int times) {
     return "\n[" + std::to_string(times) +
@@ -5380,7 +5389,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     detail::VisibleFileReads fileReads;
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
-    std::map<std::string, FailureStreak> failures;  // consecutive failures by tool in this turn
+    std::map<std::string, ToolFailures> failures;  // consecutive failures by tool in this turn
     std::string repeatedErrorTool;
     std::string repeatedErrorSummary;
     // Both tool protocols use the identity recorded by executeTool for document
@@ -5407,29 +5416,39 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         bool repeatedErrorStopped = false;
         if (call.executed && !call.ok()) {
-            const bool readOnly = isReadOnlyToolCall(call.name, call.args);
-            auto& streak = failures[call.name];
-            auto diagnostic = failureFingerprint(call.error, call.commandFailure, result);
-            if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0, 0, 0, readOnly};
-            else streak.failingWasReadOnly = streak.failingWasReadOnly && readOnly;
-            if (!streak.diagnostic.empty()) {
-                ++streak.count;
-                if (streak.warnedStep > 0 && call.step > streak.warnedStep) {
-                    if (++streak.afterWarning >= kSameFailureStopAfterNote) {
-                        repeatedErrorTool = call.name;
-                        repeatedErrorSummary = failureSummary(streak.diagnostic, !call.commandFailure.empty());
-                        repeatedErrorStopped = true;
+            const bool cancelled =
+                result.is_object() && result.contains("cancelled") && result["cancelled"] == true;
+            if (!cancelled) {
+                const bool readOnly = isReadOnlyToolCall(call.name, call.args);
+                auto& toolFailures = failures[call.name];
+                auto& streak = readOnly ? toolFailures.readOnly : toolFailures.action;
+                auto diagnostic = failureFingerprint(call.error, call.commandFailure, result);
+                if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0, 0, 0, 0};
+                if (!streak.diagnostic.empty()) {
+                    ++streak.count;
+                    if (streak.warnedStep > 0 && call.step > streak.warnedStep && call.step > streak.lastCountedStep) {
+                        streak.lastCountedStep = call.step;
+                        if (++streak.afterWarning >= kSameFailureStopAfterNote) {
+                            repeatedErrorTool = call.name;
+                            repeatedErrorSummary = failureSummary(streak.diagnostic, !call.commandFailure.empty());
+                            repeatedErrorStopped = true;
+                        }
                     }
-                }
-                if (!repeatedErrorStopped && streak.count % kSameFailureNote == 0) {
-                    if (streak.warnedStep == 0) streak.warnedStep = call.step;
-                    msg.content += sameFailureNote(streak.count);
+                    if (!repeatedErrorStopped && streak.count % kSameFailureNote == 0) {
+                        if (streak.warnedStep == 0) streak.warnedStep = call.step;
+                        msg.content += sameFailureNote(streak.count);
+                    }
                 }
             }
         } else if (call.executed) {
-            // Read-only checks (such as `ls`, `head`, `pwd`, `cd`) must not reset a non-read-only failure streak.
+            // Read-only checks (such as `ls`, `head`, `pwd`, `cat`, `cd`) must not reset a non-read-only failure streak.
             if (auto it = failures.find(call.name); it != failures.end()) {
-                if (!isReadOnlyToolCall(call.name, call.args) || it->second.failingWasReadOnly) failures.erase(it);
+                if (isReadOnlyToolCall(call.name, call.args)) {
+                    it->second.readOnly = {};
+                    if (it->second.action.diagnostic.empty()) failures.erase(it);
+                } else {
+                    failures.erase(it);
+                }
             }
         }
         messages.push_back(std::move(msg));
@@ -6923,6 +6942,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     tc.arguments = "{}";
                 }
             }
+            const size_t nativeAssistantIdx = messages.size();
             messages.push_back(nativeAssistantMsg);
 
             // Nothing ran: answer every call with the problem so the model can resend.
@@ -7038,10 +7058,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             // A loop stop is followed by a closing call, so every advertised call needs a reply.
+            // Check only replies to this assistant message (by index, since push_back can reallocate
+            // `messages`): servers can reuse call IDs across steps.
             for (size_t j = 0; loopDetected && j < llmResult.toolCalls.size(); ++j) {
                 const auto& tc = llmResult.toolCalls[j];
+                const auto batchRepliesBegin =
+                    messages.begin() + static_cast<std::ptrdiff_t>((std::min)(nativeAssistantIdx + 1, messages.size()));
                 const bool answered = std::any_of(
-                    messages.begin(), messages.end(), [&tc](const Message& m) {
+                    batchRepliesBegin, messages.end(), [&tc](const Message& m) {
                         return m.role == MessageRole::TOOL && m.toolCallId == tc.id;
                     });
                 if (!answered) {
