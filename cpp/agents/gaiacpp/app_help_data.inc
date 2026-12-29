@@ -2725,11 +2725,25 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Watch your PC's resources \342\200\272 How to show CPU temperature or change its unit",
+     "If the resource strip is hidden, open **Settings \342\200\272 General** and turn on\n"
+         "**Show resource usage in chats**. If **Temp** is missing, open **Choose stats**\n"
+         "and select **Temp**. Under **Temperature**, choose **\302\260C** for Celsius or **\302\260F**\n"
+         "for Fahrenheit. A Mac shows a heat level instead of degrees. If GAIA can't\n"
+         "find a supported sensor, selecting **Temp** won't add a reading.\n"
+         "\n"
+         "If **Show a stat when it becomes active** is on, **Temp** appears as soon\n"
+         "as the PC reports slowing down to cool off. It also appears after two CPU\n"
+         "readings in a row at 20% usage or higher if the processor reports its own\n"
+         "temperature or a board sensor reports degrees without a slowdown signal.\n"
+         "If you hid **Temp**, turn it back on in **Choose stats**.",
+     "",
+     "settings.general"},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Watch your PC's resources \342\200\272 Power and temperature, by operating system",
      "**Power** and **Temp** appear only where the PC reports a real reading; nothing\n"
          "is estimated. **Temp** turns red and says **slowing** when the PC is slowing\n"
-         "down to cool off, which often explains a slow answer. Temperatures are in \302\260C;\n"
-         "switch to \302\260F where you choose stats.\n"
+         "down to cool off, which often explains a slow answer.\n"
          "\n"
          "| | Windows | Linux | macOS |\n"
          "|---|---|---|---|\n"
@@ -2759,12 +2773,6 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Once the strip is on, a stat appears the first time it has activity, such as a\n"
          "GPU that gets busy or a first answer from a cloud model, and then stays.\n"
-         "\n"
-         "In automatic mode, **Temp** appears as soon as the PC reports slowing down\n"
-         "to cool off. It also appears after two consecutive CPU readings of at least\n"
-         "20% usage if the processor reports its own temperature or a board sensor\n"
-         "reports degrees without a slowdown signal. You can turn **Temp** on right\n"
-         "away in **Choose stats**.\n"
          "\n"
          "Point at a tile and press its **\342\234\225** to hide it until GAIA restarts. **Undo** brings it\n"
          "back and **Keep it hidden** turns it off for good. The sliders button at the\n"

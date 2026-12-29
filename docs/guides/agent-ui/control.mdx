@@ -346,12 +346,27 @@ it means and the details behind it.
 
 </Accordion>
 
+<Accordion title="How to show CPU temperature or change its unit">
+
+If the resource strip is hidden, open **Settings › General** and turn on
+**Show resource usage in chats**. If **Temp** is missing, open **Choose stats**
+and select **Temp**. Under **Temperature**, choose **°C** for Celsius or **°F**
+for Fahrenheit. A Mac shows a heat level instead of degrees. If GAIA can't
+find a supported sensor, selecting **Temp** won't add a reading.
+
+If **Show a stat when it becomes active** is on, **Temp** appears as soon
+as the PC reports slowing down to cool off. It also appears after two CPU
+readings in a row at 20% usage or higher if the processor reports its own
+temperature or a board sensor reports degrees without a slowdown signal.
+If you hid **Temp**, turn it back on in **Choose stats**.
+
+</Accordion>
+
 <Accordion title="Power and temperature, by operating system">
 
 **Power** and **Temp** appear only where the PC reports a real reading; nothing
 is estimated. **Temp** turns red and says **slowing** when the PC is slowing
-down to cool off, which often explains a slow answer. Temperatures are in °C;
-switch to °F where you choose stats.
+down to cool off, which often explains a slow answer.
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
@@ -385,12 +400,6 @@ doesn't measure (it stops about 15 seconds after the strip closes).
 
 Once the strip is on, a stat appears the first time it has activity, such as a
 GPU that gets busy or a first answer from a cloud model, and then stays.
-
-In automatic mode, **Temp** appears as soon as the PC reports slowing down
-to cool off. It also appears after two consecutive CPU readings of at least
-20% usage if the processor reports its own temperature or a board sensor
-reports degrees without a slowdown signal. You can turn **Temp** on right
-away in **Choose stats**.
 
 Point at a tile and press its **✕** to hide it until GAIA restarts. **Undo** brings it
 back and **Keep it hidden** turns it off for good. The sliders button at the
