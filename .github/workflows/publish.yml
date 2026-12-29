@@ -1956,7 +1956,9 @@ jobs:
   # Nothing waits on it; once publish.yml promotes, it becomes a --strict gate.
   verified-build-report:
     name: Published vs verified build
-    needs: [validate, github-release, github-release-installers]
+    # Compare after the last upload attempt. A failed or skipped Intel Mac
+    # job still leaves a release to compare, including any missing files.
+    needs: [validate, github-release, github-release-installers, github-release-intel]
     if: >-
       !cancelled() &&
       needs.github-release.result == 'success'
