@@ -273,10 +273,11 @@ path you can and run any command, with the shell guardrails (credential-file and
 protected-folder checks) off, as with `--full-access`. `--full-access`,
 `--dangerously-skip-permissions` and `--yolo` add nothing to such a run. Name
 `--allow-dir DIR` (repeatable) or set `GAIA_ALLOWED_PATHS` to hold it to the working
-folder plus those folders with the guardrails back on (`--allow-dir .` for the
-working folder alone); a command GAIA can't check still runs and is not held to the
-folders. `install_cli`, learned-skill changes, email sends and calendar changes that
-need a person, and a call a person declined are refused under every switch. Pass
+folder plus each `DIR` with the guardrails back on (`--allow-dir .` for the
+working folder alone). `GAIA_ALLOWED_PATHS` adds no folder: it closes every folder it
+does not cover, even the working folder. A command GAIA can't check still runs and
+is not held to the folders. `install_cli`, learned-skill changes, email sends and
+calendar changes that need a person, and a call a person declined are refused under every switch. Pass
 `--accept-edits` to restrict the run to file edits in the working folder; the first
 other gated tool or unchecked command it meets is refused and ends the run with
 exit 1.

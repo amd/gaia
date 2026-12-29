@@ -189,13 +189,13 @@ Before editing or overwriting an existing file, GAIA reads it with `file_read`. 
 
 Start in the project folder. In an interactive session, `--allow-dir DIR` gives GAIA access to an additional folder. A request for another path may prompt for approval. The app can also bind a chat to a working folder. File access and command execution have separate checks. See [where the agent may work](/cpp/gaia-agent#where-the-agent-may-work).
 
-Use `GAIA_ALLOWED_PATHS` to supply folders at launch, or pass `allowed_paths` through the Python client.
+To limit GAIA to certain folders and what is inside them, pass `allowed_paths` through the Python client. The list replaces the default scope, so include the working folder. `GAIA_ALLOWED_PATHS` sets a limit at launch: it closes every folder it does not cover, even the working folder, and opens none. See [narrowing file access](/reference/cli#narrowing-file-access) for the rules and one Agent UI exception.
 
 ```python
 from gaiapy import GaiaAgent
 
 with GaiaAgent(working_directory="/home/me/projects",
-               allowed_paths=["/home/me/Documents"]) as agent:
+               allowed_paths=["/home/me/projects", "/home/me/Documents"]) as agent:
     result = agent.process_query("Summarize README.md", timeout=60)
     print(result["result"])
 ```
@@ -320,7 +320,9 @@ The hint `GET /v1/gaia/init` returns also names the pull command for whichever L
 
 ### "Access denied: … is not in allowed paths"
 
-Check the chat's working folder. Approve the path when prompted, or restart with the required folder included in `--allow-dir` or `GAIA_ALLOWED_PATHS`.
+Check the chat's working folder. Approve the path when prompted, or restart with `--allow-dir` naming the required folder.
+
+If `allowed_paths` or `GAIA_ALLOWED_PATHS` is set, nothing outside its list can be approved. Add the folder to the list and keep the working folder in it. `GAIA_ALLOWED_PATHS` opens no folder itself, so a folder outside the working folder still needs `--allow-dir` or your approval.
 
 ### The sidecar won't start
 
