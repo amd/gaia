@@ -8,6 +8,7 @@ import { useT } from '../i18n/useT';
 import { useWorkStore } from '../stores/workStore';
 import type { WorkTask } from '../types/api.gen';
 import { useDesk, type Page } from './deskContext';
+import { forget } from './quickLine';
 import { dueLabel, localDay, localTime, statusChange, taskDay, timedDeadline, writeTask } from './taskModel';
 import { searchableProject } from './workModel';
 
@@ -69,6 +70,8 @@ export function TaskEditor({ page }: { page: Editor }) {
     const invalidTime = !!form.time && timed === null;
     const blocked = missing || !project || !form.title.trim() || archived || saving || stale || invalidTime
         || (editing && !changed(form));
+    /** An earlier change that failed no longer matters. */
+    const settle = () => { forget(id); finish(); };
     const submit = async () => {
         if (blocked || !project || removing) return;
         const at = Date.now();
@@ -80,11 +83,11 @@ export function TaskEditor({ page }: { page: Editor }) {
         };
         const after = statusChange(draft, form.status, at);
         if (!current) setSubmitted(after);
-        if (await save(d => writeTask(d, current, after))) finish();
+        if (await save(d => writeTask(d, current, after))) settle();
     };
     const remove = async () => {
         if (!current || !removing || saving || stale || archived || missing) return;
-        if (await save(d => writeTask(d, current, undefined))) finish();
+        if (await save(d => writeTask(d, current, undefined))) settle();
     };
     const when = (at: number) => new Date(at).toLocaleString(dateLocale(t), { dateStyle: 'medium', timeStyle: 'short' });
     const draft = (kind: 'message' | 'calendar') => {

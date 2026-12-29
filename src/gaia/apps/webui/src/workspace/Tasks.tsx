@@ -9,9 +9,9 @@ import type { WorkProject, WorkTask } from '../types/api.gen';
 import { useWorkStore } from '../stores/workStore';
 import { useDesk } from './deskContext';
 import { WorkList, matchTerms, workHit } from './WorkParts';
-import { searchableProject } from './workModel';
+import { sourceKey } from './workModel';
 import { QuickTask } from './QuickTask';
-import { forget, notSaved } from './quickLine';
+import { canShow, forget, isHidden, notSaved, useQuickLine } from './quickLine';
 import { Blank } from './ProjectStart';
 import { byAgenda, dayLabel, dueText, localDay, progress, sections, statusChange, taskDay, taskTiming, writeTask, type TimedTask } from './taskModel';
 import './Tasks.css';
@@ -79,8 +79,15 @@ export function Tasks({ project }: { project?: WorkProject }) {
     const ready = useWorkStore(s => s.sessionsReady);
     const latest = useRef(new Map<string, WorkTask>());
     const list = useRef<HTMLElement>(null);
+    const known = useQuickLine(s => s.known);
+    const again = index.library === 'checking';
+    // A routine or failed check of the library must not empty the list under someone's hands.
+    // `ready` and `known` decide what canShow answers.
     const projects = useMemo(() => project ? [project] : desk.projects.filter(p =>
-        !p.archived && searchableProject(p, index)), [project, desk.projects, index]);
+        !p.archived && canShow(p, index)),
+        [project, desk.projects, index, ready, known]); // eslint-disable-line react-hooks/exhaustive-deps
+    const checking = !project && (!ready || (again && desk.projects.some(p => !p.archived && !projects.includes(p)
+        && !p.links.some(link => index.restricted.has(sourceKey(link))) && desk.tasks?.some(task => task.project_id === p.id))));
     const tasks = useMemo(() => {
         const allowed = new Set(projects.map(p => p.id));
         const matches = matchTerms(search);
@@ -112,6 +119,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
     };
     const toggle = async (task: WorkTask) => {
         const place = held.get(task.id)?.place ?? task;
+        const hidden = isHidden(task.project_id, index);
         const at = Math.max(Date.now(), task.updated + 1);
         // A second press before the first has settled puts back what was there.
         const done = task.status !== 'done';
@@ -131,7 +139,8 @@ export function Tasks({ project }: { project?: WorkProject }) {
             .find(id => !latest.current.has(id));
         if (!settled(task.id, after)) return;
         // A lost reply or an untick can leave the task just as asked. Then nothing went wrong.
-        if (!saved && useWorkStore.getState().desk?.tasks?.find(item => item.id === task.id)?.status !== after.status) return notSaved(task);
+        if (!saved && useWorkStore.getState().desk?.tasks?.find(item => item.id === task.id)?.status !== after.status)
+            return notSaved({ id: task.id, title: task.title, project_id: task.project_id, hidden, edit: true });
         if (after.status === place.status) return;
         setSteps(list => [...list, { before: place, after }]);
         // The ticked row leaves the list. Move on to the next one, as a finger would.
@@ -139,6 +148,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
     };
     const undo = async (step: Step) => {
         const { before, after, madeHome } = step;
+        const hidden = isHidden(after.project_id, index);
         const back = before && { ...before, updated: Math.max(Date.now(), after.updated + 1) };
         setSteps(list => list.filter(other => other !== step));
         forget(after.id);
@@ -150,8 +160,10 @@ export function Tasks({ project }: { project?: WorkProject }) {
                 ? { ...next, projects: next.projects.filter(p => p.id !== after.project_id || p.links.length || p.notes || p.next_step) }
                 : next;
         }, 'task')) return land({ task: back?.id, row: true });
+        // Another window can already have removed the task this would take back.
+        if (!before && !useWorkStore.getState().desk?.tasks?.some(item => item.id === after.id)) return;
         setSteps(list => [...list, step]);
-        notSaved(after);
+        notSaved({ id: after.id, title: after.title, project_id: after.project_id, hidden, edit: true });
     };
     // Only when the focused control has gone. Never take the cursor from a
     // person who has already started something else.
@@ -183,7 +195,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
             const after = useWorkStore.getState().desk?.tasks?.find(item => item.id === task.id);
             if (after) setSteps(list => [...list, { after, madeHome: madeHome && after.project_id === task.project_id }]);
         }} />}
-        {!project && !ready ? <p className="work-hint" role="status">{t('work.task.checking')}</p> : !tasks.length ? !project && (search ? <p className="work-hint">{t('work.task.noMatches')}</p>
+        {checking && (!ready || !tasks.length) ? <p className="work-hint" role="status">{t('work.task.checking')}</p> : !tasks.length ? !project && (search ? <p className="work-hint">{t('work.task.noMatches')}</p>
             : <Blank print="planner">{t('work.task.start')}</Blank>) : <>
             {shown.length > 1 && <div className="work-task-filters" role="group" aria-label={t('work.task.show')}>
                 {shown.map(f => <button type="button" key={f} aria-pressed={filter === f}

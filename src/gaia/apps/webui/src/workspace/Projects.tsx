@@ -12,7 +12,7 @@ import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups
 import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
 import { Tasks, TaskProgress } from './Tasks';
 import { captureTask, newTask, tasksByProject } from './taskModel';
-import { notSaved, useQuickLine } from './quickLine';
+import { isHidden, notSaved, useQuickLine } from './quickLine';
 import { WorkPrint } from './WorkPrint';
 import { Blank, Pocket, ProjectStart } from './ProjectStart';
 import { chatFileLabel, chatTag, editProject, linkKey, sameProject, searchableProject, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
@@ -97,6 +97,7 @@ export function ProjectBook({ id }: { id: string }) {
         if (promoting.current) return;
         promoting.current = true;
         const step = p.next_step.trim();
+        const hidden = isHidden(id, index);
         const title = Array.from(step).slice(0, 240).join('');
         const task = { ...newTask(title, id, null), notes: title === step ? '' : step };
         const saved = await save(d => {
@@ -107,7 +108,7 @@ export function ProjectBook({ id }: { id: string }) {
         }, 'task');
         promoting.current = false;
         if (saved) notice(t('work.task.stepAdded'));
-        else notSaved({ id: task.id, title, project_id: id });
+        else notSaved({ id: task.id, title, project_id: id, hidden });
         requestAnimationFrame(() => {
             if (document.activeElement === document.body) book.current?.querySelector<HTMLElement>('.work-quick input')?.focus({ preventScroll: true });
         });

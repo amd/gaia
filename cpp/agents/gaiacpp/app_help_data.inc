@@ -2302,7 +2302,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 My work \342\200\272 Track tasks across projects",
-     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The task is on your list straight away and the box is ready for the next one. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. If you have no projects yet, the task goes into one called **My tasks**. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words and shows **Try again**, even if you have moved to another tab.\n"
+     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The box is ready for the next one at once, and the task joins your list as soon as it is saved. If that takes a moment, GAIA shows what it is saving. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. If you have no projects yet, the task goes into one called **My tasks**. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words and shows **Try again**, even if you have moved to another tab. A task from a project with a private chat never moves to another project.\n"
          "\n"
          "For a deadline, an owner or notes, choose **Add with details** (the **\342\213\257** button). Your typed words come with you. Owner, status and notes are under **More details**.",
      "",

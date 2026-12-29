@@ -11,8 +11,9 @@ export const days = ['someday', 'today', 'tomorrow'] as const;
 export interface Line { title: string; day: typeof days[number]; picked?: string }
 export const blankLine: Line = { title: '', day: 'someday' };
 
-/** A change that never reached the disk. With `task`, it can be sent again. */
-export interface Unsaved { id: string; title: string; project_id: string; task?: WorkTask; home?: string; hidden?: boolean }
+/** A change that never reached the disk. With `task`, it can be sent again.
+ * `edit` changed a task that was already on the list. */
+export interface Unsaved { id: string; title: string; project_id: string; task?: WorkTask; home?: string; hidden?: boolean; edit?: boolean }
 
 interface LineState {
     /** Words on each quick line, by project. The agenda uses ''. */
@@ -20,11 +21,13 @@ interface LineState {
     /** Projects My work could last show with every source checked. Unset until the first check. */
     known?: string[];
     unsaved: Unsaved[];
+    /** New tasks on their way to the disk. */
+    saving: Unsaved[];
 }
 
 /** Lives for this app session only. The list can close, refresh or give way
  * to a search while someone types or a save is on its way. */
-export const useQuickLine = create<LineState>(() => ({ lines: {}, known: undefined, unsaved: [] }));
+export const useQuickLine = create<LineState>(() => ({ lines: {}, known: undefined, unsaved: [], saving: [] }));
 
 export function writeLine(place: string, change: Partial<Line>) {
     useQuickLine.setState(({ lines }) => ({ lines: { ...lines, [place]: { ...(lines[place] ?? blankLine), ...change } } }));
@@ -34,8 +37,8 @@ export function forget(id: string) {
     useQuickLine.setState(({ unsaved }) => ({ unsaved: unsaved.filter(item => item.id !== id) }));
 }
 
-export function notSaved({ id, title, project_id, task, home, hidden }: Unsaved) {
-    useQuickLine.setState(({ unsaved }) => ({ unsaved: [...unsaved.filter(other => other.id !== id), { id, title, project_id, task, home, hidden }] }));
+export function notSaved(item: Unsaved) {
+    useQuickLine.setState(({ unsaved }) => ({ unsaved: [...unsaved.filter(other => other.id !== item.id), item] }));
 }
 
 /** May this project be named outside its own page? A routine check hides every
@@ -47,12 +50,26 @@ export function canShow(p: WorkProject, index: Sources): boolean {
         && !p.links.some(link => index.restricted.has(sourceKey(link)));
 }
 
-/** `home` names the project that takes a task whose own project is gone. */
-export async function addTask(task: WorkTask, home: string, index: Sources): Promise<boolean> {
+/** Ask this before a save. Afterwards the project can be gone, and with it the reason to stay quiet. */
+export function isHidden(project: string, index: Sources): boolean {
+    const place = useWorkStore.getState().desk?.projects.find(p => p.id === project);
+    return !!place && !canShow(place, index);
+}
+
+/** `home` names the project that takes a task whose own project is gone.
+ * A task written in a hidden project never moves to one that shows. */
+export async function addTask(task: WorkTask, home: string, index: Sources, wasHidden = false): Promise<boolean> {
+    const hidden = wasHidden || isHidden(task.project_id, index);
+    const item: Unsaved = { id: task.id, title: task.title, project_id: task.project_id, task, home, hidden };
+    const settle = () => useQuickLine.setState(({ saving }) => ({ saving: saving.filter(other => other.id !== task.id) }));
     forget(task.id);
-    if (await useWorkStore.getState().save(d => captureTask(d, task, home, p => canShow(p, index)), 'task')) return true;
-    const place = useWorkStore.getState().desk?.projects.find(p => p.id === task.project_id);
-    // Remember this now. The project can be deleted before the message is read.
-    notSaved({ id: task.id, title: task.title, project_id: task.project_id, task, home, hidden: !!place && !canShow(place, index) });
-    return false;
+    settle();
+    useQuickLine.setState(({ saving }) => ({ saving: [...saving, item] }));
+    const saved = await useWorkStore.getState().save(d => {
+        const own = d.projects.find(p => p.id === task.project_id);
+        return captureTask(d, task, hidden || (own && !canShow(own, index)) ? undefined : home, p => canShow(p, index));
+    }, 'task');
+    settle();
+    if (!saved) notSaved({ ...item, hidden: hidden || isHidden(task.project_id, index) });
+    return saved;
 }

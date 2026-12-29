@@ -1,13 +1,13 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useMemo, useRef, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { MoreHorizontal, Plus, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { useWorkStore } from '../stores/workStore';
 import type { WorkProject, WorkTask } from '../types/api.gen';
 import { useDesk, type DeskActions } from './deskContext';
-import { addTask, blankLine, canShow, days, forget, useQuickLine, writeLine, type Line, type Unsaved } from './quickLine';
+import { addTask, blankLine, canShow, days, forget, isHidden, useQuickLine, writeLine, type Line, type Unsaved } from './quickLine';
 import { homeProject, localDay, newTask } from './taskModel';
 import { sourceKey } from './workModel';
 
@@ -38,9 +38,11 @@ export function QuickTask({ project, projects, onAdded }: {
         return last?.project_id ?? (places.length === 1 ? places[0].id : inbox?.id ?? HOME);
     }, [desk.tasks, places, inbox]);
     const input = useRef<HTMLInputElement>(null);
-    const place = project?.id ?? (picked !== undefined && (picked === HOME || places.some(p => p.id === picked)) ? picked : usual);
+    // Once My tasks exists, a choice made before it did means the real one.
+    const chosen = picked === HOME ? inbox?.id ?? HOME : picked;
+    const place = project?.id ?? (chosen !== undefined && (chosen === HOME || places.some(p => p.id === chosen)) ? chosen : usual);
     // A project the check hasn't cleared yet may be the right one, so any guess could misfile it.
-    const waiting = !project && !places.some(p => p.id === picked) && (!ready || index.library === 'checking')
+    const waiting = !project && !places.some(p => p.id === chosen) && (!ready || index.library === 'checking')
         && desk.projects.some(p => !p.archived && !places.includes(p) && !p.links.some(link => index.restricted.has(sourceKey(link))));
     const plan = () => day === 'someday' ? null : localDay(Date.now(), day === 'tomorrow' ? 1 : 0);
     const add = async (event: FormEvent) => {
@@ -70,7 +72,7 @@ export function QuickTask({ project, projects, onAdded }: {
             {projects.length > 0 && <button type="button" className="btn-icon" aria-label={t('work.task.detailed')} title={t('work.task.detailed')}
                 onClick={() => {
                     patch({ title: '' });
-                    navigate({ view: 'task', project: project?.id, draft: { title: title.trim(), plan: plan() ?? '', project: place } });
+                    navigate({ view: 'task', project: project?.id, draft: { title: title.trim(), plan: plan() ?? '', project: waiting ? '' : place } });
                 }}>
                 <MoreHorizontal size={17} />
             </button>}
@@ -79,28 +81,56 @@ export function QuickTask({ project, projects, onAdded }: {
     </form>;
 }
 
+/** Most saves are done before anyone could read this. */
+const SLOW_MS = 600;
+function Saving({ titles }: { titles: string[] }) {
+    const t = useT();
+    const [slow, setSlow] = useState(false);
+    const busy = titles.length > 0;
+    useEffect(() => {
+        if (!busy) return;
+        const timer = window.setTimeout(() => setSlow(true), SLOW_MS);
+        return () => { window.clearTimeout(timer); setSlow(false); };
+    }, [busy]);
+    return busy && slow ? <div role="status" className="work-status"><span>{t('work.task.saving', { title: titles.join(' · ') })}</span></div> : null;
+}
+
 /** Shown on every My work page: the save can fail after its list has closed. */
 export function UnsavedTasks({ desk, index, project, onSettled }: Pick<DeskActions, 'desk' | 'index'> & {
     project?: string; onSettled: () => void;
 }) {
     const t = useT();
     const unsaved = useQuickLine(s => s.unsaved);
+    const saving = useQuickLine(s => s.saving);
     // A lost reply can still have reached the disk. A reload shows that.
     const landed = (item: Unsaved) => !!item.task && !!desk.tasks?.some(task => task.id === item.id);
     useEffect(() => unsaved.filter(landed).forEach(item => forget(item.id)));
     const missing = unsaved.filter(item => !landed(item));
+    const homeOf = (item: Unsaved) => desk.projects.find(p => p.id === item.project_id);
     const named = (item: Unsaved) => {
-        const home = desk.projects.find(p => p.id === item.project_id);
+        const home = homeOf(item);
         return home ? home.id === project || canShow(home, index) : !item.hidden;
+    };
+    // Remember this while the project is here to ask. It can be deleted before the message is read.
+    useEffect(() => {
+        const late = unsaved.filter(item => !item.hidden && isHidden(item.project_id, index)).map(item => item.id);
+        if (late.length) useQuickLine.setState(s => ({ unsaved: s.unsaved.map(item => late.includes(item.id) ? { ...item, hidden: true } : item) }));
+    }, [unsaved, index, desk]);
+    const canRetry = (item: Unsaved) => !!item.task && (!item.hidden || homeOf(item)?.archived === false);
+    const message = (item: Unsaved) => {
+        if (!homeOf(item) && !canRetry(item)) return t('work.task.projectGone');
+        if (!named(item)) return t('work.task.hiddenNotSaved');
+        const gone = item.edit && !desk.tasks?.some(task => task.id === item.id);
+        return t(gone ? 'work.task.gone' : item.task ? 'work.task.notAdded' : 'work.task.notSaved', { title: item.title });
     };
     const again = async (item: Unsaved) => {
         onSettled();
-        if (await addTask(item.task!, item.home!, index)) onSettled();
+        if (await addTask(item.task!, item.home!, index, item.hidden)) onSettled();
     };
-    return <>{missing.map(item => <div key={item.id} role="alert" className="work-status">
-        <span>{named(item) ? t(item.task ? 'work.task.notAdded' : 'work.task.notSaved', { title: item.title }) : t('work.task.hiddenNotSaved')}</span>
+    return <><Saving titles={saving.filter(named).map(item => item.title)} />{missing.map(item => <div key={item.id} role="alert" className="work-status">
+        <span>{message(item)}</span>
         <span className="work-actions">
-            {item.task && <button type="button" className="work-secondary" onClick={() => void again(item)}>{t('agentNotice.retry')}</button>}
+            {canRetry(item) && <button type="button" className="work-secondary" onClick={() => void again(item)}>{t('agentNotice.retry')}</button>}
             <button type="button" className="btn-icon-sm" aria-label={t('work.dismiss')}
                 onClick={() => { forget(item.id); onSettled(); }}><X size={15} /></button>
         </span>
