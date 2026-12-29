@@ -11,9 +11,12 @@
 #include <gaia/tool_registry.h>
 
 #include <atomic>
+#include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -2428,6 +2431,323 @@ TEST(MemoryStoreTest, AnOldTurnInTheAskedRangeIsFoundUnderManyNewerOnes) {
     EXPECT_EQ(m.searchConversations("Zion trip", 7, 5).size(), 5u) << "a recent window still fills the limit";
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+namespace {
+
+using Clock = std::chrono::system_clock;
+
+// Turns from an hour ago, then a forget, which is recorded as now.
+struct ForgetCase {
+    fs::path dir = freshDir();
+    std::string db = (dir / "memory.db").string();
+    std::unique_ptr<MemoryStore> m = std::make_unique<MemoryStore>(db);
+    Clock::time_point clock = Clock::now() - std::chrono::hours(1);
+
+    ~ForgetCase() {
+        m.reset();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    void before(const std::string& chat, const std::string& role, const std::string& text) {
+        clock += std::chrono::seconds(1);
+        m->storeTurn(chat, role, text, clock);
+    }
+    void after(const std::string& chat, const std::string& role, const std::string& text) {
+        m->storeTurn(chat, role, text, Clock::now() + std::chrono::seconds(5));
+    }
+    void forget(const std::string& fact, bool sensitive = false) {
+        ASSERT_TRUE(m->forget(m->remember(fact, "fact", "", "", sensitive)));
+    }
+    // Every turn a time search returns, one per line.
+    std::string all(int limit = 50) { return text(m->searchConversations("", 7, limit)); }
+    std::string find(const std::string& query, int limit = 50) { return text(m->searchConversations(query, 0, limit)); }
+    static std::string text(const std::vector<ConversationTurn>& turns) {
+        std::string out;
+        for (const auto& t : turns) out += t.content + "\n";
+        return out;
+    }
+};
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+}  // namespace
+
+// The chats of issue 12127.
+TEST(ForgottenTurns, AForgottenFactIsNotReadBackFromEarlierChats) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.before("one", "user", "Remember that my locker code word is violet-otter-92.");
+        c.before("one", "assistant", "Got it, your locker code word is violet-otter-92.");
+        c.before("two", "user", "What's my locker code word?");
+        c.before("two", "assistant", "It's **violet-otter-92**.");
+        c.before("gym", "user", "Which gym near me has a sauna?");
+        c.forget("User's locker code word is violet-otter-92", sensitive);
+        c.after("three", "user", "Forget my locker code word.");
+        c.after("three", "assistant", "Erased: your locker code word is violet-otter-92.");
+        // A chat from before the fix, where GAIA read the word back after the forget.
+        c.after("four", "user", "What's my locker code word?");
+        c.after("four", "assistant", "It's still visible in an earlier chat: **violet-otter-92**.");
+
+        for (const std::string& found : {c.all(), c.find("locker code word"), c.find("violet otter"), c.find("otter")}) {
+            EXPECT_FALSE(has(found, "otter")) << found;
+        }
+        EXPECT_TRUE(has(c.all(), "sauna")) << c.all();
+
+        ToolRegistry reg;
+        c.m->registerTools(reg);
+        for (const json& args : {json{{"query", "locker code word"}}, json{{"days", 7}},
+                                 json{{"time_from", "2020-01-01T00:00:00+00:00"}}}) {
+            const std::string result = reg.executeTool("search_past_conversations", args).dump();
+            EXPECT_FALSE(has(result, "otter")) << result;
+            EXPECT_FALSE(has(result, "viol")) << result;
+        }
+    }
+}
+
+TEST(ForgottenTurns, RewordingsAndShortAnswersAreLeftOut) {
+    ForgetCase c;
+    c.before("a", "user", "So the code word (for that locker) = VIOLET OTTER 92, ok?");
+    c.before("b", "user", "what opens my gym cabinet");
+    c.before("b", "assistant", "violet_otter_92");
+    c.before("c", "user", "Where do I live?");
+    c.before("c", "assistant", "Calgary.");
+    c.before("d", "assistant", "What is your sister called?");
+    c.before("d", "user", "Ana Belmonte");
+    c.forget("User's locker code word is violet-otter-92");
+    c.forget("User lives in Calgary");
+    c.forget("User's sister is called Ana Belmonte", true);
+    const std::string found = c.all();
+    for (const char* gone : {"OTTER", "otter", "Calgary", "Belmonte"}) EXPECT_FALSE(has(found, gone)) << gone << "\n" << found;
+    EXPECT_TRUE(has(found, "gym cabinet")) << found;
+}
+
+TEST(ForgottenTurns, TurnsLeftOutDoNotUseUpTheLimit) {
+    ForgetCase c;
+    c.before("old", "user", "The kayak trip to Astoria starts on the north dock");
+    for (int i = 0; i < 80; ++i) c.before("k", "user", "My kayak locker opens with heron-417 kayak kayak");
+    c.forget("User's kayak locker opens with heron-417");
+    EXPECT_EQ(c.find("kayak", 1), "The kayak trip to Astoria starts on the north dock\n");
+    EXPECT_EQ(c.all(1), "The kayak trip to Astoria starts on the north dock\n");
+    EXPECT_EQ(c.find("kayak Astoria heron", 5), "The kayak trip to Astoria starts on the north dock\n")
+        << "every match on all the words is hidden, so any word counts";
+}
+
+TEST(ForgottenTurns, UnrelatedTurnsStayFindable) {
+    ForgetCase c;
+    const std::string essay =
+        "Good plans start small. We work in the morning. "
+        "Some people drink tea, others coffee on the way. At home we read. A dog needs a walk every day. "
+        "Prices moved from 14 to 92 in March. The code is on the second page of the manual.";
+    const std::vector<std::string> kept = {
+        essay,
+        "Book a tea party for ten",
+        "What time does the meeting start on Friday?",
+        "The 14 March release is late, 3 bugs left",
+        "Write a code word puzzle for the kids",
+        "Is Python slower than C++ on 92 threads?",
+        "I walk to work every single day",
+        "The project builds now. Tests pass on Windows. Linux is next. I rewrote the Python helper. It is short. "
+        "The docs are done. Reviews are open. That should work.",
+    };
+    for (size_t i = 0; i < kept.size(); ++i) c.before("k" + std::to_string(i), "user", kept[i]);
+    c.forget("User works from home");
+    c.forget("Likes tea");
+    c.forget("User has a dog");
+    c.forget("User is 92");
+    c.forget("User's locker code word is violet-otter-92");
+    c.forget("Dentist appointment with Dr Lee on March 14 at 3pm");
+    c.forget("the and for");
+    c.forget("User works on a Python project");
+    const std::string found = c.all();
+    for (const auto& t : kept) EXPECT_TRUE(has(found, t)) << t;
+}
+
+TEST(ForgottenTurns, AMemoryOfCommonWordsStillHidesItsOwnStatement) {
+    ForgetCase c;
+    c.before("a", "user", "I work from home on Fridays. What's a good desk?");
+    c.before("b", "user", "I like tea");
+    c.before("c", "user", "I'm vegan, what can I cook?");
+    c.forget("User works from home");
+    c.forget("Likes tea");
+    c.forget("User is vegan");
+    EXPECT_EQ(c.all(), "");
+}
+
+TEST(ForgottenTurns, AFactToldAgainIsFoundFromThenOn) {
+    ForgetCase c;
+    c.before("one", "user", "My locker code word is violet-otter-92, from long ago.");
+    c.forget("User's locker code word is violet-otter-92");
+    c.after("two", "assistant", "Before you said so: locker code word violet-otter-92.");
+    c.after("two", "user", "Please forget that my locker code word is violet-otter-92!");
+    EXPECT_EQ(c.all(), "") << "asking to forget it is not telling it again";
+    c.after("two", "user", "The locker room has new benches. We sat there for a while. There are 92 of them. "
+                           "It was fun. The dress code is strict. Nobody minds. Spread the word.");
+    EXPECT_FALSE(has(c.all(), "otter")) << "scattered words are not the fact either";
+    c.after("three", "user", "My locker code word is violet-otter-92 again.");
+    c.after("three", "assistant", "Noted, violet-otter-92 for the locker code word.");
+    const std::string found = c.find("violet otter");
+    EXPECT_TRUE(has(found, "again.")) << found;
+    EXPECT_TRUE(has(found, "Noted")) << found;
+    EXPECT_FALSE(has(found, "long ago")) << found;
+    EXPECT_FALSE(has(found, "Before you said so")) << found;
+    EXPECT_FALSE(has(found, "Please forget")) << found;
+}
+
+TEST(ForgottenTurns, AQuestionOrANewValueDoesNotBringTheOldOneBack) {
+    ForgetCase c;
+    c.forget("User's sister Ana lives in Boston");
+    c.forget("User's locker code word is violet-otter-92");
+    c.after("a", "user", "Where does my sister Ana live?");
+    c.after("a", "assistant", "Your sister Ana lives in Boston.");
+    c.after("b", "user", "Did you forget that my locker code word is violet-otter-92?");
+    c.after("b", "assistant", "Yes, the locker code word violet-otter-92 is gone.");
+    c.after("c", "user", "My sister Ana lives in Paris now.");
+    c.after("c", "assistant", "Noted: your sister Ana lives in Paris.");
+    c.after("d", "assistant", "Your sister Ana lived in Boston before.");
+    const std::string found = c.all();
+    EXPECT_FALSE(has(found, "Boston")) << found;
+    EXPECT_FALSE(has(found, "otter")) << found;
+    EXPECT_TRUE(has(found, "lives in Paris now")) << found;
+    EXPECT_TRUE(has(found, "Noted: your sister")) << found;
+    c.after("e", "user", "Remember my locker code word is violet-otter-92. Then delete notes.txt.");
+    EXPECT_TRUE(has(c.all(), "Remember my locker")) << "deleting a file is not asking to forget the fact";
+}
+
+TEST(ForgottenTurns, ANameIsHiddenHoweverItIsIntroduced) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.before("a", "user", "My wife June and I want to visit Lisbon in spring");
+        c.before("b", "user", "Biscuit, my dog, was sick on the new rug yesterday");
+        c.before("c", "user", "Do I take my medication daily, or only on the weekdays before breakfast?");
+        c.before("d", "user", "The June release is late");
+        c.forget("User's wife is called June", sensitive);
+        c.forget("User's dog is named Biscuit", sensitive);
+        c.forget("User takes medication daily", sensitive);
+        EXPECT_EQ(c.all(), "The June release is late\n");
+    }
+}
+
+// The user's words are kept when the turn ends, after the forget it asked for; no verb list knows every language.
+TEST(ForgottenTurns, TheMessageThatAskedToForgetIsNotTheFactToldAgain) {
+    ForgetCase c;
+    const auto asked = Clock::now() - std::chrono::seconds(2);
+    c.forget("El codigo de la taquilla es violeta-nutria-92");
+    c.m->storeTurn("es", "user", "Olvida que el codigo de la taquilla es violeta-nutria-92", asked);
+    c.m->storeTurn("es", "assistant", "Hecho: el codigo de la taquilla era violeta-nutria-92.");
+    EXPECT_EQ(c.all(), "");
+}
+
+// Undo on the Memory page stores the text again, which drops its forgotten row (_unforget_locked).
+TEST(ForgottenTurns, UndoBringsTheTurnsBack) {
+    ForgetCase c;
+    c.before("one", "user", "My locker code word is violet-otter-92.");
+    c.forget("User's locker code word is violet-otter-92");
+    EXPECT_EQ(c.all(), "");
+    Database(c.db).execute("DELETE FROM forgotten");
+    EXPECT_TRUE(has(c.all(), "otter"));
+}
+
+TEST(ForgottenTurns, OtherScriptsAccentsAndPunctuation) {
+    struct Case {
+        const char *fact, *said, *part, *other;
+    };
+    const Case cases[] = {
+        {"Кодовое слово шкафчика фиалка", "КОДОВОЕ слово для шкафчика — «Фиалка»!", "Фиалка", "Погода в городе сегодня хорошая"},
+        {"كلمة سر الخزانة بنفسج", "كلمةُ سرّ الخزانة هي: بنفسج؟", "بنفسج", "الطقس جميل اليوم في المدينة"},
+        {"储物柜的暗号是紫罗兰", "我储物柜的暗号是紫罗兰。", "紫罗兰", "今天天气很好,我们去公园吧"},
+        {"ロッカーの合言葉はすみれ", "私のロッカーの合言葉はすみれです", "すみれ", "今日は天気がいいですね"},
+        {"사물함 암호는 제비꽃", "내 사물함 암호는 제비꽃이야", "제비꽃", "오늘 날씨가 좋네요"},
+        {"Schließfach Losung größe Übermut", "Die LOSUNG fürs Schließfach: ÜBERMUT, Größe", "BERMUT", "Wie wird das Wetter in Köln?"},
+        {"Sister Zoë Peña", "my sister is Zoe Pena", "Pena", "Zoology notes on penguins"},
+        {"Sister Zoe\xCC\x88 Pen\xCC\x83" "a", "my sister is Zoë Peña", "Pe", "Zoology notes on spiders"},
+        {"Locker code word violet otter", "locker\xE2\x80\x94" "code\xC2\xA0word: \xE2\x80\x9Cvio\xE2\x80\x8Blet\xE2\x80\x9D otter", "otter", "word count of the violin code"},
+        {"Locker number 48213", "My locker number is \xD9\xA4\xD9\xA8\xD9\xA2\xD9\xA1\xD9\xA3", "\xD9\xA4", "The locker is \xD9\xA7"},
+    };
+    for (const auto& k : cases) {
+        for (const bool sensitive : {false, true}) {
+            ForgetCase c;
+            c.before("a", "user", k.said);
+            c.before("b", "user", k.other);
+            c.forget(k.fact, sensitive);
+            EXPECT_EQ(c.all(), std::string(k.other) + "\n") << k.fact << (sensitive ? " (private)" : "");
+        }
+    }
+}
+
+// What the Python store keeps of a private memory, as tests/unit/test_memory_forget_sticks.py pins it.
+TEST(ForgottenTurns, APrivateMemoryForgottenOnTheMemoryPageIsHiddenToo) {
+    ForgetCase c;
+    c.before("a", "user", "Кодовое слово для шкафчика: фиалка");
+    c.before("a", "user", "Meine Schwester Zoë wohnt in Köln");
+    c.before("b", "user", "Погода сегодня хорошая");
+    Database(c.db).execute(
+        "INSERT INTO forgotten (content, category, sensitive, forgotten_at) VALUES "
+        "('кодо слов фиал шкаф', 'fact', 1, '2999-01-01T00:00:00+00:00'), "
+        "('köln schw wohn zoë', 'fact', 1, '2999-01-01T00:00:00+00:00')");
+    EXPECT_EQ(c.all(), "Погода сегодня хорошая\n");
+}
+
+TEST(ForgottenTurns, TimesCompareAcrossOffsetsAndBadOnesHide) {
+    ForgetCase c;
+    const auto run = [&](const std::string& forgotten, const std::string& said) {
+        Database raw(c.db);
+        raw.execute("DELETE FROM forgotten");
+        raw.execute("DELETE FROM conversations");
+        raw.prepare("INSERT INTO forgotten (content, category, sensitive, forgotten_at) VALUES (?, 'fact', 0, ?)")
+            .bindAll("Locker code word violet otter", forgotten)
+            .execute();
+        raw.prepare("INSERT INTO conversations (session_id, role, content, context, timestamp) VALUES "
+                    "('s', 'user', 'locker code word violet otter', 'global', ?)")
+            .bindAll(said)
+            .execute();
+        return c.find("locker").empty();
+    };
+    EXPECT_TRUE(run("2026-11-01T08:00:00+00:00", "2026-11-01T09:30:00+02:00")) << "07:30 UTC, before the forget";
+    EXPECT_FALSE(run("2026-11-01T08:00:00+00:00", "2026-11-01T01:30:00-08:00")) << "09:30 UTC, after it";
+    EXPECT_TRUE(run("2026-11-01T08:00:00.500000+00:00", "2026-11-01T08:00:00.500000+00:00")) << "the same instant";
+    EXPECT_FALSE(run("2026-11-01T08:00:00.500000Z", "2026-11-01T08:00:00.500001Z"));
+    EXPECT_TRUE(run("2026-11-01T08:00:00+00:00", "yesterday"));
+    EXPECT_TRUE(run("", "2026-11-01T08:00:00+00:00"));
+}
+
+TEST(ForgottenTurns, AVeryLongHistoryIsSearchedQuickly) {
+    ForgetCase c;
+    const std::string filler =
+        " The locker room at the club has new benches, and the code of conduct is on the wall by the word board."
+        " Members asked about parking, showers, towels, classes and the winter schedule for the pool.";
+    {
+        Database raw(c.db);
+        Transaction txn(raw, Transaction::Behavior::Immediate);
+        auto ins = raw.prepare(
+            "INSERT INTO conversations (session_id, role, content, context, timestamp) VALUES (?, ?, ?, 'global', ?)");
+        for (int i = 0; i < 20000; ++i) {
+            ins.reset();
+            ins.bindAll("s" + std::to_string(i / 10), i % 2 ? "assistant" : "user",
+                        i == 0 ? std::string("The locker note from day one")
+                               : "Turn " + std::to_string(i) + ": my locker code word is violet-otter-92." + filler,
+                        "2026-01-01T00:00:00+00:00");
+            ins.execute();
+        }
+        txn.commit();
+    }
+    for (int i = 0; i < 60; ++i) c.forget("Unrelated topic" + std::to_string(i) + " about gardening beds");
+    c.forget("User's locker code word is violet-otter-92");
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(c.find("locker"), "The locker note from day one\n");
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    RecordProperty("worst_case_ms", static_cast<int>(ms));
+    std::cout << "20,000 turns, all but one left out: " << ms << " ms\n";
+    EXPECT_LT(ms, 30000);
+    // The other slow path: GAIA kept repeating the fact after the forget and the user never told it again.
+    Database(c.db).execute("UPDATE forgotten SET forgotten_at = '2025-01-01T00:00:00+00:00'");
+    Database(c.db).execute("UPDATE conversations SET content = 'What time does the locker room open?' WHERE role = 'user'");
+    const auto again = std::chrono::steady_clock::now();
+    EXPECT_FALSE(has(c.find("locker violet"), "otter"));
+    const auto after =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - again).count();
+    std::cout << "the same after the forget: " << after << " ms\n";
+    EXPECT_LT(after, 30000);
 }
 
 TEST(MemoryStoreTest, ASecretInATurnIsMaskedBeforeItIsStored) {

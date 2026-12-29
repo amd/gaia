@@ -418,6 +418,55 @@ def _stem(word: str) -> Optional[str]:
     return None
 
 
+#: Punctuation and symbols between words outside a-z; gaiacpp's
+#: ``wordCodePoint`` holds the same ranges.
+_SCRIPT_BREAK = (
+    "\\x00-/:-@\\[-`{-\u00bf\u00d7\u00f7\u05be\u060c\u060d\u061b-\u061f\u066a-\u066d"
+    "\u06d4\u0964\u0965\u2000-\u2bff\u3000-\u3004\u3008-\u3030\u30fb\ue000-\uf8ff"
+    "\ufe00-\ufe6f\uff00-\uff0f\ufff0-\uffff\U0001f000-\U0001faff"
+)
+#: Scripts written without spaces between words.
+_UNSPACED = (
+    "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30fa\u30fc-\u30ff"
+    "\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff"
+)
+_SCRIPT_RUN_RE = re.compile(f"([{_UNSPACED}]+)|([^{_SCRIPT_BREAK}{_UNSPACED}]+)")
+#: Separate accents, Arabic vowel marks, joiners and soft hyphens.
+_INNER_MARKS_RE = re.compile(
+    "[\u00ad\u0300-\u036f\u0640\u064b-\u065f\u0670\u200b-\u200d\u2060\ufeff]"
+)
+
+
+def _script_stems(text: str) -> set:
+    """The stems ``content_stems`` leaves out: words with a letter outside a-z.
+
+    Kept with a forgotten sensitive memory so gaiacpp can tell the old turns
+    that state it in any language. Its ``scriptStems`` is the same rule.
+    """
+    if text.isascii():
+        return set()
+    # Composed before the marks go, so a separately typed accent stays on its letter.
+    folded = _INNER_MARKS_RE.sub("", unicodedata.normalize("NFKC", text)).casefold()
+    folded = "".join(str(int(c)) if c.isdecimal() else c for c in folded)
+    stems = content_stems(folded)
+    for pairs, word in _SCRIPT_RUN_RE.findall(folded):
+        if pairs:
+            stems |= {pairs[i : i + 2] for i in range(max(1, len(pairs) - 1))}
+        elif len(word) >= 3 and not word.isascii():
+            stems.add(word[:4])
+    return stems
+
+
+def _all_stems(text: str) -> set:
+    """Stems of *text* in every script, to compare with what was forgotten."""
+    return content_stems(text) | _script_stems(text)
+
+
+def _forgotten_stems(kept: str, sensitive: bool) -> set:
+    """Stems of a ``forgotten`` row; a sensitive one holds nothing else."""
+    return set(kept.split()) if sensitive else _all_stems(kept)
+
+
 def _as_datetime(iso: str) -> datetime:
     """Parse a stored timestamp; a naive one is taken as local time."""
     dt = datetime.fromisoformat(iso)
@@ -3589,7 +3638,7 @@ class MemoryStore:
                 return True
             if not since:
                 return False
-            after, stems = _as_datetime(since), content_stems(text)
+            after, stems = _as_datetime(since), _all_stems(text)
             return any(
                 when >= after and 2 * len(words & stems) >= len(words)
                 for words, when in forgotten
@@ -3640,7 +3689,7 @@ class MemoryStore:
         now = _now_iso()
         for kid, (content, category, _flagged) in rows.items():
             if sensitive:
-                content = " ".join(sorted(content_stems(content)))
+                content = " ".join(sorted(_all_stems(content)))
             self._conn.execute(
                 "DELETE FROM knowledge_fts WHERE rowid = "
                 "(SELECT rowid FROM knowledge WHERE id = ?)",
@@ -3887,18 +3936,18 @@ class MemoryStore:
         Matches on content words, so a reworded copy can slip past it; the
         consolidation prompt is told what was forgotten for that reason.
         """
-        stems = content_stems(content)
+        stems = _all_stems(content)
         return bool(stems) and any(
-            _same_memory(stems, content_stems(c))
-            for c, _ in self._forgotten_rows(said_before)
+            _same_memory(stems, _forgotten_stems(c, sensitive))
+            for c, sensitive in self._forgotten_rows(said_before)
         )
 
     def mentions_forgotten(self, text: str, said_before: Optional[str] = None) -> bool:
         """Whether a longer *text*, such as a session summary, repeats a forgotten memory."""
-        stems = content_stems(text)
+        stems = _all_stems(text)
         return bool(stems) and any(
-            _mentions(stems, content_stems(c))
-            for c, _ in self._forgotten_rows(said_before)
+            _mentions(stems, _forgotten_stems(c, sensitive))
+            for c, sensitive in self._forgotten_rows(said_before)
         )
 
     def mentions_sensitive(self, text: str) -> bool:
@@ -3970,12 +4019,14 @@ class MemoryStore:
 
     def _unforget_locked(self, content: str) -> None:
         """Drop forgotten rows *content* matches. Must hold the lock."""
-        stems = content_stems(content)
+        stems = _all_stems(content)
         if not stems:
             return
-        rows = self._conn.execute("SELECT id, content FROM forgotten").fetchall()
-        for row_id, forgotten in rows:
-            if _same_memory(stems, content_stems(forgotten)):
+        rows = self._conn.execute(
+            "SELECT id, content, sensitive FROM forgotten"
+        ).fetchall()
+        for row_id, kept, sensitive in rows:
+            if _same_memory(stems, _forgotten_stems(kept, bool(sensitive))):
                 self._conn.execute("DELETE FROM forgotten WHERE id = ?", (row_id,))
 
     # ==================================================================

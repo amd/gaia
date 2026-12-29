@@ -388,6 +388,46 @@ class TestForgetInTheSameChat:
         assert _contents(store) == []
 
 
+@pytest.mark.parametrize(
+    "secret, stems",
+    [
+        ("Кодовое слово для шкафчика: фиалка", "для кодо слов фиал шкаф"),
+        ("Schwester Zoë wohnt in Köln", "köln schw wohn zoë"),
+        ("Zoe\u0308 Pen\u0303a", "pen peña zoe zoë"),
+        ("暗号は紫罗兰", "号は 暗号 紫罗 罗兰 は紫"),
+        ("كلمةُ سرّ", "كلمة"),
+        ("My PIN is ٤٨٢١٣", "pin 48213"),
+    ],
+)
+def test_a_sensitive_tombstone_keeps_stems_in_any_script(store, secret, stems):
+    """gaiacpp's past-chat search finds the turns to hide by these."""
+    store.forget(store.store(category="fact", content=secret, sensitive=True))
+    kept = store._conn.execute("SELECT content FROM forgotten").fetchone()[0]
+    assert set(kept.split()) == set(stems.split())
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "Кодовое слово для шкафчика: фиалка",
+        "储物柜的暗号是紫罗兰",
+        "Therapist at École Émile",
+        "My PIN is ٤٨٢١٣",
+    ],
+)
+def test_a_fact_in_any_script_stays_forgotten_until_it_is_taught_again(
+    store, fact, sensitive
+):
+    store.forget(store.store(category="fact", content=fact, sensitive=sensitive))
+    assert store.is_forgotten(fact)
+    assert store.mentions_forgotten(f"Earlier: {fact}")
+    # The Memory page's Undo stores it from the "user" source.
+    store.store(category="fact", content=fact, source="user", sensitive=sensitive)
+    assert not store.is_forgotten(fact)
+    assert store._conn.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0] == 0
+
+
 def test_about_user_listing_leaves_out_gaias_own_records(store):
     store.store(category="fact", content="User lives in Calgary")
     store.store(

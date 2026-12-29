@@ -144,6 +144,13 @@ def test_gaiacpp_stamps_the_schema_version_python_writes():
     assert int(match.group(1)) == memory_store._SCHEMA_VERSION
 
 
+def test_gaiacpp_and_python_call_the_same_words_common():
+    match = re.search(r'kPlainWords = R"\((.*?)\)"', _cpp_source(), re.S)
+    assert match, f"no kPlainWords in {CPP}"
+    python = memory_store._FRAME_WORDS | memory_store._RELATION_WORDS
+    assert set(match.group(1).split()) == python
+
+
 def _cpp_added_columns() -> list:
     match = re.search(r"kAddedColumns\[\] = \{(.*?)\n\};", _cpp_source(), re.S)
     assert match, f"no kAddedColumns in {CPP}"

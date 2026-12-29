@@ -43,6 +43,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **A forgotten memory no longer comes back from an earlier chat.** `gaiacpp`'s
+  `search_past_conversations` returned the old messages that stated it. It now leaves
+  them out, along with replies that repeat it, private memories included, until the
+  user states the fact again or undoes the forget on the Memory page.
 - **A new chat on a local model starts without reading the whole prompt again.**
   `gaiacpp` added tools to its list to match the first request, so most new chats
   waited while the model read about 15,000 tokens. The list now stays the same, and the

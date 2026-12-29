@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -115,8 +116,10 @@ public:
     size_t count();
 
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and
-    /// a chat the user has deleted, keep nothing.
-    void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content);
+    /// a chat the user has deleted, keep nothing. `saidAt` is when it was said: a user's message is
+    /// kept once its turn ends, and a forget during that turn came after it.
+    void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content,
+                   std::chrono::system_clock::time_point saidAt = std::chrono::system_clock::now());
 
     /// Records one non-memory tool call in the shared `tool_history` table for
     /// Memory › Advanced stats. Skips deleted sessions and drops writes if all
@@ -127,7 +130,8 @@ public:
                      std::optional<std::int64_t> eraseCount = std::nullopt);
 
     /// Turns matching every word of `query` (else any word), newest-first
-    /// when there is no query; `days` and the ISO bounds narrow by time.
+    /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat
+    /// something the user has since forgotten are left out, unless the user told GAIA again.
     std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,
                                                       const std::string& timeFrom = "",
                                                       const std::string& timeTo = "");
