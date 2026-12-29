@@ -17,17 +17,18 @@ compare the results directly.
 
 ## Where your token is kept
 
-You enter it once. GAIA remembers it in your **OS credential store** — DPAPI on
-Windows, Keychain on macOS, SecretService on Linux — so it is encrypted at rest and
-scoped to your user account. GAIA refuses to fall back to a plaintext keyring backend,
-so it cannot quietly become a readable file.
+By default, GAIA saves the token on this computer in an encrypted file,
+`~/.gaia/connectors/vault.enc`. Your operating system's credential store protects
+the key that unlocks it. If you upgraded GAIA, the credential store may also
+hold an older entry. See [Credential storage](/security/connections#credential-storage)
+for details.
 
-It is never written to a GAIA file. `~/.gaia/gateway.json` records the base URL,
-which models you enabled, and what GAIA learned about them, and has no field a secret could occupy.
+`~/.gaia/gateway.json` records the base URL, the models you enabled and what GAIA
+learned about them. It contains no token.
 
 Lemonade itself holds the token in memory only and forgets it on restart, including when
 GAIA's background service stops it while idle. The service restores it each time it
-starts Lemonade again, before any app sends a message: from the credential store, or from `LEMONADE_AMD_API_KEY` /
+starts Lemonade again. It uses the saved copy or reads `LEMONADE_AMD_API_KEY` /
 `GAIA_GATEWAY_TOKEN` in GAIA's environment when the gateway is AMD's, which is why you
 are not asked again.
 `gaia gateway install` restores it too. Installing with a different `--base-url` deletes
@@ -35,9 +36,9 @@ the remembered token instead, so a token for one gateway is never sent to anothe
 `gaia gateway auth` for the new one.
 
 ```bash
-gaia gateway auth --no-remember    # do not store it; ask me every restart
+gaia gateway auth --no-remember    # do not save this token
 gaia gateway logout                # clear Lemonade's copy, keep the remembered one
-gaia gateway logout --forget       # also delete it from the credential store
+gaia gateway logout --forget       # also remove the saved copy
 gaia gateway status                # shows whether a token is remembered
 ```
 
@@ -59,7 +60,11 @@ Type `/gateway` in chat (or pick it from the `/` command palette).
     instead of showing up later as an empty model list.
   </Step>
   <Step title="Paste your token">
-    The field is masked. GAIA sends it to Lemonade and keeps no copy.
+    The field is masked. GAIA sends your token to Lemonade. Once the gateway
+    accepts it, GAIA saves an encrypted copy on this computer for reuse. Your
+    operating system's credential store protects the key. If saving fails,
+    GAIA warns you that it will ask again next time.
+    See [Where your token is kept](#where-your-token-is-kept) to remove a saved token.
   </Step>
   <Step title="Done — a model is already selected">
     GAIA picks `DeepSeek-V4.1-Flash` for you and makes it the default. GAIA's
@@ -178,8 +183,8 @@ The rest of this section is about that caching route:
   the JSON unchanged.
 - **Same token as every other gateway model.** GAIA sends it in the
   `Ocp-Apim-Subscription-Key` header itself, reading `LEMONADE_AMD_API_KEY`, then
-  `GAIA_GATEWAY_TOKEN` in GAIA's environment, then the OS credential store that
-  `gaia gateway auth` writes to. When Lemonade forgets its token, GAIA gives it back
+  `GAIA_GATEWAY_TOKEN` in GAIA's environment, then the encrypted copy saved by
+  `gaia gateway auth`. When Lemonade forgets its token, GAIA gives it back
   this same one, so Claude and DeepSeek can't end up on different keys. GAIA never
   sends an Anthropic API key there.
 - **Lemonade gets the token in GAIA's environment only for AMD's gateway.** If you
@@ -194,9 +199,9 @@ The rest of this section is about that caching route:
   If that copy has gone stale, the 401 says so. Set `LEMONADE_AMD_API_KEY` to the same
   key in GAIA's environment to make them one.
 - **`gaia gateway auth` updates both.** It fails if Claude models would still send a
-  different token, for example one set in GAIA's environment. With `--no-remember` it
-  deletes an older stored token, so Claude models have no token instead of a stale one;
-  set one of the variables above to use them.
+  different token, for example one set in GAIA's environment. With `--no-remember`,
+  GAIA saves no new copy and removes a different saved token. If you enter the same
+  token again, the saved copy stays. Use `gaia gateway logout --forget` to remove it.
 - **AMD's gateway only, unless you say otherwise.** If you registered a different
   gateway, set `GAIA_GATEWAY_ANTHROPIC_BASE_URL` to its Anthropic base URL. GAIA won't
   guess one, so your token can't go to a host it wasn't issued for.

@@ -4034,8 +4034,8 @@ afterwards (or `swebench <run_dir>` does, later).
     )
     gateway_auth_parser = gateway_subparsers.add_parser(
         "auth",
-        help="Give Lemonade a gateway token (remembered in the OS credential "
-        "store by default; use --no-remember for session-only)",
+        help="Give Lemonade a token. GAIA saves it in an encrypted vault by default. "
+        "The OS credential store protects the key. Use --no-remember to skip saving.",
     )
     gateway_auth_parser.add_argument(
         "--token",
@@ -4053,8 +4053,8 @@ afterwards (or `swebench <run_dir>` does, later).
     gateway_auth_parser.add_argument(
         "--no-remember",
         action="store_true",
-        help="Do not keep the token in the OS credential store, and delete an "
-        "older stored one; you will be asked again after every Lemonade restart",
+        help="Do not save a new copy. A different saved token is removed. "
+        "An identical copy stays until you run gaia gateway logout --forget.",
     )
     gateway_logout_parser = gateway_subparsers.add_parser(
         "logout", help="Clear the session token held by Lemonade"
@@ -4062,7 +4062,7 @@ afterwards (or `swebench <run_dir>` does, later).
     gateway_logout_parser.add_argument(
         "--forget",
         action="store_true",
-        help="Also delete the token remembered in the OS credential store",
+        help="Also delete the token saved by GAIA",
     )
     gateway_subparsers.add_parser("models", help="List discovered gateway models")
     gateway_enable_parser = gateway_subparsers.add_parser(
@@ -7749,7 +7749,7 @@ def handle_gateway_command(args):
                 print(f"  models discovered: {status.models_discovered}")
                 print(
                     f"  remembered token:  "
-                    f"{'yes (OS credential store)' if recall_token() else 'no'}"
+                    f"{'yes (encrypted vault)' if recall_token() else 'no'}"
                 )
                 for warning in status.warnings:
                     print(f"  ⚠️  {warning}")
@@ -7831,7 +7831,7 @@ def handle_gateway_command(args):
                 )
             elif restored:
                 print(
-                    "   Restored the remembered gateway token from the OS credential store."
+                    "   Restored the remembered gateway token from the encrypted vault."
                 )
             elif remembered and from_env:
                 print(
@@ -7888,9 +7888,9 @@ def handle_gateway_command(args):
                 try:
                     remember_token(token_for_store)
                     print(
-                        "✅ Token accepted and remembered in your OS credential "
-                        f"store ({discovered} models).\n"
-                        "   Encrypted at rest; you will not be asked again."
+                        "✅ Token accepted and saved in GAIA's encrypted vault "
+                        f"({discovered} models).\n"
+                        "   Your OS credential store protects the key."
                     )
                 except Exception as e:  # noqa: BLE001
                     print(
@@ -7904,8 +7904,8 @@ def handle_gateway_command(args):
                 stored = recall_token()
                 if stored and stored != token_for_store.strip() and forget_token():
                     print(
-                        "   Deleted the older token remembered in your OS "
-                        "credential store, so `gaia prompt`, `gaia talk` and the "
+                        "   Deleted the older token from the vault, so "
+                        "`gaia prompt`, `gaia talk` and the "
                         "Python SDK can't keep using it for Claude models."
                     )
             chosen = manager.ensure_active_model()
@@ -7918,11 +7918,16 @@ def handle_gateway_command(args):
                     cfg.save()
                 print(f"   Using {chosen} by default (change with `gaia gateway use`).")
             if getattr(args, "no_remember", False):
-                print(
-                    f"   Held in Lemonade's memory only — it is gone when "
-                    f"Lemonade restarts.\n   Set {GATEWAY_ENV_VAR} in "
-                    f"Lemonade's environment to persist it."
-                )
+                if stored and stored == token_for_store.strip():
+                    print(
+                        "   This token was already saved. GAIA keeps that copy. "
+                        "Run `gaia gateway logout --forget` to remove it."
+                    )
+                else:
+                    print(
+                        "   No new copy was saved. Lemonade forgets its session "
+                        "token when it restarts."
+                    )
             if _claude_route_sends_another_token(token_for_store):
                 sys.exit(1)
             return
@@ -7932,15 +7937,13 @@ def handle_gateway_command(args):
             print("✅ Session token cleared.")
             if getattr(args, "forget", False):
                 if forget_token():
-                    print(
-                        "   Removed the remembered token from your OS credential store."
-                    )
+                    print("   Removed the saved token from GAIA's encrypted vault.")
                 else:
                     print("   No remembered token was stored.")
             elif recall_token():
                 print(
-                    "   A remembered token is still in your OS credential store; "
-                    "it will be restored\n   on the next command. Use "
+                    "   GAIA still has a saved token in its encrypted vault. "
+                    "It will be restored\n   on the next command. Use "
                     "`gaia gateway logout --forget` to delete it."
                 )
             print(

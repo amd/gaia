@@ -935,7 +935,7 @@ class TestRememberedToken:
         assert gw.recall_token() is None
 
     def test_never_lands_in_the_state_file(self, manager, isolated_state, monkeypatch):
-        """The credential store is the ONLY place it is kept."""
+        """The token must stay out of the gateway settings file."""
         monkeypatch.setattr("gaia.connectors.store.save_secret", lambda n, v: None)
         with patch(
             "gaia.llm.gateway.requests.request", return_value=_response(body={})
@@ -1865,11 +1865,16 @@ def test_auth_no_remember_deletes_an_older_stored_token(monkeypatch, capsys):
     assert "gaia prompt" in captured.err and "Python SDK" in captured.err
 
 
-def test_auth_no_remember_keeps_a_matching_stored_token(monkeypatch):
+def test_auth_no_remember_keeps_a_matching_stored_token(monkeypatch, capsys):
     store = _run_auth(
         monkeypatch, token="same-token", no_remember=True, stored="same-token"
     )
     assert store == {"token": "same-token"}
+    output = capsys.readouterr().out
+    assert "already saved" in output
+    assert "gaia gateway logout --forget" in output
+    assert "memory only" not in output
+    assert "same-token" not in output
 
 
 def test_gateway_token_prompt_without_a_terminal_exits_1_and_names_the_alternatives(
