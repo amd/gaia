@@ -1243,7 +1243,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 if (event.failed && event.unexpected && !stopState) {
                     // Text that names its own fix has a button for it already.
                     const { kind, sections } = describeFailedTurn(content, event.failure);
-                    if (kind === 'unknown' && !sections.length) reportUnexpected(content);
+                    if (kind === 'unknown' && !sections.length) reportUnexpected(content, sessionId);
                 }
                 replacedRef.current = null;
                 if (content || hasPolicyAlert || stopState) {

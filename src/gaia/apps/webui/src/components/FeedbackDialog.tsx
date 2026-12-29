@@ -73,7 +73,7 @@ function Chip({ on, onClick, disabled, title, children }: { on: boolean; onClick
  */
 export function FeedbackDialog() {
     const t = useT();
-    const { open, error: reported, draft, files, shot, edit, attach, detach, hide, clear } = useFeedbackStore();
+    const { open, draftId, error: reported, draft, files, shot, edit, attach, detach, hide, clear } = useFeedbackStore();
     const sessionId = useChatStore((s) => s.currentSessionId);
     const draftInternet = useChatStore((s) => s.draftInternet);
     const openSettings = useChatStore((s) => s.openSettings);
@@ -129,9 +129,13 @@ export function FeedbackDialog() {
         }
         setSentId(null);
         setLate(null);
+    }, [open]);
+
+    useEffect(() => {
+        setAdding(0);
         setRefused(null);
         setEnlarged(null);
-    }, [open]);
+    }, [draftId]);
 
     useEffect(() => { setReview(null); }, [open, requestKey]);
 
@@ -170,22 +174,25 @@ export function FeedbackDialog() {
         setRefused(t(err.key, err.params));
     };
     const addFiles = async (list: File[]) => {
-        if (inFlight.current || !list.length) return;
+        if (inFlight.current || sentId != null || !list.length) return;
+        const sameDraft = () => useFeedbackStore.getState().draftId === draftId;
         setRefused(null);
         setAdding((n) => n + 1);
         try {
             for (const file of list) {
                 try {
                     const item = await prepareFile(file, useFeedbackStore.getState().files);
+                    if (!sameDraft()) return;
                     // Another drop may have filled the report while this one was read.
                     checkRoom(item, useFeedbackStore.getState().files);
                     attach(item);
                 } catch (err) {
+                    if (!sameDraft()) return;
                     refuse(err);
                 }
             }
         } finally {
-            setAdding((n) => n - 1);
+            if (sameDraft()) setAdding((n) => n - 1);
         }
     };
     const withShot = files.some((f) => f.id === SHOT_ID);
@@ -458,7 +465,7 @@ export function FeedbackDialog() {
                             <Chip on={withChat} onClick={() => edit({ chatId: withChat ? null : sessionId })} disabled={sending}>{t('feedback.add.chat')}</Chip>
                         )}
                         {reported && <Chip on={draft.error} onClick={() => edit({ error: !draft.error })} disabled={sending}>{t('feedback.add.error')}</Chip>}
-                        <Chip on={draft.logs} onClick={() => edit({ logs: !draft.logs, error: draft.logs ? draft.error : true })} disabled={sending}>{t('feedback.add.logs')}</Chip>
+                        <Chip on={draft.logs} onClick={() => edit({ logs: !draft.logs })} disabled={sending}>{t('feedback.add.logs')}</Chip>
                         <Chip on={draft.system} onClick={() => edit({ system: !draft.system })} disabled={sending}>{t('feedback.add.system')}</Chip>
                     </div>
                     <p className="feedback-quiet">{t('feedback.promise', { host: shown ? new URL(shown.destination).host : 'amd-gaia.ai' })}</p>

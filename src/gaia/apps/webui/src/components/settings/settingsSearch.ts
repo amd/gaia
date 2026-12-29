@@ -117,7 +117,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.privacy.localOnlyTitle', section: 'privacy', target: pick('local-only'), also: ['settings.privacy.localOnlyHint'], words: 'settings.search.words.localOnly' },
     { label: 'settings.privacy.whereTitle', section: 'privacy', target: '#privacy-where-title', words: 'settings.search.words.data' },
     { label: 'settings.privacy.reportTitle', section: 'privacy', target: '#privacy-report-title', also: ['settings.privacy.reportNote'], words: 'settings.search.words.report' },
-    { label: 'settings.privacy.feedbackOffer', section: 'privacy', target: '#feedback-offer-title', also: ['settings.privacy.feedbackOfferHint'], words: 'settings.search.words.report' },
+    { label: 'settings.privacy.feedbackOffer', section: 'privacy', target: '#privacy-feedback-offer-title', also: ['settings.privacy.feedbackOfferHint'], words: 'settings.search.words.report' },
     { label: 'settings.privacy.undo', section: 'privacy', target: pick('undo-history'), also: ['settings.undo.days', 'settings.undo.mb'], words: 'settings.search.words.undo' },
     { label: 'settings.privacy.retention', section: 'privacy', target: pick('chat-retention'), also: ['settings.retention.enable', 'settings.retention.hint'], words: 'settings.search.words.retention' },
     { label: 'settings.privacy.deleteTitle', section: 'privacy', target: '#privacy-delete-title', also: ['settings.privacy.delete', 'settings.privacy.deleteWarning'], words: 'settings.search.words.deleteChats' },

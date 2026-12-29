@@ -10,6 +10,8 @@
 export interface UnexpectedError {
     /** Two reports with one key are the same error, whatever ids and numbers they name. */
     key: string;
+    /** The originating chat for errors from a response that can finish in the background. */
+    sessionId?: string;
     /** What the report would say. */
     text: string;
 }
@@ -21,10 +23,11 @@ let pending: UnexpectedError | null = null;
 /** Failures the screen that asked already explains. */
 const explained = new WeakSet<object>();
 
-export function reportUnexpected(text: string): void {
+export function reportUnexpected(text: string, sessionId?: string): void {
     const shown = text.trim().slice(0, MAX_TEXT);
     if (!shown) return;
-    const error = { key: shown.slice(0, 300).replace(/[0-9a-f]{6,}|\d+/gi, '#'), text: shown };
+    const error: UnexpectedError = { key: shown.slice(0, 300).replace(/[0-9a-f]{6,}|\d+/gi, '#'), text: shown };
+    if (sessionId !== undefined) error.sessionId = sessionId;
     if (listener) listener(error);
     else pending = error;
 }

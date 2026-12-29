@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { create } from 'zustand';
+import { useChatStore } from './chatStore';
 import { SHOT_ID, imageAttachment, type FeedbackAttachment } from '../utils/feedbackFiles';
 import { log } from '../utils/logger';
 import { readSavedDraft, writeSavedDraft } from '../utils/savedDraft';
@@ -77,6 +78,8 @@ async function captureWindow(): Promise<FeedbackAttachment | null> {
 
 interface FeedbackState {
     open: boolean;
+    /** Identifies the draft while files and the window image are being read. */
+    draftId: number;
     /** The error being reported, as the app showed it; goes only while `draft.error` is on. */
     error: string | null;
     draft: FeedbackDraft;
@@ -86,6 +89,9 @@ interface FeedbackState {
     shot: FeedbackAttachment | null;
     /** An unexpected error the app is offering to report. */
     offer: string | null;
+    /** Invalidate checks that began before an opt-out, dismissal or chat change. */
+    offerRevision: number;
+    dismissOffers: () => void;
     show: () => void;
     /** Report an error the user just saw: opens as a bug, with nothing attached but, if *withError*, the error. */
     report: (error: string, withError?: boolean) => void;
@@ -98,22 +104,35 @@ interface FeedbackState {
 
 /** Open with *change*, after the window's picture where the app can take one. */
 function openWith(change: (s: FeedbackState) => Partial<FeedbackState>): void {
-    const { setState } = useFeedbackStore;
-    setState({ offer: null });
+    const { getState, setState } = useFeedbackStore;
+    const draftId = getState().draftId + 1;
+    setState((s) => ({ offer: null, offerRevision: s.offerRevision + 1, draftId }));
     if (!window.gaiaAPI?.feedback?.captureWindow) {
         setState((s) => ({ ...change(s), open: true, shot: null }));
         return;
     }
-    void captureWindow().then((shot) => setState((s) => ({ ...change(s), open: true, shot })));
+    // A window captured during a chat change could show the wrong conversation.
+    let changedChat = false;
+    const stop = useChatStore.subscribe((next, before) => {
+        if (next.currentSessionId !== before.currentSessionId) changedChat = true;
+    });
+    void captureWindow().then((shot) => {
+        stop();
+        if (getState().draftId !== draftId || changedChat) return;
+        setState((s) => ({ ...change(s), open: true, shot }));
+    });
 }
 
 export const useFeedbackStore = create<FeedbackState>((set) => ({
     open: false,
+    draftId: 0,
     error: null,
     draft: savedDraft(),
     files: [],
     shot: null,
     offer: null,
+    offerRevision: 0,
+    dismissOffers: () => set((s) => ({ offer: null, offerRevision: s.offerRevision + 1 })),
     // An earlier picture of the window is out of date.
     show: () => openWith((s) => ({ error: null, files: s.files.filter((f) => f.id !== SHOT_ID), draft: { ...s.draft, error: false } })),
     report: (error, withError = false) => openWith((s) => ({
@@ -123,7 +142,7 @@ export const useFeedbackStore = create<FeedbackState>((set) => ({
     })),
     attach: (file) => set((s) => ({ files: [...s.files, file] })),
     detach: (id) => set((s) => ({ files: s.files.filter((f) => f.id !== id) })),
-    hide: () => set({ open: false, shot: null }),
+    hide: () => set((s) => ({ open: false, draftId: s.draftId + 1, shot: null })),
     edit: (change) => set((s) => {
         const draft = { ...s.draft, ...change };
         save(draft);
@@ -131,6 +150,6 @@ export const useFeedbackStore = create<FeedbackState>((set) => ({
     }),
     clear: () => {
         save(EMPTY_DRAFT);
-        set({ draft: EMPTY_DRAFT, error: null, files: [], shot: null });
+        set((s) => ({ draftId: s.draftId + 1, draft: EMPTY_DRAFT, error: null, files: [], shot: null }));
     },
 }));

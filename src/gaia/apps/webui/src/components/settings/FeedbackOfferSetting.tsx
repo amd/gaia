@@ -1,40 +1,34 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
+import { useFeedbackStore } from '../../stores/feedbackStore';
 import { log } from '../../utils/logger';
 import { SaveError } from './SaveError';
 
 /** Whether an unexpected error offers Send feedback. */
-export function FeedbackOfferSetting() {
+export function FeedbackOfferSetting({ enabled, onChange }: {
+    enabled: boolean | null;
+    onChange: (value: boolean) => void;
+}) {
     const t = useT();
-    const [on, setOn] = useState<boolean | null>(null);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    useEffect(() => {
-        let live = true;
-        api.getSettings()
-            .then((s) => { if (live) setOn(s.feedback_after_errors); })
-            .catch((err) => {
-                log.system.error('Failed to load the feedback setting', err);
-                if (live) setError(err instanceof Error ? err.message : String(err));
-            });
-        return () => { live = false; };
-    }, []);
-
     const toggle = async () => {
-        if (on === null || saving) return;
-        setOn(!on);
+        if (enabled === null || saving) return;
+        onChange(!enabled);
         setSaving(true);
         setError(null);
         try {
-            setOn((await api.updateSettings({ feedback_after_errors: !on })).feedback_after_errors);
+            const saved = await api.updateSettings({ feedback_after_errors: !enabled });
+            onChange(saved.feedback_after_errors);
+            if (!saved.feedback_after_errors) useFeedbackStore.getState().dismissOffers();
         } catch (err) {
             log.system.error('Failed to save feedback_after_errors', err);
-            setOn(on);
+            onChange(enabled);
             setError(err instanceof Error ? err.message : String(err));
         } finally {
             setSaving(false);
@@ -44,14 +38,14 @@ export function FeedbackOfferSetting() {
     return (
         <>
             <label className="setting-row">
-                <span id="feedback-offer-title">{t('settings.privacy.feedbackOffer')}</span>
+                <span id="privacy-feedback-offer-title">{t('settings.privacy.feedbackOffer')}</span>
                 <span className="toggle-switch">
                     <input
                         type="checkbox"
                         role="switch"
-                        checked={!!on}
+                        checked={!!enabled}
                         onChange={() => void toggle()}
-                        disabled={on === null || saving}
+                        disabled={enabled === null || saving}
                         aria-busy={saving}
                         aria-describedby="feedback-offer-hint"
                     />

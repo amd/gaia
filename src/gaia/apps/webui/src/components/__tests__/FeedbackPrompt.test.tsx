@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../../services/api';
@@ -44,6 +45,59 @@ describe('FeedbackPrompt', () => {
         expect(useFeedbackStore.getState()).toMatchObject({ open: true, error: 'crash one', offer: null });
         expect(useFeedbackStore.getState().draft).toMatchObject({ kind: 'bug', error: true, logs: false });
         expect(screen.queryByText(TEXT)).toBeNull();
+    });
+
+    it('keeps an early crash while StrictMode remounts the listener', async () => {
+        let finish!: () => void;
+        offer.mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve({ enabled: true, blocked: null });
+        }));
+        reportUnexpected('Startup crash');
+        render(<StrictMode><FeedbackPrompt /></StrictMode>);
+        await act(async () => { finish(); });
+        expect(offer).toHaveBeenCalledTimes(1);
+        expect(screen.getByText(TEXT)).toBeInTheDocument();
+    });
+
+    it('keeps a late check from undoing a successful opt-out', async () => {
+        let finish!: () => void;
+        offer.mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve({ enabled: true, blocked: null });
+        }));
+        render(<FeedbackPrompt />);
+        await fail('Slow permission check');
+        await fail('Fast permission check');
+        await press('Don’t show this on errors');
+        expect(screen.queryByText(TEXT)).toBeNull();
+        await act(async () => { finish(); });
+        expect(screen.queryByText(TEXT)).toBeNull();
+    });
+
+    it('ignores background chat errors and dismisses an offer on a chat change', async () => {
+        render(<FeedbackPrompt />);
+        await act(async () => { reportUnexpected('Other chat', 's-2'); });
+        expect(offer).not.toHaveBeenCalled();
+        await act(async () => { reportUnexpected('Active chat', 's-1'); });
+        expect(screen.getByText(TEXT)).toBeInTheDocument();
+        act(() => useChatStore.setState({ currentSessionId: 's-2' }));
+        expect(screen.queryByText(TEXT)).toBeNull();
+    });
+
+    it('drops a late reply even after switching back, without using up the offer', async () => {
+        let finish!: () => void;
+        offer.mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve({ enabled: true, blocked: null });
+        }));
+        render(<FeedbackPrompt />);
+        await fail('Delayed reply');
+        act(() => {
+            useChatStore.setState({ currentSessionId: 's-2' });
+            useChatStore.setState({ currentSessionId: 's-1' });
+        });
+        await act(async () => { finish(); });
+        expect(screen.queryByText(TEXT)).toBeNull();
+        await fail('Delayed reply');
+        expect(screen.getByText(TEXT)).toBeInTheDocument();
     });
 
     it('shows once for the same error, whatever ids it names', async () => {

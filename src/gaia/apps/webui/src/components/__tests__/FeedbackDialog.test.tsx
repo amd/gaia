@@ -9,6 +9,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { EMPTY_DRAFT, useFeedbackStore } from '../../stores/feedbackStore';
 import type { FeedbackPreview, FeedbackRequest } from '../../types/api.gen';
 import { copyText } from '../../utils/clipboard';
+import { encodeJpeg } from '../../utils/feedbackImages';
 import { FeedbackDialog, MAX_FEEDBACK, PREVIEW_DELAY_MS } from '../FeedbackDialog';
 
 vi.mock('../../services/feedbackApi', async (importOriginal) => {
@@ -20,7 +21,7 @@ vi.mock('../../utils/clipboard', () => ({ copyText: vi.fn() }));
 // jsdom draws nothing, so the redrawing itself is left to the browser tests.
 vi.mock('../../utils/feedbackImages', async (importOriginal) => ({
     ...await importOriginal<typeof import('../../utils/feedbackImages')>(),
-    encodeJpeg: async () => 'data:image/jpeg;base64,/9j/4AAQ',
+    encodeJpeg: vi.fn(async () => 'data:image/jpeg;base64,/9j/4AAQ'),
 }));
 
 const DETAILS = { app_version: '0.28.2', os: 'Windows 11 (AMD64)', harness: 'gaiacpp', surface: 'browser' };
@@ -281,6 +282,43 @@ describe('FeedbackDialog', () => {
             expect(useFeedbackStore.getState().files).toEqual([]);
         });
 
+        const dropImage = async () => {
+            const image = new File(['png'], 'old.png', { type: 'image/png' });
+            await act(async () => { fireEvent.drop(screen.getByRole('dialog'), { dataTransfer: { types: ['Files'], files: [image] } }); });
+        };
+
+        it.each(['succeeds', 'fails'])('ignores a previous report’s file when reading it %s late', async (outcome) => {
+            await open();
+            let finish!: () => void;
+            vi.mocked(encodeJpeg).mockImplementationOnce(() => new Promise((resolve, reject) => {
+                finish = () => outcome === 'succeeds' ? resolve(JPEG) : reject(new Error('old file'));
+            }));
+            await dropImage();
+            expect(encodeJpeg).toHaveBeenCalledTimes(1);
+            act(() => {
+                useFeedbackStore.getState().hide();
+                useFeedbackStore.getState().report('Different failure');
+            });
+            type('A new report');
+            await settle();
+            expect(button('Send')).toBeEnabled();
+            await act(async () => { finish(); });
+            expect(useFeedbackStore.getState().files).toEqual([]);
+            expect(screen.queryByRole('alert')).toBeNull();
+            expect(button('Send')).toBeEnabled();
+        });
+
+        it('ignores files dropped on the receipt', async () => {
+            await open();
+            type('Done');
+            await settle();
+            await press('Send');
+            expect(screen.getByText('#42')).toBeInTheDocument();
+            await dropImage();
+            expect(encodeJpeg).not.toHaveBeenCalled();
+            expect(useFeedbackStore.getState().files).toEqual([]);
+        });
+
         it('takes a dropped file', async () => {
             await open();
             await act(async () => { fireEvent.drop(screen.getByRole('dialog'), { dataTransfer: { types: ['Files'], files: [text('notes.md')] } }); });
@@ -311,6 +349,32 @@ describe('FeedbackDialog', () => {
             await vi.waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
             await settle();
         };
+
+        it('ignores a late screenshot after another report opens', async () => {
+            let finish!: (url: string) => void;
+            const capture = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+            desktop(capture);
+            act(() => useFeedbackStore.getState().report('Old error', true));
+            await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
+            vi.unstubAllGlobals();
+            act(() => useFeedbackStore.getState().report('New error'));
+            await act(async () => { finish(URL); });
+            expect(useFeedbackStore.getState()).toMatchObject({ open: true, error: 'New error', shot: null });
+        });
+
+        it('discards a capture when the user changes chats before it finishes', async () => {
+            let finish!: (url: string) => void;
+            const capture = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+            desktop(capture);
+            act(() => {
+                useChatStore.setState({ currentSessionId: 'old-chat' });
+                useFeedbackStore.getState().show();
+            });
+            await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
+            act(() => useChatStore.setState({ currentSessionId: 'new-chat' }));
+            await act(async () => { finish(URL); });
+            expect(useFeedbackStore.getState()).toMatchObject({ open: false, shot: null });
+        });
 
         it('is taken before the dialog opens, and goes only when ticked', async () => {
             const capture = vi.fn(async () => {
@@ -507,6 +571,10 @@ describe('FeedbackDialog', () => {
             expect(screen.getByRole('region', { name: 'The error' })).toHaveTextContent('Boom line 2');
             await press('The error');
             await press('Recent logs');
+            await settle();
+            expect(lastAsked()).toMatchObject({ include_logs: true, error: null });
+            expect(screen.getByRole('region', { name: 'Recent logs' })).not.toHaveTextContent('Boom');
+            await press('The error');
             await settle();
             expect(lastAsked()).toMatchObject({ include_logs: true, error: 'Boom\nline 2' });
             expect(screen.getByRole('region', { name: 'Error and recent logs' })).toBeInTheDocument();
