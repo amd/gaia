@@ -38,7 +38,7 @@ def test_youtube_without_a_url_is_a_usage_error(capsys):
 
 @pytest.mark.parametrize("name", sorted(_subcommands()))
 def test_every_command_has_a_dispatch_branch(name):
-    assert f'"{name}"' in inspect.getsource(cli.main)
+    assert f'"{name}"' in inspect.getsource(cli._main)
 
 
 def test_undispatched_command_exits_nonzero(monkeypatch, capsys):

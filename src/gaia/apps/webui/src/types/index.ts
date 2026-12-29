@@ -705,6 +705,8 @@ export interface Settings {
     history_compaction: boolean;
     /** True when GAIA_HISTORY_COMPACTION sets it, so the switch cannot change it. */
     history_compaction_locked: boolean;
+    /** Offer Send feedback after an unexpected error. */
+    feedback_after_errors: boolean;
     /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
     developer_mode: boolean;
     /** True when GAIA_DEVELOPER_MODE sets it. */

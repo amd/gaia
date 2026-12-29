@@ -10,6 +10,7 @@ import type { PageElementWire } from '../../services/browser-pane/contract';
 import { getApiBase } from '../utils/apiBase';
 import { uploadName } from '../utils/markdown';
 import { log } from '../utils/logger';
+import { reportUnexpected } from '../utils/unexpectedErrors';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
 import { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
@@ -640,6 +641,7 @@ async function consumeSSEResponse(
                         } else if (event.type === 'error') {
                             log.stream.error(`Stream error event:`, event.content);
                             errorReceived = true;
+                            if (event.unexpected && event.content) reportUnexpected(event.content);
                             callbacks.onError(new Error(event.content || 'Unknown error'));
                         } else if (event.type === 'mcp_status') {
                             // Settings reads the same report from GET /mcp/status; here it is only logged.

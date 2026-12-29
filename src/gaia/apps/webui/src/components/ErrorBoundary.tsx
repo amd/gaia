@@ -4,6 +4,7 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 import { useT } from '../i18n/useT';
+import { crashText, reportUnexpected } from '../utils/unexpectedErrors';
 
 interface ErrorBoundaryProps {
     /** Names the screen in the console log, e.g. "sidebar" or "settings.connectors". */
@@ -12,6 +13,8 @@ interface ErrorBoundaryProps {
     resetKey?: string;
     /** `compact` keeps a sidebar's width; `window` replaces the whole app. */
     variant?: 'fill' | 'compact' | 'window';
+    /** Shown with the fallback, for what the replaced screen would have held. */
+    beside?: ReactNode;
     children: ReactNode;
 }
 
@@ -38,11 +41,17 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     componentDidCatch(error: unknown, info: ErrorInfo): void {
         console.error(`[ErrorBoundary] ${this.props.area} failed to render:`, error, info.componentStack);
+        reportUnexpected(crashText(error, this.props.area));
     }
 
     render(): ReactNode {
         if (this.state.hasError) {
-            return <ErrorFallback variant={this.props.variant ?? 'fill'} onRetry={() => this.setState({ hasError: false })} />;
+            return (
+                <>
+                    <ErrorFallback variant={this.props.variant ?? 'fill'} onRetry={() => this.setState({ hasError: false })} />
+                    {this.props.beside}
+                </>
+            );
         }
         return this.props.children;
     }

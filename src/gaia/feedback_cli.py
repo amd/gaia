@@ -7,8 +7,51 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from typing import Sequence
 
 from gaia.feedback import HELP_EMAIL, META_FIELDS
+
+#: Runs whose output another program reads.
+_HEADLESS_FLAGS = ("-p", "--print", "--json", "json", "stream-json")
+_HEADLESS_COMMANDS = ("mcp", "api", "daemon", "eval", "feedback")
+
+
+def suggest_feedback(exc: BaseException, argv: Sequence[str]) -> None:
+    """After an unexpected error, print one line naming ``gaia feedback``."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.unexpected import is_unexpected
+
+    if not sys.stderr.isatty() or not is_unexpected(exc):
+        return
+    if argv and argv[0] in _HEADLESS_COMMANDS:
+        return
+    if any(
+        a.partition("=")[2] in _HEADLESS_FLAGS or a in _HEADLESS_FLAGS for a in argv
+    ):
+        return
+    try:
+        offer = GaiaConfig.load().feedback_after_errors
+    except GaiaConfigError:
+        # The setting can't be read, so its answer might be no.
+        return
+    if offer:
+        print(
+            'This looks like a bug in GAIA. To report it: gaia feedback "what happened" '
+            "(`gaia config set feedback_after_errors false` turns this line off)",
+            file=sys.stderr,
+        )
+
+
+def suggest_after_crash(exc: BaseException, argv: Sequence[str]) -> None:
+    """The same line, printed below the traceback of an error nothing caught."""
+    show = sys.excepthook
+
+    def hook(kind, value, tb):
+        show(kind, value, tb)
+        if value is exc:
+            suggest_feedback(exc, argv)
+
+    sys.excepthook = hook
 
 
 def add_subparser(subparsers: argparse._SubParsersAction) -> None:

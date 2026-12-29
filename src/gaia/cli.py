@@ -1062,6 +1062,9 @@ def _launch_agent_ui(
         if damaged:
             exit_damaged(damaged)
         print(f"Error: {e}")
+        from gaia.feedback_cli import suggest_feedback
+
+        suggest_feedback(e, sys.argv[1:])
         sys.exit(1)
 
 
@@ -5279,6 +5282,16 @@ def _shows_log_lines(args) -> bool:
 
 
 def main(argv=None):
+    try:
+        return _main(argv)
+    except Exception as e:
+        from gaia.feedback_cli import suggest_after_crash
+
+        suggest_after_crash(e, sys.argv[1:] if argv is None else argv)
+        raise
+
+
+def _main(argv=None):
     from gaia.platform_guard import avoid_wmi
 
     # Before anything asks `platform`: a timed-out WMI query crashes the process.
@@ -6246,6 +6259,9 @@ Let me know your answer!
             return
         except Exception as e:  # noqa: BLE001 -- CLI boundary: report and fail
             print(f"❌ Error: {e}", file=sys.stderr)
+            from gaia.feedback_cli import suggest_feedback
+
+            suggest_feedback(e, sys.argv[1:])
             # The install/start advice only when the server really is gone: a
             # stalled stream also says "timeout", with Lemonade up.
             if not _lemonade_answers(getattr(args, "base_url", None)):

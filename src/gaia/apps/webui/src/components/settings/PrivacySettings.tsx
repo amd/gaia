@@ -12,6 +12,7 @@ import { TroubleshootingReport, type ReportClasses } from '../TroubleshootingRep
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { ChatRetentionSettings } from './ChatRetentionSettings';
+import { FeedbackOfferSetting } from './FeedbackOfferSetting';
 import { UndoHistorySettings } from './UndoHistorySettings';
 
 const REPORT_CLASSES: ReportClasses = {
@@ -194,6 +195,7 @@ export function PrivacySettings() {
                 <h3 className="settings-label" id="privacy-report-title">{t('settings.privacy.reportTitle')}</h3>
                 <p className="settings-note">{t('settings.privacy.reportNote')}</p>
                 <TroubleshootingReport classes={REPORT_CLASSES} />
+                <FeedbackOfferSetting />
             </section>
             <SettingsDisclosure title={t('settings.privacy.undo')} targetId="undo-history">
                 <UndoHistorySettings />
