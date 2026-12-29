@@ -276,7 +276,7 @@ describe('the prompt a visitor pastes into their agent', () => {
   it('keeps the human-facing link on the HTML page and the prompt on the Markdown variant', () => {
     expect(AGENT_GUIDE.endsWith('.md')).toBe(false);
     expect(AGENT_GUIDE_MD).toBe(`${AGENT_GUIDE}.md`);
-    expect(AGENT_PROMPT).not.toContain(`and ${AGENT_GUIDE},`);
+    expect(AGENT_PROMPT.replaceAll(AGENT_GUIDE_MD, '')).not.toContain(AGENT_GUIDE);
   });
 });
 
