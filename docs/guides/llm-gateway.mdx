@@ -435,5 +435,12 @@ gaia gateway logout      # drop the session token, keep the registration
 gaia gateway uninstall   # remove the provider and forget the selection
 ```
 
+GAIA checks your default, the last model you chose in the desktop or terminal
+app and the models saved for switching modes. Uninstalling the gateway clears
+each choice that depends on it and tells you when a choice changed. A `hybrid`
+choice depends on the gateway if either chat model or the classifier uses it.
+Local models and models on other providers stay selected. GAIA keeps your
+routing settings.
+
 `logout` does not unset `LEMONADE_AMD_API_KEY` — if that is set in Lemonade's
 environment, unset it there and restart Lemonade.

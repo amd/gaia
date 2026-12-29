@@ -2012,6 +2012,12 @@ gaia gateway logout --forget          # also delete it from the credential store
 gaia gateway uninstall                # remove the provider
 ```
 
+`gaia gateway uninstall` checks your default, your last choice in the apps
+and the models saved for switching modes.
+It clears a choice if it names a model on the removed gateway or if it selects
+`hybrid` and either chat model or the classifier uses that gateway. It keeps
+other choices and all routing settings.
+
 | Flag | Command | Purpose |
 |------|---------|---------|
 | `--base-url` | `install` | Gateway OpenAI-compatible base URL |

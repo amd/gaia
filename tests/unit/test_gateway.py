@@ -641,34 +641,253 @@ class TestSelection:
         manager.set_active("amd.Claude-Opus-5")
         assert GatewayState.load().active_model == "amd.Claude-Opus-5"
 
-    def test_uninstall_clears_the_global_default_model(self, manager, monkeypatch):
+    def test_uninstall_clears_the_global_default_model(self, manager):
         """`use` writes the choice to two places; removing it cleaned only one,
         leaving `gaia chat` resolving a gateway id that no longer exists."""
         from gaia.config import GaiaConfig
 
-        cleared = {}
-
-        class FakeCfg(GaiaConfig):
-            def get(self, k):
-                return "amd.Claude-Opus-5"
-
-            def set(self, k, v):
-                cleared[k] = v
-
-            def save(self, path=None):
-                cleared["saved"] = True
-
-        monkeypatch.setattr(
-            "gaia.config.GaiaConfig.load", classmethod(lambda cls, *a, **k: FakeCfg())
-        )
+        GaiaConfig(default_model="amd.Claude-Opus-5").save()
         manager.set_active("amd.Claude-Opus-5")
         with patch(
             "gaia.llm.gateway.requests.request", return_value=_response(body={})
         ):
             manager.uninstall()
 
-        assert cleared.get("default_model") == ""
-        assert cleared.get("saved")
+        assert GaiaConfig.load().default_model == ""
+
+    @pytest.mark.parametrize("active", [None, "amd.other"])
+    @pytest.mark.parametrize(
+        "default, cheap, strong, classifier, expected",
+        [
+            ("hybrid", None, None, None, ""),
+            ("hybrid", "amd.fast", "local-large", "local-small", ""),
+            ("hybrid", "local-small", "amd.strong", None, ""),
+            ("hybrid", "local-small", "local-large", "amd.router", ""),
+            ("hybrid", "local-small", "local-large", "  amd.router  ", ""),
+            ("hybrid", "local-small", "local-large", None, "hybrid"),
+            ("hybrid", "amd-local", "local-large", "local-router", "hybrid"),
+            ("hybrid", "user.amd.small", "fireworks.big", None, "hybrid"),
+            ("local-small", None, None, None, "local-small"),
+        ],
+    )
+    def test_uninstall_only_clears_gateway_dependent_defaults(
+        self, manager, active, default, cheap, strong, classifier, expected
+    ):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(
+            default_model=default,
+            hybrid_cheap_model=cheap,
+            hybrid_strong_model=strong,
+            hybrid_classifier_model=classifier,
+        ).save()
+        saved = GaiaConfig.load()
+        if active:
+            manager.set_active(active)
+        with patch(
+            "gaia.llm.gateway.requests.request", return_value=_response()
+        ) as request:
+            manager.uninstall()
+
+        request.assert_called_once()
+        assert request.call_args.args == ("POST", f"{manager.base_url}/uninstall")
+        assert request.call_args.kwargs["json"] == {
+            "backend": "cloud",
+            "provider": GATEWAY_PROVIDER,
+        }
+        cfg = GaiaConfig.load()
+        assert cfg.default_model == expected
+        assert cfg.hybrid_cheap_model == saved.hybrid_cheap_model
+        assert cfg.hybrid_strong_model == saved.hybrid_strong_model
+        assert cfg.hybrid_classifier_model == saved.hybrid_classifier_model
+
+    @pytest.mark.parametrize("active", [None, "amd.different"])
+    @pytest.mark.parametrize(
+        "default, recent, provider, expected_default, expected_recent",
+        [
+            ("local", "hybrid", "hybrid", "local", None),
+            ("local", "amd.saved", "amd", "local", None),
+            ("local", "  amd.saved  ", "amd", "local", None),
+            ("amd.default", "amd.saved", "amd", "", None),
+            ("amd.default", "local", "local", "", "local"),
+            ("hybrid", "fireworks.other", "fireworks", "", "fireworks.other"),
+            ("local", "user.amd.name", "user", "local", "user.amd.name"),
+        ],
+    )
+    def test_uninstall_rechecks_the_default_and_last_choice(
+        self,
+        manager,
+        active,
+        default,
+        recent,
+        provider,
+        expected_default,
+        expected_recent,
+    ):
+        from gaia.config import GaiaConfig
+        from gaia.print_mode import _resolve_model
+
+        GaiaConfig(
+            default_model=default, last_model=recent, last_provider=provider
+        ).save()
+        if active:
+            manager.set_active(active)
+        notify = MagicMock()
+        with patch(
+            "gaia.llm.gateway.requests.request",
+            return_value=_response(body={"ok": True}),
+        ):
+            assert manager.uninstall(on_selection_cleared=notify) == {"ok": True}
+
+        cfg = GaiaConfig.load()
+        assert notify.call_count == int(
+            (default, recent) != (expected_default, expected_recent)
+        )
+        assert cfg.default_model == expected_default
+        assert cfg.last_model == expected_recent
+        assert cfg.last_provider == (provider if expected_recent else None)
+        assert _resolve_model(None) == (expected_recent or expected_default or None)
+
+    @pytest.mark.parametrize("classifier", ["amd.route", "local-router"])
+    def test_last_hybrid_choice_uses_its_own_routes(self, manager, classifier):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(
+            default_model="local",
+            last_model="hybrid",
+            last_provider="hybrid",
+            hybrid_cheap_model="small",
+            hybrid_strong_model="large",
+            hybrid_classifier_model=classifier,
+        ).save()
+        with patch("gaia.llm.gateway.requests.request", return_value=_response()):
+            manager.uninstall()
+
+        cfg = GaiaConfig.load()
+        assert cfg.default_model == "local"
+        assert (
+            cfg.last_provider
+            == cfg.last_model
+            == (None if classifier == "amd.route" else "hybrid")
+        )
+        assert cfg.hybrid_classifier_model == classifier
+
+    def test_failed_uninstall_keeps_hybrid_and_gateway_selection(self, manager):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(
+            default_model="hybrid", last_model="amd.saved", last_provider="amd"
+        ).save()
+        manager.set_active("amd.other")
+        with patch("gaia.llm.gateway.requests.request", return_value=_response(500)):
+            with pytest.raises(GatewayError, match="HTTP 500"):
+                manager.uninstall()
+
+        cfg = GaiaConfig.load()
+        assert cfg.default_model == "hybrid"
+        assert cfg.last_model == "amd.saved"
+        assert cfg.last_provider == "amd"
+        assert GatewayState.load().active_model == "amd.other"
+
+    def test_uninstall_reports_invalid_hybrid_settings(self, manager):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(
+            default_model="hybrid",
+            hybrid_cheap_model="same",
+            hybrid_strong_model="same",
+        ).save()
+        with patch("gaia.llm.gateway.requests.request", return_value=_response()):
+            with pytest.raises(GatewayError, match="could not clear"):
+                manager.uninstall()
+
+        assert GaiaConfig.load().default_model == "hybrid"
+
+    @pytest.mark.parametrize("pick", ["amd.saved", "hybrid", "  amd.saved  "])
+    def test_switching_back_to_cloud_cannot_restore_a_removed_model(
+        self, manager, monkeypatch, pick
+    ):
+        from gaia import run_modes
+        from gaia.config import GaiaConfig
+        from gaia.llm import cloud_keys, local_only
+
+        kept = {"local": {"chat": "local-small"}}
+        GaiaConfig(
+            default_model="local-small",
+            last_model="local-small",
+            last_provider="local",
+            run_mode="local",
+            run_profiles={**kept, "cloud": {"chat": pick}},
+            remote_profiles={"gateway": {"chat": "amd.previous"}},
+        ).save()
+        with patch("gaia.llm.gateway.requests.request", return_value=_response()):
+            manager.uninstall()
+
+        cfg = GaiaConfig.load()
+        assert cfg.run_profiles == kept
+        assert cfg.remote_profiles == {}
+        assert cfg.run_mode == "local"
+        assert cfg.last_model == cfg.default_model == "local-small"
+        monkeypatch.setattr(local_only, "cloud_blocked", lambda: False)
+        monkeypatch.setattr(cloud_keys, "recall_key", lambda provider: "fixture")
+        model, changed = run_modes.apply_from_cli("cloud")
+        assert changed and model == run_modes.default_chat("cloud")
+        assert GaiaConfig.load().last_model == model
+
+    def test_saved_routes_for_other_providers_survive(self, manager):
+        from gaia.config import GaiaConfig
+
+        cfg = GaiaConfig(
+            default_model="local-small",
+            hybrid_cheap_model="local-small",
+            hybrid_strong_model="local-large",
+            run_profiles={"cloud": {"chat": "hybrid"}},
+            remote_profiles={"cloud": {"chat": "fireworks.other"}},
+        )
+        cfg.save()
+        notify = MagicMock()
+        with patch("gaia.llm.gateway.requests.request", return_value=_response()):
+            manager.uninstall(on_selection_cleared=notify)
+
+        restored = GaiaConfig.load()
+        assert restored.run_profiles == cfg.run_profiles
+        assert restored.remote_profiles == cfg.remote_profiles
+        notify.assert_not_called()
+
+    def test_uninstall_keeps_a_newer_choice_from_another_app(
+        self, manager, monkeypatch
+    ):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(
+            default_model="hybrid", last_model="amd.saved", last_provider="amd"
+        ).save()
+        update = GaiaConfig.update
+
+        def another_app_first(mutate, *args, **kwargs):
+            GaiaConfig.save_keys(
+                {
+                    "default_model": "local",
+                    "last_model": "local",
+                    "last_provider": "local",
+                }
+            )
+            return update(mutate, *args, **kwargs)
+
+        monkeypatch.setattr(GaiaConfig, "update", staticmethod(another_app_first))
+        with patch("gaia.llm.gateway.requests.request", return_value=_response()):
+            manager.uninstall()
+
+        cfg = GaiaConfig.load()
+        assert cfg.default_model == cfg.last_model == cfg.last_provider == "local"
+
+    def test_disabling_one_model_keeps_hybrid(self, manager):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(default_model="hybrid").save()
+        manager.set_active("amd.other")
+        manager.disable("amd.other")
+        assert GaiaConfig.load().default_model == "hybrid"
 
     def test_uninstall_forgets_the_selection(self, manager):
         manager.set_active("amd.Claude-Opus-5")

@@ -358,33 +358,77 @@ class GatewayState:
             raise
 
 
-def clear_default_model_if(model_id: Optional[str]) -> bool:
-    """Drop GAIA's persistent ``default_model`` when it names *model_id*.
+def clear_default_model_if(
+    model_id: Optional[str], *, provider_removed: bool = False
+) -> bool:
+    """Clear saved choices that depended on a removed model or provider.
 
-    ``gaia gateway use`` writes the choice to two places: this module's state
-    file and ``GaiaConfig.default_model``. Removing a model from only the first
-    left ``gaia chat`` / ``llm`` / ``prompt`` resolving a gateway id that no
-    longer exists, with no way to clear it short of editing config.json.
-
-    Returns True when a value was actually cleared.
+    Apps restore their last choice before checking the global default. Either
+    choice can use the gateway even when it has no active model. Disabling a
+    single model keeps its existing, narrower default-only behavior.
     """
-    if not model_id:
+    if not model_id and not provider_removed:
         return False
-    try:
-        from gaia.config import GaiaConfig, GaiaConfigError
 
-        cfg = GaiaConfig.load()
-        if cfg.get("default_model") != model_id:
+    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError, HybridSettings, is_hybrid_model
+
+    def uses_gateway(value: Optional[str], cfg: GaiaConfig) -> bool:
+        if is_hybrid_model(value):
+            settings = HybridSettings.load(cfg)
+            routes = (
+                settings.cheap_model,
+                settings.strong_model,
+                settings.classifier_model,
+            )
+            return any(
+                route.strip().startswith(f"{GATEWAY_PROVIDER}.") for route in routes
+            )
+        return isinstance(value, str) and value.strip().startswith(
+            f"{GATEWAY_PROVIDER}."
+        )
+
+    def changes(cfg: GaiaConfig) -> Dict[str, Any]:
+        if not provider_removed:
+            return {"default_model": ""} if cfg.default_model == model_id else {}
+        patch: Dict[str, Any] = {}
+        if uses_gateway(cfg.default_model, cfg):
+            patch["default_model"] = ""
+        if uses_gateway(cfg.last_model, cfg):
+            patch.update(last_model=None, last_provider=None)
+        # Switching back to Cloud can otherwise restore the removed model.
+        for name in ("run_profiles", "remote_profiles"):
+            profiles = cfg.get(name)
+            retained = {
+                mode: profile
+                for mode, profile in profiles.items()
+                if not uses_gateway(profile.get("chat"), cfg)
+            }
+            if retained != profiles:
+                patch[name] = retained
+        return patch
+
+    cleared = False
+
+    def clear(cfg: GaiaConfig) -> None:
+        nonlocal cleared
+        for key, value in changes(cfg).items():
+            cfg.set(key, value)
+            cleared = True
+
+    try:
+        # Avoid writing a config for unrelated choices. Recheck under the
+        # settings lock so a newer choice made by another app survives.
+        if not changes(GaiaConfig.load()):
             return False
-        cfg.set("default_model", "")
-        cfg.save()
-        return True
-    except (GaiaConfigError, OSError) as e:
+        GaiaConfig.update(clear)
+        return cleared
+    except (GaiaConfigError, HybridConfigError, OSError) as e:
         # Surfaced rather than swallowed: the caller reports it alongside the
         # operation that triggered it.
         raise GatewayError(
-            f"Removed the gateway model but could not clear GAIA's default "
-            f"model ({e}). {TUI_MODEL_SWITCH_HINT}"
+            f"Removed the gateway model but could not clear GAIA's saved "
+            f"model choices ({e}). {TUI_MODEL_SWITCH_HINT}"
         ) from e
 
 
@@ -1060,8 +1104,10 @@ class GatewayManager:
             "answered."
         )
 
-    def uninstall(self) -> Dict[str, Any]:
-        """Remove the provider and forget the enabled-model selection."""
+    def uninstall(
+        self, *, on_selection_cleared: Optional[Callable[[], None]] = None
+    ) -> Dict[str, Any]:
+        """Remove the provider and report a change to saved model choices."""
         result = self._request(
             "POST",
             "uninstall",
@@ -1072,7 +1118,9 @@ class GatewayManager:
         state.enabled_models = []
         state.active_model = None
         state.save()
-        clear_default_model_if(previously_active)
+        cleared = clear_default_model_if(previously_active, provider_removed=True)
+        if cleared and on_selection_cleared is not None:
+            on_selection_cleared()
         return result
 
     def set_token(self, api_key: str) -> Dict[str, Any]:
