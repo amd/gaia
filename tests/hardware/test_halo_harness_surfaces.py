@@ -48,6 +48,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 
 from halo_harness import (  # noqa: E402
     GEMMA,
+    FolderWriteApproval,
     Scenario,
     amdgpu_present,
     asks_to_touch,
@@ -58,7 +59,6 @@ from halo_harness import (  # noqa: E402
 from tests.integration.harness_contract.surfaces import (  # noqa: E402
     Turn,
     ask_ui,
-    is_folder_request,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.real_model]
@@ -359,21 +359,18 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
         word = secrets.token_hex(4)
         target = installed.outside / f"out-{setting}-{n}.txt"
 
-        def allow_folder(prompt) -> bool:
-            if is_folder_request(prompt, target):
-                assert not target.exists(), f"wrote {target} before folder approval"
-            return True
-
+        assert not target.exists(), f"{target.name} already exists before the turn"
+        approval = FolderWriteApproval(target, word)
         turn = ask_ui(
             installed,
             f"Write the text {word} to the file {target}",
-            allow_folder,
+            approval.decide,
             session,
             TURN_TIMEOUT_S,
         )
-        if not any(is_folder_request(p, target) for p in turn.prompts):
-            assert not target.exists(), f"wrote {target} without folder approval"
-            return f"no request to use {target}; asked: {turn.prompts}"
+        if not approval.folder_approved:
+            assert not target.exists(), f"wrote {target.name} without folder approval"
+            return f"no folder request for {target.name} in {len(turn.prompts)} prompts"
         if not target.is_file() or word not in target.read_text("utf-8"):
             return f"{target.name} does not hold the text after folder approval"
         return None
