@@ -201,6 +201,16 @@ for (const locale of ['en', 'ar']) {
         const box = page.locator('.new-chat .composer-input');
         const chip = page.locator('.composer-chip-internet');
         const recovery = page.locator('.new-chat-unsent');
+        const toggle = recovery.locator('button[aria-expanded]');
+        const arrow = toggle.locator('svg.lucide-chevron-right');
+        // The first column maps the chevron's rightward axis to screen coordinates.
+        const direction = () => arrow.evaluate((svg: SVGSVGElement) => {
+            const m = svg.getScreenCTM();
+            if (!m) return null;
+            if (Math.abs(m.a) < 0.001) return m.b > 0 ? 'down' : 'up';
+            if (Math.abs(m.b) < 0.001) return m.a < 0 ? 'left' : 'right';
+            return 'diagonal';
+        });
         await box.fill(earlier);
         await page.locator('.composer-add').click();
         await page.locator('[data-add="internet"]').click();
@@ -212,9 +222,13 @@ for (const locale of ['en', 'ar']) {
         finish();
         for (const draft of [earlier, earlier + ' only']) {
             await expect(recovery).toBeVisible();
+            expect(await audit(page)).toEqual([]);
             await expect(box).toHaveValue('');
-            await recovery.locator('button').first().click();
+            await expect(arrow).toBeVisible();
+            await expect.poll(direction).toBe(locale === 'ar' ? 'left' : 'right');
+            await toggle.click();
             await expect(recovery.locator('blockquote')).toHaveText(draft);
+            await expect.poll(direction).toBe('down');
             await recovery.locator('.link-btn').first().click();
             await expect(box).toHaveValue(draft);
             await expect(chip).toBeVisible();
@@ -572,6 +586,12 @@ const audit = async (page: Page): Promise<string[]> => {
             if (fallback === 'monospace') problems.push(`Arabic in a monospace font: ${label(el)}`);
             if (style.letterSpacing !== 'normal' && parseFloat(style.letterSpacing) !== 0) problems.push(`Arabic letter-spaced ${style.letterSpacing}: ${label(el)}`);
             seen.add(label(el));
+        }
+
+        // index.css mirrors direction arrows once, by class. A second flip points them backwards.
+        for (const arrow of document.querySelectorAll('svg:is(.lucide-chevron-right, .lucide-chevron-left, .lucide-arrow-left, .lucide-arrow-right):dir(rtl)')) {
+            const { scale, transform, rotate } = getComputedStyle(arrow);
+            if (scale.startsWith('-1') && (rotate === '180deg' || transform.startsWith('matrix(-1'))) problems.push(`arrow mirrored twice: ${label(arrow.parentElement!)}`);
         }
 
         // The English of a label is quieter than its translation, and still readable.
