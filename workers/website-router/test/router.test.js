@@ -446,11 +446,11 @@ describe("Install one-liner (/install.sh)", () => {
     );
   });
 
-  it("does not forward visitor cookies to GitHub", async () => {
+  it("does not forward visitor headers to GitHub", async () => {
     const c = ctx();
     const res = await router.fetch(
       new Request("https://amd-gaia.ai/install.sh", {
-        headers: { cookie: "session=secret" },
+        headers: { cookie: "session=secret", authorization: "Bearer secret" },
       }),
       INSTALL_ENV,
       c
@@ -458,5 +458,6 @@ describe("Install one-liner (/install.sh)", () => {
     await c.settle();
     assert.equal(res.status, 200);
     assert.equal(calls[0].headers.get("cookie"), null);
+    assert.equal(calls[0].headers.get("authorization"), null);
   });
 });

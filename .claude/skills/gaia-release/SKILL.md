@@ -613,18 +613,20 @@ Ask: **"`v<version>-rcN` passed testing on `<sha>`. Tag the final `v<version>` o
 
 4. **Pin the install one-liners to this release.** Set `INSTALL_SCRIPT_REF` in
    `workers/website-router/wrangler.toml` to `v<version>`, redeploy the router,
-   and verify both one-liners serve this tag's scripts:
+   and verify both one-liners serve this tag's scripts in full (the first line
+   is identical across versions, so compare the whole file):
    ```bash
    cd workers/website-router   # set INSTALL_SCRIPT_REF = "v<version>" first
    npx wrangler deploy
-   curl -fsSL https://amd-gaia.ai/install.sh | head -1
-   curl -fsSL https://amd-gaia.ai/install.ps1 | head -1
+   for f in install.sh install.ps1; do
+     diff <(curl -fsSL "https://amd-gaia.ai/$f") \
+       <(curl -fsSL "https://raw.githubusercontent.com/amd/gaia/v<version>/installer/scripts/$f") \
+       && echo "$f OK"
+   done
    ```
-   Compare with the tag's own copies
-   (`https://raw.githubusercontent.com/amd/gaia/v<version>/installer/scripts/`).
-   If they still serve the previous tag, the pin was not bumped or the zone
-   redirect rule is still in front of the Worker — deploy the Worker first,
-   then remove that rule (router README).
+   If either diff is non-empty, the pin was not bumped or the zone redirect
+   rule is still in front of the Worker — deploy the Worker first, then remove
+   that rule (router README). Open a PR with the pin change, as in step 3.
 
 5. **Draft the Discord announcement.** Read the just-shipped release notes (`docs/releases/v<version>.mdx`) to populate the highlight list — reuse the `What's New` bullets near-verbatim plus any Bug Fix worth surfacing. Same *Notes format* rules apply: bullets, plain, factual, no emoji.
 

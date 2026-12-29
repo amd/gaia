@@ -112,21 +112,10 @@ function upstreamError(label, origin, detail, hint) {
   );
 }
 
-async function proxy(target, request, { label, origin, hint, stripHeaders = [] }) {
-  let upstreamRequest = new Request(target, request);
-  if (stripHeaders.length) {
-    // Only bodyless (GET/HEAD) callers pass stripHeaders, so no body needs
-    // preserving when the request is rebuilt without those headers.
-    const headers = new Headers(upstreamRequest.headers);
-    for (const name of stripHeaders) headers.delete(name);
-    upstreamRequest = new Request(target, {
-      method: upstreamRequest.method,
-      headers,
-    });
-  }
+async function proxy(target, request, { label, origin, hint }) {
   let response;
   try {
-    response = await fetch(upstreamRequest);
+    response = await fetch(new Request(target, request));
   } catch (err) {
     return upstreamError(label, origin, err, hint);
   }
@@ -217,8 +206,8 @@ function resolveInstallScriptRef(env) {
 // main can never change what users install between releases (#3547). Not
 // cached in the Cache API: the public URLs stay put when the tag is bumped,
 // and cacheControlFor gives 2xx a 60 s policy so a new tag propagates
-// quickly; errors are no-store. Visitor cookies are never forwarded to
-// GitHub.
+// quickly; errors are no-store. A clean request is built for the GitHub fetch:
+// no visitor cookies, authorization or other headers, only the method.
 async function serveInstallScript(request, env, scriptFile, publicPath) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response(`website-router: ${publicPath} serves GET and HEAD only.\n`, {
@@ -232,18 +221,15 @@ async function serveInstallScript(request, env, scriptFile, publicPath) {
   }
   const { ref, error } = resolveInstallScriptRef(env);
   if (error) return error;
-  const response = await proxy(
-    `https://raw.githubusercontent.com/amd/gaia/${ref}/${scriptFile}`,
-    request,
-    {
-      label: "GitHub raw (tagged installer)",
-      origin: "raw.githubusercontent.com",
-      hint:
-        `Check INSTALL_SCRIPT_REF in workers/website-router/wrangler.toml: ` +
-        `tag ${ref} must contain ${scriptFile}.`,
-      stripHeaders: ["cookie"],
-    }
-  );
+  const target = `https://raw.githubusercontent.com/amd/gaia/${ref}/${scriptFile}`;
+  const clean = new Request(target, { method: request.method });
+  const response = await proxy(target, clean, {
+    label: "GitHub raw (tagged installer)",
+    origin: "raw.githubusercontent.com",
+    hint:
+      `Check INSTALL_SCRIPT_REF in workers/website-router/wrangler.toml: ` +
+      `tag ${ref} must contain ${scriptFile}.`,
+  });
   const cacheControl = cacheControlFor(publicPath, response.status);
   if (cacheControl === null) return response;
   const out = new Response(response.body, response);
