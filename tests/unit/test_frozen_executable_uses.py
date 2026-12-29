@@ -33,6 +33,7 @@ REVIEWED = {
     "browser/dev_servers.py::static_spec": SOURCE_ONLY,
     "browser/errors.py::_install_chromium_command": SOURCE_ONLY,
     "cli_agent.py::cmd_version": NEEDS_PYTHON,
+    "computer/providers/windows/apps.py::_protected": NOT_STARTED,
     "daemon/instance.py::runs_replaced_install": NOT_STARTED,
     "daemon/sidecars/fetch.py::installer_placed_flagship": NOT_STARTED,
     "daemon/sidecars/fetch.py::native_flagship_candidates": NOT_STARTED,

@@ -111,6 +111,9 @@ setup(
         "gaia.connectors",
         "gaia.connectors.catalog",
         "gaia.connectors.providers",
+        "gaia.computer",
+        "gaia.computer.providers",
+        "gaia.computer.providers.windows",
         "gaia.skills",
         "gaia.skills.audit",
     ],
@@ -142,6 +145,8 @@ setup(
         # OpenAI 1.58.0 is the first release with Realtime API support.
         "openai>=1.58.0",
         "pydantic>=2.9.2",
+        # BatchStep needs the backported TypedDict with Pydantic on Python 3.10/3.11.
+        "typing_extensions>=4.12.2",
         # Core imports these directly; never rely on a heavier dep pulling them in.
         "pyyaml>=6.0.1",
         "numpy>=1.24.0",
@@ -208,6 +213,9 @@ setup(
         # sidecar. Distinct from keyring's pywin32-ctypes, which has no
         # win32security module.
         'pywin32; sys_platform == "win32"',
+        # `gaia init` evaluates the extras' platform markers with it. 22 is the
+        # first release that normalizes extra names when evaluating a marker.
+        "packaging>=22.0",
     ],
     extras_require={
         # Live-browser automation (BrowserUseToolsMixin). Deliberately an
@@ -216,6 +224,15 @@ setup(
         # nothing when it is absent.
         "browser": [
             "playwright>=1.45.0",
+        ],
+        # Computer use (gaia.computer): the Windows providers' COM, audio and
+        # media-session bindings. Windows only today; elsewhere computer use is
+        # not offered and this installs nothing.
+        "computer": [
+            'comtypes>=1.4; sys_platform == "win32"',
+            'pycaw>=20240316; sys_platform == "win32"',
+            'winrt-runtime>=3.0; sys_platform == "win32"',
+            'winrt-Windows.Media.Control>=3.0; sys_platform == "win32"',
         ],
         "image": [
             "term-image>=0.7.0,<0.8",
