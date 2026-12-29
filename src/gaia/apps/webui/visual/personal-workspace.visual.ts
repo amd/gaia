@@ -161,13 +161,14 @@ test('a project task is planned, completed and reopened in the same agenda', asy
     await expect(rows.first().locator('.work-main')).toBeFocused();
     await expect(rows.first()).toContainText('Confirm speaker notes');
 
-    await panel.getByRole('button', { name: 'Add task' }).click();
+    await panel.getByRole('button', { name: 'Add with details' }).click();
     const title = panel.getByLabel('Task', { exact: true });
     await expect(title).toBeFocused();
     await title.fill('Book rehearsal room');
     await panel.getByLabel('Work on', { exact: true }).fill('2026-10-15');
     await panel.getByLabel('Due date').fill('2026-10-20');
     await panel.getByLabel('Due time').fill('14:30');
+    await panel.getByText('More details').click();
     await panel.getByLabel('Owner').fill('Alex');
     await panel.getByLabel('Task notes').fill('Private room code');
     await panel.getByRole('combobox', { name: 'Status' }).selectOption('waiting');
@@ -185,7 +186,8 @@ test('a project task is planned, completed and reopened in the same agenda', asy
     await created.getByRole('checkbox').press('Space');
     const undo = panel.getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
-    await expect(undo).toBeFocused();
+    // The keyboard moves on to the next task, so several can be ticked in a row.
+    await expect(rows.getByRole('checkbox').and(page.locator(':focus'))).toHaveCount(1);
     await undo.click();
     await expect(created.getByRole('checkbox')).toBeEnabled();
     await expect(created).toContainText('Waiting');
@@ -195,7 +197,7 @@ test('a project task is planned, completed and reopened in the same agenda', asy
     await page.clock.setFixedTime(finished);
     await created.getByRole('checkbox').press('Space');
     await expect(undo).toBeEnabled();
-    await expect(undo).toBeFocused();
+    await expect(rows.getByRole('checkbox').and(page.locator(':focus'))).toHaveCount(1);
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
     await openWork(page);

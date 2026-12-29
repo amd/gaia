@@ -54,7 +54,7 @@ function TaskDates({ row }: { row: TimedTask }) {
             when: new Date(task.completed_at!).toLocaleString(dateLocale(t), { dateStyle: 'medium', timeStyle: 'short' }),
         })}</span>}
         {due && <span data-overdue={late || undefined}>{due}</span>}
-        {!done && task.planned_date && (!plannedNow || (slipped && !due)) && task.planned_date !== taskDay(task)
+        {!done && task.planned_date && (!plannedNow || (slipped && !late)) && task.planned_date !== taskDay(task)
             && <span>{t.bare('work.task.plannedOn', { when: dayLabel(task.planned_date, now, t) })}</span>}
     </span>;
 }

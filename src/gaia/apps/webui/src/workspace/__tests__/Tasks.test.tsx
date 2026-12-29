@@ -581,6 +581,18 @@ describe('task list inside My work', () => {
         expect(document.querySelector('.work-task-dates')).toHaveTextContent('Planned · Yesterday');
     });
 
+    it('says a plan has slipped beside a later deadline, but not once the task is overdue', () => {
+        const day = (n: number) => localDay(Date.now(), n);
+        setState({ desk: fixture([
+            named('a', 'Slipped', { due_date: day(3), planned_date: day(-1) }),
+            named('b', 'Overdue', { due_date: day(-1), planned_date: day(-2) }),
+        ]) });
+        show();
+        const dates = [...document.querySelectorAll('.work-task-dates')].map(el => el.textContent);
+        expect(dates.filter(text => text?.includes('Planned'))).toHaveLength(1);
+        expect(dates.find(text => text?.includes('Planned'))).toContain('Due');
+    });
+
     const secret: WorkProject = { ...project, id: 'secret', name: 'Divorce', links: [{ kind: 'chat', id: 'p', message_id: null }] };
     const privateChat = { id: 'p', private: true, document_ids: [] } as unknown as Session;
     const down = () => new ApiError('Down', 500, 'Down', null);
