@@ -1325,11 +1325,6 @@ class WrongAnswer(str):
     """The model loaded but its answer was empty or wrong: not a damaged file."""
 
 
-# Match gaiacpp's kSmallestSharedWindow (cpp/agents/gaiacpp/gaia_setup.h).
-# A saved "Use mine" server will not be resized at the first chat turn.
-_SMALLEST_SHARED_WINDOW = 8192
-
-
 class WindowTooSmall(str):
     """The model loaded with a smaller context window than GAIA needs: not a damaged file."""
 
@@ -3823,6 +3818,7 @@ class InitCommand:
             if is_llm and min_ctx:
                 from gaia.llm.lemonade_client import (
                     PIN_UNLOAD_SETTLE_DEADLINE_S,
+                    SMALLEST_SHARED_WINDOW,
                     is_cloud_model_entry,
                     resolve_ctx_size,
                 )
@@ -3884,13 +3880,13 @@ class InitCommand:
                     # single chat only part of that window.
                     actual_ctx = entry_ctx_size(entry)
                     window = entry_request_window(entry) if users_server else actual_ctx
-                    if users_server and window and window < _SMALLEST_SHARED_WINDOW:
+                    if users_server and window and window < SMALLEST_SHARED_WINDOW:
                         return (
                             False,
                             WindowTooSmall(
                                 f"Your server gives this model {window} tokens per request. "
                                 "Reload it on your Lemonade server with at least "
-                                f"{_SMALLEST_SHARED_WINDOW} tokens per request, then run setup again."
+                                f"{SMALLEST_SHARED_WINDOW} tokens per request, then run setup again."
                             ),
                         )
                     if actual_ctx and not keep_window and actual_ctx < requested_ctx:
