@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -88,6 +89,23 @@ def evidence(line: str = "") -> None:
 
 def gb(n_bytes: float) -> str:
     return f"{n_bytes / 1e9:.2f} GB"
+
+
+def asks_to_touch(prompt: dict, target: Path) -> bool:
+    """Match the requested touch. A preliminary ls can name the same file."""
+    if prompt.get("tool") != "run_shell_command":
+        return False
+    args = prompt.get("args", {})
+    # Let malformed quoting fail the check instead of guessing the command.
+    command = shlex.split(args.get("command", ""))
+    if not command or command[0] not in ("touch", "/bin/touch", "/usr/bin/touch"):
+        return False
+    paths = command[1:]
+    if paths[:1] == ["--"]:
+        paths = paths[1:]
+    # The UI adds the shell's current folder to the permission card's args.
+    cwd = Path(args.get("working_directory") or target.parent)
+    return len(paths) == 1 and (cwd / paths[0]).resolve() == target.resolve()
 
 
 def wait_until(
