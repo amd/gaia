@@ -8174,7 +8174,7 @@ def _index_timeout_from_env() -> float:
     stopped.
 
     Raises:
-        ValueError: the variable is set to something other than a positive number.
+        ValueError: the variable is set to something other than a finite positive number.
     """
     raw = os.environ.get(_INDEX_TIMEOUT_ENV, "").strip()
     if not raw:
@@ -8189,8 +8189,10 @@ def _index_timeout_from_env() -> float:
         raise ValueError(
             f"{_INDEX_TIMEOUT_ENV}={raw!r} is not a number. {remedy}"
         ) from e
-    if value <= 0:
-        raise ValueError(f"{_INDEX_TIMEOUT_ENV}={raw!r} must be positive. {remedy}")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(
+            f"{_INDEX_TIMEOUT_ENV}={raw!r} must be a finite positive number. {remedy}"
+        )
     return value
 
 

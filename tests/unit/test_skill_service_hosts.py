@@ -915,6 +915,28 @@ def test_a_new_site_asks_until_the_chat_allowed_it(service, monkeypatch):
     assert checked["asks"] is False
 
 
+def test_a_site_it_may_only_read_shows_in_a_picture_and_still_asks(service):
+    site = "https://pay.example"
+    page = fixture("origin_loopback.json")
+    service.bridge.replies["origin"] = {**page, "frameOrigins": [site]}
+    for read_sites in ([], [site]):
+        _call(service, "browser-pane/browser_screenshot", {}, read_sites=read_sites)
+        sent = service.bridge.last("screenshot")["body"]["allowedOrigins"]
+        assert (site in sent) is bool(read_sites)
+
+    # The same site as the open page: a step there needs its own yes.
+    service.bridge.replies["origin"] = {
+        **page,
+        "url": f"{site}/",
+        "origin": site,
+        "frameOrigins": [],
+    }
+    checked, _ = _call(
+        service, "browser-pane/browser_press", {"key": "End"}, read_sites=[site]
+    )
+    assert checked["asks"] is True
+
+
 def _project(folder, script="server.js", port=4173):
     (folder / ".gaia").mkdir(parents=True, exist_ok=True)
     config = {

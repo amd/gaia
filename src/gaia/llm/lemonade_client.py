@@ -1148,6 +1148,10 @@ GPU_CTX_SIZE = 65536  # GPU/CPU — Gemma-4-E4B-it-GGUF (llama.cpp)
 NPU_CTX_SIZE = 32768  # NPU — FastFlowLM's default, for builds without memory figures
 NPU_BACKEND_INSTALL_TIMEOUT = 600  # seconds; the FastFlowLM release download
 
+# Match gaiacpp's kSmallestSharedWindow (cpp/agents/gaiacpp/gaia_setup.h).
+# Chat never resizes a model already loaded on a saved "Use mine" server.
+SMALLEST_SHARED_WINDOW = 8192
+
 # llama.cpp flags for a chat model. One slot meant every side request with its
 # own prompt (memory extraction, titles) first saved the conversation's cache to
 # host RAM — ~87s for a 30K-token Qwen3-30B context on a Radeon 8060S. A second
@@ -2554,7 +2558,8 @@ def resolve_ctx_size(
     model on an NPU-profile machine still runs on llama.cpp. Without a model,
     the *device* profile (default: ``GaiaConfig.default_device``) decides.
 
-    ``GAIA_CTX_SIZE`` overrides either, on any device.
+    On a saved "Use mine" server automatic chat loads must fit the first turn.
+    An explicit size in Settings or ``GAIA_CTX_SIZE`` takes precedence.
     *base_url* is the Lemonade asked for this machine's memory.
     *keep_resident* False grows a window already loaded instead of keeping it
     (``fit_ctx_to_free_memory``), for a reload the user asked for in Settings.
@@ -2585,6 +2590,23 @@ def resolve_ctx_size(
                 "scales_with_memory": requirement.scales_with_memory,
                 "max_context_tokens": cap,
             }
+            # Setup and the next chat after an idle unload need the same window.
+            if (
+                not pinned
+                and ctx < SMALLEST_SHARED_WINDOW
+                and requirement.model_type in (ModelType.LLM, ModelType.VLM)
+            ):
+                from gaia.llm.lemonade_choice import (
+                    external_mode_active,
+                    is_users_server,
+                )
+
+                shared = (
+                    is_users_server(base_url) if base_url else external_mode_active()
+                )
+                if shared:
+                    ctx = SMALLEST_SHARED_WINDOW
+                    how += ", raised to the minimum for chat on your server"
             below = cap_below_floor(cap, requirement.min_ctx_size, model)
             if below and (model, cap) not in _CAP_BELOW_FLOOR_WARNED:
                 _CAP_BELOW_FLOOR_WARNED.add((model, cap))

@@ -2725,16 +2725,30 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Watch your PC's resources \342\200\272 How to show CPU temperature or change its unit",
+     "If the resource strip is hidden, open **Settings \342\200\272 General** and turn on\n"
+         "**Show resource usage in chats**. If **Temp** is missing, open **Choose stats**\n"
+         "and select **Temp**. Under **Temperature**, choose **\302\260C** for Celsius or **\302\260F**\n"
+         "for Fahrenheit. A Mac shows a heat level instead of degrees. If GAIA can't\n"
+         "find a supported sensor, selecting **Temp** won't add a reading.\n"
+         "\n"
+         "If **Show a stat when it becomes active** is on, **Temp** appears as soon\n"
+         "as the PC reports slowing down to cool off. It also appears after two CPU\n"
+         "readings in a row at 20% usage or higher if the processor reports its own\n"
+         "temperature or a board sensor reports degrees without a slowdown signal.\n"
+         "If you hid **Temp**, turn it back on in **Choose stats**.",
+     "",
+     "settings.general"},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Watch your PC's resources \342\200\272 Power and temperature, by operating system",
      "**Power** and **Temp** appear only where the PC reports a real reading; nothing\n"
          "is estimated. **Temp** turns red and says **slowing** when the PC is slowing\n"
-         "down to cool off, which often explains a slow answer. Temperatures are in \302\260C;\n"
-         "switch to \302\260F where you choose stats.\n"
+         "down to cool off, which often explains a slow answer.\n"
          "\n"
          "| | Windows | Linux | macOS |\n"
          "|---|---|---|---|\n"
          "| **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |\n"
-         "| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n"
+         "| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor, or a board sensor if that's all the system provides | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n"
          "| **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |\n"
          "\n"
          "None of these need admin rights. A tile GAIA can't read without them doesn't\n"
@@ -2758,8 +2772,9 @@ constexpr SectionEntry kSections[] = {
          "doesn't measure (it stops about 15 seconds after the strip closes).\n"
          "\n"
          "Once the strip is on, a stat appears the first time it has activity, such as a\n"
-         "GPU that gets busy or a first answer from a cloud model, and then stays. Point\n"
-         "at a tile and press its **\342\234\225** to hide it until GAIA restarts; **Undo** brings it\n"
+         "GPU that gets busy or a first answer from a cloud model, and then stays.\n"
+         "\n"
+         "Point at a tile and press its **\342\234\225** to hide it until GAIA restarts. **Undo** brings it\n"
          "back and **Keep it hidden** turns it off for good. The sliders button at the\n"
          "strip's end, or **Settings \342\200\272 General \342\200\272 Choose stats**, lists every stat, turns\n"
          "each on or off, sets the temperature unit, and turns off **Show a stat when it\n"
@@ -3247,9 +3262,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers \342\200\272 Slow responses from MCP servers",
-     "Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See Troubleshooting for details.",
+     "When a chat starts, GAIA waits up to three seconds for your connectors as a group. A slow connector can finish starting in the background. Its tools become available on the next message after it connects.\n"
+         "\n"
+         "If a connector fails, the chat names it. Open **Settings \342\206\222 Connectors** and use **Check** on that connector. If a single tool has a problem, GAIA skips that tool and keeps the others available. See Troubleshooting.",
      "",
-     ""},
+     "settings.connectors"},
     {"agent_ui",
      "Connect and extend \342\200\272 Memory",
      "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. **Delete all** counts all saved memories, including those hidden by filters, and asks before clearing them, conversation history in memory and tool logs. If the count changes, GAIA deletes nothing and asks again with the new total. Learned skills stay. This cannot be undone. See the Agent Memory guide.",
@@ -3662,7 +3679,9 @@ constexpr SectionEntry kSections[] = {
          "  Until a frame's site is approved, the frame is left out of what GAIA reads,\n"
          "  and GAIA takes no picture of a page that shows it; a dev server's frame needs\n"
          "  no approval for that. In Fast and light, GAIA is told which sites were left\n"
-         "  out and can ask for the one it needs. A sandboxed or `data:` frame has no\n"
+         "  out and can ask for the one it needs. That card is about reading, so it offers\n"
+         "  **Allow once** and no **Always allow**. Your answer lasts for the chat, and GAIA\n"
+         "  still asks before it clicks or types on that site. A sandboxed or `data:` frame has no\n"
          "  site to approve, so GAIA never reads or acts in one.",
      "",
      ""},
@@ -3964,45 +3983,62 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall",
-     "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
+     "If you want to free space, remove individual models **before** uninstalling.\n"
+         "Open **Settings \342\206\222 Models \342\206\222 Model provider \342\206\222 Manage downloads and disk space**.\n"
+         "Other apps may use the same files. Removing the app or deleting `~/.gaia`\n"
+         "can leave models in the shared Hugging Face cache or a separate folder you\n"
+         "chose during setup.\n"
+         "\n"
+         "To remove GAIA data such as chats and settings, back up what you want to keep\n"
+         "and close the app. Check what will be removed before confirming. The\n"
+         "cleanup guide explains\n"
+         "which files each option removes. For a desktop installer, follow the\n"
+         "steps for your platform. For npm, use the\n"
+         "preview in the npm tab. If you installed the GAIA terminal, its preview\n"
+         "lists the affected files without changing them.\n"
+         "\n"
+         "```bash\n"
+         "gaia uninstall --purge --dry-run\n"
+         "```\n"
+         "\n"
+         "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands",
-     "On Ubuntu, `sudo apt remove gaia-desktop`.",
+     "Removing the Ubuntu package leaves your personal data in place.\n"
+         "\n"
+         "```bash\n"
+         "sudo apt remove gaia-desktop\n"
+         "```",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 npm",
-     "```bash\n"
-         "npm uninstall -g @amd-gaia/agent-ui\n"
+     "After the first full launch of `gaia-ui`, use the installed copy to preview\n"
+         "cleanup even if your terminal cannot find `gaia`.\n"
+         "\n"
+         "```powershell Windows (PowerShell)\n"
+         "& \"$HOME\\.gaia\\venv\\Scripts\\gaia.exe\" uninstall --purge --dry-run\n"
          "```\n"
          "\n"
-         "To also remove all GAIA data (sessions, config, downloaded models):\n"
+         "```bash macOS and Linux\n"
+         "~/.gaia/venv/bin/gaia uninstall --purge --dry-run\n"
+         "```\n"
+         "\n"
+         "Removing just the npm package keeps your chats, settings and models.\n"
          "\n"
          "```bash\n"
-         "# macOS / Linux\n"
-         "rm -rf ~/.gaia\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Remove-Item -Recurse -Force \"$env:USERPROFILE\\.gaia\"\n"
+         "npm uninstall -g @amd-gaia/agent-ui\n"
          "```",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 Python CLI",
-     "```bash\n"
-         "uv pip uninstall amd-gaia\n"
-         "```\n"
-         "\n"
-         "To also remove all GAIA data:\n"
+     "Uninstalling the Python package also keeps your personal data.\n"
          "\n"
          "```bash\n"
-         "# macOS / Linux\n"
-         "rm -rf ~/.gaia\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Remove-Item -Recurse -Force \"$env:USERPROFILE\\.gaia\"\n"
+         "uv pip uninstall amd-gaia\n"
          "```",
      "",
      ""},
@@ -4370,7 +4406,8 @@ constexpr SectionEntry kSections[] = {
          "uses the one your server already has; when it has none, GAIA asks before adding it\n"
          "there, and changes nothing else on your server. **Use\n"
          "GAIA's own** is refused, with nothing changed, when GAIA's own server isn't\n"
-         "installed; `gaia init --gaia-lemonade` installs it and switches. See\n"
+         "installed. In a terminal, `gaia init --gaia-lemonade` installs it and switches.\n"
+         "If `LEMONADE_BASE_URL` selects a server in that terminal, unset it there first. See\n"
          "Use a Lemonade you already run.",
      "",
      "settings.advanced"},
@@ -4607,31 +4644,9 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 LLM response times out or fails",
      "When a reply comes back empty, GAIA checks Lemonade Server before saying why. \"The model returned an empty answer\" means the server is fine: send the message again or pick another model. A message naming Lemonade means the server isn't responding (it says how to start it), it rejected GAIA's API key (check `LEMONADE_API_KEY`), or the model isn't loaded.\n"
          "\n"
-         "Slow or timed-out replies can also come from your MCP server configuration. Misconfigured or unreachable MCP servers cause the agent to wait up to 10 seconds per server before responding.\n"
-         "\n"
-         "Check your config:\n"
-         "\n"
-         "```bash\n"
-         "# macOS / Linux\n"
-         "cat ~/.gaia/mcp_servers.json\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Get-Content \"$env:USERPROFILE\\.gaia\\mcp_servers.json\"\n"
-         "```\n"
-         "\n"
-         "If it contains servers you don't recognize or aren't running, either remove them or reset the file:\n"
-         "\n"
-         "```json\n"
-         "{ \"mcpServers\": {} }\n"
-         "```\n"
-         "\n"
-         "You can also manage MCP servers through the Agent UI settings panel or with the CLI:\n"
-         "\n"
-         "```bash\n"
-         "gaia mcp status\n"
-         "```",
+         "GAIA starts your connectors together and waits up to three seconds for the group before continuing with the first message. If a connector is still starting, try it on a later message. If it fails, open **Settings \342\206\222 Connectors** and use **Check** on the named connector. You can turn it off there if you don't need it. More about connector startup.",
      "",
-     ""},
+     "settings.connectors"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting",
      "More fixes are in the troubleshooting reference.",
@@ -5113,8 +5128,9 @@ constexpr SectionEntry kSections[] = {
          "server's setup: it doesn't register cloud providers or hand it keys, and the\n"
          "`/provider` panel uses a provider only if your server already has it. Setup\n"
          "downloads only the models your server lacks. To switch\n"
-         "back, run `gaia config set lemonade_mode gaia` (it's refused until GAIA's own\n"
-         "server is installed; `gaia init --gaia-lemonade` does both). See\n"
+         "back, run `gaia config set lemonade_mode gaia` once GAIA's server is installed.\n"
+         "To install it and switch, run `gaia init --gaia-lemonade`. If `LEMONADE_BASE_URL`\n"
+         "selects a server in the terminal, unset it there first. See\n"
          "Use a Lemonade you already run.\n"
          "\n"
          "When setup finishes, the gate checks the models by **loading** them once \342\200\224 the\n"

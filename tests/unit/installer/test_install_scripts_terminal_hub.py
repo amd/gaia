@@ -1255,10 +1255,8 @@ def _run_ps1(tmp_path, base_url, snippet, tag=None):
         text[:cut] + "\n$GAIA_BIN = $env:GAIA_TEST_BIN\n" + snippet + "\n}\n",
         encoding="utf-8-sig",
     )
-    # Keep the PowerShell module-analysis cache warm across tests in this
-    # worker. Install files and the user profile remain isolated per test.
+    # PowerShell expects a filename. Only tests in this worker share the cache.
     module_cache = tmp_path.parent / "ps-module-cache"
-    module_cache.mkdir(exist_ok=True)
     env = dict(os.environ)
     env.pop("GAIA_RELEASE_TAG", None)
     env.pop("PROCESSOR_ARCHITEW6432", None)
@@ -1311,6 +1309,9 @@ def test_ps1_reuses_module_analysis_cache_without_sharing_install_state(
 
     first, second = (call["env"] for call in calls)
     assert first["PSModuleAnalysisCachePath"] == second["PSModuleAnalysisCachePath"]
+    cache = Path(first["PSModuleAnalysisCachePath"])
+    assert cache.is_relative_to(tmp_path) and cache.parent.is_dir()
+    assert not cache.is_dir()
     assert first["TEMP"] != second["TEMP"]
     assert first["USERPROFILE"] != second["USERPROFILE"]
     assert first["GAIA_TEST_BIN"] != second["GAIA_TEST_BIN"]
@@ -3034,14 +3035,20 @@ def test_a_new_terminal_finds_gaia_but_not_the_venvs_python(tmp_path, legacy, fa
     scripts.mkdir(parents=True)
     for name in ("gaia", "python", "pip"):
         (scripts / f"{name}.exe").write_bytes(f"launcher-{name}".encode())
-    system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
-    current = f"{system};{scripts}" if legacy else system
+    # Put the user's tools last so any leaked GAIA copy wins and fails the test.
+    # Looking up an absent .exe can take minutes on Windows CI.
+    user_bin = tmp_path / "user's tools"
+    user_bin.mkdir()
+    for name in ("python", "pip"):
+        (user_bin / f"{name}.exe").touch()
+    current = str(scripts).replace("'", "''") if legacy else ""
+    user_path = str(user_bin).replace("'", "''")
     extra = (
-        f"$env:PATH = (Get-UpdatedPath -Current '{current}').Value\n"
+        f"$env:PATH = (Get-UpdatedPath -Current '{current}').Value + ';{user_path}'\n"
         "foreach ($c in 'gaia', 'gaia-mcp', 'python', 'pip') {\n"
         '  $found = Get-Command "$c.exe" -CommandType Application '
-        "-ErrorAction SilentlyContinue | Select-Object -First 1\n"
-        "  Write-Output \"RESOLVED:$c=$(if ($found) { $found.Source } else { 'none' })\"\n"
+        "-ErrorAction Stop | Select-Object -First 1\n"
+        '  Write-Output "RESOLVED:$c=$($found.Source)"\n'
         "}\n"
     )
     result, gaia_bin = _install_core(tmp_path, fake_hub.base, extra)
@@ -3055,4 +3062,4 @@ def test_a_new_terminal_finds_gaia_but_not_the_venvs_python(tmp_path, legacy, fa
     for name in ("gaia", "gaia-mcp"):
         assert resolved[name].lower() == str(gaia_bin / f"{name}.exe").lower()
     for name in ("python", "pip"):
-        assert ".gaia" not in resolved[name], resolved
+        assert resolved[name].lower() == str(user_bin / f"{name}.exe").lower()

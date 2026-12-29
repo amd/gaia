@@ -84,12 +84,7 @@ models, not an unused local chat model.
 `gaia init` picks the local chat model from the same rule, judged against the
 memory left once other apps get theirs: where the model shares the PC's RAM (an
 integrated GPU, a Mac or no GPU), GAIA keeps the larger of 10 GB and a quarter
-of the RAM for the OS and other apps. That gives **Qwen4 35B A3B** on any PC
-whose GPU has ~42 GB for models (its 37.1 GB of weights and vision projector
-plus the context cache at its smallest, 64K window — a 64 GB+ Strix Halo or a
-48 GB GPU qualifies; a 32 GB card does not), **Gemma 4 E4B** on 24 GB+ PCs and
-10 GB+ GPUs, **Qwen3.5 4B** on an 8 GB GPU, and **Qwen3.5 2B** on every PC with
-16 GB of RAM or less, CPU-only ones included. Both Qwen3.5 models read images
+of the RAM for the OS and other apps. That gives **Qwen4 35B A3B** when a PC has 64 GB or more of memory and its integrated GPU can use about 42 GB for models, or when there is a 48 GB discrete GPU (about 42 GB for its 37.1 GB of weights and vision projector plus the context cache at its smallest, 64K window; a 32 GB card does not qualify). The choice depends on usable GPU memory, not the chip name. It gives **Gemma 4 E4B** on 24 GB+ PCs and 10 GB+ GPUs, **Qwen3.5 4B** on an 8 GB GPU, and **Qwen3.5 2B** on every PC with 16 GB of RAM or less, CPU-only ones included. Both Qwen3.5 models read images
 themselves, so those PCs don't download Gemma. A PC set up before this rule that
 already has Gemma keeps it where Gemma fits. See [Choosing models](/reference/cli#choosing-models)
 for the full table. Where Lemonade runs AMD's Loom runtime (a Strix Halo or a Radeon
@@ -185,7 +180,10 @@ model list. Paste its link and GAIA checks it before saving anything:
   Lemonade can't download them for you. GAIA checks without your Hugging Face
   token, so a private repo you can see still counts as private.
 - **GGUF weights** and a **chat model** — the repo needs GGUF files and a chat
-  template; a base model without one can't hold a conversation.
+  template; a base model without one can't hold a conversation. When Hugging Face's
+  summary of the repo leaves out the template, architecture or context length, GAIA
+  reads what is missing from the start of the `.gguf` file it would download. If only
+  the context length can't be found, you can still add the model, with a warning.
 - **Supported architecture** — the model's architecture must be in the llama.cpp
   release your Lemonade runs. GAIA checks that release's own architecture table, so
   a model that needs a newer llama.cpp is refused with the release it was checked

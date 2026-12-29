@@ -630,7 +630,8 @@ def test_401_with_a_stale_gaia_copy_asks_for_a_current_key(
     monkeypatch.setattr(gateway_env, "read_stored_token", lambda: "stored-copy-tok")
     lemonade = _lemonade_reports(monkeypatch, runtime_key_set=True)
     message = _rejected(fake_sdk, _gateway_client())
-    assert "stored in the OS credential store" in message
+    assert "encrypted vault" in message
+    assert "OS credential store" in message
     assert "GAIA's has gone stale" in message
     assert TUI_GATEWAY_KEY_HINT in message
     assert "stored-copy-tok" not in message

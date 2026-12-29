@@ -423,6 +423,8 @@ export interface FrameEval {
   error?: string;
   /** Set when the frame was not read because its site isn't approved: that origin, or null when it has no http(s) one. */
   unapproved?: string | null;
+  /** Set when the frame went to another site during the read, so nothing it returned was used. */
+  moved?: boolean;
 }
 
 export interface LogEntry {

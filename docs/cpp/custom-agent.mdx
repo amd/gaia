@@ -175,6 +175,8 @@ The `ToolParameter` aggregate is `{name, type, required, description}`. For an a
 
 Call `connectMcpServer()` **after** `init()` to register tools from an external MCP server. This works with any stdio-based MCP server — your own, a third-party package, or a local script.
 
+Connector tools have an 8 KiB share of the initial request. If they exceed it, GAIA shortens long descriptions. An SDK agent without both `search_tools` and `call_tool` keeps every allowed tool in the request and warns if the list still exceeds the share. The model's context window determines whether the request fits. With both discovery tools available, GAIA holds back excess tools for search.
+
 ```cpp
 class WeatherAgent : public gaia::Agent {
 public:

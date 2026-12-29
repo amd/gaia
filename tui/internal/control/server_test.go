@@ -1099,3 +1099,59 @@ func TestInputDiagnosticsOmitBothTextAndKeyContents(t *testing.T) {
 		t.Fatal("diagnostics missing")
 	}
 }
+
+func TestWriteInfoConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(EnvHome, dir)
+
+	const (
+		goroutines = 4
+		writesEach = 40
+	)
+	errs := make(chan error, goroutines*writesEach)
+	var wg sync.WaitGroup
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < writesEach; i++ {
+				if err := WriteInfo(Info{
+					PID:        os.Getpid(),
+					Port:       10000 + id*100 + i,
+					Token:      fmt.Sprintf("tok-%d-%d", id, i),
+					Host:       "127.0.0.1",
+					Service:    "gaia-tui",
+					APIVersion: "v1",
+					StartedAt:  float64(i),
+					Version:    "test",
+				}); err != nil {
+					errs <- err
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Errorf("concurrent WriteInfo failed: %v", err)
+	}
+
+	got, err := ReadInfo()
+	if err != nil {
+		t.Fatalf("ReadInfo failed: %v", err)
+	}
+	if got == nil || got.Service != "gaia-tui" || got.Token == "" {
+		t.Fatalf("ReadInfo returned incomplete record: %+v", got)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir failed: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".control.json.") {
+			t.Errorf("leftover temp file: %s", entry.Name())
+		}
+	}
+}

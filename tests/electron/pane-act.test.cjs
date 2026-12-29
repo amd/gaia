@@ -1046,8 +1046,23 @@ describe("elements inside frames", () => {
     });
     const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
     expect(read.frames[0].ok).toBe(true);
-    expect(read.frames[1]).toMatchObject({ frameId: "9:3", ok: false, error: expect.stringMatching(/moved to another site/) });
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", ok: false, moved: true, error: expect.stringMatching(/moved to another site/) });
     expect(read.frames[1]).not.toHaveProperty("value");
+  });
+
+  test.each([
+    ["moves to another site", "https://widget.example", true],
+    ["stays where it is", null, undefined],
+  ])("a frame whose read fails and that %s says whether it moved", async (_what, to, moved) => {
+    const { host, wc } = makeHost();
+    const { leaf } = frameChain(wc);
+    leaf.executeJavaScript.mockImplementation(async () => {
+      if (to) leaf.origin = to;
+      throw new Error("Render frame was disposed");
+    });
+    const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", ok: false });
+    expect(read.frames[1].moved).toBe(moved);
   });
 
   test("a gone frame is element_not_found", () => {

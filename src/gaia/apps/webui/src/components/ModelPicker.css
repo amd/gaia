@@ -342,7 +342,6 @@
     cursor: pointer;
 }
 .run-mode-expand:hover { background: var(--bg-hover); color: var(--text-primary); }
-:root[dir="rtl"] .run-mode-chevron { transform: scaleX(-1); }
 /* A mode's models sit under its name, set in from the edge the list starts on. */
 .run-mode-models { padding-inline-start: 14px; }
 .run-mode-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }

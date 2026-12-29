@@ -45,6 +45,8 @@ namespace gaia {
 
 namespace detail {
 class VisibleFileReads;
+struct McpConnection;
+class McpStartup;
 }
 
 /// Base Agent class providing the core conversation loop and tool execution.
@@ -174,6 +176,19 @@ public:
     /// @throws MCPRegistryError when the registry's files can't be read at all.
     std::map<std::string, std::string> connectMcpServers(
         const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+
+    /// Start the configured servers together. Bad entries throw before any start.
+    /// Required servers and headless runs wait for each server's own timeout.
+    /// Others still starting after the shared wait can join on the next turn.
+    std::map<std::string, std::string> startMcpServers(
+        const std::map<std::string, json>& servers,
+        std::chrono::milliseconds wait = std::chrono::seconds(3),
+        const std::set<std::string>& required = {});
+    std::vector<std::string> pendingMcpServers() const;
+
+    /// Adopt completed starts on the agent thread before a tools-only request.
+    /// processQuery() already does this at the start of every turn.
+    void refreshMcpServers();
 
     /// Connect to an MCP server named by its configured id, resolving the
     /// launch config through MCPRegistry (`$GAIA_HOME`, else
@@ -708,6 +723,12 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Reapply launch-time decisions after a late server joins, before the next prompt.
+    virtual void onMcpServersReady() {}
+    /// Show the same advice for a late failure as for a server that failed at launch.
+    virtual void onMcpServersFailed(const std::map<std::string, std::string>& failed);
+    void updateMcpPrompt();
+
     /// Facts that change every turn (such as the clock), called once after
     /// onTurnStart(). They go after the user's message, fenced off from it,
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
@@ -986,6 +1007,14 @@ private:
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
+    std::unique_ptr<detail::McpConnection> prepareMcpServer(const std::string& name, const json& config);
+    std::map<std::string, std::string> runMcpStartup(
+        std::unique_ptr<detail::McpStartup> batch, std::chrono::milliseconds wait,
+        const std::set<std::string>& required = {});
+    std::map<std::string, std::string> collectMcpServers(
+        detail::McpStartup& batch, std::vector<std::string>& pendingPrefixes);
+    bool registerMcpServer(detail::McpConnection& server, std::string& why);
+    std::string mcpContextAdvice() const;
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.
@@ -1213,6 +1242,13 @@ private:
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;
+
+    std::vector<std::unique_ptr<detail::McpStartup>> mcpStarts_;
+    std::vector<MCPWarning> mcpStartupWarnings_;
+    std::string mcpPendingNotice_;
+    std::map<std::string, std::string> mcpLateFailures_;
+    std::string mcpLargestServer_;
+    std::string mcpSizeWarned_;
 
     // MCP clients and their configs (configs stored for reconnect)
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;

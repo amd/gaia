@@ -445,7 +445,9 @@ TEST(ApiServerTest, NonLoopbackWithoutKeyRefused) {
 // ---- Concurrency ----
 
 TEST(ApiServerTest, ConcurrentCompletionGets409) {
-    Harness h;
+    ServerOptions o;
+    o.exposeToolRoutes = true;
+    Harness h(o);
     std::promise<void> release;
     h.mock.holdNextResponse(release.get_future().share());
 
@@ -466,10 +468,20 @@ TEST(ApiServerTest, ConcurrentCompletionGets409) {
     ASSERT_TRUE(streamed);
     EXPECT_EQ(streamed->status, 409);
 
+    // A connector can be joining this turn. Even an unknown name must wait for a stable catalog.
+    auto unknown = h.client().Post("/v1/tools/mcp_missing_example", "{}", "application/json");
     release.set_value();
+    ASSERT_TRUE(unknown);
+    EXPECT_EQ(unknown->status, 409);
     auto r1 = first.get();
     ASSERT_TRUE(r1);
     EXPECT_EQ(r1->status, 200);
+    auto idle = h.client().Post("/v1/tools/mcp_missing_example", "{}", "application/json");
+    ASSERT_TRUE(idle);
+    EXPECT_EQ(idle->status, 404);
+    auto known = h.client().Post("/v1/tools/echo", R"({"message":"ok"})", "application/json");
+    ASSERT_TRUE(known);
+    EXPECT_EQ(known->status, 200);
 }
 
 TEST(ApiServerTest, AgentBusyOutsideServerMapsTo409) {

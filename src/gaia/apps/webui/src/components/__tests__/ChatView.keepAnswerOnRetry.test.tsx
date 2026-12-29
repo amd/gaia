@@ -122,6 +122,8 @@ describe.each([['last', 'Which is red?', 3], ['first', 'List the planets', 1]] a
 
     it('keeps them when the user stops it', async () => {
         await askAgain(which);
+        // The chat is re-read soon after, so the server must hold the stopped try too.
+        server = [...ORIGINAL, row(5, 'user', question, { retry_of: id } as never), row(6, 'assistant', 'Cancelled.')];
         await act(async () => { sends[0].cbs.onDone({ type: 'done', content: 'Cancelled.', message_id: 6, cancelled: true } as StreamEvent); });
         expect(shown().slice(0, 5)).toEqual([...TEXTS, question]);
     });

@@ -13,7 +13,7 @@ goes back to a stand-in for the binary:
   GAIA's own model server (tests/integration/test_harness_surface_contract.py)
 - the terminal UI's tests on the real gaiacpp, never the mock agent
 - first-run setup with gaiacpp chosen (the Playwright setup journey)
-- both agents on a real model on the Strix Halo pool
+- gaiacpp with both the current and legacy settings on the Strix Halo pool
 """
 
 import importlib.util
@@ -707,7 +707,7 @@ def test_the_setup_journey_chooses_gaiacpp_on_every_os():
     _loud(job, walk)
 
 
-def test_the_hardware_lane_runs_both_agents_on_a_real_model():
+def test_the_hardware_lane_runs_gaiacpp_with_both_settings_on_a_real_model():
     workflow = _workflow("test_linux_strix_halo.yml")
     job = workflow["jobs"]["user-issues"]
     assert job["runs-on"] == ["self-hosted", "Linux", "xsj-dispatch", "strix-halo"]
@@ -720,8 +720,66 @@ def test_the_hardware_lane_runs_both_agents_on_a_real_model():
     # It rides the lane's own triggers: release and RC tags, and dispatch.
     assert set(workflow[True]) == {"push", "workflow_dispatch"}
     suite = (REPO_ROOT / HARDWARE_SUITE).read_text(encoding="utf-8")
-    assert 'HARNESSES = ("gaiapy", "gaiacpp")' in suite
+    assert 'AGENT_SETTINGS = ("gaiapy", "gaiacpp")' in suite
+    assert '@pytest.mark.parametrize("setting", AGENT_SETTINGS)' in suite
     assert "LEMONADE_BASE_URL" not in suite
+
+
+@pytest.mark.parametrize(
+    "tool, args, expected",
+    [
+        ("write_file", {"file_path": "./note.txt", "content": "abc"}, True),
+        ("write_file", {"file_path": "note.txt"}, False),
+        ("write_file", {"file_path": "note.txt", "content": "abc!"}, False),
+        ("write_file", {"file_path": "note.txt.bak", "content": "abc"}, False),
+        ("write_file", {"file_path": "../note.txt", "content": "abc"}, False),
+        ("run_shell_command", {"command": "touch note.txt"}, False),
+        ("run_shell_command", {"command": "echo abc note.txt"}, False),
+        ("write_files", {"files": [{"path": "note.txt", "content": "abc"}]}, True),
+        ("write_files", {"files": [{"path": "note.txt", "content": "abc"}] * 2}, False),
+    ],
+)
+def test_hardware_lane_approves_only_the_requested_write(
+    tmp_path, tool, args, expected
+):
+    from tests.hardware.halo_harness import asks_to_write
+
+    target = tmp_path / "chat" / "note.txt"
+    prompt = {"tool": tool, "args": {"working_directory": str(target.parent), **args}}
+    assert asks_to_write(prompt, target, "abc") is expected
+
+
+@pytest.mark.parametrize(
+    "command, folder, expected",
+    [
+        ("touch denied.txt", "chat", True),
+        ('touch "./denied.txt"', "chat", True),
+        ("/usr/bin/touch -- '{target}'", "other", True),
+        ("ls -l '{target}'", "chat", False),
+        ("echo touch denied.txt", "chat", False),
+        ("touch denied.txt.bak", "chat", False),
+        ("touch ../other/denied.txt", "chat", False),
+        ("touch denied.txt", "other", False),
+    ],
+)
+def test_hardware_lane_requires_requested_touch(tmp_path, command, folder, expected):
+    from tests.hardware.halo_harness import asks_to_touch
+
+    target = tmp_path / "chat" / "denied.txt"
+    args = {
+        "command": command.format(target=target.as_posix()),
+        "working_directory": str(tmp_path / folder),
+    }
+    prompt = {"tool": "run_shell_command", "args": args}
+    assert asks_to_touch(prompt, target) is expected
+
+
+def test_hardware_lane_surfaces_a_malformed_command(tmp_path):
+    from tests.hardware.halo_harness import asks_to_touch
+
+    prompt = {"tool": "run_shell_command", "args": {"command": "touch 'denied.txt"}}
+    with pytest.raises(ValueError):
+        asks_to_touch(prompt, tmp_path / "denied.txt")
 
 
 def test_the_hardware_lane_puts_gaiacpp_under_load_on_a_real_model():

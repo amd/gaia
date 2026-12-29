@@ -251,14 +251,14 @@ def render(c: Comparison, tag: str, run_url: str) -> str:
         f"Verified build: {run_url}",
         "",
         f"- **{len(c.identical)}** byte-identical to the verified build",
-        f"- **{len(c.differ)}** differ (rebuilt, not promoted)",
-        f"- **{len(c.missing)}** verified but not on the release",
+        f"- **{len(c.differ)}** with different checksums",
+        f"- **{len(c.missing)}** without a published checksum under the expected name",
         f"- **{len(c.unverified)}** on the release but not in the manifest",
         "",
     ]
     for title, names in (
         ("Differ", c.differ),
-        ("Missing", c.missing),
+        ("No published checksum under the expected name", c.missing),
         ("Not in the manifest", c.unverified),
     ):
         if names:
@@ -318,8 +318,10 @@ def cmd_compare(args: argparse.Namespace) -> int:
         annotate(
             "warning",
             f"{len(c.identical)} of {len(expected)} verified assets of "
-            f"{args.tag} were published byte-identical; {bad} were rebuilt. "
-            "Expected until publish.yml promotes (#6611).",
+            f"{args.tag} matched the dry run "
+            f"({len(c.differ)} with different checksums, "
+            f"{len(c.missing)} without a published checksum under the expected name). "
+            "See the release comparison for filenames (#6611).",
         )
     return 0
 

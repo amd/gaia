@@ -22,7 +22,9 @@
 #include "coding_progress.h"
 #include "document_sources.h"
 #include "gaia/utf8.h"
+#include "gaia/visible_text.h"
 #include "lemonade_error.h"
+#include "mcp_startup.h"
 #include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
@@ -773,6 +775,11 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
+    if (tools_.hasDeferredMcp()) {
+        oss << "More connector tools are available. Find them with search_tools, then use call_tool(name, arguments).\n";
+    }
+    if (!mcpPendingNotice_.empty()) oss << mcpPendingNotice_ << "\n";
+    for (const auto& [name, notice] : mcpLateFailures_) oss << notice << "\n";
     const std::string rule = toolCallRule();
     if (!willSendTools) {
         std::string format =
@@ -2740,8 +2747,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 if (freeRoom()) continue;
                 // A closing call can still send the tools with tool_choice=none.
                 const size_t newest = !messages.empty() && startsTurn(messages.back()) ? historyBytes({messages.back()}) : 0;
-                throw ContextWindowFull(contextFullMessage(e, turnWindow(cfg, runsOnHostedProvider(cfg)),
-                                                           sysPrompt.size() + lastToolSchemaBytes_, historyBytes(messages), newest));
+                throw ContextWindowFull(
+                    contextFullMessage(e, turnWindow(cfg, runsOnHostedProvider(cfg)),
+                                       sysPrompt.size() + lastToolSchemaBytes_, historyBytes(messages), newest) +
+                    (mcpLargestServer_.empty() ? std::string() : " " + mcpContextAdvice()));
             }
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
@@ -4169,44 +4178,154 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
 
 std::map<std::string, std::string> Agent::connectMcpServers(
     const MCPRegistry& registry, const std::function<bool(const std::string&)>& active) {
+    auto batch = std::make_unique<detail::McpStartup>();
     std::map<std::string, std::string> failed;
     for (const auto& id : registry.listServers()) {
         if (registry.isDisabled(id) || !active(id)) continue;
         try {
-            std::string why;
-            if (!connectMcpServer(id, registry.require(id), why)) failed[id] = why;
-        } catch (const MCPRegistryError& e) {
-            failed[id] = e.what();
-        } catch (const std::invalid_argument& e) {
-            // A wrong entry is this server's alone: the others still connect.
+            batch->servers.push_back(prepareMcpServer(id, registry.require(id)));
+        } catch (const std::exception& e) {
             failed[id] = e.what();
         }
     }
+    failed.merge(runMcpStartup(std::move(batch), std::chrono::seconds(3)));
     return failed;
 }
 
-bool Agent::connectMcpServer(const std::string& name, const json& config, std::string& why) {
+std::map<std::string, std::string> Agent::startMcpServers(
+    const std::map<std::string, json>& servers, std::chrono::milliseconds wait,
+    const std::set<std::string>& required) {
+    auto batch = std::make_unique<detail::McpStartup>();
+    for (const auto& [name, spec] : servers) batch->servers.push_back(prepareMcpServer(name, spec));
+    return runMcpStartup(std::move(batch), wait, required);
+}
+
+std::unique_ptr<detail::McpConnection> Agent::prepareMcpServer(const std::string& name, const json& config) {
     if (!jsonDepthWithin(config, kMaxConfigJsonDepth)) {
         throw std::invalid_argument("MCP server '" + name + "': its configuration nests more than " +
                                     std::to_string(kMaxConfigJsonDepth) + " levels deep. Fix the entry.");
     }
-    // The old connection would keep the name and be sent the new server's tools.
-    if (mcpClients_.count(name)) {
+    const auto pending = pendingMcpServers();
+    if (mcpClients_.count(name) || std::find(pending.begin(), pending.end(), name) != pending.end()) {
         throw std::invalid_argument("MCP server '" + name + "' is already connected. Call disconnectMcpServer(\"" +
                                     name + "\") first, or connect this one under another name.");
     }
-    const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
-    // A connection lost under this name leaves its tools and their pre-approval behind.
+    auto s = std::make_unique<detail::McpConnection>();
+    s->name = name;
+    s->config = config;
+    s->alwaysAllow = mcpAlwaysAllow(name, config);
+    // A lost connection leaves its tools and their pre-approval behind.
     dropMcpServerTools(name);
-    bool debugMode;
-    {
-        std::lock_guard<std::mutex> lock(configMutex_);
-        debugMode = config_.debug;
+    s->client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, this->config().debug));
+    return s;
+}
+
+std::map<std::string, std::string> Agent::runMcpStartup(
+    std::unique_ptr<detail::McpStartup> batch, std::chrono::milliseconds wait,
+    const std::set<std::string>& required) {
+    if (batch->servers.empty()) return {};
+    // A one-shot run has no later message on which to collect optional tools.
+    const bool all = config().headless;
+    batch->start(wait);
+    if (all || !required.empty()) {
+        std::vector<std::string> needed;
+        batch->waitForRequired(needed, required, all);
+        bool earlier = false;
+        for (auto it = mcpStarts_.rbegin(); it != mcpStarts_.rend(); ++it) {
+            if ((*it)->waitForRequired(needed)) earlier = true;
+        }
+        if (earlier) refreshMcpServers();
     }
-    // A bad entry is the caller's to fix, so it is thrown, not printed: a console may show nothing.
-    std::unique_ptr<MCPClient> client;
+    std::vector<std::string> pendingPrefixes;
+    for (const auto& id : pendingMcpServers()) pendingPrefixes.push_back(detail::mcpPrefix(id));
+    auto failed = collectMcpServers(*batch, pendingPrefixes);
+    tools_.expectMcpTools(std::move(pendingPrefixes));
+    std::vector<std::string> pending;
+    batch->pending(pending);
+    if (!pending.empty()) mcpStarts_.push_back(std::move(batch));
+    return failed;
+}
+
+std::vector<std::string> Agent::pendingMcpServers() const {
+    std::vector<std::string> pending;
+    for (const auto& batch : mcpStarts_) batch->pending(pending);
+    return pending;
+}
+
+std::map<std::string, std::string> Agent::collectMcpServers(
+    detail::McpStartup& batch, std::vector<std::string>& pendingPrefixes) {
+    std::map<std::string, std::string> failed;
+    auto ready = batch.takeReady(pendingPrefixes);
+    for (const auto& server : ready) {
+        std::string why;
+        if (!registerMcpServer(*server, why)) failed[server->name] = why;
+    }
+    if (!ready.empty()) updateMcpPrompt();
+    return failed;
+}
+
+void Agent::updateMcpPrompt() {
+    mcpLargestServer_ = visible(utf8Clip(tools_.limitMcpPrompt(detail::kMcpPromptBytes), 96), Shown::Name);
+    if (!tools_.mcpPromptOverShare()) mcpSizeWarned_.clear();
+    rebuildSystemPrompt();
+}
+
+std::string Agent::mcpContextAdvice() const {
+    return "To free space, turn off the '" + mcpLargestServer_ +
+           "' connector in Settings or your MCP config. Its tools take up the most space among your connectors.";
+}
+
+void Agent::onMcpServersFailed(const std::map<std::string, std::string>& failed) {
+    for (const auto& [name, reason] : failed) {
+        const auto server = visible(utf8Clip(name, 96), Shown::Name);
+        const auto why = visible(utf8Clip(reason, 512), Shown::Line);
+        auto& notice = mcpLateFailures_[name];
+        notice = "MCP server '" + server + "' could not start. Check its configuration. " + why;
+        console_->printKeyedWarning(notice, "chat.mcpStartupFailed", {{"server", server}, {"reason", why}});
+    }
+    rebuildSystemPrompt();
+}
+
+void Agent::refreshMcpServers() {
+    if (!mcpStarts_.empty()) {
+        const auto before = mcpClients_.size();
+        std::map<std::string, std::string> failed;
+        std::vector<std::string> pendingPrefixes;
+        for (const auto& batch : mcpStarts_) failed.merge(collectMcpServers(*batch, pendingPrefixes));
+        if (!failed.empty()) onMcpServersFailed(failed);
+        for (const auto& pattern : tools_.expectMcpTools(std::move(pendingPrefixes))) {
+            mcpStartupWarnings_.push_back({"No connector tool matched '" + pattern + "'. Check your tool filters.",
+                                           "chat.mcpFilterUnmatched", {{"pattern", pattern}}});
+        }
+        const auto pending = pendingMcpServers();
+        if (pending.empty()) mcpStarts_.clear();
+        if (before != mcpClients_.size()) onMcpServersReady();
+        const auto names = visible(utf8Clip(detail::join(pending, ", "), 256), Shown::Line);
+        const std::string notice = mcpStarts_.empty() ? "" :
+            "MCP servers still starting: " + names + ". Their tools will be available on a later message if they connect.";
+        if (notice != mcpPendingNotice_) {
+            mcpPendingNotice_ = notice;
+            rebuildSystemPrompt();
+            if (!notice.empty()) console_->printKeyedWarning(notice, "chat.mcpStarting", {{"servers", names}});
+        }
+    }
+    if (tools_.mcpPromptOverShare() && mcpSizeWarned_ != mcpLargestServer_) {
+        console_->printKeyedWarning(
+            "The connector tools exceed 8 KiB. Tool search is unavailable, so all are included. " +
+                mcpContextAdvice(),
+            "chat.mcpOverShare", {{"server", mcpLargestServer_}});
+        mcpSizeWarned_ = mcpLargestServer_;
+    }
+    for (const auto& warning : mcpStartupWarnings_) {
+        console_->printKeyedWarning(warning.message, warning.key, warning.params);
+    }
+    mcpStartupWarnings_.clear();
+}
+
+bool Agent::connectMcpServer(const std::string& name, const json& config, std::string& why) {
+    std::unique_ptr<detail::McpConnection> s;
     try {
-        client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
+        s = prepareMcpServer(name, config);
     } catch (const std::invalid_argument&) {
         throw;
     } catch (const std::exception& e) {
@@ -4214,25 +4333,34 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
+    s->discover();
+    if (!registerMcpServer(*s, why)) {
+        console_->printError("Failed to connect to MCP server '" + name + "': " + why);
+        return false;
+    }
+    updateMcpPrompt();
+    return true;
+}
+
+bool Agent::registerMcpServer(detail::McpConnection& server, std::string& why) {
+    const auto& name = server.name;
+    auto& client = server.client;
+    const auto& alwaysAllow = server.alwaysAllow;
     try {
-        if (!client->connect()) {
-            why = client->lastError();
-            console_->printError("Failed to connect to MCP server '" + name + "': " + why);
+        if (!server.error.empty()) {
+            why = server.error;
             return false;
         }
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
-
-        // Store config for potential reconnect later
-        mcpServerConfigs_[name] = config;
-
-        // List tools and register them
-        auto mcpTools = client->listTools();
+        for (const auto& warning : server.warnings) mcpStartupWarnings_.push_back(warning);
+        mcpServerConfigs_[name] = server.config;
         std::set<std::string> allowUsed;
         size_t registered = 0;
         std::string withheld;
-        for (const auto& mcpTool : mcpTools) {
+        for (const auto& mcpTool : server.tools) {
             ToolInfo toolInfo = mcpTool.toToolInfo(name);
+            tools_.noteMcpTool(toolInfo.name);
             if (tools_.isWithheld(toolInfo.name)) {
                 withheld += (withheld.empty() ? "" : ", ") + toolInfo.name;
                 continue;
@@ -4285,16 +4413,14 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         client->setCancelCheck([this] { return cancelRequested(); });
         const json caps = client->capabilities();
         mcpClients_.emplace(name, std::move(client));
+        mcpLateFailures_.erase(name);
+        if (server.paused) pausedMcpServers_.insert(name);
         if (caps.contains("resources")) registerMcpResourceTools();
         if (caps.contains("prompts")) registerMcpPromptTools();
-
-        // Rebuild system prompt to include new tools
-        rebuildSystemPrompt();
         return true;
 
     } catch (const std::exception& e) {
         why = e.what();
-        console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
 }
@@ -4413,11 +4539,12 @@ void Agent::dropMcpServerTools(const std::string& name) {
     // removeTool() forgets the tool's "alwaysAllow" grant with it.
     for (const auto& toolName : gone) tools_.removeTool(toolName);
     mcpServerConfigs_.erase(name);
-    if (!gone.empty()) rebuildSystemPrompt();
+    if (!gone.empty()) updateMcpPrompt();
 }
 
 std::vector<std::string> Agent::pauseMcpServers() {
     std::vector<std::string> stopped;
+    for (const auto& batch : mcpStarts_) batch->pause(stopped);
     for (const auto& [name, client] : mcpClients_) {
         const auto config = mcpServerConfigs_.find(name);
         if (config == mcpServerConfigs_.end() || !config->second.contains("command") || !client->isConnected()) continue;
@@ -4435,6 +4562,11 @@ MCPClient* Agent::mcpClient(const std::string& name) {
 }
 
 void Agent::disconnectMcpServer(const std::string& name) {
+    if (mcpLateFailures_.erase(name)) rebuildSystemPrompt();
+    for (const auto& batch : mcpStarts_) batch->cancel(name);
+    std::vector<std::string> pendingPrefixes;
+    for (const auto& id : pendingMcpServers()) pendingPrefixes.push_back(detail::mcpPrefix(id));
+    tools_.expectMcpTools(std::move(pendingPrefixes));
     pausedMcpServers_.erase(name);
     auto it = mcpClients_.find(name);
     if (it != mcpClients_.end()) {
@@ -4445,6 +4577,12 @@ void Agent::disconnectMcpServer(const std::string& name) {
 }
 
 void Agent::disconnectAllMcp() {
+    mcpStarts_.clear();
+    tools_.expectMcpTools({});
+    mcpStartupWarnings_.clear();
+    if (!mcpPendingNotice_.empty() || !mcpLateFailures_.empty()) rebuildSystemPrompt();
+    mcpLateFailures_.clear();
+    mcpPendingNotice_.clear();
     for (auto& [name, client] : mcpClients_) {
         client->disconnect();
     }
@@ -4743,6 +4881,7 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
         if (error.size() > kMaxDiagnostic || error == "the tool reported a failure without a message") return {};
         return detail::trim(error);
     }
+    if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) return {};
     const auto stream = [&](const char* key) -> const std::string& {
         static const std::string empty;
         const auto it = result.find(key);
@@ -4752,6 +4891,8 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
     const auto& out = stream("stdout");
     // Keep an exception with its message even when line numbers move. A bare
     // AssertionError needs its source line to distinguish it from other assertions.
+    // CalledProcessError only reports the child's exit status while the real compiler
+    // or test failure is on stdout, so let it fall through to the full comparison.
     const auto& trace = err.empty() ? out : err;
     if (trace.rfind("Traceback (most recent call last):", 0) == 0) {
         const auto end = trace.find_last_not_of(" \t\r\n");
@@ -4759,7 +4900,9 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
         if (nl != std::string::npos && end - nl <= kMaxDiagnostic) {
             const auto line = trace.substr(nl + 1, end - nl);
             static const std::regex exception(R"(^[\w.]+(?:Error|Exception):\s*\S)");
-            if (std::regex_search(line, exception)) return commandFailure + '\n' + line;
+            if (std::regex_search(line, exception) && line.find("CalledProcessError") == std::string::npos) {
+                return commandFailure + '\n' + line;
+            }
         }
     }
     // A long common prefix, progress marks and totals do not identify the failure.
@@ -4780,15 +4923,63 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
 struct FailureStreak {
     std::string diagnostic;
     int count = 0;
+    int warnedStep = 0;       // step whose tool result first carried sameFailureNote (0 = not warned yet)
+    int afterWarning = 0;     // later replies after warnedStep that hit this same failure
+    int lastCountedStep = 0;  // step last counted toward afterWarning (at most one per reply)
 };
 
-constexpr int kSameFailureNote = 3;  // told at this many, and again at each multiple
+struct ToolFailures {
+    FailureStreak action;    // non-read-only calls
+    FailureStreak readOnly;  // read-only inspection calls (`cat`, `ls`, `head`, `file_read`, ...)
+};
+
+constexpr int kSameFailureNote = 3;           // told at this many, and again at each multiple
+constexpr int kSameFailureStopAfterNote = 4;  // post-warning replies with the same failure before ending the turn
 
 std::string sameFailureNote(int times) {
     return "\n[" + std::to_string(times) +
            " calls in this request have failed with this same error, so small changes to the same attempt are not "
            "fixing it. Look at what causes it first: print the value or open the file the error names. Then try a "
            "different approach. If you can't get past it, say what failed and what is unfinished.]";
+}
+
+std::string failureSummary(const std::string& diagnostic, bool isShellFailure) {
+    size_t start = 0;
+    if (isShellFailure) {
+        const size_t nl = diagnostic.find('\n');
+        if (nl != std::string::npos && nl + 1 < diagnostic.size()) start = nl + 1;
+    }
+    std::string out;
+    out.reserve((std::min)(diagnostic.size() - start, size_t{256}));
+    bool inSpace = false;
+    for (size_t i = start; i < diagnostic.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(diagnostic[i]);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (!out.empty()) inSpace = true;
+        } else {
+            if (inSpace) {
+                out.push_back(' ');
+                inSpace = false;
+            }
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    constexpr size_t kMaxSummaryBytes = 240;
+    if (out.size() > kMaxSummaryBytes) out = utf8Clip(out, kMaxSummaryBytes - 3) + "...";
+    return out;
+}
+
+bool isReadOnlyToolCall(const std::string& name, const json& args) {
+    if (name == "bash_execute") {
+        const auto field = args.is_object() ? args.find("command") : args.end();
+        if (field == args.end() || !field->is_string()) return false;
+        const std::string& cmd = field->get_ref<const std::string&>();
+        if (isReadOnlyShellCommand(cmd, true) || isReadOnlyShellCommand(cmd, false)) return true;
+        // Plain `cd <dir>` (including `cd ..` or `cd /other`) still only changes the shell folder.
+        const std::string cmdTrimmed = detail::trim(cmd);
+        return cmdTrimmed.rfind("cd ", 0) == 0 && cmdTrimmed.find_first_of(";&|\n$`") == std::string::npos;
+    }
+    return readsOnly(name, args);
 }
 
 // Steps-left levels at which the model hears about its budget. The fraction
@@ -5458,11 +5649,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     detail::VisibleFileReads fileReads;
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
-    std::map<std::string, FailureStreak> failures;  // consecutive failures by tool in this turn
+    std::map<std::string, ToolFailures> failures;  // consecutive failures by tool in this turn
+    std::string repeatedErrorTool;
+    std::string repeatedErrorSummary;
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
     auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
-                                std::optional<std::string> id = std::nullopt, bool repeatable = false) {
+                                std::optional<std::string> id = std::nullopt, bool repeatable = false) -> bool {
         const auto& call = turnToolCalls_.back();
         const bool document = document_sources::tracks(call.name);
         Message msg;
@@ -5481,23 +5674,45 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 coding.stop();
             }
         }
+        bool repeatedErrorStopped = false;
         if (call.executed && !call.ok()) {
-            auto& streak = failures[call.name];
-            auto diagnostic = failureFingerprint(call.error, call.commandFailure, result);
-            if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0};
-            if (!streak.diagnostic.empty() && ++streak.count % kSameFailureNote == 0) {
-                msg.content += sameFailureNote(streak.count);
+            const bool cancelled =
+                result.is_object() && result.contains("cancelled") && result["cancelled"] == true;
+            if (!cancelled) {
+                const bool readOnly = isReadOnlyToolCall(call.name, call.args);
+                auto& toolFailures = failures[call.name];
+                auto& streak = readOnly ? toolFailures.readOnly : toolFailures.action;
+                auto diagnostic = failureFingerprint(call.error, call.commandFailure, result);
+                if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0, 0, 0, 0};
+                if (!streak.diagnostic.empty()) {
+                    ++streak.count;
+                    if (streak.warnedStep > 0 && call.step > streak.warnedStep && call.step > streak.lastCountedStep) {
+                        streak.lastCountedStep = call.step;
+                        if (++streak.afterWarning >= kSameFailureStopAfterNote) {
+                            repeatedErrorTool = call.name;
+                            repeatedErrorSummary = failureSummary(streak.diagnostic, !call.commandFailure.empty());
+                            repeatedErrorStopped = true;
+                        }
+                    }
+                    if (!repeatedErrorStopped && streak.count % kSameFailureNote == 0) {
+                        if (streak.warnedStep == 0) streak.warnedStep = call.step;
+                        msg.content += sameFailureNote(streak.count);
+                    }
+                }
             }
-        } else if (call.executed && failures.count(call.name)) {
-            // Moving between folders is not a successful retry of a failing command.
-            const auto field = call.args.find("command");
-            const auto command = call.name == "bash_execute" && field != call.args.end() && field->is_string()
-                                     ? field->get<std::string>() : "";
-            if (command.rfind("cd ", 0) != 0 || command.find_first_of(";&|\n") != std::string::npos) {
-                failures.erase(call.name);
+        } else if (call.executed) {
+            // Read-only checks (such as `ls`, `head`, `pwd`, `cat`, `cd`) must not reset a non-read-only failure streak.
+            if (auto it = failures.find(call.name); it != failures.end()) {
+                if (isReadOnlyToolCall(call.name, call.args)) {
+                    it->second.readOnly = {};
+                    if (it->second.action.diagnostic.empty()) failures.erase(it);
+                } else {
+                    failures.erase(it);
+                }
             }
         }
         messages.push_back(std::move(msg));
+        return repeatedErrorStopped;
     };
 
 
@@ -5555,6 +5770,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
+    refreshMcpServers();
     onTurnStart();
     const auto nativeToolBytes = [&]() -> size_t {
         if (!cfg.useNativeToolCalls()) return 0;
@@ -5750,6 +5966,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         // Said once a turn; the step log has each one.
         if (std::exchange(overCapWarned, true)) return;
+        if (!mcpLargestServer_.empty()) {
+            console_->printKeyedWarning(mcpContextAdvice(), "chat.mcpContextAdvice", {{"server", mcpLargestServer_}});
+        }
         console_->printKeyedWarning(
             "This request is about " + std::to_string(left) +
                 " tokens. After reserving space for the reply, only " + std::to_string(room) + " of " +
@@ -5817,7 +6036,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         noteAt = std::string::npos;
         noteText.clear();
     };
-    auto toolSucceeded = [&](const std::string& name, const json& args) {
+    auto toolSucceeded = [&](const std::string& name, const json& args, bool commandFailed = false) {
         std::string named = name;
         const ToolInfo* tool = tools_.findTool(name);
         if (!tool) {
@@ -5831,7 +6050,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         emptyNudged = false;
         cutOffsInARow = 0;
         retireNote();
-        if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
+        if (!commandFailed && loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
             })) {
             loopWarned = false;
@@ -5847,6 +6066,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         readsSeen.clear();
         fileReads.newRequest();
         coding.stop();  // A follow-up can change the original assignment.
+        failures.clear();
+        repeatedErrorTool.clear();
+        repeatedErrorSummary.clear();
     };
     std::string lastCwd;  // a read-only `cd` changes what the next read sees
     enum class ReadAction { Run, Reuse, Stop };
@@ -6168,6 +6390,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             finalAnswer = report;
             failed = true;
         }
+    };
+    auto recordToolOutcome = [&](const std::string& rawName, const json& sameCall, const json& toolResult,
+                                 bool repeatedErrorStopped) -> bool {
+        lastToolFailed = false;
+        if (auto err = toolFailure(toolResult)) {
+            ++errorCount;
+            lastError = *err;
+            executionState_ = AgentState::ERROR_RECOVERY;
+            lastToolFailed = true;
+            retireNote();  // it acted: the hand-back has served
+        } else {
+            const bool commandFailed = !turnToolCalls_.back().commandFailure.empty();
+            toolSucceeded(rawName, sameCall, commandFailed);
+            if (commandFailed) lastToolFailed = true;
+            if (rawName == "update_plan") modelUpdatedPlan = true;
+        }
+        if (repeatedErrorStopped) {
+            console_->printWarning("Detected repeated tool error from " + repeatedErrorTool + ". Breaking out.");
+            stopReason = "loop";
+            return true;
+        }
+        return false;
     };
     auto askForCorrectedCall = [&](const std::string& problem) {
         console_->printWarning("Malformed tool call: " + problem);
@@ -6977,6 +7221,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     tc.arguments = "{}";
                 }
             }
+            const size_t nativeAssistantIdx = messages.size();
             messages.push_back(nativeAssistantMsg);
 
             // Nothing ran: answer every call with the problem so the model can resend.
@@ -7082,26 +7327,24 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
-                appendToolResult(tc.name, toolArgs, toolResult, tc.id, !key.empty());
+                const bool repeatedErrorStopped =
+                    appendToolResult(tc.name, toolArgs, toolResult, tc.id, !key.empty());
 
-                lastToolFailed = false;
-                if (auto err = toolFailure(toolResult)) {
-                    ++errorCount;
-                    lastError = *err;
-                    executionState_ = AgentState::ERROR_RECOVERY;
-                    lastToolFailed = true;
-                    retireNote();  // it acted: the hand-back has served
-                } else {
-                    toolSucceeded(tc.name, sameCall);
-                    if (tc.name == "update_plan") modelUpdatedPlan = true;
+                if (recordToolOutcome(tc.name, sameCall, toolResult, repeatedErrorStopped)) {
+                    loopDetected = true;
+                    break;
                 }
             }
 
             // A loop stop is followed by a closing call, so every advertised call needs a reply.
+            // Check only replies to this assistant message (by index, since push_back can reallocate
+            // `messages`): servers can reuse call IDs across steps.
             for (size_t j = 0; loopDetected && j < llmResult.toolCalls.size(); ++j) {
                 const auto& tc = llmResult.toolCalls[j];
+                const auto batchRepliesBegin =
+                    messages.begin() + static_cast<std::ptrdiff_t>((std::min)(nativeAssistantIdx + 1, messages.size()));
                 const bool answered = std::any_of(
-                    messages.begin(), messages.end(), [&tc](const Message& m) {
+                    batchRepliesBegin, messages.end(), [&tc](const Message& m) {
                         return m.role == MessageRole::TOOL && m.toolCallId == tc.id;
                     });
                 if (!answered) {
@@ -7412,17 +7655,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
-            appendToolResult(toolName, toolArgs, toolResult, std::nullopt, !key.empty());
+            const bool repeatedErrorStopped =
+                appendToolResult(toolName, toolArgs, toolResult, std::nullopt, !key.empty());
 
-            lastToolFailed = false;
-            if (auto err = toolFailure(toolResult)) {
-                ++errorCount;
-                lastError = *err;
-                executionState_ = AgentState::ERROR_RECOVERY;
-                lastToolFailed = true;
-                retireNote();  // it acted: the hand-back has served
-            } else {
-                toolSucceeded(toolName, sameCall);
+            if (recordToolOutcome(toolName, sameCall, toolResult, repeatedErrorStopped)) {
+                break;
             }
 
             if (parsed.droppedToolCalls > 0) {
@@ -7557,20 +7794,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Out of steps, stopped in a loop, or no reply: one tool-free call for an honest wrap-up.
     if (finalAnswer.empty() && !stopRequested()) {
         if (stopReason.empty()) stopReason = "cap";
-        const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
-                          : stopReason == "time"  ? "[Time limit nearly reached]"
-                          : stopReason == "empty" ? "[Stopped: empty replies]"
-                          : connectionLost        ? "[Stopped: the connection to the model was lost]"
-                          : stopReason == "error" ? "[Stopped: your last reply could not be used]"
-                          : stopReason == "tool_call_format" ? "[Stopped: your tool calls could not be read]"
-                                                  : "[Step limit reached]";
-        console_->printWarning(std::string(why) + " Asking for a closing answer.");
+        const std::string whyLog =
+            stopReason == "loop"
+                ? (repeatedErrorTool.empty() ? std::string("[Stopped: repeated tool calls]")
+                                             : std::string("[Stopped: repeated tool error]"))
+            : stopReason == "time"             ? std::string("[Time limit nearly reached]")
+            : stopReason == "empty"            ? std::string("[Stopped: empty replies]")
+            : connectionLost                   ? std::string("[Stopped: the connection to the model was lost]")
+            : stopReason == "error"            ? std::string("[Stopped: your last reply could not be used]")
+            : stopReason == "tool_call_format" ? std::string("[Stopped: your tool calls could not be read]")
+                                               : std::string("[Step limit reached]");
+        const std::string why =
+            stopReason == "loop" && !repeatedErrorTool.empty()
+                ? "[Stopped: repeated tool error — " + repeatedErrorTool + " kept failing with the same error" +
+                      (repeatedErrorSummary.empty() ? "" : ": " + repeatedErrorSummary) + "]"
+                : whyLog;
+        console_->printWarning(whyLog + " Asking for a closing answer.");
         if (cfg.stepBudgetNotices) {
             retireNote();
             Message closing;
             closing.role = MessageRole::USER;
             closing.content =
-                std::string(why) +
+                why +
                 " You cannot call any more tools for this request. In plain text, give your "
                 "final answer: what you completed, the results so far, and what is still "
                 "unfinished. Do not claim work you did not do.";
@@ -7674,8 +7919,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (checkedAnswerStands) keepCheckedAnswer();
         if (finalAnswer.empty() && serverStopped && !cfg.headless) cutReply(nullptr);
         if (finalAnswer.empty()) {
+            const auto repeatedErrorFinal = [&] {
+                failureLog = "Task stopped before it was finished: " + repeatedErrorTool +
+                             " kept failing with the same error";
+                std::string msg = failureLog;
+                if (!repeatedErrorSummary.empty()) msg += ": " + repeatedErrorSummary;
+                if (!msg.empty() && msg.back() != '.') msg += '.';
+                return msg;
+            };
             finalAnswer = stopReason == "loop"
-                              ? "Task stopped before it was finished: the model kept repeating the same tool call."
+                              ? (repeatedErrorTool.empty()
+                                     ? std::string("Task stopped before it was finished: the model kept repeating the same tool call.")
+                                     : repeatedErrorFinal())
                           : stopReason == "tool_call_format"
                               ? malformedReport
                           : stopReason == "error"

@@ -78,11 +78,17 @@ Inference runs locally by default. The daemon sidecar uses Lemonade. For a [dire
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:8141/v1/gaia/init
 ```
 
-It answers **200** when ready and **503** when not, with a `hint` naming the fix — Lemonade unreachable, Lemonade refusing the request (such as a wrong `LEMONADE_API_KEY`), Lemonade too old, or model not downloaded. Liveness alone is `GET /health`, which never touches the model server.
+The command above is for `npx @amd-gaia/gaia serve`, which listens on port 8141 by default. Set `$TOKEN` to the contents of the token file whose path it prints at startup.
+
+If the GAIA daemon started the agent, send the request to the daemon instead. Run `gaia daemon start-agent gaia`, then use the `port` and `token` values from `~/.gaia/host/instance.json` in the same command. The daemon forwards the request to the agent. `gaia daemon agents` shows the agent's own port, but that port does not accept the daemon's token.
+
+It answers **200** when ready and **503** when not, with a `hint` naming the fix: Lemonade unreachable, Lemonade refusing the request (such as a wrong `LEMONADE_API_KEY`), Lemonade too old, or model not downloaded. Liveness alone is `GET /health`, which never touches the model server.
 
 <Note>
-  A **401** here means the token is missing or wrong — `/v1/gaia/*` requires one, while
-  `/health` and `/version` don't. See [Authenticating your requests](#authenticating-your-requests).
+  A **401** here means the token is missing or wrong. `/v1/gaia/*` requires one, while
+  `/health` and `/version` do not. See [Authenticating your requests](#authenticating-your-requests).
+  A connection error can mean the port does not match the running sidecar. With the daemon,
+  a 401 can mean you used its token on the agent's own port.
 </Note>
 
 ## Tool surface
@@ -241,7 +247,9 @@ How well each model does this is measured by the [research task suite](/referenc
 
 ## Driving it over HTTP
 
-The agent runs as a **sidecar** — a self-contained HTTP service the GAIA daemon spawns, health-checks, and tree-kills. It binds `127.0.0.1:8141` by default and is never exposed on a LAN interface: it speaks for your documents and your memory.
+The agent runs as a **sidecar**: a self-contained HTTP service the GAIA daemon spawns, health-checks, and tree-kills. It is never exposed on a LAN interface: it speaks for your documents and your memory.
+
+When started with `npx @amd-gaia/gaia serve`, the sidecar binds `127.0.0.1:8141` by default. When started by the GAIA daemon, it binds a free local port; run `gaia daemon agents` to see the port.
 
 | Endpoint | Purpose |
 |---|---|
@@ -300,7 +308,9 @@ The programs the agent starts (shell commands, MCP servers, CLI installs and sig
 
 `GET /health`, `GET /version`, and `GET /v1/gaia/version` skip the token — they're the probes a host polls before any token is in play, and none of them exposes your data. `Host` and `Origin` still apply to them.
 
-If neither token variable is set, the sidecar refuses to start and says which variables to set. The GAIA daemon and the npm package's `startSidecar` and `gaia serve` always mint a token for you. Only for a sidecar you run by hand while developing can you set `GAIA_SIDECAR_ALLOW_NO_TOKEN=1` to start it without one; it then logs a loud warning, and `Host` and `Origin` stay enforced. Full details, including how to read the token when you spawn the sidecar yourself, are in the package's [SPEC.md §5.4](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md).
+If you start `gaiacpp` by hand, supply a token through `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN`. With only `--host` and `--port` and neither variable set, `gaiacpp` opens a terminal chat and starts no HTTP service. It ignores `GAIA_SIDECAR_ALLOW_NO_TOKEN`.
+
+The GAIA daemon and the npm package's `startSidecar` and `gaia serve` supply a token by default. See [SPEC.md §5.4](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md) for how to use it.
 
 ## Troubleshooting
 

@@ -699,7 +699,6 @@
 }
 .setup-checks-toggle > svg:last-child { color: var(--text-secondary); transition: transform var(--duration-fast) var(--ease); }
 .setup-checks-toggle > svg.is-open { transform: rotate(90deg); }
-[dir="rtl"] .setup-checks-toggle > svg:last-child:not(.is-open) { transform: scaleX(-1); }
 .setup-checks-done.setup-card { padding: 0; background: none; }
 .setup-checks-done .setup-rows { margin-block-start: 4px; }
 

@@ -133,7 +133,15 @@ async function route(request: Request, env: Env): Promise<Response> {
       return serveObject(env.BUCKET, INDEX_KEY);
     }
     if (path.startsWith("/agents/") || path.startsWith("/skills/")) {
-      const key = decodeURIComponent(path.slice(1)); // strip leading "/"
+      let key: string;
+      try {
+        key = decodeURIComponent(path.slice(1)); // strip leading "/"
+      } catch (err) {
+        if (err instanceof URIError) {
+          throw new HttpError(400, "invalid_path", `Invalid object path: ${path}.`);
+        }
+        throw err;
+      }
       // Guard against path traversal in the object key.
       const prefix = path.startsWith("/agents/") ? AGENTS_PREFIX : SKILLS_PREFIX;
       if (!key.startsWith(prefix) || key.includes("..")) {
