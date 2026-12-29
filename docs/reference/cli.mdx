@@ -2001,6 +2001,9 @@ gaia gateway logout --forget          # also delete it from the credential store
 gaia gateway uninstall                # remove the provider
 ```
 
+`gaia gateway uninstall` clears a `hybrid` default if the classifier or either
+chat model uses that gateway. It keeps a local-only `hybrid` default.
+
 | Flag | Command | Purpose |
 |------|---------|---------|
 | `--base-url` | `install` | Gateway OpenAI-compatible base URL |

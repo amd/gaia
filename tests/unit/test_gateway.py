@@ -670,6 +670,84 @@ class TestSelection:
         assert cleared.get("default_model") == ""
         assert cleared.get("saved")
 
+    @pytest.mark.parametrize("active", [None, "amd.other"])
+    @pytest.mark.parametrize(
+        "default, cheap, strong, classifier, expected",
+        [
+            ("hybrid", None, None, None, ""),
+            ("hybrid", "amd.fast", "local-large", "local-small", ""),
+            ("hybrid", "local-small", "amd.strong", None, ""),
+            ("hybrid", "local-small", "local-large", "amd.router", ""),
+            ("hybrid", "local-small", "local-large", None, "hybrid"),
+            ("hybrid", "amd-local", "local-large", "local-router", "hybrid"),
+            ("hybrid", "user.amd.small", "fireworks.big", None, "hybrid"),
+            ("local-small", None, None, None, "local-small"),
+        ],
+    )
+    def test_uninstall_only_clears_gateway_dependent_defaults(
+        self, manager, active, default, cheap, strong, classifier, expected
+    ):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(
+            default_model=default,
+            hybrid_cheap_model=cheap,
+            hybrid_strong_model=strong,
+            hybrid_classifier_model=classifier,
+        ).save()
+        if active:
+            manager.set_active(active)
+        with patch(
+            "gaia.llm.gateway.requests.request", return_value=_response()
+        ) as request:
+            manager.uninstall()
+
+        request.assert_called_once()
+        assert request.call_args.args == ("POST", f"{manager.base_url}/uninstall")
+        assert request.call_args.kwargs["json"] == {
+            "backend": "cloud",
+            "provider": GATEWAY_PROVIDER,
+        }
+        cfg = GaiaConfig.load()
+        assert cfg.default_model == expected
+        assert cfg.hybrid_cheap_model == cheap
+        assert cfg.hybrid_strong_model == strong
+        assert cfg.hybrid_classifier_model == classifier
+
+    def test_failed_uninstall_keeps_hybrid_and_gateway_selection(self, manager):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(default_model="hybrid").save()
+        manager.set_active("amd.other")
+        with patch("gaia.llm.gateway.requests.request", return_value=_response(500)):
+            with pytest.raises(GatewayError, match="HTTP 500"):
+                manager.uninstall()
+
+        assert GaiaConfig.load().default_model == "hybrid"
+        assert GatewayState.load().active_model == "amd.other"
+
+    def test_uninstall_reports_invalid_hybrid_settings(self, manager):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(
+            default_model="hybrid",
+            hybrid_cheap_model="same",
+            hybrid_strong_model="same",
+        ).save()
+        with patch("gaia.llm.gateway.requests.request", return_value=_response()):
+            with pytest.raises(GatewayError, match="could not clear"):
+                manager.uninstall()
+
+        assert GaiaConfig.load().default_model == "hybrid"
+
+    def test_disabling_one_model_keeps_hybrid(self, manager):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig(default_model="hybrid").save()
+        manager.set_active("amd.other")
+        manager.disable("amd.other")
+        assert GaiaConfig.load().default_model == "hybrid"
+
     def test_uninstall_forgets_the_selection(self, manager):
         manager.set_active("amd.Claude-Opus-5")
         with patch(

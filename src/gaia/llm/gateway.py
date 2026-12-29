@@ -358,28 +358,42 @@ class GatewayState:
             raise
 
 
-def clear_default_model_if(model_id: Optional[str]) -> bool:
-    """Drop GAIA's persistent ``default_model`` when it names *model_id*.
+def clear_default_model_if(
+    model_id: Optional[str], *, provider_removed: bool = False
+) -> bool:
+    """Clear a removed model or a hybrid default that needs the removed provider.
 
-    ``gaia gateway use`` writes the choice to two places: this module's state
-    file and ``GaiaConfig.default_model``. Removing a model from only the first
-    left ``gaia chat`` / ``llm`` / ``prompt`` resolving a gateway id that no
-    longer exists, with no way to clear it short of editing config.json.
+    Selecting a gateway model writes both the gateway state and GAIA's
+    default. Selecting hybrid writes only the default. Removing the whole
+    provider can therefore affect hybrid even with no active gateway model.
 
     Returns True when a value was actually cleared.
     """
-    if not model_id:
+    if not model_id and not provider_removed:
         return False
-    try:
-        from gaia.config import GaiaConfig, GaiaConfigError
 
+    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError, HybridSettings, is_hybrid_model
+
+    try:
         cfg = GaiaConfig.load()
-        if cfg.get("default_model") != model_id:
+        default = cfg.get("default_model")
+        if provider_removed and is_hybrid_model(default):
+            # Hybrid can be selected without an active gateway model.
+            settings = HybridSettings.load(cfg)
+            routes = (
+                settings.cheap_model,
+                settings.strong_model,
+                settings.classifier_model,
+            )
+            if not any(route.startswith(f"{GATEWAY_PROVIDER}.") for route in routes):
+                return False
+        elif not model_id or default != model_id:
             return False
         cfg.set("default_model", "")
         cfg.save()
         return True
-    except (GaiaConfigError, OSError) as e:
+    except (GaiaConfigError, HybridConfigError, OSError) as e:
         # Surfaced rather than swallowed: the caller reports it alongside the
         # operation that triggered it.
         raise GatewayError(
@@ -1072,7 +1086,7 @@ class GatewayManager:
         state.enabled_models = []
         state.active_model = None
         state.save()
-        clear_default_model_if(previously_active)
+        clear_default_model_if(previously_active, provider_removed=True)
         return result
 
     def set_token(self, api_key: str) -> Dict[str, Any]:
