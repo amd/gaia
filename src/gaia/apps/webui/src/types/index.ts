@@ -905,6 +905,7 @@ export interface ScheduleDescription {
 
 /** A recurring scheduled task. */
 export interface Schedule {
+    allow_desktop?: boolean;
     id: string;
     name: string;
     interval_seconds: number;
@@ -1109,6 +1110,7 @@ export interface RunModesView {
 }
 
 export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
+export type { ComputerUseLevel, ComputerUseUnavailable, ComputerUseView, ComputerUseRaiseResult } from './computerUse';
 
 export interface ProvidersResponse {
     providers: ProviderInfo[];

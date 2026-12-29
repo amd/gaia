@@ -14,6 +14,14 @@ import { useNotificationStore } from '../../stores/notificationStore';
 import type { AgentInfo, Session } from '../../types';
 import * as api from '../../services/api';
 
+import { useReadAloudStore } from '../../stores/readAloudStore';
+import * as speech from '../../utils/autoReadAloud';
+
+vi.mock('../DictationButton', () => ({
+    DictationButton: ({ onCommand }: { onCommand?: (text: string) => void }) =>
+        <button onClick={() => onCommand?.('Show the formulas')}>Test voice</button>,
+}));
+
 vi.mock('../../services/api', async (importOriginal) => {
     const real = await importOriginal<typeof import('../../services/api')>();
     const mocked = Object.fromEntries(
@@ -127,6 +135,28 @@ async function driveSend() {
 
 
 describe('ChatView stream reliability', () => {
+    it('speaks the recovered answer once for the original voice request with auto-read off', async () => {
+        const previous = useReadAloudStore.getState();
+        const read = vi.fn().mockResolvedValue(undefined);
+        const summarize = vi.spyOn(speech, 'automaticSpeech');
+        useReadAloudStore.setState({ settings: null, read });
+        try {
+            render(<ChatView sessionId={SESSION.id} />);
+            fireEvent.click(await screen.findByRole('button', { name: 'Test voice' }));
+            await waitFor(() => expect(mockedApi.sendMessageStream).toHaveBeenCalledTimes(1));
+            act(() => capturedCallbacks!.onError(new api.StreamStalledError(30_000)));
+            expect(mockedApi.attachToRun).toHaveBeenCalledTimes(1);
+            act(() => attachCallbacks[0].onDone({ type: 'done', content: 'Formulas visible.', message_id: 9 }));
+            await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+            expect(summarize).toHaveBeenCalledWith('Formulas visible.', expect.any(Array), 'Show the formulas');
+            expect(read).toHaveBeenCalledWith(SESSION.id + ':9', 'Formulas visible.');
+            expect(mockedApi.sendMessageStream).toHaveBeenCalledTimes(1);
+        } finally {
+            summarize.mockRestore();
+            useReadAloudStore.setState(previous);
+        }
+    });
+
     it('re-attaches a stream that went silent, and says it is reconnecting', async () => {
         await driveSend();
         act(() => capturedCallbacks!.onChunk({ type: 'chunk', content: 'Partial answer' }));

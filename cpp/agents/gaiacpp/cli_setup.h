@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include <gaia/approval_text.h>
 #include <gaia/process.h>
 #include <gaia/types.h>
 
@@ -94,6 +95,7 @@ inline bool needsPersonToApprove(const std::string& tool, const json& args = nul
     if (tool == "add_watch_directory" || tool == "download_file" || (tool == "file_write" && args.contains("from_document"))) return true;
     if (tool == "transcribe_media" && args.contains("file_path") && args["file_path"].is_string() &&
         MediaTools::onlineRecording(args["file_path"].get<std::string>())) return true;
+    if (tool == kMcpQuestionPrompt) return true;
     if (readsOnly(tool, args)) return false;
     // A starter skill's own check says which of its calls only a person may answer.
     if (tool == "run_skill_tool" && args.is_object() && args.contains("_shown"))

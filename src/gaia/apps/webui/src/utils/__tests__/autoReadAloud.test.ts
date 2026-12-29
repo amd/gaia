@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { AgentStep, Message } from '../../types';
-import { readsAloudWhenDone } from '../autoReadAloud';
+import { automaticSpeech, readsAloudWhenDone } from '../autoReadAloud';
 
 const reply = (over: Partial<Message> = {}): Message => ({
     id: 7,
@@ -18,6 +18,41 @@ const reply = (over: Partial<Message> = {}): Message => ({
 const errorStep = (detail: string): AgentStep => ({
     id: 1, type: 'error', label: 'Error', detail, active: false, timestamp: 0,
 } as AgentStep);
+
+describe('automaticSpeech', () => {
+    const controls: AgentStep = {
+        id: 1, type: 'tool', label: 'Tool', active: false, timestamp: 0, tool: 'pc_app',
+        success: true, detail: JSON.stringify({ operation: 'controls', app: 'Paint' }),
+    };
+    const request = 'Which shapes are visible in Paint?';
+    const labels = '- Line, Curve\n- Oval, Rectangle, Rounded rectangle, Polygon\n- Right arrow, Up arrow, Heart, Lightning';
+    const content = '**Shapes group** (10 shapes)\n' + labels + '\n\nSelected: Rectangle.';
+    const speak = (text: string) => automaticSpeech(text, [controls], request);
+
+    it('keeps the selection and tells the listener where to find the full inventory', () => {
+        expect(speak(content).trimEnd()).toMatch(/^The chat lists 10 shapes, including Line, Curve and Oval\.\s+Selected: Rectangle\.$/);
+        expect(speak(content.replace('group** (10 shapes)', '** (read without clicking)\n')))
+            .toContain('read without clicking. The chat lists 10 shapes');
+    });
+
+    it('preserves short, ambiguous, annotated or mismatched groups', () => {
+        for (const raw of [content.replace('10 shapes', '12 shapes'), content.replace('Lightning', 'Lightning selected'),
+            content.replace('Heart', 'Heart (disabled)'), content.replace('Shapes', 'Prices'),
+            content.replace('10 shapes', '9 shapes').replace(', Lightning', ''), '~~~\n' + content + '\n~~~']) {
+            expect(speak(raw)).toBe(raw);
+        }
+    });
+
+    it('keeps full readings for explicit requests, reattachments and non-inspection turns', () => {
+        for (const text of ['', 'Tell me every shape', 'Read the full list', 'Name them all']) {
+            expect(automaticSpeech(content, [controls], text)).toBe(content);
+        }
+        for (const steps of [[], [controls, { ...controls, detail: 'operation: click' }],
+            [{ ...controls, success: false }], [{ ...controls, tool: 'read_file' }]]) {
+            expect(automaticSpeech(content, steps, request)).toBe(content);
+        }
+    });
+});
 
 describe('readsAloudWhenDone', () => {
     it('reads a finished answer', () => {

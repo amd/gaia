@@ -991,6 +991,7 @@ class TestTheClient:
             ("terminal_busy", "still running"),
             ("not_in_desktop", "switch back to this chat"),
             ("secret_prompt", "does not type"),
+            ("person_only", "only the user"),
             ("no_such_run", "no longer running"),
         ):
             desktop.fake.replies["terminal"] = (

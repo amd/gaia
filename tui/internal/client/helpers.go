@@ -42,7 +42,7 @@ func withBundledHelpers(env []string, self string) []string {
 		return env
 	}
 	core := cores[i]
-	for _, key := range []string{"GAIA_DATA_PYTHON", "GAIA_MAIL_PYTHON", "GAIA_MEDIA_PYTHON", "GAIA_SKILL_PYTHON"} {
+	for _, key := range []string{"GAIA_DATA_PYTHON", "GAIA_MAIL_PYTHON", "GAIA_MEDIA_PYTHON", "GAIA_SKILL_PYTHON", "GAIA_COMPUTER_USE_CLI"} {
 		configured := false
 		for _, item := range env {
 			name, _, _ := strings.Cut(item, "=")

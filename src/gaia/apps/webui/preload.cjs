@@ -20,6 +20,22 @@
 
 const { contextBridge, ipcRenderer } = require("electron");
 
+let dockGeneration = 0;
+async function setDesktopDock(active, beside) {
+  const generation = ++dockGeneration;
+  const result = await ipcRenderer.invoke("computer-use:dock", active, beside);
+  // Windows can restore the frame but leave Chromium painting a 360x128
+  // viewport. Check once after layout, never poll or disturb a new dock.
+  if (!active && process.platform === "win32") {
+    setTimeout(() => {
+      if (generation !== dockGeneration || window.innerWidth > 460 || window.innerHeight > 200) return;
+      ipcRenderer.invoke("computer-use:dock", false, false, true)
+        .catch(err => console.error("Unable to restore desktop chat layout", err));
+    }, 250);
+  }
+  return result;
+}
+
 // Helper: subscribe to an IPC event and return an unsubscribe function
 function onEvent(channel, callback) {
   const handler = (_event, data) => callback(data);
@@ -61,6 +77,12 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
   // ── OS folder picker; resolves the chosen path, or null on cancel ─────
   dialog: {
     pickFolder: (defaultPath) => ipcRenderer.invoke("dialog:pick-folder", defaultPath),
+  },
+
+  // ── Turning computer use on: asked in a native dialog, saved by the app ──
+  computerUse: {
+    dock: setDesktopDock,
+    raise: (level) => ipcRenderer.invoke("computer-use:raise", level),
   },
 
   // ── GAIA's backend process: restarts after a crash, and its new port ──

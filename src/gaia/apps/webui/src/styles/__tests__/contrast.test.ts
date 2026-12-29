@@ -973,6 +973,9 @@ describe('status hues stay on status', () => {
 
     /** Status by meaning, not by name. Each entry says which status. */
     const ALSO_STATUS: Record<string, string> = {
+        '.composer-icon-btn.dictation-control[aria-pressed="true"]': 'the live recording stop button',
+        '.dictation-control[aria-pressed="true"] svg': 'the recording indicator inside the stop button',
+        '.dictation-alert': 'a dictation warning or error',
         ':root': 'names --status-failed',
         '.btn-retry:hover': 'the retry inside an error banner',
         '.mem-cat-badge.reminder': 'a reminder is the attention category',

@@ -399,6 +399,77 @@ class TestCanonicalEventShapes:
         types = [e["type"] for e in handler.events]
         assert types == ["tool_start", "tool_args", "answer"]
 
+    @pytest.mark.parametrize(
+        "verb, receipt, success, summary",
+        [
+            ("pc_wait", {"met": False}, False, "Condition not met"),
+            ("pc_wait", {"met": True}, True, "Condition met"),
+            (
+                "pc_batch",
+                {"of": 1, "completed": 0, "results": [{"do": "wait", "met": False}]},
+                False,
+                "Condition not met",
+            ),
+            ("pc_restore", {"confirmed": False}, False, "Change not confirmed"),
+            ("pc_set", {}, False, "Change not confirmed"),
+            ("pc_act", {"confirmed": True}, True, "Change confirmed"),
+            (
+                "pc_batch",
+                {"of": 2, "completed": 0, "stopped_at": 1},
+                False,
+                "Stopped after 0 of 2 steps",
+            ),
+            (
+                "pc_batch",
+                {
+                    "of": 2,
+                    "completed": 2,
+                    "results": [{"met": False}, {"confirmed": True}],
+                },
+                False,
+                "Steps not confirmed",
+            ),
+            ("pc_batch", {"of": 1, "completed": True}, False, "Steps not confirmed"),
+            ("pc_batch", {"of": 1, "completed": 1}, True, "Completed 1 step"),
+            ("pc_batch", {"of": 2, "completed": 2}, True, "Completed 2 steps"),
+        ],
+    )
+    @pytest.mark.parametrize("wrapped", [True, False])
+    def test_computer_outcome(self, verb, receipt, success, summary, wrapped):
+        data = {"content": json.dumps(receipt)} if wrapped else receipt
+        result = self._computer_result("mcp_gaia-computer_" + verb, data)
+        assert result["success"] is success
+        assert result["summary"] == summary
+        assert result["data"] == data
+
+    def test_computer_transport_errors_and_other_connectors(self):
+        tool = "mcp_gaia-computer_pc_act"
+        data = {"content": '{"confirmed":true}', "success": False}
+        assert not self._computer_result(tool, data)["success"]
+        assert not self._computer_result(tool, {"content": "private"})["success"]
+        assert not self._computer_result(tool, None)["success"]
+        batch = "mcp_gaia-computer_pc_batch"
+        for invalid in [
+            {"of": 2, "completed": 2, "stopped_at": 2},
+            {"of": 2, "completed": 2, "results": [{"confirmed": True}]},
+        ]:
+            assert not self._computer_result(batch, invalid)["success"]
+        assert self._computer_result("mcp_other_pc_act", {"confirmed": False})[
+            "success"
+        ]
+
+    @staticmethod
+    def _computer_result(tool, data):
+        handler = _FakeHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {"type": "tool_result", "tool": tool, "data": data},
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        return handler.events[0]
+
     def test_tool_result_without_render_key(self):
         handler = _FakeHandler()
         proxy = _ScriptedProxy(

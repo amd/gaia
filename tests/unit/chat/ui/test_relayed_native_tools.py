@@ -98,6 +98,66 @@ def test_a_skill_tool_reads_as_itself_not_as_its_runner():
         assert skill_tool_call("run_skill_tool", bad)[0] == "run_skill_tool"
 
 
+@pytest.mark.parametrize("as_text", [False, True])
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("check_cli_setup", {"binary": "gh"}),
+        ("pc_app", {"operation": "controls", "app": "app:notes"}),
+    ],
+)
+def test_dynamic_tools_keep_the_actual_name_and_input_in_activity(tool, args, as_text):
+    wrapped = {"name": tool, "arguments": json.dumps(args) if as_text else args}
+    handler = _relay(
+        {"type": "tool_call", "tool": "call_tool", "run_id": "r1", "args": wrapped},
+        {
+            "type": "tool_result",
+            "tool": "call_tool",
+            "run_id": "r1",
+            "data": {"status": "success"},
+        },
+    )
+    start = next(e for e in handler.events if e["type"] == "tool_start")
+    shown = next(e for e in handler.events if e["type"] == "tool_args")
+    result = next(e for e in handler.events if e["type"] == "tool_result")
+    assert start["tool"] == result["tool"] == tool
+    assert shown["args"] == args
+    assert handler.started == [tool]
+
+
+@pytest.mark.parametrize("text", ["{", "null", "[1]", '"input"', '{"broken":'])
+def test_invalid_arguments_are_not_shown_as_an_action(text):
+    call = {"name": "pc_app", "arguments": text}
+    assert as_flagship_call("call_tool", call) == ("pc_app", {})
+
+
+def test_wrapped_private_memory_text_is_never_shown_in_activity():
+    args = {"fact": "a private note", "sensitive": True}
+    wrapped = {"name": "remember", "arguments": json.dumps(args)}
+    handler = _relay(
+        {"type": "tool_call", "tool": "call_tool", "run_id": "r1", "args": wrapped}
+    )
+    assert "a private note" not in str(handler.events)
+
+
+def test_a_wrapped_desktop_action_still_needs_confirmation_of_the_result():
+    tool = "mcp_gaia-computer_pc_act"
+    args = {"name": tool, "arguments": {"action": "click"}}
+    handler = _relay(
+        {"type": "tool_call", "run_id": "r1", "tool": "call_tool", "args": args},
+        {
+            "type": "tool_result",
+            "run_id": "r1",
+            "tool": "call_tool",
+            "data": {"confirmed": False},
+        },
+    )
+    result = next(e for e in handler.events if e["type"] == "tool_result")
+    assert result["tool"] == tool
+    assert result["success"] is False
+    assert result["summary"] == "Change not confirmed"
+
+
 def test_a_held_back_tool_reads_as_itself_not_as_its_wrapper():
     args = {"name": "create_automation", "arguments": {"name": "Call dentist"}}
     handler = _relay(

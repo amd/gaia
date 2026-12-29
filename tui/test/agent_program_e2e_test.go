@@ -177,7 +177,7 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 	tui.run("/agent")
 	tui.waitFor(map[string]any{"contains": "Agent programs"})
 	listing := tui.screen()
-	if !strings.Contains(listing, "gaiacpp") || !strings.Contains(listing, "running now") || strings.Contains(listing, "gaiapy") {
+	if !strings.Contains(listing, "gaiacpp") || !strings.Contains(listing, "/computer-use") || !strings.Contains(listing, "running now") || strings.Contains(listing, "gaiapy") {
 		t.Fatalf("unexpected listing: %s", listing)
 	}
 	tui.shot("1-agent-listing")

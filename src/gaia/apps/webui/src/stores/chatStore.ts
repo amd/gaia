@@ -255,6 +255,7 @@ export interface DraftBrowser {
 }
 
 export interface PendingPrompt {
+    voice?: boolean;
     sessionId: string;
     memoryOnly?: boolean;
     text: string;
@@ -381,7 +382,7 @@ interface ChatState {
      *  Reads + writes inside a single set() to avoid stale-read races. */
     appendThinkingContent: (content: string) => void;
     /** Update the last tool step (not the absolute last step). */
-    updateLastToolStep: (updates: Partial<AgentStep>) => void;
+    updateLastToolStep: (updates: Partial<AgentStep>, tool?: string) => void;
     /** Note a skill_use event; with a step, add it before the running tool call that brought the skill in. */
     addSkillStep: (step: AgentStep | null) => void;
     /** Add a finished step before the running tool call it happened inside, so steps stay in time order. */
@@ -823,13 +824,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
             };
             return { agentSteps: steps };
         }),
-    updateLastToolStep: (updates) =>
+    updateLastToolStep: (updates, tool) =>
         set((state) => {
             if (state.agentSteps.length === 0) return state;
             const steps = [...state.agentSteps];
-            // Find the last tool step (searching backwards)
+            // A named result can arrive after the following tool has started.
             for (let i = steps.length - 1; i >= 0; i--) {
-                if (steps[i].type === 'tool') {
+                if (steps[i].type === 'tool' && (!tool || steps[i].tool === tool)) {
                     steps[i] = { ...steps[i], ...updates };
                     return { agentSteps: steps };
                 }

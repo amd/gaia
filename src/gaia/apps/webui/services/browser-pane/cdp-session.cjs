@@ -11,6 +11,8 @@
 
 "use strict";
 
+const { PanePointer } = require("./pointer.cjs");
+
 /** @typedef {import("./contract").LogEntry} LogEntry */
 /** @typedef {import("./contract").NetworkEntry} NetworkEntry */
 
@@ -126,6 +128,7 @@ class TabCdp {
       logger = console;
     }
     this.wc = webContents;
+    this.pointer = new PanePointer(this);
     this.logger = logger;
     this.console = new Ring();
     this.network = new Ring();
@@ -219,6 +222,7 @@ class TabCdp {
 
   /** A new page starts with empty logs, as DevTools does without "Preserve log". */
   onNavigationStarted() {
+    this.pointer.contextId = null;
     this.console.clear();
     this.network.clear();
     this.pending.clear();

@@ -63,7 +63,7 @@ def _installed_extras(text: str) -> tuple[str, ...]:
 
 
 def test_freeze_carries_the_extras_listed_commands_need():
-    for extra in ("ui", "mcp", "talk", "notify", "slack"):
+    for extra in ("ui", "mcp", "talk", "notify", "slack", "computer"):
         assert extra in freeze.FREEZE_EXTRAS
     declared = _setup_extras()
     for extra in freeze.FREEZE_EXTRAS:
@@ -146,13 +146,21 @@ def test_smoke_imports_the_new_modules_in_the_executable():
 
 
 #: A ``gaia`` subcommand the packaged app lists, and the extra it can't run without.
-COMMAND_EXTRAS = {"mcp": "mcp", "talk": "talk", "slack": "slack"}
+COMMAND_EXTRAS = {
+    "mcp": "mcp",
+    "talk": "talk",
+    "slack": "slack",
+    "computer-use": "computer",
+}
 
 
 @pytest.mark.parametrize("command, extra", sorted(COMMAND_EXTRAS.items()))
 def test_every_listed_command_has_its_extra_frozen(command, extra):
     """Packaged GAIA shipped without slack-sdk, so `gaia slack` could never start."""
-    cli = CLI.read_text(encoding="utf-8")
+    cli = "".join(
+        p.read_text(encoding="utf-8")
+        for p in [CLI, *sorted(CLI.parent.glob("*_cli.py"))]
+    )
     assert re.search(rf'subparsers\.add_parser\(\s*"{command}"', cli), command
     assert extra in freeze.FREEZE_EXTRAS
 
@@ -252,3 +260,160 @@ def test_core_and_agent_freezes_share_one_licence_exclusion_list():
         + agent_freeze.ML_EXCLUDES
     ):
         assert freeze.is_excluded(name), name
+
+
+COMPUTER = REPO / "src" / "gaia" / "computer"
+
+
+def _computer_sources():
+    return sorted(COMPUTER.rglob("*.py"))
+
+
+def _get_module_calls(path: Path):
+    """``(line, argument)`` for each ``GetModule(...)`` call in *path*."""
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "attr", getattr(node.func, "id", "")) == "GetModule"
+        ):
+            arg = node.args[0] if node.args else None
+            literal = arg.value if isinstance(arg, ast.Constant) else None
+            yield node.lineno, literal
+
+
+def test_every_comtypes_typelib_a_provider_loads_is_pregenerated():
+    """A frozen app cannot write ``comtypes.gen``: an unlisted type library fails there."""
+    found = {}
+    for path in _computer_sources():
+        for line, typelib in _get_module_calls(path):
+            where = f"{path.relative_to(REPO)}:{line}"
+            assert isinstance(typelib, str), (
+                f"{where} passes GetModule a computed argument; name the type "
+                "library literally so the freeze can generate it"
+            )
+            found[typelib] = where
+    assert found, "no provider calls GetModule; drop COMTYPES_TYPELIBS"
+    missing = set(found) - set(freeze.COMTYPES_TYPELIBS)
+    assert not missing, (
+        f"add {sorted(missing)} to COMTYPES_TYPELIBS in installer/core/freeze.py "
+        f"(used at {[found[t] for t in sorted(missing)]})"
+    )
+
+
+def _install_requires() -> set[str]:
+    tree = ast.parse((REPO / "setup.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "setup":
+            for kw in node.keywords:
+                if kw.arg == "install_requires":
+                    return {
+                        re.split(r"[<>=!~;\[ ]", r, maxsplit=1)[0].lower()
+                        for r in ast.literal_eval(kw.value)
+                    }
+    raise AssertionError("no install_requires in setup.py")
+
+
+#: Import name -> distribution, where they differ.
+_DISTRIBUTION = {
+    "PIL": "pillow",
+    "win32api": "pywin32",
+    "win32con": "pywin32",
+    "win32gui": "pywin32",
+}
+
+
+def test_computer_use_bindings_are_collected():
+    """gaia.computer imports only core packages and the ones collected for it."""
+    stdlib = set(sys.stdlib_module_names)
+    third_party = set()
+    for path in _computer_sources():
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [node.module]
+            else:
+                continue
+            third_party |= {
+                n.split(".")[0]
+                for n in names
+                if n.split(".")[0] not in stdlib | {"gaia", "__future__"}
+            }
+    collected = set(
+        freeze.WINDOWS_COMPUTER_COLLECT_SUBMODULES + freeze.WINDOWS_COMPUTER_COLLECT_ALL
+    )
+    core = _install_requires()
+    stray = {
+        name
+        for name in third_party - collected
+        if _DISTRIBUTION.get(name, name).lower() not in core
+    }
+    assert not stray, (
+        f"gaia.computer imports {sorted(stray)}, which neither the core install "
+        "nor WINDOWS_COMPUTER_COLLECT_* in installer/core/freeze.py carries"
+    )
+
+
+def test_freeze_generates_the_wrappers_it_lists(monkeypatch):
+    monkeypatch.setattr(freeze.sys, "platform", "win32")
+    calls = []
+
+    def fake(typelib):
+        calls.append(typelib)
+        return type(sys)(freeze.COMTYPES_TYPELIBS[typelib])
+
+    assert freeze.pregenerate_comtypes_wrappers(get_module=fake) == list(
+        freeze.COMTYPES_TYPELIBS.values()
+    )
+    assert calls == list(freeze.COMTYPES_TYPELIBS)
+
+    def wrong(typelib):
+        return type(sys)("comtypes.gen.Elsewhere")
+
+    with pytest.raises(SystemExit, match="COMTYPES_TYPELIBS"):
+        freeze.pregenerate_comtypes_wrappers(get_module=wrong)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="comtypes is Windows-only")
+def test_real_comtypes_generates_the_listed_modules():
+    pytest.importorskip("comtypes")
+    assert freeze.pregenerate_comtypes_wrappers() == list(
+        freeze.COMTYPES_TYPELIBS.values()
+    )
+
+
+def test_computer_use_is_only_collected_on_windows(monkeypatch):
+    monkeypatch.setattr(freeze.sys, "platform", "linux")
+    assert freeze.windows_computer_collect() == ([], [])
+    assert freeze.windows_computer_required() == []
+    assert freeze.pregenerate_comtypes_wrappers() == []
+    monkeypatch.setattr(freeze.sys, "platform", "win32")
+    submodules, collect_all = freeze.windows_computer_collect()
+    assert {"comtypes", "pycaw"} <= set(submodules) and "winrt" in collect_all
+    assert "winrt.windows.media.control" in freeze.windows_computer_required()
+
+
+def test_smoke_checks_computer_use_without_changing_the_saved_level():
+    assert "computer-use disable" in smoke.NEVER_STARTED
+    assert smoke.never_started(["computer-use", "disable"])
+    assert smoke.never_started(["computer-use", "status"]) is None
+    assert "UIAutomationCore.dll" in smoke.COMPUTER_COM_CHECK
+    assert "oleacc.dll" in smoke.COMPUTER_COM_CHECK
+    assert "AppSession(pc)" in smoke.COMPUTER_COM_CHECK
+    assert "apps_only=True" in smoke.COMPUTER_COM_CHECK
+    if sys.platform == "win32":
+        assert "gaia.computer.app_worker" in smoke.BUNDLED_MODULES
+        assert "gaia.computer.providers.windows.managed_site" in smoke.BUNDLED_MODULES
+        assert "gaia.computer.providers.windows" in smoke.BUNDLED_MODULES
+
+
+def test_desktop_smoke_uses_only_a_simulated_pc(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "windows")
+    monkeypatch.setenv("GAIA_COMPUTER_SIM_STATE", str(tmp_path / "state.json"))
+    check = smoke.Smoke(Path(sys.executable), tmp_path)
+    check.env["PYTHONPATH"] = str(REPO / "src")
+    assert "GAIA_COMPUTER_SIM_STATE" not in check.env
+    check.computer_dispatch()
+    assert not check.failures
+    assert not (tmp_path / "state.json").exists()
+    assert os.environ["GAIA_COMPUTER_BACKEND"] == "windows"

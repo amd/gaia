@@ -306,6 +306,31 @@ describe('opening a chat', () => {
 describe('mid-turn notes', () => {
     const emit = (e: object) => capturedCallbacks!.onAgentEvent(e as unknown as StreamEvent);
 
+    it('keeps the running file read visible when a desktop result arrives late', async () => {
+        await driveSend();
+        act(() => {
+            emit({ type: 'tool_start', tool: 'pc_app', narration: 'Checking the calendar' });
+            emit({ type: 'tool_end', tool: 'pc_app', success: true });
+            emit({ type: 'tool_start', tool: 'file_read', narration: 'Reading the meeting notes' });
+        });
+        const { liveStatus } = useChatStore.getState();
+        expect(liveStatus).toBeTruthy();
+        act(() => {
+            emit({ type: 'tool_args', tool: 'pc_app', narration: 'Looking up the meeting' });
+            emit({ type: 'tool_result', tool: 'pc_app', summary: 'Opened the meeting' });
+            emit({ type: 'tool_end', tool: 'pc_app', success: true });
+        });
+        const after = useChatStore.getState();
+        const rows = after.agentSteps.filter((s) => s.type === 'tool');
+        expect(rows[0]).toMatchObject({ tool: 'pc_app', result: 'Opened the meeting', active: false });
+        expect(rows[1]).toMatchObject({ tool: 'file_read', narration: 'Reading the meeting notes', active: true });
+        expect(rows[1].result).toBeUndefined();
+        expect(after.livePhase).toBe('tool');
+        expect(after.liveStatus).toBe(liveStatus);
+        act(() => emit({ type: 'tool_end', success: true }));
+        expect(useChatStore.getState().liveStatus).toBeNull();
+    });
+
     it('moves text written before a tool call out of the answer and into the timeline', async () => {
         await driveSend();
         act(() => {
@@ -362,6 +387,28 @@ describe('mid-turn notes', () => {
         });
         await waitFor(() => expect(useChatStore.getState().streamingContent).toBe('The ledger balances.'));
         expect(screen.queryByText('The ledger bal')).not.toBeInTheDocument();
+    });
+
+    it('keeps a newer live phase when a desktop result arrives after the tool ended', async () => {
+        await driveSend();
+        act(() => {
+            emit({ type: 'tool_start', tool: 'pc_app', detail: 'Orders' });
+            emit({ type: 'tool_args', args: {}, narration: 'Checking the order' });
+        });
+        const active = useChatStore.getState().agentSteps.find((step) => step.tool === 'pc_app');
+        expect(active).toMatchObject({ active: true, detail: 'Orders', narration: 'Checking the order' });
+        act(() => {
+            emit({ type: 'tool_end', tool: 'pc_app', success: true });
+            emit({ type: 'status', phase: 'reading', message: 'Reading the next page' });
+        });
+        const phase = useChatStore.getState().liveStatus;
+        expect(phase).toBeTruthy();
+        act(() => {
+            emit({ type: 'tool_result', tool: 'pc_app', success: true, data: { confirmed: true } });
+        });
+        const store = useChatStore.getState();
+        expect(store.liveStatus).toBe(phase);
+        expect(store.agentSteps.filter((step) => step.tool === 'pc_app')).toMatchObject([{ active: false, success: true }]);
     });
 
     it('shows one answer when a check replaces the first one (#8696)', async () => {

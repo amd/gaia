@@ -3,9 +3,11 @@
 
 /** The message box works while GAIA starts: a message waits in the chat's queue and goes out once. */
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
+import * as dictation from '../DictationButton';
+import { useReadAloudStore } from '../../stores/readAloudStore';
 import { useBrowserPaneStore } from '../../stores/browserPaneStore';
 import { useChatStore } from '../../stores/chatStore';
 import { forgetModelChecks, useModelNeededStore } from '../../stores/modelNeededStore';
@@ -70,6 +72,56 @@ beforeEach(() => {
 });
 
 describe('an open chat while GAIA starts', () => {
+    it('keeps the first spoken request through startup and reads its single reply', async () => {
+        const text = 'Read the active worksheet name';
+        const initial = useReadAloudStore.getState();
+        const read = vi.fn().mockResolvedValue(undefined);
+        mockedApi.getSession.mockResolvedValue(SESSION);
+        useChatStore.setState({ pendingPrompt: { sessionId: SESSION.id, text, voice: true } });
+        try {
+            await open();
+            expect(queue()).toEqual([]);
+            expect(screen.getByText(text)).toBeVisible();
+            expect(screen.getByText('Sends when GAIA is ready.')).toBeVisible();
+            expect(sent()).toEqual([]);
+            await set({ systemStatus: READY });
+            await waitFor(() => expect(sent()).toEqual([text]));
+            const callbacks = mockedApi.sendMessageStream.mock.calls[0][2];
+            if (typeof callbacks === 'function') throw new Error('Missing stream callbacks');
+            act(() => {
+                useReadAloudStore.setState({ settings: null, read });
+                callbacks.onDone({ type: 'done', message_id: 41, content: 'The Returns sheet is active.' });
+            });
+            expect(read).toHaveBeenCalledExactlyOnceWith(`${SESSION.id}:41`, expect.stringContaining('Returns'));
+        } finally {
+            act(() => useReadAloudStore.setState({ read: initial.read, settings: initial.settings }));
+        }
+    });
+
+    it('keeps a late voice transcript as a draft behind an opening browser request', async () => {
+        let finish: ((text: string) => void) | undefined;
+        const speech = vi.spyOn(dictation, 'DictationButton').mockImplementation(({ onText, onCommand }) => {
+            if (onCommand) finish = onCommand;
+            return <button onClick={() => onText('dictated')}>{onCommand ? 'Speak request' : 'Dictate only'}</button>;
+        });
+        try {
+            await open();
+            expect(screen.getByText('Dictate only')).toBeVisible();
+            await set({ systemStatus: READY });
+            expect(screen.getByText('Speak request')).toBeVisible();
+            const pendingPrompt = { sessionId: SESSION.id, text: '/browser Read the menu', browser: true };
+            await set({ pendingPrompt, isLoadingMessages: true });
+            expect(screen.getByText('Dictate only')).toBeVisible();
+            await act(async () => { finish!('Read this later'); await settle(); });
+            expect(sent()).toEqual([]);
+            expect(queue()).toEqual([]);
+            expect(useChatStore.getState().pendingPrompt).toBe(pendingPrompt);
+            expect(screen.getByLabelText('Message')).toHaveValue('Read this later');
+        } finally {
+            speech.mockRestore();
+        }
+    });
+
     it('takes focus and text', async () => {
         await open();
         const box = screen.getByLabelText('Message');

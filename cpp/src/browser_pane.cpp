@@ -1252,7 +1252,8 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
         {"Content-Type", "application/json"},
     };
     // Going back is a step on the page too; a step already done stays done whatever follows.
-    const bool acts = op == "act" || op == "navigate";
+    const bool acts = op == "act" || op == "navigate" ||
+                      (op == "tabs" && body.value("op", "") == "open");
     const Sent before = sent_;
     if (acts && before == Sent::Nothing) sent_ = Sent::Maybe;
     try {
@@ -1268,8 +1269,12 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
         // The app turned it down, or was never asked; a server error or a lost reply says neither.
         const bool refused = e.status() > 0 && e.status() < 500;
         const bool reached = e.transport() != TransportFailure::ConnectFailed && e.transport() != TransportFailure::BadAddress;
-        if (acts && (refused || !reached)) sent_ = before;
-        throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e), e.status() == 0 && reached);
+        const auto code = bridgeErrorCode(e);
+        // A private handoff after dispatch is a stop, not permission to
+        // retry. Do not take a follow-up snapshot, even of a new active tab.
+        if (acts && code == "action_interrupted") sent_ = Sent::Maybe;
+        else if (acts && (refused || !reached)) sent_ = before;
+        throw BridgeHttpError(code, bridgeErrorMessage(e), e.status() == 0 && reached);
     }
 }
 
@@ -2928,7 +2933,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.callback = [session](const json& args) -> json {
             const std::string url = detail::trimAllSpace(args.value("url", ""));
             if (url.empty()) return session->showPane();
-            return session->openUrl(url);
+            return session->runStep([&] { return session->openUrl(url); });
         };
         registry.registerTool(std::move(info));
     }
@@ -3095,7 +3100,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.callback = [session](const json& args) -> json {
             const std::string dir = args.value("direction", "down");
             const double pages = args.contains("pages") && args["pages"].is_number() ? args["pages"].get<double>() : 0.8;
-            return session->scroll(dir, pages);
+            return session->runStep([&] { return session->scroll(dir, pages); });
         };
         registry.registerTool(std::move(info));
     }
@@ -3151,7 +3156,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.description = "Navigate back one page in GAIA's side browser pane and return the updated snapshot.";
         info.policy = ToolPolicy::ALLOW;
         info.callback = [session](const json&) -> json {
-            return session->back();
+            return session->runStep([&] { return session->back(); });
         };
         registry.registerTool(std::move(info));
     }

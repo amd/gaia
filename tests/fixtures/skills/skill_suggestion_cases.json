@@ -1,6 +1,14 @@
 {
   "_comment": "Invented, generic user requests labelled with the hub/skills a careful reader would load. 'expected' must be suggested for full recall; 'acceptable' may be suggested without counting as a false positive. An empty 'expected' is a negative: nothing should be suggested. Labels may name skills another change adds: a name not on disk is dropped, and a case whose expected skills are all missing is skipped. Every skill on disk needs at least one case. Used by tests/unit/test_skill_suggester.py.",
   "cases": [
+    {"request": "What apps are running on my desktop right now?", "expected": ["computer-use"], "acceptable": []},
+    {"request": "Open the Clock app and start a seven minute timer", "expected": ["computer-use"], "acceptable": []},
+    {"request": "Click the Clear button in Windows Calculator", "expected": ["computer-use"], "acceptable": []},
+    {"request": "Find Blender on this PC and open it", "expected": ["computer-use"], "acceptable": []},
+    {"request": "Show me the buttons in the current Notepad window", "expected": ["computer-use"], "acceptable": []},
+    {"request": "Bring the Slack desktop app to the front", "expected": ["computer-use"], "acceptable": []},
+    {"request": "What is Windows UI Automation?", "expected": [], "acceptable": []},
+    {"request": "Why do some desktop apps start slowly?", "expected": [], "acceptable": []},
     {"request": "Can you fix the failing unit test in the parser module of my repo?", "expected": ["coding"], "acceptable": ["file-ops"]},
     {"request": "Rename the helper function everywhere in the project and make sure the build still passes", "expected": ["coding"], "acceptable": ["file-ops"]},
     {"request": "Draw a watercolor picture of a lighthouse at sunset", "expected": ["image-gen"], "acceptable": []},

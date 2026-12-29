@@ -55,6 +55,14 @@ describe('what the undo line says', () => {
             .toBe("Undo doesn't cover this: Saved a draft in your mailbox, ran 2 commands");
     });
 
+    it('keeps unconfirmed desktop input separate from confirmed desktop actions', () => {
+        const used = work('pc_app');
+        const unsure = { ...used, uncertain: true };
+        expect(describeUntracked([unsure])).toBe('Possibly used desktop apps');
+        expect(describeUntracked([used, unsure])).toBe('Used desktop apps, possibly used desktop apps');
+        expect(groupUntracked([unsure])[0].title).toBe('Possibly used desktop apps');
+    });
+
     it('says possibly only for the call whose end nobody saw', () => {
         const unsure = { ...work('send-email/send_now'), uncertain: true };
         expect(untrackedChip([unsure])).toBe("Undo doesn't cover this: Possibly sent an email");

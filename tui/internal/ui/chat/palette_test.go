@@ -398,7 +398,7 @@ func TestPaletteListsEverySubmitCommand(t *testing.T) {
 	}
 	// /read-aloud and /voice take arguments too (readaloud.go), and so do
 	// /agent (agentcmd.go) and /retention (retention.go).
-	for _, cmd := range []string{"/read-aloud", "/voice", agentCommand, featuresCommand, retentionCommand} {
+	for _, cmd := range []string{"/read-aloud", "/voice", dictateCommand, agentCommand, featuresCommand, computerUseCommand, retentionCommand} {
 		seen[cmd] = true
 		if !known[cmd] {
 			t.Errorf("paletteCommands does not offer %s", cmd)
@@ -499,9 +499,10 @@ func containsAll(haystack []string, want ...string) bool {
 // With room to spare, every description shows whole and starts in one column.
 func TestPaletteShowsDescriptionsWholeAndAligned(t *testing.T) {
 	items := filterPaletteCommands("/", nil)
-	box, _, ok := buildPaletteBox("/", items, 0, 160, 40)
+	height := len(paletteBodyLines("/", items, 0, paletteBoxMaxWidth-4))
+	box, _, ok := buildPaletteBox("/", items, 0, 160, height)
 	if !ok {
-		t.Fatal("palette did not render on a 160x40 window")
+		t.Fatalf("palette did not render on a 160x%d window", height)
 	}
 	plain := ansi.Strip(box)
 	col := -1

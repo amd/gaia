@@ -9,6 +9,7 @@ import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
 import { useDraftFolder } from './FolderChip';
 import { InternetChip, useDraftInternetItem } from './InternetChip';
+import { DictationButton } from './DictationButton';
 import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
@@ -43,6 +44,7 @@ import { visibleName } from './CalendarApproval';
 
 /** Ties a pending creation to the box that requested it, even after navigation. */
 export interface ChatOrigin extends DraftBrowser {
+    voice?: boolean;
     readonly active: boolean;
     /** Submitted while the first request waits, in the order entered. */
     readonly followUps: string[];
@@ -372,7 +374,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
         usePickedElementsStore.setState({ opening: true });
         return () => usePickedElementsStore.setState({ opening: false });
     }, [sending]);
-    const send = useCallback(async (message: string, draft = '') => {
+    const send = useCallback(async (message: string, draft = '', voice = false) => {
         if (!message) return;
         if (sendingRef.current) {
             // As typed: the attachments still belong to the first message.
@@ -391,6 +393,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
         setText('');
         const choices = draftChoices();
         const origin: ChatOrigin = {
+            ...(voice && { voice: true }),
             memoryOnly,
             get active() { return live.current; },
             followUps: heldRef.current,
@@ -610,6 +613,13 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                             </>
                         )}
                         status={<><PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
+                        voice={!sending && !starting && <DictationButton
+                                onCommand={!text && !agentProblem && !researchMode && !attachments.attachments.length
+                                    ? (spoken) => void send(spoken, spoken, true) : undefined}
+                                onText={(transcript) => {
+                                    setText((current) => current.trim() ? `${current} ${transcript}` : transcript);
+                                    inputRef.current?.focus();
+                                }} />}
                     />
                 </div>
                 {interrupted && !sending && (

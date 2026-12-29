@@ -1155,3 +1155,17 @@ func TestWriteInfoConcurrent(t *testing.T) {
 		}
 	}
 }
+
+// What must be a person's own act (turning computer use on) asks this before it trusts a key.
+func TestAStartedControlAPIIsReportedForTheRestOfTheProcess(t *testing.T) {
+	srv, _ := newTestServer(t)
+	if !Serving() {
+		t.Fatal("Serving() is false with a control API bound")
+	}
+	if err := srv.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !Serving() {
+		t.Fatal("Serving() went back to false once the server stopped")
+	}
+}

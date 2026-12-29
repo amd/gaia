@@ -20,6 +20,7 @@ func TestToolNarration(t *testing.T) {
 		want      string
 	}{
 		{"sidecar narration wins", "load_skill", `{"name":"x"}`, "Reading issue #2924", "Reading issue #2924"},
+		{"server question", "connector_question", "{}", "", "Connector approval"},
 		{"curated phrase", "list_skills", `{}`, "", "Checking your installed skills"},
 		{"browse published skills", "search_skill_hub", `{}`, "", "Browsing skills"},
 		{"find a skill", "search_skill_hub", `{"query":"email"}`, "", "Searching skills for email"},

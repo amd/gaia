@@ -45,6 +45,16 @@ class _ClearsSkipWebuiBuildEnv(unittest.TestCase):
 class TestEnsureWebuiBuilt(_ClearsSkipWebuiBuildEnv):
     """Tests for gaia.ui.build.ensure_webui_built."""
 
+    def test_packaged_cursor_asset_does_not_trigger_npm(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            webui = Path(tmpdir)
+            assets = webui / "src" / "assets"
+            assets.mkdir(parents=True)
+            (assets / "gaia-eyes.png").touch()
+            _, run, result = self._call(webui)
+            self.assertEqual(result.status, WebuiBuildStatus.SKIPPED)
+            run.assert_not_called()
+
     def _call(
         self, webui_dir, which_return="/usr/bin/node", run_side_effect=None, log=None
     ):
@@ -90,6 +100,7 @@ class TestEnsureWebuiBuilt(_ClearsSkipWebuiBuildEnv):
             webui_dir = Path(tmpdir)
             src_dir = webui_dir / "src"
             src_dir.mkdir()
+            (webui_dir / "package.json").write_text("{}")
             # Write a source file with an old mtime
             src_file = src_dir / "app.ts"
             src_file.write_text("const x = 1;")
@@ -122,6 +133,7 @@ class TestEnsureWebuiBuilt(_ClearsSkipWebuiBuildEnv):
         with tempfile.TemporaryDirectory() as tmpdir:
             webui_dir = Path(tmpdir)
             (webui_dir / "src").mkdir()
+            (webui_dir / "package.json").write_text("{}")
             # No dist/index.html — build is needed
 
             msgs, mock_run, result = self._call(webui_dir, which_return=None)
@@ -143,6 +155,7 @@ class TestEnsureWebuiBuilt(_ClearsSkipWebuiBuildEnv):
             webui_dir = Path(tmpdir)
             src_dir = webui_dir / "src"
             src_dir.mkdir()
+            (webui_dir / "package.json").write_text("{}")
             src_file = src_dir / "app.ts"
             src_file.write_text("const x = 1;")
             # node_modules present so npm install is skipped
@@ -174,6 +187,7 @@ class TestEnsureWebuiBuilt(_ClearsSkipWebuiBuildEnv):
         with tempfile.TemporaryDirectory() as tmpdir:
             webui_dir = Path(tmpdir)
             (webui_dir / "src").mkdir()
+            (webui_dir / "package.json").write_text("{}")
             # node_modules absent — triggers npm install
             # No dist/index.html
 
@@ -202,6 +216,7 @@ class TestEnsureWebuiBuilt(_ClearsSkipWebuiBuildEnv):
         with tempfile.TemporaryDirectory() as tmpdir:
             webui_dir = Path(tmpdir)
             (webui_dir / "src").mkdir()
+            (webui_dir / "package.json").write_text("{}")
             # node_modules present so npm install is skipped
             (webui_dir / "node_modules").mkdir()
             # No dist/index.html — build is needed
@@ -244,6 +259,7 @@ class TestEnsureWebuiBuilt(_ClearsSkipWebuiBuildEnv):
         with tempfile.TemporaryDirectory() as tmpdir:
             webui_dir = Path(tmpdir)
             (webui_dir / "src").mkdir()
+            (webui_dir / "package.json").write_text("{}")
             # No dist/index.html — build would be needed
 
             warnings = []
@@ -392,6 +408,7 @@ class TestNodeVersionPreflight(_ClearsSkipWebuiBuildEnv):
         with tempfile.TemporaryDirectory() as tmpdir:
             webui_dir = Path(tmpdir)
             (webui_dir / "src").mkdir()
+            (webui_dir / "package.json").write_text("{}")
             # No dist/index.html present.
 
             def fail_install(cmd, **kwargs):
@@ -425,6 +442,7 @@ class TestNodeVersionPreflight(_ClearsSkipWebuiBuildEnv):
             webui_dir = Path(tmpdir)
             src_dir = webui_dir / "src"
             src_dir.mkdir()
+            (webui_dir / "package.json").write_text("{}")
             (src_dir / "app.ts").write_text("const x = 1;")
             dist_dir = webui_dir / "dist"
             dist_dir.mkdir()
@@ -580,6 +598,7 @@ class TestNodeVersionPreflight(_ClearsSkipWebuiBuildEnv):
         with tempfile.TemporaryDirectory() as tmpdir:
             webui_dir = Path(tmpdir)
             (webui_dir / "src").mkdir()  # would otherwise trigger a build
+            (webui_dir / "package.json").write_text("{}")
 
             with (
                 patch.dict("os.environ", {"GAIA_SKIP_WEBUI_BUILD": "1"}),
@@ -707,7 +726,7 @@ class TestSkipWebuiBuildFlag(unittest.TestCase):
 class TestInitCommandWebuiBuild(unittest.TestCase):
     """Tests for the gaia init frontend build integration."""
 
-    def _run_init_with_src_dir_mock(self, src_is_dir: bool):
+    def _run_init_with_src_dir_mock(self, src_is_dir: bool, manifest=True):
         """
         Run InitCommand.run() with all heavy operations mocked.
 
@@ -718,6 +737,7 @@ class TestInitCommandWebuiBuild(unittest.TestCase):
         # Fake src path whose .is_dir() is controlled by the caller
         fake_src = MagicMock()
         fake_src.is_dir.return_value = src_is_dir
+        fake_src.is_file.return_value = manifest
 
         # Build Path chain via MagicMock's auto-chaining of __truediv__.return_value.
         # Path(__file__).resolve().parent.parent / "apps" / "webui" / "src" = fake_src
@@ -773,6 +793,10 @@ class TestInitCommandWebuiBuild(unittest.TestCase):
     # ------------------------------------------------------------------
     # Test 7: init skips build for pip installs (no src/)
     # ------------------------------------------------------------------
+
+    def test_init_skips_build_for_asset_only_wheel(self):
+        build = self._run_init_with_src_dir_mock(src_is_dir=True, manifest=False)
+        build.assert_not_called()
 
     def test_init_skips_build_for_pip(self):
         """ensure_webui_built is NOT called when webui src/ is absent (pip install)."""

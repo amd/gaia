@@ -3296,7 +3296,10 @@ TEST(BrowserPanePhase3Test, BrowserBrowseHandlesUnactedClickAndTypeHonestlyAndSu
     } stopper{bridge, bridgeThread, llm, llmThread};
 
     const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-unacted-" + std::to_string(gaia_getpid()) + ".json");
-    const fs::path traceFile = fs::temp_directory_path() / ("gaia-bp-unacted-trace-" + std::to_string(gaia_getpid()) + ".jsonl");
+    // The trace writer appends. Windows can reuse a PID from an interrupted run.
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path traceFile = fs::temp_directory_path() /
+        ("gaia-bp-unacted-trace-" + std::to_string(gaia_getpid()) + "-" + std::to_string(stamp) + ".jsonl");
     {
         std::ofstream out(discFile);
         out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
@@ -3751,9 +3754,10 @@ struct RefusalRig {
     bool alwaysAllow = false;                         // the user picks "Always allow" on every card that offers it
     std::string buttonContext;                        // the words around it
     std::atomic<int> acts{0};
+    std::atomic<int> reads{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     gaia::json readReply = gaia::json::object();      // added to the reply for reading the page
-    std::string actError;                             // a bridge error code: the step never reached the page
+    std::string actError;                             // code returned by the action bridge
     bool actErrorOnce = false;                        // only the next step fails that way
     bool dropActReply = false;                        // the connection breaks after the step
     std::pair<std::string, std::string> readError;    // code and message for reading the page once a step was done
@@ -3780,6 +3784,10 @@ struct RefusalRig {
         bridge.Post("/v1/navigate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             tabUrl = gaia::json::parse(req.body).value("to", "");
             ++loads;
+            if (actError == "action_interrupted") {
+                res.status = 409;
+                return reply(res, {{"error", {{"code", actError}, {"message", "Sharing stopped"}}}});
+            }
             if (tabUrl == "back" && dropActReply) {
                 res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
                 return;
@@ -3792,6 +3800,7 @@ struct RefusalRig {
         bridge.Post("/v1/act", [this, reply](const httplib::Request& req, httplib::Response& res) {
             lastAct = gaia::json::parse(req.body);
             if (!actError.empty()) {
+                if (actError == "action_interrupted") ++acts;
                 res.status = 409;
                 reply(res, {{"error", {{"code", actError}, {"message", "Not there"}}}});
                 if (actErrorOnce) actError.clear();
@@ -3808,6 +3817,7 @@ struct RefusalRig {
         });
         bridge.Post("/v1/evaluate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             lastRead = gaia::json::parse(req.body);
+            ++reads;
             if (acts > 0 && !readError.first.empty()) {
                 res.status = 409;
                 return reply(res, {{"error", {{"code", readError.first}, {"message", readError.second}}}});
@@ -4528,6 +4538,35 @@ TEST(BrowserPaneActOnceTest, BackWithALostReplyDoesNotRetry) {
     EXPECT_EQ(rig.loads, 1);
     EXPECT_TRUE(res.value("uncertain", false)) << res.dump();
     EXPECT_NE(res.value("message", "").find("may have been done"), std::string::npos) << res.dump();
+}
+
+TEST(BrowserPaneActOnceTest, PrivateHandoffAfterNavigationDoesNotReadAnotherTab) {
+    for (const bool goingBack : {true, false}) {
+        RefusalRig rig;
+        ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+        const int reads = rig.reads.load();
+        rig.actError = "action_interrupted";
+        const auto res = goingBack ? rig.run("browser_back", gaia::json::object())
+                                   : rig.run("browser_open", {{"url", "https://example.com/new"}});
+        EXPECT_EQ(res.value("status", ""), "error") << res.dump();
+        EXPECT_EQ(gaia::Agent::callOutcome(res), gaia::Agent::CallOutcome::MayHaveActed) << res.dump();
+        EXPECT_EQ(rig.loads, 1);
+        EXPECT_EQ(rig.reads, reads);
+    }
+}
+
+TEST(BrowserPaneActOnceTest, PrivateHandoffAfterDispatchStopsWithoutReadingOrRetrying) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    const int reads = rig.reads.load();
+    ASSERT_GT(reads, 0);
+    rig.actError = "action_interrupted";
+    const auto res = rig.run("browser_click", {{"ref", "g1e3"}});
+    EXPECT_EQ(res.value("status", ""), "error") << res.dump();
+    EXPECT_EQ(gaia::Agent::callOutcome(res), gaia::Agent::CallOutcome::MayHaveActed) << res.dump();
+    EXPECT_EQ(rig.acts, 1);
+    EXPECT_EQ(rig.reads, reads);
+    EXPECT_FALSE(res.contains("snapshot"));
 }
 
 TEST(BrowserPaneActOnceTest, AStepThatNeverReachedThePageIsStillAFailure) {

@@ -12,6 +12,38 @@ import (
 	"testing"
 )
 
+func TestLoopbackChatModelRequiresExactModelAndLocalProvider(t *testing.T) {
+	if local, err := New("https://example.org/v1").LoopbackChatModel(context.Background(), "lab.Qwen4.gguf"); local || err != nil {
+		t.Fatalf("remote Lemonade endpoint should be classified without a catalog request: %v, %v", local, err)
+	}
+	for _, tc := range []struct {
+		model, provider, endpoint string
+		want                      bool
+	}{
+		{"lab.Qwen4.gguf", "lab", "http://127.0.0.1:8012/v1", true},
+		{"lab.other", "lab", "http://localhost:8012/v1", false},
+		{"lab.Qwen4.gguf", "other", "http://localhost:8012/v1", false},
+		{"lab.Qwen4.gguf", "lab", "https://example.org/v1", false},
+		{"lab.Qwen4.gguf", "lab", "", false},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/models"):
+				fmt.Fprintf(w, `{"data":[{"id":%q,"recipe":"cloud","cloud_provider":%q}]}`, tc.model, tc.provider)
+			case strings.HasSuffix(r.URL.Path, "/system-info"):
+				fmt.Fprintf(w, `{"cloud":{"providers":[{"name":"lab","base_url":%q}]}}`, tc.endpoint)
+			default:
+				t.Errorf("unexpected request %v", r.URL)
+			}
+		}))
+		got, err := New(s.URL+"/v1").LoopbackChatModel(context.Background(), "lab.Qwen4.gguf")
+		s.Close()
+		if err != nil || got != tc.want {
+			t.Errorf("%+v: got %v, %v", tc, got, err)
+		}
+	}
+}
+
 func TestConfigureKeepsKeyOutOfInstallAndDiscoversModels(t *testing.T) {
 	var calls []string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

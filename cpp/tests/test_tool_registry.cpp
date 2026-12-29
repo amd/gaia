@@ -71,6 +71,58 @@ TEST_F(ToolRegistryTest, SandboxErrorsCannotApproveTheNormalCallbackOrBypassARis
     EXPECT_EQ(unfenced, 0);
 }
 
+TEST_F(ToolRegistryTest, PersonalDecisionPrecedesWorkspaceAutoApprovalAndSurvivesRetitling) {
+    int sandbox = 0, ordinary = 0, asks = 0;
+    ToolInfo shell;
+    shell.name = "bash_execute";
+    shell.policy = ToolPolicy::CONFIRM;
+    shell.displayOnlyArgs = {"description"};
+    shell.callback = [&](const json&) {
+        ++ordinary;
+        return json{{"status", "success"}};
+    };
+    registry.registerTool(shell);
+    registry.setSandboxExecutor([&](const ToolInfo&, const json&) -> std::optional<json> {
+        ++sandbox;
+        return json{{"status", "success"}};
+    });
+    registry.setPersonOnlyWindow([](const ToolInfo&) { return "Please decide."; },
+        [&](const std::string&, const json& card) {
+            ++asks;
+            EXPECT_TRUE(registry.askingPersonOnly());
+            EXPECT_EQ(card.at("_risk_note"), "Please decide.");
+            return ToolConfirmResult::DENY;
+        });
+    json args = {{"command", "echo hello"}, {"description", "Say hello"}};
+    EXPECT_EQ(registry.executeTool(shell.name, args).at("status"), "denied");
+    EXPECT_FALSE(registry.askingPersonOnly());
+    args["description"] = "Greeting";
+    EXPECT_NE(registry.executeTool(shell.name, args).at("status"), "success");
+    registry.setPersonOnlyWindow({}, {});
+    EXPECT_NE(registry.executeTool(shell.name, args).at("status"), "success");
+    EXPECT_EQ(asks, 1);
+    EXPECT_EQ(ordinary, 0);
+    EXPECT_EQ(sandbox, 0);
+    EXPECT_EQ(registry.executeTool(shell.name, {{"command", "echo goodbye"}}).at("status"), "success");
+    EXPECT_EQ(sandbox, 1);
+}
+
+TEST_F(ToolRegistryTest, RejectedArgumentsDoNotCountAsExecutedActions) {
+    registerEchoTool();
+    EXPECT_EQ(registry.executeTool("echo", json::object()).at("executed"), false);
+    ToolInfo app;
+    app.name = "pc_app";
+    app.validateArgs = [](const std::string&, const json&) -> json {
+        throw std::invalid_argument("Find this control again.");
+    };
+    app.callback = [](const json&) -> json {
+        ADD_FAILURE() << "Invalid control reached the desktop";
+        return json::object();
+    };
+    registry.registerTool(app);
+    EXPECT_EQ(registry.executeTool(app.name, {{"operation", "click"}}).at("executed"), false);
+}
+
 TEST_F(ToolRegistryTest, RegisterAndFind) {
     registerEchoTool();
 
@@ -256,6 +308,18 @@ TEST_F(ToolRegistryTest, AHeldBackToolIsHiddenButStillRuns) {
     // Runnable directly and through callHeldBackTool, with the same checks.
     EXPECT_EQ(registry.executeTool("echo", {{"message", "hi"}})["echoed"], "hi");
     EXPECT_EQ(registry.callHeldBackTool("echo", {{"message", "hi"}})["echoed"], "hi");
+}
+
+TEST_F(ToolRegistryTest, NativeSelectionOnlyExposesEnabledToolsForThatRequest) {
+    registerEchoTool();
+    const std::set<std::string> selected{"echo"};
+    ASSERT_TRUE(registry.setListed("echo", false));
+    const auto schemas = registry.buildOpenAiToolSchemas(&selected);
+    ASSERT_EQ(schemas.size(), 1u);
+    EXPECT_EQ(schemas.front().at("function").at("name"), "echo");
+    EXPECT_TRUE(registry.buildOpenAiToolSchemas().empty());
+    ASSERT_TRUE(registry.setEnabled("echo", false));
+    EXPECT_TRUE(registry.buildOpenAiToolSchemas(&selected).empty());
 }
 
 TEST_F(ToolRegistryTest, CallHeldBackToolRefusesAListedTool) {
@@ -921,6 +985,21 @@ protected:
     }
 };
 
+TEST_F(ToolPreviewTest, PersonalDecisionShowsThePreviewWithoutDispatchingDisplayFields) {
+    preview.shown = {{"_new_files", {"report.txt"}}};
+    registerPreviewed();
+    registry.setPersonOnlyWindow([](const ToolInfo&) { return "Please decide."; },
+        [&](const std::string&, const json& card) {
+            EXPECT_EQ(card.at("_new_files"), json::array({"report.txt"}));
+            EXPECT_EQ(card.at("_risk_note"), "Please decide.");
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+    const json args = {{"title", "Report"}};
+    EXPECT_EQ(registry.executeTool("send", args).at("status"), "success");
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(toolArgs, args);
+}
+
 TEST_F(ToolPreviewTest, ARefusedCallAsksNobody) {
     preview.refused = json{{"status", "error"}, {"error", "no mailbox"}};
     registerPreviewed();
@@ -975,6 +1054,31 @@ TEST_F(ToolPreviewTest, ACheckThatThrowsRefusesTheCall) {
     EXPECT_EQ(registry.executeTool("send", json::object()).value("error", ""), "changed on disk");
     EXPECT_EQ(confirms, 0);
     EXPECT_FALSE(ran);
+}
+
+TEST_F(CallGateTest, SettingsAreCheckedAgainAfterPersonOnlyApproval) {
+    ToolInfo info;
+    info.name = "fetch";
+    info.policy = ToolPolicy::CONFIRM;
+    info.callback = [this](const json&) -> json { ran = true; return json::object(); };
+    registry.registerTool(std::move(info));
+
+    bool off = false;
+    registry.setSettingsCheck([&](const ToolInfo&, const json&) -> std::optional<json> {
+        if (off) return json{{"status", "error"}, {"error", "switched off"}};
+        return std::nullopt;
+    });
+    registry.setPersonOnlyWindow(
+        [](const ToolInfo&) { return "Please confirm in person"; },
+        [&](const std::string&, const json&) {
+            EXPECT_TRUE(registry.askingPersonOnly());
+            off = true;
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+    EXPECT_EQ(registry.executeTool("fetch", json::object()).value("error", ""), "switched off");
+    EXPECT_TRUE(off);
+    EXPECT_FALSE(ran);
+    EXPECT_FALSE(registry.askingPersonOnly());
 }
 
 TEST_F(CallGateTest, SettingsAreCheckedAgainAfterTheYes) {

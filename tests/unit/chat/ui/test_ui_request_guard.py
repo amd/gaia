@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from fastapi import APIRouter, FastAPI, routing
 from fastapi.routing import APIRoute
 
 from gaia.ui import security
@@ -113,49 +114,62 @@ def stack(app):
 _MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+def _expanded_routes(routes):
+    """Expand includes while preserving the path under each parent prefix."""
+    contexts = getattr(routing, "iter_route_contexts", None)
+    if contexts is not None:
+        yield from contexts(routes)
+        return
+    for route in routes:
+        materialised = False
+        for name in ("effective_candidates", "effective_low_priority_routes"):
+            method = getattr(route, name, None)
+            if callable(method):
+                yield from _expanded_routes(method())
+                materialised = True
+        if not materialised:
+            yield route
+
+
 def _all_api_routes(app):
-    """Every route reachable from ``app``, as ``{(path, methods)}``.
+    """Index API routes by effective path and methods, including hidden routes.
 
-    Deliberately free of ``fastapi.routing`` private imports. The shape of
-    ``app.routes`` differs by version: through 0.115 ``include_router``
-    copies routes in eagerly and they sit there as ``APIRoute``s, while
-    newer releases defer each include behind a lazy wrapper that
-    materialises its children through ``effective_candidates()``. Probing
-    for those methods by name covers both and simply finds nothing extra
-    on a version that has neither, instead of raising ``ImportError`` and
-    taking every test below down with it.
-
-    ``test_route_walk_finds_the_whole_surface`` and
-    ``test_walk_covers_everything_openapi_knows_about`` both fail loudly
-    if a future version breaks this walk, so it cannot degrade quietly
-    into checking nothing.
+    Recent FastAPI versions expose included routes through iter_route_contexts.
+    Their raw candidates can lack paths entirely. Older versions either expose
+    effective candidates directly or copy APIRoutes into the parent on include.
     """
     found = {}
 
     def visit(routes):
-        for route in routes:
-            materialised = False
-            for name in ("effective_candidates", "effective_low_priority_routes"):
-                method = getattr(route, name, None)
-                if callable(method):
-                    visit(method())
-                    materialised = True
-            if materialised:
-                continue
-            # FastAPI 0.168.5 lists a bare wrapper until the route is first served.
-            if not hasattr(route, "methods"):
-                route = getattr(route, "original_route", route)
-            path, methods = getattr(route, "path", None), getattr(
-                route, "methods", None
-            )
-            if isinstance(route, APIRoute) or hasattr(route, "original_route"):
-                if path and methods:
-                    found[(path, frozenset(methods))] = route
-            elif hasattr(route, "routes"):
-                visit(route.routes)
+        for route in _expanded_routes(routes):
+            original = getattr(route, "original_route", route)
+            if isinstance(original, APIRoute):
+                if route.path and route.methods:
+                    found[(route.path, frozenset(route.methods))] = route
+            elif hasattr(original, "routes"):
+                visit(original.routes)
 
     visit(app.routes)
     return found
+
+
+def test_walk_keeps_both_prefixes_for_a_hidden_nested_route():
+    root = FastAPI()
+    child = APIRouter()
+
+    @child.post("/run", include_in_schema=False)
+    def run():
+        return {}
+
+    parent = APIRouter()
+    parent.include_router(child, prefix="/jobs")
+    root.include_router(parent, prefix="/a")
+    root.include_router(parent, prefix="/b")
+
+    found = _all_api_routes(root)
+    for prefix in ("/a", "/b"):
+        route = found[(prefix + "/jobs/run", frozenset({"POST"}))]
+        assert getattr(route, "original_route", route).endpoint is run
 
 
 def _drop_convertors(path: str) -> str:

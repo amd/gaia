@@ -428,14 +428,10 @@ describe("an agent only reaches its own chat's tabs", () => {
     host.navigate(host.state().activeTabId, `${LOCAL}/b`);
     const mine = host.state().activeTabId;
     const wc = wcOf(host, mine);
-    let opened = false;
-    wc.mainFrame.executeJavaScript.mockImplementation((code) => {
-      const probe = code.includes("scrollIntoView");
-      if (probe && !opened) {
-        opened = true;
-        wc.windowOpenHandler({ url: `${LOCAL}/b-popup` });
-      }
-      return Promise.resolve(probe ? POINT : true);
+    wc.mainFrame.executeJavaScript.mockImplementation(async (code) => code.includes("scrollIntoView") ? POINT : true);
+    host.tabs.get(mine).cdp.send.mockImplementation(async (_method, params) => {
+      if (params?.type === "mousePressed") wc.windowOpenHandler({ url: `${LOCAL}/b-popup` });
+      return {};
     });
     const reply = await host.agentAct("chat-b", null, { kind: "click" }, { frameId: null, selector: "button" }, [LOCAL]);
     expect(reply.after).toEqual([expect.stringContaining(`on ${LOCAL}. GAIA is still on the tab it was using`)]);

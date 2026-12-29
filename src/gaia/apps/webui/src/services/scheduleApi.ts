@@ -15,13 +15,13 @@ export function browserTimeZone(): string | undefined {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
 }
 
-export async function createSchedule(name: string, interval: string, prompt: string): Promise<Schedule> {
-    return apiFetch('POST', '/schedules', { name, interval, prompt, timezone: browserTimeZone() });
+export async function createSchedule(name: string, interval: string, prompt: string, allowDesktop = false): Promise<Schedule> {
+    return apiFetch('POST', '/schedules', { name, interval, prompt, allow_desktop: allowDesktop, timezone: browserTimeZone() });
 }
 
 /** Change when a schedule runs and what it asks; its chat and run history stay. */
-export async function editSchedule(name: string, interval: string, prompt: string): Promise<Schedule> {
-    return apiFetch('PATCH', `/schedules/${encodeURIComponent(name)}`, { interval, prompt, timezone: browserTimeZone() });
+export async function editSchedule(name: string, interval: string, prompt: string, allowDesktop?: boolean): Promise<Schedule> {
+    return apiFetch('PATCH', `/schedules/${encodeURIComponent(name)}`, { interval, prompt, allow_desktop: allowDesktop, timezone: browserTimeZone() });
 }
 
 export async function updateSchedule(name: string, status: string): Promise<Schedule> {

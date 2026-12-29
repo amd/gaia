@@ -30,6 +30,16 @@ describe('turn announcements', () => {
         expect(status()).toHaveAttribute('aria-live', 'polite');
     });
 
+    it('announces desktop takeover without claiming the task finished', () => {
+        const { rerender } = render(<TurnAnnouncer busy />);
+        useChatStore.setState({ messages: [reply("Paused for your input. Say or type resume when you're ready.", {
+            agentSteps: [{ id: 1, timestamp: 1, type: 'tool', tool: 'pc_app', active: false,
+                success: false, label: 'Click', result: 'The user resumed control.' }],
+        })] });
+        rerender(<TurnAnnouncer busy={false} />);
+        expect(status()).toHaveTextContent('Desktop control paused for your input');
+    });
+
     it('announces a failed reply', () => {
         const { rerender } = render(<TurnAnnouncer busy />);
         useChatStore.setState({ messages: [reply('The model server is not answering.', { failed: true })] });

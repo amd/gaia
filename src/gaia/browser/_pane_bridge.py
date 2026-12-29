@@ -189,6 +189,10 @@ _STEP_SUMMARIES = {
         "hidden, disabled, or not the right kind of element). Call browser_snapshot() "
         "and try again, or ask the user to do this step."
     ),
+    "action_interrupted": (
+        "The tab is no longer available. The step may have completed. "
+        "Stop here and do not repeat it."
+    ),
     "already_sent": (
         "Not pressed again: the same press already sent something this turn, and "
         "another could do it twice. Read the page or its new tab. If you can't tell "
@@ -228,6 +232,7 @@ ERROR_CODES = frozenset(
         "element_not_found",
         "not_in_desktop",
         "no_such_run",
+        "person_only",
         "secret_prompt",
         "terminal_busy",
         "terminal_off",
@@ -236,6 +241,7 @@ ERROR_CODES = frozenset(
         "private_tab",
         "not_actionable",
         "already_sent",
+        "action_interrupted",
         "window_hidden",
         "dialog_open",
         "dev_server_failed",
