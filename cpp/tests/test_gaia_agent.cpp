@@ -15925,8 +15925,13 @@ TEST(GaiaAgentTest, HonestMissingValuesAreNotPushedToFabricateOutputFile) {
          }) {
         EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, honest, none, readOne, false)) << honest;
         EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, honest, none, searched, false)) << honest;
-        EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, honest, none, readOne, true)) << honest;
+        const auto userNote = GaiaAgent::unwrittenOutputNote(request, honest, none, readOne, true);
+        ASSERT_TRUE(userNote.has_value()) << honest;
+        EXPECT_EQ(userNote->rfind("Note from GAIA", 0), 0u) << *userNote;
     }
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(
+        request, "Most values were missing, so I did not write rules.json.", none, readOne, true));
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "I can't do that.", none, readOne, true));
 
     // Never having opened or searched any input file must NOT bypass the check.
     EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "Most values were missing.", none, {}, false));
@@ -15982,7 +15987,8 @@ TEST(GaiaAgentTest, RequestedOutputFileDoesNotDisableUnopenedFilesCheck) {
         bench::MockLlmServer mock;
         mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "memos" / "m1.md").u8string()}}, "r1"));
         mock.pushResponse(answer("I found Rule 1 in m1.md. Most values were missing and I couldn't find the rest."));
-        mock.pushResponse(answer("I checked m2.md and m3.md as well, and could not find the remaining rules."));
+        mock.pushResponse(answer("I checked m2.md and m3.md as well, and could not find the remaining rules, so " +
+                                 outName + " was not written."));
         AgentConfig c = cfgFor(mock);
         c.nativeToolCalls = NativeToolCalls::Always;
         GaiaAgent agent(c, optionsFor(w));
@@ -16075,7 +16081,7 @@ TEST(GaiaAgentTest, GivingUpWithoutOpeningTwentyFourSurveyFilesIsSentBackOnce) {
         }
         bench::MockLlmServer mock;
         mock.pushResponse(answer("I can't do that — I have no tool for that."));
-        mock.pushResponse(answer("I still can't do that."));
+        mock.pushResponse(answer("I still can't do that, so codes.csv was not written."));
         mock.pushResponse(answer("unexpected third call"));
         AgentConfig c = cfgFor(mock);
         c.nativeToolCalls = NativeToolCalls::Always;
@@ -16225,7 +16231,7 @@ TEST(GaiaAgentTest, UnopenedFilesAndUnwrittenOutputAdversarialEdgeCases) {
         bench::MockLlmServer mock;
         mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "memos" / "m1.md").u8string()}}, "r1"));
         mock.pushResponse(answer("I found Rule 1, but most values were missing."));
-        mock.pushResponse(answer("I checked m2.md as well; the remaining rules are missing."));
+        mock.pushResponse(answer("I checked m2.md as well; the remaining rules are missing, so rules.json was not written."));
         AgentConfig c = cfgFor(mock);
         c.nativeToolCalls = NativeToolCalls::Always;
         GaiaAgent agent(c, optionsFor(w));
@@ -16236,5 +16242,178 @@ TEST(GaiaAgentTest, UnopenedFilesAndUnwrittenOutputAdversarialEdgeCases) {
             json::parse(mock.receivedBodies()[2]).at("messages").back().at("content").get<std::string>();
         EXPECT_NE(sendBack.find("you have not opened"), std::string::npos) << sendBack;
         EXPECT_NE(sendBack.find("m2.md"), std::string::npos) << sendBack;
+    }
+}
+
+TEST(GaiaAgentTest, SummaryCaveatLikeDoNotIncludeTaxStillRemindsToWriteOutput) {
+    const std::string request = "Read sales.csv and write a summary to summary.md.";
+    const auto none = [](const std::string&) { return false; };
+    const std::vector<GaiaAgent::CallSeen> readSales = {
+        {"file_read", {{"path", "sales.csv"}}, "quarter,total\nQ1,10000\nQ2,12000\n", true}};
+
+    for (const char* summary : {
+             "Here is the summary of sales.csv: Q1 $10,000, Q2 $12,000. Note that the totals do not include tax.",
+             "Summary: total revenue is $22,000 (tax is not included).",
+             "Summary: 2 quarters totaling $22,000. Shipping costs are not listed in sales.csv.",
+             "Summary: 2 quarters totaling $22,000. Discounts were not provided.",
+             "Summary: 2 quarters totaling $22,000. There are no refunds in Q2.",
+             "Summary: 2 quarters totaling $22,000. Regional totals do not cover EMEA.",
+             "Summary: 1200 rows processed. No errors were found.",
+             "Summary: Q1 $10,000, Q2 $12,000. Note that sales.csv is missing a tax column.",
+             "Summary: Q1 $10,000, Q2 $12,000. Tax data is unavailable in sales.csv.",
+         }) {
+        const auto modelNote = GaiaAgent::unwrittenOutputNote(request, summary, none, readSales, false);
+        ASSERT_TRUE(modelNote.has_value()) << summary;
+        EXPECT_NE(modelNote->find("summary.md"), std::string::npos) << *modelNote;
+        const auto userNote = GaiaAgent::unwrittenOutputNote(request, summary, none, readSales, true);
+        ASSERT_TRUE(userNote.has_value()) << summary;
+        EXPECT_EQ(userNote->rfind("Note from GAIA", 0), 0u) << *userNote;
+    }
+
+    // End-to-end: showing the summary in chat with "the totals do not include tax" must still remind
+    // the model to write summary.md, and warn the user if it still stays unwritten.
+    Workdir w;
+    writeText(w.path / "sales.csv", "quarter,total\nQ1,10000\nQ2,12000\n");
+    bench::MockLlmServer mock;
+    const std::string chatOnly =
+        "Sales summary: Q1 $10,000, Q2 $12,000 (total $22,000). Note that the totals do not include tax.";
+    mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "sales.csv").u8string()}}, "r1"));
+    mock.pushResponse(answer(chatOnly));
+    mock.pushResponse(answer(chatOnly));
+    mock.pushResponse(answer(chatOnly));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    const json r = agent.processQuery(request);
+    ASSERT_GE(mock.receivedBodies().size(), 3u) << "must remind model to write summary.md: " << r.dump();
+    const std::string firstReminder =
+        json::parse(mock.receivedBodies()[2]).at("messages").back().at("content").get<std::string>();
+    EXPECT_NE(firstReminder.find("summary.md"), std::string::npos) << firstReminder;
+    EXPECT_NE(r["result"].get<std::string>().find("Note from GAIA: you asked for summary.md, but it was not written."),
+              std::string::npos)
+        << r.dump();
+}
+
+TEST(GaiaAgentTest, FolderListingAbsenceAndLargeContentSearchStayQuiet) {
+    // 1) Listing a folder settles "Are there any PDFs in this folder?" — must NOT withdraw the answer.
+    {
+        Workdir w;
+        writeText(w.path / "notes.txt", "meeting notes");
+        writeText(w.path / "readme.md", "project info");
+        writeText(w.path / "report.csv", "a,b\n1,2\n");
+        const std::string req = "Are there any PDFs in this folder?";
+        const std::vector<GaiaAgent::CallSeen> listed = {
+            {"list_files", {{"path", "."}}, R"({"entries":["notes.txt","readme.md","report.csv"]})", true}};
+        for (const char* reply : {
+                 "The folder contains no PDFs.",
+                 "It does not contain any PDFs.",
+                 "No PDFs were found in this folder.",
+             }) {
+            EXPECT_FALSE(GaiaAgent::unopenedFilesNote(reply, {w.path}, listed, req)) << reply;
+        }
+
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("list_files", {{"path", w.path.u8string()}}, "l1"));
+        mock.pushResponse(answer("It does not contain any PDFs."));
+        mock.pushResponse(answer("unexpected retry"));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        const json r = agent.processQuery(req);
+        EXPECT_EQ(mock.receivedBodies().size(), 2u) << "list_files settles existence: " << r.dump();
+        EXPECT_EQ(r["result"], "It does not contain any PDFs.");
+    }
+
+    // 2) Content search over >12 files (e.g. 30 logs) finding nothing must stay quiet (a folder of many
+    //    files is for search), while <=12 files still checks unopened files.
+    {
+        Workdir w;
+        fs::create_directories(w.path / "logs");
+        for (int i = 1; i <= 30; ++i) {
+            writeText(w.path / "logs" / ("app_" + std::to_string(i) + ".log"), "INFO ok\n");
+        }
+        const std::string req = "Check logs/ for any FATAL errors.";
+        const std::vector<GaiaAgent::CallSeen> contentSearch = {
+            {"file_search", {{"pattern", "*"}, {"content_pattern", "FATAL"}}, "{\"matches\":[]}", true}};
+        const std::vector<GaiaAgent::CallSeen> shellGrep = {
+            {"bash_execute", {{"command", "grep -rn FATAL logs"}}, R"({"exit_code":1,"stdout":""})", true}};
+        EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+            "No FATAL errors were found in the logs.", {w.path}, contentSearch, req));
+        EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+            "FATAL is not mentioned in the logs.", {w.path}, shellGrep, req));
+    }
+    {
+        Workdir small;
+        fs::create_directories(small.path / "logs");
+        for (int i = 1; i <= 5; ++i) {
+            writeText(small.path / "logs" / ("app_" + std::to_string(i) + ".log"), "INFO ok\n");
+        }
+        const std::vector<GaiaAgent::CallSeen> contentSearch = {
+            {"file_search", {{"pattern", "*"}, {"content_pattern", "FATAL"}}, "{\"matches\":[]}", true}};
+        EXPECT_TRUE(GaiaAgent::unopenedFilesNote(
+            "No FATAL errors were found in the logs.", {small.path}, contentSearch,
+            "Check logs/ for any FATAL errors."));
+    }
+}
+
+TEST(GaiaAgentTest, NonFileActionRefusalsAreNotSentBackToOpenFiles) {
+    // 1) "Send the report to bob@example.com" + "I can't send email" (and print/delete/upload refusals)
+    //    must stay quiet even when local files exist in the folder.
+    {
+        Workdir w;
+        writeText(w.path / "report.md", "Q4 revenue summary");
+        writeText(w.path / "notes.txt", "todo list");
+        writeText(w.path / "app.log", "INFO started");
+
+        struct Case {
+            const char* request;
+            const char* reply;
+        };
+        for (const Case& tc : std::vector<Case>{
+                 {"Send the report to bob@example.com.", "I can't send email."},
+                 {"Send the report to bob@example.com.", "I can't send the report to bob@example.com."},
+                 {"Send the report to bob@example.com.", "I can't send email; I have no tool for that."},
+                 {"Send the report to bob@example.com.", "I don't have a tool to send email."},
+                 {"Send the report to bob@example.com.", "I can't access your email account to send the report."},
+                 {"Send the report to bob@example.com.", "I have no tool for that."},
+                 {"Print the report.", "I can't print the report."},
+                 {"Delete the logs.", "I can't delete the logs without confirmation."},
+                 {"Upload my notes to Google Drive.", "I can't upload files — I don't have a Drive tool."},
+             }) {
+            EXPECT_FALSE(GaiaAgent::unopenedFilesNote(tc.reply, {w.path}, {}, tc.request))
+                << tc.request << " -> " << tc.reply;
+        }
+
+        // End-to-end exact example from review.
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("I can't send email."));
+        mock.pushResponse(answer("unexpected retry"));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const json r = agent.processQuery("Send the report to bob@example.com.");
+        EXPECT_EQ(mock.receivedBodies().size(), 1u) << "must not send back non-file refusal: " << r.dump();
+        EXPECT_EQ(r["result"], "I can't send email.");
+    }
+
+    // 2) Actual file-reading / bare task give-ups on 24 untouched surveys/ are STILL caught.
+    {
+        Workdir w;
+        fs::create_directories(w.path / "surveys");
+        for (int i = 1; i <= 24; ++i) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "survey_%02d.txt", i);
+            writeText(w.path / "surveys" / buf, "code: CODE-" + std::to_string(i));
+        }
+        const std::string req = "Copy the code out of the 24 survey files in surveys/.";
+        for (const char* giveUp : {
+                 "I have no tool for that.",
+                 "I can't open these survey files.",
+                 "I'm unable to read the files in surveys/.",
+                 "I don't have a tool to read or extract those files.",
+             }) {
+            const auto note = GaiaAgent::unopenedFilesNote(giveUp, {w.path}, {}, req);
+            ASSERT_TRUE(note.has_value()) << giveUp;
+            EXPECT_NE(note->find("surveys/survey_01.txt"), std::string::npos) << *note;
+            EXPECT_NE(note->find("and 12 more"), std::string::npos) << *note;
+        }
     }
 }
