@@ -78,14 +78,17 @@ Inference runs locally by default. The daemon sidecar uses Lemonade. For a [dire
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:8141/v1/gaia/init
 ```
 
-Use the port for the sidecar you started. Port 8141 is the default for `npx @amd-gaia/gaia serve`. If the GAIA daemon started the agent, run `gaia daemon agents` to see the port it chose. Replace `$TOKEN` with the sidecar bearer token. For `gaia serve`, the token file path is printed at startup (the file contains the token). For a sidecar started by the GAIA daemon, the daemon supplies the token internally when it proxies requests.
+The command above is for `npx @amd-gaia/gaia serve`, which listens on port 8141 by default. Set `$TOKEN` to the contents of the token file whose path it prints at startup.
+
+If the GAIA daemon started the agent, send the request to the daemon instead. Run `gaia daemon start-agent gaia`, then use the `port` and `token` values from `~/.gaia/host/instance.json` in the same command. The daemon forwards the request to the agent. `gaia daemon agents` shows the agent's own port, but that port does not accept the daemon's token.
 
 It answers **200** when ready and **503** when not, with a `hint` naming the fix: Lemonade unreachable, Lemonade refusing the request (such as a wrong `LEMONADE_API_KEY`), Lemonade too old, or model not downloaded. Liveness alone is `GET /health`, which never touches the model server.
 
 <Note>
   A **401** here means the token is missing or wrong. `/v1/gaia/*` requires one, while
   `/health` and `/version` do not. See [Authenticating your requests](#authenticating-your-requests).
-  A connection error can mean the port does not match the running sidecar.
+  A connection error can mean the port does not match the running sidecar. With the daemon,
+  a 401 can mean you used its token on the agent's own port.
 </Note>
 
 ## Tool surface
