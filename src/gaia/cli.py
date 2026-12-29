@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -5281,17 +5282,24 @@ def _shows_log_lines(args) -> bool:
     )
 
 
+def _offer_feedback_on_crash(command):
+    """Offer feedback after an uncaught error without changing CLI startup."""
+
+    @wraps(command)
+    def run(argv=None):
+        try:
+            return command(argv)
+        except Exception as e:
+            from gaia.feedback_cli import suggest_after_crash
+
+            suggest_after_crash(e, sys.argv[1:] if argv is None else argv)
+            raise
+
+    return run
+
+
+@_offer_feedback_on_crash
 def main(argv=None):
-    try:
-        return _main(argv)
-    except Exception as e:
-        from gaia.feedback_cli import suggest_after_crash
-
-        suggest_after_crash(e, sys.argv[1:] if argv is None else argv)
-        raise
-
-
-def _main(argv=None):
     from gaia.platform_guard import avoid_wmi
 
     # Before anything asks `platform`: a timed-out WMI query crashes the process.

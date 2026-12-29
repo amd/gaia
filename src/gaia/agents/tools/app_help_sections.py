@@ -1598,7 +1598,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Send feedback › How to report a failed answer or an unexpected error",
-        "- **Report this** under a failed answer opens the feedback window as a bug\n  report. You can include a screenshot, images and documents.\n- **GAIA can also offer to open the window** after a crash or an answer that\n  failed for no known reason. The offer appears once per error until GAIA\n  restarts. Problems with their own fix, such as no model, no credit or\n  Internet off, don't trigger an offer.\n- **Nothing is sent by itself.** **Send feedback** opens the window with the\n  error in it, where you can read it or take it out.\n- **To turn it off,** select **Don't show this on errors**. To turn it back on,\n  use **Offer to send feedback after an error** in **Settings → Privacy**. The\n  command line follows the same setting.",
+        "- **Report this** under a failed answer opens the feedback window as a bug\n  report. You can include a screenshot, images and documents.\n- **GAIA can also offer to open the window** after a crash or an answer that\n  failed for no known reason. The offer appears once per error until GAIA\n  restarts. Problems with their own fix, such as no model, no credit or\n  Internet off, don't trigger an offer.\n- **Nothing is sent by itself.** **Send feedback** opens the window with the\n  error in it, where you can read it or take it out.\n- **To turn it off,** select **Don't show this on errors**. To turn it back on,\n  use **Offer to send feedback after an error** in **Settings → Safety and privacy → Privacy**. The\n  command line follows the same setting.",
     ),
     (
         "agent_ui",

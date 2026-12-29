@@ -3876,7 +3876,7 @@ constexpr SectionEntry kSections[] = {
          "- **Nothing is sent by itself.** **Send feedback** opens the window with the\n"
          "  error in it, where you can read it or take it out.\n"
          "- **To turn it off,** select **Don't show this on errors**. To turn it back on,\n"
-         "  use **Offer to send feedback after an error** in **Settings \342\206\222 Privacy**. The\n"
+         "  use **Offer to send feedback after an error** in **Settings \342\206\222 Safety and privacy \342\206\222 Privacy**. The\n"
          "  command line follows the same setting.",
      "",
      "settings.privacy"},

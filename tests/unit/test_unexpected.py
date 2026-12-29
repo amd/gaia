@@ -111,11 +111,11 @@ class TestCommandLine:
         self._in_a_terminal()
         boom = KeyError("boom")
 
-        def broken(argv):
+        def broken():
             raise boom
 
         shown = []
-        monkeypatch.setattr(cli, "_main", broken)
+        monkeypatch.setattr("gaia.logger.configure", broken)
         monkeypatch.setattr(sys, "excepthook", lambda *a: shown.append(a[1]))
         with pytest.raises(KeyError):
             cli.main(["llm", "hi"])
