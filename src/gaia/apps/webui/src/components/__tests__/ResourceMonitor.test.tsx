@@ -115,6 +115,37 @@ async function stripReady(): Promise<HTMLElement> {
 }
 
 describe('ResourceMonitor', () => {
+    const cpuHeat: ResourceUsage = {
+        ...USAGE,
+        cpu: { ...USAGE.cpu!, history: [20, 20.4] },
+        temperature: { ...USAGE.temperature!, source: 'cpu', throttled: null, speed_percent: null },
+    };
+
+    it('reveals a busy CPU’s temperature without throttle counters after a local answer', async () => {
+        window.localStorage.clear();
+        useResourceMonitorStore.getState().reload();
+        useResourceMonitorStore.getState().openForLocalAnswer(['speed']);
+        responses = [json(cpuHeat)];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await waitFor(() => expect(reading(tile('Temp'))).toBe('Temp 64 °C'));
+        fireEvent.click(screen.getByRole('button', { name: 'Choose stats' }));
+        const chooser = await screen.findByRole('dialog', { name: 'Choose stats' });
+        const temp = within(chooser).getByRole('checkbox', { name: 'Temp' });
+        expect(temp).toBeChecked();
+        fireEvent.click(temp);
+        expect(document.querySelector('.kind-temp')).toBeNull();
+        useResourceMonitorStore.getState().reveal(activeHardware(cpuHeat));
+        expect(temp).not.toBeChecked();
+    });
+
+    it('requires sustained CPU activity and a CPU reading unless throttling is reported', () => {
+        expect(activeHardware({ ...cpuHeat, cpu: USAGE.cpu })).toEqual([]);
+        expect(activeHardware({ ...cpuHeat, cpu: null })).toEqual([]);
+        expect(activeHardware({ ...cpuHeat, temperature: null })).toEqual([]);
+        expect(activeHardware({ ...cpuHeat, temperature: USAGE.temperature })).toEqual([]);
+        expect(activeHardware({ ...cpuHeat, temperature: { ...cpuHeat.temperature!, throttled: false } })).toEqual(['temp']);
+    });
+
     it('shows one number per tile, in the order CPU, GPU, NPU, memory, network, power, temperature', async () => {
         render(<ResourceMonitor onClose={() => {}} />);
         const region = await stripReady();
