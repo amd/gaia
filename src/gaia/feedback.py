@@ -5,7 +5,8 @@
 The Agent UI's Send feedback dialog and ``gaia feedback`` both end here. The
 message, the app details the user left in and anything they attached are
 redacted on this PC (secrets and the home folder) and posted to the intake that
-the amd-gaia.ai admin dashboard triages (``workers/admin``). Nothing identifies
+the amd-gaia.ai admin dashboard triages (``workers/admin``). Files and images go
+as they are (:mod:`gaia.feedback_files`). Nothing identifies
 the person or the install, and nothing is sent except when they press Send.
 """
 
@@ -36,8 +37,10 @@ MAX_META = 200
 MAX_TRANSCRIPT = 200_000
 MAX_LOGS = 100_000
 MAX_SYSTEM = 20_000
-#: The whole request, in UTF-8 bytes; a long chat is trimmed further to fit.
-MAX_BODY = 1_500_000
+#: The text of a request, in UTF-8 bytes; a long chat is trimmed further to fit.
+MAX_TEXT_BODY = 1_500_000
+#: The whole request: the text and the files as base64.
+MAX_BODY = 5_600_000
 #: How many of a chat's newest messages a transcript covers.
 TRANSCRIPT_MESSAGES = 200
 #: The newest lines of each log a report carries.
@@ -55,13 +58,23 @@ _EMAIL_MASK = "[email]"
 _CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 # Settings whose value can name a computer, an account or a place on disk.
 _PLACE_KEY = re.compile(
-    r"url|host|path|dir|folder|file|checkpoint|mmproj|source|email|account|user|display_name",
+    r"url|host|path|dir|folder|file|checkpoint|mmproj|source|email|account|user|name|auth_header",
     re.IGNORECASE,
 )
 # Settings whose value is a model id ("chat" is the model of a run mode).
 _MODEL_KEY = re.compile(r"model|^(id|chat)$", re.IGNORECASE)
-# A setting's own name; any other key is data the user put there.
+# A setting's own name at the top level of config.json.
 _SETTING_NAME = re.compile(r"[a-z][a-z0-9_]*")
+# The names GAIA itself uses inside a setting; any other key there is data, such
+# as a model id, even when it is one plain word.
+_NESTED_NAMES = frozenset(
+    "local cloud gateway chat id name display_name base_url auth_header_name "
+    "auth_header_prefix checkpoint mmproj recipe size_gb labels source source_url "
+    "vision reasoning".split()
+)
+_THINKING_LEVELS = frozenset({"off", "on", "auto", "low", "medium", "high"})
+#: The cloud providers GAIA ships with; one the user added can name a company.
+BUILT_IN_PROVIDERS = frozenset({"amd", "fireworks"})
 _SET = "(set)"
 _TRIMMED_LOGS = "[earlier log lines left out to fit]\n\n"
 
@@ -92,6 +105,13 @@ def feedback_url() -> str:
             status=500,
         )
     return url
+
+
+def masking_gap() -> bool:
+    """Whether GAIA couldn't read its saved Lemonade key, so can't mask it by value."""
+    from gaia.llm.lemonade_logs import known_secrets
+
+    return known_secrets()[1] is not None
 
 
 def _known_secrets() -> Tuple[str, ...]:
@@ -130,32 +150,48 @@ def _clean(text: str) -> str:
     return _trim(_CONTROLS.sub("", text))
 
 
-def _safe_key(key: str) -> str:
+def _safe_key(key: str, setting: str) -> str:
     """A settings key; one that is data (a model id, a server address) is masked like a value."""
-    if _SETTING_NAME.fullmatch(key):
+    from gaia.harness_modes import PARTS
+
+    if not setting:
+        known = _SETTING_NAME.fullmatch(key) is not None
+    else:
+        known = key in _NESTED_NAMES or (setting == "harness_parts" and key in PARTS)
+    if known:
         return key
     return _SET if "://" in key else _model_name(key)
 
 
-def _without_places(value: Any, key: str = "") -> Any:
-    """*value* (parsed config.json) with addresses, accounts, paths and added models' names masked."""
+def _without_places(value: Any, key: str = "", setting: str = "") -> Any:
+    """*value* (parsed config.json) with addresses, accounts, paths and the names
+    of added models and providers masked. *setting* is the top-level key it is in."""
     if isinstance(value, dict):
         safe: Dict[str, Any] = {}
         for k, v in value.items():
-            name = base = _safe_key(str(k))
+            name = base = _safe_key(str(k), setting)
             n = 1
             while name in safe:
                 n += 1
                 name = f"{base} {n}"
-            safe[name] = _without_places(v, str(k))
+            safe[name] = _without_places(v, str(k), setting or str(k))
         return safe
     if isinstance(value, list):
-        return [_without_places(v, key) for v in value]
+        return [_without_places(v, key, setting) for v in value]
     if isinstance(value, str) and value:
+        if setting == "thinking_levels":
+            return value if value in _THINKING_LEVELS else _SET
+        if "provider" in setting:
+            return (
+                value if value in BUILT_IN_PROVIDERS | {"local", "lemonade"} else _SET
+            )
         if _PLACE_KEY.search(key):
             return _SET
         if _MODEL_KEY.search(key):
             return _model_name(value)
+        if key != setting:
+            # Free text inside a setting: only a top-level one is GAIA's own word.
+            return _SET
     return value
 
 
@@ -177,18 +213,15 @@ def _harness() -> str:
 
 
 def _model_name(model: str) -> str:
-    """*model* when GAIA or a cloud provider lists it; one the user added can carry a file or project name."""
+    """*model* when it is GAIA's own or a built-in provider's; one the user added,
+    or one from a provider they added, can name a file, a project or a company."""
     from gaia.llm.hybrid import HYBRID_MODEL_ID
-    from gaia.llm.lemonade_client import (
-        MODELS,
-        LemonadeClient,
-        cloud_model_provider,
-        is_cloud_model,
-    )
+    from gaia.llm.lemonade_client import MODELS, LemonadeClient
 
     known = {m.model_id for m in MODELS.values()}
     known.update(LemonadeClient.SD_MODELS, (HYBRID_MODEL_ID,))
-    listed = model in known or is_cloud_model(model) or cloud_model_provider(model)
+    provider, _, upstream = model.partition(".")
+    listed = model in known or (provider in BUILT_IN_PROVIDERS and upstream)
     return model if listed else "custom model"
 
 
@@ -248,6 +281,11 @@ def format_transcript(
     return text
 
 
+def error_text(error: str) -> str:
+    """The error the user is reporting on its own, redacted."""
+    return f"Error shown:\n{_redact_attachment(error.strip())}"
+
+
 def recent_logs(error: Optional[str] = None) -> str:
     """The error the user saw, then the newest lines of GAIA's logs, redacted."""
     from gaia.log_reader import read_log_file
@@ -257,7 +295,7 @@ def recent_logs(error: Optional[str] = None) -> str:
     # Keep the reported error even when the newest log lines fill the attachment.
     prefix = ""
     if error and error.strip():
-        prefix = f"Error shown:\n{_redact_attachment(error.strip())}\n\n"
+        prefix = error_text(error) + "\n\n"
     parts: List[str] = []
     for source in LOG_SOURCES:
         found = find_file(source, None)
@@ -375,10 +413,10 @@ def encode(payload: Mapping[str, Any]) -> bytes:
 
 
 def _fit(payload: Dict[str, Any]) -> None:
-    """Trim the oldest part of the chat, then of the logs, until the body fits MAX_BODY."""
+    """Trim the oldest part of the chat, then of the logs, until the text fits MAX_TEXT_BODY."""
     for field, marker in (("transcript", _TRIMMED), ("logs", _TRIMMED_LOGS)):
-        while field in payload and len(encode(payload)) > MAX_BODY:
-            over = len(encode(payload)) - MAX_BODY
+        while field in payload and len(encode(payload)) > MAX_TEXT_BODY:
+            over = len(encode(payload)) - MAX_TEXT_BODY
             text = payload[field]
             # A character is at most 4 bytes, so over // 4 is the fewest to drop.
             cut = max(over // 4 + len(marker), 1024)
@@ -386,9 +424,9 @@ def _fit(payload: Dict[str, Any]) -> None:
                 del payload[field]
             else:
                 payload[field] = marker + text[cut:]
-    if len(encode(payload)) > MAX_BODY:
+    if len(encode(payload)) > MAX_TEXT_BODY:
         raise FeedbackError(
-            f"The feedback is over {MAX_BODY:,} bytes even without attachments."
+            f"The feedback is over {MAX_TEXT_BODY:,} bytes even without attachments."
         )
 
 
@@ -477,6 +515,16 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
             status=501,
         )
     reason = _reason(resp, body)
+    if resp.status_code == 403:
+        # A web filter or Cloudflare turned it away; the inbox itself never answers 403.
+        raise FeedbackError(
+            f"{host} was reached but refused the connection (HTTP 403), so nothing was "
+            "sent. A company network or web filter can do this. Report it at "
+            f"{ISSUES_URL} instead.",
+            status=403,
+        )
+    if resp.status_code == 507:
+        raise FeedbackError(f"Not sent: {reason}", status=413)
     if resp.status_code == 429:
         raise FeedbackError(f"Not sent: {reason}", status=429)
     if resp.status_code in (400, 413, 415):
