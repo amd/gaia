@@ -297,7 +297,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, except installs, learned-skill changes and folders outside the allowed ones. A person in the Agent UI or terminal UI is no longer asked about shell commands, including ones GAIA can't check; `--mcp` still refuses those without `--full-access` |
 | `GAIA_BASE_URL` | library, gaiacpp | - | Endpoint, as `--base-url` and `AgentConfig::baseUrl` |
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
-| `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
+| `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`). A query's `browser_pane_file` overrides it for that turn |
 | `GAIA_BROWSER_PYTHON` | gaiacpp | - | Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane |
 | `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. Set to `off` or `0` to disable logging. |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Setting it alone leaves agent memory, the daemon and GAIA's own Lemonade Server in their usual locations. Set `GAIA_HOME` to move them too |
@@ -419,10 +419,10 @@ A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_
 | `env` | object | Extra environment for a stdio server: strings, numbers or booleans |
 | `type` | `"stdio"`, `"http"` | Transport. A `url` alone means `http` (Streamable HTTP); an entry with both `command` and `url` must say which |
 | `url`, `headers` | string, object | An HTTP server and the headers sent to it. `${VAR}` in a header value is replaced; an unset variable is an error |
-| `timeout` | seconds, above 0, at most 600 (30) | How long one call may take. On a stdio server each progress report starts it again, up to ten times this in all, at most an hour |
+| `timeout` | seconds, above 0, at most 600 (30) | How long each request can wait, including the initial handshake and tool list. Required servers use this timeout at startup. On a stdio server each progress report starts the wait again, up to ten times this in all, at most an hour |
 | `alwaysAllow` | array of names or globs | That server's own tool names (`file_search`, not `mcp_files_file_search`) that run without asking. See [Pre-approving a server's tools](/cpp/security#pre-approving-tools-with-alwaysallow) |
 | `disabled` | boolean | `true` skips the entry |
-| `optional` | boolean | `true` starts the agent without this server when it can't connect, and says so on stderr. Otherwise a server that fails stops the agent |
+| `optional` | boolean | `true` lets the agent continue if this server fails. In a chat, optional servers can join on a later message after a shared three-second wait. A one-shot `-p` run waits for them to finish or time out. A required server that fails stops the agent |
 
 An `env` or `headers` value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`: the secret is read from the OS keyring and kept in memory only.
 
@@ -481,7 +481,7 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Command-line tools | `sign_in_cli` | Ask | Interactive desktop sessions with web access. Uses the sign-in command from `check_cli_setup` |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
-| Other | `call_tool` (runs a held-back tool `search_tools` found, by name, with its arguments; every check a direct call gets applies) | Free | Always |
+| Other | `call_tool` runs a tool named beside the request or found by `search_tools`. Pass its name and arguments. The same checks apply as for a direct call. | Free | Always |
 | Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | Other | `update_plan` (the step list the app shows over a multi-step task) | Free | In the Agent UI and the TUI (`--stdio`) |

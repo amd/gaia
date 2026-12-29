@@ -13,6 +13,7 @@ from gaia.config import GaiaConfig
 from gaia.installer.init_command import ChatModelChoice, InitCommand
 from gaia.installer.model_choice import VISION_ONLY_MODELS
 from gaia.llm import lemonade_client as lc
+from gaia.llm.context_choice import save_context_size
 from gaia.llm.lemonade_manager import LemonadeManager
 from tests.fixtures.fake_lemonade import FakeLemonade
 
@@ -20,6 +21,7 @@ from tests.fixtures.fake_lemonade import FakeLemonade
 pytestmark = pytest.mark.allow_network
 
 TEXT_MODEL = "gpt-oss-120b-mxfp-GGUF"
+SMALL_MODEL = "Qwen3-0.6B-GGUF"
 
 
 @pytest.fixture
@@ -85,6 +87,7 @@ def users_server(monkeypatch, tmp_path):
         lc.DEFAULT_MODEL_NAME,
         lc.DEFAULT_EMBEDDING_MODEL,
         TEXT_MODEL,
+        SMALL_MODEL,
         VISION_ONLY_MODELS[0],
     ]
     LemonadeManager.reset()
@@ -96,6 +99,77 @@ def users_server(monkeypatch, tmp_path):
             yield server
     finally:
         LemonadeManager.reset()
+
+
+def test_setup_gives_a_cold_model_enough_room_for_shared_chat(
+    users_server, monkeypatch
+):
+    """Qwen's automatic 4K window is too small for the first native chat."""
+    monkeypatch.delenv("GAIA_CTX_SIZE")
+    GaiaConfig.save_keys({"default_model": SMALL_MODEL})
+    cmd = InitCommand(profile="chat", yes=True)
+    assert cmd._verify_setup()
+    assert users_server.loads.count(SMALL_MODEL) == 1
+    assert users_server.chats[-1] == SMALL_MODEL
+    assert lc.LemonadeClient().users_server_window(SMALL_MODEL) == 8192
+
+
+@pytest.mark.parametrize("pin", ["environment", "settings"])
+def test_setup_respects_an_explicit_small_window(
+    users_server, monkeypatch, pin, capsys
+):
+    monkeypatch.delenv("GAIA_CTX_SIZE")
+    GaiaConfig.save_keys({"default_model": SMALL_MODEL})
+    if pin == "environment":
+        monkeypatch.setenv("GAIA_CTX_SIZE", "4096")
+    else:
+        save_context_size(SMALL_MODEL, 4096, capacity=None)
+
+    cmd = InitCommand(profile="chat", yes=True)
+    assert not cmd._verify_setup()
+    assert users_server.loads.count(SMALL_MODEL) == 1
+    assert SMALL_MODEL not in users_server.chats
+    assert lc.LemonadeClient().users_server_window(SMALL_MODEL) == 4096
+    assert "8192 tokens per request" in " ".join(capsys.readouterr().out.split())
+
+
+def test_setup_restores_a_small_window_after_eviction(
+    users_server, monkeypatch, capsys
+):
+    monkeypatch.delenv("GAIA_CTX_SIZE")
+    client = lc.LemonadeClient()
+    client.load_model(SMALL_MODEL, ctx_size=4096, prompt=False)
+    cmd = InitCommand(profile="gaia", yes=True)
+    cmd._chat_choice = ChatModelChoice(SMALL_MODEL, user_set=False, skipped=[])
+
+    assert not cmd._verify_setup()
+    assert lc.DEFAULT_MODEL_NAME in users_server.chats
+    assert users_server.loads.count(SMALL_MODEL) == 2
+    assert SMALL_MODEL not in users_server.chats
+    assert client.users_server_window(SMALL_MODEL) == 4096
+    assert "8192 tokens per request" in " ".join(capsys.readouterr().out.split())
+
+
+def test_setup_checks_each_parallel_slot(users_server, monkeypatch):
+    """A server can split the requested 8K between two concurrent chats."""
+    monkeypatch.delenv("GAIA_CTX_SIZE")
+    client = lc.LemonadeClient()
+    health = client.health_check
+
+    def split_window(*args, **kwargs):
+        result = health(*args, **kwargs)
+        for model in result.get("all_models_loaded", []):
+            model["parallel"] = {"requests": 2, "context_tokens": 4096}
+        return result
+
+    monkeypatch.setattr(client, "health_check", split_window)
+    cmd = InitCommand(profile="chat", yes=True)
+    ok, error = cmd._test_model_inference(client, SMALL_MODEL)
+    assert not ok
+    assert "4096 tokens per request" in error
+    assert lc.LemonadeClient().users_server_window(SMALL_MODEL) == 8192
+    assert users_server.loads == [SMALL_MODEL]
+    assert SMALL_MODEL not in users_server.chats
 
 
 def test_setup_loads_the_picked_model_once_on_an_idle_users_server(users_server):

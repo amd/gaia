@@ -568,6 +568,8 @@
 
 /* ── Ready summary ─────────────────────────────────────────────── */
 /* One label column for every row, so the values line up. */
+.setup-model-details summary { color: var(--text-secondary); font-size: var(--fs-label); cursor: pointer; padding-block: 8px; }
+.setup-model-details summary:hover { color: var(--text-primary); }
 .setup-summary-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; font-size: 13px; }
 .setup-summary-list > div { display: contents; }
 .setup-summary-list dt { color: var(--text-secondary); }
@@ -644,7 +646,16 @@
     .mc-summary-stats { flex-direction: column; gap: 2px; }
     .setup-nav > button, .setup-present .setup-row > button:not(.link-btn) { flex: 1 1 0; }
     .setup-banner .setup-row > button { flex: 1 1 auto; }
-    .confirm-actions > button { flex: 1 1 100%; }
+    /* The translated action and its English gloss may need two lines. */
+    .confirm-actions > button {
+        flex: 1 1 100%;
+        min-inline-size: 0;
+        min-height: 32px;
+        height: auto;
+        padding-block: 6px;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
     .mc-default .mc-select { flex: 1 1 100%; }
     .setup-summary-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
     .setup-summary-list dd { margin-block-end: 6px; }
@@ -688,7 +699,6 @@
 }
 .setup-checks-toggle > svg:last-child { color: var(--text-secondary); transition: transform var(--duration-fast) var(--ease); }
 .setup-checks-toggle > svg.is-open { transform: rotate(90deg); }
-[dir="rtl"] .setup-checks-toggle > svg:last-child:not(.is-open) { transform: scaleX(-1); }
 .setup-checks-done.setup-card { padding: 0; background: none; }
 .setup-checks-done .setup-rows { margin-block-start: 4px; }
 

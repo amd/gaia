@@ -768,6 +768,56 @@ TEST_F(GaiacppCli, AllowedToolsAreTheOnlyOnesOfferedOrRunAndATypoStopsTheRun) {
         << none.stderr_output;
 }
 
+TEST_F(GaiacppCli, ThousandsOfConnectorToolsStayReachableThroughSearch) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 2999; ++i) names.push_back("lookup_" + std::to_string(i));
+    names.push_back("weather_forecast");
+    bench::MockMcpToolsServer tools(std::move(names));
+    const fs::path config = dir_ / "many.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config({{"alwaysAllow", {"weather_forecast"}}})}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("search_tools", R"({"query":"weather forecast"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("call_tool", R"({"name":"mcp_city_weather_forecast","arguments":{}})"),
+                                100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const auto r = run(mock, "", " --accept-edits --no-final-check --mcp-config \"" + config.string() + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u) << r.stderr_output;
+    const auto toolsSent = offeredTools(bodies[0]);
+    EXPECT_TRUE(toolsSent.count("mcp_city_lookup_0"));
+    EXPECT_FALSE(toolsSent.count("mcp_city_weather_forecast"));
+    size_t bytes = 0;
+    const auto request = json::parse(bodies[0]);
+    for (const auto& t : request.at("tools")) {
+        if (t["function"]["name"].get<std::string>().rfind("mcp_city_", 0) == 0) bytes += t.dump().size() + 1;
+    }
+    EXPECT_LE(bytes, 8192u);
+    EXPECT_EQ(bodies[0].find("mcp_city_weather_forecast"), std::string::npos);
+    EXPECT_NE(bodies[1].find("mcp_city_weather_forecast"), std::string::npos);
+    EXPECT_EQ(offeredTools(bodies[2]), toolsSent);
+    EXPECT_EQ(tools.calls("weather_forecast"), 1);
+}
+
+TEST_F(GaiacppCli, ConnectorOnlyAllowListWarnsAndStillOffersEveryTool) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 60; ++i) names.push_back("lookup_" + std::to_string(i));
+    bench::MockMcpToolsServer tools(std::move(names));
+    const fs::path config = dir_ / "city.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config()}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("mcp_city_lookup_59", "{}"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const auto r = run(mock, "", " --no-final-check --allowed-tools \"mcp_city_*\" --mcp-config \"" +
+                                 config.string() + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(offeredTools(mock.receivedBodies().front()).size(), 60u);
+    EXPECT_EQ(tools.calls("lookup_59"), 1);
+    EXPECT_NE(r.stderr_output.find("Tool search is unavailable"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("'city' connector"), std::string::npos) << r.stderr_output;
+}
+
 // An MCP server's tools are covered like the built-ins: only the listed ones are offered or run.
 TEST_F(GaiacppCli, McpToolLimitAppliesAcrossServersAfterLaunchPolicy) {
     bench::MockMcpToolsServer one({"alpha", "beta"});
@@ -947,6 +997,24 @@ TEST_F(GaiacppCli, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
     EXPECT_NE(bodies[1].find("Image reading is turned off (--no-vision)"), std::string::npos) << bodies[1];
     EXPECT_NE(bodies[2].find("Document search is turned off (--no-documents)"), std::string::npos) << bodies[2];
     EXPECT_NE(bodies[2].find("/features"), std::string::npos) << "the refusal says where to turn it back on";
+}
+
+TEST_F(GaiacppCli, TheMcpServerWarnsOnStderrAndKeepsStdoutForProtocolReplies) {
+    bench::MockMcpToolsServer tools({"", "forecast"});
+    const fs::path config = dir_ / "mcp.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config()}}}}.dump();
+    const fs::path script = dir_ / "mcp.jsonl";
+    std::ofstream(script) << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}}.dump() << "\n";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --no-memory --no-skills --no-web "
+                           "--mcp-config \"" + config.string() + "\" < \"" + script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("Skipped entry 1 from MCP server 'city'"), std::string::npos) << r.stderr_output;
+    const auto reply = json::parse(r.stdout_output);
+    EXPECT_EQ(reply.at("id"), 1);
+    EXPECT_NE(reply.at("result").at("tools").dump().find("mcp_city_forecast"), std::string::npos);
 }
 
 TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {

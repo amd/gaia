@@ -747,6 +747,30 @@ def test_a_grandchild_holding_the_output_cannot_stall_the_timeout(
     assert not any(_alive(p) for p in stub())
 
 
+def test_attempt_explains_an_older_engine(monkeypatch, native_engine, tmp_path):
+    from gaia.daemon.sidecars import fetch
+
+    # A smaller hardware profile probes the engine separately at launch.
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "64")
+    checked = []
+
+    def flags(binary):
+        checked.append(binary)
+        return {"--model"}
+
+    def rejected(argv, **kwargs):
+        assert "--deny-gated" in argv
+        return attempts._Done(2, "", "unknown option --deny-gated")
+
+    monkeypatch.setattr(fetch, "native_flagship_flags", flags)
+    monkeypatch.setattr(attempts, "_run", rejected)
+    record = attempts._run_attempt("hello", tmp_path, ["--deny-gated"])
+    assert record["is_error"] and "exit 2" in record["error"]
+    assert "unknown option --deny-gated" in record["error"]
+    assert "gaia agent-program download" in record["error"]
+    assert checked == [native_engine]
+
+
 def test_an_attempt_that_exits_returns_though_its_grandchild_holds_the_output(
     tmp_path, stub, monkeypatch, private_temp
 ):

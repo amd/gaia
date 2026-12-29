@@ -62,6 +62,13 @@ class QueryRequest(models.QueryRequest):
         le=2147483647,
         description="Model context window for this turn, in tokens.",
     )
+    browser_pane_file: Optional[str] = Field(
+        default=None,
+        description=(
+            "Absolute path of the browser-pane discovery file of the GAIA desktop "
+            "window this turn came from. Needs the browser_pane_file capability."
+        ),
+    )
     allowed_tools: Optional[List[str]] = Field(
         default=None,
         min_length=1,
@@ -111,6 +118,7 @@ class Capabilities(models._Strict):
     turns_complete: bool
     end_session: bool
     unlisted_documents: bool = False
+    browser_pane_file: bool = False
 
 
 class HarnessSettings(models._Strict):

@@ -93,6 +93,12 @@ TEST(AutomationTimingTest, ParseWhenRelativeClockAndIso) {
     EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("at 12:15am", now), localEpoch(2026, 11, 7, 0, 15));
     EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("2026-12-01T09:00", now), localEpoch(2026, 12, 1, 9, 0));
 
+    EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("6am tomorrow", now), localEpoch(2026, 11, 7, 6, 0));
+    EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("at 17:30 today", now), localEpoch(2026, 11, 6, 17, 30));
+    EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("2026-12-27T06:00:00-0800", now),
+                     AutomationStore::parseWhen("2026-12-27T06:00:00-08:00", now));
+
+    EXPECT_THROW(AutomationStore::parseWhen("tomorrow", now), std::invalid_argument);
     EXPECT_THROW(AutomationStore::parseWhen("today 9am", now), std::invalid_argument);
     EXPECT_THROW(AutomationStore::parseWhen("yesterday", now), std::invalid_argument);
     EXPECT_THROW(AutomationStore::parseWhen("25:00", now), std::invalid_argument);
@@ -135,6 +141,36 @@ TEST(AutomationStoreTest, ValidateCheckCommands) {
     EXPECT_THROW(AutomationStore::validateCheckCommand("gh pr view 12 --repo amd/gaia; echo pwn"),
                  std::invalid_argument);
     EXPECT_THROW(AutomationStore::validateCheckCommand("gh pr view 12 --repo amd/gaia | cat"), std::invalid_argument);
+}
+
+TEST(AutomationStoreTest, PreviewingATriggerNeverRunsItsCheck) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    int checks = 0;
+    store.setCheckRunner([&](const std::string&, const std::vector<std::string>&) -> AutomationStore::CheckResult {
+        ++checks;
+        return {true, "baseline"};
+    });
+    ToolRegistry reg;
+    store.registerTools(reg);
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        EXPECT_EQ(checks, 0);
+        return ++cards == 1 ? ToolConfirmResult::DENY : ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json args = {{"name", "Main CI"}, {"every", "15m"}, {"prompt", "Summarize failures"},
+                       {"check", "gaia automation ci-status --repo amd/gaia --branch main"}};
+    const json denied = reg.executeTool("create_automation", args);
+    ASSERT_EQ(denied.value("status", ""), "denied") << denied;
+    EXPECT_EQ(cards, 1);
+    EXPECT_EQ(checks, 0);
+    EXPECT_TRUE(store.list().empty());
+
+    reg.forgetDeclinedCalls();  // A different chat asks for the same trigger.
+    const json allowed = reg.executeTool("create_automation", args);
+    ASSERT_EQ(allowed.value("status", ""), "success") << allowed;
+    EXPECT_EQ(cards, 2);
+    EXPECT_EQ(checks, 1);
 }
 
 TEST(AutomationStoreTest, TriggerTrialCheckRecordsBaselineAndFailsLoudly) {
@@ -364,6 +400,24 @@ TEST(AutomationStoreTest, InvalidInputsAndCorruptFileFailLoudly) {
     bad.say.clear();
     EXPECT_THROW(store.create(bad, now), std::invalid_argument);  // empty prompt on repeating
 
+    // Direct callers do not go through the tool's pre-approval checks.
+    bad.every.clear();
+    bad.at = "10m";
+    bad.say = "Stretch";
+    bad.quiet = "22:00-07:00";
+    EXPECT_THROW(store.create(bad, now), std::invalid_argument);
+    bad.quiet.clear();
+    bad.days = "mon-fri";
+    EXPECT_THROW(store.create(bad, now), std::invalid_argument);
+    bad.days.clear();
+    AutomationStore::EditRequest edit;
+    edit.ref = store.create(bad, now).id;
+    edit.quiet = "22:00-07:00";
+    EXPECT_THROW(store.edit(edit, now), std::invalid_argument);
+    edit.quiet.reset();
+    edit.days = "mon-fri";
+    EXPECT_THROW(store.edit(edit, now), std::invalid_argument);
+
     // Corrupt file on disk must fail loudly and NOT be silently wiped.
     fs::create_directories(storePath.parent_path());
     {
@@ -481,6 +535,102 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     fs::create_directories(dir.path / "discord");
     std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
     EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), "");
+}
+
+// The calls a small model really sent for "Remind me to water the garden at 6".
+TEST(AutomationStoreTest, AReminderIsSavedAsAskedOrRefusedWithTheOneThingToChange) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    ToolRegistry reg;
+    store.registerTools(reg);
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; });
+    const json base = {{"at", "06:00"}, {"name", "water the garden"}};
+    const auto create = [&](json more) {
+        more.update(base);
+        return reg.executeTool("create_automation", more);
+    };
+    for (const json& more : {json{{"text", "Water the garden"}}, json{{"text", "Water the garden"}, {"say", true}},
+                             json{{"text", "Water the garden"}, {"say", "speak"}}}) {
+        const json r = create(more);
+        EXPECT_EQ(r.value("status", ""), "error") << r;
+        EXPECT_NE(r.value("error", "").find("there is no 'text'. The message the user will read goes in 'say'"),
+                  std::string::npos) << r;
+    }
+    EXPECT_EQ(cards, 0) << "nobody is asked about a call that can't be right";
+    const json silent = create(json::object());
+    EXPECT_NE(silent.value("error", "").find("put what the user will read in 'say'"), std::string::npos) << silent;
+    const json noTime = reg.executeTool("create_automation", json{{"name", "Stretch"}, {"say", "Stand up"}});
+    EXPECT_NE(noTime.value("error", "").find("Say when"), std::string::npos) << noTime;
+    const json tooOften = create({{"every", "2m"}, {"prompt", "Stand up"}});
+    EXPECT_NE(tooOften.value("error", "").find("5 minutes"), std::string::npos) << tooOften;
+    const json oneOff = create({{"prompt", "Stretch"}, {"days", "mon-fri"}});
+    EXPECT_NE(oneOff.value("error", "").find("add every='1d'"), std::string::npos) << oneOff;
+    const json quiet = create({{"say", "Stretch"}, {"quiet", "22:00-07:00"}});
+    EXPECT_NE(quiet.value("error", "").find("'quiet'"), std::string::npos) << quiet;
+    EXPECT_NE(quiet.value("error", "").find("'every'"), std::string::npos) << quiet;
+    EXPECT_EQ(cards, 0) << "do not ask to create a reminder that cannot keep these settings";
+    EXPECT_TRUE(store.list().empty());
+
+    const json saved = create({{"say", "Water the garden"}});
+    ASSERT_EQ(saved.value("status", ""), "success") << saved;
+    EXPECT_EQ(cards, 1);
+    EXPECT_NE(saved.value("message", "").find("It will say: \"Water the garden\"."), std::string::npos) << saved;
+    EXPECT_NE(saved.value("message", "").find("06:00"), std::string::npos) << saved;
+
+    const auto before = store.list().at(0);
+    const int beforeCards = cards;
+    const auto edit = [&](json changes) {
+        changes["ref"] = before.id;
+        changes["at"] = "90m";
+        return reg.executeTool("edit_automation", changes);
+    };
+    const json wrong = edit({{"text", "Water the roses"}});
+    EXPECT_NE(wrong.value("error", "").find("there is no 'text'. The message the user will read goes in 'say'"),
+              std::string::npos) << wrong;
+    const json extra = edit({{"say", "Water the roses"}, {"colour", "red"}});
+    EXPECT_NE(extra.value("error", "").find("there is no 'colour'"), std::string::npos) << extra;
+    for (const char* tool : {"pause_automation", "resume_automation"}) {
+        const json bad = reg.executeTool(tool, json{{"ref", before.id}, {"until", "tomorrow"}});
+        EXPECT_NE(bad.value("error", "").find("there is no 'until'. Pass only 'ref'."), std::string::npos) << bad;
+    }
+    EXPECT_EQ(cards, beforeCards) << "an unknown field must fail before approval";
+
+    const json repeatOnly = {{"quiet", "22:00-07:00"}, {"days", "mon-fri"}};
+    for (const auto& [field, value] : repeatOnly.items()) {
+        const json bad = edit({{field, value}});
+        EXPECT_NE(bad.value("error", "").find(field), std::string::npos) << bad;
+        EXPECT_NE(bad.value("error", "").find("'every'"), std::string::npos) << bad;
+        EXPECT_EQ(cards, beforeCards) << "do not ask to apply " << field << " to a one-time reminder";
+    }
+    const auto unchanged = store.list().at(0);
+    EXPECT_EQ(unchanged.say, before.say);
+    EXPECT_DOUBLE_EQ(unchanged.nextAt, before.nextAt);
+    const json changed = edit({{"say", "Water the roses"}});
+    ASSERT_EQ(changed.value("status", ""), "success") << changed;
+    EXPECT_EQ(cards, beforeCards + 1);
+    EXPECT_EQ(store.list().at(0).say, "Water the roses");
+}
+
+TEST(AutomationStoreTest, ARepeatCanSetAndClearQuietHoursAndDaysWithApproval) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    ToolRegistry reg;
+    store.registerTools(reg);
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; });
+    const json repeat = reg.executeTool("create_automation", json{{"name", "Forecast"}, {"every", "1d"},
+                                                                  {"prompt", "Weather?"}, {"quiet", "22:00-07:00"},
+                                                                  {"days", "mon-fri"}});
+    ASSERT_EQ(repeat.value("status", ""), "success") << repeat;
+    EXPECT_EQ(cards, 1);
+    EXPECT_EQ(store.list().at(0).quiet, "22:00-07:00");
+    EXPECT_EQ(store.list().at(0).days, AutomationStore::parseDays("mon-fri"));
+    const json clear = reg.executeTool("edit_automation", json{{"ref", "Forecast"}, {"quiet", ""}, {"days", ""}});
+    ASSERT_EQ(clear.value("status", ""), "success") << clear;
+    EXPECT_EQ(cards, 2);
+    EXPECT_EQ(store.list().at(0).quiet, "");
+    EXPECT_EQ(store.list().at(0).days, "");
 }
 
 // An app that drives gaiacpp in its own data folder has no GAIA app to show a reminder.

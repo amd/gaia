@@ -756,6 +756,74 @@ bool renamedHere(const std::string& tool) {
 }
 }  // namespace
 
+std::vector<ToolParameter> declaredParameters(const SkillTool& tool) {
+    static const std::map<std::string, ToolParamType> kTypes = {
+        {"string", ToolParamType::STRING}, {"integer", ToolParamType::INTEGER}, {"number", ToolParamType::NUMBER},
+        {"boolean", ToolParamType::BOOLEAN}, {"array", ToolParamType::ARRAY}, {"object", ToolParamType::OBJECT}};
+    std::vector<ToolParameter> out;
+    for (const auto& [param, spec] : tool.parameters.items()) {
+        // A skill author wrote these, so any field may be missing or of another type.
+        const SkillJson& field = spec;
+        const auto text = [&field](const char* key) {
+            return field.contains(key) && field[key].is_string() ? field[key].get<std::string>() : std::string();
+        };
+        const auto type = kTypes.find(text("type"));
+        out.push_back({param, type == kTypes.end() ? ToolParamType::UNKNOWN : type->second,
+                       field.contains("required") && field["required"] == true, text("description")});
+    }
+    return out;
+}
+
+bool SkillLibrary::runsToolsOf(const Skill& skill) const {
+    return !skill.isInstructionOnly() && (skill.root == "user" || skill.root == "agent-bundled") && !skill.readOnly &&
+           registry_ && registry_->isEnabled("run_skill_tool");
+}
+
+std::vector<std::pair<std::string, SkillTool>> SkillLibrary::openTools() const {
+    if (toolRunnerCheck_ && !toolRunnerCheck_()) return {};
+    return toolsOfOpenSkills();
+}
+
+bool SkillLibrary::useCallToolForSkills() const {
+    return !registry_->isListed("run_skill_tool") && registry_->isEnabled("call_tool");
+}
+
+std::vector<std::pair<std::string, SkillTool>> SkillLibrary::toolsOfOpenSkills() const {
+    std::vector<std::pair<std::string, SkillTool>> out;
+    const auto open = loadedDirectories();
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& [name, skill] : skills_) {
+        if (!runsToolsOf(skill) || std::find(open.begin(), open.end(), skill.directory()) == open.end()) continue;
+        for (const auto& tool : skill.gaia.tools) out.emplace_back(name, tool);
+    }
+    return out;
+}
+
+std::string SkillLibrary::skillToolHint(const std::string& name) const {
+    if (toolRunnerCheck_ && !toolRunnerCheck_()) return "";
+    const auto open = loadedDirectories();  // the list run_skill_tool checks
+    std::string hint;
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& [skillName, skill] : skills_) {
+        if (std::find(open.begin(), open.end(), skill.directory()) == open.end() || !runsToolsOf(skill)) continue;
+        for (const auto& tool : skill.gaia.tools) {
+            if (name != tool.name && name != skillName + "/" + tool.name) continue;
+            // Several open skills can declare the same bare name. Never pick one by map order.
+            if (!hint.empty()) return "";
+            std::string parameters;
+            for (const auto& [parameter, spec] : tool.parameters.items()) {
+                const bool required = spec.is_object() && spec.contains("required") && spec["required"] == true;
+                parameters += (parameters.empty() ? "" : ", ") + (required ? parameter : "[" + parameter + "]");
+            }
+            hint = "It belongs to the " + skillName + " skill: ";
+            hint += useCallToolForSkills() ? "call_tool: name=" + skillName + "/" + tool.name
+                                           : "call run_skill_tool with skill=" + skillName + ", tool=" + tool.name;
+            hint += ", arguments={" + parameters + "}.";
+        }
+    }
+    return hint;
+}
+
 std::string SkillLibrary::toolsNotice(const Skill& skill) const {
     std::string names;
     std::set<std::string> builtIn;
@@ -769,11 +837,20 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
         }
     }
     std::string notice = skill.missingToolsNotice(builtIn);
-    if (!skill.isInstructionOnly() && (skill.root == "user" || skill.root == "agent-bundled") && !skill.readOnly &&
-        registry_ && registry_->isEnabled("run_skill_tool")) {
-        notice = "For this skill's Python tools call run_skill_tool with skill=" + skill.name +
-                 ", tool=<bare name>, arguments=<object>. GAIA asks the user when a call needs it. "
-                 "If refused, do not run tools.py yourself. Declared tools:";
+    const bool hasRunner = runsToolsOf(skill);
+    if (hasRunner && toolRunnerCheck_ && !toolRunnerCheck_()) {
+        notice = "Internet access is off for this chat. This skill's Python tools are unavailable while it is off. "
+                 "Do not run tools.py yourself. Use the rest of the instructions with the tools you have.";
+    } else if (hasRunner) {
+        if (useCallToolForSkills()) {
+            notice = "This skill's Python tools are not in your tool list. Run one with call_tool: name=" +
+                     skill.name + "/<tool>, arguments=<that tool's own arguments>.";
+        } else {
+            notice = "For this skill's Python tools call run_skill_tool with skill=" + skill.name +
+                     ", tool=<bare name>, arguments=<object>.";
+        }
+        notice += " GAIA asks the user when a call needs it. "
+                  "If refused, do not run tools.py yourself. Declared tools:";
         for (const auto& tool : skill.gaia.tools) notice += "\n" + tool.toJson().dump();
     }
     if (names.empty()) return notice;
@@ -810,6 +887,68 @@ std::string SkillLibrary::cannotOffer(const Skill& skill) const {
     return "it needs " + names + ", and this agent has none of them";
 }
 
+std::string SkillLibrary::instructionsFor(const Skill& skill, const std::string& body) const {
+    std::string notice = toolsNotice(skill);
+    const auto available = [this](const std::string& name, bool listed) {
+        const auto* tool = registry_ ? registry_->findTool(name) : nullptr;
+        return tool && tool->listed == listed && tool->enabled && tool->policy != ToolPolicy::DENY &&
+               !registry_->isWithheld(name);
+    };
+    if (available("call_tool", true) && available("search_tools", true)) {
+        std::set<std::string> held;
+        const auto consider = [&](const std::string& name) {
+            if (available(name, false)) held.insert(name);
+        };
+        for (const auto& name : skill.gaia.toolsRequired) consider(name);
+        for (const auto& tool : skill.gaia.tools) consider(tool.name);
+
+        // A skill can mention an optional tool without requiring it on every agent.
+        // Scan once for exact names. Common words like "remember" need backticks.
+        const auto identifier = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; };
+        for (size_t i = 0; i < body.size();) {
+            if (!identifier(body[i])) {
+                ++i;
+                continue;
+            }
+            const size_t start = i;
+            while (i < body.size() && identifier(body[i])) ++i;
+            const std::string word = body.substr(start, i - start);
+            const bool quoted = start > 0 && body[start - 1] == '`' && i < body.size() && body[i] == '`';
+            if (quoted || word.find('_') != std::string::npos) consider(word);
+        }
+        if (!held.empty()) {
+            // A partial argument list can hide a required field. Leave the whole schema to search_tools.
+            constexpr size_t kArgumentBytesPerTool = 96;
+            constexpr size_t kArgumentBytesPerSkill = 256;
+            const auto argumentsFor = [&](const ToolInfo& tool, size_t room) -> std::string {
+                std::string args;
+                for (const auto& p : tool.parameters) {
+                    if (p.type == ToolParamType::UNKNOWN || p.name.empty() || p.name.size() > room ||
+                        !std::all_of(p.name.begin(), p.name.end(), identifier)) return {};
+                    args += (args.empty() ? "(" : ", ") + p.name + (p.required ? "" : "?");
+                    if (args.size() >= room) return {};
+                }
+                return args.empty() ? "" : args + ")";
+            };
+            size_t room = kArgumentBytesPerSkill;
+            std::vector<std::string> names(held.begin(), held.end());
+            for (auto& name : names) {
+                const auto args = argumentsFor(*registry_->findTool(name), (std::min)(room, kArgumentBytesPerTool));
+                name += args;
+                room -= args.size();
+            }
+            if (!notice.empty()) notice += "\n\n";
+            notice += "Additional tools available through call_tool include ";
+            const auto calls = detail::join(names, ", ");
+            notice += calls;
+            if (calls.find('?') != std::string::npos) notice += ". A ? marks an optional argument";
+            notice += ". When a step calls for one, use call_tool(name, arguments). Check parameters with search_tools "
+                      "as needed. Respect any instructions to avoid a tool. Normal approvals still apply.";
+        }
+    }
+    return notice.empty() ? body : notice + "\n\n" + body;
+}
+
 std::string SkillLibrary::renderPrompt() const {
     return renderPromptWithStatus(nullptr);
 }
@@ -831,7 +970,7 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
     }
     for (const auto& [name, skill] : loaded_) {
         const bool active = !deferred_.count(name);
-        const auto body = active ? learnedBody(skill, nullptr) : std::string{};
+        const auto body = active ? instructionsFor(skill, learnedBody(skill, nullptr)) : std::string{};
         if (status) {
             (*status)["loaded"].push_back({{"name", name}, {"description", skill.description},
                                           {"security_tier", skill.securityTier()},
@@ -844,8 +983,6 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
-        const std::string notice = toolsNotice(skill);
-        if (!notice.empty()) out << notice << "\n\n";
         out << body << "\n";
     }
     if (status) {
@@ -1414,6 +1551,19 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
     registry_ = &registry;
+    registry.setSkillTools([this](const std::string& name) {
+        const std::string wanted = detail::lowerAscii(name);
+        std::vector<SkillToolRef> found;
+        // Keep the canonical name so the settings check explains why a call was refused.
+        for (const auto& [skill, tool] : toolsOfOpenSkills()) {
+            const bool bare = skills_.at(skill).root == "agent-bundled" && wanted == detail::lowerAscii(tool.name);
+            if (bare || wanted == detail::lowerAscii(skill + "/" + tool.name)) {
+                found.push_back({skill, tool.name, declaredParameters(tool)});
+            }
+        }
+        return found;
+    });
+    registry.setMissingToolHint([this](const std::string& name) { return skillToolHint(name); });
     ToolInfo list;
     list.name = "list_skills";
     list.description =
@@ -1504,12 +1654,11 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             deferred_.erase(name);
         }
         // Ahead of the instructions, so "call X first" is not read as an order to follow.
-        const std::string notice = toolsNotice(s);
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},
                     {"tier", tier},
-                    {"instructions", notice.empty() ? s.body : notice + "\n\n" + s.body}};
+                    {"instructions", instructionsFor(s, s.body)}};
         if (learned) out["learned_changes"] = learned;
         return out;
     };
@@ -1891,11 +2040,14 @@ bool SkillLibrary::loadMatched(const std::string& name, int contextSize, bool fu
     const auto& skill = *candidate;
     const auto programs = grantedPrograms(skill);
     const int budget = std::clamp(contextSize / 20, 1000, 6000);
-    const auto cost = estimateTokens(learnedBody(skill, nullptr));
+    const auto promptCost = [this](const Skill& s) {
+        return estimateTokens(instructionsFor(s, learnedBody(s, nullptr)));
+    };
+    const auto cost = promptCost(skill);
     std::lock_guard<std::mutex> lock(loadedMutex_);
     if (unloaded_.count(name) || loaded_.count(name) || opened_.count(skill.directory())) return false;
     size_t used = 0;
-    for (const auto& [other, current] : loaded_) used += estimateTokens(learnedBody(current, nullptr));
+    for (const auto& [other, current] : loaded_) used += promptCost(current);
     if (used + cost > static_cast<size_t>(budget)) {
         std::cerr << "gaia: leaving " << name << " as a suggestion: " << cost << " tokens, " << used
                   << " in use, skill budget " << budget << " of " << contextSize << ".\n";

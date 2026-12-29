@@ -35,7 +35,6 @@ def installed(sha="old"):
 def hub(monkeypatch):
     """A final-release hub that publishes `new`, with `old` installed."""
     monkeypatch.setattr(prerelease, "flagship_source", lambda *a, **k: None)
-    monkeypatch.setattr(InitCommand, "_is_hub_agent_available", lambda *a: True)
     monkeypatch.setattr(hub_installer, "read_sentinel", lambda *a: installed())
     monkeypatch.setattr(
         hub_installer, "published_artifact_sha256", lambda *a, **k: "new"
@@ -145,18 +144,27 @@ def test_an_offline_release_candidate_keeps_the_installed_agent(hub, monkeypatch
     hub.assert_not_called()
 
 
-def test_an_offline_release_candidate_without_a_launcher_allows_native_chat(
-    hub, monkeypatch
+def test_launcher_removed_during_offline_refresh_is_not_reported_kept(
+    hub, monkeypatch, capsys
 ):
     import requests
 
-    monkeypatch.setattr(InitCommand, "_is_hub_agent_available", lambda *a: False)
+    # The launcher exists when refresh starts but disappears during lookup.
+    sentinel = MagicMock(side_effect=[installed(), None])
+    monkeypatch.setattr(hub_installer, "read_sentinel", sentinel)
     monkeypatch.setattr(
         prerelease,
         "flagship_source",
         _offline_candidate(requests.Timeout("slow")),
     )
-    assert run_agent_refresh() == init_command.AGENT_KEPT_EXIT
+    warn = MagicMock()
+    monkeypatch.setattr(InitCommand, "_print_warning", warn)
+
+    assert run_cli(monkeypatch, "--agent-only") == init_command.AGENT_KEPT_EXIT
+    assert "could not read the release" in capsys.readouterr().err
+    assert sentinel.call_count == 2
+    warn.assert_not_called()
+    hub.assert_not_called()
 
 
 def test_a_missing_release_candidate_launcher_is_retryable(hub, monkeypatch):

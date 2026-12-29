@@ -7199,6 +7199,8 @@ namespace {
 class RepeatAgent : public Agent {
 public:
     using Agent::Agent;
+    std::vector<json> scriptedCommands;
+    size_t nextCommand = 0;
     std::vector<std::string> executed;  // "name args" of every call that ran
     std::string cwd = "/work";
 
@@ -7243,11 +7245,19 @@ protected:
         sh.policy = ToolPolicy::CONFIRM;
         sh.needsConfirm = [](const json& args) {
             const std::string c = args.value("command", "");
-            return !(c == "ls" || c.rfind("cd ", 0) == 0);
+            return !(c == "ls" || c.rfind("cd ", 0) == 0 || c.rfind("python ", 0) == 0);
         };
         sh.callback = [this, ran](const json& args) -> json {
             ran("bash_execute", args);
             const std::string c = args.value("command", "");
+            if (nextCommand < scriptedCommands.size()) return scriptedCommands[nextCommand++];
+            if (c.rfind("python ", 0) == 0) {  // "python <line> <error>"
+                const size_t at = c.find(' ', 7);
+                return json{{"stdout", ""},
+                            {"stderr", "Traceback (most recent call last):\n  File \"<stdin>\", line " + c.substr(7, at - 7) + "\n" + c.substr(at + 1) + "\n"},
+                            {"exit_code", 1},
+                            {"cwd", cwd}};
+            }
             if (c.rfind("cd ", 0) == 0) cwd = c.substr(3) == ".." ? "/work" : "/work/" + c.substr(3);
             return json{{"stdout", c == "ls" ? "a.txt" : ""}, {"exit_code", 0}, {"cwd", cwd}};
         };
@@ -7328,6 +7338,117 @@ TEST(RepeatedReads, AnIdenticalReadIsNotRunAgainAndAThirdEndsTheTurn) {
     const json messages = json::parse(mock.receivedBodies().back())["messages"];
     expectToolCallsPaired(messages);
     EXPECT_NE(messages.back()["content"].get<std::string>().find("[Stopped: repeated tool calls]"), std::string::npos);
+}
+
+TEST(RepeatedFailures, TheSameErrorFromDifferentCommandsTellsTheModelToChangeApproach) {
+    bench::MockLlmServer mock;
+    const auto run = [&](const std::string& command) {
+        mock.pushResponse(call("c" + command, "bash_execute", json{{"command", command}}.dump()));
+    };
+    for (int line = 51; line < 57; ++line) {
+        run("python " + std::to_string(line) + " KeyError: '2185'");
+        run("cd " + std::to_string(line));  // a step that works in between doesn't hide the repeat
+    }
+    mock.pushResponse(answer("I could not finish: the script fails on 2185."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 20;
+    RepeatAgent agent(cfg);
+    agent.initForTest();
+
+    agent.processQuery("match the invoices");
+    std::vector<std::string> told;
+    for (const auto& reply : toolReplies(mock)) told.push_back(reply.find("failed with this same error") == std::string::npos ? "" : reply);
+    ASSERT_EQ(told.size(), 12u);
+    for (size_t i = 0; i < told.size(); ++i) EXPECT_EQ(told[i].empty(), i != 4 && i != 10) << i << ": " << told[i];
+    EXPECT_NE(told[4].find("KeyError: '2185'"), std::string::npos) << told[4];
+    EXPECT_NE(told[4].find("[3 calls"), std::string::npos) << told[4];
+    EXPECT_NE(told[10].find("[6 calls"), std::string::npos) << told[10];
+}
+
+TEST(RepeatedFailures, DifferentErrorsAreOrdinaryDebugging) {
+    bench::MockLlmServer mock;
+    for (const char* error : {"KeyError: '2185'", "KeyError: '2186'", "NameError: name 'os' is not defined", "KeyError: '2187'"}) {
+        mock.pushResponse(call(error, "bash_execute", json{{"command", std::string("python 5 ") + error}}.dump()));
+    }
+    mock.pushResponse(answer("done"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 20;
+    RepeatAgent agent(cfg);
+    agent.initForTest();
+
+    agent.processQuery("match the invoices");
+    for (const auto& reply : toolReplies(mock)) EXPECT_EQ(reply.find("same error"), std::string::npos) << reply;
+}
+
+TEST(RepeatedFailures, ASharedSummaryDoesNotIdentifyTheError) {
+    const auto check = [](const std::vector<json>& results, std::vector<int> expected) {
+        bench::MockLlmServer mock;
+        for (size_t i = 0; i < results.size(); ++i) {
+            const auto n = std::to_string(i + 1);
+            mock.pushResponse(call("c" + n, "bash_execute", json{{"command", "python run" + n + ".py"}}.dump()));
+        }
+        mock.pushResponse(answer("done"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        RepeatAgent agent(cfg);
+        agent.scriptedCommands = results;
+        agent.initForTest();
+        agent.processQuery("check the build");
+        const auto replies = toolReplies(mock);
+        ASSERT_EQ(replies.size(), results.size());
+        std::vector<int> noted;
+        for (size_t i = 0; i < replies.size(); ++i) {
+            if (replies[i].find("same error") != std::string::npos) noted.push_back(static_cast<int>(i + 1));
+        }
+        EXPECT_EQ(noted, expected);
+    };
+    const auto fail = [](const std::string& message, int code = 1) {
+        return json{{"stdout", ""}, {"stderr", message}, {"exit_code", code}};
+    };
+    for (const auto& summary : {"FAILED (failures=1)", "1 failed, 3 passed in 0.43s", "make: *** [Makefile:12: app.o] Error 1"}) {
+        const auto a = fail(std::string("FAIL: test_a\n") + summary);
+        const auto b = fail(std::string("FAIL: test_b\n") + summary);
+        const auto c = fail(std::string("FAIL: test_c\n") + summary);
+        check({a, b, c}, {});
+        check({a, a, a}, {3});
+        check({fail(summary), fail(summary), fail(summary)}, {});
+    }
+    const auto assertion = [&](const std::string& expression) {
+        return fail("Traceback (most recent call last):\n  File \"check.py\", line 3, in <module>\n"
+                    "    assert " + expression + "\nAssertionError");
+    };
+    check({assertion("f(1) == 2"), assertion("f(2) == 4"), assertion("f(3) == 6")}, {});
+    check({assertion("f(1) == 2"), assertion("f(1) == 2"), assertion("f(1) == 2")}, {3});
+    const auto progress = fail("F...\n1 failed, 3 passed in 0.64s");
+    const auto totals = fail("Ran 1 test in 0.001s\n\nFAILED (failures=1)");
+    check({progress, progress, progress}, {});
+    check({totals, totals, totals}, {});
+    check({fail("FAIL: test_a\nRan 1 test in 0.1s\nFAILED (failures=1)"),
+           fail("FAIL: test_a\nRan 1 test in 0.2s\nFAILED (failures=1)"),
+           fail("FAIL: test_a\nRan 1 test in 0.3s\nFAILED (failures=1)")}, {3});
+    const auto bad = fail("missing invoice");
+    check({bad, bad, fail("different"), bad, bad}, {});
+    check({bad, bad, fail("", 0), bad, bad}, {});
+    check({bad, bad, fail("missing invoice", 2)}, {});
+    const std::string prefix(500, 'x');
+    check({fail(prefix + "A"), fail(prefix + "B"), fail(prefix + "C")}, {});
+}
+
+TEST(RepeatedFailures, CallsTheUserDeclinedAreNotFailures) {
+    bench::MockLlmServer mock;
+    for (const char* file : {"a", "b", "c", "d"}) {
+        mock.pushResponse(call(file, "bash_execute", json{{"command", std::string("rm ") + file}}.dump()));
+    }
+    mock.pushResponse(answer("Nothing was deleted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 20;
+    RepeatAgent agent(cfg);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    agent.initForTest();
+
+    agent.processQuery("tidy up");
+    EXPECT_EQ(ranCount(agent, "bash_execute"), 0);
+    for (const auto& reply : toolReplies(mock)) EXPECT_EQ(reply.find("same error"), std::string::npos) << reply;
 }
 
 TEST(RepeatedReads, WithNoClosingAnswerTheTurnSaysItWasNotFinished) {
@@ -7519,4 +7640,1241 @@ TEST(RepeatedReads, ACallThatAsksNoApprovalButMakesSomethingRunsEachTimeAndLetsA
     EXPECT_EQ(ranCount(agent, "file_read"), 2);
     EXPECT_EQ(refusals(mock), 0);
     EXPECT_EQ(r["result"], "two cats");
+}
+
+// ---- empty and odd replies ----
+
+namespace {
+json callPiece(const char* arguments) {
+    return {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                         {"function", {{"name", "add"}, {"arguments", arguments}}}}})}};
+}
+
+AgentConfig replyCfg(bench::MockLlmServer& mock, bool streaming = true) {
+    mock.enableSseStreaming(streaming);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = streaming;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.llmRetries = 1;
+    return cfg;
+}
+
+// Queues one reply carrying these `tool_calls` entries, as a stream or as one JSON body.
+void pushCalls(bench::MockLlmServer& mock, bool streaming, const json& entries) {
+    if (streaming) {
+        json fields = json::object();
+        fields["tool_calls"] = entries;
+        mock.pushSseStream(sse({delta(fields, "tool_calls")}));
+    } else {
+        const json message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", entries}};
+        mock.pushResponse(json{{"choices", json::array({{{"message", message}, {"finish_reason", "tool_calls"}}})}}.dump());
+    }
+}
+
+void pushText(bench::MockLlmServer& mock, bool streaming, const char* text) {
+    if (streaming) mock.pushSseStream(sse({delta({{"content", text}}, "stop")}));
+    else mock.pushResponse(answer(text));
+}
+
+// A strict provider refuses a call with no name, and a call or a result without its other half.
+void expectSendableHistory(const std::string& body) {
+    std::set<std::string> asked, answered;
+    const json sent = json::parse(body);
+    for (const auto& m : sent["messages"]) {
+        if (m.value("role", "") == "tool") answered.insert(m.value("tool_call_id", ""));
+        if (m.value("role", "") == "assistant" && !m.contains("tool_calls")) {
+            EXPECT_FALSE(m["content"].is_null() || m["content"] == "") << m.dump();
+        }
+        if (!m.contains("tool_calls")) continue;
+        for (const auto& c : m["tool_calls"]) {
+            EXPECT_FALSE(c["function"].value("name", "").empty()) << c.dump();
+            asked.insert(c.value("id", ""));
+        }
+    }
+    EXPECT_EQ(asked, answered);
+}
+}  // namespace
+
+TEST(AgentOddReply, AnEmptyArgumentArrayRunsANoArgumentToolOnce) {
+    for (const bool streaming : {false, true}) {
+        SCOPED_TRACE(streaming);
+        bench::MockLlmServer mock;
+        const AgentConfig cfg = replyCfg(mock, streaming);
+        json calls = callPiece("")["tool_calls"];
+        calls[0]["function"] = {{"name", "big"}, {"arguments", json::array()}};
+        pushCalls(mock, streaming, calls);
+        pushText(mock, streaming, "Done.");
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("go");
+        EXPECT_EQ(r["result"], "Done.") << r.dump();
+        EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
+        ASSERT_EQ(mock.requestCount(), 2);
+        expectSendableHistory(mock.receivedBodies()[1]);
+    }
+}
+
+// The same reply streamed is refused as unreadable: it must not run the tool with no arguments.
+TEST(AgentOddReply, ArgumentsOfTheWrongTypeInAWholeReplyGoBackToTheModel) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = replyCfg(mock, false);
+    json calls = callPiece("")["tool_calls"];
+    calls[0]["function"] = {{"name", "big"}, {"arguments", json::array({1, 2})}};
+    pushCalls(mock, false, calls);
+    pushText(mock, false, "Recovered.");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Recovered.") << r.dump();
+    EXPECT_TRUE(agent.executed.empty());
+    ASSERT_EQ(mock.requestCount(), 2);
+    expectSendableHistory(mock.receivedBodies()[1]);
+}
+
+TEST(AgentOddReply, AProxysErrorPageIsStillRetriedAndNeverShownAsHtml) {
+    const char* page = "<html><head><title>502 Bad\n Gateway</title></head><body><h1>nginx</h1></body></html>";
+    for (const bool streaming : {true, false}) {
+        for (const int status : {502, 429}) {
+            for (const bool recovers : {true, false}) {
+                SCOPED_TRACE(std::to_string(status) + (streaming ? " streamed" : " whole"));
+                bench::MockLlmServer mock;
+                const AgentConfig cfg = replyCfg(mock, streaming);
+                for (int i = 0; i < (recovers ? 1 : 2); ++i) {
+                    if (streaming) mock.pushSseError(page, status);
+                    else mock.pushResponse(page, status);
+                }
+                pushText(mock, streaming, "Recovered.");
+                ResilienceAgent agent(cfg);
+                agent.initForTest();
+                const json r = agent.processQuery("go");
+                const std::string why = r["result"];
+                EXPECT_EQ(mock.requestCount(), 2);
+                if (recovers) {
+                    EXPECT_EQ(why, "Recovered.");
+                    continue;
+                }
+                EXPECT_NE(why.find("HTTP " + std::to_string(status)), std::string::npos) << why;
+                EXPECT_NE(why.find("a web page (\"502 Bad Gateway\")"), std::string::npos) << why;
+                EXPECT_EQ(why.find('<'), std::string::npos) << why;
+            }
+        }
+    }
+}
+
+// The model finished the reply, so waiting for the server to recover only delays the user.
+TEST(AgentOddReply, AFinishedEmptyReplyIsAskedForAgainAtOnceAndOnlyTwice) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = replyCfg(mock);
+    cfg.llmRetries = 6;
+    for (int i = 0; i < 8; ++i) mock.pushSseStream(sse({delta(json::object(), "stop")}));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_EQ(agent.processQuery("go")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 3);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(2));
+}
+
+TEST(AgentOddReply, AWholeReplyToAStreamingRequestKeepsItsFinishReasonAndUsage) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = replyCfg(mock, false);
+    cfg.streaming = true;  // The server ignores the streaming request and returns whole JSON bodies.
+    cfg.llmRetries = 6;
+    json reply = json::parse(answer(""));
+    reply["choices"][0]["finish_reason"] = "stop";
+    reply["usage"] = {{"prompt_tokens", 20}, {"completion_tokens", 2}, {"total_tokens", 22}};
+    mock.pushResponse(reply.dump());
+    reply["choices"][0]["message"]["content"] = nullptr;
+    mock.pushResponse(reply.dump());
+    mock.pushResponse(answer("Recovered."));
+
+    std::vector<std::string> warnings;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<WarningsConsole>(&warnings));
+    const json r = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(json::parse(mock.receivedBodies().front()).at("stream"), true);
+    EXPECT_EQ(r["result"], "Recovered.") << r.dump();
+    EXPECT_EQ(r["llm_retries"], 2);
+    EXPECT_EQ(r["usage"]["prompt_tokens"], 40);
+    EXPECT_EQ(r["usage"]["completion_tokens"], 4);
+    ASSERT_GE(warnings.size(), 2u);
+    EXPECT_NE(warnings[0].find("retry 1/2 now"), std::string::npos) << warnings[0];
+    EXPECT_NE(warnings[1].find("retry 2/2 now"), std::string::npos) << warnings[1];
+}
+
+// A server going down or coming back can end a reply before anything is in it.
+TEST(AgentOddReply, AnEmptyReplyTheServerNeverFinishedStillGetsTheWait) {
+    for (const std::string& reply : {std::string("\n"), std::string("data: [DONE]\n\n"),
+                                     sse({delta(json::object(), "abort")})}) {
+        SCOPED_TRACE(reply);
+        bench::MockLlmServer mock;
+        const AgentConfig cfg = replyCfg(mock);
+        mock.pushSseStream(reply);
+        pushText(mock, true, "Recovered.");
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto started = std::chrono::steady_clock::now();
+        EXPECT_EQ(agent.processQuery("go")["result"], "Recovered.");
+        EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::seconds(1));
+    }
+}
+
+TEST(AgentOddReply, AClosingAnswerThatIsAnotherToolCallDoesNotWait) {
+    for (const bool sse : {true, false}) {
+        SCOPED_TRACE(sse);
+        bench::MockLlmServer mock;
+        AgentConfig cfg = replyCfg(mock, sse);
+        cfg.streaming = true;
+        cfg.llmRetries = 6;
+        cfg.maxSteps = 1;
+        for (int i = 0; i < 9; ++i) pushCalls(mock, sse, callPiece(R"({"a":1,"b":2})")["tool_calls"]);
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto started = std::chrono::steady_clock::now();
+        agent.processQuery("go");
+        EXPECT_EQ(agent.executed.size(), 1u);
+        EXPECT_EQ(mock.requestCount(), 4) << "the step, then the closing answer asked for three times";
+        EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(2));
+    }
+}
+
+// ---- repeated identical tool error early stop & safeguards (issue #12011) ----
+
+namespace {
+
+class RepeatedErrorAgent : public Agent {
+public:
+    using Agent::Agent;
+    std::vector<std::string> executed;
+    std::function<json(const std::string&)> bashHandler;
+    std::function<json(const json&)> queryHandler;
+
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "bash_execute", "Run a shell command",
+            [this](const json& args) -> json {
+                const std::string cmd = args.value("command", "");
+                executed.push_back("bash_execute " + cmd);
+                if (bashHandler) return bashHandler(cmd);
+                return json{{"stdout", ""}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+            },
+            {{"command", ToolParamType::STRING, true, "Command"}});
+        toolRegistry().registerTool(
+            "file_read", "Read a file",
+            [this](const json& args) -> json {
+                const std::string path = args.value("path", "");
+                executed.push_back("file_read " + path);
+                return json{{"content", "header\n2185,100.00\n"}};
+            },
+            {{"path", ToolParamType::STRING, true, "Path"}});
+        toolRegistry().registerTool(
+            "file_edit", "Edit a file",
+            [this](const json& args) -> json {
+                const std::string path = args.value("path", "");
+                executed.push_back("file_edit " + path);
+                return json{{"status", "success"}, {"path", path}};
+            },
+            {{"path", ToolParamType::STRING, true, "Path"}, {"content", ToolParamType::STRING, true, "Content"}});
+        toolRegistry().registerTool(
+            "file_write", "Write a file",
+            [this](const json& args) -> json {
+                const std::string path = args.value("path", "");
+                executed.push_back("file_write " + path);
+                return json{{"status", "success"}, {"path", path}};
+            },
+            {{"path", ToolParamType::STRING, true, "Path"}, {"content", ToolParamType::STRING, true, "Content"}});
+        toolRegistry().registerTool(
+            "query_db", "Query a database",
+            [this](const json& args) -> json {
+                executed.push_back("query_db " + args.value("sql", ""));
+                if (queryHandler) return queryHandler(args);
+                return json{{"status", "success"}, {"rows", json::array()}};
+            },
+            {{"sql", ToolParamType::STRING, true, "SQL query"}});
+    }
+    std::string getSystemPrompt() const override { return "test"; }
+};
+
+std::string textToolCall(const std::string& name, const json& args) {
+    const std::string body =
+        json{{"thought", "next step"}, {"goal", "finish"}, {"tool", name}, {"tool_args", args}}.dump();
+    return answer(body);
+}
+
+std::string textFinalAnswer(const std::string& text) { return answer(json{{"answer", text}}.dump()); }
+
+bool anyRequestContains(const bench::MockLlmServer& mock, const std::string& needle) {
+    for (const auto& body : mock.receivedBodies()) {
+        if (body.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST(RepeatedErrorGuard, BashInlinePythonSameErrorStopsAfterWarningNative) {
+    bench::MockLlmServer mock;
+    int step = 0;
+    mock.setResponder([&step](const std::string& body) -> std::string {
+        const json req = json::parse(body);
+        if (req.value("tool_choice", "") == "none") {
+            return answer("Stopped: invoice matching failed with KeyError: '2185'.");
+        }
+        ++step;
+        if (step > 12) return answer("gave up after 12 tries");
+        const std::string cmd = "python3 -c 'import csv; # attempt " + std::to_string(step) + "\nprint(d[\"2185\"])'";
+        return call("b" + std::to_string(step), "bash_execute", json{{"command", cmd}}.dump());
+    });
+
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 20;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    RepeatedErrorAgent agent(cfg);
+    int run = 0;
+    agent.bashHandler = [&run](const std::string&) -> json {
+        ++run;
+        const std::string tb = "Traceback (most recent call last):\n"
+                               "  File \"<string>\", line " +
+                               std::to_string(50 + run) +
+                               ", in <module>\n"
+                               "    amount = payments[inv_id]\n"
+                               "KeyError: '2185'\n";
+        return json{{"stdout", ""}, {"stderr", tb}, {"exit_code", 1}, {"timed_out", false}, {"cwd", "/task"}};
+    };
+    agent.initForTest();
+
+    const json r = agent.processQuery("match invoices to bank payments");
+    EXPECT_EQ(agent.executed.size(), 7u) << "warns at 3 and 6; 4th post-warning failure (7th) stops early";
+    EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+    EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+    EXPECT_NE(r.value("result", "").find("KeyError: '2185'"), std::string::npos) << r.dump();
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 7u);
+    EXPECT_NE(bodies[3].find("[3 calls"), std::string::npos) << "3rd crash carries #12017 warning";
+    EXPECT_NE(bodies[6].find("[6 calls"), std::string::npos) << "6th crash carries #12017 second warning";
+
+    const json closingReq = json::parse(bodies.back());
+    EXPECT_EQ(closingReq.value("tool_choice", ""), "none");
+    expectToolCallsPaired(closingReq["messages"]);
+    const std::string closingPrompt = closingReq["messages"].back()["content"].get<std::string>();
+    EXPECT_NE(closingPrompt.find("KeyError: '2185'"), std::string::npos) << closingPrompt;
+}
+
+TEST(RepeatedErrorGuard, TextProtocolStopsAndKeepsErrorTextOutOfFailureLog) {
+    // Subcase A: text protocol with stepBudgetNotices=false (fallback stop answer).
+    {
+        bench::MockLlmServer mock;
+        for (int i = 1; i <= 12; ++i) {
+            const std::string cmd = "python3 - << 'EOF'\n# try " + std::to_string(i) + "\nraise KeyError('2185')\nEOF";
+            mock.pushResponse(textToolCall("bash_execute", {{"command", cmd}}));
+        }
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Never;
+        cfg.stepBudgetNotices = false;
+        RepeatedErrorAgent agent(cfg);
+        int run = 0;
+        agent.bashHandler = [&run](const std::string&) -> json {
+            ++run;
+            const std::string tb = "Traceback (most recent call last):\n"
+                                   "  File \"<stdin>\", line " +
+                                   std::to_string(50 + run) +
+                                   ", in <module>\n"
+                                   "KeyError: '2185'\n";
+            return json{{"stdout", ""}, {"stderr", tb}, {"exit_code", 1}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("match invoices to bank payments");
+        EXPECT_EQ(agent.executed.size(), 7u);
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_NE(r.value("result", "").find("KeyError: '2185'"), std::string::npos) << r.dump();
+        const std::string logReason = r.value("failure_log", "");
+        EXPECT_FALSE(logReason.empty()) << r.dump();
+        EXPECT_NE(logReason.find("bash_execute"), std::string::npos) << logReason;
+        EXPECT_EQ(logReason.find("KeyError"), std::string::npos) << "tool output must not leak into failure_log: " << logReason;
+        EXPECT_EQ(logReason.find("2185"), std::string::npos) << "user data must not leak into failure_log: " << logReason;
+
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 7u);
+        EXPECT_NE(bodies[3].find("[3 calls"), std::string::npos) << bodies[3];
+        EXPECT_NE(bodies[6].find("[6 calls"), std::string::npos) << bodies[6];
+    }
+
+    // Subcase B: native protocol when closing answer is empty (also clips very long error safely).
+    {
+        bench::MockLlmServer mock;
+        const std::string secretPayload = "Customer Alice Smith SSN-999-88-7777 " + std::string(300, 'z');
+        for (int i = 1; i <= 7; ++i) {
+            mock.pushResponse(call("n" + std::to_string(i), "query_db",
+                                   json{{"sql", "SELECT * FROM t" + std::to_string(i)}}.dump()));
+        }
+        mock.pushResponse(answer(""));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.queryHandler = [&secretPayload](const json&) -> json {
+            return json{{"status", "error"}, {"error", secretPayload}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("fetch customer");
+        EXPECT_EQ(agent.executed.size(), 7u);
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_NE(r.value("result", "").find("Alice Smith"), std::string::npos) << r.dump();
+        EXPECT_NE(r.value("result", "").find("..."), std::string::npos) << "long error should be clipped";
+        const std::string logReason = r.value("failure_log", "");
+        EXPECT_NE(logReason.find("query_db"), std::string::npos) << logReason;
+        EXPECT_EQ(logReason.find("Alice Smith"), std::string::npos) << logReason;
+        EXPECT_EQ(logReason.find("SSN-999"), std::string::npos) << logReason;
+    }
+}
+
+TEST(RepeatedErrorGuard, SingleBatchOfSixFailuresWarnsWithoutStoppingBeforeModelSeesWarning) {
+    // Subcase A: 6 identical failures in the very first reply must NOT stop before the model sees the warning.
+    {
+        bench::MockLlmServer mock;
+        std::vector<std::pair<std::string, std::string>> batch;
+        for (int i = 1; i <= 6; ++i) {
+            batch.push_back({"bash_execute", json{{"command", "python3 -c '# batch " + std::to_string(i) + "'"}}.dump()});
+        }
+        mock.pushResponse(calls(batch));
+        // After seeing the warning, the model adapts and succeeds.
+        mock.pushResponse(call("fix", "bash_execute", json{{"command", "python3 -c 'print(\"fixed\")'"}}.dump()));
+        mock.pushResponse(answer("Recovered after seeing the warning."));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string& cmd) -> json {
+            if (cmd.find("# batch") != std::string::npos) {
+                return json{{"stdout", ""},
+                            {"stderr", "Traceback (most recent call last):\n  File \"<string>\", line 1\nKeyError: '2185'\n"},
+                            {"exit_code", 1},
+                            {"timed_out", false},
+                            {"cwd", "/task"}};
+            }
+            return json{{"stdout", "fixed\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("match invoices");
+        EXPECT_EQ(agent.executed.size(), 7u) << "all 6 batch calls plus the fixed follow-up must run";
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+        ASSERT_GE(mock.receivedBodies().size(), 2u);
+        EXPECT_NE(mock.receivedBodies()[1].find("[3 calls"), std::string::npos);
+        EXPECT_NE(mock.receivedBodies()[1].find("[6 calls"), std::string::npos);
+    }
+
+    // Subcase B: if the model ignores the warning from the 6-call batch and keeps failing in later replies,
+    // it stops after 4 post-warning failures.
+    {
+        bench::MockLlmServer mock;
+        std::vector<std::pair<std::string, std::string>> batch;
+        for (int i = 1; i <= 6; ++i) {
+            batch.push_back({"bash_execute", json{{"command", "python3 -c '# batch " + std::to_string(i) + "'"}}.dump()});
+        }
+        int step = 0;
+        mock.setResponder([&batch, &step](const std::string& body) -> std::string {
+            const json req = json::parse(body);
+            if (req.value("tool_choice", "") == "none") return answer("Stopped after ignoring warning.");
+            if (step++ == 0) return calls(batch);
+            if (step > 8) return answer("exhausted");
+            return call("after" + std::to_string(step), "bash_execute",
+                        json{{"command", "python3 -c '# after " + std::to_string(step) + "'"}}.dump());
+        });
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string&) -> json {
+            return json{{"stdout", ""},
+                        {"stderr", "Traceback (most recent call last):\n  File \"<string>\", line 1\nKeyError: '2185'\n"},
+                        {"exit_code", 1},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("match invoices");
+        EXPECT_EQ(agent.executed.size(), 10u) << "6 calls in step 1 + 4 post-warning failures";
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+    }
+
+    // Subcase C: 2 failures in step 1 + 6 failures in one batch in step 2: warning first fires on call 3 (inside
+    // step 2), so calls 4..8 of that same step 2 batch must NOT stop before the model sees the warning in step 3.
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(calls({
+            {"bash_execute", json{{"command", "python3 -c '# s1_1'"}}.dump()},
+            {"bash_execute", json{{"command", "python3 -c '# s1_2'"}}.dump()},
+        }));
+        std::vector<std::pair<std::string, std::string>> step2Batch;
+        for (int i = 3; i <= 8; ++i) {
+            step2Batch.push_back({"bash_execute", json{{"command", "python3 -c '# s2_" + std::to_string(i) + "'"}}.dump()});
+        }
+        mock.pushResponse(calls(step2Batch));
+        mock.pushResponse(call("fix", "bash_execute", json{{"command", "python3 -c 'print(\"ok\")'"}}.dump()));
+        mock.pushResponse(answer("Fixed in step 3."));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string& cmd) -> json {
+            if (cmd.find("# s") != std::string::npos) {
+                return json{{"stdout", ""},
+                            {"stderr", "Traceback (most recent call last):\n  File \"<string>\", line 1\nKeyError: '2185'\n"},
+                            {"exit_code", 1},
+                            {"timed_out", false},
+                            {"cwd", "/task"}};
+            }
+            return json{{"stdout", "ok\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("match invoices");
+        EXPECT_EQ(agent.executed.size(), 9u) << "all 2 + 6 failing calls plus the step-3 fix must run";
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+    }
+}
+
+TEST(RepeatedErrorGuard, MidBatchStopAfterWarningSkipsRemainingCallsAndKeepsHistoryPaired) {
+    bench::MockLlmServer mock;
+    for (int i = 1; i <= 6; ++i) {
+        mock.pushResponse(call("s" + std::to_string(i), "bash_execute",
+                               json{{"command", "python3 -c '# out " + std::to_string(i) + "'"}}.dump()));
+    }
+    // Step 7 is the 4th post-warning reply (after warning at step 3 and failures in steps 4, 5, 6) and sends 4
+    // failing calls: call 1 hits the 4-reply post-warning threshold and stops; calls 2..4 must not run.
+    mock.pushResponse(calls({
+        {"bash_execute", json{{"command", "python3 -c '# batch 7'"}}.dump()},
+        {"bash_execute", json{{"command", "python3 -c '# batch 8'"}}.dump()},
+        {"bash_execute", json{{"command", "python3 -c '# batch 9'"}}.dump()},
+        {"bash_execute", json{{"command", "python3 -c '# batch 10'"}}.dump()},
+    }));
+    mock.pushResponse(answer("Stopped mid-batch on ValueError."));
+
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 20;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    RepeatedErrorAgent agent(cfg);
+    agent.bashHandler = [](const std::string&) -> json {
+        return json{{"stdout", "ValueError: missing column 'amount'\n"},
+                    {"stderr", ""},
+                    {"exit_code", 1},
+                    {"timed_out", false},
+                    {"cwd", "/task"}};
+    };
+    agent.initForTest();
+
+    const json r = agent.processQuery("process data");
+    EXPECT_EQ(agent.executed.size(), 7u) << "calls 2..4 in step 7 must not execute after stop";
+    EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+    EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+    const json closingReq = json::parse(mock.receivedBodies().back());
+    expectToolCallsPaired(closingReq["messages"]);
+    const std::string closingPrompt = closingReq["messages"].back()["content"].get<std::string>();
+    EXPECT_NE(closingPrompt.find("ValueError: missing column 'amount'"), std::string::npos) << closingPrompt;
+}
+
+TEST(RepeatedErrorGuard, ParallelFailingCallsAfterWarningCountOncePerReply) {
+    // Subcase A: after the warning at step 3, one reply (step 4) with 4 failing parallel calls counts as 1
+    // post-warning reply rather than ending the turn immediately, giving the model room to change course in step 5.
+    {
+        bench::MockLlmServer mock;
+        for (int i = 1; i <= 3; ++i) {
+            mock.pushResponse(call("w" + std::to_string(i), "bash_execute",
+                                   json{{"command", "python3 -c '# pre " + std::to_string(i) + "'"}}.dump()));
+        }
+        mock.pushResponse(calls({
+            {"bash_execute", json{{"command", "python3 -c '# par 1'"}}.dump()},
+            {"bash_execute", json{{"command", "python3 -c '# par 2'"}}.dump()},
+            {"bash_execute", json{{"command", "python3 -c '# par 3'"}}.dump()},
+            {"bash_execute", json{{"command", "python3 -c '# par 4'"}}.dump()},
+        }));
+        mock.pushResponse(call("fix", "bash_execute", json{{"command", "python3 -c 'print(\"fixed\")'"}}.dump()));
+        mock.pushResponse(answer("Changed course after parallel batch."));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string& cmd) -> json {
+            if (cmd.find("print(\"fixed\")") != std::string::npos) {
+                return json{{"stdout", "fixed\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+            }
+            return json{{"stdout", ""},
+                        {"stderr", "Traceback (most recent call last):\n  File \"<string>\", line 1\nKeyError: '2185'\n"},
+                        {"exit_code", 1},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("match invoices");
+        EXPECT_EQ(agent.executed.size(), 8u) << "3 pre-warning + 4 parallel in step 4 + 1 fix in step 5";
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+    }
+
+    // Subcase B: 4 distinct post-warning replies with parallel failing calls DO stop on the 4th post-warning reply.
+    {
+        bench::MockLlmServer mock;
+        for (int i = 1; i <= 3; ++i) {
+            mock.pushResponse(call("w" + std::to_string(i), "bash_execute",
+                                   json{{"command", "python3 -c '# pre " + std::to_string(i) + "'"}}.dump()));
+        }
+        for (int replyIdx = 1; replyIdx <= 4; ++replyIdx) {
+            mock.pushResponse(calls({
+                {"bash_execute", json{{"command", "python3 -c '# r" + std::to_string(replyIdx) + "_a'"}}.dump()},
+                {"bash_execute", json{{"command", "python3 -c '# r" + std::to_string(replyIdx) + "_b'"}}.dump()},
+            }));
+        }
+        mock.pushResponse(answer("Stopped on fourth post-warning reply."));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string&) -> json {
+            return json{{"stdout", ""},
+                        {"stderr", "Traceback (most recent call last):\n  File \"<string>\", line 1\nKeyError: '2185'\n"},
+                        {"exit_code", 1},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("match invoices");
+        // 3 pre-warning + 2*3 in post-warning replies 1..3 + 1st call of post-warning reply 4 = 10 executed calls.
+        EXPECT_EQ(agent.executed.size(), 10u);
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+        expectToolCallsPaired(json::parse(mock.receivedBodies().back())["messages"]);
+    }
+}
+
+TEST(RepeatedErrorGuard, CalledProcessErrorComparesStdoutAcrossRounds) {
+    const std::string cpeTraceback =
+        "Traceback (most recent call last):\n"
+        "  File \"build.py\", line 14, in <module>\n"
+        "    subprocess.run([\"make\", \"check\"], check=True)\n"
+        "  File \"/usr/lib/python3.12/subprocess.py\", line 571, in run\n"
+        "    raise CalledProcessError(retcode, process.args)\n"
+        "subprocess.CalledProcessError: Command '['make', 'check']' returned non-zero exit status 1.\n";
+
+    // Subcase A: same CalledProcessError traceback on stderr, different compiler/test error on stdout each round.
+    {
+        bench::MockLlmServer mock;
+        const std::vector<std::string> stdoutErrors = {
+            "src/parser.cpp:12: error: use of undeclared identifier 'tok_a'\n",
+            "src/parser.cpp:19: error: expected ';' after expression\n",
+            "src/parser.cpp:27: error: no matching function for call to 'parseNode'\n",
+            "src/parser.cpp:34: error: cannot initialize return object of type 'int'\n",
+            "src/parser.cpp:48: error: redefinition of ' symTable'\n",
+            "src/parser.cpp:53: error: invalid operands to binary expression\n",
+            "src/parser.cpp:67: error: non-void function does not return a value\n",
+            "FAIL: test_empty_input\nAssertionError: 0 != 1\n",
+        };
+        for (size_t i = 0; i < stdoutErrors.size(); ++i) {
+            mock.pushResponse(call("b" + std::to_string(i), "bash_execute",
+                                   json{{"command", "python3 build.py --round " + std::to_string(i)}}.dump()));
+            mock.pushResponse(call("e" + std::to_string(i), "file_edit",
+                                   json{{"path", "src/parser.cpp"}, {"content", "// fix " + std::to_string(i)}}.dump()));
+        }
+        mock.pushResponse(call("b_ok", "bash_execute", json{{"command", "python3 build.py --final"}}.dump()));
+        mock.pushResponse(answer("Build and tests passed after fixing all 8 errors."));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 30;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        size_t idx = 0;
+        agent.bashHandler = [&cpeTraceback, &stdoutErrors, &idx](const std::string& cmd) -> json {
+            if (cmd.find("--final") != std::string::npos) {
+                return json{{"stdout", "All tests passed.\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+            }
+            const std::string out = stdoutErrors[idx < stdoutErrors.size() ? idx++ : stdoutErrors.size() - 1];
+            return json{{"stdout", out}, {"stderr", cpeTraceback}, {"exit_code", 1}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("fix parser build via build.py");
+        EXPECT_EQ(idx, stdoutErrors.size());
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+        EXPECT_FALSE(anyRequestContains(mock, "failed with this same error"));
+    }
+
+    // Subcase B: same CalledProcessError traceback on stderr AND same stdout failure each round still warns and stops.
+    {
+        bench::MockLlmServer mock;
+        int step = 0;
+        mock.setResponder([&step](const std::string& body) -> std::string {
+            const json req = json::parse(body);
+            if (req.value("tool_choice", "") == "none") {
+                return answer("Stopped: test_invoice_rounding keeps failing.");
+            }
+            ++step;
+            if (step > 12) return answer("exhausted");
+            return call("b" + std::to_string(step), "bash_execute",
+                        json{{"command", "python3 build.py --try " + std::to_string(step)}}.dump());
+        });
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 25;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        int run = 0;
+        agent.bashHandler = [&cpeTraceback, &run](const std::string&) -> json {
+            ++run;
+            const std::string out =
+                "FAIL: test_invoice_rounding (tests.test_billing.BillingTest)\n"
+                "AssertionError: 19.99 != 20.00\n"
+                "Ran 4 tests in 0.1" +
+                std::to_string(run) +
+                "s\n"
+                "FAILED (failures=1)\n";
+            return json{{"stdout", out}, {"stderr", cpeTraceback}, {"exit_code", 1}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("run build.py");
+        EXPECT_EQ(agent.executed.size(), 7u);
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+        EXPECT_TRUE(anyRequestContains(mock, "[3 calls"));
+        EXPECT_TRUE(anyRequestContains(mock, "[6 calls"));
+    }
+
+    // Subcase C: unqualified CalledProcessError line on stderr with distinct stdout errors also does not collapse.
+    {
+        bench::MockLlmServer mock;
+        const std::string bareCpe =
+            "Traceback (most recent call last):\n"
+            "  File \"runner.py\", line 5, in main\n"
+            "CalledProcessError: Command 'ctest' returned non-zero exit status 8.\n";
+        for (int i = 1; i <= 7; ++i) {
+            mock.pushResponse(call("u" + std::to_string(i), "bash_execute",
+                                   json{{"command", "python3 runner.py " + std::to_string(i)}}.dump()));
+        }
+        mock.pushResponse(answer("finished all 7 distinct ctest runs"));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        int run = 0;
+        agent.bashHandler = [&bareCpe, &run](const std::string&) -> json {
+            ++run;
+            return json{{"stdout", "Test #" + std::to_string(run) + " failed: case_" + std::to_string(run) + "\n"},
+                        {"stderr", bareCpe},
+                        {"exit_code", 1},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("run ctest wrapper");
+        EXPECT_EQ(agent.executed.size(), 7u);
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+        EXPECT_FALSE(anyRequestContains(mock, "failed with this same error"));
+    }
+}
+
+TEST(RepeatedErrorGuard, FailedReadBetweenIdenticalCrashesDoesNotResetStreak) {
+    // Subcase A: failing read-only shell commands (`cat missing.txt`, `ls no_dir`, `head`, `cd missing`)
+    // interleaved between identical crashes must NOT wipe out or restart the crash streak.
+    {
+        bench::MockLlmServer mock;
+        const std::vector<std::string> failedReads = {
+            "cat missing.txt",
+            "ls no_such_dir",
+            "head -n 5 missing.csv",
+            "cd no_such_folder",
+            "tail -n 10 absent.log",
+            "cat still_missing.txt",
+            "wc -l missing.txt",
+        };
+        size_t step = 0;
+        mock.setResponder([&failedReads, &step](const std::string& body) -> std::string {
+            const json req = json::parse(body);
+            if (req.value("tool_choice", "") == "none") {
+                return answer("Blocked on KeyError: '2185'.");
+            }
+            const size_t round = step / 2;
+            const bool isCrash = (step % 2) == 0;
+            ++step;
+            if (round >= failedReads.size() + 1) return answer("exhausted");
+            if (isCrash) {
+                const std::string py = "python3 -c '# try " + std::to_string(round + 1) + "\nraise KeyError(\"2185\")'";
+                return call("c" + std::to_string(step), "bash_execute", json{{"command", py}}.dump());
+            }
+            const std::string rd = failedReads[round < failedReads.size() ? round : failedReads.size() - 1];
+            return call("r" + std::to_string(step), "bash_execute", json{{"command", rd}}.dump());
+        });
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 30;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        int crashes = 0;
+        agent.bashHandler = [&crashes](const std::string& cmd) -> json {
+            if (cmd.rfind("python3", 0) == 0) {
+                ++crashes;
+                return json{{"stdout", ""},
+                            {"stderr", "Traceback (most recent call last):\n  File \"<string>\", line " +
+                                           std::to_string(20 + crashes) + "\nKeyError: '2185'\n"},
+                            {"exit_code", 1},
+                            {"timed_out", false},
+                            {"cwd", "/task"}};
+            }
+            return json{{"stdout", ""},
+                        {"stderr", cmd + ": No such file or directory\n"},
+                        {"exit_code", 1},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("match invoices");
+        EXPECT_EQ(crashes, 7) << "interleaved failed reads must not reset the crash count";
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+        EXPECT_TRUE(anyRequestContains(mock, "[3 calls"));
+        EXPECT_TRUE(anyRequestContains(mock, "[6 calls"));
+        const std::string closingPrompt =
+            json::parse(mock.receivedBodies().back())["messages"].back()["content"].get<std::string>();
+        EXPECT_NE(closingPrompt.find("KeyError: '2185'"), std::string::npos) << closingPrompt;
+    }
+
+    // Subcase B: when a read-only shell command ITSELF fails repeatedly with the same error across 7 replies,
+    // it still warns and stops on its own read-only streak.
+    {
+        bench::MockLlmServer mock;
+        int step = 0;
+        mock.setResponder([&step](const std::string& body) -> std::string {
+            const json req = json::parse(body);
+            if (req.value("tool_choice", "") == "none") return answer("Stopped: missing directory.");
+            ++step;
+            if (step > 12) return answer("exhausted");
+            return call("r" + std::to_string(step), "bash_execute",
+                        json{{"command", "ls missing_dir_" + std::to_string(step)}}.dump());
+        });
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string&) -> json {
+            return json{{"stdout", ""},
+                        {"stderr", "ls: cannot access: No such file or directory\n"},
+                        {"exit_code", 2},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("list missing dirs");
+        EXPECT_EQ(agent.executed.size(), 7u);
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+    }
+}
+
+TEST(RepeatedErrorGuard, InterleavedHarmlessLsHeadPwdAndFileReadDoNotBypassGuard) {
+    bench::MockLlmServer mock;
+    const std::vector<std::pair<std::string, json>> harmless = {
+        {"bash_execute", {{"command", "ls"}}},
+        {"file_read", {{"path", "invoices.csv"}}},
+        {"bash_execute", {{"command", "ls -la"}}},
+        {"bash_execute", {{"command", "head -n 5 invoices.csv"}}},
+        {"bash_execute", {{"command", "pwd"}}},
+        {"bash_execute", {{"command", "cd .."}}},
+        {"bash_execute", {{"command", "cat notes.txt"}}},
+        {"bash_execute", {{"command", "grep nope invoices.csv"}}},
+        {"file_read", {{"path", "payments.csv"}}},
+    };
+    size_t step = 0;
+    mock.setResponder([&harmless, &step](const std::string& body) -> std::string {
+        const json req = json::parse(body);
+        if (req.value("tool_choice", "") == "none") {
+            return answer("Blocked on KeyError: '2185'.");
+        }
+        const size_t round = step / 2;
+        const bool isCrash = (step % 2) == 0;
+        ++step;
+        if (round >= harmless.size()) return answer("exhausted");
+        if (isCrash) {
+            const std::string py = "python3 -c '# attempt " + std::to_string(round + 1) + "\nraise KeyError(\"2185\")'";
+            return call("p" + std::to_string(step), "bash_execute", json{{"command", py}}.dump());
+        }
+        return call("h" + std::to_string(step), harmless[round].first, harmless[round].second.dump());
+    });
+
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 30;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    RepeatedErrorAgent agent(cfg);
+    int crashes = 0;
+    agent.bashHandler = [&crashes](const std::string& cmd) -> json {
+        if (cmd.rfind("python3", 0) == 0) {
+            ++crashes;
+            return json{{"stdout", ""},
+                        {"stderr", "Traceback (most recent call last):\n  File \"<string>\", line " +
+                                       std::to_string(50 + crashes) + "\nKeyError: '2185'\n"},
+                        {"exit_code", 1},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        }
+        if (cmd.rfind("grep ", 0) == 0) {
+            return json{{"stdout", ""},
+                        {"stderr", ""},
+                        {"exit_code", 1},
+                        {"expected_exit", "grep exits 1 when nothing matches"},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        }
+        return json{{"stdout", "invoices.csv\npayments.csv\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+    };
+    agent.initForTest();
+
+    const json r = agent.processQuery("match invoices");
+    EXPECT_EQ(crashes, 7) << "harmless ls/head/pwd/cd/cat/grep/file_read successes must not reset the crash streak";
+    EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+    EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+    EXPECT_TRUE(anyRequestContains(mock, "[3 calls"));
+    EXPECT_TRUE(anyRequestContains(mock, "[6 calls"));
+}
+
+TEST(RepeatedErrorGuard, FileEditDoesNotResetSameErrorWhileDifferentBuildErrorsContinue) {
+    // Subcase A: rewriting script via file_edit / file_write and hitting the SAME error is still caught.
+    {
+        bench::MockLlmServer mock;
+        int step = 0;
+        mock.setResponder([&step](const std::string& body) -> std::string {
+            const json req = json::parse(body);
+            if (req.value("tool_choice", "") == "none") return answer("Blocked on KeyError: '2185'.");
+            const int round = step / 2;
+            const bool isRun = (step % 2) == 0;
+            ++step;
+            if (round >= 10) return answer("exhausted");
+            if (isRun) {
+                return call("run" + std::to_string(round), "bash_execute",
+                            json{{"command", "python3 match.py --try " + std::to_string(round)}}.dump());
+            }
+            const std::string tool = (round % 2 == 0) ? "file_edit" : "file_write";
+            return call("ed" + std::to_string(round), tool,
+                        json{{"path", "match.py"}, {"content", "# revision " + std::to_string(round)}}.dump());
+        });
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 30;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        int crashes = 0;
+        agent.bashHandler = [&crashes](const std::string&) -> json {
+            ++crashes;
+            return json{{"stdout", ""},
+                        {"stderr", "Traceback (most recent call last):\n  File \"match.py\", line " +
+                                       std::to_string(10 + crashes) + "\nKeyError: '2185'\n"},
+                        {"exit_code", 1},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("fix match.py");
+        EXPECT_EQ(crashes, 7) << "file_edit / file_write must NOT reset a repeated bash_execute error streak";
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+    }
+
+    // Subcase B: normal fix-and-rebuild debugging where each build fails for a DIFFERENT compiler error
+    // ending with the same `make: *** [Makefile:4: app] Error 1` summary must NOT warn or stop.
+    {
+        bench::MockLlmServer mock;
+        const std::vector<std::string> buildErrors = {
+            "app.c:10: error: undeclared 'foo'\nmake: *** [Makefile:4: app] Error 1\n",
+            "app.c:14: error: expected ';' before '}'\nmake: *** [Makefile:4: app] Error 1\n",
+            "app.c:21: error: incompatible types\nmake: *** [Makefile:4: app] Error 1\n",
+            "app.c:30: error: too few arguments to function 'bar'\nmake: *** [Makefile:4: app] Error 1\n",
+            "app.c:42: error: redefinition of 'baz'\nmake: *** [Makefile:4: app] Error 1\n",
+            "app.c:55: error: invalid operands to binary +\nmake: *** [Makefile:4: app] Error 1\n",
+            "app.c:61: error: return type mismatch\nmake: *** [Makefile:4: app] Error 1\n",
+            "app.c:70: error: missing header 'util.h'\nmake: *** [Makefile:4: app] Error 1\n",
+        };
+        for (size_t i = 0; i < buildErrors.size(); ++i) {
+            mock.pushResponse(call("m" + std::to_string(i), "bash_execute",
+                                   json{{"command", "make -j1 # try " + std::to_string(i)}}.dump()));
+            mock.pushResponse(call("e" + std::to_string(i), "file_edit",
+                                   json{{"path", "app.c"}, {"content", "// fix " + std::to_string(i)}}.dump()));
+        }
+        mock.pushResponse(answer("fixed all 8 compile errors"));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 30;
+        RepeatedErrorAgent agent(cfg);
+        size_t idx = 0;
+        agent.bashHandler = [&buildErrors, &idx](const std::string&) -> json {
+            const std::string err = buildErrors[idx < buildErrors.size() ? idx++ : buildErrors.size() - 1];
+            return json{{"stdout", ""}, {"stderr", err}, {"exit_code", 1}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("fix the build");
+        EXPECT_EQ(idx, buildErrors.size());
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+        EXPECT_FALSE(anyRequestContains(mock, "failed with this same error"));
+    }
+}
+
+TEST(RepeatedErrorGuard, GenuineSameToolSuccessResetsErrorStreak) {
+    // Subcase A: 5 crashes -> genuine non-read-only bash_execute success -> 5 more crashes -> success.
+    {
+        bench::MockLlmServer mock;
+        int id = 0;
+        for (int i = 1; i <= 5; ++i) {
+            mock.pushResponse(call("c" + std::to_string(++id), "bash_execute",
+                                   json{{"command", "python3 -c '# fail " + std::to_string(i) + "'"}}.dump()));
+        }
+        mock.pushResponse(call("ok1", "bash_execute", json{{"command", "python3 -c 'print(\"fixed part 1\")'"}}.dump()));
+        for (int i = 6; i <= 10; ++i) {
+            mock.pushResponse(call("c" + std::to_string(++id), "bash_execute",
+                                   json{{"command", "python3 -c '# fail " + std::to_string(i) + "'"}}.dump()));
+        }
+        mock.pushResponse(call("ok2", "bash_execute", json{{"command", "python3 -c 'print(\"fixed part 2\")'"}}.dump()));
+        mock.pushResponse(answer("all fixed"));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string& cmd) -> json {
+            if (cmd.find("# fail") != std::string::npos) {
+                return json{{"stdout", ""}, {"stderr", "KeyError: '2185'\n"}, {"exit_code", 1}, {"timed_out", false}, {"cwd", "/task"}};
+            }
+            return json{{"stdout", "ok\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("match invoices");
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r.value("result", ""), "all fixed");
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+    }
+
+    // Subcase B: a failing read-only bash_execute streak IS reset by a succeeding read-only bash_execute.
+    {
+        bench::MockLlmServer mock;
+        for (int i = 1; i <= 5; ++i) {
+            mock.pushResponse(call("lsf" + std::to_string(i), "bash_execute",
+                                   json{{"command", "ls missing_" + std::to_string(i)}}.dump()));
+        }
+        mock.pushResponse(call("lsok", "bash_execute", json{{"command", "ls ."}}.dump()));
+        for (int i = 6; i <= 10; ++i) {
+            mock.pushResponse(call("lsf" + std::to_string(i), "bash_execute",
+                                   json{{"command", "ls missing_" + std::to_string(i)}}.dump()));
+        }
+        mock.pushResponse(answer("checked directories"));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string& cmd) -> json {
+            if (cmd.find("missing_") != std::string::npos) {
+                return json{{"stdout", ""}, {"stderr", "ls: No such file or directory\n"}, {"exit_code", 1}, {"timed_out", false}, {"cwd", "/task"}};
+            }
+            return json{{"stdout", "a.txt\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("check dirs");
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+    }
+}
+
+TEST(RepeatedErrorGuard, ExpectedNonZeroExitsAndCancelledRunsAreNotCountedAsErrors) {
+    // Subcase A: expected_exit (e.g., grep exit 1).
+    {
+        bench::MockLlmServer mock;
+        for (int i = 1; i <= 10; ++i) {
+            mock.pushResponse(call("g" + std::to_string(i), "bash_execute",
+                                   json{{"command", "grep pattern_" + std::to_string(i) + " invoices.csv"}}.dump()));
+        }
+        mock.pushResponse(answer("no matches found"));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string&) -> json {
+            return json{{"stdout", ""},
+                        {"stderr", ""},
+                        {"exit_code", 1},
+                        {"timed_out", false},
+                        {"expected_exit", "grep exits 1 when nothing matches"},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("search for patterns");
+        EXPECT_EQ(agent.executed.size(), 10u);
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+        EXPECT_FALSE(anyRequestContains(mock, "failed with this same error"));
+    }
+
+    // Subcase B: cancelled shell commands are not counted as repeated errors.
+    {
+        bench::MockLlmServer mock;
+        for (int i = 1; i <= 8; ++i) {
+            mock.pushResponse(call("c" + std::to_string(i), "bash_execute",
+                                   json{{"command", "python3 slow_" + std::to_string(i) + ".py"}}.dump()));
+        }
+        mock.pushResponse(answer("cancelled runs skipped"));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string&) -> json {
+            return json{{"stdout", ""},
+                        {"stderr", "KeyboardInterrupt\n"},
+                        {"exit_code", 130},
+                        {"cancelled", true},
+                        {"timed_out", false},
+                        {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("run slow scripts");
+        EXPECT_EQ(agent.executed.size(), 8u);
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_FALSE(r.contains("stop_reason")) << r.dump();
+        EXPECT_FALSE(anyRequestContains(mock, "failed with this same error"));
+    }
+}
+
+TEST(RepeatedErrorGuard, NonShellToolSameErrorWithVaryingArgsStopsInBothProtocols) {
+    for (bool textMode : {false, true}) {
+        SCOPED_TRACE(textMode ? "text-protocol" : "native");
+        bench::MockLlmServer mock;
+        int step = 0;
+        mock.setResponder([textMode, &step](const std::string& body) -> std::string {
+            const json req = json::parse(body);
+            const bool closing =
+                req.value("tool_choice", "") == "none" ||
+                body.find("[Stopped: repeated tool error") != std::string::npos;
+            if (closing) {
+                return textMode ? textFinalAnswer("Blocked: missing column payment_id.")
+                                : answer("Blocked: missing column payment_id.");
+            }
+            ++step;
+            if (step > 12) return textMode ? textFinalAnswer("exhausted") : answer("exhausted");
+            const json args = {{"sql", "SELECT payment_id FROM table_" + std::to_string(step)}};
+            return textMode ? textToolCall("query_db", args)
+                            : call("q" + std::to_string(step), "query_db", args.dump());
+        });
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.nativeToolCalls = textMode ? NativeToolCalls::Never : NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.queryHandler = [](const json&) -> json {
+            return json{{"status", "error"}, {"error", "column 'payment_id' does not exist"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("fetch payments");
+        EXPECT_EQ(agent.executed.size(), 7u);
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 7u);
+        EXPECT_NE(bodies[3].find("[3 calls"), std::string::npos);
+        EXPECT_NE(bodies[6].find("[6 calls"), std::string::npos);
+        const json closingReq = json::parse(bodies.back());
+        if (!textMode) expectToolCallsPaired(closingReq["messages"]);
+        const std::string closingPrompt = closingReq["messages"].back()["content"].get<std::string>();
+        EXPECT_NE(closingPrompt.find("column 'payment_id' does not exist"), std::string::npos) << closingPrompt;
+    }
+}
+
+TEST(RepeatedErrorGuard, FailingShellCommandDoesNotClearLoopWarned) {
+    for (bool textMode : {false, true}) {
+        SCOPED_TRACE(textMode ? "text-protocol" : "native");
+        bench::MockLlmServer mock;
+        const auto bashCall = [textMode](const std::string& id, const std::string& cmd) {
+            return textMode ? textToolCall("bash_execute", {{"command", cmd}})
+                            : call(id, "bash_execute", json{{"command", cmd}}.dump());
+        };
+        // 3 identical calls -> 3rd triggers loopPeriod nudge (loopWarned = true, warnedLoop = {a.py}).
+        for (int i = 1; i <= 3; ++i) mock.pushResponse(bashCall("a" + std::to_string(i), "python3 a.py"));
+        // A different shell command that exits non-zero: must NOT clear loopWarned.
+        mock.pushResponse(bashCall("fail_b", "python3 b.py"));
+        // Repeating a.py again: a.py is in warnedLoop, so if loopWarned stayed true, the 3rd stops.
+        for (int i = 4; i <= 6; ++i) mock.pushResponse(bashCall("a" + std::to_string(i), "python3 a.py"));
+        mock.pushResponse(textMode ? textFinalAnswer("should not reach this") : answer("should not reach this"));
+
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        cfg.maxConsecutiveRepeats = 3;
+        cfg.stepBudgetNotices = false;
+        cfg.nativeToolCalls = textMode ? NativeToolCalls::Never : NativeToolCalls::Always;
+        RepeatedErrorAgent agent(cfg);
+        agent.bashHandler = [](const std::string& cmd) -> json {
+            if (cmd == "python3 b.py") {
+                return json{{"stdout", ""}, {"stderr", "RuntimeError: failed\n"}, {"exit_code", 1}, {"timed_out", false}, {"cwd", "/task"}};
+            }
+            return json{{"stdout", "ok\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}, {"cwd", "/task"}};
+        };
+        agent.initForTest();
+
+        const json r = agent.processQuery("run scripts");
+        EXPECT_EQ(r.value("stop_reason", ""), "loop") << r.dump();
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        // 2 runs of a.py (3rd nudged) + 1 run of b.py + 2 runs of a.py (3rd stops) = 5 executed calls.
+        EXPECT_EQ(agent.executed.size(), 5u);
+    }
+}
+
+TEST(RepeatedErrorGuard, ThrowingNeedsConfirmDoesNotCrashFailureTracking) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("f1", "fragile", R"({"x":1})"));
+    mock.pushResponse(answer("It failed, and I handled it."));
+
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 10;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    RepeatedErrorAgent agent(cfg);
+    agent.initForTest();
+    ToolInfo fragile;
+    fragile.name = "fragile";
+    fragile.description = "throws in needsConfirm";
+    fragile.policy = ToolPolicy::CONFIRM;
+    fragile.needsConfirm = [](const json&) -> bool { throw std::runtime_error("locale not supported"); };
+    fragile.callback = [](const json&) { return json{{"status", "success"}}; };
+    agent.toolRegistry().registerTool(std::move(fragile));
+
+    const json r = agent.processQuery("use fragile");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("result", ""), "It failed, and I handled it.");
 }

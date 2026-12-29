@@ -273,7 +273,8 @@ the GPU memory, the download and the test are parts of that one step, so the
 header keeps the checklist's count. Models are grouped by the job they do, and
 each row says its size still to download, whether GAIA verified it, whether it
 fits this PC's memory, and which one is recommended. The free space on the drive
-Lemonade stores models on is underneath.
+Lemonade stores models on is underneath, and setup asks first when the download
+would leave less than 10 GB there.
 
 ```
   Choose your models                                 step 3 of 3 · part 1 of 3
@@ -440,8 +441,9 @@ command that saves the key. The choice is remembered. GAIA never changes your
 server's setup: it doesn't register cloud providers or hand it keys, and the
 `/provider` panel uses a provider only if your server already has it. Setup
 downloads only the models your server lacks. To switch
-back, run `gaia config set lemonade_mode gaia` (it's refused until GAIA's own
-server is installed; `gaia init --gaia-lemonade` does both). See
+back, run `gaia config set lemonade_mode gaia` once GAIA's server is installed.
+To install it and switch, run `gaia init --gaia-lemonade`. If `LEMONADE_BASE_URL`
+selects a server in the terminal, unset it there first. See
 [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run).
 
 When setup finishes, the gate checks the models by **loading** them once — the

@@ -51,6 +51,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "connect_card.h"
 #include "daemon_watch.h"
 #include "delegation.h"
 #include "embedded_skills.h"
@@ -59,6 +60,7 @@
 #include "gaia_setup.h"
 #include "model_turns.h"
 #include "path_utils.h"
+#include "pdf_text.h"
 #include "stdio_server.h"
 #include "workspace_command.h"
 #include "question.h"
@@ -359,8 +361,10 @@ public:
             const auto masked = agent_.maskedMemoryCall(call);
             emit(masked ? *masked : call);
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},
-                  {"preview", toolResultPreview(ranTool, data)}});
+            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
+                          {"preview", toolResultPreview(ranTool, data)}};
+            nameConnectCardTool(event, agent_.tools(), ranTool);
+            emit(event);
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -554,6 +558,7 @@ struct Session {
     std::set<std::string> detached;     // files once attached to this chat and since removed
     bool questions = false;
     std::set<std::string> builtWith;    // combined roots the agent was built with
+    std::string browserPaneFile;        // discovery file of the window this turn came from; empty = the default
     std::string launchEffort;           // the thinking level a turn gets when its request names none
     int launchCtx = 0;                  // the context window a turn gets when its request names none
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
@@ -1096,7 +1101,10 @@ private:
         const std::set<std::string> roots = s.effectiveRoots();
         const int requestedWindow = turnWindow > 0 ? turnWindow : opts_.ctxSize;
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
+        const std::string paneFile = s.browserPaneFile.empty() ? browserPaneDiscoveryPath() : s.browserPaneFile;
+        // Sites approved in one window's browser are not approved in another's, so moving needs a new agent too.
         if (s.agent && s.questions == questions && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
+            s.agent->browserPaneFile() == paneFile &&
             (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
             (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
@@ -1187,6 +1195,7 @@ private:
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
         o.sessionId = s.temporary ? "" : s.id;
+        o.browserPaneFile = s.browserPaneFile;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
         // applyLaunchConfig loads the configured skill set before the first turn.
@@ -1249,7 +1258,7 @@ private:
                      "check the name.");
             }
         }
-        if (agent->toolRegistry().size() == 0 &&
+        if (agent->toolRegistry().size() == 0 && agent->pendingMcpServers().empty() &&
             (!opts_.allowedTools.empty() || !opts_.disallowedTools.empty())) {
             std::lock_guard<std::mutex> lock(unmatchedMu_);
             if (unmatchedSaid_.insert(std::string(1, '\0')).second) {
@@ -1501,6 +1510,16 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
+            if (const std::string site = args.value("frame_site", ""); !site.empty()) {
+                std::string embedded;
+                try {
+                    embedded = browserOriginOf(normalizeBrowserUrl(site));
+                } catch (const std::exception&) {
+                    // The tool refuses an address it can't parse without asking.
+                }
+                browserSummary = "Read content from " + visible(embedded.empty() ? "an unknown site" : embedded, Shown::Line) +
+                                 " embedded in " + (origin.empty() ? "the page" : origin);
+            }
         } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
             browserSummary = s.agent->browserPane()->actSummary(tool, args);
         } else if (tool == "browser_upload") {
@@ -2039,9 +2058,9 @@ private:
             {
                 std::lock_guard<std::mutex> lock(s->agentMu);
                 if (!s->agent) return sendDetail(res, 404, "Session " + sid + " has no agent yet");
-                for (const auto& [name, info] : s->agent->tools().allTools()) {
-                    tools.push_back({{"name", name}, {"description", info.description}, {"category", toolCategory(info)}});
-                }
+                s->agent->tools().visitCatalog([&](const ToolInfo& info) {
+                    tools.push_back({{"name", info.name}, {"description", info.description}, {"category", toolCategory(info)}});
+                });
             }
             sendJson(res, 200, {{"session_id", sid}, {"tools", tools}});
         });
@@ -2141,6 +2160,7 @@ private:
                                          {"reasoning_effort", true}, {"ctx_size", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
+                                         {"browser_pane_file", true},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
@@ -2420,6 +2440,13 @@ private:
                 throw BadRequest(422, "working_directory is not a directory: " + workdir);
             }
         }
+        std::string paneFile;
+        if (body.contains("browser_pane_file") && !body["browser_pane_file"].is_null()) {
+            if (body["browser_pane_file"].is_string()) paneFile = body["browser_pane_file"].get<std::string>();
+            if (!fs::u8path(paneFile).is_absolute()) {
+                throw BadRequest(422, "browser_pane_file must be an absolute path");
+            }
+        }
         const std::string memory = body.contains("memory") && body["memory"].is_string() ? body["memory"].get<std::string>() : "";
         if (!memory.empty() && memory != "on" && memory != "private" && memory != "off") {
             throw BadRequest(422, "memory must be on, private or off");
@@ -2574,6 +2601,7 @@ private:
             s->workspaceFolders = std::move(*workspace);
         }
         s->temporary = sid.empty();
+        s->browserPaneFile = paneFile;
         if (s->temporary) {
             s->noWeb = noWeb;
             s->noSkills = noSkills;
@@ -2970,6 +2998,7 @@ private:
                     }
                 } clearFollowupHook{*run, liveAgent};
                 liveAgent->toolRegistry().setChangeRecorder(changes);
+                if (changes) changes->setOwnFolder(liveAgent->scratchDir());
                 liveAgent->setHeldDocumentNote(heldNote);
                 json r = s->agent->processQuery(text, maxSteps);
                 if (changes) {
@@ -3089,7 +3118,7 @@ private:
             if (changes) {
                 if (s->agent) s->agent->toolRegistry().setChangeRecorder(nullptr);
                 try {
-                    changes->finish();
+                    changes->finish(answerForFileChanges(terminal));
                 } catch (const std::exception& e) {
                     // The work is done and answered; only undoing it is lost.
                     std::cerr << "turn " << run->id << ": could not finish undo history: " << e.what() << std::endl;
@@ -3342,6 +3371,7 @@ private:
         bool announced = false;
         json indexed = json::array();
         json failed = json::array();
+        std::string damaged;
         size_t totalChunks = 0;
         DocumentIndex* docs = s.agent->documents();
         for (const auto& d : pending) {
@@ -3379,6 +3409,10 @@ private:
                 const size_t chunks = r.value("chunks", size_t{0});
                 totalChunks += chunks;
                 indexed.push_back({{"document", name}, {"file", d}, {"chunks", chunks}});
+                if (const auto pages = docs ? docs->damagedPages(d) : std::vector<int>(); !pages.empty()) {
+                    indexed.back()["pages_damaged"] = gaia::detail::pageRanges(pages);
+                    damaged += "\n- " + name + ": " + gaia::detail::damagedPagesText(pages);
+                }
                 continue;
             }
             std::string err = r.value("error", "");
@@ -3454,6 +3488,7 @@ private:
                        (failed.size() == 1 ? " document:" : " documents:");
             for (const auto& f : failed) summary += bulletDetail(f);
         }
+        summary += damaged;
         json data = {{"status", status}, {"indexed", indexed}, {"failed", failed},
                      {"summary", summary}, {"display_message", summary}};
         data["search_mode"] = docs && docs->usesEmbeddings() ? "hybrid" : "keyword";

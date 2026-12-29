@@ -351,6 +351,8 @@ def test_without_computed_values_the_result_says_what_to_do(data_book, tmp_path)
         "Formulas were not recalculated (LibreOffice is not installed). Compute "
         "the same figures with pandas in run_python"
     )
+    assert "source data" in result["next"]
+    assert "formula cells" in result["next"]
 
 
 def _rows_and_aggregates(rows: int, aggregates: int):
@@ -526,9 +528,11 @@ def test_a_failed_recalculation_is_reported_not_hidden(data_book, tmp_path):
         raise RuntimeError("LibreOffice exited with code 1")
 
     data_book["Summary"]["B2"] = "=SUM(Data!C2:C4)"
-    result = check_workbook(
-        _save(data_book, tmp_path), opener=_open, recalculator=broken
-    )
+    data_book["Data"]["H2"] = "=C2*2"
+    path = _with_cached_values(_save(data_book, tmp_path), {"H2": 0})
+    result = check_workbook(path, opener=_open, recalculator=broken)
+
+    assert "computed_values" not in result
 
     assert result["recalculated"] is False
     assert "exited with code 1" in result["recalc_error"]
@@ -549,8 +553,33 @@ def test_cached_values_from_excel_are_used_when_not_recalculated(tmp_path, monke
     result = check_workbook(path, opener=_open)
 
     assert "cached values" in result["values_source"]
-    assert "next" not in result
+    assert "computed_values" not in result
+    assert "not recalculated" in result["next"]
     assert _problems(result, "errors")["Sheet!A2"]["error"] == "#DIV/0!"
+
+
+def test_saved_error_and_total_still_explain_how_to_check_the_figures(
+    tmp_path, monkeypatch
+):
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 2
+    wb.active["A2"] = "=A1*2"
+    wb.active["A3"] = "=NA()"
+    path = _save(wb, tmp_path)
+    monkeypatch.setattr(
+        workbook_check,
+        "_computed_values",
+        lambda _p: {"Sheet": {(2, 1): 0, (3, 1): "#N/A"}},
+    )
+
+    result = check_workbook(
+        path, opener=_open, not_recalculated=workbook_check.NO_LIBREOFFICE
+    )
+
+    assert _problems(result, "errors")["Sheet!A3"]["error"] == "#N/A"
+    assert "computed_values" not in result
+    assert "LibreOffice is not installed" in result["next"]
+    assert "source data" in result["next"]
 
 
 def _with_cached_values(path: Path, cached: dict) -> Path:
@@ -575,6 +604,41 @@ def _with_cached_values(path: Path, cached: dict) -> Path:
                 data = xml.encode("utf-8")
             zout.writestr(item, data)
     return stale
+
+
+@pytest.mark.parametrize("saved", [0, 999])
+def test_an_uncalculated_budget_does_not_report_saved_totals(tmp_path, saved):
+    """An exporter may save a zero placeholder or a total from an earlier edit."""
+    wb = openpyxl.Workbook()
+    wb.active["B2"] = 124
+    wb.active["B3"] = 48
+    wb.active["B4"] = "=SUM(B2:B3)"
+    path = _with_cached_values(_save(wb, tmp_path), {"B4": saved})
+    before = path.read_bytes()
+
+    result = check_workbook(
+        path, opener=_open, not_recalculated=workbook_check.NO_LIBREOFFICE
+    )
+
+    assert result["recalculated"] is False
+    assert "computed_values" not in result
+    assert "LibreOffice is not installed" in result["next"]
+    assert "not recalculated" in result["summary"]
+    assert path.read_bytes() == before
+
+
+def test_a_recalculated_zero_is_still_reported(tmp_path, monkeypatch):
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 124
+    wb.active["A2"] = "=A1-124"
+    path = _with_cached_values(_save(wb, tmp_path), {"A2": 999})
+    recalculate = _fake_recalculation(monkeypatch, {"Sheet": {(2, 1): 0}})
+
+    result = check_workbook(path, opener=_open, recalculator=recalculate)
+
+    assert result["recalculated"] is True
+    assert result["computed_values"] == {"Sheet!A2": 0}
+    assert "next" not in result
 
 
 @needs_libreoffice
@@ -859,6 +923,7 @@ def test_skill_md_body_stays_lean_with_rules_and_linked_references():
     flat = " ".join(body.split())
     assert "office-docs/verify_document(file_path=...)" in flat
     assert "say the workbook's formulas were not recalculated" in flat
+    assert "source data" in flat and "formula cells" in flat
     assert "For any slide or deck, load the `slide-decks` skill" in flat
     refs = set(re.findall(r"`(references/[\w-]+\.md)`", body))
     assert refs == {

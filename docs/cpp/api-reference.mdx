@@ -24,6 +24,8 @@ GAIA retries connection failures, unreadable replies and HTTP 408, 409, 425, 429
 
 A damaged stream can be retried if no answer text or file draft has appeared. GAIA discards unfinished calls. If the retries run out after a tool succeeded this turn, GAIA can ask once for a closing answer with tools disabled. An unattended run can also retry a cut-off answer because nobody has seen the text.
 
+If a streaming request ends with `stop` or `tool_calls` but no text or usable calls, GAIA retries immediately up to `min(llmRetries, 2)` times, even when the server returns a single JSON body. An unfinished empty reply gets the usual waits. For a non-streaming request or a reply left empty after removing `<think>` blocks, the agent asks once more and stops with `stop_reason: "empty"` on a second empty answer.
+
 The return value on LLM failure:
 ```json
 {
@@ -178,6 +180,8 @@ tool call sent → Stop → return an error now, reconnect on next use
 
 A call that failed after it was sent is never sent a second time: the server may already have run it, and repeating a `create_issue` or `send_message` would do it twice. The error tells the model so. The subprocess is re-launched and re-initialized either way; if reconnection fails, the tool call returns an error and the LLM is notified. A turn that has already stopped (Stop, or its run budget) doesn't reconnect: the call returns the stop at once, with its `stop_reason`, and the server starts again on next use.
 
+`connectMcpServers()` and `startMcpServers()` start up to eight servers at once. They wait up to three seconds for the group by default, then report the failures so far. Pass required names to `startMcpServers()` to wait for those servers to finish under their own timeouts. With `AgentConfig::headless` both methods wait for all servers. `pendingMcpServers()` lists the servers still waiting to join. When you call `processQuery()`, the agent registers tools from those that finished and reports any errors. A host that uses only the tools can call `refreshMcpServers()` between requests. Disconnecting a server cancels its pending start. The single-server calls still wait for the result.
+
 `pauseMcpServers()` stops the servers that run on this PC while an agent is idle, to free their memory. Their tools stay registered, and the next call to one starts its server again. gaiacpp, when it runs for the Agent UI or `gaia-cli`, does this for a chat unused for 15 minutes (`GAIA_MCP_IDLE_SECONDS`). Anything a server kept only in memory is gone after that.
 
 ### Loop Detection
@@ -186,10 +190,13 @@ The agent detects **infinite tool call loops** when the model calls the same too
 
 For different calls that read overlapping lines of one file, the model sees a range marker in place of unchanged lines still in view when this shortens the result. This applies to `file_read` and simple shell reads. The command still goes through normal approval and execution. The recorded result and saved history keep the original text.
 
-When the agent stops for a loop and the model gives no closing answer, it returns the following message.
+When the same tool keeps returning the same error across varying calls, every third failure adds a note asking the model to inspect the cause or change approach. Four later replies that hit that same error after the warning end the turn with `stop_reason: "loop"` and a closing answer naming the blocking error. A different error or a genuine successful retry resets the streak; read-only shell checks such as `ls`, `head`, `cat` or `cd` do not, even when the read fails.
+
+When the agent stops for a loop and the model gives no closing answer, it returns one of the following messages (the host `failure_log` omits the tool's raw error text).
 
 ```
 "Task stopped before it was finished: the model kept repeating the same tool call."
+"Task stopped before it was finished: <tool> kept failing with the same error: <error>."
 ```
 
 ---
@@ -232,7 +239,7 @@ std::thread t1([&] { agent.processQuery("query 1"); });  // race condition
 std::thread t2([&] { agent.processQuery("query 2"); });  // race condition
 ```
 
-Similarly, do not call `connectMcpServer()` or `disconnectMcpServer()` while `processQuery()` is running.
+Similarly, call `connectMcpServer()`, `startMcpServers()`, `refreshMcpServers()` and `disconnectMcpServer()` between turns on the agent thread.
 
 `processEvents()` is a turn like any other and follows the same rule. `postEvent()` is the exception: call it from any thread at any time, including from a tool while a turn runs. See [Events from background work](/cpp/custom-agent#events-from-background-work).
 
@@ -279,7 +286,7 @@ toolRegistry().registerTool("read_file", "Read a text file",
 
 ### MCP Server Trust
 
-MCP servers are **trusted implicitly** — all tools they expose are registered without review. Only connect to MCP servers you control. In production, audit the tool list returned by each server before deployment.
+MCP servers are **trusted implicitly** — valid tools that pass your launch filters are registered without review. Only connect to MCP servers you control. In production, audit the tool list returned by each server before deployment.
 
 ### Prompt Injection
 
@@ -459,6 +466,13 @@ public:
     // returns why each one that failed isn't connected, by id.
     std::map<std::string, std::string> connectMcpServers(
         const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+    // The same shared startup wait with an explicit set of configs. An invalid entry throws.
+    std::map<std::string, std::string> startMcpServers(
+        const std::map<std::string, json>& servers,
+        std::chrono::milliseconds wait = std::chrono::seconds(3),
+        const std::set<std::string>& required = {});
+    std::vector<std::string> pendingMcpServers() const;
+    void refreshMcpServers();  // Collect completed starts between requests on the agent thread.
     // Also removes the server's tools, their "alwaysAllow" grants and its config.
     void disconnectMcpServer(const std::string& name);
     void disconnectAllMcp();
@@ -737,6 +751,7 @@ public:
     bool isConnected() const;
 
     std::vector<MCPToolSchema> listTools(bool refresh = false);
+    const std::vector<MCPWarning>& toolWarnings() const;  // Skipped entries with message, key and params.
     json callTool(const std::string& toolName, const json& arguments);  // see below
 
     void setCancelCheck(std::function<bool()> check);                   // MCPCancelledError

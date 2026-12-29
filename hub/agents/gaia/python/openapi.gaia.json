@@ -96,6 +96,11 @@
       "Capabilities": {
         "additionalProperties": true,
         "properties": {
+          "browser_pane_file": {
+            "default": false,
+            "title": "Browser Pane File",
+            "type": "boolean"
+          },
           "ctx_size": {
             "title": "Ctx Size",
             "type": "boolean"
@@ -653,6 +658,18 @@
             ],
             "description": "Only offer tools matching these globs for this one-shot request. Normal permission checks still apply.",
             "title": "Allowed Tools"
+          },
+          "browser_pane_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absolute path of the browser-pane discovery file of the GAIA desktop window this turn came from. Needs the browser_pane_file capability.",
+            "title": "Browser Pane File"
           },
           "can_answer_questions": {
             "anyOf": [

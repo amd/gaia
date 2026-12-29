@@ -21,6 +21,33 @@ describe('a queued message with a picture', () => {
         expect(document.body.textContent).not.toContain('/api/files/uploads');
     });
 
+    it('shows document names and keeps a large batch behind its count, with no upload URLs', () => {
+        const links = ['notes.txt', 'invoice.pdf', 'data.csv', 'photo.png'].map((name) =>
+            (name.endsWith('.png') ? '!' : '') + '[' + name + '](/api/files/uploads/' + name + ')');
+        show([{ id: 1, text: 'Compare them\n\n' + links.join('\n'), state: 'queued' }]);
+        expect(screen.getByText('Compare them')).toBeVisible();
+        const group = screen.getByText('4 files').closest('details')!;
+        expect(group.open).toBe(false);
+        expect(document.body.textContent).not.toContain('/api/files/uploads');
+        group.open = true;
+        expect(screen.getByText('invoice.pdf')).toBeVisible();
+        expect(screen.getByText('photo.png')).toBeVisible();
+    });
+
+    it('mounts one preview for 300 waiting messages and immediately reveals a failure', () => {
+        const attempts: QueuedMessage[] = Array.from({ length: 300 }, (_, id) =>
+            ({ id, text: id ? 'message ' + id : '[summary.pdf](/api/files/uploads/summary.pdf)', state: 'queued' }));
+        const actions = { onRemove: () => {}, onRetry: () => {} };
+        const view = render(<QueuedMessages items={attempts} {...actions} />);
+        expect(screen.getByRole('button', { name: '300 queued summary.pdf' })).toBeVisible();
+        expect(view.container.querySelectorAll('.queued-message')).toHaveLength(0);
+        expect(view.container.textContent).not.toContain('/api/files/uploads');
+        const failed: QueuedMessage = { ...attempts[2], state: 'failed', error: 'offline' };
+        view.rerender(<QueuedMessages items={[attempts[0], attempts[1], failed]} {...actions} />);
+        expect(screen.getByRole('button', { name: 'Send again: message 2' })).toBeVisible();
+        expect(screen.getByText('Not sent. offline')).toBeVisible();
+    });
+
     it('shows just the chip when only a picture was sent', () => {
         show([{ id: 2, text: '![shot.png](/api/files/uploads/shot.png)', state: 'queued' }]);
         expect(screen.getByText('shot.png')).toBeTruthy();

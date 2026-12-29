@@ -225,7 +225,7 @@ def test_formulas_without_saved_values_are_flagged_not_silently_blank(
     workbook.save(path)
 
     result = read_file(str(path))
-    assert result["content"].splitlines()[-1] == "40 | 6.59"
+    assert result["content"].splitlines()[-1] == ("40 | 6.59 | =A2*B2 (not calculated)")
     assert "1 formula cell(s) have no saved value" in result["warning"]
 
 

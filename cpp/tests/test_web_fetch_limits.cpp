@@ -37,6 +37,7 @@
 #include <gaia/web_tools.h>
 
 #include "../src/retry_after.h"
+#include "support/pdf_with_damaged_pages.h"
 #include "support/wait_until.h"
 
 using namespace gaia;
@@ -1995,6 +1996,16 @@ TEST(WebFetchContent, APdfWithNoTextSaysSo) {
     const json broken = fetchReply("%PDF-1.4\nnothing else", "application/pdf");
     EXPECT_EQ(broken.value("status", ""), "error") << broken.dump();
     EXPECT_TRUE(has(broken.value("error", ""), "could not be read")) << broken.dump();
+}
+
+TEST(WebFetchContent, APdfWithADamagedPageNamesIt) {
+    const json r = fetchReply(gaia::test::pdfWithDamagedPages(4, {3}), "application/pdf");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "Marker4.")) << r.dump();
+    EXPECT_TRUE(has(r.value("note", ""), "page 3 is damaged")) << r.dump();
+    const json rest = fetchReply(gaia::test::pdfWithDamagedPages(2, {1}, {}, {2}), "application/pdf");
+    EXPECT_EQ(rest.value("status", ""), "error") << rest.dump();
+    EXPECT_FALSE(has(rest.value("error", ""), "scan")) << rest.dump();
 }
 
 TEST(WebFetchContent, AWesternPageIsDecodedAndAUtf8OneIsLeftAlone) {
