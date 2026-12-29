@@ -68,6 +68,7 @@ from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
 from gaia.rag.pdf_utils import (
     check_page_content,
     damaged_pages_note,
+    lists_damage,
     pdf_parse_limits,
     take_out_lost_pages,
 )
@@ -1442,7 +1443,7 @@ class RAGSDK:
             for page in reader.pages:
                 _beat()
                 try:
-                    if check_page_content(page):
+                    if lists_damage(page):
                         return True
                 except Exception as exc:  # pylint: disable=broad-except
                     # A PDF library can report several errors for a missing stream.
@@ -2589,11 +2590,10 @@ class RAGSDK:
                 text_warning = None
                 try:
                     damage = check_page_content(page)
-                    fonts_used: set = set()
                     pypdf_text = normalize_arabic_pdf_text(
-                        extract_pdf_page_text(page, fonts_used)
+                        extract_pdf_page_text(page, damage)
                     )
-                    lost = damage.lost_text(fonts_used)
+                    lost = damage.lost
                     if lost and not pypdf_text.strip():
                         raise ValueError(lost)
                     if lost:

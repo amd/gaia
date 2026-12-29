@@ -29,6 +29,7 @@ from pypdf.errors import LimitReachedError, PdfStreamError
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.rag.pdf_utils import (
     PdfPageInspectionError,
+    _inflate,
     count_images_in_page,
     damaged_pages_note,
     page_ranges,
@@ -642,6 +643,76 @@ def test_a_damaged_character_map_is_reported_on_the_pages_that_use_it(
 
     named = result.get("damaged_pages", []) + result.get("partly_read_pages", [])
     assert named == ([1] if page_uses_it else [])
+
+
+@pytest.mark.parametrize("level", [0, 1, 9])
+@pytest.mark.parametrize("strategy", [zlib.Z_DEFAULT_STRATEGY, zlib.Z_FIXED])
+def test_flate_data_cut_anywhere_keeps_the_text_before_the_cut(level, strategy):
+    content = b"".join(
+        b"(Row %d is due in week %d) Tj " % (n, n % 7) for n in range(80)
+    )
+    packer = zlib.compressobj(level, strategy=strategy)
+    data = packer.compress(content) + packer.flush()
+
+    for cut in range(len(data)):
+        kept, ending = _inflate(data[:cut])
+        assert content.startswith(kept), cut
+        assert ending == "damaged" or not cut or kept == content, cut
+
+
+@pytest.mark.parametrize("drawn", [False, True], ids=["listed", "drawn"])
+@pytest.mark.parametrize(
+    "data, filters",
+    [
+        (bytes(76_000_000), "/FlateDecode"),
+        (b"\x09" + b"q Q " * 5, "/FlateDecode /DecodeParms << /Predictor 15 >>"),
+        (b"q Q", "/FlateDecode /DecodeParms << /Predictor /X >>"),
+    ],
+    ids=["too large", "bad predictor row", "bad parameters"],
+)
+def test_an_unreadable_form_costs_the_page_no_other_text(
+    tmp_path, data, filters, drawn
+):
+    form = _stream(zlib.compress(data).decode("latin-1"), filters)
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        extra={
+            4: PAGE.replace("/Font", "/XObject << /X1 21 0 R >> /Font", 1).format(20),
+            20: _stream("BT /F1 12 Tf 72 700 Td (Good text) Tj ET" + " /X1 Do" * drawn),
+            21: form.replace("<<", "<< /Type /XObject /Subtype /Form", 1),
+        },
+    )
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert result["success"], result
+    assert "Good text" in sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert "damaged_pages" not in result
+    assert result.get("partly_read_pages", []) == ([1] if drawn else [])
+
+
+@pytest.mark.parametrize("drawn", [False, True], ids=["listed", "drawn"])
+def test_a_damaged_font_in_a_form_is_not_the_pages_font_of_that_name(tmp_path, drawn):
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        extra={
+            4: PAGE.replace("/Font", "/XObject << /X1 21 0 R >> /Font", 1).format(20),
+            20: _stream("/X1 Do " * drawn + "BT /F1 12 Tf 72 700 Td (Good text) Tj ET"),
+            21: _stream("BT /F1 12 Tf 72 600 Td (In form) Tj ET").replace(
+                "<<",
+                "<< /Type /XObject /Subtype /Form /Resources << /Font << /F1 22 0 R >> >>",
+                1,
+            ),
+            22: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 23 0 R >>",
+            23: _stream("damaged", "/FlateDecode"),
+        },
+    )
+
+    result, _ = _index(tmp_path, pdf)
+
+    assert result.get("partly_read_pages", []) == ([1] if drawn else [])
 
 
 def test_a_saved_pdf_with_a_partly_read_page_is_read_again(tmp_path):

@@ -107,7 +107,7 @@ public:
     }
 
     /// The input stopped where the next block would start, so no block was cut.
-    bool stoppedBetweenBlocks() const { return blockStart_ == n_ && bitcnt_ == 0; }
+    bool stoppedBetweenBlocks() const { return blockStart_ == n_ && bitcnt_ == 0 && n_ > 0; }
     /// The input the last block left unread.
     size_t pos() const { return pos_; }
 
@@ -706,7 +706,8 @@ Decoded runLength(const std::string& in) {
     return out;
 }
 
-std::string pngPredictor(const std::string& in, int colors, int bpc, int columns) {
+// Clears @p whole when a row is not one a PNG predictor writes, and stops there.
+std::string pngPredictor(const std::string& in, int colors, int bpc, int columns, bool& whole) {
     const int bpp = std::max(1, (colors * bpc + 7) / 8);
     const size_t rowLen = (static_cast<size_t>(colors) * bpc * columns + 7) / 8;
     std::string out;
@@ -714,6 +715,10 @@ std::string pngPredictor(const std::string& in, int colors, int bpc, int columns
     size_t i = 0;
     while (i + 1 + rowLen <= in.size()) {
         const int type = static_cast<unsigned char>(in[i++]);
+        if (type > 4) {
+            whole = false;
+            break;
+        }
         std::string row = in.substr(i, rowLen);
         i += rowLen;
         for (size_t x = 0; x < rowLen; ++x) {
@@ -822,7 +827,7 @@ public:
                 const int predictor = intOf(pa[i].get("Predictor"), 1);
                 if (predictor >= 10) {
                     data = pngPredictor(data, intOf(pa[i].get("Colors"), 1), intOf(pa[i].get("BitsPerComponent"), 8),
-                                        intOf(pa[i].get("Columns"), 1));
+                                        intOf(pa[i].get("Columns"), 1), whole);
                 }
             }
         }

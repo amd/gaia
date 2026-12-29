@@ -175,6 +175,9 @@ _HEX_DIGITS = b"0123456789abcdefABCDEF"
 # A stream that ends in this many zeros was never fully saved to the disk.
 _ZEROED_TAIL = bytes(16)
 
+# The header of a last, uncompressed deflate block of 8 bytes.
+_LAST_BLOCK = b"\x01\x08\x00\xf7\xff"
+
 # How a filter's data ended. Same rule as ``enum class Ending`` in cpp/src/pdf_text.cpp.
 _MARKED = "marked"  # it reached the end marker, so nothing is missing
 _UNMARKED = "unmarked"  # it ran out between two pieces; only the marker is missing
@@ -189,11 +192,11 @@ def _inflate(data: bytes) -> Tuple[bytes, str]:
 
     if not data.strip(b"\t\n\x0c\r "):
         return b"", _UNMARKED
-    if len(data) < 2:
-        return b"", _DAMAGED
     limit = get_configuration().zlib_maximum_output_length
     wrapped = data[0] & 0x0F == 8 and int.from_bytes(data[:2], "big") % 31 == 0
     body = data[2:] if wrapped else data
+    if len(data) < 2 or not body:
+        return b"", _DAMAGED
     decoder = zlib.decompressobj(-zlib.MAX_WBITS)
     out = bytearray()
 
@@ -220,9 +223,12 @@ def _inflate(data: bytes) -> Tuple[bytes, str]:
                 step //= 8
         return bytes(out), _DAMAGED
     if not decoder.eof:
-        # An empty last block completes data that stopped where a block would start.
+        # A last block added here comes back whole only if no block was cut.
         probe = decoder.copy()
-        complete = not probe.decompress(b"\x03\x00") and probe.eof
+        try:
+            complete = probe.decompress(_LAST_BLOCK + b"complete") == b"complete"
+        except zlib.error:
+            complete = False
         return bytes(out), _UNMARKED if complete else _DAMAGED
     checksum = int.from_bytes(decoder.unused_data[:4], "big")
     if wrapped and len(decoder.unused_data) >= 4 and checksum:
@@ -338,18 +344,20 @@ def _decode_filter(name: str, data: bytes, params) -> Tuple[bytes, str]:
     return b"", _DAMAGED  # an image codec: no text inside
 
 
-def _undo_predictor(data: bytes, params) -> bytes:
-    """The whole rows of *data*, with a PNG predictor taken off."""
+def _undo_predictor(data: bytes, params) -> Tuple[bytes, bool]:
+    """The whole rows of *data*, with a PNG predictor taken off, and if one is bad."""
     from pypdf.filters import (  # pylint: disable=import-outside-toplevel
         FlateDecode,
     )
 
     if params.get("/Predictor", 1) < 10:
-        return data
+        return data, False
     bits = params.get("/Colors", 1) * params.get("/BitsPerComponent", 8)
     row = (params.get("/Columns", 1) * bits + 7) // 8 + 1
-    whole_rows = data[: len(data) - len(data) % row]
-    return FlateDecode.decode(zlib.compress(whole_rows), params)
+    end = len(data) - len(data) % row
+    good = next((at for at in range(0, end, row) if data[at] > 4), end)
+    rows = FlateDecode.decode(zlib.compress(data[:good]), params) if good else b""
+    return rows, good < end
 
 
 def _recover(stream) -> Tuple[bytes, bool]:
@@ -367,13 +375,19 @@ def _recover(stream) -> Tuple[bytes, bool]:
     for index, name in enumerate(names):
         params = all_params[index] if index < len(all_params) else None
         params = None if params is None else params.get_object()
-        params = params if isinstance(params, dict) else {}
+        # Indexing follows a reference; ``get`` does not.
+        params = (
+            type(params)({key: params[key] for key in params})
+            if isinstance(params, dict)
+            else {}
+        )
         data, ending = _decode_filter(name, data, params)
         # Data that reached its own end marker is whole, whatever followed it.
         if ending != _UNMARKED:
             lost = ending == _DAMAGED
         if name in ("/FlateDecode", "/Fl", "/LZWDecode", "/LZW"):
-            data = _undo_predictor(data, params)
+            data, bad_row = _undo_predictor(data, params)
+            lost = lost or bad_row
     return data, lost
 
 
@@ -390,8 +404,9 @@ def _whole_operators(data: bytes) -> bytes:
             return content.operations is not None
         except MemoryError:
             raise
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception as e:  # pylint: disable=broad-exception-caught
             # pypdf raises many types on content that stops inside an operand.
+            logger.debug("Damaged page content past byte %d: %s", end, e)
             return False
 
     ends = [0] + [m.end() for m in re.finditer(rb"[A-Za-z*'\"](?=\s)", data)]
@@ -407,7 +422,7 @@ def _whole_operators(data: bytes) -> bytes:
 
 @functools.lru_cache(maxsize=None)
 def _cut_stream_type():
-    """The stand-in for a damaged stream's data, which records being read."""
+    """The stand-in for a damaged stream's data."""
     from pypdf.generic import (  # pylint: disable=import-outside-toplevel
         DecodedStreamObject,
     )
@@ -415,17 +430,11 @@ def _cut_stream_type():
     class CutStream(DecodedStreamObject):
         """What decoded of a damaged stream."""
 
-        was_read = False
-
-        def get_data(self) -> bytes:
-            self.was_read = True
-            return super().get_data()
-
     return CutStream
 
 
-def _repair_stream(stream, *, is_content: bool = True):
-    """Make pypdf read *stream* as far as it decodes; its stand-in if some is lost."""
+def _repair_stream(stream, *, is_content: bool = True) -> bool:
+    """Make pypdf read *stream* as far as it decodes. True when some of it is lost."""
     from pypdf.generic import (  # pylint: disable=import-outside-toplevel
         DecodedStreamObject,
         EncodedStreamObject,
@@ -434,12 +443,13 @@ def _repair_stream(stream, *, is_content: bool = True):
     cut_type = _cut_stream_type()
     if not isinstance(stream, EncodedStreamObject):
         if isinstance(stream, cut_type):
-            return stream
+            return True
         if not _recover(stream)[1]:
-            return None
-        stream.set_data(_whole_operators(stream.get_data()))
+            return False
+        if is_content:
+            stream.set_data(_whole_operators(stream.get_data()))
         stream.__class__ = cut_type
-        return stream
+        return True
     if stream.decoded_self is None:
         data, lost = _recover(stream)
         if lost and is_content:
@@ -447,84 +457,124 @@ def _repair_stream(stream, *, is_content: bool = True):
         decoded = cut_type() if lost else DecodedStreamObject()
         decoded.set_data(data)
         stream.decoded_self = decoded
-    decoded = stream.decoded_self
-    return decoded if isinstance(decoded, cut_type) else None
+    return isinstance(stream.decoded_self, cut_type)
 
 
-class PageDamage:
-    """What :func:`check_page_content` found on one page."""
-
-    def __init__(self, content: Optional[str], forms: list, fonts: Set[str]):
-        self.content = content
-        self._forms = forms
-        self._fonts = fonts
-        for form in forms:
-            form.was_read = False
-
-    def __bool__(self) -> bool:
-        """Whether anything the page can draw is damaged."""
-        return bool(self.content or self._forms or self._fonts)
-
-    def lost_text(self, fonts_used: Iterable[str]) -> Optional[str]:
-        """Why the page's text, extracted since, may miss some; None when it is whole."""
-        if self.content:
-            return self.content
-        if any(form.was_read for form in self._forms):
-            return "some of its content can't be decoded"
-        if self._fonts.intersection(fonts_used):
-            return "the character map of a font it uses is damaged"
-        return None
-
-
-def _damaged_resources(page) -> Tuple[list, Set[str]]:
-    """The damaged forms *page* can draw, and the names of fonts with a damaged map."""
+def _entry(parent, key):
+    """The dictionary under *key* of *parent*, or None."""
     from pypdf.errors import (  # pylint: disable=import-outside-toplevel
         LimitReachedError,
     )
     from pypdf.generic import (  # pylint: disable=import-outside-toplevel
         DictionaryObject,
+    )
+
+    try:
+        value = parent.get(key) if isinstance(parent, DictionaryObject) else None
+        value = None if value is None else value.get_object()
+    except (LimitReachedError, MemoryError):
+        raise
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        # pypdf meets the same object, and says so, if the page draws it.
+        logger.debug("Unreadable page resource %s: %s", key, e)
+        return None
+    return value if isinstance(value, DictionaryObject) else None
+
+
+def _repair_resource(stream, *, is_content: bool) -> bool:
+    """:func:`_repair_stream` for a form or a character map.
+
+    One that can't be decoded at all reads as empty, and costs the page no other text.
+    """
+    try:
+        return _repair_stream(stream, is_content=is_content)
+    except MemoryError:
+        raise
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        logger.debug("Undecodable page resource: %s", e)
+        cut = _cut_stream_type()()
+        cut.set_data(b"")
+        stream.decoded_self = cut
+        return True
+
+
+def _damaged_fonts(resources) -> Set[str]:
+    """The names of the fonts in *resources* with a damaged character map."""
+    from pypdf.generic import (  # pylint: disable=import-outside-toplevel
         StreamObject,
     )
 
-    def entries(parent, key):
-        """The readable dictionaries under *key*, by name."""
-        for name in _entry(parent, key) or {}:
-            value = _entry(_entry(parent, key), name)
-            if isinstance(value, DictionaryObject):
-                yield name, value
+    # pypdf reads no character map from ``/Encoding``, so damage there loses nothing more.
+    fonts = _entry(resources, "/Font")
+    maps = {name: _entry(_entry(fonts, name), "/ToUnicode") for name in fonts or {}}
+    return {
+        name
+        for name, cmap in maps.items()
+        if isinstance(cmap, StreamObject) and _repair_resource(cmap, is_content=False)
+    }
 
-    def _entry(parent, key):
-        try:
-            value = parent.get(key) if isinstance(parent, DictionaryObject) else None
-            value = None if value is None else value.get_object()
-        except (LimitReachedError, MemoryError):
-            raise
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            # pypdf meets the same object, and says so, if the page draws it.
-            logger.debug("Unreadable page resource %s: %s", key, e)
-            return None
-        return value if isinstance(value, DictionaryObject) else None
 
-    forms, fonts, seen = [], set(), set()
-    queue = [_entry(page, "/Resources")]
+def _form(resources, name):
+    """The form *name* draws, or None when it is a picture or isn't there."""
+    from pypdf.generic import (  # pylint: disable=import-outside-toplevel
+        StreamObject,
+    )
+
+    form = _entry(_entry(resources, "/XObject"), name)
+    is_form = isinstance(form, StreamObject) and form.get("/Subtype") == "/Form"
+    return form if is_form else None
+
+
+class PageDamage:
+    """What damage cost a page's text, complete once its text is extracted."""
+
+    def __init__(self, page, lost: Optional[str] = None):
+        #: Why some text may be missing; None while nothing is.
+        self.lost = lost
+        # The resources in effect, and their damaged fonts: the page's, then each open form's.
+        self._scopes: List[tuple] = [self._scope(page)]
+
+    @staticmethod
+    def _scope(owner) -> tuple:
+        resources = None if owner is None else _entry(owner, "/Resources")
+        return resources, _damaged_fonts(resources) if resources is not None else set()
+
+    def before_operator(self, operator: bytes, operands) -> None:
+        """Note what the page is about to use, and repair a form it draws."""
+        resources, damaged_fonts = self._scopes[-1]
+        if operator == b"Tf" and operands and str(operands[0]) in damaged_fonts:
+            self.lost = self.lost or "the character map of a font it uses is damaged"
+        elif operator == b"Do":
+            form = _form(resources, operands[0]) if resources and operands else None
+            if form is not None and _repair_resource(form, is_content=True):
+                self.lost = self.lost or "some of its content can't be decoded"
+            self._scopes.append(self._scope(form))
+
+    def after_operator(self, operator: bytes) -> None:
+        """Leave the form that :meth:`before_operator` entered."""
+        if operator == b"Do":
+            self._scopes.pop()
+
+
+def lists_damage(page) -> bool:
+    """Whether *page*, or a form it could draw, is damaged. Extracts no text."""
+    if check_page_content(page).lost:
+        return True
+    queue, seen = [_entry(page, "/Resources")], set()
     while queue:
         resources = queue.pop()
         if resources is None or id(resources) in seen:
             continue
         seen.add(id(resources))
-        for name, font in entries(resources, "/Font"):
-            cmap = _entry(font, "/ToUnicode")
-            if isinstance(cmap, StreamObject):
-                if _repair_stream(cmap, is_content=False) is not None:
-                    fonts.add(name)
-        for _, form in entries(resources, "/XObject"):
-            if form.get("/Subtype") == "/Form" and id(form) not in seen:
-                seen.add(id(form))
-                cut = _repair_stream(form)
-                if cut is not None:
-                    forms.append(cut)
+        if _damaged_fonts(resources):
+            return True
+        for name in _entry(resources, "/XObject") or {}:
+            form = _form(resources, name)
+            if form is not None:
+                if _repair_resource(form, is_content=True):
+                    return True
                 queue.append(_entry(form, "/Resources"))
-    return forms, fonts
+    return False
 
 
 def check_page_content(page) -> PageDamage:
@@ -533,10 +583,10 @@ def check_page_content(page) -> PageDamage:
     pypdf reads content that isn't there, or that won't decode, as blank, and
     gives up on a page whose content stops partway. Raises ``PdfReadError`` when
     none of the page's content is there. An absent part of a ``/Contents`` array
-    is fine while another part holds content. Same rule as ``PageReader`` in
+    is fine while another part holds content. What the page draws from a form is
+    checked as the text is extracted, by the :class:`PageDamage` returned. Same rule as ``PageReader`` in
     ``cpp/src/pdf_text.cpp``. Call it inside :func:`pdf_parse_limits`.
     """
-    whole = PageDamage(None, [], set())
     try:
         from pypdf.errors import (  # pylint: disable=import-outside-toplevel
             LimitReachedError,
@@ -550,11 +600,11 @@ def check_page_content(page) -> PageDamage:
             StreamObject,
         )
     except ImportError:  # pragma: no cover - PyPDF2 reads its pages as it always did
-        return whole
+        return PageDamage(None)
 
     source = page.get("/Contents")
     if not isinstance(source, PdfObject) or isinstance(source, NullObject):
-        return whole  # a blank page
+        return PageDamage(page)  # a blank page
     contents = source.get_object()
     if not isinstance(contents, (ArrayObject, StreamObject)):
         raise PdfReadError("its content is missing")
@@ -585,9 +635,9 @@ def check_page_content(page) -> PageDamage:
             raise PdfReadError("its content is missing")
         for index in reversed(unreadable):
             del contents[index]
-    if any([_repair_stream(piece) is not None for piece in pieces]):
+    if any([_repair_stream(piece) for piece in pieces]):
         why = why or "some of its content can't be decoded"
-    return PageDamage(why, *_damaged_resources(page))
+    return PageDamage(page, why)
 
 
 def prepare_image_for_vlm(image_bytes: bytes) -> dict:
