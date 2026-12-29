@@ -68,6 +68,7 @@ PC_ONLY = {
     "POST /api/devices/{device_id}/allow",
     "POST /api/feedback",
     "POST /api/feedback/preview",
+    "GET /api/feedback/offer",
     "POST /api/gpu-memory/apply",
     "POST /api/gpu-memory/revert",
     "POST /api/messaging/discord/connect",

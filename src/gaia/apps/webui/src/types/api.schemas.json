@@ -5552,6 +5552,59 @@
     "title": "FeaturesUpdate",
     "type": "object"
   },
+  "FeedbackFile": {
+    "description": "A screenshot, image or document added to a report, sent as it is.",
+    "properties": {
+      "data": {
+        "maxLength": 2000000,
+        "minLength": 1,
+        "title": "Data",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 400,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "data"
+    ],
+    "title": "FeedbackFile",
+    "type": "object"
+  },
+  "FeedbackOffer": {
+    "description": "Whether to offer Send feedback after an unexpected error.",
+    "properties": {
+      "blocked": {
+        "anyOf": [
+          {
+            "enum": [
+              "offline",
+              "local_only",
+              "internet_off"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Blocked"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "FeedbackOffer",
+    "type": "object"
+  },
   "FeedbackPreview": {
     "description": "Exactly what would be sent, so the user can check it first.",
     "properties": {
@@ -5581,6 +5634,11 @@
         },
         "title": "Details",
         "type": "object"
+      },
+      "key_unread": {
+        "default": false,
+        "title": "Key Unread",
+        "type": "boolean"
       },
       "payload": {
         "additionalProperties": true,
@@ -5713,8 +5771,15 @@
     "type": "object"
   },
   "FeedbackSend": {
-    "description": "Send the snapshot a preview showed.",
+    "description": "Send the snapshot a preview showed, with the files the dialog showed.",
     "properties": {
+      "files": {
+        "items": {
+          "$ref": "#/components/schemas/FeedbackFile"
+        },
+        "title": "Files",
+        "type": "array"
+      },
       "session_id": {
         "anyOf": [
           {
@@ -15197,6 +15262,11 @@
         "title": "Feature Tier Locked",
         "type": "boolean"
       },
+      "feedback_after_errors": {
+        "default": true,
+        "title": "Feedback After Errors",
+        "type": "boolean"
+      },
       "flagship_agent": {
         "default": "gaiacpp",
         "title": "Flagship Agent",
@@ -15364,6 +15434,18 @@
         ],
         "description": "Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.",
         "title": "Feature Tier"
+      },
+      "feedback_after_errors": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Offer Send feedback after an unexpected error, in the apps and on the command line. Omit the field to leave the saved value unchanged.",
+        "title": "Feedback After Errors"
       },
       "flagship_agent": {
         "anyOf": [

@@ -930,7 +930,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Tell the GAIA team",
-     "Send a bug or an idea from the button at the top of the sidebar. You see exactly what goes and can leave any of it out.\n"
+     "Send a bug or an idea from the button at the top of the sidebar. Add a screenshot of GAIA, images or documents if they help. You see exactly what goes and can leave any of it out. After an unexpected error GAIA offers it by itself.\n"
          "\n"
          "**Good for:** getting something fixed without leaving the app. \302\267 Send feedback",
      "",
@@ -3807,7 +3807,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Send feedback",
-     "Found a bug, or have an idea\? Select the speech-bubble button at the top of the sidebar, write a line or two, and select **Send**. It goes to the GAIA team, with no account or ID attached. After an answer fails, **Report this** under it opens the same window as a bug report.",
+     "Found a bug, or have an idea\? Select the speech-bubble button at the top of the sidebar, write a line or two, and select **Send**. It goes to the GAIA team, with no account or ID attached. You can add a screenshot, images and documents. After an answer fails, **Report this** under it opens the same window as a bug report, and after an unexpected error GAIA offers it by itself.",
      "",
      ""},
     {"agent_ui",
@@ -3818,31 +3818,72 @@ constexpr SectionEntry kSections[] = {
          "  out; select it again to add it back. A model you added yourself is sent as\n"
          "  \"custom model\".\n"
          "- **You choose what to attach.** You can add **This chat**, **Recent logs**\n"
-         "  and **PC specs and settings**. After **Report this**, choose **Error and\n"
-         "  recent logs** to include the error. Long errors and logs can be shortened.\n"
-         "  Read each attachment in the preview before sending.\n"
+         "  and **PC specs and settings**. After **Report this**, choose **The error**\n"
+         "  to include it. Long errors and logs can be shortened. Read each attachment in\n"
+         "  the preview before sending.\n"
          "- **GAIA masks attachments on your PC first.** It takes out the keys it\n"
          "  recognizes, email addresses and your home folder. In the settings, web\n"
-         "  addresses, accounts and file paths show only as \"(set)\". A chat or a log can\n"
+         "  addresses, accounts, file paths and cloud providers you added show only as\n"
+         "  \"(set)\". A chat or a log can\n"
          "  still name files or people, so read it before you send. Keys and your home\n"
          "  folder are taken out of your message too; if that changes it, GAIA shows the\n"
          "  result and waits for you to press **Send** again.\n"
-         "- **Want a reply\?** Add your email. The team's copy of your email and\n"
-         "  attachments is deleted after 90 days. To have a report deleted sooner, email\n"
+         "- **Want a reply\?** Add your email.\n"
+         "- **How long it is kept.** Your email and everything you attach (chat, logs,\n"
+         "  error, PC specs, files) are deleted after 90 days. Your message and the app\n"
+         "  details stay until someone deletes them, and the team may turn a message into\n"
+         "  a public GitHub issue. To have a report deleted, email\n"
          "  gaia@amd.com with the reference number shown after\n"
          "  you send.\n"
          "- **Your internet address isn't kept with the report.** Like any website, the\n"
-         "  server sees it. To limit abuse it keeps a one-way code made from it, apart\n"
-         "  from the reports, and deletes it within two days.",
+         "  server sees it. To limit abuse it keeps a one-way code made from it, apart",
      "",
      ""},
     {"agent_ui",
+     "The desktop app \342\200\272 Send feedback \342\200\272 What is sent, and how to leave parts out",
+     "  from the reports, and deletes it within two days.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Send feedback \342\200\272 Add a screenshot, images or documents",
+     "- **Include a screenshot of GAIA** adds a picture of GAIA's own window, taken\n"
+         "  just before the feedback window opened. It is off until you tick it, and shows\n"
+         "  as a small picture you can select to enlarge. Pages in the browser pane aren't\n"
+         "  in it. It is offered only in the desktop app.\n"
+         "- **Add image or document** takes PNG, JPEG and WebP images, and PDF, Word,\n"
+         "  PowerPoint, Excel, text, Markdown, log and CSV files. You can also drag files\n"
+         "  in, or paste an image.\n"
+         "- **Limits:** 4 files, 1.5 MB each and 3 MB together, the screenshot included.\n"
+         "  GAIA makes images smaller and saves them as JPEG, which also drops where a\n"
+         "  photo was taken.\n"
+         "- **Files are sent exactly as they are.** GAIA can't take names, keys or private\n"
+         "  details out of them, so check them first. They stay in GAIA's memory until you\n"
+         "  send, remove them or close GAIA.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Send feedback \342\200\272 When GAIA offers it after an error",
+     "- **It appears only for errors that shouldn't happen,** such as a crash or an\n"
+         "  answer that failed for no known reason, once for each error until GAIA\n"
+         "  restarts. Problems with their own fix, such as no model, no credit or Internet\n"
+         "  off, don't show it.\n"
+         "- **Nothing is sent by itself.** **Send feedback** opens the window with the\n"
+         "  error in it, where you can read it or take it out.\n"
+         "- **To turn it off,** select **Don't show this on errors**. To turn it back on,\n"
+         "  use **Offer to send feedback after an error** in **Settings \342\206\222 Privacy**. The\n"
+         "  command line follows the same setting.",
+     "",
+     "settings.privacy"},
+    {"agent_ui",
      "The desktop app \342\200\272 Send feedback \342\200\272 If it can't be sent",
      "- **Your text stays** in the window until it is sent, even after you close\n"
-         "  GAIA. Attachments are not kept, so you choose them again.\n"
+         "  GAIA. Attachments and files are not kept, so you choose them again.\n"
          "- **Local only, Offline, or Internet off for the chat:** GAIA sends nothing and\n"
          "  says which one is on.\n"
-         "- **The team's inbox isn't open, or it is paused.** Select **Copy text**\n"
+         "- **The inbox can't take files right now.** Remove them and send the message\n"
+         "  alone, or try again the next day.\n"
+         "- **The team's inbox isn't open or is paused, or a company network refuses the\n"
+         "  connection.** Select **Copy text**\n"
          "  to copy the message as shown in the preview, with GAIA's masking applied.\n"
          "  Review the text before using **Report on GitHub**. GitHub issues are public.\n"
          "- **From another device:** you can send feedback only on the PC running GAIA.\n"

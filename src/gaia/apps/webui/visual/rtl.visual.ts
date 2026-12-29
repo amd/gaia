@@ -14306,13 +14306,14 @@ const FEEDBACK_SYSTEM = 'PC\n- OS: Windows 11 (10.0.26200), AMD64\n- Processor: 
 async function withFeedback(page: Page, { status = 200, blocked = null as string | null } = {}): Promise<void> {
     // Like the backend, the preview holds only what was asked for.
     await page.route('**/api/feedback/preview', (route) => {
-        const asked = route.request().postDataJSON() as { message: string; leave_out: string[]; include_transcript: boolean; include_logs: boolean; include_system: boolean };
+        const asked = route.request().postDataJSON() as { error: string | null; message: string; leave_out: string[]; include_transcript: boolean; include_logs: boolean; include_system: boolean };
         const payload: Record<string, unknown> = {
             meta: Object.fromEntries(Object.entries(FEEDBACK_DETAILS).filter(([k]) => !asked.leave_out.includes(k))),
         };
         if (asked.message.trim()) payload.message = asked.message.trim();
         if (asked.include_transcript) payload.transcript = FEEDBACK_CHAT;
         if (asked.include_system) payload.system = FEEDBACK_SYSTEM;
+        if (asked.error && !asked.include_logs) payload.logs = `Error shown:\n${asked.error}`;
         if (asked.include_logs) payload.logs = 'Error shown:\nModel ran out of context\n\n--- gaia log (gaia.log), last 1 lines\n[2026-08-28 10:00:05] | ERROR | gaia.agent | turn failed';
         return route.fulfill({ json: { destination: 'https://amd-gaia.ai/api/feedback', payload, details: FEEDBACK_DETAILS, blocked, token: asked.message.trim() ? 'preview-token' : null } });
     });
@@ -14325,8 +14326,8 @@ for (const locale of ['ar', 'en']) {
     const L = locale === 'ar'
         ? { open: 'إرسال ملاحظات', chat: 'هذه المحادثة', specs: 'مواصفات الجهاز والإعدادات', thanks: 'شكرًا! وصلت ملاحظاتك إلى فريق GAIA.' }
         : { open: 'Send feedback', chat: 'This chat', specs: 'PC specs and settings', thanks: 'Thanks! The GAIA team has your feedback.' };
-    const start = async (page: Page, options?: Parameters<typeof withFeedback>[1], theme: 'light' | 'dark' = 'light') => {
-        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withFeedback(p, options), theme);
+    const start = async (page: Page, options?: Parameters<typeof withFeedback>[1], theme: 'light' | 'dark' = 'light', before?: (p: Page) => Promise<void>) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withFeedback(p, options); await before?.(p); }, theme);
         const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
         if (await sidebar.isVisible()) await sidebar.click();
         await page.getByRole('button', { name: L.open }).click();
@@ -14387,6 +14388,79 @@ for (const locale of ['ar', 'en']) {
         const box = (await dialog.boundingBox())!;
         expect(box.x >= 0 && box.x + box.width <= 391 && box.y >= 0 && box.y + box.height <= 845, 'the dialog fits the phone').toBe(true);
         expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    });
+
+    for (const theme of ['light', 'dark'] as const) {
+        test(`feedback with a screenshot and files (${locale}, ${theme})`, async ({ page }) => {
+            const { dialog, text, send } = await start(page, {}, theme, async (p) => {
+                await withDesktopBridges(p);
+                await p.addInitScript(() => {
+                    const bridge = window as unknown as { gaiaAPI: Record<string, unknown> };
+                    bridge.gaiaAPI.feedback = {
+                        captureWindow: async () => {
+                            const canvas = document.createElement('canvas');
+                            canvas.width = 1200;
+                            canvas.height = 750;
+                            const ctx = canvas.getContext('2d')!;
+                            ctx.fillStyle = '#f4f1ea';
+                            ctx.fillRect(0, 0, 1200, 750);
+                            ctx.fillStyle = '#c8492c';
+                            ctx.fillRect(0, 0, 260, 750);
+                            return canvas.toDataURL('image/jpeg', 0.8);
+                        },
+                    };
+                });
+            });
+            await text.fill('It looks wrong');
+            const shotBox = dialog.getByRole('checkbox');
+            await expect(shotBox).not.toBeChecked();
+            await expect(dialog.locator('.feedback-file')).toHaveCount(0);
+            await shotBox.check();
+            const picker = dialog.locator('input[type="file"]');
+            await picker.setInputFiles('src/assets/gaia-eyes.png');
+            await expect(dialog.getByText('gaia-eyes.jpg')).toBeVisible();
+            await picker.setInputFiles([
+                { name: 'a-very-long-name-for-the-quarterly-report-with-every-region.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7 x') },
+                { name: 'تقرير.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b') },
+                { name: 'fifth.txt', mimeType: 'text/plain', buffer: Buffer.from('x') },
+            ]);
+            await expect(dialog.locator('.feedback-file')).toHaveCount(4);
+            await expect(dialog.getByRole('alert')).toContainText('fifth.txt');
+            await shot(page, `feedback-${locale}-${theme}-files`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+            await dialog.locator('.feedback-thumb').first().click();
+            await expect(dialog.locator('.feedback-large')).toBeVisible();
+            await shot(page, `feedback-${locale}-${theme}-enlarged`);
+            const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/feedback'));
+            await send.click();
+            const { files } = (await sent).postDataJSON() as { files: { name: string }[] };
+            expect(files.map((f) => f.name).slice(0, 2)).toEqual(['gaia-window.jpg', 'gaia-eyes.jpg']);
+        });
+    }
+
+    test(`an unexpected error offers feedback clear of the message box (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withFeedback(p);
+            await p.route('**/api/feedback/offer*', (route) => route.fulfill({ json: { enabled: true, blocked: null } }));
+        });
+        const composer = page.locator('textarea').first();
+        await expect(composer).toBeVisible();
+        const focused = await page.evaluate(() => document.activeElement?.tagName);
+        await page.evaluate(() => window.dispatchEvent(new ErrorEvent('error', { error: new TypeError('x is undefined') })));
+        const prompt = page.locator('.feedback-prompt');
+        await expect(prompt).toBeVisible();
+        expect(await page.evaluate(() => document.activeElement?.tagName)).toBe(focused);
+        const [a, b] = [(await prompt.boundingBox())!, (await composer.boundingBox())!];
+        expect(a.y + a.height, 'the prompt stays above the message box').toBeLessThanOrEqual(b.y);
+        await shot(page, `feedback-${locale}-offer`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.feedback-prompt')).toEqual([]);
+        await prompt.getByRole('button', { name: L.open }).click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.locator('.feedback-part')).toContainText('x is undefined');
+        await shot(page, `feedback-${locale}-offer-opened`);
+        expect(await audit(page)).toEqual([]);
     });
 
     test(`Report this opens a bug report with nothing attached (${locale})`, async ({ page }) => {

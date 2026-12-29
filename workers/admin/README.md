@@ -37,25 +37,34 @@ feedback, which a person writes and sends on purpose.
 
 `POST amd-gaia.ai/api/feedback` is the only route outside Cloudflare Access. The GAIA backend
 sends JSON: `{"message", "kind"?: "bug"|"idea"|"comment", "email"?, "transcript"?, "logs"?,
-"system"?, "meta"?: {app_version, os, model, harness, surface}}`. `transcript` is the chat,
+"system"?, "meta"?: {app_version, os, model, harness, surface}, "files"?: [{name, data}]}`.
+`files` holds base64 content, sent as it is. `transcript` is the chat,
 `logs` the error being reported plus GAIA's newest log lines, and `system` the PC's specs with
 GAIA's `config.json`; the user adds each, and all three are redacted on their PC first. It
 answers `201 {"id"}`, or `200 {"id", "duplicate": true}` when the same sender repeats the same
 submission within the hour.
 
-- **Limits:** message 5,000 characters, transcript 200,000, logs 100,000, system 20,000, whole body
-  1.5 MB of UTF-8 (the app trims the oldest part of the chat to fit); unknown fields are
+- **Limits:** message 5,000 characters, transcript 200,000, logs 100,000, system 20,000, 4 files
+  of 1.5 MB each and 3 MB together, whole body 5.6 MB (the app keeps the text under 1.5 MB by
+  trimming the oldest part of the chat); unknown fields are
   refused with 400 so a client and the Worker cannot drift apart silently.
+- **Files:** PNG, JPEG, WebP, PDF, docx, pptx, xlsx and UTF-8 text (txt, md, log, csv), judged by
+  content and refused when the name says otherwise or an Office file holds macros. They go in the
+  `feedback_files` table, one row each, so no R2 bucket is needed. The Feedback page serves them
+  from `/admin/api/feedback/<id>/files/<n>` behind Access: images inline with a fixed type,
+  everything else only as a download, all with `nosniff` and a CSP that runs nothing.
 - **Abuse:** JSON only (a cross-site browser form cannot send it), 5 per sender per 10
-  minutes, 30 per sender per day, and for everyone together 2,000 items or 30 million
-  stored characters a day (429/503 with `Retry-After`). Also add a Cloudflare rate-limiting
+  minutes, 30 per sender per day, and 2,000 items a day for everyone (429/503 with
+  `Retry-After`). Stored size has fair daily limits too: 8 MB per sender and 60 MB for everyone.
+  Past either, a report with attachments is answered 507, and a message on its own is still
+  taken. Also add a Cloudflare rate-limiting
   rule on `/api/feedback` (Security → WAF → Rate limiting rules, for example 10 requests a
   minute per IP) so a flood is stopped before it reaches the Worker.
 - **No identity:** a report's row holds nothing about its sender. Rate limiting keeps an HMAC of
   the IPv4 address or IPv6 /64 network, under the `FEEDBACK_SALT` secret, in a separate table
   and deletes it within two days; the address itself is never stored.
-- **Retention:** the reply email, transcript, logs and system details are deleted 90 days after
-  they arrive, by the nightly job; the message stays until someone deletes it on the Feedback
+- **Retention:** the reply email, transcript, logs, system details and files are deleted 90 days
+  after they arrive, by the nightly job; the message and app details stay until someone deletes it on the Feedback
   page.
 
 ## Run it locally

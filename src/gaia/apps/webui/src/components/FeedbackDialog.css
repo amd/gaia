@@ -194,6 +194,107 @@
     color: var(--danger);
 }
 
+.feedback-files {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.feedback-files-add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+}
+
+.feedback-attach {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+}
+
+.feedback-attach:hover:enabled {
+    border-color: var(--accent);
+}
+
+.feedback-shot {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+}
+
+.feedback-file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.feedback-file {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-secondary);
+}
+
+.feedback-file > svg {
+    flex: none;
+    inline-size: 40px;
+    color: var(--text-secondary);
+}
+
+.feedback-thumb {
+    flex: none;
+    inline-size: 40px;
+    block-size: 40px;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: none;
+    cursor: zoom-in;
+}
+
+.feedback-thumb[aria-expanded="true"] {
+    border-color: var(--accent);
+    cursor: zoom-out;
+}
+
+.feedback-thumb img {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+}
+
+.feedback-file-name {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.feedback-large {
+    flex-basis: 100%;
+    inline-size: 100%;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
 .feedback-with {
     display: flex;
     flex-direction: column;
@@ -261,6 +362,20 @@
     font: inherit;
     text-decoration: underline;
     cursor: pointer;
+}
+
+.feedback-prompt-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.feedback-prompt-failed {
+    color: var(--danger);
+}
+
+.feedback-link.is-quiet {
+    color: var(--text-secondary);
 }
 
 .feedback-actions {

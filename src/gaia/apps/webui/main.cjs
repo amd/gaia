@@ -130,6 +130,7 @@ const { createEngineInstall } = require("./services/engine-install.cjs");
 const autoUpdater = require("./services/auto-updater.cjs");
 const agentSeeder = require("./services/agent-seeder.cjs");
 const folderDialog = require("./services/folder-dialog.cjs");
+const feedbackScreenshot = require("./services/feedback-screenshot.cjs");
 const { startTerminalService } = require("./services/terminal-manager.cjs");
 const {
   isAllowedExternalUrl,
@@ -1183,6 +1184,7 @@ function initializeServices() {
   keepAwake = new KeepAwake();
 
   folderDialog.registerIpcHandlers();
+  feedbackScreenshot.registerIpcHandlers({ getWindow: () => mainWindow });
 
   // GAIA's backend, the pane bridge, and GAIA's other local services: no pane page may reach any.
   const appPorts = () => [backendPort, ...(paneBridge ? [paneBridge.port] : []), ...servicePorts()];

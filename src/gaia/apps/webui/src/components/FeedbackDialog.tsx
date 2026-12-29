@@ -1,9 +1,9 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, CheckCircle2, Loader2, Plus, X } from 'lucide-react';
+import { Check, CheckCircle2, FileText, Loader2, Paperclip, Plus, X } from 'lucide-react';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
@@ -15,6 +15,8 @@ import { feedbackSurface, previewFeedback, sendFeedback } from '../services/feed
 import { useChatStore } from '../stores/chatStore';
 import { useFeedbackStore, type FeedbackDetail, type FeedbackKind } from '../stores/feedbackStore';
 import type { FeedbackPreview, FeedbackRequest } from '../types/api.gen';
+import { ACCEPT, FileRefusal, SHOT_ID, checkRoom, prepareFile } from '../utils/feedbackFiles';
+import { formatSize } from '../utils/format';
 import { formatShortcut } from '../utils/platform';
 import './FeedbackDialog.css';
 
@@ -38,13 +40,15 @@ const DETAILS: [FeedbackDetail, MessageKey][] = [
 
 /** The usual reasons a send fails, in the user's language; anything else keeps the server's words. */
 const SEND_FAILURES: Record<number, MessageKey> = {
+    403: 'feedback.failed.refused',
+    413: 'feedback.failed.files',
     429: 'feedback.failed.tooMany',
     501: 'feedback.failed.notOpen',
     502: 'feedback.failed.unreachable',
     503: 'feedback.failed.paused',
 };
 /** Trying again soon won't help with these, so another way to reach the team is offered. */
-const USE_GITHUB = new Set([501, 503]);
+const USE_GITHUB = new Set([403, 501, 503]);
 
 interface Failure { status: number; text: string }
 
@@ -69,7 +73,7 @@ function Chip({ on, onClick, disabled, title, children }: { on: boolean; onClick
  */
 export function FeedbackDialog() {
     const t = useT();
-    const { open, error: reported, draft, edit, hide, clear } = useFeedbackStore();
+    const { open, error: reported, draft, files, shot, edit, attach, detach, hide, clear } = useFeedbackStore();
     const sessionId = useChatStore((s) => s.currentSessionId);
     const draftInternet = useChatStore((s) => s.draftInternet);
     const openSettings = useChatStore((s) => s.openSettings);
@@ -86,9 +90,15 @@ export function FeedbackDialog() {
     const [previewError, setPreviewError] = useState<{ key: string; text: string } | null>(null);
     const [refresh, setRefresh] = useState(0);
     const [copied, copy] = useCopyFeedback();
+    const picker = useRef<HTMLInputElement>(null);
+    /** Files still being read. */
+    const [adding, setAdding] = useState(0);
+    const [refused, setRefused] = useState<string | null>(null);
+    const [enlarged, setEnlarged] = useState<string | null>(null);
 
     const withChat = !!sessionId && draft.chatId === sessionId;
-    const attaching = withChat || draft.logs || draft.system;
+    const withError = !!reported && draft.error;
+    const attaching = withChat || withError || draft.logs || draft.system;
     const trimmed = draft.message.trim();
     const email = draft.email.trim();
     // Code points, as the intake counts them: an emoji is one character, not two.
@@ -106,9 +116,9 @@ export function FeedbackDialog() {
         include_logs: draft.logs,
         include_system: draft.system,
         leave_out: draft.leaveOut,
-        error: draft.logs ? reported : null,
+        error: withError ? reported : null,
         surface: feedbackSurface(),
-    }), [tooLong, trimmed, draft.kind, email, draft.logs, draft.system, draft.leaveOut, reported, sessionId, withChat]);
+    }), [tooLong, trimmed, draft.kind, email, draft.logs, draft.system, draft.leaveOut, reported, sessionId, withChat, withError]);
     const requestKey = useMemo(() => JSON.stringify(request), [request]);
 
     const firstLoad = useRef(true);
@@ -119,6 +129,8 @@ export function FeedbackDialog() {
         }
         setSentId(null);
         setLate(null);
+        setRefused(null);
+        setEnlarged(null);
     }, [open]);
 
     useEffect(() => { setReview(null); }, [open, requestKey]);
@@ -151,7 +163,59 @@ export function FeedbackDialog() {
     const gatherError = previewError?.key === requestKey ? previewError.text : null;
     const blocked = shown?.blocked ?? (!sessionId && !draftInternet ? 'internet_off' : null);
     // An attachment goes only as shown; words alone can be sent the moment they are typed.
-    const canSend = !!trimmed && !tooLong && !sending && !blocked && (!attaching || (current && !!shown?.token));
+    const canSend = !!trimmed && !tooLong && !sending && !adding && !blocked && (!attaching || (current && !!shown?.token));
+
+    const refuse = (err: unknown) => {
+        if (!(err instanceof FileRefusal)) throw err;
+        setRefused(t(err.key, err.params));
+    };
+    const addFiles = async (list: File[]) => {
+        if (inFlight.current || !list.length) return;
+        setRefused(null);
+        setAdding((n) => n + 1);
+        try {
+            for (const file of list) {
+                try {
+                    const item = await prepareFile(file, useFeedbackStore.getState().files);
+                    // Another drop may have filled the report while this one was read.
+                    checkRoom(item, useFeedbackStore.getState().files);
+                    attach(item);
+                } catch (err) {
+                    refuse(err);
+                }
+            }
+        } finally {
+            setAdding((n) => n - 1);
+        }
+    };
+    const withShot = files.some((f) => f.id === SHOT_ID);
+    const toggleShot = () => {
+        setRefused(null);
+        if (withShot) {
+            detach(SHOT_ID);
+            return;
+        }
+        if (!shot) return;
+        try {
+            checkRoom(shot, files);
+            attach(shot);
+        } catch (err) {
+            refuse(err);
+        }
+    };
+    const onPaste = (e: ClipboardEvent) => {
+        const pasted = [...e.clipboardData.files];
+        // Office puts a picture beside copied text; the text is what was meant.
+        if (!pasted.length || e.clipboardData.getData('text/plain')) return;
+        e.preventDefault();
+        void addFiles(pasted);
+    };
+    const onDragOver = (e: DragEvent) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); };
+    const onDrop = (e: DragEvent) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        void addFiles([...e.dataTransfer.files]);
+    };
 
     const send = async () => {
         if (!canSend || inFlight.current) return;
@@ -184,7 +248,7 @@ export function FeedbackDialog() {
             }
             // A snapshot can be sent once.
             setPreview({ key: requestKey, data: { ...data, token: null } });
-            const sent = await sendFeedback(data.token!, sessionId);
+            const sent = await sendFeedback(data.token!, sessionId, files.map(({ name, data: content }) => ({ name, data: content })));
             clear();
             setSentId(sent.id);
             if (!useFeedbackStore.getState().open) setLate('sent');
@@ -234,7 +298,7 @@ export function FeedbackDialog() {
     }
 
     const frame = (children: ReactNode) => createPortal(
-        <div className="feedback-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
+        <div className="feedback-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }} onDragOver={onDragOver} onDrop={onDrop} onPaste={onPaste}>
             <div ref={panel} className="feedback" role="dialog" aria-modal="true" aria-labelledby="feedback-title">
                 {children}
             </div>
@@ -267,7 +331,7 @@ export function FeedbackDialog() {
     const parts: [MessageKey, string, boolean][] = !payload ? [] : [
         ...(current && trimmed && !tooLong && payload.message !== trimmed ? [['feedback.masked', String(payload.message ?? ''), false] as [MessageKey, string, boolean]] : []),
         ...(withChat && payload.transcript ? [['feedback.add.chat', String(payload.transcript), false] as [MessageKey, string, boolean]] : []),
-        ...(draft.logs && payload.logs ? [['feedback.add.logs', String(payload.logs), true] as [MessageKey, string, boolean]] : []),
+        ...((draft.logs || withError) && payload.logs ? [[draft.logs ? (withError ? 'feedback.add.logsError' : 'feedback.add.logs') : 'feedback.add.error', String(payload.logs), true] as [MessageKey, string, boolean]] : []),
         ...(draft.system && payload.system ? [['feedback.add.system', String(payload.system), true] as [MessageKey, string, boolean]] : []),
     ];
 
@@ -327,6 +391,61 @@ export function FeedbackDialog() {
                     dir="ltr"
                 />
 
+                <section className="feedback-files" aria-label={t('feedback.files')}>
+                    <div className="feedback-files-add">
+                        <button type="button" className="feedback-attach" onClick={() => picker.current?.click()} disabled={sending}>
+                            <Paperclip size={14} aria-hidden="true" /> {t('feedback.files.add')}
+                        </button>
+                        <input
+                            ref={picker}
+                            type="file"
+                            hidden
+                            multiple
+                            accept={ACCEPT}
+                            onChange={(e) => {
+                                const picked = [...(e.target.files ?? [])];
+                                // So the same file can be picked again after it was removed.
+                                e.target.value = '';
+                                void addFiles(picked);
+                            }}
+                        />
+                        {(shot || withShot) && (
+                            <label className="feedback-shot">
+                                <input type="checkbox" checked={withShot} onChange={toggleShot} disabled={sending || (!shot && !withShot)} />
+                                {t('feedback.shot')}
+                            </label>
+                        )}
+                    </div>
+                    {files.length > 0 && (
+                        <ul className="feedback-file-list">
+                            {files.map((f) => (
+                                <li key={f.id} className="feedback-file">
+                                    {f.url ? (
+                                        <button
+                                            type="button"
+                                            className="feedback-thumb"
+                                            aria-expanded={enlarged === f.id}
+                                            aria-label={t('feedback.files.enlarge', { name: f.name })}
+                                            onClick={() => setEnlarged(enlarged === f.id ? null : f.id)}
+                                        >
+                                            <img src={f.url} alt="" />
+                                        </button>
+                                    ) : <FileText size={20} aria-hidden="true" />}
+                                    <bdi className="feedback-file-name">{f.name}</bdi>
+                                    <bdi dir="ltr" className="feedback-quiet">{formatSize(f.size)}</bdi>
+                                    <button type="button" className="feedback-x" onClick={() => detach(f.id)} disabled={sending} aria-label={t('feedback.files.remove', { name: f.name })}>
+                                        <X size={14} aria-hidden="true" />
+                                    </button>
+                                    {f.url && enlarged === f.id && <img className="feedback-large" src={f.url} alt={f.name} />}
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                    {adding > 0 && <p className="feedback-quiet" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('feedback.files.adding')}</p>}
+                    {refused && <p className="feedback-problem is-error" role="alert">{refused}</p>}
+                    {files.length > 0 && <p className="feedback-quiet">{t('feedback.files.asIs')}</p>}
+                </section>
+
                 <section className="feedback-with" aria-labelledby="feedback-with">
                     <h3 id="feedback-with" className="feedback-label">{t('feedback.with')}</h3>
                     <div className="feedback-chips">
@@ -338,10 +457,13 @@ export function FeedbackDialog() {
                         {sessionId && (
                             <Chip on={withChat} onClick={() => edit({ chatId: withChat ? null : sessionId })} disabled={sending}>{t('feedback.add.chat')}</Chip>
                         )}
-                        <Chip on={draft.logs} onClick={() => edit({ logs: !draft.logs })} disabled={sending}>{t(reported ? 'feedback.add.logsError' : 'feedback.add.logs')}</Chip>
+                        {reported && <Chip on={draft.error} onClick={() => edit({ error: !draft.error })} disabled={sending}>{t('feedback.add.error')}</Chip>}
+                        <Chip on={draft.logs} onClick={() => edit({ logs: !draft.logs, error: draft.logs ? draft.error : true })} disabled={sending}>{t('feedback.add.logs')}</Chip>
                         <Chip on={draft.system} onClick={() => edit({ system: !draft.system })} disabled={sending}>{t('feedback.add.system')}</Chip>
                     </div>
                     <p className="feedback-quiet">{t('feedback.promise', { host: shown ? new URL(shown.destination).host : 'amd-gaia.ai' })}</p>
+                    <p className="feedback-quiet">{t('feedback.kept')}</p>
+                    {shown?.key_unread && <p className="feedback-problem" role="status">{t('feedback.keyUnread')}</p>}
                     {attaching && !current && !gatherError && !sending && (
                         <p className="feedback-quiet" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('feedback.preparing')}</p>
                     )}

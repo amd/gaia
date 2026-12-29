@@ -5,7 +5,8 @@
 
 The dialog sends only what the user wrote and chose; this side adds the app
 details and builds the attachments, so the dialog can show exactly what leaves
-the PC before it does. PC only: an attachment can hold GAIA's logs, which are
+the PC before it does. Files stay in the dialog until Send, which passes them on
+as they are. PC only: an attachment can hold GAIA's logs, which are
 never read from another device.
 """
 
@@ -20,13 +21,19 @@ from typing import Any, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from gaia import feedback
+from gaia import feedback, feedback_files
 from gaia.logger import get_logger
 
 from .. import session_environment
 from ..database import ChatDatabase
 from ..dependencies import get_db
-from ..models import FeedbackPreview, FeedbackRequest, FeedbackSend, FeedbackSent
+from ..models import (
+    FeedbackOffer,
+    FeedbackPreview,
+    FeedbackRequest,
+    FeedbackSend,
+    FeedbackSent,
+)
 from ..security import require_local_pc, require_ui_header
 
 log = get_logger(__name__)
@@ -74,7 +81,11 @@ def _gather(
     details = {
         k: v for k, v in feedback.system_meta(body.surface, model=model).items() if v
     }
-    logs = feedback.recent_logs(body.error) if body.include_logs else None
+    logs = None
+    if body.include_logs:
+        logs = feedback.recent_logs(body.error)
+    elif body.error and body.error.strip():
+        logs = feedback.error_text(body.error)
     system = None
     if body.include_system:
         from .onboarding import _probe_lemonade_devices
@@ -82,6 +93,13 @@ def _gather(
         # Sync routes run in a worker thread, so the async probe gets its own loop.
         system = feedback.system_details(asyncio.run(_probe_lemonade_devices()))
     return details, transcript, logs, system
+
+
+def _blocked(session_id: Optional[str], db: ChatDatabase) -> Optional[str]:
+    """What keeps feedback on this PC now: a privacy setting, or the chat's Internet switch."""
+    return feedback.blocked_by() or (
+        "internet_off" if _internet_off(session_id, db) else None
+    )
 
 
 def _refuse(e: feedback.FeedbackError) -> HTTPException:
@@ -143,9 +161,22 @@ def preview_feedback(
         "destination": destination,
         "payload": payload,
         "details": details,
-        "blocked": feedback.blocked_by()
-        or ("internet_off" if _internet_off(body.session_id, db) else None),
+        "blocked": _blocked(body.session_id, db),
         "token": _remember_preview(payload) if "message" in payload else None,
+        "key_unread": feedback.masking_gap(),
+    }
+
+
+@router.get("/api/feedback/offer", response_model=FeedbackOffer)
+def feedback_offer(
+    session_id: Optional[str] = None, db: ChatDatabase = Depends(get_db)
+) -> Dict[str, Any]:
+    """Whether the app may offer Send feedback after an unexpected error."""
+    from gaia.config import GaiaConfig
+
+    return {
+        "enabled": GaiaConfig.load().feedback_after_errors,
+        "blocked": _blocked(session_id, db),
     }
 
 
@@ -153,14 +184,18 @@ def preview_feedback(
 def send_feedback(
     body: FeedbackSend, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
-    """Send a previewed snapshot to amd-gaia.ai, so nothing goes out that wasn't shown."""
+    """Send a previewed snapshot, and the files shown beside it, to amd-gaia.ai."""
     if _internet_off(body.session_id, db):
         raise HTTPException(
             status_code=409,
             detail="Internet is off for this chat, so nothing was sent. Turn it on, or open another chat.",
         )
-    payload = _take_preview(body.token)
     try:
+        # First, so a refused file doesn't use up the snapshot.
+        files = feedback_files.check([(f.name, f.data) for f in body.files])
+        payload = _take_preview(body.token)
+        if files:
+            payload = {**payload, "files": files}
         result = feedback.send(payload)
     except feedback.FeedbackError as e:
         log.warning("Feedback not sent: %s", e)

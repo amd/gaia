@@ -5,6 +5,7 @@
  * The Feedback page: what people sent from the GAIA apps, and the controls to triage it.
  * Every value a sender wrote reaches the page as JSON and goes through esc() before it
  * touches the DOM; nothing they sent is ever put into a script or an attribute unescaped.
+ * Attached images are shown as images from their own route; documents are only links to save.
  */
 
 import { INFO_COMMON, infoBtn, seg, shell } from "./page";
@@ -22,6 +23,9 @@ const FEEDBACK_CSS = String.raw`
 .fb-msg{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.55;margin:10px 0 14px;padding:12px 14px;border-radius:10px;background:var(--surface2)}
 .fb-meta td{white-space:normal;word-break:break-word}.fb-meta td:first-child{color:var(--mute);width:130px}
 .fb-tr{unicode-bidi:plaintext;white-space:pre-wrap;word-break:break-word;font:12px/1.5 "JetBrains Mono",Consolas,monospace;max-height:420px;overflow:auto;margin:8px 0 0;padding:10px 12px;border-radius:8px;background:var(--surface2)}
+.fb-files{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0;padding:0;list-style:none}
+.fb-files li{max-width:180px;font-size:12px;word-break:break-word;color:var(--ink2)}
+.fb-files img{display:block;max-width:180px;max-height:140px;border:1px solid var(--line);border-radius:8px;margin-bottom:4px}
 .fb-form{display:grid;grid-template-columns:110px minmax(0,1fr);gap:8px 12px;align-items:center;margin-top:16px}
 .fb-form textarea,.fb-form input{font:inherit;font-size:13px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:100%}
 .fb-form textarea{min-height:70px;resize:vertical}
@@ -89,9 +93,9 @@ function drawTrend(){var f=D.feedback;if(!f){emptyBox('fb-trend','Could not load
 function drawList(){var f=D.feedback,box=el('fb-list');if(!f){box.innerHTML='<div class="empty">Could not load feedback.</div>';return;}
   el('fb-count').textContent=f.items.length?plural(f.items.length,'item')+(f.truncated?' shown; narrow the filters to see the rest':''):'';
   if(!f.items.length){box.innerHTML='<div class="empty">No feedback matches these filters in this range.</div>';return;}
-  box.innerHTML='<table><tr><th>Received</th><th>Kind</th><th>Status</th><th>Message</th><th>Version</th><th>OS</th><th title="The chat, GAIA’s logs or the PC’s specs and settings included">Attached</th></tr>'+f.items.map(function(r){
+  box.innerHTML='<table><tr><th>Received</th><th>Kind</th><th>Status</th><th>Message</th><th>Version</th><th>OS</th><th title="The chat, GAIA’s logs or the PC’s specs and settings, or files">Attached</th></tr>'+f.items.map(function(r){
     return '<tr data-id="'+r.id+'" tabindex="0" aria-selected="'+(r.id===P.id)+'"><td data-v="'+esc(r.created_at)+'" title="'+esc(r.created_at.replace('T',' ').slice(0,16))+' UTC">'+shortLab(r.created_at.slice(0,10),'day')+' '+esc(r.created_at.slice(11,16))+'</td><td>'+kindPill(r.kind)+'</td><td>'+statusPill(r.status)+'</td>'
-      +'<td class="fb-prev" dir="auto" title="'+esc(r.message)+'">'+esc(r.message.replace(/\s+/g,' '))+'</td><td class="mono">'+esc(r.app_version||'—')+'</td><td title="'+esc(r.os||'')+'">'+esc(r.os?r.os.split(' ')[0]:'—')+'</td><td>'+[r.has_transcript?'Chat':'',r.has_logs?'Logs':'',r.has_system?'PC':''].filter(Boolean).join(', ')+'</td></tr>';}).join('')+'</table>';
+      +'<td class="fb-prev" dir="auto" title="'+esc(r.message)+'">'+esc(r.message.replace(/\s+/g,' '))+'</td><td class="mono">'+esc(r.app_version||'—')+'</td><td title="'+esc(r.os||'')+'">'+esc(r.os?r.os.split(' ')[0]:'—')+'</td><td>'+[r.has_transcript?'Chat':'',r.has_logs?'Logs':'',r.has_system?'PC':'',r.file_count?plural(r.file_count,'file'):''].filter(Boolean).join(', ')+'</td></tr>';}).join('')+'</table>';
   box.querySelectorAll('tr[data-id]').forEach(function(tr){var open=function(){select(Number(tr.getAttribute('data-id')));};tr.addEventListener('click',open);
     tr.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}});});}
 
@@ -100,9 +104,17 @@ function select(id){P.id=id;sync();document.querySelectorAll('#fb-list tr[data-i
   el('fb-detail').innerHTML='<div class="skel" style="height:240px"></div>';
   api('/api/feedback/'+id).then(function(r){if(P.id!==id)return;CUR=r;drawDetail();}).catch(function(e){if(P.id!==id)return;CUR=null;el('fb-detail').innerHTML='<div class="empty">Could not load feedback #'+id+': '+esc(e.message)+'</div>';});}
 
+// By code point: half an emoji makes encodeURIComponent throw.
+function clip(s,n){return Array.from(s).slice(0,n).join('');}
+function sizeText(n){return n<1000?n+' B':n<1e6?Math.round(n/1000)+' KB':(n/1e6).toFixed(1)+' MB';}
+function fileList(r){if(!r.files||!r.files.length)return '';
+  return '<p class="ks">Files, as sent · deleted '+__DAYS__+' days after they arrived. Open documents with care: anyone can send one.</p><ul class="fb-files">'+r.files.map(function(f){
+    var href='/admin/api/feedback/'+Number(r.id)+'/files/'+Number(f.id),name='<bdi>'+esc(f.name)+'</bdi> ('+sizeText(Number(f.size))+')';
+    return '<li>'+(['png','jpeg','webp'].indexOf(f.kind)>=0?'<a class="fb-link" href="'+href+'" target="_blank" rel="noopener"><img src="'+href+'" loading="lazy" alt="'+esc(f.name)+'">'+name+'</a>':'<a class="fb-link" href="'+href+'" download>'+name+'</a>')+'</li>';}).join('')+'</ul>';}
 function issueLink(r){var lines=[r.message,'','---','Reported from the app as feedback #'+r.id+' ('+(KLAB[r.kind||'none'])+').'];
   [['GAIA',r.app_version],['System',r.os],['Model',r.model],['Harness',r.harness],['Sent from',r.surface]].forEach(function(m){if(m[1])lines.push('- '+m[0]+': '+m[1]);});
-  var title=r.message.replace(/\s+/g,' ').slice(0,80),body=lines.join('\n').slice(0,6000);
+  if(r.files&&r.files.length)lines.push('- Attached: '+plural(r.files.length,'file')+', on the admin dashboard only');
+  var title=clip(r.message.replace(/\s+/g,' '),80),body=clip(lines.join('\n'),6000);
   return 'https://github.com/'+REPO+'/issues/new?title='+encodeURIComponent(title)+'&body='+encodeURIComponent(body);}
 
 function drawDetail(){var box=el('fb-detail'),r=CUR;
@@ -115,6 +127,7 @@ function drawDetail(){var box=el('fb-detail'),r=CUR;
   if(r.logs!=null)tr+='<details><summary>GAIA’s logs ('+fmt(r.logs.length)+' characters) · deleted '+__DAYS__+' days after they arrived</summary><pre class="fb-tr">'+esc(r.logs)+'</pre></details>';
   else if(!r.transcript_removed_at)tr+='<p class="ks">No logs were included.</p>';
   if(r.system!=null)tr+='<details><summary>PC specs and GAIA settings ('+fmt(r.system.length)+' characters) · deleted '+__DAYS__+' days after they arrived</summary><pre class="fb-tr">'+esc(r.system)+'</pre></details>';
+  tr+=fileList(r);
   var opt=function(list,labels,cur,blank){return (blank?'<option value=""'+(cur?'':' selected')+'>'+blank+'</option>':'')+list.map(function(v){return '<option value="'+v+'"'+(v===cur?' selected':'')+'>'+esc(labels[v])+'</option>';}).join('');};
   box.innerHTML='<div class="kl">Feedback #'+r.id+'</div><div style="margin-top:6px">'+kindPill(r.kind)+' '+statusPill(r.status)+'</div>'
     +'<div class="fb-msg" dir="auto">'+esc(r.message)+'</div>'+tr
@@ -124,7 +137,7 @@ function drawDetail(){var box=el('fb-detail'),r=CUR;
     +'<label for="fb-note">Note</label><textarea id="fb-note" maxlength="4000" placeholder="For the team: what you found, who is on it">'+esc(r.note||'')+'</textarea>'
     +'<label for="fb-issue">Linked issue</label><input id="fb-issue" type="url" placeholder="https://github.com/'+esc(REPO)+'/issues/123" value="'+esc(r.issue_url||'')+'"></form>'
     +'<div class="fb-actions"><button type="button" class="fb-btn" id="fb-save">Save</button>'
-    +(r.issue_url?'<a class="fb-link" href="'+esc(r.issue_url)+'" target="_blank" rel="noopener">Open linked issue</a>':'<a class="fb-link" href="'+esc(issueLink(r))+'" target="_blank" rel="noopener" title="Opens a pre-filled issue with the message and system details; the transcript and email are left out">Draft a GitHub issue</a>')
+    +(r.issue_url?'<a class="fb-link" href="'+esc(r.issue_url)+'" target="_blank" rel="noopener">Open linked issue</a>':'<a class="fb-link" href="'+esc(issueLink(r))+'" target="_blank" rel="noopener" title="Opens a pre-filled issue with the message and system details; the chat, logs, files and email are left out. Check it for anything private first">Draft a GitHub issue</a>')
     +'<span class="spacer"></span><button type="button" class="fb-btn danger" id="fb-del">Delete permanently</button></div><div id="fb-msg" role="status" class="ks" style="margin-top:8px"></div>';
   el('fb-save').addEventListener('click',save);el('fb-form').addEventListener('submit',function(e){e.preventDefault();save();});
   el('fb-del').addEventListener('click',remove);}
@@ -135,7 +148,7 @@ function save(){if(BUSY||!CUR)return;var id=CUR.id;BUSY=true;el('fb-save').disab
     .then(function(r){BUSY=false;if(P.id!==id)return;CUR=r;drawDetail();say('Saved.','good');load(jobs(),render);})
     .catch(function(e){BUSY=false;var b=el('fb-save');if(b)b.disabled=false;say('Not saved: '+e.message,'bad');});}
 function remove(){if(BUSY||!CUR)return;var id=CUR.id;
-  if(!confirm('Delete feedback #'+id+' and its transcript permanently? This cannot be undone.'))return;
+  if(!confirm('Delete feedback #'+id+' and everything attached to it permanently? This cannot be undone.'))return;
   BUSY=true;say('Deleting…');post('/api/feedback/'+id+'/delete','feedback-delete')
     .then(function(){BUSY=false;P.id=0;CUR=null;sync();drawDetail();load(jobs(),render);})
     .catch(function(e){BUSY=false;say('Not deleted: '+e.message,'bad');});}

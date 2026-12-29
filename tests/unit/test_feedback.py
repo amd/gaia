@@ -9,6 +9,7 @@ tests read it so GAIA never sends a field or size the Worker refuses.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 from pathlib import Path
@@ -19,7 +20,7 @@ import requests
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from gaia import feedback
+from gaia import feedback, feedback_files
 from gaia.llm.local_only import NetworkPolicy
 from gaia.ui import session_environment
 from gaia.ui.database import ChatDatabase
@@ -30,7 +31,19 @@ from gaia.ui.security import require_local_pc
 WORKER_SRC = (
     Path(__file__).resolve().parents[2] / "workers" / "admin" / "src" / "feedback.ts"
 ).read_text(encoding="utf-8")
+FILES_SRC = (
+    Path(__file__).resolve().parents[2]
+    / "workers"
+    / "admin"
+    / "src"
+    / "feedbackfiles.ts"
+).read_text(encoding="utf-8")
 UI = {"x-gaia-ui": "1"}
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 20
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
 
 
 def _ts_list(name: str) -> set:
@@ -62,6 +75,25 @@ class TestContractWithWorker:
         assert feedback.MAX_SYSTEM == _ts_limit("system")
         assert feedback.MAX_BODY == _ts_limit("body")
 
+    def test_file_limits_match_the_intake(self):
+        limits = {
+            k: int(v.replace("_", ""))
+            for k, v in re.findall(
+                r"(\w+): ([\d_]+)",
+                re.search(r"FILE_LIMITS = \{(.*?)\}", FILES_SRC, re.S).group(1),
+            )
+        }
+        assert limits == {
+            "count": feedback_files.MAX_FILES,
+            "each": feedback_files.MAX_FILE_BYTES,
+            "total": feedback_files.MAX_FILES_BYTES,
+            "name": feedback_files.MAX_NAME,
+        }
+
+    def test_the_largest_text_and_files_fit_one_request(self):
+        files = 4 * ((feedback_files.MAX_FILES_BYTES + 2) // 3) + 4 * 1000
+        assert feedback.MAX_TEXT_BODY + files <= feedback.MAX_BODY
+
     def test_every_field_gaia_sends_is_one_the_intake_accepts(self):
         payload = feedback.build_payload(
             "x",
@@ -72,7 +104,9 @@ class TestContractWithWorker:
             system="s",
             meta=feedback.system_meta("desktop", model="m"),
         )
+        payload["files"] = feedback_files.check([("a.png", _b64(PNG))])
         assert set(payload) == _ts_list("TOP_FIELDS")
+        assert set(payload["files"][0]) == {"name", "data"}
         assert set(feedback.META_FIELDS) == _ts_list("META_FIELDS")
         assert set(payload["meta"]) <= set(feedback.META_FIELDS)
 
@@ -145,8 +179,36 @@ class TestDetails:
         meta = feedback.system_meta("cli", model="user.acme-merger-finetune")
         assert meta["model"] == "custom model"
 
+    @pytest.mark.parametrize(
+        "model, shown",
+        [
+            ("amd.some-model", "amd.some-model"),
+            (
+                "fireworks.accounts/fireworks/models/x",
+                "fireworks.accounts/fireworks/models/x",
+            ),
+            ("acme-gateway.gpt-9", "custom model"),
+            ("mymodel", "custom model"),
+        ],
+    )
+    def test_only_built_in_providers_models_are_named(self, monkeypatch, model, shown):
+        # A provider the user added is a listed one to the rest of GAIA.
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_client.cloud_model_provider", lambda m: "acme-gateway"
+        )
+        assert feedback.system_meta("cli", model=model)["model"] == shown
+
 
 class TestKnownSecrets:
+    def test_says_when_the_saved_key_could_not_be_read(self, monkeypatch):
+        now = {"value": (["k"], None)}
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_logs.known_secrets", lambda: now["value"]
+        )
+        assert feedback.masking_gap() is False
+        now["value"] = ([], "could not read the key store")
+        assert feedback.masking_gap() is True
+
     def test_a_saved_key_no_pattern_matches_is_removed_from_every_field(
         self, monkeypatch
     ):
@@ -366,6 +428,34 @@ class TestSystemDetails:
         assert '"Gemma-4-E4B-it-GGUF": 65536' in text
         assert '"custom model": 8192' in text and '"custom model 2": 4096' in text
 
+    def test_an_added_provider_is_not_named(self, config):
+        config.write_text(
+            json.dumps(
+                {
+                    "last_provider": "acme-gateway",
+                    "cloud_providers": [
+                        {
+                            "id": "acme-gateway",
+                            "name": "acmecorp",
+                            "base_url": "https://llm.acme.example/v1",
+                            "auth_header_name": "X-Acme-Key",
+                            "auth_header_prefix": "AcmeToken",
+                        }
+                    ],
+                    "users_server_providers": {"http://s": ["acme-gateway", "amd"]},
+                    "thinking_levels": {"acmemodel": "high"},
+                    "context_sizes": {"acmemodel": 4096},
+                    "harness_parts": {"memory": False},
+                }
+            ),
+            encoding="utf-8",
+        )
+        text = feedback.system_details()
+        assert "acme" not in text.lower()
+        assert '"last_provider": "(set)"' in text
+        assert '"amd"' in text
+        assert '"custom model": "high"' in text
+
     def test_says_when_devices_were_not_read_and_when_there_is_no_config(self, config):
         text = feedback.system_details()
         assert "- GPU and NPU: not read" in text
@@ -483,6 +573,13 @@ class TestSend:
                 "Not sent: Feedback is paused",
             ),
             (502, None, 502, "HTTP 502"),
+            (403, None, 403, "refused the connection.*github.com"),
+            (
+                507,
+                {"error": "Attachments can't be taken right now"},
+                413,
+                "Not sent: Attachments can't",
+            ),
             (200, {"unexpected": True}, 502, "couldn't take the feedback"),
         ],
     )
@@ -709,6 +806,84 @@ class TestRoute:
         assert "Internet is off" in r.json()["detail"]
         assert sent == []
 
+    def test_the_error_alone_goes_without_the_logs(self, client, monkeypatch):
+        monkeypatch.setattr(
+            feedback, "recent_logs", lambda error: pytest.fail("read the logs")
+        )
+        shown = self._preview(
+            client, message="x", error="Boom sk-abcdefghijklmnopqrstu"
+        )
+        assert shown["payload"]["logs"].startswith("Error shown:\nBoom")
+        assert "sk-abc" not in shown["payload"]["logs"]
+        assert "logs" not in self._preview(client, message="x")["payload"]
+
+    def test_says_when_the_saved_key_could_not_be_masked(self, client, monkeypatch):
+        monkeypatch.setattr(feedback, "masking_gap", lambda: True)
+        assert self._preview(client, message="x")["key_unread"] is True
+
+    def test_files_go_as_they_are_beside_the_snapshot(self, client, sent):
+        shown = self._preview(client, message="x")
+        files = [{"name": "shot.png", "data": _b64(PNG)}]
+        r = client.post(
+            "/api/feedback", json={"token": shown["token"], "files": files}, headers=UI
+        )
+        assert r.status_code == 200, r.text
+        assert sent == [{**shown["payload"], "files": files}]
+
+    def test_a_refused_file_sends_nothing_and_keeps_the_snapshot(self, client, sent):
+        token = self._preview(client, message="x")["token"]
+        r = client.post(
+            "/api/feedback",
+            json={
+                "token": token,
+                "files": [{"name": "a.png", "data": _b64(b"<svg/>")}],
+            },
+            headers=UI,
+        )
+        assert r.status_code == 400
+        assert sent == []
+        assert self._send(client, token).status_code == 200
+
+    def test_offers_only_when_on_and_nothing_blocks_it(
+        self, client, db, policy, tmp_path, monkeypatch
+    ):
+        from gaia.config import GaiaConfig
+
+        path = tmp_path / "config.json"
+        monkeypatch.setattr(
+            GaiaConfig, "config_path", staticmethod(lambda p=None: path)
+        )
+        sid = self._chat(db)
+
+        def offer():
+            return client.get("/api/feedback/offer", params={"session_id": sid}).json()
+
+        assert offer() == {"enabled": True, "blocked": None}
+        path.write_text('{"feedback_after_errors": false}', encoding="utf-8")
+        assert offer()["enabled"] is False
+        session_environment.set_internet(db, sid, False)
+        assert offer()["blocked"] == "internet_off"
+        policy["policy"] = NetworkPolicy.OFFLINE
+        assert offer()["blocked"] == "offline"
+
+    def test_another_device_is_refused(self, client, sent):
+        """The real check, not the override the other tests use."""
+        client.app.dependency_overrides.pop(require_local_pc)
+        token_body = {"token": "x"}
+        headers = {**UI, "x-forwarded-for": "203.0.113.9"}
+        assert (
+            client.post("/api/feedback", json=token_body, headers=headers).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/feedback/preview", json={"message": "x"}, headers=headers
+            ).status_code
+            == 403
+        )
+        assert client.get("/api/feedback/offer", headers=headers).status_code == 403
+        assert sent == []
+
     def test_a_chat_needs_a_session_that_exists(self, client):
         def ask(**body):
             return client.post(
@@ -732,6 +907,65 @@ class TestRoute:
         r = self._send(client, self._preview(client, message="x")["token"])
         assert r.status_code == 429
         assert r.json()["detail"] == "Not sent: Too much feedback"
+
+
+class TestFiles:
+    OFFICE = b"PK\x03\x04[Content_Types].xml "
+
+    @pytest.mark.parametrize(
+        "name, data",
+        [
+            ("a.png", PNG),
+            ("a.JPG", b"\xff\xd8\xff\xe0rest"),
+            ("a.webp", b"RIFF1234WEBPVP8 "),
+            ("a.pdf", b"%PDF-1.7 x"),
+            ("a.docx", OFFICE + b"word/document.xml"),
+            ("a.pptx", OFFICE + b"ppt/presentation.xml"),
+            ("a.xlsx", OFFICE + b"xl/workbook.xml"),
+            ("notes.md", "caf\u00e9".encode()),
+            ("app.log", b"\x1b[31mred\x1b[0m\r\n"),
+        ],
+    )
+    def test_takes_images_and_documents_unchanged(self, name, data):
+        assert feedback_files.check([(name, _b64(data))]) == [
+            {"name": name, "data": _b64(data)}
+        ]
+
+    @pytest.mark.parametrize(
+        "name, data",
+        [
+            ("a.svg", b"<svg/>"),
+            ("a.png", b"<svg/>"),
+            ("a.html", b"<p>"),
+            ("a.txt", b"\xff\xfe\x00"),
+            ("a.txt", b"MZ\x00\x01"),
+            ("a.docx", OFFICE + b"word/document.xml word/vbaProject.bin"),
+            ("a.docx", b"PK\x03\x04something"),
+            ("noextension", b"text"),
+        ],
+    )
+    def test_refuses_other_content_whatever_its_name(self, name, data):
+        with pytest.raises(feedback.FeedbackError, match="can't be sent") as e:
+            feedback_files.check([(name, _b64(data))])
+        assert e.value.status == 400
+
+    def test_refuses_too_many_too_big_or_damaged(self):
+        one = ("a.txt", _b64(b"x"))
+        big = ("a.txt", _b64(b"x" * 1_400_000))
+        for files, match in (
+            ([one] * 5, "at most 4"),
+            ([("a.txt", _b64(b"x" * 1_500_001))], "over 1.5 MB"),
+            ([big] * 3, "over 3 MB together"),
+            ([("a.txt", "not base64!")], "damaged"),
+        ):
+            with pytest.raises(feedback.FeedbackError, match=match):
+                feedback_files.check(files)
+
+    def test_a_name_that_hides_its_type_is_cleaned(self):
+        [f] = feedback_files.check([("a/\u202egnp.txt", _b64(b"x"))])
+        assert f["name"] == "a__gnp.txt"
+        [f] = feedback_files.check([("n" * 300 + ".txt", _b64(b"x"))])
+        assert len(f["name"]) == 200 and f["name"].endswith(".txt")
 
 
 class TestCli:

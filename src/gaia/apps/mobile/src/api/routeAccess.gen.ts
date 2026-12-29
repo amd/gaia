@@ -69,6 +69,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'GET /api/documents/index-jobs/{job_id}': 'not_on_listener',
     'GET /api/documents/{doc_id}/file': 'not_on_listener',
     'GET /api/documents/{doc_id}/status': 'not_on_listener',
+    'GET /api/feedback/offer': 'pc',
     'GET /api/files/browse': 'not_on_listener',
     'GET /api/files/preview': 'not_on_listener',
     'GET /api/files/search': 'not_on_listener',

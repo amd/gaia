@@ -3,7 +3,7 @@
 
 /** Send feedback: the backend adds the app details and attachments, then posts to amd-gaia.ai. */
 
-import type { FeedbackPreview, FeedbackRequest, FeedbackSent } from '../types/api.gen';
+import type { FeedbackFile, FeedbackOffer, FeedbackPreview, FeedbackRequest, FeedbackSent } from '../types/api.gen';
 import { apiFetch } from './api';
 
 /** Feedback is sent from the PC running GAIA only: attachments can hold its logs. */
@@ -20,7 +20,12 @@ export function previewFeedback(req: FeedbackRequest): Promise<FeedbackPreview> 
     return apiFetch('POST', '/feedback/preview', req);
 }
 
-/** Send the snapshot a preview showed. */
-export function sendFeedback(token: string, sessionId: string | null): Promise<FeedbackSent> {
-    return apiFetch('POST', '/feedback', { token, session_id: sessionId });
+/** Send the snapshot a preview showed, with the files on screen. */
+export function sendFeedback(token: string, sessionId: string | null, files: FeedbackFile[] = []): Promise<FeedbackSent> {
+    return apiFetch('POST', '/feedback', { token, session_id: sessionId, files });
+}
+
+/** Whether to offer feedback after an error, and what blocks sending it now. */
+export function feedbackOffer(sessionId: string | null): Promise<FeedbackOffer> {
+    return apiFetch('GET', `/feedback/offer${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''}`);
 }

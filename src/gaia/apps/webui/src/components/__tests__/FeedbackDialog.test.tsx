@@ -17,6 +17,11 @@ vi.mock('../../services/feedbackApi', async (importOriginal) => {
 });
 const mocked = vi.mocked(feedbackApi);
 vi.mock('../../utils/clipboard', () => ({ copyText: vi.fn() }));
+// jsdom draws nothing, so the redrawing itself is left to the browser tests.
+vi.mock('../../utils/feedbackImages', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../../utils/feedbackImages')>(),
+    encodeJpeg: async () => 'data:image/jpeg;base64,/9j/4AAQ',
+}));
 
 const DETAILS = { app_version: '0.28.2', os: 'Windows 11 (AMD64)', harness: 'gaiacpp', surface: 'browser' };
 let tokens = 0;
@@ -30,7 +35,7 @@ const reply = (req: FeedbackRequest, extra: Partial<FeedbackPreview> = {}): Feed
             ...(message ? { message } : {}),
             meta,
             ...(req.include_transcript ? { transcript: '--- user\nhello' } : {}),
-            ...(req.include_logs ? { logs: `Error shown:\n${req.error ?? ''}` } : {}),
+            ...(req.include_logs || req.error ? { logs: `${req.error ? `Error shown:\n${req.error}` : ''}${req.include_logs ? '\n--- gaia log' : ''}` } : {}),
             ...(req.include_system ? { system: 'PC\n- Memory: 64 GB' } : {}),
         },
         details: DETAILS,
@@ -43,7 +48,7 @@ const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(PREVIEW
 const open = async (sessionId: string | null = null) => {
     act(() => {
         useChatStore.setState({ currentSessionId: sessionId, draftInternet: true, locale: 'en' });
-        useFeedbackStore.setState({ open: true, error: null, draft: EMPTY_DRAFT });
+        useFeedbackStore.setState({ open: true, error: null, draft: EMPTY_DRAFT, files: [], shot: null });
     });
     const view = render(<FeedbackDialog />);
     await settle();
@@ -62,7 +67,7 @@ beforeEach(() => {
     mocked.previewFeedback.mockImplementation(async (req) => reply(req));
     mocked.sendFeedback.mockResolvedValue({ id: 42, duplicate: false });
 });
-afterEach(() => { vi.useRealTimers(); act(() => useFeedbackStore.setState({ open: false, draft: EMPTY_DRAFT, error: null })); });
+afterEach(() => { vi.useRealTimers(); act(() => useFeedbackStore.setState({ open: false, draft: EMPTY_DRAFT, error: null, files: [], shot: null })); });
 
 describe('FeedbackDialog', () => {
     it('stays shut, and asks the backend nothing, until something opens it', async () => {
@@ -80,7 +85,7 @@ describe('FeedbackDialog', () => {
         await settle();
         expect(lastAsked()).toMatchObject({ message: 'The answer stopped halfway', kind: 'bug', email: 'me@example.com' });
         await press('Send');
-        expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null);
+        expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null, []);
         expect(screen.getByText('Thanks! The GAIA team has your feedback.')).toBeInTheDocument();
         expect(screen.getByText('#42')).toBeInTheDocument();
         expect(useFeedbackStore.getState().draft).toEqual(EMPTY_DRAFT);
@@ -198,7 +203,7 @@ describe('FeedbackDialog', () => {
             await press('Send');
             expect(mocked.sendFeedback).not.toHaveBeenCalled();
             await press('Send');
-            expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null);
+            expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null, []);
         });
 
         it('shows markup as text', async () => {
@@ -231,6 +236,119 @@ describe('FeedbackDialog', () => {
         });
     });
 
+    describe('files', () => {
+        const add = async (...files: File[]) => {
+            const input = document.querySelector<HTMLInputElement>('.feedback input[type="file"]')!;
+            await act(async () => { fireEvent.change(input, { target: { files } }); });
+            await vi.waitFor(() => expect(screen.queryByText('Adding…')).toBeNull());
+        };
+        const text = (name: string, content = 'hello') => new File([content], name, { type: 'text/plain' });
+        const JPEG = 'data:image/jpeg;base64,/9j/4AAQ';
+
+        it('sends what is listed, beside the snapshot', async () => {
+            await open();
+            type('See the log');
+            await settle();
+            await add(text('app.log'), new File([new Uint8Array([1])], 'photo.png', { type: 'image/png' }));
+            expect(screen.getByText('app.log')).toBeInTheDocument();
+            // Redrawn as a JPEG, and named for what it now is.
+            expect(screen.getByText('photo.jpg')).toBeInTheDocument();
+            expect(screen.getByText(/Files are sent exactly as they are/)).toBeInTheDocument();
+            await press('Send');
+            expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null, [
+                { name: 'app.log', data: btoa('hello') },
+                { name: 'photo.jpg', data: '/9j/4AAQ' },
+            ]);
+            expect(useFeedbackStore.getState().files).toEqual([]);
+        });
+
+        it('takes a pasted image, enlarges it and removes it', async () => {
+            await open();
+            const file = new File([new Uint8Array([1])], 'image.png', { type: 'image/png' });
+            await act(async () => { fireEvent.paste(box(), { clipboardData: { files: [file], getData: () => '' } }); });
+            await vi.waitFor(() => expect(screen.getByText('image.jpg')).toBeInTheDocument());
+            expect(document.querySelector('.feedback-large')).toBeNull();
+            await press('Show image.jpg larger');
+            expect(screen.getByRole('img', { name: 'image.jpg' })).toHaveAttribute('src', JPEG);
+            await press('Remove image.jpg');
+            expect(screen.queryByText('image.jpg')).toBeNull();
+        });
+
+        it('leaves pasted text alone when a picture comes with it', async () => {
+            await open();
+            const file = new File([new Uint8Array([1])], 'image.png', { type: 'image/png' });
+            await act(async () => { fireEvent.paste(box(), { clipboardData: { files: [file], getData: () => 'cells' } }); });
+            expect(useFeedbackStore.getState().files).toEqual([]);
+        });
+
+        it('takes a dropped file', async () => {
+            await open();
+            await act(async () => { fireEvent.drop(screen.getByRole('dialog'), { dataTransfer: { types: ['Files'], files: [text('notes.md')] } }); });
+            await vi.waitFor(() => expect(screen.getByText('notes.md')).toBeInTheDocument());
+        });
+
+        it.each([
+            ['another type', () => [text('page.html')], 'page.html can’t be added'],
+            ['a file that isn’t text', () => [new File([new Uint8Array([0xff, 0xfe, 0])], 'a.txt')], 'a.txt can’t be added'],
+            ['an empty file', () => [text('empty.txt', '')], 'Couldn’t read empty.txt'],
+            ['one too big', () => [text('big.log', 'x'.repeat(1_500_001))], 'big.log is too big'],
+            ['a fifth', () => ['1', '2', '3', '4', '5'].map((n) => text(`${n}.txt`)), 'A report takes up to 4 files'],
+        ])('says why it refuses %s', async (_what, files, words) => {
+            await open();
+            await add(...files());
+            expect(screen.getByRole('alert')).toHaveTextContent(words);
+        });
+    });
+
+    describe('screenshot', () => {
+        const URL = 'data:image/jpeg;base64,/9j/4AAQ';
+        const desktop = (captureWindow: () => Promise<string>) => vi.stubGlobal('gaiaAPI', { feedback: { captureWindow } });
+        afterEach(() => vi.unstubAllGlobals());
+        const show = async () => {
+            useChatStore.setState({ currentSessionId: null, draftInternet: true, locale: 'en' });
+            render(<FeedbackDialog />);
+            act(() => useFeedbackStore.getState().show());
+            await vi.waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+            await settle();
+        };
+
+        it('is taken before the dialog opens, and goes only when ticked', async () => {
+            const capture = vi.fn(async () => {
+                expect(screen.queryByRole('dialog')).toBeNull();
+                return URL;
+            });
+            desktop(capture);
+            await show();
+            expect(capture).toHaveBeenCalledTimes(1);
+            const tick = screen.getByRole('checkbox', { name: 'Include a screenshot of GAIA' });
+            expect(tick).not.toBeChecked();
+            expect(useFeedbackStore.getState().files).toEqual([]);
+            type('Looks wrong');
+            await settle();
+            fireEvent.click(tick);
+            expect(screen.getByText('gaia-window.jpg')).toBeInTheDocument();
+            await press('Send');
+            expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null, [{ name: 'gaia-window.jpg', data: '/9j/4AAQ' }]);
+            expect(useFeedbackStore.getState().shot).toBeNull();
+        });
+
+        it('is not offered in a browser, or when the capture fails', async () => {
+            await open();
+            expect(screen.queryByRole('checkbox')).toBeNull();
+            act(() => useFeedbackStore.getState().hide());
+            desktop(async () => { throw new Error('nothing on screen'); });
+            act(() => useFeedbackStore.getState().show());
+            await vi.waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+            expect(screen.queryByRole('checkbox')).toBeNull();
+        });
+    });
+
+    it('says when a saved key could not be checked for', async () => {
+        mocked.previewFeedback.mockImplementation(async (req) => reply(req, { key_unread: true }));
+        await open();
+        expect(screen.getByText(/couldn’t read its saved model server key/)).toBeInTheDocument();
+    });
+
     describe('when it cannot be sent', () => {
         const failWith = async (status: number, detail = 'x') => {
             mocked.sendFeedback.mockRejectedValue(new ApiError(detail, status, detail, null));
@@ -241,6 +359,8 @@ describe('FeedbackDialog', () => {
         };
 
         it.each([
+            [403, 'company network refused the connection'],
+            [413, 'can’t take files right now'],
             [429, 'You’ve sent a lot of feedback'],
             [501, 'inbox isn’t open yet'],
             [502, 'Couldn’t reach the GAIA team'],
@@ -252,7 +372,7 @@ describe('FeedbackDialog', () => {
             expect(box()).toHaveValue('Keep me 🙂');
             expect(button('Copy text')).toBeInTheDocument();
             const github = screen.queryByRole('link', { name: 'Report on GitHub' });
-            expect(!!github).toBe(status === 501 || status === 503);
+            expect(!!github).toBe([403, 501, 503].includes(status));
             await settle();
             expect(button('Send')).toBeEnabled();
         });
@@ -374,15 +494,34 @@ describe('FeedbackDialog', () => {
             expect(screen.getByRole('heading', { name: 'Report this problem' })).toBeInTheDocument();
             expect(button('Bug')).toHaveAttribute('aria-pressed', 'true');
             expect(box()).toHaveValue('');
-            expect(button('Error and recent logs')).toHaveAttribute('aria-pressed', 'false');
+            expect(button('The error')).toHaveAttribute('aria-pressed', 'false');
+            expect(button('Recent logs')).toHaveAttribute('aria-pressed', 'false');
             expect(lastAsked()).toMatchObject({ include_logs: false, error: null });
         });
 
-        it('adds the reported error only with the logs', async () => {
+        it('adds the reported error alone, or above the logs', async () => {
             await report('Boom\nline 2');
-            await press('Error and recent logs');
+            await press('The error');
+            await settle();
+            expect(lastAsked()).toMatchObject({ include_logs: false, error: 'Boom\nline 2' });
+            expect(screen.getByRole('region', { name: 'The error' })).toHaveTextContent('Boom line 2');
+            await press('The error');
+            await press('Recent logs');
             await settle();
             expect(lastAsked()).toMatchObject({ include_logs: true, error: 'Boom\nline 2' });
+            expect(screen.getByRole('region', { name: 'Error and recent logs' })).toBeInTheDocument();
+        });
+
+        it('shows the error already in it when the app offered to report it', async () => {
+            act(() => {
+                useChatStore.setState({ currentSessionId: null, draftInternet: true, locale: 'en' });
+                useFeedbackStore.getState().report('Crash in the sidebar', true);
+            });
+            render(<FeedbackDialog />);
+            await settle();
+            expect(button('The error')).toHaveAttribute('aria-pressed', 'true');
+            expect(screen.getByRole('region', { name: 'The error' })).toHaveTextContent('Crash in the sidebar');
+            expect(mocked.sendFeedback).not.toHaveBeenCalled();
         });
 
         it('starts a new report without the previous attachments and keeps omissions', async () => {

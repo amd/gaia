@@ -965,7 +965,7 @@ gaia feedback [MESSAGE] [OPTIONS]
 The message includes the GAIA version, operating system, agent program and the fact
 that you used the command line. Use `--leave-out surface` to omit that last detail.
 GAIA removes recognized keys and your home folder first. No chat, log or ID is
-included. To attach a chat or logs, use **Send feedback** in the
+included. To attach a chat, logs, a screenshot or files, use **Send feedback** in the
 [Agent UI](/guides/agent-ui/desktop#send-feedback). It prints exactly what it
 will send and asks before sending. Omit `MESSAGE` to read it from stdin.
 
@@ -983,6 +983,14 @@ will send and asks before sending. Omit `MESSAGE` to read it from stdin.
 ```bash
 gaia feedback --kind bug "Setup froze on Checking this PC"
 ```
+
+The team keeps the message and the app details until someone deletes them, and may
+turn a message into a public GitHub issue. The email and `--system` details are
+deleted after 90 days.
+
+After an error that looks like a bug in GAIA, `gaia` prints one line naming this
+command. It sends nothing. `gaia config set feedback_after_errors false` turns the
+line off; it never shows in `-p` or JSON output.
 
 Exits 2 when it would have to send unasked (no terminal and no `--yes`), and 1 with the reason when it can't be sent (no internet, too many in a short time, the team's inbox not open, or GAIA
 set to Local only or Offline). For issues, feature ideas or working together, email
@@ -2123,6 +2131,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `developer_mode` | `false` | Turn on engineering tools in interactive chats. They load only when the chat model is `fireworks.deepseek-v4p1-flash-1214`. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it. See [Developer mode](/reference/harnesses#developer-mode) |
 | `dynamic_tools` | `true` | Start each flagship session on its most-used tools in short form and add the few each request needs, which cuts the first reply and keeps the choice easy for small models. In Python SDK agents, `GAIA_TOOL_LIST=jump` instead moves a session to every tool at most once. Applies to new sessions. `GAIA_DYNAMIC_TOOLS` overrides it |
 | `history_compaction` | `true` | Summarize a chat's oldest turns once it outgrows the model's context window, instead of dropping them from the model's view, in every harness mode. Also **Summarize long chats** under Settings › Memory in the Agent UI. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it |
+| `feedback_after_errors` | `true` | After an unexpected error, the Agent UI offers to send feedback and `gaia` prints a line naming [`gaia feedback`](#feedback-command). Nothing is sent by itself. Also **Offer to send feedback after an error** under Settings › Privacy in the Agent UI |
 | `profile` | `chat` | Last `gaia init` profile |
 | `vision_model` | _(unset)_ | Model that reads scans and images, when you chose one in setup. Unset uses the chat model if it reads images, otherwise Gemma 4 E4B; when that one isn't downloaded, a tested image-reading model that is |
 | `skipped_models` | _(empty)_ | Models you chose not to download; `gaia init` and first-run setup leave them out. Comma-separated with `gaia config set`; also set by `gaia init --skip-model` and the setup screens. See [Choosing models](#choosing-models) |

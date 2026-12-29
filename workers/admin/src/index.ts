@@ -5,6 +5,7 @@ import { handleApi } from "./api";
 import { authenticate, AuthError, type AuthEnv } from "./auth";
 import { collectAll, SOURCES, unknownSources, type CollectEnv } from "./collector";
 import { renderEvalsPage } from "./evalspage";
+import { getFile, serveFile } from "./feedbackfiles";
 import { deleteFeedback, getFeedback, handleIntake, listFeedback, parseEdit, pruneSenders, removeOldTranscripts, updateFeedback, type IntakeEnv } from "./feedback";
 import { renderFeedbackPage } from "./feedbackpage";
 import { renderGrowthPage } from "./growthpage";
@@ -124,6 +125,11 @@ export default {
         throw e;
       }
     }
+    const file = /^\/api\/feedback\/(\d{1,12})\/files\/(\d{1,12})$/.exec(path);
+    if (file && req.method === "GET") {
+      const found = await getFile(env.DB, Number(file[1]), Number(file[2]));
+      return found ? serveFile(found) : text("No such file. It may have been deleted.", 404);
+    }
     const item = /^\/api\/feedback\/(\d{1,12})(\/delete)?$/.exec(path);
     if (item) {
       const id = Number(item[1]);
@@ -159,9 +165,17 @@ export default {
   },
 
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
-    const removed = await removeOldTranscripts(env.DB);
-    if (removed) console.log(JSON.stringify({ event: "feedback-transcripts-removed", count: removed }));
-    await pruneSenders(env.DB);
+    let cleanup: unknown;
+    try {
+      const removed = await removeOldTranscripts(env.DB);
+      if (removed) console.log(JSON.stringify({ event: "feedback-transcripts-removed", count: removed }));
+      await pruneSenders(env.DB);
+    } catch (e) {
+      cleanup = e;
+      console.error(JSON.stringify({ event: "feedback-cleanup-failed", error: String(e) }));
+    }
+    // The dashboard's nightly numbers don't depend on feedback, so its failure is raised only after them.
     await collectAll(env, { runDays: 3 });
+    if (cleanup) throw cleanup;
   },
 };

@@ -440,7 +440,7 @@ in this example.
 
 ## Send feedback
 
-Found a bug, or have an idea? Select the speech-bubble button at the top of the sidebar, write a line or two, and select **Send**. It goes to the GAIA team, with no account or ID attached. After an answer fails, **Report this** under it opens the same window as a bug report.
+Found a bug, or have an idea? Select the speech-bubble button at the top of the sidebar, write a line or two, and select **Send**. It goes to the GAIA team, with no account or ID attached. You can add a screenshot, images and documents. After an answer fails, **Report this** under it opens the same window as a bug report, and after an unexpected error GAIA offers it by itself.
 
 <AccordionGroup>
 
@@ -452,17 +452,21 @@ Found a bug, or have an idea? Select the speech-bubble button at the top of the 
   out; select it again to add it back. A model you added yourself is sent as
   "custom model".
 - **You choose what to attach.** You can add **This chat**, **Recent logs**
-  and **PC specs and settings**. After **Report this**, choose **Error and
-  recent logs** to include the error. Long errors and logs can be shortened.
-  Read each attachment in the preview before sending.
+  and **PC specs and settings**. After **Report this**, choose **The error**
+  to include it. Long errors and logs can be shortened. Read each attachment in
+  the preview before sending.
 - **GAIA masks attachments on your PC first.** It takes out the keys it
   recognizes, email addresses and your home folder. In the settings, web
-  addresses, accounts and file paths show only as "(set)". A chat or a log can
+  addresses, accounts, file paths and cloud providers you added show only as
+  "(set)". A chat or a log can
   still name files or people, so read it before you send. Keys and your home
   folder are taken out of your message too; if that changes it, GAIA shows the
   result and waits for you to press **Send** again.
-- **Want a reply?** Add your email. The team's copy of your email and
-  attachments is deleted after 90 days. To have a report deleted sooner, email
+- **Want a reply?** Add your email.
+- **How long it is kept.** Your email and everything you attach (chat, logs,
+  error, PC specs, files) are deleted after 90 days. Your message and the app
+  details stay until someone deletes them, and the team may turn a message into
+  a public GitHub issue. To have a report deleted, email
   [gaia@amd.com](mailto:gaia@amd.com) with the reference number shown after
   you send.
 - **Your internet address isn't kept with the report.** Like any website, the
@@ -471,13 +475,48 @@ Found a bug, or have an idea? Select the speech-bubble button at the top of the 
 
 </Accordion>
 
+<Accordion title="Add a screenshot, images or documents">
+
+- **Include a screenshot of GAIA** adds a picture of GAIA's own window, taken
+  just before the feedback window opened. It is off until you tick it, and shows
+  as a small picture you can select to enlarge. Pages in the browser pane aren't
+  in it. It is offered only in the desktop app.
+- **Add image or document** takes PNG, JPEG and WebP images, and PDF, Word,
+  PowerPoint, Excel, text, Markdown, log and CSV files. You can also drag files
+  in, or paste an image.
+- **Limits:** 4 files, 1.5 MB each and 3 MB together, the screenshot included.
+  GAIA makes images smaller and saves them as JPEG, which also drops where a
+  photo was taken.
+- **Files are sent exactly as they are.** GAIA can't take names, keys or private
+  details out of them, so check them first. They stay in GAIA's memory until you
+  send, remove them or close GAIA.
+
+</Accordion>
+
+<Accordion title="When GAIA offers it after an error">
+
+- **It appears only for errors that shouldn't happen,** such as a crash or an
+  answer that failed for no known reason, once for each error until GAIA
+  restarts. Problems with their own fix, such as no model, no credit or Internet
+  off, don't show it.
+- **Nothing is sent by itself.** **Send feedback** opens the window with the
+  error in it, where you can read it or take it out.
+- **To turn it off,** select **Don't show this on errors**. To turn it back on,
+  use **Offer to send feedback after an error** in **Settings → Privacy**. The
+  command line follows the same setting.
+
+</Accordion>
+
 <Accordion title="If it can't be sent">
 
 - **Your text stays** in the window until it is sent, even after you close
-  GAIA. Attachments are not kept, so you choose them again.
+  GAIA. Attachments and files are not kept, so you choose them again.
 - **Local only, Offline, or Internet off for the chat:** GAIA sends nothing and
   says which one is on.
-- **The team's inbox isn't open, or it is paused.** Select **Copy text**
+- **The inbox can't take files right now.** Remove them and send the message
+  alone, or try again the next day.
+- **The team's inbox isn't open or is paused, or a company network refuses the
+  connection.** Select **Copy text**
   to copy the message as shown in the preview, with GAIA's masking applied.
   Review the text before using **Report on GitHub**. GitHub issues are public.
 - **From another device:** you can send feedback only on the PC running GAIA.

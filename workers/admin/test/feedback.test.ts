@@ -5,7 +5,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { DAILY_CHARS, LIMITS, RATE, TRANSCRIPT_DAYS, parseEdit, parseSubmission, pruneSenders, removeOldTranscripts, senderKey } from "../src/feedback";
+import { DAILY_SIZE, LIMITS, RATE, TRANSCRIPT_DAYS, parseEdit, parseSubmission, pruneSenders, removeOldTranscripts, senderKey } from "../src/feedback";
+import { FILE_LIMITS, fileKind } from "../src/feedbackfiles";
 import { memoryD1 } from "./d1";
 
 const NOW = new Date("2026-06-15T12:00:00.000Z");
@@ -36,6 +37,25 @@ const send = (env: object, body: unknown, headers: Record<string, string> = {}, 
     }),
     env as never,
   );
+const bytes = (s: string) => new TextEncoder().encode(s);
+const b64 = (d: string | Uint8Array) => Buffer.from(d as Uint8Array).toString("base64");
+/** Enough of each format to be known by. */
+const zip = (...names: string[]) => new Uint8Array([0x50, 0x4b, 3, 4, ...bytes(names.join("\n"))]);
+const SAMPLES: Record<string, Uint8Array> = {
+  png: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]),
+  jpeg: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0]),
+  webp: new Uint8Array([...bytes("RIFF"), 0, 0, 0, 0, ...bytes("WEBPVP8 ")]),
+  pdf: bytes("%PDF-1.7\n"),
+  docx: zip("[Content_Types].xml", "word/document.xml"),
+  pptx: zip("[Content_Types].xml", "ppt/presentation.xml"),
+  xlsx: zip("[Content_Types].xml", "xl/workbook.xml"),
+  text: bytes("naïve, notes\r\n\tمرحبا 👋"),
+  macros: zip("[Content_Types].xml", "word/document.xml", "word/vbaProject.bin"),
+  zip: zip("evil.txt"),
+  exe: new Uint8Array([0x4d, 0x5a, 0x90, 0]),
+  latin1: new Uint8Array([0x63, 0x61, 0x66, 0xe9]),
+};
+const PNG = { name: "shot.png", data: b64(SAMPLES.png!) };
 const admin = (env: object, path: string, init: RequestInit = {}) => worker.fetch(new Request(`http://localhost:8787/admin${path}`, init), env as never);
 const edit = (env: object, id: number, body: unknown, action = "feedback") =>
   admin(env, `/api/feedback/${id}`, { method: "POST", headers: { "x-admin-action": action, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -183,7 +203,7 @@ describe("POST /api/feedback (public)", () => {
     for (let i = 0; i < RATE.perSender10Min; i++) expect((await send(env, { message: `m${i}` })).status).toBe(201);
     const limited = await send(env, { message: "one more" });
     expect(limited.status).toBe(429);
-    expect(limited.headers.get("retry-after")).toBe("600");
+    expect(limited.headers.get("retry-after")).toBe("900");
     expect((await send(env, { message: "someone else" }, {}, "198.51.100.1")).status).toBe(201);
   });
 
@@ -212,11 +232,32 @@ describe("POST /api/feedback (public)", () => {
     expect((await send(env, { message: "rotated" }, {}, "2001:db8:1:2:dead:beef:0:1")).status).toBe(429);
   });
 
-  it("pauses for everyone once a day's stored characters reach the cap", async () => {
+  it("still takes words alone once a day's stored size is reached, and says attachments can't go", async () => {
     const env = prodEnv();
     const at = new Date(NOW.getTime() - 60_000).toISOString();
-    await env.DB.prepare("INSERT INTO feedback (created_at, message) VALUES (?, ?)").bind(at, "x".repeat(DAILY_CHARS)).run();
-    expect((await send(env, { message: "late" })).status).toBe(503);
+    await env.DB.prepare("INSERT INTO feedback (created_at, message) VALUES (?, ?)").bind(at, "x".repeat(DAILY_SIZE.everyone)).run();
+    const refused = await send(env, { message: "late", logs: "Error shown:\nBoom" });
+    expect(refused.status).toBe(507);
+    expect(((await refused.json()) as { error: string }).error).toMatch(/without them/);
+    expect((await send(env, { message: "late", files: [PNG] })).status).toBe(507);
+    expect((await send(env, { message: "late" })).status).toBe(201);
+  });
+
+  it("holds one sender to a daily size, and takes their words and everyone else's attachments", async () => {
+    const env = prodEnv();
+    await send(env, { message: "first" });
+    await env.DB.prepare("UPDATE feedback_rate SET size = ?").bind(DAILY_SIZE.perSender).run();
+    expect((await send(env, { message: "more", logs: "log" })).status).toBe(507);
+    expect((await send(env, { message: "more" })).status).toBe(201);
+    expect((await send(env, { message: "more", logs: "log" }, {}, "198.51.100.1")).status).toBe(201);
+  });
+
+  it("keeps no rate-limit time that matches a report's", async () => {
+    vi.setSystemTime(new Date("2026-06-15T12:03:21.456Z"));
+    const env = prodEnv();
+    await send(env, { message: "hi" });
+    expect(await env.DB.prepare("SELECT created_at FROM feedback_rate").first()).toEqual({ created_at: "2026-06-15T12:00:00.000Z" });
+    expect(await env.DB.prepare("SELECT created_at FROM feedback").first()).toEqual({ created_at: "2026-06-15T12:03:21.456Z" });
   });
 
   it("refuses a streamed body past the limit without a length header", async () => {
@@ -234,6 +275,86 @@ describe("POST /api/feedback (public)", () => {
     const at = new Date(NOW.getTime() - 60_000).toISOString();
     await env.DB.batch(Array.from({ length: RATE.perDay }, (_, i) => env.DB.prepare("INSERT INTO feedback (created_at, message) VALUES (?, ?)").bind(at, `x${i}`)));
     expect((await send(env, { message: "late" })).status).toBe(503);
+  });
+});
+
+describe("files", () => {
+  it("knows each accepted type by its content, and nothing else", () => {
+    const kinds = Object.fromEntries(Object.entries(SAMPLES).map(([k, d]) => [k, fileKind(d)]));
+    expect(kinds).toEqual({ png: "png", jpeg: "jpeg", webp: "webp", pdf: "pdf", docx: "docx", pptx: "pptx", xlsx: "xlsx", text: "text", macros: null, zip: null, exe: null, latin1: null });
+  });
+
+  it.each([
+    [{ name: "a.svg", data: b64("<svg xmlns='http://www.w3.org/2000/svg'/>") }, /not a file type/],
+    [{ name: "a.html", data: b64("<script>alert(1)</script>") }, /not a file type/],
+    [{ name: "a.png", data: b64("not a picture") }, /doesn't match its name/],
+    [{ name: "run.exe", data: b64(SAMPLES.png!) }, /doesn't match its name/],
+    [{ name: "../a.png", data: b64(SAMPLES.png!) }, /plain file name/],
+    [{ name: "gnp.\u202efdp.pdf", data: b64(SAMPLES.pdf!) }, /plain file name/],
+    [{ name: "a.png", data: "***" }, /not valid base64/],
+    [{ name: "a.png", data: "" }, /not valid base64/],
+    [{ name: "a.png", data: b64(SAMPLES.png!), type: "image/png" }, /Unknown field\(s\) in files\[0\]: type/],
+  ])("refuses %j", (file, why) => {
+    expect(() => parseSubmission({ message: "x", files: [file] })).toThrow(why);
+  });
+
+  it("refuses too many files, one too large, and too much together", () => {
+    expect(() => parseSubmission({ message: "x", files: [{ name: "a.txt", data: b64("x".repeat(FILE_LIMITS.each + 1)) }] })).toThrow(/over 1500000 bytes/);
+    expect(() => parseSubmission({ message: "x", files: Array(FILE_LIMITS.count + 1).fill(PNG) })).toThrow(/At most 4 files/);
+    const big = { name: "a.txt", data: b64("x".repeat(FILE_LIMITS.each)) };
+    expect(() => parseSubmission({ message: "x", files: [big, big, PNG] })).toThrow(/together/);
+  });
+
+  it("takes the largest report the app can build", async () => {
+    const big = { name: "a.txt", data: b64("x".repeat(FILE_LIMITS.each)) };
+    const res = await send(prodEnv(), { message: "x", transcript: "ع".repeat(LIMITS.transcript), logs: "ل".repeat(LIMITS.logs), files: [big, { ...big, name: "b.txt" }] });
+    expect(res.status).toBe(201);
+  });
+
+  it("stores files, serves images to look at and documents only to save, and only behind Access", async () => {
+    const env = devEnv();
+    expect((await send(env, { message: "see these", files: [PNG, { name: 'plan "v2".pdf', data: b64(SAMPLES.pdf!) }] })).status).toBe(201);
+    const item = (await (await admin(env, "/api/feedback/1")).json()) as { files: { id: number; name: string; kind: string; size: number }[] };
+    expect(item.files).toEqual([
+      { id: 1, name: "shot.png", kind: "png", size: SAMPLES.png!.length },
+      { id: 2, name: 'plan "v2".pdf', kind: "pdf", size: SAMPLES.pdf!.length },
+    ]);
+    const image = await admin(env, "/api/feedback/1/files/1");
+    expect(Object.fromEntries(image.headers)).toMatchObject({
+      "content-type": "image/png",
+      "content-disposition": 'inline; filename="feedback-1-1.png"',
+      "content-security-policy": "default-src 'none'; sandbox",
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+    });
+    expect(new Uint8Array(await image.arrayBuffer())).toEqual(SAMPLES.png);
+    const doc = await admin(env, "/api/feedback/1/files/2");
+    expect(doc.headers.get("content-type")).toBe("application/octet-stream");
+    expect(doc.headers.get("content-disposition")).toBe('attachment; filename="feedback-1-2.pdf"');
+    expect((await admin(env, "/api/feedback/2/files/1")).status).toBe(404);
+    expect((await worker.fetch(new Request("https://amd-gaia.ai/admin/api/feedback/1/files/1"), prodEnv(env.DB) as never)).status).toBe(401);
+    expect(((await (await admin(env, "/api/feedback")).json()) as { items: object[] }).items[0]).toMatchObject({ file_count: 2 });
+  });
+
+  it("spots a repeat by its files too", async () => {
+    const env = prodEnv();
+    expect((await send(env, { message: "same", files: [PNG] })).status).toBe(201);
+    expect((await send(env, { message: "same", files: [PNG] })).status).toBe(200);
+    expect((await send(env, { message: "same", files: [{ name: "shot.png", data: b64(new Uint8Array([...SAMPLES.png!, 1])) }] })).status).toBe(201);
+  });
+
+  it("deletes files with their report, and 90 days after they arrived", async () => {
+    const env = devEnv();
+    const left = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_files").first<{ n: number }>())!.n;
+    await send(env, { message: "one", files: [PNG] });
+    await send(env, { message: "two", files: [PNG] });
+    await admin(env, "/api/feedback/1/delete", { method: "POST", headers: { "x-admin-action": "feedback-delete" } });
+    expect(await left()).toBe(1);
+    expect(await removeOldTranscripts(env.DB, new Date(NOW.getTime() + (TRANSCRIPT_DAYS - 1) * 86_400_000))).toBe(0);
+    expect(await left()).toBe(1);
+    expect(await removeOldTranscripts(env.DB, new Date(NOW.getTime() + (TRANSCRIPT_DAYS + 1) * 86_400_000))).toBe(1);
+    expect(await left()).toBe(0);
+    expect(await (await admin(env, "/api/feedback/2")).json()).toMatchObject({ message: "two", files: [] });
   });
 });
 

@@ -7,13 +7,15 @@
  *
  * The intake is the one route of this Worker outside Cloudflare Access, so it trusts
  * nothing: a JSON-only body (a browser cannot send one cross-site without a preflight
- * this route never answers), hard size limits, and per-sender and global rate limits.
+ * this route never answers), hard size limits, files checked by their content, and
+ * per-sender and global rate limits.
  * Nothing stored with a report says who sent it: the HMAC of the sender's address that
  * the rate limit counts sits in its own table and is dropped after a day.
  */
 
 import { rangeDays } from "./api";
 import { isLocalhost } from "./auth";
+import { parseFiles, type SentFile } from "./feedbackfiles";
 
 export const KINDS = ["bug", "idea", "comment"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -23,8 +25,8 @@ export type Status = (typeof STATUSES)[number];
 export const OPEN_STATUSES: readonly Status[] = ["new", "triaged"];
 
 export const LIMITS = {
-  /** Whole request body, UTF-8 bytes: room for the chat and logs in any script. */
-  body: 1_500_000,
+  /** Whole request body, UTF-8 bytes: room for the chat and logs in any script, plus the files as base64. */
+  body: 5_600_000,
   message: 5000,
   email: 254,
   meta: 200,
@@ -39,8 +41,8 @@ export const LIMITS = {
 
 /** A sender may send this many in 10 minutes and in a day; everyone together this many a day. */
 export const RATE = { perSender10Min: 5, perSenderDay: 30, perDay: 2000 } as const;
-/** Characters stored across everyone in a day, so a flood cannot fill the database. */
-export const DAILY_CHARS = 30_000_000;
+/** Characters of text plus bytes of files stored in a day: for one sender, and for everyone together. Words alone are still taken past either. */
+export const DAILY_SIZE = { perSender: 8_000_000, everyone: 60_000_000 } as const;
 
 /** Attachments and the reply address are deleted this many days after they arrive; the message stays. */
 export const TRANSCRIPT_DAYS = 90;
@@ -55,6 +57,7 @@ export interface Submission {
   transcript: string | null;
   logs: string | null;
   system: string | null;
+  files: SentFile[];
   meta: Record<MetaField, string | null>;
 }
 
@@ -68,7 +71,7 @@ export class FeedbackError extends Error {
   }
 }
 
-const TOP_FIELDS = ["message", "kind", "email", "transcript", "logs", "system", "meta"];
+const TOP_FIELDS = ["message", "kind", "email", "transcript", "logs", "system", "files", "meta"];
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // NUL and the C0/C1 controls other than tab and newlines never belong in feedback text.
 const CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
@@ -107,6 +110,12 @@ export function parseSubmission(raw: unknown): Submission {
   const transcript = optionalText(body.transcript, "transcript", LIMITS.transcript);
   const logs = optionalText(body.logs, "logs", LIMITS.logs);
   const system = optionalText(body.system, "system", LIMITS.system);
+  let files: SentFile[];
+  try {
+    files = parseFiles(body.files);
+  } catch (e) {
+    throw bad((e as Error).message);
+  }
 
   const meta = Object.fromEntries(META_FIELDS.map((f) => [f, null])) as Record<MetaField, string | null>;
   if (body.meta !== undefined && body.meta !== null) {
@@ -116,7 +125,7 @@ export function parseSubmission(raw: unknown): Submission {
     if (extra.length) throw bad(`Unknown meta field(s): ${extra.join(", ")}. Accepted: ${META_FIELDS.join(", ")}.`);
     for (const f of META_FIELDS) meta[f] = optionalText(m[f], `meta.${f}`, LIMITS.meta);
   }
-  return { kind, message, email, transcript, logs, system, meta };
+  return { kind, message, email, transcript, logs, system, files, meta };
 }
 
 /** Who a sender is for rate limits: an IPv4 address, or an IPv6 address's /64 network (one machine can hold all of it). */
@@ -137,6 +146,22 @@ export async function keyedHash(text: string, salt: string): Promise<string> {
 }
 
 const DAY_MS = 86_400_000;
+/** Rate-limit times are rounded down to this, so one never matches the moment a report arrived. */
+const RATE_STEP_MS = 5 * 60_000;
+const rateTime = (ms: number) => new Date(Math.floor(ms / RATE_STEP_MS) * RATE_STEP_MS).toISOString();
+
+const textSize = (s: string | null) => (s ? [...s].length : 0);
+/** What a submission adds to the database: characters of text and bytes of files. */
+function submissionSize(s: Submission): number {
+  return [s.message, s.transcript, s.logs, s.system].reduce((n, t) => n + textSize(t), 0) + s.files.reduce((n, f) => n + f.data.byteLength, 0);
+}
+/** The submission as text for the repeat check, each file by its digest. */
+async function fingerprint(s: Submission): Promise<string> {
+  const files = await Promise.all(
+    s.files.map(async (f) => [f.name, [...new Uint8Array(await crypto.subtle.digest("SHA-256", f.data))].map((b) => b.toString(16).padStart(2, "0")).join("")]),
+  );
+  return JSON.stringify({ ...s, files });
+}
 
 /** Forgets who sent what: rate-limit records after a day, repeat records after an hour. */
 export async function pruneSenders(db: D1Database, now = new Date()): Promise<void> {
@@ -151,36 +176,45 @@ export async function pruneSenders(db: D1Database, now = new Date()): Promise<vo
 export async function storeSubmission(db: D1Database, s: Submission, address: string, salt: string, now = new Date()): Promise<{ id: number; duplicate: boolean }> {
   await pruneSenders(db, now);
   const at = (ms: number) => new Date(now.getTime() - ms).toISOString();
-  const repeat = await keyedHash(`repeat\n${address}\n${JSON.stringify(s)}`, salt);
+  const repeat = await keyedHash(`repeat\n${address}\n${await fingerprint(s)}`, salt);
   const first = await db.prepare("SELECT feedback_id AS id FROM feedback_repeat WHERE digest = ?").bind(repeat).first<{ id: number }>();
   if (first) return { id: first.id, duplicate: true };
 
   const everyone = await db
     .prepare(
-      `SELECT COUNT(*) AS n, IFNULL(SUM(length(message) + IFNULL(length(transcript), 0) + IFNULL(length(logs), 0) + IFNULL(length(system), 0)), 0) AS chars
-       FROM feedback WHERE created_at >= ?`,
+      `SELECT COUNT(*) AS n, IFNULL(SUM(length(message) + IFNULL(length(transcript), 0) + IFNULL(length(logs), 0) + IFNULL(length(system), 0)), 0)
+         + (SELECT IFNULL(SUM(size), 0) FROM feedback_files WHERE feedback_id IN (SELECT id FROM feedback WHERE created_at >= ?1)) AS size
+       FROM feedback WHERE created_at >= ?1`,
     )
     .bind(at(DAY_MS))
-    .first<{ n: number; chars: number }>();
-  if ((everyone?.n ?? 0) >= RATE.perDay || (everyone?.chars ?? 0) >= DAILY_CHARS) {
-    console.error(JSON.stringify({ event: "feedback-daily-cap", rows: everyone?.n, chars: everyone?.chars }));
+    .first<{ n: number; size: number }>();
+  if ((everyone?.n ?? 0) >= RATE.perDay) {
+    console.error(JSON.stringify({ event: "feedback-daily-cap", rows: everyone?.n }));
     throw new FeedbackError("Feedback is paused for today because of unusual volume. Try again later.", 503, 3600);
+  }
+  const size = submissionSize(s);
+  const attached = s.transcript != null || s.logs != null || s.system != null || s.files.length > 0;
+  if (attached && (everyone?.size ?? 0) + size > DAILY_SIZE.everyone) {
+    console.error(JSON.stringify({ event: "feedback-daily-size", size: everyone?.size }));
+    throw new FeedbackError("Attachments can't be taken any more today. Send the message without them, or try again tomorrow.", 507, 3600);
   }
 
   // Recorded before it is counted, so a burst sent at once can't slip past the limit together.
   const sender = await keyedHash(`rate\n${address}`, salt);
-  const slot = await db.prepare("INSERT INTO feedback_rate (sender, created_at) VALUES (?, ?) RETURNING id").bind(sender, now.toISOString()).first<{ id: number }>();
+  const slot = await db.prepare("INSERT INTO feedback_rate (sender, created_at, size) VALUES (?, ?, ?) RETURNING id").bind(sender, rateTime(now.getTime()), size).first<{ id: number }>();
   if (!slot) throw new Error("Recording the rate limit returned no row id.");
   const c = await db
-    .prepare("SELECT COUNT(*) AS today, IFNULL(SUM(created_at >= ?2), 0) AS recent FROM feedback_rate WHERE sender = ?1 AND id <= ?3")
-    .bind(sender, at(10 * 60_000), slot.id)
-    .first<{ today: number; recent: number }>();
+    .prepare("SELECT COUNT(*) AS today, IFNULL(SUM(created_at >= ?2), 0) AS recent, SUM(size) AS size FROM feedback_rate WHERE sender = ?1 AND id <= ?3")
+    .bind(sender, rateTime(now.getTime() - 10 * 60_000), slot.id)
+    .first<{ today: number; recent: number; size: number }>();
   const tooFast = (c?.recent ?? 0) > RATE.perSender10Min;
-  if (tooFast || (c?.today ?? 0) > RATE.perSenderDay) {
+  const tooMany = (c?.today ?? 0) > RATE.perSenderDay;
+  const tooBig = attached && (c?.size ?? 0) > DAILY_SIZE.perSender;
+  if (tooFast || tooMany || tooBig) {
     await db.prepare("DELETE FROM feedback_rate WHERE id = ?").bind(slot.id).run();
-    throw tooFast
-      ? new FeedbackError("Too much feedback from this address in the last 10 minutes. Try again in a few minutes.", 429, 600)
-      : new FeedbackError("This address has sent the most feedback accepted in a day. Try again tomorrow.", 429, 3600);
+    if (tooFast) throw new FeedbackError("Too much feedback from this address in the last 10 minutes. Try again in a few minutes.", 429, 900);
+    if (tooMany) throw new FeedbackError("This address has sent the most feedback accepted in a day. Try again tomorrow.", 429, 3600);
+    throw new FeedbackError("This address has sent the most attachments accepted in a day. Send the message without them, or try again tomorrow.", 507, 3600);
   }
 
   const row = await db
@@ -191,6 +225,17 @@ export async function storeSubmission(db: D1Database, s: Submission, address: st
     .bind(now.toISOString(), s.kind, s.message, s.email, s.transcript, s.logs, s.system, ...META_FIELDS.map((f) => s.meta[f]))
     .first<{ id: number }>();
   if (!row) throw new Error("Storing feedback returned no row id.");
+  if (s.files.length) {
+    try {
+      await db.batch(
+        s.files.map((f) => db.prepare("INSERT INTO feedback_files (feedback_id, name, kind, size, data) VALUES (?, ?, ?, ?, ?)").bind(row.id, f.name, f.kind, f.data.byteLength, f.data)),
+      );
+    } catch (e) {
+      // Whole or not at all: the sender is told it failed and sends it again.
+      await db.batch([db.prepare("DELETE FROM feedback WHERE id = ?").bind(row.id), db.prepare("DELETE FROM feedback_rate WHERE id = ?").bind(slot.id)]);
+      throw e;
+    }
+  }
   await db.prepare("INSERT OR IGNORE INTO feedback_repeat (digest, feedback_id, created_at) VALUES (?, ?, ?)").bind(repeat, row.id, now.toISOString()).run();
   return { id: row.id, duplicate: false };
 }
@@ -257,7 +302,7 @@ export async function handleIntake(req: Request, env: IntakeEnv, now = new Date(
     }
     const s = parseSubmission(raw);
     const { id, duplicate } = await storeSubmission(env.DB, s, senderKey(ip), env.FEEDBACK_SALT, now);
-    if (!duplicate) console.log(JSON.stringify({ event: "feedback-received", id, kind: s.kind, transcript: s.transcript != null, logs: s.logs != null, system: s.system != null }));
+    if (!duplicate) console.log(JSON.stringify({ event: "feedback-received", id, kind: s.kind, transcript: s.transcript != null, logs: s.logs != null, system: s.system != null, files: s.files.length }));
     return reply({ id, duplicate }, duplicate ? 200 : 201);
   } catch (e) {
     if (!(e instanceof FeedbackError)) throw e;
@@ -289,11 +334,19 @@ export interface FeedbackRow {
   updated_by: string | null;
 }
 
+/** An attached file as the triage page lists it; its bytes come from their own route. */
+export interface FileInfo {
+  id: number;
+  name: string;
+  kind: string;
+  size: number;
+}
+
 /** Rows a list returns at most; the page says when there are more. */
 export const LIST_MAX = 500;
 const PREVIEW = 300;
 const LIST_COLS =
-  "id, created_at, kind, substr(message, 1, " + PREVIEW + ") AS message, length(message) AS message_length, email, transcript IS NOT NULL AS has_transcript, logs IS NOT NULL AS has_logs, system IS NOT NULL AS has_system, " +
+  "id, created_at, kind, substr(message, 1, " + PREVIEW + ") AS message, length(message) AS message_length, email, transcript IS NOT NULL AS has_transcript, logs IS NOT NULL AS has_logs, system IS NOT NULL AS has_system, (SELECT COUNT(*) FROM feedback_files f WHERE f.feedback_id = feedback.id) AS file_count, " +
   "app_version, os, model, harness, surface, status, note, issue_url, updated_at, updated_by";
 
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => "\\" + c);
@@ -351,9 +404,12 @@ export async function listFeedback(db: D1Database, url: URL, now = new Date()): 
   };
 }
 
-/** One item in full. */
-export async function getFeedback(db: D1Database, id: number): Promise<FeedbackRow | null> {
-  return db.prepare("SELECT * FROM feedback WHERE id = ?").bind(id).first();
+/** One item in full, with its files listed but not read. */
+export async function getFeedback(db: D1Database, id: number): Promise<(FeedbackRow & { files: FileInfo[] }) | null> {
+  const row = await db.prepare("SELECT * FROM feedback WHERE id = ?").bind(id).first<FeedbackRow>();
+  if (!row) return null;
+  const files = await db.prepare("SELECT id, name, kind, size FROM feedback_files WHERE feedback_id = ? ORDER BY id").bind(id).all<FileInfo>();
+  return { ...row, files: files.results };
 }
 
 export interface FeedbackEdit {
@@ -408,15 +464,17 @@ export async function updateFeedback(db: D1Database, id: number, edit: FeedbackE
 
 /** Deletes an item for good (a sender asked, or it holds something that must not be kept); false when there is none. */
 export async function deleteFeedback(db: D1Database, id: number): Promise<boolean> {
+  await db.prepare("DELETE FROM feedback_files WHERE feedback_id = ?").bind(id).run();
   return (await db.prepare("DELETE FROM feedback WHERE id = ? RETURNING id").bind(id).first<{ id: number }>()) != null;
 }
 
-/** Deletes chats, logs, system details and reply addresses older than TRANSCRIPT_DAYS; returns how many items had any. */
+/** Deletes chats, logs, system details, files and reply addresses older than TRANSCRIPT_DAYS; returns how many items had any. */
 export async function removeOldTranscripts(db: D1Database, now = new Date()): Promise<number> {
   const cutoff = new Date(now.getTime() - TRANSCRIPT_DAYS * 86_400_000).toISOString();
   const r = await db
-    .prepare("UPDATE feedback SET transcript = NULL, logs = NULL, system = NULL, email = NULL, transcript_removed_at = ? WHERE (transcript IS NOT NULL OR logs IS NOT NULL OR system IS NOT NULL OR email IS NOT NULL) AND created_at < ? RETURNING id")
+    .prepare("UPDATE feedback SET transcript = NULL, logs = NULL, system = NULL, email = NULL, transcript_removed_at = ? WHERE (transcript IS NOT NULL OR logs IS NOT NULL OR system IS NOT NULL OR email IS NOT NULL OR id IN (SELECT feedback_id FROM feedback_files)) AND created_at < ? RETURNING id")
     .bind(now.toISOString(), cutoff)
     .all<{ id: number }>();
+  await db.prepare("DELETE FROM feedback_files WHERE feedback_id IN (SELECT id FROM feedback WHERE created_at < ?)").bind(cutoff).run();
   return r.results.length;
 }
