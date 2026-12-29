@@ -192,6 +192,8 @@ jobs:
           set -euo pipefail
           mkdir -p bin
           if [ "${RELEASE_BINARIES}" != true ]; then
+            # Go stamps later targets as modified if it sees an earlier binary in the checkout.
+            build_dir="$(mktemp -d "${RUNNER_TEMP}/gaia-tui.XXXXXXXX")"
             PKG=github.com/amd/gaia/tui/internal/cli
             # The commit timestamp keeps rebuilds reproducible.
             DATE="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
@@ -200,7 +202,7 @@ jobs:
           while read -r goos goarch platform; do
             EXT=""
             [ "${goos}" = "windows" ] && EXT=".exe"
-            dest="../bin/gaia-${platform}${EXT}"
+            name="gaia-${platform}${EXT}"
             if [ "${RELEASE_BINARIES}" = true ]; then
               src="../release-assets/gaia-cli-${goos}-${goarch}${EXT}"
               if [ ! -s "${src}" ]; then
@@ -208,11 +210,11 @@ jobs:
                 exit 1
               fi
               # Artifact downloads lose the executable bit.
-              install -m 755 "${src}" "${dest}"
+              install -m 755 "${src}" "../bin/${name}"
             else
               CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build -trimpath \
                 -ldflags="-s -w -X ${PKG}.version=${VERSION} -X ${PKG}.commit=${GITHUB_SHA} -X ${PKG}.date=${DATE}" \
-                -o "${dest}" ./cmd/gaia
+                -o "${build_dir}/${name}" ./cmd/gaia
             fi
           done <<'TARGETS'
           linux   amd64 linux-x64
@@ -222,6 +224,10 @@ jobs:
           windows amd64 win-x64
           windows arm64 win-arm64
           TARGETS
+          if [ "${RELEASE_BINARIES}" != true ]; then
+            mv "${build_dir}"/gaia-* ../bin/
+            rmdir "${build_dir}"
+          fi
 
       - name: Verify the built binary reports the release version
         shell: bash

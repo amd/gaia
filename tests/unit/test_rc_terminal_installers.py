@@ -208,6 +208,64 @@ def test_the_windows_setup_waits_on_the_binaries_not_the_packages(publish):
     assert "needs.tui-installers" not in setup["if"]
 
 
+def _installer_bash() -> str:
+    if sys.platform == "win32":
+        return str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
+    return "bash"
+
+
+@pytest.mark.parametrize("version", [RC_VERSION, FINAL_VERSION])
+def test_each_terminal_target_builds_from_a_clean_checkout(tmp_path, version):
+    """Go records untracked outputs from earlier targets as a modified checkout."""
+    stage = _step(_jobs("tui_installers.yml")["tui-build"], "Prepare all targets")
+    repo = tmp_path / "checkout"
+    (repo / "tui").mkdir(parents=True)
+    runner = tmp_path / "runner temp"
+    runner.mkdir()
+    script = """
+set -euo pipefail
+git init -q
+git -c user.name=t -c user.email=t@example.com commit -qm base --allow-empty
+GITHUB_SHA="$(git rev-parse HEAD)"
+go() {
+  local changed
+  changed="$(git status --porcelain --untracked-files=all)"
+  if [ -n "$changed" ]; then
+    echo "$GOOS/$GOARCH saw changes: $changed" >&2
+    return 1
+  fi
+  while [ "$1" != -o ]; do shift; done
+  printf '%s/%s' "$GOOS" "$GOARCH" > "$2"
+}
+"""
+    done = subprocess.run(
+        [_installer_bash(), "-c", script + stage["run"]],
+        cwd=repo,
+        env={
+            **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(tmp_path / "no-global-gitconfig"),
+            "XDG_CONFIG_HOME": str(tmp_path / "config"),
+            "RELEASE_BINARIES": "false",
+            "RUNNER_TEMP": runner.as_posix(),
+            "VERSION": version,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {p.name: p.read_bytes() for p in (repo / "bin").iterdir()} == {
+        "gaia-linux-x64": b"linux/amd64",
+        "gaia-linux-arm64": b"linux/arm64",
+        "gaia-darwin-x64": b"darwin/amd64",
+        "gaia-darwin-arm64": b"darwin/arm64",
+        "gaia-win-x64.exe": b"windows/amd64",
+        "gaia-win-arm64.exe": b"windows/arm64",
+    }
+
+
 @pytest.mark.parametrize("fault", [None, "missing", "empty", "wrong-version", "exit"])
 def test_installers_stage_the_exact_release_binaries(tmp_path, publish, fault):
     """Run the release and setup scripts with distinct payloads for all six targets."""
@@ -241,9 +299,7 @@ def test_installers_stage_the_exact_release_binaries(tmp_path, publish, fault):
         (raw / name).write_bytes(data)
         expected[target] = data
 
-    bash = "bash"
-    if sys.platform == "win32":
-        bash = str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
+    bash = _installer_bash()
     setup = _step(_jobs("windows_setup.yml")["build"], "Stage the terminal payload")
     sums = _step(publish["github-release"], "Checksum TUI binaries")
     script = "\n".join(
