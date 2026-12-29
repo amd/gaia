@@ -3803,12 +3803,19 @@ constexpr SectionEntry kSections[] = {
          "  possible server. Check which step was running before giving it more time.\n"
          "  A timed-out check that may have started a server stops polling. The browser\n"
          "  serves a page from its folder instead of opening a `file://` link.\n"
+         "- **Commands that never end.** In Ask and Auto, GAIA also refuses commands that\n"
+         "  only stop when someone stops them, such as `tail -f app.log`, and uses one that\n"
+         "  ends, such as `tail -n 50 app.log`.\n"
          "- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n"
          "  running server. **Dev servers** names the chat that started each one, and\n"
          "  deleting a chat stops the servers no other chat has asked for. GAIA in one\n"
          "  chat sees, stops and reads the logs of only the servers it started or reused\n"
-         "  in that chat.\n"
-         "- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n"
+         "  in that chat.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 Dev servers \342\200\272 For developers: who owns a server, and what stops it",
+     "- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n"
          "  stops the servers it left running, checking each process is still the one\n"
          "  it started.",
      "",

@@ -425,6 +425,9 @@ in this example.
   possible server. Check which step was running before giving it more time.
   A timed-out check that may have started a server stops polling. The browser
   serves a page from its folder instead of opening a `file://` link.
+- **Commands that never end.** In Ask and Auto, GAIA also refuses commands that
+  only stop when someone stops them, such as `tail -f app.log`, and uses one that
+  ends, such as `tail -n 50 app.log`.
 - **Servers belong to the app, not one chat.** Any chat's GAIA can use a
   running server. **Dev servers** names the chat that started each one, and
   deleting a chat stops the servers no other chat has asked for. GAIA in one
