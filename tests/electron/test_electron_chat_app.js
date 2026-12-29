@@ -456,7 +456,7 @@ describe('Chat App Integration', () => {
     it('should import required components', () => {
       expect(appContent).toContain('Sidebar');
       expect(appContent).toContain('ChatView');
-      expect(appContent).toContain("import { NewChat } from './components/NewChat'");
+      expect(appContent).toContain("import { NewChat, type ChatOrigin } from './components/NewChat'");
       expect(appContent).toContain("import { SetupScreen } from './components/SetupScreen'");
       expect(appContent).toContain("import { SettingsDialog } from './components/settings/SettingsDialog'");
     });
@@ -700,8 +700,11 @@ describe('Chat App Integration', () => {
       appContent = fs.readFileSync(appPath, 'utf8');
     });
 
-    it('should start a chat from a prompt', () => {
-      expect(appContent).toMatch(/const startChat = useCallback\(async \(text: string\)/);
+    it('starts a chat with the prompt and tracks its originating composer', () => {
+      // File Browser can also pass its own selection. The composer still owns its origin.
+      expect(appContent).toMatch(/const startChat = useCallback\(async \(text: string, origin\?: ChatOrigin\b/);
+      expect(appContent).toContain('origin ? undefined : reserveExternalChoices(documents)');
+      expect(appContent).toContain('origin.sessionId = session.id');
     });
 
     it('should pass prompt handler to child components', () => {
@@ -922,7 +925,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should surface a failed chat start as an alert', () => {
-      expect(newChatContent).toContain('await onSend(message)');
+      expect(newChatContent).toContain('await onSend(message, origin)');
       expect(newChatContent).toContain('role="alert"');
     });
 
@@ -1462,8 +1465,9 @@ describe('Chat App Integration', () => {
       expectTranslated(docContent, "aria-label={t('docs.close')}", 'docs.close', 'Close document library');
     });
 
-    it('should have aria-label on document delete buttons', () => {
-      expectTranslated(docContent, "aria-label={t('docs.removeAria', { name: visibleName(doc.filename) })}", 'docs.removeAria', 'Remove {name}');
+    it('labels document delete buttons with the safe file name and any folder hint', () => {
+      expect(docContent).toContain('[visibleName(doc.filename), folderHint(doc)]');
+      expectTranslated(docContent, "aria-label={t('docs.removeAria', { name: accessibleName(doc) })}", 'docs.removeAria', 'Remove {name}');
     });
   });
 

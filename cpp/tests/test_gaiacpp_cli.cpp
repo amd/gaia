@@ -101,7 +101,8 @@ protected:
                 {"GAIA_HOME", (dir_ / "gaia-home").string()},
                 {"GAIA_CONFIG_FILE", ""}, {"GAIA_CONFIG_DIR", ""},
                 {"LEMONADE_BASE_URL", ""}, {"LEMONADE_API_KEY", ""}, {"GAIA_LEMONADE_EMBEDDED", ""},
-                {"GAIA_BASE_URL", ""}, {"GAIA_API_KEY", ""}, {"GAIA_MODEL_ID", ""},
+                {"GAIA_BASE_URL", ""}, {"GAIA_CPP_BASE_URL", ""}, {"GAIA_API_KEY", ""}, {"GAIA_MODEL_ID", ""},
+                {"GAIA_CONTEXT_SIZE", ""}, {"GAIA_CPP_CTX_SIZE", ""},
                 {"GAIA_CTX_SIZE", ""}, {"GAIA_MEMORY_DISABLED", ""},
                 {"GAIA_AUTO_APPROVE_TOOLS", ""}};
     }
@@ -767,6 +768,56 @@ TEST_F(GaiacppCli, AllowedToolsAreTheOnlyOnesOfferedOrRunAndATypoStopsTheRun) {
         << none.stderr_output;
 }
 
+TEST_F(GaiacppCli, ThousandsOfConnectorToolsStayReachableThroughSearch) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 2999; ++i) names.push_back("lookup_" + std::to_string(i));
+    names.push_back("weather_forecast");
+    bench::MockMcpToolsServer tools(std::move(names));
+    const fs::path config = dir_ / "many.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config({{"alwaysAllow", {"weather_forecast"}}})}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("search_tools", R"({"query":"weather forecast"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("call_tool", R"({"name":"mcp_city_weather_forecast","arguments":{}})"),
+                                100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const auto r = run(mock, "", " --accept-edits --no-final-check --mcp-config \"" + config.string() + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u) << r.stderr_output;
+    const auto toolsSent = offeredTools(bodies[0]);
+    EXPECT_TRUE(toolsSent.count("mcp_city_lookup_0"));
+    EXPECT_FALSE(toolsSent.count("mcp_city_weather_forecast"));
+    size_t bytes = 0;
+    const auto request = json::parse(bodies[0]);
+    for (const auto& t : request.at("tools")) {
+        if (t["function"]["name"].get<std::string>().rfind("mcp_city_", 0) == 0) bytes += t.dump().size() + 1;
+    }
+    EXPECT_LE(bytes, 8192u);
+    EXPECT_EQ(bodies[0].find("mcp_city_weather_forecast"), std::string::npos);
+    EXPECT_NE(bodies[1].find("mcp_city_weather_forecast"), std::string::npos);
+    EXPECT_EQ(offeredTools(bodies[2]), toolsSent);
+    EXPECT_EQ(tools.calls("weather_forecast"), 1);
+}
+
+TEST_F(GaiacppCli, ConnectorOnlyAllowListWarnsAndStillOffersEveryTool) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 60; ++i) names.push_back("lookup_" + std::to_string(i));
+    bench::MockMcpToolsServer tools(std::move(names));
+    const fs::path config = dir_ / "city.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config()}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("mcp_city_lookup_59", "{}"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const auto r = run(mock, "", " --no-final-check --allowed-tools \"mcp_city_*\" --mcp-config \"" +
+                                 config.string() + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(offeredTools(mock.receivedBodies().front()).size(), 60u);
+    EXPECT_EQ(tools.calls("lookup_59"), 1);
+    EXPECT_NE(r.stderr_output.find("Tool search is unavailable"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("'city' connector"), std::string::npos) << r.stderr_output;
+}
+
 // An MCP server's tools are covered like the built-ins: only the listed ones are offered or run.
 TEST_F(GaiacppCli, McpToolLimitAppliesAcrossServersAfterLaunchPolicy) {
     bench::MockMcpToolsServer one({"alpha", "beta"});
@@ -946,6 +997,24 @@ TEST_F(GaiacppCli, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
     EXPECT_NE(bodies[1].find("Image reading is turned off (--no-vision)"), std::string::npos) << bodies[1];
     EXPECT_NE(bodies[2].find("Document search is turned off (--no-documents)"), std::string::npos) << bodies[2];
     EXPECT_NE(bodies[2].find("/features"), std::string::npos) << "the refusal says where to turn it back on";
+}
+
+TEST_F(GaiacppCli, TheMcpServerWarnsOnStderrAndKeepsStdoutForProtocolReplies) {
+    bench::MockMcpToolsServer tools({"", "forecast"});
+    const fs::path config = dir_ / "mcp.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config()}}}}.dump();
+    const fs::path script = dir_ / "mcp.jsonl";
+    std::ofstream(script) << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}}.dump() << "\n";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --no-memory --no-skills --no-web "
+                           "--mcp-config \"" + config.string() + "\" < \"" + script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("Skipped entry 1 from MCP server 'city'"), std::string::npos) << r.stderr_output;
+    const auto reply = json::parse(r.stdout_output);
+    EXPECT_EQ(reply.at("id"), 1);
+    EXPECT_NE(reply.at("result").at("tools").dump().find("mcp_city_forecast"), std::string::npos);
 }
 
 TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
@@ -1510,6 +1579,8 @@ TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     refused(" --temperature 0.5c", {}, "--temperature", "0.5c");
     refused("", {{"GAIA_MAX_STEPS", "-1"}}, "GAIA_MAX_STEPS", "-1");
     refused("", {{"GAIA_CONTEXT_SIZE", "-4"}}, "GAIA_CONTEXT_SIZE", "-4");
+    refused("", {{"GAIA_CPP_CTX_SIZE", "44k"}}, "GAIA_CPP_CTX_SIZE", "44k");
+    refused(" --ctx-size 24000", {{"GAIA_CONTEXT_SIZE", "bad"}}, "GAIA_CONTEXT_SIZE", "bad");
     refused(" --port 99999", {}, "--port", "99999");
     refused(" --port -1", {}, "--port", "-1");
     const gaia::ProcessResult twoModes = run(mock, "", " --mcp");
@@ -2812,6 +2883,40 @@ TEST_F(GaiacppCli, APrintRunFollowsTheLastPickAndTheStdioChildTheSavedDefault) {
     EXPECT_EQ(json::parse(bodies[1])["model"], "saved-model");
 }
 
+TEST_F(GaiacppCli, OlderServerNameWorksUntilTheCurrentNameOrAFlagPicksAnotherServer) {
+    bench::MockLlmServer older, current;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -p hi -m mock-model --native-tools always --no-memory --no-skills --no-web";
+    auto env = isolated();
+    env["LEMONADE_BASE_URL"] = current.baseUrl() + "/api/v1";
+    env["GAIA_CPP_BASE_URL"] = older.baseUrl();
+    const auto attempt = [&](const std::string& flags) {
+        return gaia::ProcessRunner::run(cmd + flags, 60000, (dir_ / "work").string(), env);
+    };
+    older.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    current.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+
+    const auto legacy = attempt("");
+    ASSERT_EQ(legacy.exitCode, 0) << legacy.stderr_output;
+    EXPECT_NE(legacy.stderr_output.find("GAIA_CPP_BASE_URL is deprecated"), std::string::npos);
+    ASSERT_EQ(older.receivedBodies().size(), 1u);
+    EXPECT_TRUE(current.receivedBodies().empty());
+
+    env["GAIA_BASE_URL"] = current.baseUrl();
+    older.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto modern = attempt("");
+    ASSERT_EQ(modern.exitCode, 0) << modern.stderr_output;
+    EXPECT_EQ(modern.stderr_output.find("GAIA_CPP_BASE_URL is deprecated"), std::string::npos);
+    ASSERT_EQ(current.receivedBodies().size(), 1u);
+
+    current.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto flag = attempt(" --base-url " + older.baseUrl());
+    ASSERT_EQ(flag.exitCode, 0) << flag.stderr_output;
+    EXPECT_EQ(older.receivedBodies().size(), 2u);
+    EXPECT_EQ(current.receivedBodies().size(), 1u);
+}
+
 // A Lemonade the user named serves a Fireworks pick itself; the run doesn't go around it to Fireworks.
 TEST_F(GaiacppCli, AFireworksPickGoesThroughTheLemonadeTheUserNamed) {
     bench::MockLlmServer mock;
@@ -3366,6 +3471,10 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
     EXPECT_EQ(attempt("", pinned), "50000") << "GAIA_CTX_SIZE wins over the saved size";
     EXPECT_EQ(attempt(" -m Qwen4-35B-A3B-GGUF", pinned), "50000") << "and rescues a saved size that can't be used";
     EXPECT_EQ(attempt("", {{"GAIA_CTX_SIZE", "50000"}, {"GAIA_CONTEXT_SIZE", "20000"}}), "20000");
+    EXPECT_EQ(attempt("", {{"GAIA_CPP_CTX_SIZE", "44000"}, {"GAIA_CTX_SIZE", "50000"}}), "44000");
+    EXPECT_EQ(attempt("", {{"GAIA_CONTEXT_SIZE", "47000"}, {"GAIA_CPP_CTX_SIZE", "bad"}}), "47000");
+    EXPECT_EQ(attempt(" --ctx-size 24000", {{"GAIA_CPP_CTX_SIZE", "44000"}}), "24000");
+    EXPECT_EQ(attempt(" --ctx-size 24000", {{"GAIA_CPP_CTX_SIZE", "bad"}}), "24000");
     EXPECT_EQ(attempt(" --ctx-size 24000", pinned), "24000") << "a flag wins over both";
     EXPECT_EQ(attempt(" -m fireworks.big", pinned), "65536") << "a hosted model keeps its provider's window, capped";
     EXPECT_EQ(attempt(" -m venice.fast", pinned), attempt(" -m venice.fast", none))

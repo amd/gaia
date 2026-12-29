@@ -43,6 +43,8 @@ from gaia.agents.base.history_compaction import (
     with_summary,
 )
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND
+from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.disk_full import (
@@ -734,6 +736,8 @@ _classify_chat_exception = classify_lemonade_exception
 #     (_AUTO_TITLE_SETTLED)
 #   * Its title requests failed _AUTO_TITLE_MAX_TRIES times in this server
 #     run, so a cloud chat is not billed every turn
+#   * The model has one llama.cpp slot, where a title request would make the
+#     next message re-read the whole chat (_one_slot)
 #   * It was asked for a title _AUTO_TITLE_MAX_ATTEMPTS times in this server
 #     run, whatever came of them, so no reply (small talk, a busy model) can
 #     bill a chat every turn
@@ -821,6 +825,11 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
     _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
+#: A path with spaces ends at its own closing quote. A double-quoted
+#: Windows path can include apostrophes in both folders and filenames.
+_LONG_PATH_RE = _re.compile(
+    r"""(["'`])((?:[A-Za-z]:|~)?[\\/].*?)\1|(?<!\S)((?:[A-Za-z]:|~)?[\\/]\S+)"""
+)
 #: A first message at most this long can merely have opened the chat, so a
 #: topicless judgment on it may hand titling to the next turn. Longer first
 #: messages are pastes or real requests and keep their own title material.
@@ -1114,6 +1123,21 @@ def _title_excerpt(text: str, limit: int = 400) -> str:
     return f"{text[:head]}\n[...]\n{text[-head:]}"
 
 
+def _title_file_name(match: _re.Match) -> str:
+    """Shorten a path without turning a route such as /api/v1/chat into chat."""
+    quote, quoted, bare = match.groups()
+    path = quoted or bare
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    if not name or not (
+        "." in name.rstrip(".!?;:,")
+        or "\\" in path
+        or " " in path
+        or path.startswith("~/")
+    ):
+        return match[0]
+    return f"{quote}{name}{quote}" if quote else name
+
+
 def _title_from_question(user_msg: str) -> Optional[str]:
     """The first question itself, cut at a word boundary, as a title.
 
@@ -1143,6 +1167,8 @@ def _title_from_question(user_msg: str) -> Optional[str]:
         if candidate is not None:
             text = candidate
     text = _mask_title_secrets(text, text)
+    if len(text) > _QUESTION_TITLE_MAX_CHARS:
+        text = _LONG_PATH_RE.sub(_title_file_name, text)
     if len(text) > _QUESTION_TITLE_MAX_CHARS:
         cut = text[:_QUESTION_TITLE_MAX_CHARS]
         text = (cut.rsplit(" ", 1)[0] or cut) + "…"
@@ -1199,9 +1225,19 @@ def _set_provisional_title(db: ChatDatabase, session_id: str, user_msg: str) -> 
     if not title or says_sensitive(user_msg):
         # A question that asks to keep something private is no name for its chat.
         return
+
+    def opening_title(message: str) -> Optional[str]:
+        if message == user_msg:
+            return title
+        if not message.strip() or says_sensitive(message):
+            return None
+        return _title_from_question(message)
+
     try:
         private = _private_title(title, None)
-        named = not private and db.set_provisional_title(session_id, title)
+        named = not private and db.set_provisional_title(
+            session_id, title, opening_title=opening_title
+        )
     except sqlite3.Error as exc:
         # The chat stays unnamed until its after-turn title; the send goes on.
         logger.warning(
@@ -1394,6 +1430,22 @@ async def _has_side_slot(base_url: str, model_id: str) -> bool:
     return slots > SIDE_SLOT
 
 
+async def _one_slot(base_url: str, model_id: str) -> bool:
+    """True when local *model_id* was loaded on llama.cpp with ``--parallel 1``.
+
+    Any other request there pushes the chat out of the model server's memory,
+    so its next message is read from the start again.
+    """
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+    try:
+        client = LemonadeClient(base_url=base_url, verbose=False)
+        return await asyncio.to_thread(client.has_one_slot, model_id)
+    except (LemonadeClientError, OSError) as exc:
+        logger.info("Auto-title: could not read %s's slots (%s)", model_id, exc)
+        return False
+
+
 async def _title_when_model_free(
     base_url: str, model_id: str, user_msg: str, assistant_msg: str, latest_msg: str
 ) -> Optional[str]:
@@ -1553,6 +1605,14 @@ async def _maybe_update_session_title(
         return
     # Use the same Lemonade endpoint the chat just used.
     base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
+
+    if not _ui_cloud_provider(title_model) and await _one_slot(base_url, title_model):
+        logger.info(
+            "Auto-title: %s has one slot, which holds the chat; keeping the title "
+            "made from the user's first message",
+            title_model,
+        )
+        return
 
     with _AUTO_TITLE_LOCK:
         if (
@@ -2256,13 +2316,23 @@ def _index_rag_with_progress(
                 else:
                     size_str = f"{file_size_bytes} B"
                 from_cache = result.get("from_cache", False)
+                damaged = result.get("damaged_pages_note")
                 doc_stats.append(
                     (
                         fpath,
                         f"  {doc_name} — {n_chunks} chunks, {size_str}"
-                        + (" (cached)" if from_cache else ""),
+                        + (" (cached)" if from_cache else "")
+                        + (f". {damaged}" if damaged else ""),
                     )
                 )
+                if damaged:
+                    sse_handler._emit(
+                        {
+                            "type": "status",
+                            "status": "warning",
+                            "message": f"{doc_name}: {damaged}",
+                        }
+                    )
                 if rebuild_per_doc:
                     agent.rebuild_system_prompt()
         except Exception as idx_err:
@@ -2343,7 +2413,7 @@ def evict_all_session_agents() -> int:
 
 
 def _append_index_failures(answer: str, failures: list[str]) -> str:
-    """Tell the user when an attached document could not be indexed."""
+    """Tell the user when an attached document could not be read, or only in part."""
     if not failures:
         return answer
     notice = "\n".join(failures)
@@ -4229,6 +4299,26 @@ def _dispatch_sidecar_query(
             )
             document_status = None
 
+    # One agent program serves every GAIA window, so each turn names its own browser.
+    browser_pane_file = os.environ.get(DISCOVERY_ENV, "").strip() or None
+    if browser_pane_file:
+        try:
+            if proxy.capabilities().get("browser_pane_file") is not True:
+                browser_pane_file = None
+        except SidecarError as exc:
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": (
+                        f"Couldn't ask the {profile.display_name} agent whether it "
+                        "can use this window's browser, so this turn was stopped: "
+                        f"{plain_error(exc)}. Send the message again; if it keeps "
+                        "failing, restart the agent from its card."
+                    ),
+                }
+            )
+            return
+
     from gaia.ui.sidecar.profiles import workspace_supported
 
     # A native peer advertises just this feature without claiming every
@@ -4289,6 +4379,14 @@ def _dispatch_sidecar_query(
                     )
                     return
                 sse_handler.relay_ignores_internet = True
+        if (
+            session_id
+            and relayed_documents is not None
+            and profile.agent_id == FLAGSHIP_AGENT_ID
+        ):
+            sse_handler.report_unlisted_documents = (
+                lambda files: proxy.report_unlisted_documents(session_id, run_id, files)
+            )
         relay_query(
             sse_handler,
             proxy,
@@ -4341,6 +4439,7 @@ def _dispatch_sidecar_query(
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
             ctx_size=ctx_size,
+            browser_pane_file=browser_pane_file,
             max_steps=max_steps,
             turns=relayed_turns,
             turns_complete=turns_complete,
@@ -4631,7 +4730,7 @@ _EMPTY_MODEL_ANSWER_MSG = (
 #: Card kinds that record what a tool did, or point somewhere, rather than
 #: answer the user, so a turn that shows only these and no text still ends as
 #: "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help", CONNECT_CARD_KIND})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "
@@ -5221,6 +5320,20 @@ async def _add_indexed_documents_to_library(
         added = await asyncio.to_thread(add_indexed_documents, db, session_id, indexed)
         rows += added.documents
         notices = added.notices
+        report = getattr(sse_handler, "report_unlisted_documents", None)
+        if added.unlisted and report is not None:
+            from gaia.daemon.sidecars.errors import SidecarError
+
+            try:
+                await asyncio.to_thread(report, added.unlisted)
+            except SidecarError as exc:
+                logger.warning(
+                    "Could not report unlisted documents to the agent: %s", exc
+                )
+                notices.append(
+                    "GAIA couldn't keep the unlisted files in this chat. "
+                    "You may need to ask it to index them again."
+                )
     unique = {doc["id"]: doc for doc in rows if doc}
     return (
         [doc_to_response(doc).model_dump(mode="json") for doc in unique.values()],
@@ -5844,6 +5957,9 @@ async def _get_chat_response(
                             )
                             agent.indexed_files.add(fpath)
                             agent.rebuild_system_prompt()
+                            damaged = result_idx.get("damaged_pages_note")
+                            if damaged:
+                                index_failures.append(f"{doc_name}: {damaged}")
                         else:
                             error = result_idx.get("error", "Unknown error")
                             logger.warning("Failed to index %s: %s", fpath, error)
@@ -8058,7 +8174,7 @@ def _index_timeout_from_env() -> float:
     stopped.
 
     Raises:
-        ValueError: the variable is set to something other than a positive number.
+        ValueError: the variable is set to something other than a finite positive number.
     """
     raw = os.environ.get(_INDEX_TIMEOUT_ENV, "").strip()
     if not raw:
@@ -8073,8 +8189,10 @@ def _index_timeout_from_env() -> float:
         raise ValueError(
             f"{_INDEX_TIMEOUT_ENV}={raw!r} is not a number. {remedy}"
         ) from e
-    if value <= 0:
-        raise ValueError(f"{_INDEX_TIMEOUT_ENV}={raw!r} must be positive. {remedy}")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(
+            f"{_INDEX_TIMEOUT_ENV}={raw!r} must be a finite positive number. {remedy}"
+        )
     return value
 
 

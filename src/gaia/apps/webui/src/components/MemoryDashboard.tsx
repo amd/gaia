@@ -13,6 +13,7 @@ import { useGoalHealthStore } from '../stores/goalHealthStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useUndoableDelete } from '../hooks/useUndoableDelete';
+import { ApiError } from '../services/apiErrors';
 import * as memoryApi from '../services/memoryApi';
 import { log } from '../utils/logger';
 import { formatSize } from '../utils/format';
@@ -159,6 +160,7 @@ const NATIVE_AGENT = 'gaiacpp';
 
 /** How often the Goals list re-reads while a goal is queued or running. */
 export const GOAL_POLL_MS = 5000;
+const DELETE_COUNT_TIMEOUT_MS = 10_000;
 
 export function MemoryDashboard() {
     const t = useT();
@@ -226,7 +228,8 @@ export function MemoryDashboard() {
     const [mcpMemoryEnabled, setMcpMemoryEnabled] = useState(false);
     const [systemDiscoveryConsent, setSystemDiscoveryConsent] = useState(false);
     const [settingsLoading, setSettingsLoading] = useState(false);
-    const [deleteConfirm, setDeleteConfirm] = useState(false);
+    const [deletePrompt, setDeletePrompt] = useState<{ count: number; changed: boolean } | null>(null);
+    const deleteCountRequest = useRef<AbortController | null>(null);
     const [reinitConfirm, setReinitConfirm] = useState(false);
     const [betaConfirm, setBetaConfirm] = useState<null | 'memory' | 'mcp' | 'discovery'>(null);
 
@@ -763,7 +766,59 @@ export function MemoryDashboard() {
     );
     const shownEntries = (knowledge?.items ?? []).filter((entry) => !goneEntries.some((x) => x.id === entry.id));
     // An Undo bar shows on its own tab only, so leaving the tab settles it.
-    useEffect(() => () => { void flushEntryDelete(); void flushGoalDelete(); }, [activeTab, flushEntryDelete, flushGoalDelete]);
+    useEffect(() => () => {
+        deleteCountRequest.current?.abort();
+        void flushEntryDelete();
+        void flushGoalDelete();
+    }, [activeTab, flushEntryDelete, flushGoalDelete]);
+
+    const askDeleteAll = async (trigger: HTMLButtonElement) => {
+        // Keep the trigger focusable so ConfirmSheet can return focus after Cancel or Escape.
+        if (settingsLoading || deleteCountRequest.current) return;
+        const request = new AbortController();
+        deleteCountRequest.current = request;
+        setSettingsLoading(true);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            if (await flushEntryDelete() || !trigger.isConnected) return;
+            // The page can be filtered, and one pending deletion can remove several copies.
+            timer = setTimeout(() => request.abort(), DELETE_COUNT_TIMEOUT_MS);
+            const count = (await memoryApi.getMemoryStats(request.signal))?.knowledge?.total;
+            if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid memory count');
+            if (trigger.isConnected && !request.signal.aborted) setDeletePrompt({ count, changed: false });
+        } catch (err) {
+            if (!trigger.isConnected) return;
+            log.system.warn('Failed to count saved memories before deletion', err);
+            showToast(t('mem.loadFailed'), 'error');
+        } finally {
+            clearTimeout(timer);
+            deleteCountRequest.current = null;
+            setSettingsLoading(false);
+        }
+    };
+
+    const confirmDeleteAll = async (expectedCount: number) => {
+        setSettingsLoading(true);
+        try {
+            const result = await memoryApi.clearAllMemory(expectedCount);
+            setDeletePrompt(null);
+            showToast(t('mem.toast.cleared', { knowledge: result.knowledge, conversations: result.conversations }), 'info');
+            loadAll();
+        } catch (err) {
+            const count = err instanceof ApiError && err.httpStatus === 409 && err.reason === 'memory_count_changed'
+                ? err.body?.current_count : undefined;
+            if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count !== expectedCount) {
+                // The new total needs its own confirmation. Remount the sheet to focus Cancel.
+                setDeletePrompt({ count, changed: true });
+                return;
+            }
+            setDeletePrompt(null);
+            log.system.warn('Failed to clear memory', err);
+            showToast(t('mem.toast.clearFailed', { error: errorText(err) }), 'error');
+        } finally {
+            setSettingsLoading(false);
+        }
+    };
 
     const handleToggleSensitive = useCallback(async (entry: KnowledgeEntry) => {
         try {
@@ -2438,34 +2493,27 @@ export function MemoryDashboard() {
                                     </div>
                                     <button
                                         className="mem-btn-danger"
-                                        disabled={settingsLoading}
-                                        onClick={() => { void flushEntryDelete(); setDeleteConfirm(true); }}
+                                        aria-disabled={settingsLoading}
+                                        onClick={(e) => void askDeleteAll(e.currentTarget)}
                                     >
                                         {t('mem.settings.deleteButton')}
                                     </button>
-                                    {deleteConfirm && (
+                                    {deletePrompt && (
                                         <ConfirmSheet
-                                            title={t('mem.settings.deleteAll')}
-                                            confirmLabel={t('mem.settings.deleteConfirm')}
+                                            key={deletePrompt.count}
+                                            title={deletePrompt.count === 0
+                                                ? t('mem.settings.deleteHistory')
+                                                : t.plural('mem.settings.deleteAsk', deletePrompt.count)}
+                                            confirmLabel={deletePrompt.count === 0
+                                                ? t('mem.settings.deleteHistoryConfirm')
+                                                : t('mem.settings.deleteConfirm')}
                                             cancelLabel={t('mem.cancel')}
                                             danger
                                             busy={settingsLoading}
-                                            onConfirm={async () => {
-                                                setSettingsLoading(true);
-                                                try {
-                                                    const result = await memoryApi.clearAllMemory();
-                                                    showToast(t('mem.toast.cleared', { knowledge: result.knowledge, conversations: result.conversations }), 'info');
-                                                    loadAll();
-                                                } catch (err) {
-                                                    log.system.warn('Failed to clear memory', err);
-                                                    showToast(t('mem.toast.clearFailed', { error: errorText(err) }), 'error');
-                                                } finally {
-                                                    setSettingsLoading(false);
-                                                    setDeleteConfirm(false);
-                                                }
-                                            }}
-                                            onCancel={() => setDeleteConfirm(false)}
+                                            onConfirm={() => void confirmDeleteAll(deletePrompt.count)}
+                                            onCancel={() => setDeletePrompt(null)}
                                         >
+                                            {deletePrompt.changed && <p>{t('mem.settings.deleteChanged')}</p>}
                                             <p>{t('mem.settings.deleteAllDesc')}</p>
                                         </ConfirmSheet>
                                     )}

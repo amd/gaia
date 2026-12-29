@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 #include <gaia/lemonade_client.h>
 
+#include "gpu_linux.h"
 #include "hardware_facts.h"
 
 #include <atomic>
@@ -26,6 +27,10 @@
 #include "support/mock_llm_server.h"
 #include "support/unique_temp.h"
 #include "support/wait_until.h"
+
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 using namespace gaia;
 
@@ -1222,6 +1227,47 @@ TEST(LemonadeClientReplyEnd, AReplyThatEndsWithoutTheServerSayingItIsFinishedIsA
     }
 }
 
+TEST(LemonadeClientReplyEnd, ValidRepliesLabeledHtmlStillWork) {
+    for (const bool streaming : {false, true}) {
+        SCOPED_TRACE(streaming);
+        const std::string body = streaming ? tokenEvent("hi") + "data: [DONE]\n\n"
+                                           : R"({"choices":[{"message":{"role":"assistant","content":"hi"}}]})";
+        PiecewiseServer server("text/html; charset=utf-8", [&](int step) -> std::optional<Piece> {
+            if (step == 0) return Piece{0, body};
+            return std::nullopt;
+        });
+        LemonadeClient client(server.baseUrl());
+        if (streaming) {
+            std::string got;
+            client.chatCompletionsStreaming(kRequest, [&](const std::string& s) { got += s; }, 5);
+            EXPECT_EQ(got, "hi");
+        } else {
+            EXPECT_EQ(client.chatCompletions(kRequest, 5), body);
+        }
+    }
+}
+
+TEST(LemonadeClientReplyEnd, AWebPageIsRejectedWithoutQuotingIt) {
+    PiecewiseServer server("Text/HTML; charset=UTF-8", [](int step) -> std::optional<Piece> {
+        if (step == 0) return Piece{0, "<form>private sign-in details</form>"};
+        return std::nullopt;
+    });
+    LemonadeClient client(server.baseUrl());
+    for (bool streaming : {false, true}) {
+        SCOPED_TRACE(streaming);
+        try {
+            if (streaming) client.chatCompletionsStreaming(kRequest, [](const std::string&) { ADD_FAILURE(); }, 5);
+            else client.chatCompletions(kRequest, 5);
+            FAIL() << "accepted a web page as a reply";
+        } catch (const HttpError& e) {
+            EXPECT_EQ(e.status(), 200);
+            EXPECT_NE(std::string(e.what()).find("web page"), std::string::npos) << e.what();
+            EXPECT_EQ(std::string(e.what()).find("private"), std::string::npos);
+            EXPECT_TRUE(e.body().empty());
+        }
+    }
+}
+
 TEST(LemonadeClientReplyEnd, AFinishReasonOrDoneAloneIsAWholeReply) {
     const std::string finish = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
     const std::string last = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
@@ -1243,7 +1289,7 @@ TEST(LemonadeClientReplyEnd, AFinishReasonOrDoneAloneIsAWholeReply) {
 }
 
 TEST(LemonadeClientReplyEnd, APlainJsonReplyToAStreamedRequestIsReturnedAsItCame) {
-    const std::string body = R"({"choices":[{"message":{"role":"assistant","content":"hi"}}]})";
+    const std::string body = R"({"choices":[{"message":{"role":"assistant","content":"<html>hi</html>"}}]})";
     bench::MockLlmServer mock;
     mock.pushResponse(body);
     LemonadeClient client(mock.baseUrl());
@@ -1339,9 +1385,17 @@ struct TempFactsFile {
     }
 };
 
+// A root with no GPU under it, so no test is judged by the machine running it.
+std::filesystem::path emptyPc() {
+    return std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_no_gpu_here");
+}
+
 class FactsOutsideTheRealHome : public ::testing::Environment {
 public:
-    void SetUp() override { hardware_facts::testing::setFactsFile(TempFactsFile::sharedFile()); }
+    void SetUp() override {
+        hardware_facts::testing::setFactsFile(TempFactsFile::sharedFile());
+        gpu_linux::testing::setRoot(emptyPc());
+    }
 };
 const auto* const kFactsOutsideTheRealHome = ::testing::AddGlobalTestEnvironment(new FactsOutsideTheRealHome);
 
@@ -1518,6 +1572,47 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
     ASSERT_EQ(srv.loadBodies.size(), 4u);
     EXPECT_EQ(srv.loadBodies[3].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
+
+#ifdef __linux__
+// Lemonade lists a GPU from sysfs even when this account can't open it; Vulkan0 then doesn't exist.
+TEST(LemonadeClientLoadParity, NoGpuTokenEmbdWhenTheAccountCannotOpenTheGpu) {
+    namespace fs = std::filesystem;
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
+    srv.systemInfo = {
+        {"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}},
+        {"devices", {{"amd_igpu", {{"available", true}}}}},
+    };
+    const fs::path root = cfg.dir / "pc";
+    const fs::path node = root / "dev/dri/renderD128";
+    fs::create_directories(root / "sys/class/drm/renderD128/device");
+    fs::create_directories(node.parent_path());
+    std::ofstream(root / "sys/class/drm/renderD128/device/vendor") << "0x1002\n";
+    gpu_linux::testing::setRoot(root);
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    // No device node: what a container without /dev/dri has.
+    EXPECT_NE(gpu_linux::accessProblem().find("is missing"), std::string::npos);
+    c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+
+    std::ofstream(node) << "";
+    EXPECT_EQ(gpu_linux::accessProblem(), "");
+    c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+
+    fs::permissions(node, fs::perms::none);
+    if (::geteuid() != 0) {  // root opens anything
+        EXPECT_NE(gpu_linux::accessProblem().find("Your account can't open the GPU"), std::string::npos);
+    }
+    gpu_linux::testing::setRoot(emptyPc());
+
+    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+    EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""),
+              std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS);
+}
+#endif
 
 // With no internet Lemonade takes a minute to answer /system-info; the load must not wait for it.
 TEST(LemonadeClientLoadParity, LoadGoesAheadWhileSystemInfoHangs) {
@@ -1740,7 +1835,7 @@ TEST(LemonadeClientLoadParity, UsesCompactArgsWhenTheLauncherTurnsTheFullServerO
 }
 
 TEST(LemonadeClientLoadParity, FailsLoudlyWhenCatalogUnreadableWithExplicitBackend) {
-    TempGaiaConfig cfg({{"llamacpp_backend", "vulkan"}});
+    TempGaiaConfig cfg(json{{"llamacpp_backend", "vulkan"}});
     LoadParityMockServer srv;
     srv.modelsStatus = 500;
     srv.models = {{"error", "catalog down"}};

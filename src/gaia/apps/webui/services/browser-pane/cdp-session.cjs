@@ -395,17 +395,19 @@ class TabCdp {
       const vp = (metrics && (metrics.cssLayoutViewport || metrics.layoutViewport)) || {};
       const docX = x + (Number(vp.pageX) || 0);
       const docY = y + (Number(vp.pageY) || 0);
+      // Hit what a real click hits: GAIA's cursor layer covers the page and takes no clicks.
       const hit = await this.send(
         "DOM.getNodeForLocation",
-        { x: Math.round(docX), y: Math.round(docY), includeUserAgentShadowDOM: true, ignorePointerEventsNone: true },
+        { x: Math.round(docX), y: Math.round(docY), includeUserAgentShadowDOM: true, ignorePointerEventsNone: false },
         sessionId
       );
       const { node } = await this.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }, sessionId);
       const inner = node.frameId && node.frameId !== hit.frameId ? frames.get(node.frameId) : null;
       if (!inner || inner.sessionId === sessionId) return siteOf(frames, inner ? node.frameId : hit.frameId);
       const { model } = await this.send("DOM.getBoxModel", { backendNodeId: hit.backendNodeId }, sessionId);
-      x = docX - model.content[0];
-      y = docY - model.content[1];
+      // The box is in viewport coordinates, without the scroll the hit test needs.
+      x -= model.content[0];
+      y -= model.content[1];
       sessionId = inner.sessionId;
     }
     return null;

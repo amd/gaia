@@ -284,6 +284,25 @@ def embedded_lemonade_log_path(base_url: Optional[str] = None) -> Optional[Path]
     return state_path.with_name("lemond.log") if state_path is not None else None
 
 
+def _server_log_size(base_url: str) -> int:
+    """Bytes in GAIA's own server's log now; 0 when it isn't that server."""
+    path = embedded_lemonade_log_path(base_url)
+    return path.stat().st_size if path is not None and path.is_file() else 0
+
+
+def _server_log_since(base_url: str, start: int) -> str:
+    """What GAIA's own server logged after byte *start* (its last 256 KB)."""
+    path = embedded_lemonade_log_path(base_url)
+    if path is None or not path.is_file():
+        return ""
+    size = path.stat().st_size
+    if size < start:  # rotated since
+        start = 0
+    with path.open("rb") as f:
+        f.seek(max(start, size - 256 * 1024))
+        return f.read().decode("utf-8", errors="replace")
+
+
 def lemonade_log_hint(base_url: Optional[str] = None) -> str:
     """One sentence saying where the Lemonade server at *base_url* logs."""
     path = embedded_lemonade_log_path(base_url)
@@ -1147,6 +1166,10 @@ DEFAULT_CONTEXT_SIZE = MIN_CONTEXT_TOKENS
 GPU_CTX_SIZE = 65536  # GPU/CPU — Gemma-4-E4B-it-GGUF (llama.cpp)
 NPU_CTX_SIZE = 32768  # NPU — FastFlowLM's default, for builds without memory figures
 NPU_BACKEND_INSTALL_TIMEOUT = 600  # seconds; the FastFlowLM release download
+
+# Match gaiacpp's kSmallestSharedWindow (cpp/agents/gaiacpp/gaia_setup.h).
+# Chat never resizes a model already loaded on a saved "Use mine" server.
+SMALLEST_SHARED_WINDOW = 8192
 
 # llama.cpp flags for a chat model. One slot meant every side request with its
 # own prompt (memory extraction, titles) first saved the conversation's cache to
@@ -2554,7 +2577,8 @@ def resolve_ctx_size(
     model on an NPU-profile machine still runs on llama.cpp. Without a model,
     the *device* profile (default: ``GaiaConfig.default_device``) decides.
 
-    ``GAIA_CTX_SIZE`` overrides either, on any device.
+    On a saved "Use mine" server automatic chat loads must fit the first turn.
+    An explicit size in Settings or ``GAIA_CTX_SIZE`` takes precedence.
     *base_url* is the Lemonade asked for this machine's memory.
     *keep_resident* False grows a window already loaded instead of keeping it
     (``fit_ctx_to_free_memory``), for a reload the user asked for in Settings.
@@ -2585,6 +2609,23 @@ def resolve_ctx_size(
                 "scales_with_memory": requirement.scales_with_memory,
                 "max_context_tokens": cap,
             }
+            # Setup and the next chat after an idle unload need the same window.
+            if (
+                not pinned
+                and ctx < SMALLEST_SHARED_WINDOW
+                and requirement.model_type in (ModelType.LLM, ModelType.VLM)
+            ):
+                from gaia.llm.lemonade_choice import (
+                    external_mode_active,
+                    is_users_server,
+                )
+
+                shared = (
+                    is_users_server(base_url) if base_url else external_mode_active()
+                )
+                if shared:
+                    ctx = SMALLEST_SHARED_WINDOW
+                    how += ", raised to the minimum for chat on your server"
             below = cap_below_floor(cap, requirement.min_ctx_size, model)
             if below and (model, cap) not in _CAP_BELOW_FLOOR_WARNED:
                 _CAP_BELOW_FLOOR_WARNED.add((model, cap))
@@ -5898,6 +5939,27 @@ def provider_content_filter_verdict(body: Any) -> Optional[str]:
     return "filtered" if filtered else None
 
 
+#: How providers say an account has no credit left behind a status that also means
+#: something else: OpenAI's 429 codes, Anthropic's 400 message. Never match "exceeded
+#: your current quota": Gemini says it for a per-minute limit too.
+_NO_CREDIT_PHRASES = (
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "spend_limit_exceeded",
+    "usage_limit_exceeded",
+    "credit balance is too low",
+)
+
+
+def provider_out_of_credit(status: Optional[int], body: Any) -> bool:
+    """Whether a provider's 400 or 429 means the account is out of credit."""
+    return status in {400, 429} and any(
+        phrase in value.lower()
+        for _kind, value in _error_body_fields(body)
+        for phrase in _NO_CREDIT_PHRASES
+    )
+
+
 def _provider_key_missing(body: Any) -> bool:
     """The model server says it holds no key for the cloud provider."""
     return any(
@@ -5958,7 +6020,7 @@ def _cloud_request_error(
     *reason* is the retry classifier's verdict (``gaia.llm.retry``); it tells a
     status-less hop failure apart from an unexplained one. *endpoint* is the
     ``host:port`` the request went to (:func:`_endpoint_label`). *body* is the
-    provider's error body, read only to recognise a context overflow.
+    provider's error body, read only to classify the failure.
     """
     if is_provider_context_overflow(status, body):
         return CloudContextOverflowError(status)
@@ -5987,13 +6049,14 @@ def _cloud_request_error(
             model_id=model,
             provider=provider,
         )
-    if status == 429:
+    out_of_credit = provider_out_of_credit(status, body)
+    if status == 429 and not out_of_credit:
         return LemonadeClientError(
             "Cloud rate limit reached (HTTP 429). Wait before retrying; "
             "check your provider's usage limits and account "
             f"{TUI_PROVIDER_SETTINGS}."
         )
-    if status in {402, 412}:
+    if status in {402, 412} or out_of_credit:
         # Fireworks answers a suspended or over-limit account with 412.
         name, billing = _CLOUD_BILLING.get(
             provider or "",
@@ -6396,7 +6459,7 @@ def _prompt_user_for_delete(model_name: str) -> bool:
 
 def _check_disk_space(size_gb: float, free_bytes: int, path: str) -> bool:
     """
-    Check that the server's model cache has room for a download.
+    Check that a download leaves the server's model cache room to spare.
 
     Args:
         size_gb: Download size in GB
@@ -6409,14 +6472,17 @@ def _check_disk_space(size_gb: float, free_bytes: int, path: str) -> bool:
     Raises:
         InsufficientDiskSpaceError: If not enough space
     """
-    free_gb = free_bytes / (1024**3)
-    required_gb = size_gb * 1.5  # Need 50% buffer for extraction/temp files
+    from gaia.llm.model_fit import low_disk_text
+    from gaia.llm.surface_hints import TUI_LOW_DISK_HINT
 
-    if free_gb < required_gb:
+    # Decimal GB, like size_gb.
+    short = low_disk_text(
+        size_gb, free_bytes / 1e9, f"Lemonade's model drive ({path})", ", then retry"
+    )
+    if short:
         raise InsufficientDiskSpaceError(
-            f"Insufficient disk space in Lemonade's model cache ({path}): "
-            f"need {required_gb:.1f}GB, have {free_gb:.1f}GB free. "
-            f"Free up space on that drive and retry."
+            f"Not enough disk space to download the model. {short} "
+            f"{TUI_LOW_DISK_HINT}"
         )
     return True
 
@@ -7504,11 +7570,32 @@ class LemonadeClient:
         Raises:
             LemonadeClientError: If the health check fails
         """
+        return self._stated_slots(model_name) or 1
+
+    def has_one_slot(self, model_name: str) -> bool:
+        """Whether the loaded *model_name* was started with ``--parallel 1``.
+
+        False when it names no ``--parallel``: another engine, or llama.cpp
+        picking its own count.
+
+        Raises:
+            LemonadeClientError: If the health check fails
+        """
+        return self._stated_slots(model_name, require_llamacpp=True) == 1
+
+    def _stated_slots(
+        self, model_name: str, *, require_llamacpp: bool = False
+    ) -> Optional[int]:
+        """The ``--parallel`` the loaded *model_name* was started with, if any."""
         for entry in self.health_check().get("all_models_loaded", []):
             if not (
                 _model_ids_match(entry.get("model_name"), model_name)
                 or _model_ids_match(entry.get("id"), model_name)
             ):
+                continue
+            # A different backend can have saved llama.cpp flags. They say
+            # nothing about its ability to serve a second request.
+            if require_llamacpp and entry.get("recipe") != "llamacpp":
                 continue
             launch = entry.get("launch_command") or []
             args = (entry.get("recipe_options") or {}).get("llamacpp_args") or ""
@@ -7516,7 +7603,7 @@ class LemonadeClient:
                 slots = _slots_in_flags(flags)
                 if slots is not None:
                     return slots
-        return 1
+        return None
 
     def parallel_capacity(self, model_name: str) -> int:
         """How many requests the loaded *model_name* serves at once.
@@ -8186,7 +8273,45 @@ class LemonadeClient:
         if backend is None:
             llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
             backend = llamacpp.get("default_backend")
-        return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
+        if backend != "vulkan" or gpu_count(info.get("devices") or {}) != 1:
+            return False
+        blocked = self._gpu_access_problem()
+        if blocked:
+            self.log.warning(f"Chat models will run on the CPU, slowly. {blocked}")
+            return False
+        return True
+
+    def _gpu_access_problem(self) -> Optional[str]:
+        """Why this account can't open the GPU GAIA's own server here would use."""
+        from gaia.llm import gpu_linux
+
+        if self.is_users_server() or not _is_local_url(self.base_url):
+            return None
+        return gpu_linux.access_problem()
+
+    def _unusable_gpu_hint(
+        self, request_data: Dict[str, Any], error: Exception, log_start: int
+    ) -> str:
+        """Says llama.cpp had no usable GPU for a failed load, or "" when it did.
+
+        Lemonade reports only "llama-server failed to start"; what llama-server
+        said is in the log GAIA's own server wrote after *log_start*.
+        """
+        if (request_data.get("llamacpp_backend") or "vulkan") != "vulkan":
+            return ""
+        blocked = self._gpu_access_problem()
+        if blocked:
+            return f" {blocked}"
+        if GPU_TOKEN_EMBD_ARGS not in (request_data.get("llamacpp_args") or ""):
+            return ""
+        said = f"{error}\n{_server_log_since(self.base_url, log_start)}"
+        if "unknown buffer type" not in said.lower():
+            return ""
+        return (
+            " llama.cpp found no GPU it can use, though Lemonade lists one. Install "
+            "or update the GPU's Vulkan driver (on Linux, mesa-vulkan-drivers on "
+            "Ubuntu and Fedora, vulkan-radeon on Arch), then restart the PC."
+        )
 
     def _post_embedder_load(
         self,
@@ -8313,6 +8438,7 @@ class LemonadeClient:
         tools: Optional[List[Dict[str, Any]]] = None,
         auto_download: bool = True,
         tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
+        reconnect_on_failure: bool = True,
         **kwargs,
     ) -> Union[Dict[str, Any], Generator[Dict[str, Any], None, None]]:
         """
@@ -8336,6 +8462,9 @@ class LemonadeClient:
             auto_download: Automatically download model if not available (default: True)
             tool_choice: OpenAI ``tool_choice`` ("none", "auto", "required", or
                 a named function), sent unchanged. Requires ``tools``.
+            reconnect_on_failure: Reconnect and send the request once more when
+                GAIA's server or a cloud provider went away under it. False
+                raises instead, for a caller that can't wait for that.
             **kwargs: Additional parameters to pass to the API
 
         Returns:
@@ -8387,19 +8516,22 @@ class LemonadeClient:
             ),
         )
         try:
-            try:
-                first = self._survive_gaia_lemonade_stop(_call, model)
-            except CloudModelUnavailableError as e:
-                if not self._reconnected_cloud_provider(e, model):
-                    raise
-                first = self._survive_gaia_lemonade_stop(_call, model)
+            if not reconnect_on_failure:
+                first = _call()
+            else:
+                try:
+                    first = self._survive_gaia_lemonade_stop(_call, model)
+                except CloudModelUnavailableError as e:
+                    if not self._reconnected_cloud_provider(e, model):
+                        raise
+                    first = self._survive_gaia_lemonade_stop(_call, model)
         except Exception as e:
             call_ledger.end(noted, error=e)
             raise
         if not stream:
             call_ledger.end(noted)
             return first
-        if self.follows_gaia_lemonade:
+        if reconnect_on_failure and self.follows_gaia_lemonade:
             first = self._stream_surviving_cloud_disconnect(
                 self._stream_surviving_gaia_lemonade_stop(first, _call, model),
                 lambda: self._stream_surviving_gaia_lemonade_stop(
@@ -9161,6 +9293,36 @@ class LemonadeClient:
                     converted["x_lemonade_context"] = context
                 yield converted
 
+        credit_checked = False
+
+        def _open_stream_naming_empty_account():
+            """The stream, whose 429 or 400 names an account out of credit.
+
+            Such an account shares those with a rate limit and a bad request, and
+            the stream drops the reason. Asked once, before any retry.
+            """
+            nonlocal credit_checked
+            try:
+                yield from _open_stream()
+            except openai.APIError as e:
+                status = _cloud_error_status(e)
+                if (
+                    not credit_checked
+                    and status in {400, 429}
+                    and self.cloud_model_provider(model)
+                    and not provider_out_of_credit(status, e.body)
+                ):
+                    credit_checked = True
+                    # An empty account is refused whatever it asks: send no chat.
+                    probe = {
+                        "model": model,
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }
+                    reason = self._cloud_refusal_body(probe, status)
+                    if provider_out_of_credit(status, reason):
+                        e.body = {"status_code": status, "response": reason}
+                raise
+
         # A transient failure before the first token is retried with backoff;
         # one after it is not, because the caller already has that output.
         # The give-up error carries the retry state (gaia.llm.retry) through
@@ -9172,7 +9334,7 @@ class LemonadeClient:
             tokens_generated = 0
             guard = DegenerateOutputGuard()
             chunks = self._model_retrier(model, gone_server_waits=True).stream(
-                _open_stream,
+                _open_stream_naming_empty_account,
                 is_output=_chunk_carries_output,
                 what="Streaming chat completion",
                 state=state,
@@ -10263,12 +10425,14 @@ class LemonadeClient:
         label = _endpoint_label(self.base_url)
         return f" from the model server at {label}" if label else ""
 
-    def _cloud_refusal_body(self, request_params: Dict[str, Any]) -> Optional[str]:
-        """The provider's error body for a streamed request it refused with 403.
+    def _cloud_refusal_body(
+        self, request_params: Dict[str, Any], refused: int = 403
+    ) -> Optional[str]:
+        """The provider's error body for a stream it refused with status *refused*.
 
-        Sends the same request once without streaming, capped at one output
+        Sends *request_params* once without streaming, capped at one output
         token, only to read why; its answer is never used. ``None`` when it
-        does not come back as a 403 with a body.
+        does not come back with that status and a body.
         """
         payload = {
             k: v
@@ -10288,14 +10452,16 @@ class LemonadeClient:
         except requests.exceptions.RequestException as e:
             self.log.warning(
                 "Could not ask the cloud provider why it refused the stream "
-                "(HTTP 403): %s",
+                "(HTTP %s): %s",
+                refused,
                 type(e).__name__,
             )
             return None
-        if response.status_code != 403:
+        if response.status_code != refused:
             self.log.warning(
-                "The cloud provider refused a stream with HTTP 403 but answered "
-                "the same request with HTTP %s.",
+                "The cloud provider refused a stream with HTTP %s but answered "
+                "a one-token check with HTTP %s.",
+                refused,
                 response.status_code,
             )
             return None
@@ -10313,7 +10479,7 @@ class LemonadeClient:
 
         *reasoning_effort* is the effort the request sent, if any: a 400 then
         names it, since the provider body that would say why is not shown.
-        *body* is the provider's error body, read only to spot an overflow.
+        *body* is the provider's error body, read only to classify the failure.
         """
         error = _cloud_request_error(
             status,
@@ -12242,6 +12408,7 @@ class LemonadeClient:
         noted = call_ledger.begin(
             "load", url=url, request=dict(request_data), timeout_s=timeout
         )
+        log_start = _server_log_size(self.base_url)
         try:
             if managed_embedder and request_data.get("llamacpp_backend") != "cpu":
                 response = self._post_embedder_load(
@@ -12384,6 +12551,12 @@ class LemonadeClient:
                         f"Failed to load {model_name}: {original_error}. "
                         f"{_embedder_on_cpu_remedy(model_name)}"
                     ) from e
+                gpu_hint = (
+                    self._unusable_gpu_hint(request_data, e, log_start)
+                    if self._is_cli_arg_load_error(e)
+                    or self._is_transient_load_error(e)
+                    else ""
+                )
                 if not isinstance(e, LemonadeAuthError) and self._is_cli_arg_load_error(
                     e
                 ):
@@ -12394,7 +12567,7 @@ class LemonadeClient:
                     message = (
                         f"Failed to load {model_name}: {original_error}."
                         f"{_load_args_hint(llamacpp_args, users_args)}"
-                        f"{_chosen_backend_hint(chosen_backend)}"
+                        f"{gpu_hint or _chosen_backend_hint(chosen_backend)}"
                         f"{engine_hint}"
                     )
                     _remember_crashed_load(
@@ -12407,12 +12580,14 @@ class LemonadeClient:
                     engine_hint = _untested_engine_hint(
                         recipe or self._known_recipe(model_name), model_name
                     )
-                    message = (
-                        f"Failed to load {model_name}: {original_error}. "
-                        f"{backend_crash_remedy(model_name)}"
+                    advice = gpu_hint or (
+                        f" {backend_crash_remedy(model_name)}"
                         f"{_load_args_hint(llamacpp_args, users_args)}"
                         f"{_chosen_backend_hint(chosen_backend)}"
-                        f"{engine_hint}"
+                    )
+                    message = (
+                        f"Failed to load {model_name}: {original_error}."
+                        f"{advice}{engine_hint}"
                     )
                     # Re-keyed: an embedder's CPU fallback changes the backend.
                     _remember_crashed_load(

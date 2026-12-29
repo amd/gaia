@@ -392,7 +392,7 @@ def test_cloud_rate_limit_gives_up_with_its_own_message_and_retry_state(
     """A cloud model that stays rate-limited still ends with the existing
     plain message, now carrying the retry record the agent loop acts on."""
     monkeypatch.setenv("GAIA_LLM_RETRY_ATTEMPTS", "3")
-    script = [_lemonade_error_frame(429)] * 3
+    script = [_lemonade_error_frame(429)] * 4
     with FakeServer(script) as server:
         client = make_client(server)
         client.cloud_model_provider = lambda *a, **k: "amd"
@@ -404,7 +404,9 @@ def test_cloud_rate_limit_gives_up_with_its_own_message_and_retry_state(
                     stream=True,
                 )
             )
-    assert len(server.requests) == 3
+    # Three tries, and after the first a plain request to rule out an empty account.
+    streamed = [bool(r.get("stream")) for r in server.requests]
+    assert streamed == [True, False, True, True]
     state = retry_state_of(e.value)
     assert state is not None and state.attempts == 3
     assert state.last_reason == "HTTP 429"

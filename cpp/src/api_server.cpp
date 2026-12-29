@@ -673,7 +673,7 @@ struct ApiServer::Impl {
             json body = {{"status", "ok"},
                          {"version", GAIA_CORE_VERSION},
                          {"model", modelName()},
-                         {"tools", static_cast<int>(agent.tools().allTools().size())},
+                         {"tools", static_cast<int>(agent.tools().size())},
                          {"busy", busy.load()}};
             if (!opts.agentVersion.empty()) body["agent_version"] = opts.agentVersion;
             res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
@@ -948,9 +948,14 @@ struct ApiServer::Impl {
     // ---- GET /v1/tools ----
 
     void handleListTools(httplib::Response& res) {
+        bool expected = false;
+        if (busy.compare_exchange_strong(expected, true)) {
+            const BusySlot slot(busy);
+            agent.refreshMcpServers();
+        }
         json tools = json::array();
-        for (const auto& [name, info] : agent.tools().allTools()) {
-            if (!info.enabled) continue;
+        agent.tools().visitCatalog([&](const ToolInfo& info) {
+            if (!info.enabled) return;
             json params = json::array();
             for (const auto& p : info.parameters) {
                 params.push_back({{"name", p.name},
@@ -961,14 +966,14 @@ struct ApiServer::Impl {
             tools.push_back({{"name", info.name},
                              {"description", info.description},
                              {"parameters", params}});
-        }
+        });
         res.set_content(json({{"tools", tools}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
 
     // ---- POST /v1/tools/:name (opt-in) ----
 
     void handleExecuteTool(const httplib::Request& req, const std::string& body, httplib::Response& res) {
-        std::string toolName = req.matches[1].str();
+        const std::string requested = req.matches[1].str();
         json args = json::object();
         if (!body.empty()) {
             try {
@@ -979,28 +984,27 @@ struct ApiServer::Impl {
                 return;
             }
         }
-        if (const std::string off = agent.tools().offNotice(toolName); !off.empty()) {
-            sendError(res, 403, off, "tool_off");
-            return;
-        }
-        if (!agent.tools().hasTool(toolName)) {
-            std::string resolved = agent.tools().resolveName(toolName);
-            if (resolved.empty()) {
-                sendError(res, 404, "Tool not found: " + toolName, "not_found");
-                return;
-            }
-            toolName = resolved;
-        }
-        // The agent's tools and shell are one set: not beside a completion that is using them.
+        // A command and a completion share the agent's tools and shell.
         bool expected = false;
         if (!busy.compare_exchange_strong(expected, true)) {
             sendBusy(res);
             return;
         }
         const BusySlot slot(busy);
+        agent.refreshMcpServers();
+        if (const std::string off = agent.tools().offNotice(requested); !off.empty()) {
+            sendError(res, 403, off, "tool_off");
+            return;
+        }
+        const std::string toolName = agent.tools().resolveName(requested);
+        if (toolName.empty()) {
+            sendError(res, 404, "Tool not found: " + requested, "not_found");
+            return;
+        }
         json result;
         try {
-            result = agent.toolRegistry().executeTool(toolName, args);
+            // The registry needs the original name to check a guessed call's arguments.
+            result = agent.toolRegistry().executeTool(requested, args);
         } catch (const std::exception& e) {
             const auto why = detail::maskedToolError(e.what());
             sendError(res, 500, why ? "Tool execution error: " + *why : std::string(detail::kToolErrorWithheld),

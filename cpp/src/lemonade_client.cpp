@@ -21,7 +21,9 @@
 #include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "gpu_linux.h"
 #include "hardware_facts.h"
+#include "lemonade_error.h"
 #include "path_utils.h"
 #include "server_url.h"
 #include "settings.h"
@@ -33,6 +35,26 @@ namespace {
 
 // A load goes ahead without the hardware facts after this long, when none are kept.
 constexpr double kLoadHardwareWaitSec = 4.0;
+
+// Proxies can send a sign-in page with HTTP 200 and even the original content type.
+bool startsWithHtml(const std::string& body, bool labeledHtml = false) {
+    const size_t start = body.find_first_not_of(" \t\r\n", body.rfind("\xEF\xBB\xBF", 0) == 0 ? 3 : 0);
+    if (start == std::string::npos || body[start] != '<') return false;
+    // Some relays use text/html even for valid JSON or streamed events.
+    if (labeledHtml) return true;
+    const auto prefix = detail::lowerAscii(body.substr(start, 16));
+    return prefix.rfind("<!doctype html", 0) == 0 || prefix.rfind("<html", 0) == 0 ||
+           prefix.rfind("<head", 0) == 0 || prefix.rfind("<body", 0) == 0;
+}
+
+void rejectWebPage(const HttpResponse& response, const std::string& body, const std::string& url) {
+    const auto type = response.header("Content-Type");
+    if (startsWithHtml(body, detail::lowerAscii(detail::trim(type.substr(0, type.find(';')))) == "text/html")) {
+        throw HttpError("The model server at " + url + " returned a web page instead of a model reply. "
+                        "Check the model server's base URL and whether a proxy requires sign-in.",
+                        url, response.status);
+    }
+}
 
 const json* findObject(const json& parent, const char* key) {
     if (!parent.is_object()) return nullptr;
@@ -98,8 +120,30 @@ std::string describeServerError(const json& body) {
     return msg.empty() ? "LLM server error" : msg;
 }
 
+// Lemonade can report an unsuccessful restart without mentioning the watchdog in the message.
+bool backendLossEvent(const json& body) {
+    const auto* error = findObject(body, "error");
+    if (!error || !error->contains("type") || error->at("type") != "backend_error") return false;
+    if (error->contains("status_code") && error->at("status_code") != 500) return false;
+    const auto* details = findObject(*error, "details");
+    if (!details || !details->contains("code")) return false;
+    const auto retry = details->find("retryable");
+    if (retry == details->end() || !retry->is_boolean() || !retry->get<bool>()) return false;
+    const auto& code = details->at("code");
+    return code == "backend_unavailable" || code == "backend_watchdog_reset";
+}
+
+struct BackendLoss : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+[[noreturn]] void throwServerError(const json& body, bool chat) {
+    if (chat && backendLossEvent(body)) throw BackendLoss(describeServerError(body));
+    throw std::runtime_error(describeServerError(body));
+}
+
 // Lemonade answers some failures with HTTP 200 and an {"error":..} body.
-void throwIfErrorBody(const std::string& body) {
+void throwIfErrorBody(const std::string& body, bool chat = false) {
     json parsed;
     try {
         parsed = parseBoundedJson(body);
@@ -107,7 +151,7 @@ void throwIfErrorBody(const std::string& body) {
         return; // not a JSON body -- the caller handles the raw text
     }
     if (parsed.is_object() && parsed.contains("error") && !parsed["error"].is_null()) {
-        throw std::runtime_error(describeServerError(parsed));
+        throwServerError(parsed, chat);
     }
 }
 
@@ -296,6 +340,14 @@ const json* findCatalogEntry(const json& catalog, const std::string& modelName) 
 }
 
 } // namespace
+
+bool detail::retryableBackendLoss(const std::exception& failure) {
+    if (dynamic_cast<const BackendLoss*>(&failure)) return true;
+    // Non-streaming chat returns the same error as an HTTP 500. Keep its original status and body.
+    const auto* http = dynamic_cast<const HttpError*>(&failure);
+    return http && http->status() == 500 && detail::endsWith(http->url(), "/chat/completions") &&
+           backendLossEvent(parseBoundedJsonOrDiscarded(http->body()));
+}
 
 void setFullModelServerOff(bool off) { g_fullModelServerOff = off; }
 
@@ -633,6 +685,7 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
                 if (flag == "--kv-unified" || flag == "-kvu") cap.sharedWindow = true;
             }
         }
+        cap.slotsStated = cap.slots > 0;
         // llama.cpp serves one request at a time unless told otherwise.
         if (cap.slots <= 0 && cap.recipe == "llamacpp") cap.slots = 1;
         if (cap.slots <= 0) cap.unknown = "the server reports no slot count for " + modelId;
@@ -661,6 +714,12 @@ int LemonadeClient::sideSlot(const std::string& modelId) {
     if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
     slotModel_.clear();
     return -1;
+}
+
+bool LemonadeClient::hasOneSlot(const std::string& modelId) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    const ModelCapacity cap = modelCapacity(modelId);
+    return cap.recipe == "llamacpp" && cap.slotsStated && cap.slots == 1;
 }
 
 LemonadeStatus LemonadeClient::getStatus() {
@@ -883,7 +942,7 @@ json LemonadeClient::pullModel(const std::string& modelName, const std::string& 
     const std::string url = displayUrl() + "/pull";
     const std::string again = " Run the same command again to continue it.";
     try {
-        httpPostStreaming("/pull", body.dump(), receive, timeoutSec);
+        http_.postStreaming("/pull", body.dump(), receive, {}, timeoutSec);
     } catch (const HttpError&) {
         if (abortCheck_ && abortCheck_()) stopped = true;
         else throw;
@@ -1052,7 +1111,14 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
             if (effectiveBackend == "vulkan") {
                 const json* devices = findObject(info, "devices");
                 if (devices && gpuCountInDevices(*devices) == 1) {
-                    llamacppArgs = withGpuTokenEmbd(llamacppArgs);
+                    // Lemonade lists a GPU this account can't open; llama.cpp then has no Vulkan0.
+                    const std::string blocked = gpu_linux::accessProblem();
+                    if (blocked.empty()) {
+                        llamacppArgs = withGpuTokenEmbd(llamacppArgs);
+                    } else {
+                        std::cerr << "[Lemonade] " << modelName << " will run on the CPU, slowly. " << blocked
+                                  << std::endl;
+                    }
                 }
             }
         } catch (const HttpError& e) {
@@ -1207,29 +1273,20 @@ std::string LemonadeClient::chatCompletions(const json& requestBody, int timeout
         return body.dump(-1, ' ', false, json::error_handler_t::replace);
     };
     const auto payload = baseUrl_ == kClaudeEndpoint ? encode(claudeRequest(requestBody)) : encode(requestBody);
-    std::string responseBody =
-        http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec).body;
+    auto response = http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec);
+    rejectWebPage(response, response.body, displayUrl() + "/chat/completions");
 
     // Lemonade returns HTTP 200 even for server-side errors -- check the body
     // before returning so all callers get a proper exception instead of a
     // malformed response.
-    throwIfErrorBody(responseBody);
+    throwIfErrorBody(response.body, /*chat=*/true);
 
-    return responseBody;
+    return std::move(response.body);
 }
 
 // ---------------------------------------------------------------------------
 // Streaming inference
 // ---------------------------------------------------------------------------
-
-void LemonadeClient::httpPostStreaming(const std::string& path, const std::string& body,
-                                       std::function<bool(const char*, size_t)> receiver,
-                                       int timeoutSec) {
-    http_.postStreaming(
-        path, body,
-        [&receiver](const char* data, size_t len) { return receiver(data, len); },
-        {}, timeoutSec);
-}
 
 std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       StreamCallback onToken,
@@ -1250,7 +1307,8 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     // Without this a streamed reply carries no token counts at all.
     if (!body.contains("stream_options")) body["stream_options"] = {{"include_usage", true}};
 
-    SseParser parser(onToken);
+    SseParser parser(std::move(onToken));
+    parser.setStopOnMalformed(true);
     if (reasoningCallback_) parser.setReasoningCallback(reasoningCallback_);
     if (toolCallCallback_) parser.setToolCallCallback(toolCallCallback_);
     std::string rawBytes;
@@ -1264,7 +1322,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     bool tooLarge = false;
     bool flooded = false;
 
-    httpPostStreaming(
+    const auto response = http_.postStreaming(
         "/chat/completions",
         body.dump(-1, ' ', false, json::error_handler_t::replace),
         [&](const char* data, size_t len) -> bool {
@@ -1274,6 +1332,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                 return false;
             }
             rawBytes.append(data, len);
+            if (rawBytes.size() - len < 64 && startsWithHtml(rawBytes)) return false;
             const bool more = parser.feed(data, len);
             if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
                 flooded = true;
@@ -1289,13 +1348,14 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             }
             return more;
         },
-        silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
+        {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
     );
 
     if (abortCheck_ && abortCheck_() && !parser.done()) {
         throw std::runtime_error("Stream stopped: the request was cancelled.");
     }
     const std::string url = displayUrl() + "/chat/completions";
+    rejectWebPage(response, rawBytes, url);
     if (stalled) {
         throw HttpError("POST " + url + " streaming failed: the model server sent no new output for " +
                             std::to_string(patience.count()) +
@@ -1331,21 +1391,20 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                 throw HttpError(describeServerError(event), url, static_cast<int>(status), event.dump());
             }
         }
-        throw std::runtime_error(describeServerError(event));
+        throwServerError(event, /*chat=*/true);
     }
+    const auto incomplete = [&](const std::string& problem) {
+        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, parser.reportedUsage());
+    };
     if (parser.malformedEventCount() > 0) {
-        throw std::runtime_error(
-            std::to_string(parser.malformedEventCount()) +
-            " streamed event(s) from " + displayUrl() +
-            "/chat/completions were not valid chat-completion JSON, so part of the "
-            "response was lost. First bad event: " + parser.firstMalformedEvent() +
-            "\n  Check that the server speaks the OpenAI streaming format, or "
-            "disable streaming (AgentConfig::streaming = false).");
+        throw incomplete(std::to_string(parser.malformedEventCount()) +
+                         " streamed event(s) were not valid chat-completion JSON, so some content was lost. "
+                         "Check that the server speaks the OpenAI streaming format.");
     }
 
     // A server that ignored "stream": true may answer with a plain JSON body.
     if (!parser.hasTokens() && !parser.hasToolCalls() && !rawBytes.empty()) {
-        throwIfErrorBody(rawBytes);
+        throwIfErrorBody(rawBytes, /*chat=*/true);
     }
 
     // Only a completed stream yields complete argument strings. A connection
@@ -1354,17 +1413,14 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     // is worse than failing. Deliberately fires for the tool-less overload
     // too: a truncated stream is a failed request whoever asked for it.
     if (parser.hasToolCalls() && !parser.done()) {
-        throw std::runtime_error(
-            "Stream ended before [DONE] while assembling tool_calls — the "
-            "arguments are incomplete and must not be executed. Check the "
-            "server connection and retry.");
+        throw incomplete("the stream ended before [DONE] while assembling "
+                         "tool_calls. No calls were run. Check the server connection and retry.");
     }
     // A proxy whose upstream died can still end the response cleanly.
     if ((parser.hasTokens() || parser.hasReasoning()) && !parser.finished()) {
-        throw HttpError("POST " + url + " streaming failed: the reply ended with no finish_reason and no [DONE], "
-                            "so the rest of it never arrived. Check the log of the model server, or of any "
-                            "proxy in front of it, then send the message again.",
-                        url, 0, "", false, "", TransportFailure::EndedEarly);
+        throw incomplete("the reply ended with no finish_reason and no [DONE], "
+                         "so the rest of it never arrived. Check the log of the model server, or of any "
+                         "proxy in front of it, then send the message again.");
     }
     outToolCalls = parser.toolCalls();
     return rawBytes;

@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 #: What ``gaia -p`` and ``gaia --cli`` run when ``--harness`` is not given.
 CLI_DEFAULT_HARNESS = "gaiacpp"
@@ -224,11 +224,19 @@ def _settings_file_names_server(path: str) -> bool:
     return "baseUrl" in settings or settings.get("provider", "lemonade") != "lemonade"
 
 
+def native_server_from_env(
+    environ: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """The explicit server in gaiacpp's environment, in native precedence order."""
+    env = os.environ if environ is None else environ
+    return env.get("GAIA_BASE_URL") or env.get("GAIA_CPP_BASE_URL") or None
+
+
 def names_other_model_server(args) -> bool:
     """Whether this ``gaia -p`` run uses a model server other than GAIA's own.
 
-    In gaiacpp's order: ``--base-url``, ``--provider``, ``GAIA_BASE_URL``, then
-    the ``--config`` settings file. Call it before ``LEMONADE_BASE_URL`` is set
+    In gaiacpp's order: ``--base-url``, ``--provider``, ``GAIA_BASE_URL`` or
+    ``GAIA_CPP_BASE_URL``, then the ``--config`` file. Call it before ``LEMONADE_BASE_URL`` is set
     from ``--base-url``, which would make every address look like another's.
     """
     if "--use-claude" in passed_switch_names(args):
@@ -240,7 +248,7 @@ def names_other_model_server(args) -> bool:
     providers = [v for name, v in _passed_switches(args) if name == "--provider"]
     if providers and providers[-1] != "lemonade":
         return True
-    if os.environ.get("GAIA_BASE_URL", "").strip():
+    if native_server_from_env():
         return True
     if args.print_config:
         return _settings_file_names_server(args.print_config)
@@ -495,6 +503,18 @@ def native_command(argv: Sequence[str]) -> Tuple[List[str], Dict[str, str]]:
         raise HarnessLaunchError(str(exc)) from exc
 
 
+def _print_update_hint(argv: Sequence[str]) -> Optional[str]:
+    """A failed help probe must not replace the engine's own usage error."""
+    from gaia.daemon.sidecars.errors import PlatformError
+    from gaia.daemon.sidecars.native_launch import print_update_hint
+
+    try:
+        return print_update_hint(argv)
+    except PlatformError as exc:
+        print(f"gaia: {exc}", file=sys.stderr)
+        return None
+
+
 def run_program(argv: Sequence[str]) -> int:
     """Run *argv* on this terminal and return its exit code."""
     command, env = native_command(argv)
@@ -571,7 +591,11 @@ def run_print(args, harness: str) -> int:
                 print(f"⏳ gaia: {busy}", file=sys.stderr, flush=True)
             else:
                 vision = vision_reader_switch(args, reached or args.base_url)
-        return run_program(print_argv(binary, args, vision))
+        argv = print_argv(binary, args, vision)
+        code = run_program(argv)
+        if code == 2 and (hint := _print_update_hint(argv)):
+            return _emit_failure(output_format, hint, code=code)
+        return code
     except KeyboardInterrupt:
         return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")
     except (HarnessLaunchError, PrintModeError, ValueError) as e:
@@ -585,7 +609,8 @@ def run_interactive(args, harness: str) -> int:
     try:
         require_cli_harness(harness)
         binary = resolve_gaiacpp()
-        _start_server(None, args.base_url, preload=False)
+        if args.base_url or not native_server_from_env():
+            _start_server(None, args.base_url, preload=False)
         return run_program(interactive_argv(binary, args))
     except (HarnessLaunchError, PrintModeError) as e:
         print(f"❌ gaia: {e}", file=sys.stderr)
@@ -648,7 +673,7 @@ def run_chat(args) -> int:
         binary = resolve_gaiacpp()
         vision: List[str] = []
         # gaiacpp only reaches the model server; gaia chat starts GAIA's own.
-        own_server = args.base_url or not os.environ.get("GAIA_BASE_URL", "").strip()
+        own_server = args.base_url or not native_server_from_env()
         if (
             not args.list_tools
             and not args.use_claude
@@ -662,7 +687,10 @@ def run_chat(args) -> int:
             with Session(binary=binary, args=argv[1:]) as session:
                 session.list_tools()
             return 0
-        return run_program(argv)
+        code = run_program(argv)
+        if code == 2 and (hint := _print_update_hint(argv)):
+            print(f"❌ gaia: {hint}", file=sys.stderr)
+        return code
     except KeyboardInterrupt:
         return 130
     except (GaiacppError, HarnessLaunchError, PrintModeError, ValueError) as e:

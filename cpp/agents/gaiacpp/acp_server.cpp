@@ -221,6 +221,8 @@ json acpMcpServers(const json& servers) {
                                         (type.empty() ? "" : " ('" + type + "')") +
                                         ". Use a stdio server (command and args) or an http one.");
         }
+        // Use the same timeout validation and transport limits as a file entry.
+        if (server.contains("timeout")) spec["timeout"] = server["timeout"];
         out[name] = std::move(spec);
     }
     return out;

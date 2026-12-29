@@ -61,9 +61,10 @@ describeNative('answer cards', () => {
         error.mockRestore();
     });
 
-    it('leaves out an app-help card, and says to open an image or audio on the PC', async () => {
+    it('leaves out app-help and Connect cards, and says to open an image or audio on the PC', async () => {
         const cards = [
             { render: 'app_help', data: { kind: 'app_help', items: [{ control: 'theme' }] } },
+            { render: 'connect_account', data: { kind: 'connect_account', providers: ['google'] } },
             { render: 'image', data: { src: '/api/media/image/cat.png', caption: 'A cat' } },
             { render: 'audio', data: { src: '/api/media/audio/rain.wav' } },
         ];
@@ -73,7 +74,7 @@ describeNative('answer cards', () => {
         expect(screen.getByText(t('mobileApp.render.imageOnPc'))).toBeTruthy();
         expect(screen.getByText(t('mobileApp.render.audioOnPc'))).toBeTruthy();
 
-        await rerender(<AnswerCards cards={cards.slice(0, 1)} />);
+        await rerender(<AnswerCards cards={cards.slice(0, 2)} />);
         expect(screen.queryByTestId('answer-cards')).toBeNull();
     });
 });

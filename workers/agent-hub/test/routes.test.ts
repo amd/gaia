@@ -90,6 +90,14 @@ describe("GET routes", () => {
     expect(res.status).toBe(404);
   });
 
+  it("400s malformed percent-encoding under /agents/", async () => {
+    const env = makeEnv();
+    const res = await worker.fetch(get("/agents/100%zz"), env as never);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("invalid_path");
+  });
+
   it("405s a GET to /publish", async () => {
     const env = makeEnv();
     const res = await worker.fetch(get("/publish"), env as never);

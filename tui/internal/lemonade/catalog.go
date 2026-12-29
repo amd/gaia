@@ -34,6 +34,9 @@ type Entry struct {
 	// Tight: it fits, but leaves other apps less RAM than GAIA keeps for them.
 	// Still selectable.
 	Tight bool
+	// LowDisk warns that downloading it would nearly fill the model drive.
+	// Still selectable.
+	LowDisk string
 }
 
 // TightNote says what a Tight model costs, in the Agent UI's words
@@ -275,6 +278,9 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 		if e.Fits && !e.OnNPU() {
 			roomy, _ := pool.WithAppHeadroom().Fit(size, kv)
 			e.Tight = !roomy
+		}
+		if e.Fits && !e.Model.Downloaded {
+			e.LowDisk = pool.LowDiskNote(size)
 		}
 	}
 

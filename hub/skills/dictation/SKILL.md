@@ -1,8 +1,8 @@
 ---
 name: dictation
-description: Turn a document into an audio file the user can listen to — read exactly as written, or rewritten into a script that works by ear (tables, charts, footnotes and web addresses become spoken sentences). Use for "dictate this", "read this document to me", "turn this PDF into audio", "make an audiobook / audio version / MP3 of this file", or a document attached with a request to hear it.
+description: Turn a document into an audio file, read as written or rewritten into a script that works by ear. Use for "read this document to me", "turn this PDF into audio", or an audiobook, audio version or MP3 of a file.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
     security_tier: community

@@ -45,6 +45,8 @@ export interface OutputItem {
     state: 'present' | 'undone' | 'gone';
     openable: boolean;
     revealable: boolean;
+    /** Seen in a folder while a command ran, with no recorded write. */
+    observed_only?: boolean;
 }
 
 export interface SessionOutputs {

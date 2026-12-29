@@ -353,11 +353,11 @@ measurement also fails the job. The job summary shows the comparison, and
 `compare.json` keeps completed runs of interrupted comparisons in `partial_runs`
 for diagnosis only.
 
-Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
-in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
-`test_the_bundled_catalogue_stays_within_its_budget` does the same for the bundled skills'
-catalogue sent by the native agent.
-Raise the budget only with a reason in the PR.
+Prompt size is also gated on every pull request. `GaiaAgentTest.ANewChatSendsNoMoreThanTheLastRelease`
+in gaiacpp's unit tests fails when the first request of a new chat grows more than 1% past the last
+release's, in the app or with `-p`, on Gemma or Qwen4. The failure says which part grew: the
+instructions, the skill list or the tools. Shorten something else rather than raising the limits.
+`test_the_bundled_catalogue_stays_within_its_budget` caps the bundled skills' catalogue on its own.
 
 ### What Claude spent
 
@@ -780,6 +780,7 @@ gaia eval tasks report runs/cc-opus runs/gaia-glm runs/cc-glm --out runs/report
 | Flag | What it does |
 |---|---|
 | `--harness gaia\|claude-code\|gaiacpp` | Both `gaia` and `gaiacpp` select the native agent over `gaiacpp --stdio`. Set `GAIA_BENCH_GAIACPP` to test a particular build. Otherwise GAIA locates its verified native binary. The driver approves shell checks within the task and refuses requests to expand folder access. The `claude-code` option drives Claude Code through `claude -p` with the same gateway, time limit and grader. |
+| `--model M` | The model under test. Default: your saved `default_model`, otherwise Gemma-4-E4B. A saved cloud model can cost money, and a `hybrid` default runs on its cheap model. Required with `--harness claude-code`. |
 | `--repeats N` | Runs the suite N times into `<out>/r1`, `<out>/r2`… One run is noise: two Claude Code runs on one model have differed by 2× in wall time. |
 | `--tasks a,b` | Only these tasks of the suite. |
 | `--run-timeout S` | The wall-clock cap per task, the same for every harness (default 1800 s). A cap that binds measures the cap, not the model. |

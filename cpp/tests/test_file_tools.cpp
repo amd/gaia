@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "support/env.h"
+#include "support/pdf_with_blank_pages.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/approval_text.h>
@@ -21,6 +22,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "support/pdf_with_damaged_pages.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -124,6 +127,9 @@ TEST_F(FileToolsTest, FileRead_MetadataCountsQuotedRecordsAndRespectsAccess) {
     EXPECT_EQ(result["columns"], json::array({"Name, full", "Qty"}));
     EXPECT_EQ(result["preview"], csv);
     EXPECT_FALSE(result.contains("content"));
+    const auto pdf = inspect({{"path", writeFile("damaged.pdf", gaia::test::pdfWithDamagedPages(4, {3}))}, {"metadata", true}});
+    EXPECT_EQ(pdf.value("pages", 0), 4) << pdf.dump();
+    EXPECT_EQ(pdf.value("pages_damaged", ""), "3") << pdf.dump();
     EXPECT_TRUE(inspect({{"path", path}, {"metadata", true}, {"start_line", 1}}).contains("error"));
     EXPECT_TRUE(inspect({{"path", writeFile(".env", "secret")}, {"metadata", true}}).contains("error"));
     EXPECT_TRUE(inspect({{"path", writeFile("bad.csv", "\"open")}, {"metadata", true}}).contains("table_notice"));
@@ -165,6 +171,43 @@ TEST_F(FileToolsTest, FileRead_BasicContent) {
     EXPECT_TRUE(content.find("line1") != std::string::npos);
     EXPECT_TRUE(content.find("line2") != std::string::npos);
     EXPECT_TRUE(content.find("line3") != std::string::npos);
+}
+
+TEST_F(FileToolsTest, FileRead_PdfHeaderWinsOverEncodingAndFilename) {
+    const auto pdf = test::pdfWithBlankPages();
+    ASSERT_EQ(textKind(pdf), TextKind::Utf8);
+    const auto read = FileIOTools::fileRead([](const std::string& ext) { return "Reader for " + ext; }).callback;
+    for (const auto& path : {writeFile("ledger.pdf", pdf), writeFile("renamed.xlsx", "\xef\xbb\xbf \r\n" + pdf),
+                             writeFile("padded", std::string(1023, ' ') + pdf),
+                             writeFile("binary.pdf", pdf + std::string(512, '\0'))}) {
+        SCOPED_TRACE(path);
+        const auto result = read({{"path", path}, {"start_line", 2}});
+        EXPECT_NE(result.value("error", "").find("Reader for .pdf"), std::string::npos) << result.dump();
+        EXPECT_EQ(result.value("error", "").find("needs a .pdf extension"), std::string::npos) << result.dump();
+        EXPECT_FALSE(result.contains("content"));
+        const auto info = read({{"path", path}, {"metadata", true}});
+        EXPECT_EQ(info.at("mime_type"), "application/pdf");
+        EXPECT_FALSE(info.contains("preview"));
+    }
+}
+
+TEST_F(FileToolsTest, FileRead_EmptyPdfKeepsItsDeclaredType) {
+    const auto path = writeFile("empty.pdf", "");
+    const auto info = FileIOTools::fileRead().callback({{"path", path}, {"metadata", true}});
+    EXPECT_EQ(info.value("mime_type", ""), "application/pdf") << info.dump();
+    EXPECT_EQ(info.value("size_bytes", 1u), 0u);
+}
+
+TEST_F(FileToolsTest, FileRead_QuotingAPdfHeaderIsStillText) {
+    const auto read = FileIOTools::fileRead().callback;
+    const std::string note = "The first line of a PDF looks like this:\n%PDF-1.4";
+    for (const auto& name : {"notes.txt", "notes.pdf"}) {
+        const auto path = writeFile(name, note);
+        EXPECT_EQ(read({{"path", path}}).value("content", ""), note);
+        const auto info = read({{"path", path}, {"metadata", true}});
+        EXPECT_EQ(info.value("preview", ""), note);
+        EXPECT_EQ(info.value("mime_type", ""), "text/plain");
+    }
 }
 
 TEST_F(FileToolsTest, FileRead_OneRepeatedCharacterIsDescribedNotReturned) {

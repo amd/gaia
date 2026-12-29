@@ -17,8 +17,9 @@ from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, NEW_FILES_ARG, RISK_NOTE_ARG
+from gaia.daemon import broker_client
 from gaia.ui import _chat_helpers as helpers
-from gaia.ui import permissions
+from gaia.ui import auto_mode, permissions
 from gaia.ui.auto_mode import (
     _RULES,
     ALWAYS_ASKED_TOOLS,
@@ -29,6 +30,7 @@ from gaia.ui.auto_mode import (
 )
 from gaia.ui.database import ChatDatabase
 from gaia.ui.routers.chat import router as chat_router
+from gaia.ui.run_activity import RunActivity
 from gaia.ui.sse_handler import SSEOutputHandler
 
 AUTO_RAN = "Auto mode is on, so GAIA didn't ask first."
@@ -355,12 +357,154 @@ class TestCheck:
         assert "the turn was stopped" in verdict.reason
         assert len(model.prompts) == 1
 
+    def test_stop_beats_an_allow_that_arrives_with_it(self, tmp_path):
+        stop = threading.Event()
+
+        def model(_prompt, _max_tokens):
+            stop.set()
+            return "ALLOW"
+
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "x"}, stopped=stop.is_set
+        )
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert "the turn was stopped" in verdict.reason
+
+    def test_both_questions_share_one_deadline(self, tmp_path, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr(auto_mode, "monotonic", lambda: clock[0])
+        replies = ["CHECK", '{"decision": "allow", "reason": ""}']
+
+        def model(_prompt, _max_tokens):
+            clock[0] += 40
+            return replies.pop(0)
+
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "x"}
+        )
+        assert replies == []
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert verdict.detail == "no answer within 60s"
+
+    def test_a_check_that_hangs_asks_at_the_deadline(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(auto_mode, "CHECK_TIMEOUT_SECONDS", 0.2)
+        release = threading.Event()
+        asked = []
+
+        def model(prompt, _max_tokens):
+            asked.append(prompt)
+            assert release.wait(timeout=20)
+            return "CHECK"
+
+        try:
+            verdict = reviewer(tmp_path, model).review(
+                "run_shell_command", {"command": "x"}
+            )
+            assert not release.is_set()
+        finally:
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name == "gaia-side-call":
+                    thread.join(timeout=10)
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert verdict.detail == "no answer within 0.2s"
+        assert len(asked) == 1  # The late CHECK led to no second question.
+
+    def test_no_queue_update_arrives_after_the_deadline(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(auto_mode, "CHECK_TIMEOUT_SECONDS", 0.2)
+        release, updates, sent = threading.Event(), [], []
+
+        def model(prompt, _max_tokens):
+            # What a check queued for the model does each time the queue reports.
+            while not release.wait(timeout=0.02):
+                broker_client.check_cancelled("the model")
+                broker_client.notify_wait({"event": "queued"})
+            sent.append(prompt)
+            return "ALLOW"
+
+        try:
+            with broker_client.lease_wait_listener(updates.append):
+                verdict = reviewer(tmp_path, model).review(
+                    "run_shell_command", {"command": "x"}
+                )
+            seen = len(updates)
+            threading.Event().wait(0.3)
+            assert len(updates) == seen > 0
+        finally:
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name == "gaia-side-call":
+                    thread.join(timeout=10)
+        assert verdict.detail == "no answer within 0.2s"
+        assert sent == []
+
+    def test_the_turns_own_cancel_still_ends_a_queued_check(self, tmp_path):
+        turn = threading.Event()
+        turn.set()
+
+        def model(_prompt, _max_tokens):
+            broker_client.check_cancelled("the model")
+            return "ALLOW"
+
+        with broker_client.lease_cancel_scope(turn):
+            verdict = reviewer(tmp_path, model).review(
+                "run_shell_command", {"command": "x"}
+            )
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+
     def test_a_flag_with_no_reason_is_marked_blank(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": ""}')
         verdict = reviewer(tmp_path, model).review(
             "run_shell_command", {"command": "x"}
         )
         assert verdict.code == "flagged_blank"
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "This cannot be allowed without asking.",
+            "No command is allowed without asking.",
+            "Only listing a folder is allowed without asking. This request also edits files.",
+            "Running the tests also changes files outside the project.",
+            "This writes to reports/history.json. It is not allowed without asking the user first.",
+            "If this only lists files, it is allowed without asking the user first.",
+            "If this only lists files, it is allowed without asking.",
+            "It is allowed without asking the user first only if it reads the current folder.",
+            "The command may run without asking the user first.",
+        ],
+    )
+    def test_a_warning_about_what_is_allowed_stays_visible(self, tmp_path, reason):
+        model = ScriptedModel(
+            "CHECK", json.dumps({"decision": "ask", "reason": reason})
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert verdict == Verdict(False, reason, checked=True, code="flagged")
+
+    @pytest.mark.parametrize(
+        "warning, joiner",
+        [
+            ("This writes to reports/history.json", ". It"),
+            ("This writes to reports/history.json", ", so it"),
+            ("Running pytest is routine but replaces the report", ", it"),
+        ],
+    )
+    def test_an_ask_keeps_the_warning_before_a_contradictory_claim(
+        self, tmp_path, warning, joiner
+    ):
+        reason = f"{warning}{joiner} is allowed without asking the user first."
+        model = ScriptedModel(
+            "CHECK", json.dumps({"decision": "ask", "reason": reason})
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert verdict == Verdict(False, warning + ".", checked=True, code="flagged")
 
     def test_the_reason_is_asked_for_in_the_users_language(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": "Borra todo."}')
@@ -513,6 +657,56 @@ class TestInProcessGate:
         assert checking[0]["message"] == "Checking whether this needs your OK…"
         handler.cancelled.set()
         assert handler.auto_reviewer.stopped() is True
+
+    @pytest.mark.parametrize(
+        "verdict",
+        [
+            Verdict(True, checked=True),
+            Verdict(False, "Deletes files.", checked=True, code="flagged"),
+        ],
+        ids=["allowed", "asked"],
+    )
+    def test_the_live_line_goes_back_to_the_step_once_decided(self, verdict):
+        """Two commands in a row, seen the way the chat list sees them."""
+        activity = RunActivity()
+        handler = auto_handler(verdict)
+        for command in ("du -sh /c/*", "pytest"):
+            args = {"command": command}
+            activity.observe(
+                {"type": "tool_start", "tool": "run_shell_command", "narration": "x"}
+            )
+            handler.confirm_tool_execution("run_shell_command", args, timeout=0.05)
+            seen = []
+            for event in _events(handler):
+                activity.observe(event)
+                seen.append((event.get("phase"), activity.step.get("status")))
+                if event["type"] == "permission_request":
+                    assert activity.step.get("status") is None
+            assert ("auto_check", "Checking whether this needs your OK…") in seen
+            assert ("auto_checked", None) in seen
+            assert activity.step == {
+                "kind": "tool",
+                "tool": "run_shell_command",
+                "narration": "x",
+            }
+
+    def test_a_check_that_dies_still_ends_on_the_live_line(self):
+        handler = auto_handler(Verdict(True, checked=True))
+
+        def dies(*args, on_check, **kwargs):
+            on_check()
+            raise KeyboardInterrupt
+
+        handler.auto_reviewer.review = dies
+        with pytest.raises(KeyboardInterrupt):
+            handler.auto_verdict("run_shell_command", {"command": "pytest"})
+        assert [e["phase"] for e in _events(handler)] == ["auto_check", "auto_checked"]
+
+    def test_a_call_that_needs_no_check_says_nothing_about_one(self):
+        handler = auto_handler(Verdict(True))
+        handler.auto_reviewer.review = lambda *args, **kwargs: Verdict(True)
+        handler.auto_verdict("run_shell_command", {"command": "pytest"})
+        assert _events(handler) == []
 
     def test_a_flagged_call_asks_with_the_reason(self):
         handler = auto_handler(
@@ -676,6 +870,34 @@ class TestRelayedGate:
         asked = [e for e in events if e["type"] == "permission_request"]
         assert asked[0]["auto_reason"] == "Pushes over main."
         assert asked[0]["auto_reason_code"] == "flagged"
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "Running pytest is a routine test execution that does not violate any "
+            "security or privacy rules, so it is allowed without asking.",
+            "This action is ALLOWED without   asking the user.",
+            "Allowed without asking",
+            "Running pytest is a routine test, so it is allowed without asking the user first.",
+            "Running pytest is a routine test. It is allowed without asking.",
+            "Running tests is routine. This command is allowed without asking you first!",
+            "Running pytest is routine, it is allowed without asking.",
+        ],
+    )
+    def test_an_ask_card_never_says_allowed_without_asking(self, tmp_path, reason):
+        model = ScriptedModel(
+            "CHECK", json.dumps({"decision": "ask", "reason": reason})
+        )
+        handler = SSEOutputHandler()
+        handler.auto_mode = True
+        handler.auto_reviewer = reviewer(tmp_path, model)
+        decisions, events = self._dispatch(handler)
+        assert decisions == []
+        assert len(model.prompts) == 2
+        (asked,) = [e for e in events if e["type"] == "permission_request"]
+        assert asked["args"]["command"] == "pytest"
+        assert asked["auto_reason"] == "Auto mode flagged this action."
+        assert asked["auto_reason_code"] == "flagged_blank"
 
     def test_a_prompt_the_sidecar_cut_short_says_so_to_the_check(self):
         handler = auto_handler(Verdict(False, "Too long.", checked=True))

@@ -7,6 +7,7 @@ Each artifact appears once with the turn that made it, survives a reload
 Undo restores its turn.
 """
 
+import json
 import os
 
 import pytest
@@ -155,6 +156,166 @@ def test_every_artifact_appears_once_newest_first(client, session_id, tmp_path):
     assert first < second
 
 
+def _mark_temporary(rec, draft):
+    """The native recorder marks leftovers before the UI links the answer."""
+    manifest = rec.dir / "manifest.json"
+    record = json.loads(manifest.read_text("utf-8"))
+    for entry in record["files"]:
+        if entry["path"] == str(draft.resolve()):
+            entry["temporary"] = True
+    manifest.write_text(json.dumps(record), "utf-8")
+
+
+def test_a_chart_a_command_made_is_listed_unless_it_was_a_leftover(
+    client, session_id, tmp_path
+):
+    """A chart only in GAIA's own folder has no other way to be opened."""
+    db = client.app.state.db
+    chart, draft = tmp_path / "chart.png", tmp_path / "draft.png"
+    with fs.recording_turn(session_id) as rec:
+        for file in (chart, draft):
+            fs.before_change(file, "bash_execute")
+            file.write_bytes(b"png")
+    _mark_temporary(rec, draft)
+    rec.link_message(_answer(db, session_id, _summary()))
+
+    (item,) = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
+    assert (item["name"], item["openable"]) == ("chart.png", True)
+
+
+def test_a_chart_a_command_saved_by_name_alone_is_listed_and_undo_leaves_it(
+    client, session_id, tmp_path
+):
+    """The command may have moved the person's only copy there, so Undo must not delete it."""
+    chart = tmp_path / "sales_chart.png"
+    chart.write_bytes(b"png")
+    with fs.recording_turn(session_id) as rec:
+        fs.note_untracked("shell", "python chart.py", [str(chart)])
+    rec.link_message(_answer(client.app.state.db, session_id, _summary()))
+    url = f"/api/sessions/{session_id}"
+
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["name"], item["openable"], item["state"]) == (
+        "sales_chart.png",
+        True,
+        "present",
+    )
+    assert item["observed_only"] is True
+    # What the "Undo doesn't cover" line under the answer reads.
+    (turn,) = client.get(f"{url}/changes").json()["turns"]
+    assert (turn["files"], turn["incomplete"]) == ([], True)
+    assert [u["kind"] for u in turn["untracked"]] == ["shell"]
+    client.post(f"{url}/changes/{rec.turn_id}/undo", json={})
+    assert chart.exists()
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert item["state"] == "present"
+    assert item["observed_only"] is True
+
+
+def test_a_file_seen_during_a_command_does_not_become_a_chat_document(
+    client, session_id, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("gaia.ui.artifacts.document_roots", lambda: [tmp_path])
+    report = tmp_path / "report.md"
+    other = tmp_path / "another-app.md"
+    with fs.recording_turn(session_id) as rec:
+        fs.before_change(report, "file_write")
+        report.write_text("GAIA wrote this", encoding="utf-8")
+        other.write_text("Saved in another app", encoding="utf-8")
+        fs.note_untracked("shell", "python chart.py", [str(other), str(report)])
+    rec.link_message(_answer(client.app.state.db, session_id, _summary()))
+    url = f"/api/sessions/{session_id}"
+    items = client.get(f"{url}/outputs").json()["items"]
+    assert {item["name"]: item.get("observed_only", False) for item in items} == {
+        report.name: False,
+        other.name: True,
+    }
+    (doc,) = client.get(f"{url}/artifacts").json()["items"]
+    assert doc["name"] == report.name
+    assert client.post(f"{url}/changes/{rec.turn_id}/undo", json={}).status_code == 200
+    assert other.read_text(encoding="utf-8") == "Saved in another app"
+
+
+def test_recorded_tool_output_takes_precedence_over_a_folder_observation(
+    client, session_id, tmp_path
+):
+    chart = tmp_path / "chart.png"
+    chart.write_bytes(b"png")
+    with fs.recording_turn(session_id) as rec:
+        fs.note_untracked("shell", "python plot.py", [str(chart)])
+    rec.link_message(_answer(client.app.state.db, session_id, _summary(files=[chart])))
+    (item,) = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
+    assert not item.get("observed_only")
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_native_file_write_leftovers_stay_out_of_outputs_and_documents(
+    client, session_id, tmp_path, edited, monkeypatch
+):
+    monkeypatch.setattr("gaia.ui.artifacts.document_roots", lambda: [tmp_path])
+    db = client.app.state.db
+    url = f"/api/sessions/{session_id}"
+    report, draft = tmp_path / "report.md", tmp_path / "draft.md"
+    handler = SSEOutputHandler()
+    with fs.recording_turn(session_id) as rec:
+        for path in (report, draft):
+            args = {"path": str(path), "content": "text"}
+            _dispatch_one(
+                handler, {"type": "tool_call", "tool": "file_write", "args": args}
+            )
+            fs.before_change(path, "file_write")
+            path.write_text("text", encoding="utf-8")
+            _dispatch_one(
+                handler,
+                {
+                    "type": "tool_result",
+                    "tool": "file_write",
+                    "data": {"success": True, "path": str(path), "bytes_written": 4},
+                },
+            )
+    _mark_temporary(rec, draft)
+    summary = _turn_summary(handler, None, "write a report", None)
+    assert {item["name"] for item in summary["files"]} == {"draft.md", "report.md"}
+    rec.link_message(_answer(db, session_id, summary))
+
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["name"], item["change"]) == ("report.md", "created")
+    (document,) = client.get(f"{url}/artifacts").json()["items"]
+    assert document["name"] == report.name
+    (turn,) = client.get(f"{url}/changes").json()["turns"]
+    assert [f["path"] for f in turn["files"]] == [str(report.resolve())]
+    assert "temporary_paths" not in turn
+    if edited:
+        draft.write_text("user edit", encoding="utf-8")
+    assert client.post(f"{url}/changes/{rec.turn_id}/undo", json={}).status_code == 200
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["name"], item["state"]) == ("report.md", "undone")
+    assert not report.exists()
+    if edited:
+        assert draft.read_text(encoding="utf-8") == "user edit"
+    else:
+        assert not draft.exists()
+    previews = client.get(f"{url}/artifacts/previews", params={"path": str(draft)})
+    assert previews.json()["items"][0]["status"] == "not_in_chat"
+
+
+def test_a_temporary_write_does_not_hide_an_earlier_output(
+    client, session_id, tmp_path
+):
+    db = client.app.state.db
+    path = tmp_path / "chart.png"
+    path.write_bytes(b"original")
+    first = _answer(db, session_id, _summary(files=[path]))
+    with fs.recording_turn(session_id) as rec:
+        fs.before_change(path, "file_edit")
+        path.write_bytes(b"edited")
+    _mark_temporary(rec, path)
+    rec.link_message(_answer(db, session_id, _summary(files=[path])))
+
+    (item,) = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
+    assert (item["message_id"], item["name"]) == (first, "chart.png")
+
+
 def test_undone_turn_shows_its_files_as_undone(client, session_id, tmp_path):
     db = client.app.state.db
     target = tmp_path / "notes.md"
@@ -171,6 +332,59 @@ def test_undone_turn_shows_its_files_as_undone(client, session_id, tmp_path):
     item = client.get(f"/api/sessions/{session_id}/outputs").json()["items"][0]
     assert item["state"] == "undone"
     assert item["openable"] is False and item["revealable"] is False
+
+
+@pytest.mark.parametrize("action", ["write", "delete", "undo_edit"])
+def test_observing_a_path_does_not_replace_its_live_edit_history(
+    client, session_id, tmp_path, monkeypatch, action
+):
+    monkeypatch.setattr("gaia.ui.artifacts.document_roots", lambda: [tmp_path])
+    db = client.app.state.db
+    path = tmp_path / "notes.md"
+    url = f"/api/sessions/{session_id}"
+    if action == "delete":
+        path.write_text("earlier", encoding="utf-8")
+    if action != "undo_edit":
+        with fs.recording_turn(session_id) as first:
+            if action == "write":
+                fs.before_change(path, "file_write")
+                path.write_text("original", encoding="utf-8")
+            else:
+                fs.before_change(path, "delete_file")
+                path.unlink()
+        original = _answer(db, session_id, _summary())
+        first.link_message(original)
+
+    with fs.recording_turn(session_id) as scan:
+        path.write_text("from another app", encoding="utf-8")
+        fs.note_untracked("shell", "python plot.py", [str(path)])
+    seen = _answer(db, session_id, _summary())
+    scan.link_message(seen)
+
+    if action == "undo_edit":
+        with fs.recording_turn(session_id) as edit:
+            fs.before_change(path, "edit_file")
+            path.write_text("revised", encoding="utf-8")
+        edited = _answer(db, session_id, _summary(files=[path]))
+        edit.link_message(edited)
+        (item,) = client.get(f"{url}/outputs").json()["items"]
+        assert item["message_id"] == edited and not item.get("observed_only")
+        assert (
+            client.post(f"{url}/changes/{edit.turn_id}/undo", json={}).status_code
+            == 200
+        )
+
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert path.read_text(encoding="utf-8") == "from another app"
+    docs = client.get(f"{url}/artifacts").json()["items"]
+    if action == "write":
+        assert item["message_id"] == original and item["change"] == "created"
+        assert not item.get("observed_only")
+        assert [doc["name"] for doc in docs] == [path.name]
+    else:
+        assert item["message_id"] == seen and item["observed_only"]
+        assert item["state"] == "present" and item["change"] is None
+        assert not docs
 
 
 def test_undo_keeps_the_latest_live_file_and_its_actions(client, session_id, tmp_path):
@@ -452,6 +666,41 @@ def test_undo_marks_the_matching_media_output_once(
     assert not item["openable"] and not item["revealable"]
 
 
+@pytest.mark.parametrize("kind", ["image", "audio"])
+@pytest.mark.parametrize("undone", [False, True])
+def test_observing_generated_media_keeps_one_row_and_its_undo_state(
+    client, session_id, tmp_path, kind, undone
+):
+    saved = tmp_path / ("cover.png" if kind == "image" else "intro.wav")
+    with fs.recording_turn(session_id) as rec:
+        fs.before_change(saved, "edit_image" if kind == "image" else "text_to_speech")
+        saved.write_bytes(b"media")
+    media = {"kind": kind, "name": saved.name, "path": str(saved), "detail": "prompt"}
+    db = client.app.state.db
+    made = _answer(db, session_id, _summary(outputs=[media]))
+    rec.link_message(made)
+    url = f"/api/sessions/{session_id}"
+    if undone:
+        assert (
+            client.post(f"{url}/changes/{rec.turn_id}/undo", json={}).status_code == 200
+        )
+        assert not saved.exists()
+    with fs.recording_turn(session_id) as command:
+        saved.write_bytes(b"separate save")
+        fs.note_untracked("shell", "python plot.py", [str(saved)])
+    seen = _answer(db, session_id, _summary())
+    command.link_message(seen)
+
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert item["state"] == "present"
+    if undone:
+        assert item["message_id"] == seen and item["observed_only"]
+        assert not item["detail"]
+    else:
+        assert item["message_id"] == made and not item.get("observed_only")
+        assert item["detail"] == "prompt"
+
+
 def test_generated_audio_is_listed_once_and_can_be_opened(client, session_id, tmp_path):
     db = client.app.state.db
     wav = tmp_path / "music_1.wav"
@@ -586,6 +835,9 @@ def test_a_saved_audio_copy_lists_once_without_gaias_own_copy(
         ),
     )
     rec.link_message(mid)
+    with fs.recording_turn(session_id) as later:
+        fs.note_untracked("shell", "python plot.py", [str(kept), str(saved)])
+    later.link_message(_answer(db, session_id, _summary()))
 
     items = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
     assert [(i["kind"], i["name"]) for i in items] == [("audio", "theme.wav")]

@@ -113,14 +113,21 @@ def test_the_scan_finds_names_from_every_language(written):
 def test_purge_removes_or_keeps_on_purpose_everything_gaia_writes(
     tmp_path, monkeypatch, written
 ):
-    for var in ("GAIA_HOME", "GAIA_CONFIG_DIR", "GAIA_DAEMON_HOME"):
+    for var in (
+        "GAIA_HOME",
+        "GAIA_CONFIG_DIR",
+        "GAIA_CONFIG_FILE",
+        "GAIA_DAEMON_HOME",
+        "HF_HUB_CACHE",
+        "HF_HOME",
+    ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     gaia = tmp_path / ".gaia"
     gaia.mkdir()
     names = {n: at for n, at in written.items() if n not in _NOT_IN_THE_HOME}
     for name in names:
-        (gaia / name).write_text("x")
+        (gaia / name).write_text("{}" if name == "config.json" else "x")
 
     plan = uc.build_plan(
         venv=False,
