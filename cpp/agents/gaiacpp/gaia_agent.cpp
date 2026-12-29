@@ -11839,6 +11839,15 @@ bool samePlaceOrUnder(const std::string& path, const std::string& folder) {
     return isUnder(comparablePath(path), comparablePath(folder));
 }
 
+// A path to match at any depth: "./tests/" is "tests".
+std::string pathTail(const std::string& path) {
+    return comparablePath(fs::u8path(nativeOutputPath(path)).lexically_normal().u8string());
+}
+
+bool hasTail(const std::string& path, const std::string& tail) {
+    return ("/" + path + "/").find("/" + tail + "/") != std::string::npos;
+}
+
 std::string nameSome(std::vector<std::string> names) {
     const size_t more = names.size() > 10 ? names.size() - 10 : 0;
     if (more) names.resize(10);
@@ -11847,25 +11856,44 @@ std::string nameSome(std::vector<std::string> names) {
 
 }  // namespace
 
+void GaiaAgent::OffLimitsPlace::allow(const std::string& path, const std::string& here) {
+    if (anywhere) {
+        const std::string tail = pathTail(path);
+        allowed.push_back(hasTail(tail, root) ? tail : root + "/" + tail);
+        return;
+    }
+    // "Update src/, but don't change src/a.py" still rules out src/a.py.
+    const std::string full = resolvedPath(path, fs::u8path(here));
+    if (samePlaceOrUnder(full, root)) allowed.push_back(full);
+    const std::string inside = resolvedPath(path, fs::u8path(root));
+    if (samePlaceOrUnder(inside, root) && comparablePath(inside) != comparablePath(root)) allowed.push_back(inside);
+}
+
+bool GaiaAgent::OffLimitsPlace::holds(const std::string& full, const std::string& here) const {
+    std::string path = comparablePath(full);
+    // The project may itself sit under a folder of that name.
+    if (anywhere && samePlaceOrUnder(full, here)) path.erase(0, comparablePath(here).size());
+    const auto in = [&](const std::string& place) {
+        return anywhere ? hasTail(path, place) : samePlaceOrUnder(full, place);
+    };
+    return in(root) && std::none_of(allowed.begin(), allowed.end(), in);
+}
+
 void GaiaAgent::noteOffLimits(const std::string& text) {
     const auto named = task_checks::offLimitsPaths(text);
     if (named.empty()) return;
-    const fs::path here = fs::u8path(workingFolder());
+    const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     std::vector<OffLimitsPlace> places;
     std::map<std::string, std::string> before;
     for (const auto& ban : named) {
         OffLimitsPlace place;
         place.named = ban.path;
-        place.root = resolvedPath(ban.path, here);
+        place.root = resolvedPath(ban.path, fs::u8path(here));
         std::error_code ec;
         const fs::path root = fs::u8path(place.root);
-        for (const auto& path : ban.allowed) {
-            place.allowed.push_back(resolvedPath(path, here));
-            place.allowed.push_back(resolvedPath(path, root));
-        }
         if (!fs::exists(root, ec) && !fs::u8path(ban.path).is_absolute()) {
             place.anywhere = true;
-            place.root = comparablePath(fs::u8path(nativeOutputPath(ban.path)).lexically_normal().u8string());
+            place.root = pathTail(ban.path);
         } else if (!workspace_ || workspace_->checkPath(place.root).empty()) {
             if (fs::is_regular_file(root, ec)) before.emplace(place.root, fileState(root));
             fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
@@ -11874,22 +11902,43 @@ void GaiaAgent::noteOffLimits(const std::string& text) {
                 else if (it->is_regular_file(ec)) before.emplace(it->path().generic_u8string(), fileState(it->path()));
             }
         }
+        for (const auto& path : ban.allowed) place.allow(path, here);
         places.push_back(std::move(place));
     }
     std::lock_guard<std::mutex> lock(turnListingMu_);
-    turnOffLimits_.insert(turnOffLimits_.end(), places.begin(), places.end());
+    for (auto& place : places) {
+        // Said twice, it is one rule with the exceptions of both.
+        const auto same = std::find_if(turnOffLimits_.begin(), turnOffLimits_.end(), [&](const auto& known) {
+            return known.anywhere == place.anywhere && comparablePath(known.root) == comparablePath(place.root);
+        });
+        if (same == turnOffLimits_.end()) turnOffLimits_.push_back(std::move(place));
+        else same->allowed.insert(same->allowed.end(), place.allowed.begin(), place.allowed.end());
+    }
     turnFilesBefore_.insert(before.begin(), before.end());
 }
 
 void GaiaAgent::onFollowupTaken(const std::string& text) {
-    // "You can change tests/ after all" lifts the ban; one that repeats it is taken again below.
-    const std::string said = detail::lowerAscii(text);
+    const auto permitted = task_checks::permittedChanges(text);
+    const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    const auto names = [&](const std::string& name, const OffLimitsPlace& place) {
+        const std::string tail = detail::lowerAscii(pathTail(name));
+        if (tail.find('/') != std::string::npos) {
+            return place.anywhere ? tail == detail::lowerAscii(place.root)
+                                  : comparablePath(resolvedPath(name, fs::u8path(here))) == comparablePath(place.root);
+        }
+        // "The tests" and "the test files" are tests/.
+        const std::string known = detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string());
+        return tail == known || tail + "s" == known || tail == known + "s";
+    };
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         turnOffLimits_.erase(std::remove_if(turnOffLimits_.begin(), turnOffLimits_.end(), [&](const auto& place) {
-            const auto name = detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string());
-            return !name.empty() && said.find(name) != std::string::npos;
+            return permitted.everything || std::any_of(permitted.names.begin(), permitted.names.end(),
+                                                       [&](const auto& name) { return names(name, place); });
         }), turnOffLimits_.end());
+        for (auto& place : turnOffLimits_) {
+            for (const auto& name : permitted.names) place.allow(name, here);
+        }
     }
     noteOffLimits(text);
 }
@@ -11897,14 +11946,10 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
 std::string GaiaAgent::offLimitsPlace(const std::string& path) const {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     if (turnOffLimits_.empty() || inTestCache(fs::u8path(path))) return {};
-    const std::string full = resolvedPath(path, fs::u8path(workingFolder()));
+    const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    const std::string full = resolvedPath(path, fs::u8path(here));
     for (const auto& place : turnOffLimits_) {
-        const bool inside = place.anywhere ? (comparablePath(full) + "/").find("/" + place.root + "/") != std::string::npos
-                                           : samePlaceOrUnder(full, place.root);
-        if (inside && std::none_of(place.allowed.begin(), place.allowed.end(),
-                                   [&](const auto& allowed) { return samePlaceOrUnder(full, allowed); })) {
-            return place.named;
-        }
+        if (place.holds(full, here)) return place.named;
     }
     return {};
 }

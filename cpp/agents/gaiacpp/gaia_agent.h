@@ -879,7 +879,9 @@ private:
         std::string named;                 // as the user wrote it
         std::string root;                  // full path, or the tail to match when `anywhere`
         bool anywhere = false;             // nothing is at that path, so any folder of that name counts
-        std::vector<std::string> allowed;  // full paths
+        std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
+        void allow(const std::string& path, const std::string& here);
+        bool holds(const std::string& full, const std::string& here) const;
     };
     std::vector<OffLimitsPlace> turnOffLimits_;
     std::map<std::string, std::string> turnFilesBefore_;  // full path -> fileState before the turn changed it

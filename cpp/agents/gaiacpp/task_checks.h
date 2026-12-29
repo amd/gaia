@@ -92,8 +92,16 @@ struct OffLimits {
     std::vector<std::string> allowed;  // named as exceptions, or as something to write
 };
 
-// Only a plain instruction that names a path. "Until", "unless" and other conditions name none.
+// Only a plain instruction that names a path. A condition ("unless", "if possible"), a question,
+// or text the message quotes or pastes rules out nothing.
 std::vector<OffLimits> offLimitsPaths(const std::string& request);
+
+// What a later message lets GAIA change. Mentioning a place is not permission.
+struct Permission {
+    std::vector<std::string> names;  // as the user wrote them: "tests/", "tests"
+    bool everything = false;         // "you can change them", "you can change anything"
+};
+Permission permittedChanges(const std::string& message);
 
 // The changed files that the answer's "Files changed" list leaves out and nothing else in the
 // answer names. Empty when the answer has no such list.

@@ -7413,6 +7413,84 @@ TEST(GaiaAgentTest, ReadsWhichPathsTheUserRuledOut) {
     EXPECT_EQ(except[0].allowed, Names{"conftest.py"});
 }
 
+TEST(GaiaAgentTest, AnEmphaticRuleStillProtects) {
+    using Names = std::vector<std::string>;
+    for (const char* firm : {"Don't ever change tests/.", "Never ever change tests/.", "Never, ever change tests/.",
+                             "Please don't ever change tests/.", "Fix shop.py, but please don't change tests/.",
+                             "Fix shop.py, just don't touch tests/.", "Don't you dare touch tests/.",
+                             "Don't edit or change tests/.", "Can you fix shop.py without touching tests/?",
+                             "The total is wrong, so fix shop.py and don't touch tests/.",
+                             "Don't change tests/, and tell me if anything fails."}) {
+        const auto places = task_checks::offLimitsPaths(firm);
+        ASSERT_EQ(places.size(), 1u) << firm;
+        EXPECT_EQ(places[0].path, "tests/") << firm;
+        EXPECT_EQ(std::count(places[0].allowed.begin(), places[0].allowed.end(), "tests/"), 0) << firm;
+    }
+    EXPECT_EQ(offLimitsNamed("Don't change tests/ or docs/a.md."), (Names{"tests/", "docs/a.md"}));
+}
+
+TEST(GaiaAgentTest, WordsThatRuleNothingOutProtectNothing) {
+    for (const char* none : {
+             // A condition leaves the choice to GAIA.
+             "Don't change tests/ unless needed.", "Don't change tests/, unless you have to.",
+             "Don't change tests/. Unless you really must.", "Unless it is needed, don't change tests/.",
+             "If possible, don't change tests/.", "Ideally, don't change tests/.", "Don't change tests/, if possible.",
+             "Don't change tests/, but you can add new tests.", "Don't change tests/ except the broken ones.",
+             // These ask for the change.
+             "Don't forget to update tests/.", "Don't just change tests/, fix src too.", "Don't change only tests/.",
+             "Don't finish without updating tests/.", "Don't change tests/ and src/ in the same commit.",
+             // Questions and descriptions.
+             "Why didn't you change tests/?", "Why does it pass without touching tests/?", "Should I fix it, or don't change tests/?",
+             "Our scripts run nightly and never touch tests/.", "The build works without changing tests/.",
+             // Someone else's words.
+             "The guide says \"Be careful. Don't edit tests/.\" Is it right?", "The README says: don't change tests/.",
+             "Summarize this:\n\nDo not edit tests/.\nNever change setup.py.", "Do not edit tests/.\n\nSummarize the text above.",
+             "Explain this:\n```\nDo not edit tests/.\n```", "Explain this:\n> Careful. Do not edit tests/.",
+             // Only some of the folder, or nothing GAIA can place.
+             "Don't change tests/*.snap.", "Don't change anything else in tests/.", "Don't change /."}) {
+        EXPECT_TRUE(offLimitsNamed(none).empty()) << none;
+    }
+}
+
+TEST(GaiaAgentTest, WhatTheUserAlsoAskedForStaysAllowed) {
+    const auto allows = [](const std::string& request, const std::string& path) {
+        const auto places = task_checks::offLimitsPaths(request);
+        if (places.size() != 1 || places[0].path != "tests/") return false;
+        const auto& allowed = places[0].allowed;
+        return std::find(allowed.begin(), allowed.end(), path) != allowed.end();
+    };
+    EXPECT_TRUE(allows("Don't change tests/, except test_a.py.", "test_a.py"));
+    EXPECT_TRUE(allows("Except for test_a.py, don't change tests/.", "test_a.py"));
+    EXPECT_TRUE(allows("Don't change tests/. Except test_a.py.", "test_a.py"));
+    EXPECT_TRUE(allows("Don't change tests/, but tests/test_a.py is fine.", "tests/test_a.py"));
+    EXPECT_TRUE(allows("Update shop.py and tests/test_a.py. Don't change anything in tests/.", "tests/test_a.py"));
+    EXPECT_TRUE(allows("Add a test to tests/test_new.py. Don't touch tests/.", "tests/test_new.py"));
+    EXPECT_TRUE(allows("Fix test_a.py. Don't change anything else in tests/.", "test_a.py"));
+}
+
+TEST(GaiaAgentTest, OnlyPermissionToChangeAPlaceIsPermission) {
+    const auto names = [](const std::string& text) { return task_checks::permittedChanges(text).names; };
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(names("You can change tests/ after all."), Names{"tests/"});
+    EXPECT_EQ(names("OK, go ahead and update the tests."), Names{"tests"});
+    EXPECT_EQ(names("It's fine to edit tests/test_a.py now."), Names{"tests/test_a.py"});
+    EXPECT_EQ(names("Changing tests/ is fine."), Names{"tests/"});
+    EXPECT_EQ(names("tests/ can be changed."), Names{"tests/"});
+    EXPECT_EQ(names("Ignore what I said about tests/."), Names{"tests/"});
+    EXPECT_EQ(names("Can you change tests/ too?"), Names{"tests/"});
+    EXPECT_EQ(names("Don't forget to update tests/."), Names{"tests/"});
+    EXPECT_EQ(names("Don't change tests/ unless you have to."), Names{"tests/"});
+    EXPECT_TRUE(task_checks::permittedChanges("You can change them after all.").everything);
+    for (const char* none : {"Make sure the tests still pass.", "Run the tests in tests/ again.", "Don't ever change tests/.",
+                             "You still can't change tests/.", "Did you change tests/?", "Why did you change tests/?",
+                             "If you need to change tests/, ask me first.", "Ask me before you change tests/.",
+                             "I'll update tests/ myself.", "You can change tests/ only after I say so.",
+                             "Never, ever change tests/.", "The guide says \"you can change tests/ freely\"."}) {
+        const auto permitted = task_checks::permittedChanges(none);
+        EXPECT_TRUE(permitted.names.empty() && !permitted.everything) << none;
+    }
+}
+
 TEST(GaiaAgentTest, AListOfChangedFilesIsComparedWithWhatChanged) {
     const std::vector<std::string> changed = {"shop/a.py", "tests/test_shop.py"};
     const std::vector<std::string> missed = {"tests/test_shop.py"};
@@ -7491,9 +7569,19 @@ TEST(GaiaAgentTest, AFileLeftOutOfTheChangedListIsAddedForTheUser) {
     EXPECT_NE(bodies.back().find("Your list of changed files leaves out prices.py"), std::string::npos);
 }
 
-TEST(GaiaAgentTest, AMessageDuringTheTurnCanLiftWhatWasRuledOut) {
-    for (const bool lifted : {false, true}) {
-        SCOPED_TRACE(lifted);
+TEST(GaiaAgentTest, OnlyPermissionDuringTheTurnLiftsWhatWasRuledOut) {
+    const std::vector<std::pair<std::string, bool>> cases = {
+        {"You can change tests/ after all.", true},
+        {"Go ahead and update the tests.", true},
+        {"Go ahead and edit test_shop.py.", true},
+        {"Don't change tests/ except test_shop.py.", true},
+        {"Also check the docstrings.", false},
+        {"Make sure the tests still pass.", false},
+        {"Don't ever change tests/.", false},
+        {"You can change tests_new/ and tests/other.py.", false},
+    };
+    for (const auto& [followup, lifted] : cases) {
+        SCOPED_TRACE(followup);
         ProtectedProject p;
         p.mock.pushResponse(toolCallResponse("file_read", {{"path", "shop.py"}}, "r"));
         p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
@@ -7509,8 +7597,9 @@ TEST(GaiaAgentTest, AMessageDuringTheTurnCanLiftWhatWasRuledOut) {
         read.name = "file_read";
         read.description = "Read.";
         read.parameters = {{"path", ToolParamType::STRING, true, "Path."}};
-        read.callback = [&](const json&) {
-            told = agent.queueFollowup(lifted ? "You can change tests/ after all." : "Also check the docstrings.");
+        const std::string message = followup;
+        read.callback = [&agent, &told, message](const json&) {
+            told = agent.queueFollowup(message);
             return json{{"content", "def total(): return 2"}};
         };
         agent.toolRegistry().registerTool(std::move(read));
@@ -7518,6 +7607,64 @@ TEST(GaiaAgentTest, AMessageDuringTheTurnCanLiftWhatWasRuledOut) {
         EXPECT_TRUE(told);
         EXPECT_EQ(readText(p.test), lifted ? "pass\n" : "assert total() == 3\n");
     }
+}
+
+TEST(GaiaAgentTest, ANewMessageStartsWithoutTheOldRule) {
+    ProtectedProject p;
+    const std::string write = toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w");
+    p.mock.pushResponse(write);
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("Done."));
+    AgentConfig cfg = cfgFor(p.mock);
+    auto options = optionsFor(p.w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Look at the project. Don't change anything in tests/.");
+    EXPECT_EQ(readText(p.test), "assert total() == 3\n");
+    p.mock.clearQueue();
+    p.mock.pushResponse(write);
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("Done."));
+    agent.processQuery("You can change tests/test_shop.py now.");
+    EXPECT_EQ(readText(p.test), "pass\n");
+}
+
+TEST(GaiaAgentTest, AnOffLimitsFolderIsMatchedByPlaceNotByPrefix) {
+    ProtectedProject p;
+    const std::string before = readText(p.test);
+    fs::create_directories(p.w.path / "tests_new");
+    std::vector<std::string> refused = {"./tests/test_shop.py", "tests_new/../tests/test_shop.py", p.test.u8string()};
+#ifdef _WIN32
+    refused.push_back("TESTS\\Test_Shop.py");
+#endif
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests_new/a.py"}, {"content", "x = 1\n"}}, "n"));
+    for (const auto& path : refused) {
+        p.mock.pushResponse(toolCallResponse("file_write", {{"path", path}, {"content", "pass\n"}}, "w"));
+    }
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I added tests_new/a.py."));
+    p.run("Add tests_new/a.py. Don't change ./tests.");
+    EXPECT_EQ(readText(p.test), before);
+    EXPECT_EQ(readText(p.w.path / "tests_new" / "a.py"), "x = 1\n");
+}
+
+// No tests/ here, so any tests folder in the project counts, but not one the project sits in.
+TEST(GaiaAgentTest, AFolderAboveTheProjectIsNotTheOneRuledOut) {
+    ProtectedProject p;
+    const fs::path project = p.w.path / "tests" / "project";
+    fs::create_directories(project / "pkg" / "tests");
+    CwdGuard cwd(project);
+    for (const char* path : {"shop.py", "pkg/tests/conftest.py", "pkg/tests/test_a.py"}) {
+        p.mock.pushResponse(toolCallResponse("file_write", {{"path", path}, {"content", "x = 1\n"}}, "w"));
+    }
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I wrote shop.py and pkg/tests/conftest.py."));
+    AgentConfig cfg = cfgFor(p.mock);
+    auto options = optionsFor(p.w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Fix the totals. Don't change anything in tests/ except conftest.py.");
+    EXPECT_EQ(readText(project / "shop.py"), "x = 1\n");
+    EXPECT_EQ(readText(project / "pkg" / "tests" / "conftest.py"), "x = 1\n");
+    EXPECT_FALSE(fs::exists(project / "pkg" / "tests" / "test_a.py"));
 }
 
 TEST(GaiaAgentTest, AnInventedRunIsSentBackOnceThenTheTurnIsIncomplete) {
