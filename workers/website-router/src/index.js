@@ -25,6 +25,11 @@ const MARKDOWN_COPIES = {
 const ASSET_CACHE_TTL = 31536000;
 const HTML_CACHE_TTL = 60;
 
+// The install one-liner is served from a tag-pinned GitHub raw URL, never from
+// a moving branch (#3547). INSTALL_SCRIPT_REF names the tag in wrangler.toml.
+const INSTALL_SCRIPT_PATH = "/install.sh";
+const INSTALL_SCRIPT_FILE = "installer/scripts/install.sh";
+
 function isDocs(pathname) {
   return pathname === "/docs" || pathname.startsWith("/docs/");
 }
@@ -155,6 +160,78 @@ function resolveWebsiteOrigin(env) {
   return { origin: probe.hostname };
 }
 
+// Never throw for a config error on the install route either: the response
+// names the var and the expected shape instead of Cloudflare's generic page.
+function installConfigError(detail) {
+  console.error(`website-router: ${detail}`);
+  return new Response(
+    `website-router: ${detail}\n\nSet INSTALL_SCRIPT_REF under [vars] in ` +
+      `workers/website-router/wrangler.toml to a release tag such as ` +
+      `v0.28.2 — a plain tag name, no URL, slash or spaces — then redeploy ` +
+      `with \`npx wrangler deploy\`.\n`,
+    {
+      status: 502,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+      },
+    }
+  );
+}
+
+// The ref is interpolated into a raw.githubusercontent.com URL, so only a
+// plain tag name is accepted: no scheme, slashes, query or spaces.
+function resolveInstallScriptRef(env) {
+  const ref = env && env.INSTALL_SCRIPT_REF;
+  if (!ref) {
+    return { error: installConfigError("INSTALL_SCRIPT_REF is not set.") };
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ref)) {
+    return {
+      error: installConfigError(
+        `INSTALL_SCRIPT_REF must be a plain tag such as v0.28.2 (got "${ref}").`
+      ),
+    };
+  }
+  return { ref };
+}
+
+// /install.sh: the script every `curl ... | sh` one-liner runs. Serve the copy
+// at the configured release tag so a merge to main can never change what
+// users install between releases (#3547). Not cached in the Cache API: the
+// public URL stays /install.sh when the tag is bumped, and cacheControlFor
+// gives 2xx a 60 s policy so a new tag propagates quickly; errors are no-store.
+async function serveInstallScript(request, env) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("website-router: /install.sh serves GET and HEAD only.\n", {
+      status: 405,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+        allow: "GET, HEAD",
+      },
+    });
+  }
+  const { ref, error } = resolveInstallScriptRef(env);
+  if (error) return error;
+  const response = await proxy(
+    `https://raw.githubusercontent.com/amd/gaia/${ref}/${INSTALL_SCRIPT_FILE}`,
+    request,
+    {
+      label: "GitHub raw (tagged installer)",
+      origin: "raw.githubusercontent.com",
+      hint:
+        `Check INSTALL_SCRIPT_REF in workers/website-router/wrangler.toml: ` +
+        `tag ${ref} must contain ${INSTALL_SCRIPT_FILE}.`,
+    }
+  );
+  const cacheControl = cacheControlFor(INSTALL_SCRIPT_PATH, response.status);
+  if (cacheControl === null) return response;
+  const out = new Response(response.body, response);
+  out.headers.set("cache-control", cacheControl);
+  return out;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -171,6 +248,13 @@ export default {
         origin: DOCS_ORIGIN,
         hint: "Check the Mintlify project serving the amd-gaia.ai docs, and the zone's origin DNS record.",
       });
+    }
+
+    // Install one-liner: tag-pinned script from GitHub raw (#3547). Handled
+    // before the Railway config, so installing never depends on the website
+    // origin being configured.
+    if (url.pathname === INSTALL_SCRIPT_PATH) {
+      return serveInstallScript(request, env);
     }
 
     const { origin: websiteOrigin, error: configFailure } =

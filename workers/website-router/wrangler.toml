@@ -18,3 +18,8 @@ routes = [{ pattern = "amd-gaia.ai/*", zone_name = "amd-gaia.ai" }]
 # Railway public hostname of the Astro site in website/. Update here (not in
 # src/index.js) when the Railway service URL changes.
 WEBSITE_ORIGIN = "website-production-82ab.up.railway.app"
+
+# Release tag whose installer/scripts/install.sh is served at /install.sh.
+# Pin a tag, never main: the one-liner must not change under users between
+# releases (#3547). Bump it when cutting a release, then redeploy.
+INSTALL_SCRIPT_REF = "v0.28.2"
