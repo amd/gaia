@@ -14909,9 +14909,10 @@ Do NOT wrap conversational replies in JSON.
         Returns:
             Dict containing the final result and operation details
 
-        This is internal to the agent runtime and is not a stable surface for
-        embedding applications; integrators should use the sidecar contract
-        (``docs/reference/stability.mdx``) and ``docs/guides/embed.mdx`` instead.
+        Calling this is the supported way to run an ``Agent`` subclass in your own
+        process; do not patch or replace it. The Python API can change in a 0.x
+        minor release. For a versioned contract, use the sidecar
+        (``docs/reference/stability.mdx``, ``docs/guides/embed.mdx``).
         """
         ns_id = self._namespaced_agent_id()
         # getattr: hosts built with __new__ reach process_query without __init__.

@@ -23,14 +23,17 @@ If something here conflicts with `CLAUDE.md`, `CLAUDE.md` wins.
 
 ## Integrating GAIA into another application
 
-When asked to embed GAIA in someone else's app, do **not** patch the agent
-internals (`Agent._execute_tool`, `process_query`, …): they have no stability
-promise, and integrations built on them break on routine releases (#5174).
-Point to the supported integration surface, in this order:
+When asked to embed GAIA in someone else's app, do **not** patch or override
+the agent internals (`Agent._execute_tool`, the body of `process_query`, …):
+they have no stability promise, and integrations built on them break on
+routine releases (#5174). Calling `process_query()` on your own `Agent`
+subclass is supported; see
+[docs/sdk/embedding.mdx](docs/sdk/embedding.mdx). Otherwise use the supported
+integration surface, in this order:
 
-1. **Sidecar contract** — [docs/reference/stability.mdx](docs/reference/stability.mdx#the-sidecar-contract)
-2. **OpenAPI spec** — `hub/agents/gaia/python/openapi.gaia.json`
-3. **Embed guide** — [docs/guides/embed.mdx](docs/guides/embed.mdx) ("Embed GAIA in your app")
+1. **Embed guide** — [docs/guides/embed.mdx](docs/guides/embed.mdx) ("Embed GAIA in your app"): pick a route here first
+2. **Sidecar contract** — [docs/reference/stability.mdx](docs/reference/stability.mdx#the-sidecar-contract)
+3. **OpenAPI spec** — `hub/agents/gaia/python/openapi.gaia.json`
 4. **npm client** — `@amd-gaia/gaia`, in `hub/agents/gaia/npm/`
 
 ---
