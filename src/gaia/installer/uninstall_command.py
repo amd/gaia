@@ -34,7 +34,7 @@ Tiers:
 Opt-in extras (only valid alongside ``--purge``):
     * ``--purge-lemonade`` — best-effort removal of a system-wide Lemonade
       Server (GAIA's own goes with ``--purge``).
-    * ``--purge-models``   — remove ``~/.cache/lemonade/models/``.
+    * ``--purge-models``   — remove only the legacy Lemonade model cache.
     * ``--purge-hf-cache`` — remove the HuggingFace hub cache (restores the
       legacy ``gaia uninstall --models`` cleanup capability).
 
@@ -59,7 +59,7 @@ Environment:
 Exit codes:
     * 0  — success, dry-run, or no-op
     * 1  — user aborted at the confirmation prompt, or refused a dangerous
-           non-interactive ``--purge``
+           non-interactive ``--purge`` or a model cleanup that cannot be done
     * 2  — filesystem error (permission denied, unreadable path, ...)
     * 64 — usage error (invalid flag combination, or a ``GAIA_HOME`` that
            does not name a GAIA-owned directory). Matches BSD ``EX_USAGE``
@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import logging
 import ntpath
 import os
@@ -90,7 +91,7 @@ from gaia.config import (
     UnsafeGaiaHomeError,
     unsafe_gaia_home_reason,
 )
-from gaia.home import default_gaia_home
+from gaia.home import default_gaia_home, env_path
 from gaia.home import gaia_home as configured_gaia_home
 from gaia.installer._stdin import stdin_is_tty
 from gaia.log_rotation import log_family
@@ -950,6 +951,7 @@ class UninstallPlan:
     purge_lemonade: bool = False
     purge_models_path: Optional[Path] = None
     purge_hf_cache_path: Optional[Path] = None
+    model_notice: str = ""
     # Stop the daemon before deleting its state, or it rewrites instance.json.
     stop_daemon: bool = False
     clear_credentials: bool = False
@@ -985,6 +987,99 @@ class UninstallPlan:
         )
 
 
+class _ModelCleanupBlocked(RuntimeError):
+    """Stop before deleting the settings needed to manage shared downloads."""
+
+
+def _configured_models_folder(home: Optional[Path]) -> Optional[Path]:
+    """Read the choice before purge, without writing a lock file during preview."""
+    config_dir = env_path(os.environ.get("GAIA_CONFIG_DIR")) or _gaia_home(home)
+    config = env_path(os.environ.get("GAIA_CONFIG_FILE")) or config_dir / "config.json"
+
+    # A choice tells us where to look. It never grants permission to delete.
+    try:
+        doc = json.loads(config.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        doc = {}
+    except (OSError, ValueError) as exc:
+        raise _ModelCleanupBlocked(
+            f"Cannot check the model folder in {config}. Check the file first."
+        ) from exc
+    chosen = doc.get("lemonade_models_dir") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict) or (
+        chosen is not None and not isinstance(chosen, str)
+    ):
+        raise _ModelCleanupBlocked(f"Check lemonade_models_dir in {config}.")
+
+    return Path(chosen) if chosen else None
+
+
+def _has_entries(folder: Path) -> bool:
+    """Check only the first entry, even for a very large model store."""
+    try:
+        with os.scandir(folder) as entries:
+            return next(entries, None) is not None
+    except FileNotFoundError:
+        return False
+
+
+def _plan_model_cleanup(plan: UninstallPlan, home: Optional[Path]) -> None:
+    """Protect shared downloads on every purge and explain --purge-models."""
+    legacy = plan.purge_models_path
+    hub = _huggingface_cache_dir(home)
+    chosen = _configured_models_folder(home)
+    kept = []
+    try:
+        for path in (legacy, plan.purge_hf_cache_path):
+            if path is not None and _is_link(path):
+                raise _ModelCleanupBlocked(
+                    f"The model folder {path} is a link. Check its target first."
+                )
+        has_legacy = legacy is not None and _has_entries(legacy)
+        has_hub = plan.purge_hf_cache_path is not None and _has_entries(hub)
+        # An ordinary purge can also contain a folder selected during setup.
+        for folder in dict.fromkeys([hub, chosen]):
+            if folder is None or not _has_entries(folder):
+                continue
+            target = folder.resolve()
+            if has_hub and target.is_relative_to(hub.resolve()):
+                continue
+            for path in (legacy, plan.purge_hf_cache_path, *plan.unique_paths()):
+                if path is None or not _exists(path) or _is_link(path):
+                    continue
+                deleting = path.resolve()
+                if target.is_relative_to(deleting) or deleting.is_relative_to(target):
+                    raise _ModelCleanupBlocked(
+                        f"Shared model folder {folder} overlaps {path}. "
+                        "Move the models you want to keep before uninstalling."
+                    )
+            kept.append(str(folder))
+    except (OSError, ValueError) as exc:
+        raise _ModelCleanupBlocked(
+            "Cannot inspect the model folders. Check their paths and permissions."
+        ) from exc
+
+    if legacy is None:
+        return
+    if kept:
+        plan.model_notice = (
+            "Other apps can use these folders. GAIA keeps " + ", ".join(kept) + "."
+        )
+        remedy = (
+            "To remove individual downloads before uninstalling, open Settings "
+            "> Models > Model provider > Manage downloads and disk space."
+        )
+        if not has_legacy and not has_hub:
+            raise _ModelCleanupBlocked(
+                f"No downloads in the legacy Lemonade cache ({legacy}). "
+                f"{plan.model_notice} {remedy} "
+                "To keep them, rerun without --purge-models or --purge-hf-cache."
+            )
+        plan.notes.append(remedy)
+    elif not has_legacy and not has_hub:
+        plan.model_notice = "No downloaded models found in the selected caches."
+
+
 def build_plan(
     *,
     venv: bool,
@@ -1001,6 +1096,8 @@ def build_plan(
     ``--purge`` wins over ``--venv`` if both are passed.
 
     Raises:
+        _ModelCleanupBlocked: when model cleanup would miss all shared
+            downloads or could remove data the user expects to keep.
         UnsafeGaiaHomeError: when a tier would delete inside a GAIA home that
             is really the user's home directory, a drive root, or a directory
             with no sign that GAIA owns it.
@@ -1040,11 +1137,14 @@ def build_plan(
     if purge_lemonade:
         plan.purge_lemonade = True
 
+    if purge_hf_cache:
+        plan.purge_hf_cache_path = _huggingface_cache_dir(home)
+
     if purge_models:
         plan.purge_models_path = _lemonade_models_dir(home)
 
-    if purge_hf_cache:
-        plan.purge_hf_cache_path = _huggingface_cache_dir(home)
+    if purge:
+        _plan_model_cleanup(plan, home)
 
     return plan
 
@@ -1159,8 +1259,8 @@ def _print_no_flags_help(printer: Callable[[str], None] = print) -> None:
         "",
         "Optional extras (must be combined with --purge):",
         "  --purge-lemonade                 Also uninstall a system-wide Lemonade Server",
-        "  --purge-models                   Also remove Lemonade's models cache",
-        "  --purge-hf-cache                 Also remove the HuggingFace hub cache",
+        "  --purge-models                   Remove only the legacy Lemonade model cache",
+        "  --purge-hf-cache                 Remove the entire shared Hugging Face hub cache",
         "",
         "Safety:",
         "  --dry-run                        Show what would be removed, touch nothing",
@@ -1199,12 +1299,12 @@ def _print_plan(
         _print(f"  (--purge) {plan.shim_path}", printer=printer)
     if plan.purge_lemonade:
         _print("  (--purge-lemonade) Lemonade Server (best-effort)", printer=printer)
-    if plan.purge_models_path is not None:
+    if plan.purge_models_path is not None and _exists(plan.purge_models_path):
         _print(
             f"  (--purge-models) {plan.purge_models_path}",
             printer=printer,
         )
-    if plan.purge_hf_cache_path is not None:
+    if plan.purge_hf_cache_path is not None and _exists(plan.purge_hf_cache_path):
         _print(
             f"  (--purge-hf-cache) {plan.purge_hf_cache_path}",
             printer=printer,
@@ -1216,6 +1316,8 @@ def _print_plan(
         )
     for entry in plan.windows_path_entries:
         _print(f"  (--purge) user PATH entry {entry}", printer=printer)
+    if plan.model_notice:
+        _print(f"  [note] {plan.model_notice}", printer=printer)
     for note in plan.notes:
         _print(f"  [note] {note}", printer=printer)
     purging = any(label == "--purge" for label, _ in plan.tiered_paths)
@@ -1780,7 +1882,7 @@ def execute_plan(
 
     _print(printer=printer)
     if all_ok:
-        _print("gaia uninstall: done.", printer=printer)
+        _print(f"gaia uninstall: {plan.model_notice or 'done.'}", printer=printer)
         return EXIT_OK
 
     _print(
@@ -1881,6 +1983,11 @@ def run(
             purge_hf_cache=purge_hf_cache,
             home=home,
         )
+    except _ModelCleanupBlocked as exc:
+        action = "[dry-run] Would stop" if dry_run else "Stopped"
+        _print(f"{action} before uninstalling. {exc}", printer=printer)
+        _print("No files were modified.", printer=printer)
+        return EXIT_OK if dry_run else EXIT_ABORTED
     except UnsafeGaiaHomeError as exc:
         _print(f"error: {exc}", printer=printer)
         return EXIT_USAGE
@@ -1976,17 +2083,16 @@ def register_subparser(
         "--purge-models",
         action="store_true",
         dest="purge_models",
-        help="Also remove the Lemonade models cache (requires --purge).",
+        help="Remove only the legacy Lemonade model cache (requires --purge).",
     )
     parser.add_argument(
         "--purge-hf-cache",
         action="store_true",
         dest="purge_hf_cache",
         help=(
-            "Also remove the HuggingFace hub cache "
-            "(~/.cache/huggingface/hub or $HF_HOME/hub). Requires --purge. "
-            "Restores the cleanup behavior of the legacy "
-            "`gaia uninstall --models` flag from before v0.17.2."
+            "Remove the entire shared Hugging Face hub cache, including downloads "
+            "used by other apps (HF_HUB_CACHE, HF_HOME/hub or "
+            "~/.cache/huggingface/hub). Requires --purge."
         ),
     )
     parser.add_argument(

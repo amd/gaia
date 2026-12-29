@@ -817,8 +817,8 @@ gaia uninstall [OPTIONS]
 | `--venv` | flag | Remove the Python environment (`~/.gaia/venv/`) |
 | `--purge` | flag | Remove venv + chats + documents + memory + sessions + chat summaries + transcripts + screenshots + schedules and automations + paired devices + undo snapshots of changed files + config + installed agents + caches + embedded Lemonade + logs + installer binaries (`~/.gaia/bin`) + traces + daemon state (`~/.gaia/host`) + saved sign-ins and API keys + website sign-ins from the agent browser and the desktop app's browser pane + the desktop app's `gaia` shim, and undo the installer's PATH edits |
 | `--purge-lemonade` | flag | Also remove a system-wide Lemonade Server — one you installed, or one an older GAIA installer added (requires `--purge`). GAIA's own Lemonade is removed by `--purge` |
-| `--purge-models` | flag | Also remove downloaded Lemonade models (requires `--purge`) |
-| `--purge-hf-cache` | flag | Also remove `~/.cache/huggingface/` (requires `--purge`) |
+| `--purge-models` | flag | Remove only the old Lemonade model cache. GAIA reports shared model folders that it keeps. Requires `--purge`. |
+| `--purge-hf-cache` | flag | Remove the entire shared Hugging Face hub cache, including downloads used by other apps. Uses `HF_HUB_CACHE`, then `HF_HOME/hub`, then `~/.cache/huggingface/hub`. Requires `--purge`. |
 | `--dry-run` | flag | Show what would be removed without deleting anything |
 | `--yes, -y` | flag | Skip confirmation prompts |
 
@@ -837,14 +837,25 @@ gaia uninstall --venv
 gaia uninstall --purge
 ```
 
-```bash Purge Including Models
-gaia uninstall --purge --purge-models
+```bash Preview Purge Including the Old Lemonade Cache
+gaia uninstall --purge --purge-models --dry-run
 ```
 
 ```bash Purge Including a System-Wide Lemonade Server
 gaia uninstall --purge --purge-lemonade --yes
 ```
 </CodeGroup>
+
+When the old cache has no downloads and GAIA lists shared folders,
+[remove individual downloads](/guides/install#tiered-cleanup-with-gaia-uninstall)
+first, or omit both model cleanup options to keep them. With `--purge-models`
+alone added to `--purge`, GAIA stops in this situation before removing anything.
+
+Every `--purge` checks for shared downloads in folders marked for removal.
+If GAIA reports an overlap, move the downloads you want to keep before
+uninstalling. If it cannot read your model folder setting, check the named
+configuration file first. A stopped uninstall exits 1. A preview with
+`--dry-run` explains what would happen and exits 0.
 
 <Warning>
 `--purge` permanently deletes your chat history, uploaded documents, what GAIA

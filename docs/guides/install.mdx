@@ -454,9 +454,23 @@ gaia uninstall --purge --dry-run            # Preview the purge tier without del
 gaia uninstall --venv                       # Just the Python env
 gaia uninstall --purge                      # Venv + chats, documents, memory, sessions, undo snapshots, config, agents, saved keys + installer leftovers
 gaia uninstall --purge --purge-lemonade     # Also remove a system-wide Lemonade Server
-gaia uninstall --purge --purge-models       # Also remove downloaded Lemonade models
-gaia uninstall --purge --purge-hf-cache     # Also remove ~/.cache/huggingface/
+gaia uninstall --purge --purge-models --dry-run  # Preview removal of the old Lemonade cache
 ```
+
+To free space used by a model, open **Settings → Models → Model provider → Manage
+downloads and disk space** before uninstalling. Choose **Remove** next to the
+model and confirm. Check whether other apps also use that download.
+
+`--purge-models` covers only the old Lemonade cache. Recent versions store
+downloads in a shared Hugging Face folder or the folder chosen during setup.
+If GAIA says the old cache has no downloads and lists shared folders, omit
+both model cleanup options to keep those downloads. The separate
+`--purge-hf-cache` option removes the whole Hugging Face hub cache, including
+downloads used by other apps.
+
+Preview with `gaia uninstall --purge --dry-run`. If a shared folder overlaps
+data marked for removal, move the downloads you want to keep before trying
+again. GAIA also stops if it cannot read your model folder setting.
 
 ## Where things live
 
