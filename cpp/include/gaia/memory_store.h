@@ -131,10 +131,12 @@ public:
 
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat
-    /// something the user has since forgotten are left out, unless the user told GAIA again.
+    /// something the user has since forgotten are left out, unless the user told GAIA again;
+    /// `forgottenHidden` gets how many of the matches read were.
     std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,
                                                       const std::string& timeFrom = "",
-                                                      const std::string& timeTo = "");
+                                                      const std::string& timeTo = "",
+                                                      size_t* forgottenHidden = nullptr);
 
     // ---- learned skill changes: the skill_deltas table, shared with the Python agent ----
 

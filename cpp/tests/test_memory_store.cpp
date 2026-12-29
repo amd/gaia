@@ -2628,6 +2628,54 @@ TEST(ForgottenTurns, ANameIsHiddenHoweverItIsIntroduced) {
     }
 }
 
+// Stems cannot tell the name from the word, so the search errs towards hiding.
+TEST(ForgottenTurns, ANameThatIsAlsoAWordHidesTheWordBesideItsFact) {
+    ForgetCase c;
+    c.before("a", "user", "My daughter may join us");
+    c.before("b", "user", "The parcel may arrive late");
+    c.before("c", "user", "My daughter starts school on Monday");
+    c.forget("User's daughter is called May");
+    const std::string all = c.all();
+    EXPECT_FALSE(has(all, "join us")) << all;
+    EXPECT_TRUE(has(all, "parcel")) << all;
+    EXPECT_TRUE(has(all, "school")) << all;
+}
+
+TEST(ForgottenTurns, TheToolSaysMessagesWereLeftOutWithoutSayingWhat) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        ToolRegistry reg;
+        c.m->registerTools(reg);
+        c.before("one", "user", "My locker code word is violet-otter-92.");
+        c.before("one", "assistant", "Saved: your locker code word is violet-otter-92.");
+        const auto search = [&](const json& args) { return reg.executeTool("search_past_conversations", args); };
+        EXPECT_FALSE(search({{"query", "locker"}}).contains("forgotten_hidden"));
+
+        c.forget("User's locker code word is violet-otter-92", sensitive);
+        // Both the every-word and the any-word search meet these turns; each counts once.
+        for (const json& args : {json{{"query", "locker code"}}, json{{"query", "locker elephant"}}, json{{"days", 30}}}) {
+            const json none = search(args);
+            EXPECT_EQ(none["status"], "empty") << args;
+            EXPECT_EQ(none["count"], 0) << args;
+            EXPECT_EQ(none["forgotten_hidden"], 2) << args;
+            EXPECT_EQ(none["message"],
+                      "2 matching turn(s) mention something the user asked GAIA to forget, so they are not shown.");
+            for (const char* word : {"locker", "violet", "otter", "92"}) EXPECT_FALSE(has(none.dump(), word)) << word;
+        }
+
+        const json nothing = search({{"query", "elephant"}});
+        EXPECT_EQ(nothing["message"], "No stored conversation matched.");
+        EXPECT_FALSE(nothing.contains("forgotten_hidden"));
+
+        c.before("two", "user", "The locker room is on the second floor");
+        const json found = search({{"query", "locker"}});
+        EXPECT_EQ(found["status"], "found");
+        EXPECT_EQ(found["count"], 1);
+        EXPECT_EQ(found["forgotten_hidden"], 2);
+        EXPECT_FALSE(has(found.dump(), "otter"));
+    }
+}
+
 // The user's words are kept when the turn ends, after the forget it asked for; no verb list knows every language.
 TEST(ForgottenTurns, TheMessageThatAskedToForgetIsNotTheFactToldAgain) {
     ForgetCase c;

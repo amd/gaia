@@ -1613,6 +1613,7 @@ private:
             const Stems three = joined(before, two);
             const Stems& close = n == 2 ? two : three;
             if (most(close.size(), fact) || value(close, fact)) return true;
+            // A name that is also a word hides too much: with a daughter May, "my daughter may join". Safer than too little.
             if (fact.core.size() >= 2 && std::includes(two.begin(), two.end(), fact.core.begin(), fact.core.end())) {
                 return true;
             }
@@ -1755,7 +1756,8 @@ private:
 
 std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string& query, int days, int limit,
                                                                const std::string& timeFrom,
-                                                               const std::string& timeTo) {
+                                                               const std::string& timeTo,
+                                                               size_t* forgottenHidden) {
     limit = std::clamp(limit, 1, 50);
     std::string low = timeFrom;
     if (days > 0) {
@@ -1774,6 +1776,7 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<ConversationTurn> out;
     ForgottenFacts forgotten(*db_);
+    std::set<std::int64_t> hidden;  // ids, as the any-word search meets the every-word matches again
     // Takes turns until the limit is met, so one left out never costs a result behind it. The ordered
     // statement carries ids alone: sorting every match with its text would hold a long history in memory.
     const auto take = [&](Statement& ids) {
@@ -1783,9 +1786,15 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
             one.bindInt64(1, ids.columnInt64(0));
             if (!one.step()) continue;
             ConversationTurn turn = rowToTurn(one);
-            if (forgotten.empty() || !forgotten.hides(turn)) out.push_back(std::move(turn));
+            if (!forgotten.empty() && forgotten.hides(turn)) {
+                hidden.insert(turn.id);
+            } else {
+                out.push_back(std::move(turn));
+            }
         }
+        if (forgottenHidden) *forgottenHidden = hidden.size();
     };
+    if (forgottenHidden) *forgottenHidden = 0;
     if (ftsQuery(query).empty()) {
         auto s = db_->prepare("SELECT c.id FROM conversations c WHERE 1=1" + window + " ORDER BY c.id DESC");
         bindWindow(s, 1);
@@ -3047,16 +3056,24 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             return {{"status", "error"}, {"message", "Provide query (keywords), days (time range), or time_from/time_to."}};
         }
         json results = json::array();
-        for (const auto& t : searchConversations(query, days, a.value("limit", 10), from, to)) {
+        size_t hidden = 0;
+        for (const auto& t : searchConversations(query, days, a.value("limit", 10), from, to, &hidden)) {
             // A turn stored before turns were masked is withheld whole, as Python's _redact_credentials does.
             const std::string content =
                 holdsUnmaskedCredential(t.content) ? kCredentialTurnWithheld : redactCredentials(t.content);
             results.push_back(
                 {{"session_id", t.sessionId}, {"role", t.role}, {"content", content}, {"timestamp", t.timestamp}});
         }
-        if (!results.empty()) return {{"status", "found"}, {"count", results.size()}, {"results", results}};
-        return {{"status", "empty"}, {"count", 0}, {"results", results},
-                {"message", "No stored conversation matched."}};
+        json reply = {{"status", results.empty() ? "empty" : "found"}, {"count", results.size()}, {"results", results}};
+        if (hidden > 0) reply["forgotten_hidden"] = hidden;
+        if (results.empty()) {
+            // "Nothing matched" would have GAIA deny a chat the user remembers.
+            reply["message"] = hidden > 0 ? std::to_string(hidden) +
+                                                " matching turn(s) mention something the user asked GAIA to forget, "
+                                                "so they are not shown."
+                                          : "No stored conversation matched.";
+        }
+        return reply;
     };
     registry.registerTool(std::move(past));
 }
