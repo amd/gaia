@@ -433,10 +433,10 @@ for (const [width, height] of [[360, 510], [820, 424], [1024, 640]]) {
 const nextFrames = (page: Page) =>
     page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
-/** Reports what still looks wrong after a second: a busy browser starts a cut title's fade a few frames late. */
+/** Gives a cut title's fade a second to appear: a busy browser starts it a few frames late. */
 const audit = async (page: Page): Promise<string[]> => {
     let problems = await auditOnce(page);
-    for (let n = 0; problems.length && n < 10; n++) {
+    for (let n = 0; n < 10 && problems.some((p) => p.startsWith('cut off with no fade')); n++) {
         await page.waitForTimeout(100);
         problems = await auditOnce(page);
     }
@@ -7586,7 +7586,7 @@ test.describe('arrivals ease in (en)', () => {
     // even though the section still grows instead of jumping.
     const openFrames = (page: Page) => page.locator('.settings-pane details:not([open])').first().evaluate((el) =>
         new Promise<number[]>((done) => {
-            const heights: number[] = [];
+            const heights: number[] = [el.getBoundingClientRect().height];
             (el.querySelector('summary') as HTMLElement).click();
             const start = performance.now();
             let changed = start;
