@@ -4621,6 +4621,7 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
         if (error.size() > kMaxDiagnostic || error == "the tool reported a failure without a message") return {};
         return detail::trim(error);
     }
+    if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) return {};
     const auto stream = [&](const char* key) -> const std::string& {
         static const std::string empty;
         const auto it = result.find(key);
@@ -4658,15 +4659,58 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
 struct FailureStreak {
     std::string diagnostic;
     int count = 0;
+    int warnedStep = 0;          // step whose tool result first carried sameFailureNote (0 = not warned yet)
+    int afterWarning = 0;        // matching failures in replies sent strictly after warnedStep
+    bool failingWasReadOnly = false;
 };
 
-constexpr int kSameFailureNote = 3;  // told at this many, and again at each multiple
+constexpr int kSameFailureNote = 3;           // told at this many, and again at each multiple
+constexpr int kSameFailureStopAfterNote = 4;  // post-warning failures in later replies before ending the turn
 
 std::string sameFailureNote(int times) {
     return "\n[" + std::to_string(times) +
            " calls in this request have failed with this same error, so small changes to the same attempt are not "
            "fixing it. Look at what causes it first: print the value or open the file the error names. Then try a "
            "different approach. If you can't get past it, say what failed and what is unfinished.]";
+}
+
+std::string failureSummary(const std::string& diagnostic, bool isShellFailure) {
+    size_t start = 0;
+    if (isShellFailure) {
+        const size_t nl = diagnostic.find('\n');
+        if (nl != std::string::npos && nl + 1 < diagnostic.size()) start = nl + 1;
+    }
+    std::string out;
+    out.reserve((std::min)(diagnostic.size() - start, size_t{256}));
+    bool inSpace = false;
+    for (size_t i = start; i < diagnostic.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(diagnostic[i]);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (!out.empty()) inSpace = true;
+        } else {
+            if (inSpace) {
+                out.push_back(' ');
+                inSpace = false;
+            }
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    constexpr size_t kMaxSummaryBytes = 240;
+    if (out.size() > kMaxSummaryBytes) out = utf8Clip(out, kMaxSummaryBytes - 3) + "...";
+    return out;
+}
+
+bool isReadOnlyToolCall(const std::string& name, const json& args) {
+    if (name == "bash_execute") {
+        const auto field = args.is_object() ? args.find("command") : args.end();
+        if (field == args.end() || !field->is_string()) return false;
+        const std::string& cmd = field->get_ref<const std::string&>();
+        if (isReadOnlyShellCommand(cmd, true) || isReadOnlyShellCommand(cmd, false)) return true;
+        // Plain `cd <dir>` (including `cd ..` or `cd /other`) still only changes the shell folder.
+        const std::string cmdTrimmed = detail::trim(cmd);
+        return cmdTrimmed.rfind("cd ", 0) == 0 && cmdTrimmed.find_first_of(";&|\n$`") == std::string::npos;
+    }
+    return readsOnly(name, args);
 }
 
 // Steps-left levels at which the model hears about its budget. The fraction
@@ -5337,10 +5381,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
     std::map<std::string, FailureStreak> failures;  // consecutive failures by tool in this turn
+    std::string repeatedErrorTool;
+    std::string repeatedErrorSummary;
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
     auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
-                                std::optional<std::string> id = std::nullopt, bool repeatable = false) {
+                                std::optional<std::string> id = std::nullopt, bool repeatable = false) -> bool {
         const auto& call = turnToolCalls_.back();
         const bool document = document_sources::tracks(call.name);
         Message msg;
@@ -5359,23 +5405,35 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 coding.stop();
             }
         }
+        bool repeatedErrorStopped = false;
         if (call.executed && !call.ok()) {
+            const bool readOnly = isReadOnlyToolCall(call.name, call.args);
             auto& streak = failures[call.name];
             auto diagnostic = failureFingerprint(call.error, call.commandFailure, result);
-            if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0};
-            if (!streak.diagnostic.empty() && ++streak.count % kSameFailureNote == 0) {
-                msg.content += sameFailureNote(streak.count);
+            if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0, 0, 0, readOnly};
+            else streak.failingWasReadOnly = streak.failingWasReadOnly && readOnly;
+            if (!streak.diagnostic.empty()) {
+                ++streak.count;
+                if (streak.warnedStep > 0 && call.step > streak.warnedStep) {
+                    if (++streak.afterWarning >= kSameFailureStopAfterNote) {
+                        repeatedErrorTool = call.name;
+                        repeatedErrorSummary = failureSummary(streak.diagnostic, !call.commandFailure.empty());
+                        repeatedErrorStopped = true;
+                    }
+                }
+                if (!repeatedErrorStopped && streak.count % kSameFailureNote == 0) {
+                    if (streak.warnedStep == 0) streak.warnedStep = call.step;
+                    msg.content += sameFailureNote(streak.count);
+                }
             }
-        } else if (call.executed && failures.count(call.name)) {
-            // Moving between folders is not a successful retry of a failing command.
-            const auto field = call.args.find("command");
-            const auto command = call.name == "bash_execute" && field != call.args.end() && field->is_string()
-                                     ? field->get<std::string>() : "";
-            if (command.rfind("cd ", 0) != 0 || command.find_first_of(";&|\n") != std::string::npos) {
-                failures.erase(call.name);
+        } else if (call.executed) {
+            // Read-only checks (such as `ls`, `head`, `pwd`, `cd`) must not reset a non-read-only failure streak.
+            if (auto it = failures.find(call.name); it != failures.end()) {
+                if (!isReadOnlyToolCall(call.name, call.args) || it->second.failingWasReadOnly) failures.erase(it);
             }
         }
         messages.push_back(std::move(msg));
+        return repeatedErrorStopped;
     };
 
 
@@ -5691,7 +5749,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         noteAt = std::string::npos;
         noteText.clear();
     };
-    auto toolSucceeded = [&](const std::string& name, const json& args) {
+    auto toolSucceeded = [&](const std::string& name, const json& args, bool commandFailed = false) {
         std::string named = name;
         const ToolInfo* tool = tools_.findTool(name);
         if (!tool) {
@@ -5705,7 +5763,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         emptyNudged = false;
         cutOffsInARow = 0;
         retireNote();
-        if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
+        if (!commandFailed && loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
             })) {
             loopWarned = false;
@@ -5721,6 +5779,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         readsSeen.clear();
         fileReads.newRequest();
         coding.stop();  // A follow-up can change the original assignment.
+        failures.clear();
+        repeatedErrorTool.clear();
+        repeatedErrorSummary.clear();
     };
     std::string lastCwd;  // a read-only `cd` changes what the next read sees
     enum class ReadAction { Run, Reuse, Stop };
@@ -6038,6 +6099,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             finalAnswer = report;
             failed = true;
         }
+    };
+    auto recordToolOutcome = [&](const std::string& rawName, const json& sameCall, const json& toolResult,
+                                 bool repeatedErrorStopped) -> bool {
+        lastToolFailed = false;
+        if (auto err = toolFailure(toolResult)) {
+            ++errorCount;
+            lastError = *err;
+            executionState_ = AgentState::ERROR_RECOVERY;
+            lastToolFailed = true;
+            retireNote();  // it acted: the hand-back has served
+        } else {
+            const bool commandFailed = !turnToolCalls_.back().commandFailure.empty();
+            toolSucceeded(rawName, sameCall, commandFailed);
+            if (commandFailed) lastToolFailed = true;
+            if (rawName == "update_plan") modelUpdatedPlan = true;
+        }
+        if (repeatedErrorStopped) {
+            console_->printWarning("Detected repeated tool error from " + repeatedErrorTool + ". Breaking out.");
+            stopReason = "loop";
+            return true;
+        }
+        return false;
     };
     auto askForCorrectedCall = [&](const std::string& problem) {
         console_->printWarning("Malformed tool call: " + problem);
@@ -6945,18 +7028,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
-                appendToolResult(tc.name, toolArgs, toolResult, tc.id, !key.empty());
+                const bool repeatedErrorStopped =
+                    appendToolResult(tc.name, toolArgs, toolResult, tc.id, !key.empty());
 
-                lastToolFailed = false;
-                if (auto err = toolFailure(toolResult)) {
-                    ++errorCount;
-                    lastError = *err;
-                    executionState_ = AgentState::ERROR_RECOVERY;
-                    lastToolFailed = true;
-                    retireNote();  // it acted: the hand-back has served
-                } else {
-                    toolSucceeded(tc.name, sameCall);
-                    if (tc.name == "update_plan") modelUpdatedPlan = true;
+                if (recordToolOutcome(tc.name, sameCall, toolResult, repeatedErrorStopped)) {
+                    loopDetected = true;
+                    break;
                 }
             }
 
@@ -7275,17 +7352,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
-            appendToolResult(toolName, toolArgs, toolResult, std::nullopt, !key.empty());
+            const bool repeatedErrorStopped =
+                appendToolResult(toolName, toolArgs, toolResult, std::nullopt, !key.empty());
 
-            lastToolFailed = false;
-            if (auto err = toolFailure(toolResult)) {
-                ++errorCount;
-                lastError = *err;
-                executionState_ = AgentState::ERROR_RECOVERY;
-                lastToolFailed = true;
-                retireNote();  // it acted: the hand-back has served
-            } else {
-                toolSucceeded(toolName, sameCall);
+            if (recordToolOutcome(toolName, sameCall, toolResult, repeatedErrorStopped)) {
+                break;
             }
 
             if (parsed.droppedToolCalls > 0) {
@@ -7420,20 +7491,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Out of steps, stopped in a loop, or no reply: one tool-free call for an honest wrap-up.
     if (finalAnswer.empty() && !stopRequested()) {
         if (stopReason.empty()) stopReason = "cap";
-        const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
-                          : stopReason == "time"  ? "[Time limit nearly reached]"
-                          : stopReason == "empty" ? "[Stopped: empty replies]"
-                          : connectionLost        ? "[Stopped: the connection to the model was lost]"
-                          : stopReason == "error" ? "[Stopped: your last reply could not be used]"
-                          : stopReason == "tool_call_format" ? "[Stopped: your tool calls could not be read]"
-                                                  : "[Step limit reached]";
-        console_->printWarning(std::string(why) + " Asking for a closing answer.");
+        const std::string whyLog =
+            stopReason == "loop"
+                ? (repeatedErrorTool.empty() ? std::string("[Stopped: repeated tool calls]")
+                                             : std::string("[Stopped: repeated tool error]"))
+            : stopReason == "time"             ? std::string("[Time limit nearly reached]")
+            : stopReason == "empty"            ? std::string("[Stopped: empty replies]")
+            : connectionLost                   ? std::string("[Stopped: the connection to the model was lost]")
+            : stopReason == "error"            ? std::string("[Stopped: your last reply could not be used]")
+            : stopReason == "tool_call_format" ? std::string("[Stopped: your tool calls could not be read]")
+                                               : std::string("[Step limit reached]");
+        const std::string why =
+            stopReason == "loop" && !repeatedErrorTool.empty()
+                ? "[Stopped: repeated tool error — " + repeatedErrorTool + " kept failing with the same error" +
+                      (repeatedErrorSummary.empty() ? "" : ": " + repeatedErrorSummary) + "]"
+                : whyLog;
+        console_->printWarning(whyLog + " Asking for a closing answer.");
         if (cfg.stepBudgetNotices) {
             retireNote();
             Message closing;
             closing.role = MessageRole::USER;
             closing.content =
-                std::string(why) +
+                why +
                 " You cannot call any more tools for this request. In plain text, give your "
                 "final answer: what you completed, the results so far, and what is still "
                 "unfinished. Do not claim work you did not do.";
@@ -7536,8 +7615,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (checkedAnswerStands) keepCheckedAnswer();
         if (finalAnswer.empty() && serverStopped && !cfg.headless) cutReply(nullptr);
         if (finalAnswer.empty()) {
+            const auto repeatedErrorFinal = [&] {
+                failureLog = "Task stopped before it was finished: " + repeatedErrorTool +
+                             " kept failing with the same error";
+                std::string msg = failureLog;
+                if (!repeatedErrorSummary.empty()) msg += ": " + repeatedErrorSummary;
+                if (!msg.empty() && msg.back() != '.') msg += '.';
+                return msg;
+            };
             finalAnswer = stopReason == "loop"
-                              ? "Task stopped before it was finished: the model kept repeating the same tool call."
+                              ? (repeatedErrorTool.empty()
+                                     ? std::string("Task stopped before it was finished: the model kept repeating the same tool call.")
+                                     : repeatedErrorFinal())
                           : stopReason == "tool_call_format"
                               ? malformedReport
                           : stopReason == "error"
