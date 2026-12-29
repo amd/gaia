@@ -10629,6 +10629,10 @@ Do NOT wrap conversational replies in JSON.
         With thin schemas the model has parameter names but not how to fill
         them in, so the first invalid call to a tool each turn carries its
         ``[Tool docs: ...]`` block under ``tool_docs``.
+
+        This is internal to the agent runtime and is not a stable surface for
+        embedding applications; integrators should use the sidecar contract
+        (``docs/reference/stability.mdx``) and ``docs/guides/embed.mdx`` instead.
         """
         result = self._dispatch_tool(tool_name, tool_args)
         if (
@@ -14904,6 +14908,10 @@ Do NOT wrap conversational replies in JSON.
 
         Returns:
             Dict containing the final result and operation details
+
+        This is internal to the agent runtime and is not a stable surface for
+        embedding applications; integrators should use the sidecar contract
+        (``docs/reference/stability.mdx``) and ``docs/guides/embed.mdx`` instead.
         """
         ns_id = self._namespaced_agent_id()
         # getattr: hosts built with __new__ reach process_query without __init__.
