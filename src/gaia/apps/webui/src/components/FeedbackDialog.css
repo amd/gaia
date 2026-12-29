@@ -280,12 +280,19 @@
     object-fit: cover;
 }
 
+/* The row places short names beside the thumbnail. The name itself decides which end fades. */
 .feedback-file-name {
+    display: flex;
     flex: 1;
     min-inline-size: 0;
+}
+
+.feedback-file-name > bdi {
+    min-inline-size: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 
 .feedback-large {

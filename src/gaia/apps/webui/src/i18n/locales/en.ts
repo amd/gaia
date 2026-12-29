@@ -6261,7 +6261,7 @@ export const enMessages = {
     'feedback.files.adding': 'Adding…',
     'feedback.files.enlarge': 'Show {name} larger',
     'feedback.files.remove': 'Remove {name}',
-    'feedback.files.asIs': 'Files are sent exactly as they are. GAIA can’t take names, keys or private details out of them, so check them first.',
+    'feedback.files.asIs': 'Check your files and screenshots before sending. GAIA can’t remove names, keys or private details from them.',
     'feedback.files.tooMany': 'A report takes up to {count} files, so {name} wasn’t added.',
     'feedback.files.tooBig': '{name} is too big. A file can be up to {size}, and all of them together {total}.',
     'feedback.files.type': '{name} can’t be added. Use a PNG, JPEG or WebP image, or a PDF, Word, PowerPoint, Excel, text, Markdown, log or CSV file.',

@@ -438,7 +438,7 @@ export function FeedbackDialog() {
                                             <img src={f.url} alt="" />
                                         </button>
                                     ) : <FileText size={20} aria-hidden="true" />}
-                                    <bdi className="feedback-file-name">{f.name}</bdi>
+                                    <span className="feedback-file-name"><bdi>{f.name}</bdi></span>
                                     <bdi dir="ltr" className="feedback-quiet">{formatSize(f.size)}</bdi>
                                     <button type="button" className="feedback-x" onClick={() => detach(f.id)} disabled={sending} aria-label={t('feedback.files.remove', { name: f.name })}>
                                         <X size={14} aria-hidden="true" />

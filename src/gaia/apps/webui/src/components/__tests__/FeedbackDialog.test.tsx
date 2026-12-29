@@ -254,7 +254,7 @@ describe('FeedbackDialog', () => {
             expect(screen.getByText('app.log')).toBeInTheDocument();
             // Redrawn as a JPEG, and named for what it now is.
             expect(screen.getByText('photo.jpg')).toBeInTheDocument();
-            expect(screen.getByText(/Files are sent exactly as they are/)).toBeInTheDocument();
+            expect(screen.getByText(/Check your files and screenshots before sending/)).toBeInTheDocument();
             await press('Send');
             expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null, [
                 { name: 'app.log', data: btoa('hello') },

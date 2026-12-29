@@ -7000,7 +7000,8 @@ for (const locale of ['ar', 'en']) {
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
         await openSection(dialog, 'privacy');
-        const toggle = page.getByRole('switch');
+        const toggle = page.locator('[data-settings-target="local-only"]');
+        await expect(toggle).toHaveRole('switch');
         await expect(toggle).not.toBeChecked();
         // Drawn as a slider like every other Settings switch, not the bare word "Off" (#7404).
         const track = page.locator('.toggle-switch', { has: toggle }).locator('.toggle-track');
@@ -7028,7 +7029,7 @@ for (const locale of ['ar', 'en']) {
         }));
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await openSection(page.getByRole('dialog'), 'privacy');
-        await page.locator('.toggle-switch .toggle-track').first().click();
+        await page.locator('[data-settings-target="local-only"] + .toggle-track').click();
         const notice = page.locator('.settings-error[role="alert"]');
         await expect(notice).toBeVisible();
         await expect(notice).not.toContainText('HTTPConnectionPool');
@@ -7051,7 +7052,7 @@ for (const locale of ['ar', 'en']) {
         }));
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await openSection(page.getByRole('dialog'), 'privacy');
-        await page.locator('.toggle-switch .toggle-track').first().click();
+        await page.locator('[data-settings-target="local-only"] + .toggle-track').click();
         const notice = page.locator('.settings-error[role="alert"]');
         await expect(notice).toBeVisible();
         await expect(notice).not.toContainText('not reachable');
@@ -14426,6 +14427,10 @@ for (const locale of ['ar', 'en']) {
             ]);
             await expect(dialog.locator('.feedback-file')).toHaveCount(4);
             await expect(dialog.getByRole('alert')).toContainText('fifth.txt');
+            // File names follow their own script, even when the surrounding row reads the other way.
+            const names = dialog.locator('.feedback-file-name bdi');
+            await expect(names.first()).toHaveCSS('direction', 'ltr');
+            await expect(names.last()).toHaveCSS('direction', 'rtl');
             await shot(page, `feedback-${locale}-${theme}-files`);
             expect(await audit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);

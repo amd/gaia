@@ -6255,7 +6255,7 @@ const messages: Messages = {
     'feedback.files.adding': 'جارٍ الإضافة…',
     'feedback.files.enlarge': 'عرض {name} بحجم أكبر',
     'feedback.files.remove': 'إزالة {name}',
-    'feedback.files.asIs': 'تُرسل الملفات كما هي تمامًا. لا يستطيع GAIA إزالة الأسماء أو المفاتيح أو التفاصيل الخاصة منها، فراجعها أولًا.',
+    'feedback.files.asIs': 'راجع ملفاتك ولقطات الشاشة قبل إرسالها. لا يستطيع GAIA إزالة الأسماء أو المفاتيح أو التفاصيل الخاصة منها.',
     'feedback.files.tooMany': 'الحد الأقصى {count} ملفات، لذا لم يُضف {name}.',
     'feedback.files.tooBig': '{name} كبير جدًا. الحد الأقصى للملف {size}، ولجميع الملفات معًا {total}.',
     'feedback.files.type': 'لا يمكن إضافة {name}. استخدم صورة PNG أو JPEG أو WebP، أو ملف PDF أو Word أو PowerPoint أو Excel أو نص أو Markdown أو سجل أو CSV.',
