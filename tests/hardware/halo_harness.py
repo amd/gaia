@@ -91,6 +91,33 @@ def gb(n_bytes: float) -> str:
     return f"{n_bytes / 1e9:.2f} GB"
 
 
+def asks_to_write(prompt: dict, target: Path, content: str) -> bool:
+    """Approve exactly one file and its contents as shown on the Agent UI card."""
+    args = prompt.get("args")
+    if not isinstance(args, dict) or prompt.get("args_truncated"):
+        return False
+    folder = args.get("working_directory") or target.parent
+    if prompt.get("tool") == "write_file":
+        path, text = args.get("file_path"), args.get("content")
+    elif prompt.get("tool") == "write_files":
+        files = args.get("files")
+        if (
+            not isinstance(files, list)
+            or len(files) != 1
+            or not isinstance(files[0], dict)
+        ):
+            return False
+        folder = args.get("folder") or folder
+        path, text = files[0].get("path"), files[0].get("content")
+    else:
+        return False
+    return (
+        isinstance(path, str)
+        and text == content
+        and (Path(folder) / path).resolve() == target.resolve()
+    )
+
+
 def asks_to_touch(prompt: dict, target: Path) -> bool:
     """Match the requested touch. A preliminary ls can name the same file."""
     if prompt.get("tool") != "run_shell_command":

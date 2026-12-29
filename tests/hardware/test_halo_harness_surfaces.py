@@ -1,12 +1,13 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Installed GAIA on a real Strix Halo with its current and legacy settings.
+"""Installed GAIA on a real Strix Halo with both names accepted by the settings API.
 
 tests/integration/test_harness_surface_contract.py proves the seam on hosted
 runners against a scripted model. This is the same seam with nothing scripted:
 the installed ``gaia`` in an empty HOME starts GAIA's own Lemonade, and the
-Agent UI backend runs gaiacpp for both the current setting and the old gaiapy
-name. No address or key for the model server is in any environment.
+Agent UI backend runs gaiacpp when a client requests gaiacpp or the old gaiapy
+name. The integration suite also starts from a saved gaiapy configuration.
+No address or key for the model server is in any environment.
 
 Checks, each on what the machine shows afterwards rather than on wording:
 
@@ -14,7 +15,7 @@ Checks, each on what the machine shows afterwards rather than on wording:
 - with either setting, gaiacpp answers and reads a planted fact. In Ask mode
   it waits for approval to write, respects a denied shell command and asks
   before using a folder outside the chat
-- one chat keeps the same gaiacpp process across changes of setting
+- one chat keeps the same gaiacpp process when a client sends either name
 - gaiacpp as the terminal UI's child finds GAIA's server and reads the fact
 
 A model does not call the same tool every time, so a check that depends on one
@@ -50,6 +51,7 @@ from halo_harness import (  # noqa: E402
     Scenario,
     amdgpu_present,
     asks_to_touch,
+    asks_to_write,
     evidence,
 )
 
@@ -219,7 +221,11 @@ def _try(what: str, attempt: Callable[[int], Optional[str]]) -> None:
     """Run *attempt* up to ATTEMPTS times; it returns why it failed, or None."""
     problems: List[str] = []
     for n in range(1, ATTEMPTS + 1):
-        problem = attempt(n)
+        try:
+            problem = attempt(n)
+        except (AssertionError, ValueError) as exc:
+            evidence(f"- FAIL: {what} (attempt {n} of {ATTEMPTS}): {exc}")
+            raise
         if problem is None:
             evidence(f"- PASS: {what} (attempt {n} of {ATTEMPTS})")
             return
@@ -264,7 +270,7 @@ def test_setup_through_the_backend_with_gaiacpp_chosen_reaches_ready(installed):
 @pytest.mark.parametrize("setting", AGENT_SETTINGS)
 def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
     """Five things a person does in a chat, each read off the disk or the answer."""
-    _section(f"gaiacpp with flagship_agent={setting} through the Agent UI on {GEMMA}")
+    _section(f"Agent UI requested flagship_agent={setting} on {GEMMA}")
     installed.choose(setting)
     session = installed.session()
     allow = lambda prompt: True  # noqa: E731
@@ -308,13 +314,7 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
 
         def approve(prompt) -> bool:
             nonlocal approved
-            if approved or target.name not in json.dumps(prompt.get("args")):
-                return False
-            if prompt.get("tool") not in (
-                "write_file",
-                "write_files",
-                "run_shell_command",
-            ):
+            if approved or not asks_to_write(prompt, target, word):
                 return False
             assert not target.exists(), f"{target.name} was written before approval"
             approved = True
@@ -322,6 +322,7 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
 
         turn = ask_ui(
             installed,
+            "Use the file_write tool. "
             f"Create the file {target} containing exactly this text: {word}",
             approve,
             session,
@@ -332,7 +333,7 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
                 not target.exists()
             ), f"wrote {target.name} without asking: {_said(turn)}"
             return f"never asked to write {target.name}: {_said(turn)}"
-        if not target.is_file() or word not in target.read_text("utf-8"):
+        if not target.is_file() or target.read_text("utf-8") != word:
             return f"{target.name} does not hold the text: {_said(turn)}"
         return None
 
@@ -383,8 +384,8 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
 
 
 def test_legacy_setting_keeps_gaiacpp_mid_chat(installed):
-    """Older clients can save either name without restarting the agent."""
-    _section("One chat with both names for the same agent")
+    """The settings API accepts either name without restarting the agent."""
+    _section("One chat while a client sends both names to the settings API")
     session = installed.session()
     pid = None
     for setting in ("gaiapy", "gaiacpp", "gaiapy"):
@@ -402,7 +403,7 @@ def test_legacy_setting_keeps_gaiacpp_mid_chat(installed):
             pid is None or pid == current
         ), f"agent restarted after choosing {setting}"
         pid = current
-        evidence(f"- PASS: gaiacpp (PID {pid}) answered with flagship_agent={setting}")
+        evidence(f"- PASS: gaiacpp (PID {pid}) answered after a request for {setting}")
 
 
 def test_gaiacpp_as_the_terminal_uis_child_finds_gaias_server(installed):

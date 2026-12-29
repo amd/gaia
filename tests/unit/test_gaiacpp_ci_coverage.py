@@ -726,6 +726,30 @@ def test_the_hardware_lane_runs_gaiacpp_with_both_settings_on_a_real_model():
 
 
 @pytest.mark.parametrize(
+    "tool, args, expected",
+    [
+        ("write_file", {"file_path": "./note.txt", "content": "abc"}, True),
+        ("write_file", {"file_path": "note.txt"}, False),
+        ("write_file", {"file_path": "note.txt", "content": "abc!"}, False),
+        ("write_file", {"file_path": "note.txt.bak", "content": "abc"}, False),
+        ("write_file", {"file_path": "../note.txt", "content": "abc"}, False),
+        ("run_shell_command", {"command": "touch note.txt"}, False),
+        ("run_shell_command", {"command": "echo abc note.txt"}, False),
+        ("write_files", {"files": [{"path": "note.txt", "content": "abc"}]}, True),
+        ("write_files", {"files": [{"path": "note.txt", "content": "abc"}] * 2}, False),
+    ],
+)
+def test_hardware_lane_approves_only_the_requested_write(
+    tmp_path, tool, args, expected
+):
+    from tests.hardware.halo_harness import asks_to_write
+
+    target = tmp_path / "chat" / "note.txt"
+    prompt = {"tool": tool, "args": {"working_directory": str(target.parent), **args}}
+    assert asks_to_write(prompt, target, "abc") is expected
+
+
+@pytest.mark.parametrize(
     "command, folder, expected",
     [
         ("touch denied.txt", "chat", True),
