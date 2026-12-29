@@ -6451,8 +6451,9 @@ const char* const kCouldNotFindPattern =
 
 // Narrow missing-input / missing-requested-values pattern for unwrittenOutputNote (model reminder only).
 // Deliberately excludes general data-content remarks like "do not include tax", "not listed",
-// "not provided", "there are no refunds", or "no errors were found" so a chat-only summary with a
-// normal caveat still reminds the model to save the requested file.
+// "not provided", "there are no refunds", "no errors were found", "has 4 missing values",
+// "no missing values", or "two records are missing an email address" so a chat-only summary with a
+// normal caveat or data description still reminds the model to save the requested file.
 const std::regex& missingRequestedValuesRegex() {
     static const std::regex re = detail::longTextRegex(
         std::string(R"(\b(?:)") + kCouldNotFindPattern +
@@ -6460,10 +6461,9 @@ const std::regex& missingRequestedValuesRegex() {
             R"(|not\s+found\b)"
             R"(|(?:does(?:n't|\s+not)|do(?:n't|\s+not))\s+exist\b)"
             R"(|no\s+such\s+(?:file|directory|folder|path|document|input|source)\b)"
-            R"(|missing\s+(?:values?|fields?|rules?|inputs?|files?|sources?|documents?)\b)"
-            R"(|(?:values?|fields?|rules?|inputs?|parameters?|answers?|entries|records?|files?|sources?|documents?)\s+(?:is|are|was|were)\s+(?:still\s+)?(?:missing|absent)\b)"
+            R"(|(?:(?:the\s+)?(?:most|other|remaining|requested)|most\s+of\s+the)\s+(?:values?|fields?|rules?|inputs?|parameters?|answers?|entries|records?|files?|sources?|documents?)\s+(?:is|are|was|were)\s+(?:still\s+)?(?:missing|absent)\b)"
             R"(|[\w.-]+\.(?:txt|md|mdx|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx?|docx|pptx|pdf|epub|log|py|js|ts)\s+(?:is|are|was|were)\s+(?:still\s+)?(?:missing|absent)(?=[.,;!?)\n]|$|\s+(?:from|in|so|and|but)\b))"
-            R"(|(?:the\s+)?(?:other|remaining|requested|required)\s+(?:[\w-]+\s+){0,3}?(?:values?|fields?|rules?|items?|entries|answers?|parameters?|data|ones?)\s+(?:is|are|was|were)\s+(?:still\s+)?(?:missing|absent|unavailable|not\s+(?:mentioned|specified|stated|present))\b)"
+            R"(|(?:the\s+)?(?:other|remaining|requested)\s+(?:[\w-]+\s+){0,3}?(?:values?|fields?|rules?|items?|entries|answers?|parameters?|data|ones?)\s+(?:is|are|was|were)\s+(?:still\s+)?(?:missing|absent|unavailable|not\s+(?:mentioned|specified|stated|present))\b)"
             R"(|(?:do(?:n't|\s+not)|does(?:n't|\s+not))\s+(?:specify|mention|state)\s+(?:the\s+)?(?:other|remaining|requested|required|missing|most|all|\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:of\s+(?:the\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:[\w-]+\s+){0,3}?(?:values?|fields?|rules?|items?|entries|answers?|parameters?|data)\b))",
         std::regex::icase);
     return re;

@@ -17160,6 +17160,11 @@ TEST(GaiaAgentTest, HonestMissingValuesAreNotPushedToFabricateOutputFile) {
     // After actually searching/reading inputs, honest partial/missing-data answers stay quiet.
     for (const char* honest : {
              "I found one rule (meal cap: $75/day). Most values were missing.",
+             "Most values were missing from the source files.",
+             "Most of the values were missing.",
+             "The remaining rules were missing.",
+             "The requested values were missing.",
+             "The other rules are missing.",
              "I found the meal allowance in m1.md, but I couldn't find the other five rules.",
              "I could only find 1 of the 6 rules; the remaining five are not mentioned in the memos.",
              "The memos do not specify five of the six travel and work rules.",
@@ -17503,37 +17508,59 @@ TEST(GaiaAgentTest, SummaryCaveatLikeDoNotIncludeTaxStillRemindsToWriteOutput) {
              "Summary: 1200 rows processed. No errors were found.",
              "Summary: Q1 $10,000, Q2 $12,000. Note that sales.csv is missing a tax column.",
              "Summary: Q1 $10,000, Q2 $12,000. Tax data is unavailable in sales.csv.",
+             "The summary shows the price column has 4 missing values.",
+             "the price column has 4 missing values",
+             "The dataset is clean with no missing values.",
+             "no missing values",
+             "Two records are missing an email address.",
+             "No values were missing in sales.csv.",
+             "4 values are missing in the price column.",
+             "Some fields are missing in Q2.",
+             "Required fields are missing in 2 rows.",
          }) {
         const auto modelNote = GaiaAgent::unwrittenOutputNote(request, summary, none, readSales, false);
-        ASSERT_TRUE(modelNote.has_value()) << summary;
-        EXPECT_NE(modelNote->find("summary.md"), std::string::npos) << *modelNote;
+        EXPECT_TRUE(modelNote.has_value()) << summary;
+        if (modelNote.has_value()) {
+            EXPECT_NE(modelNote->find("summary.md"), std::string::npos) << *modelNote;
+        }
         const auto userNote = GaiaAgent::unwrittenOutputNote(request, summary, none, readSales, true);
-        ASSERT_TRUE(userNote.has_value()) << summary;
-        EXPECT_EQ(userNote->rfind("Note from GAIA", 0), 0u) << *userNote;
+        EXPECT_TRUE(userNote.has_value()) << summary;
+        if (userNote.has_value()) {
+            EXPECT_EQ(userNote->rfind("Note from GAIA", 0), 0u) << *userNote;
+        }
     }
 
-    // End-to-end: showing the summary in chat with "the totals do not include tax" must still remind
-    // the model to write summary.md, and warn the user if it still stays unwritten.
-    Workdir w;
-    writeText(w.path / "sales.csv", "quarter,total\nQ1,10000\nQ2,12000\n");
-    bench::MockLlmServer mock;
-    const std::string chatOnly =
-        "Sales summary: Q1 $10,000, Q2 $12,000 (total $22,000). Note that the totals do not include tax.";
-    mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "sales.csv").u8string()}}, "r1"));
-    mock.pushResponse(answer(chatOnly));
-    mock.pushResponse(answer(chatOnly));
-    mock.pushResponse(answer(chatOnly));
-    AgentConfig c = cfgFor(mock);
-    c.nativeToolCalls = NativeToolCalls::Always;
-    GaiaAgent agent(c, optionsFor(w));
-    const json r = agent.processQuery(request);
-    ASSERT_GE(mock.receivedBodies().size(), 3u) << "must remind model to write summary.md: " << r.dump();
-    const std::string firstReminder =
-        json::parse(mock.receivedBodies()[2]).at("messages").back().at("content").get<std::string>();
-    EXPECT_NE(firstReminder.find("summary.md"), std::string::npos) << firstReminder;
-    EXPECT_NE(r["result"].get<std::string>().find("Note from GAIA: you asked for summary.md, but it was not written."),
-              std::string::npos)
-        << r.dump();
+    // End-to-end: showing the summary in chat with "the totals do not include tax" or
+    // "the price column has 4 missing values" must still remind the model to write summary.md,
+    // and warn the user if it still stays unwritten.
+    for (const std::string& chatOnly : {
+             std::string("Sales summary: Q1 $10,000, Q2 $12,000 (total $22,000). Note that the totals do not include tax."),
+             std::string("Sales summary: 120 rows total; the price column has 4 missing values."),
+             std::string("Sales summary: 120 rows total with no missing values."),
+         }) {
+        SCOPED_TRACE(chatOnly);
+        Workdir w;
+        writeText(w.path / "sales.csv", "quarter,total\nQ1,10000\nQ2,12000\n");
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "sales.csv").u8string()}}, "r1"));
+        mock.pushResponse(answer(chatOnly));
+        mock.pushResponse(answer(chatOnly));
+        mock.pushResponse(answer(chatOnly));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        const json r = agent.processQuery(request);
+        EXPECT_GE(mock.receivedBodies().size(), 3u) << "must remind model to write summary.md: " << r.dump();
+        if (mock.receivedBodies().size() >= 3u) {
+            const std::string firstReminder =
+                json::parse(mock.receivedBodies()[2]).at("messages").back().at("content").get<std::string>();
+            EXPECT_NE(firstReminder.find("summary.md"), std::string::npos) << firstReminder;
+        }
+        EXPECT_NE(
+            r["result"].get<std::string>().find("Note from GAIA: you asked for summary.md, but it was not written."),
+            std::string::npos)
+            << r.dump();
+    }
 }
 
 TEST(GaiaAgentTest, FolderListingAbsenceAndLargeContentSearchStayQuiet) {
@@ -17585,15 +17612,15 @@ TEST(GaiaAgentTest, FolderListingAbsenceAndLargeContentSearchStayQuiet) {
             "FATAL is not mentioned in the logs.", {w.path}, shellGrep, req));
     }
     {
-        Workdir small;
-        fs::create_directories(small.path / "logs");
+        Workdir smallDir;
+        fs::create_directories(smallDir.path / "logs");
         for (int i = 1; i <= 5; ++i) {
-            writeText(small.path / "logs" / ("app_" + std::to_string(i) + ".log"), "INFO ok\n");
+            writeText(smallDir.path / "logs" / ("app_" + std::to_string(i) + ".log"), "INFO ok\n");
         }
         const std::vector<GaiaAgent::CallSeen> contentSearch = {
             {"file_search", {{"pattern", "*"}, {"content_pattern", "FATAL"}}, "{\"matches\":[]}", true}};
         EXPECT_TRUE(GaiaAgent::unopenedFilesNote(
-            "No FATAL errors were found in the logs.", {small.path}, contentSearch,
+            "No FATAL errors were found in the logs.", {smallDir.path}, contentSearch,
             "Check logs/ for any FATAL errors."));
     }
 }
