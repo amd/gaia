@@ -5,7 +5,7 @@ Fronts the **amd-gaia.ai apex** and splits traffic between three origins:
 | Path            | Origin                                             | Why |
 |-----------------|----------------------------------------------------|-----|
 | `/docs`, `/docs/*` | Mintlify (the zone origin)                       | Keeps the existing docs live, unchanged. |
-| `/install.sh`   | GitHub raw, at the tag in `INSTALL_SCRIPT_REF`     | The install one-liner runs a tagged script, never a moving `main` (#3547). |
+| `/install.sh`, `/install.ps1` | GitHub raw, at the tag in `INSTALL_SCRIPT_REF` | The install one-liners run tagged scripts, never a moving `main` (#3547). |
 | everything else | Railway Astro site (`website/`)                    | Landing (`/`), Agent Hub (`/hub`, `/hub/<id>`), assets (`/_astro/*`). |
 
 ## How the `/docs` carve-out stays loop-free
@@ -46,7 +46,7 @@ command, so route removal is a dashboard/API action.)
 `WEBSITE_ORIGIN` (the Railway public hostname) lives in the `[vars]` block of
 `wrangler.toml`. If the Railway service URL changes, update it there and redeploy —
 no code change. `INSTALL_SCRIPT_REF` (the release tag served at `/install.sh`)
-lives in the same block — see [The `/install.sh` one-liner](#the-installsh-one-liner).
+lives in the same block — see [The install one-liners](#the-install-one-liners).
 
 It must be a **bare hostname** (`website-production-82ab.up.railway.app`) — no
 scheme, port or path. `url.hostname = …` silently ignores anything else, so a
@@ -57,32 +57,39 @@ shape rather than falling back to a guess. It does **not** throw — a thrown Wo
 renders Cloudflare's generic "Error 1101" page, which names neither this Worker nor
 the cause.
 
-## The `/install.sh` one-liner
+## The install one-liners
 
-`curl -fsSL https://amd-gaia.ai/install.sh | sh` runs whatever this route serves.
-The Worker fetches `installer/scripts/install.sh` from
+`curl -fsSL https://amd-gaia.ai/install.sh | sh` and the PowerShell
+`irm https://amd-gaia.ai/install.ps1 | iex` run whatever these routes serve.
+The Worker fetches `installer/scripts/install.sh` and
+`installer/scripts/install.ps1` from
 `https://raw.githubusercontent.com/amd/gaia/<INSTALL_SCRIPT_REF>/…`, so the
-script users run is pinned to a **release tag**, not to `main`: a merge cannot
-change the installer under existing users between releases, and a bad script can
+scripts users run are pinned to a **release tag**, not to `main`: a merge cannot
+change the installers under existing users between releases, and a bad script can
 be rolled back by repointing the tag (#3547). `INSTALL_SCRIPT_REF` lives in
 `[vars]` in `wrangler.toml` (currently `v0.28.2`); **bump it when cutting a
-release** and redeploy. A missing or malformed value is a 502 naming the var,
-never a guess. Responses reuse the router's cache policy (2xx `max-age=60`, so a
-new tag propagates within a minute; errors `no-store`) and are not stored in the
-Cache API — the public URL stays `/install.sh` across tag bumps. Only GET/HEAD
-are served (405 otherwise).
+release** and redeploy (see the release skill's Phase 6). A missing or malformed
+value is a 502 naming the var, never a guess. Responses reuse the router's cache
+policy (2xx `max-age=60`, so a new tag propagates within a minute; errors
+`no-store`) and are not stored in the Cache API — the public URLs stay put across
+tag bumps. Only GET/HEAD are served (405 otherwise), and visitor cookies are not
+forwarded to GitHub.
 
-### Zone rule to remove when deploying this
+### Zone rule to remove after deploying this
 
-Before this route existed, a **Cloudflare zone redirect rule** on `amd-gaia.ai`
-sent `/install.sh` to
-`https://raw.githubusercontent.com/amd/gaia/main/installer/scripts/install.sh`.
+Before these routes existed, a **Cloudflare zone redirect rule** on `amd-gaia.ai`
+sent `/install.sh` and `/install.ps1` to
+`https://raw.githubusercontent.com/amd/gaia/main/installer/scripts/…`.
 That rule lives in the dashboard, not in this repo: it had no tag pinning, was
-invisible to code review, and 404'd once (#778). This Worker route replaces it.
-When deploying, **remove or retarget that zone redirect rule** (dashboard →
-Rules → Redirect Rules) so `/install.sh` reaches this Worker, then
-`npx wrangler deploy`. Until the rule is removed it keeps winning and the old
-redirect to `main` stays live.
+invisible to code review, and 404'd once (#778). These Worker routes replace it.
+
+**Deploy in this order to avoid an install outage:**
+
+1. `npx wrangler deploy` and verify both `/install.sh` and `/install.ps1` serve
+   the pinned scripts.
+2. Only then **remove or retarget the zone redirect rule** (dashboard → Rules →
+   Redirect Rules) so both paths reach this Worker. Until the rule is removed it
+   keeps winning and the old redirect to `main` stays live.
 
 ## When an origin is down
 

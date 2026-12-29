@@ -27,8 +27,13 @@ const HTML_CACHE_TTL = 60;
 
 // The install one-liner is served from a tag-pinned GitHub raw URL, never from
 // a moving branch (#3547). INSTALL_SCRIPT_REF names the tag in wrangler.toml.
-const INSTALL_SCRIPT_PATH = "/install.sh";
-const INSTALL_SCRIPT_FILE = "installer/scripts/install.sh";
+// Both install one-liners are served from tag-pinned GitHub raw URLs, never
+// from a moving branch (#3547). INSTALL_SCRIPT_REF names the tag in
+// wrangler.toml; each public path maps to the script in that tag.
+const INSTALL_SCRIPTS = {
+  "/install.sh": "installer/scripts/install.sh",
+  "/install.ps1": "installer/scripts/install.ps1",
+};
 
 function isDocs(pathname) {
   return pathname === "/docs" || pathname.startsWith("/docs/");
@@ -107,10 +112,21 @@ function upstreamError(label, origin, detail, hint) {
   );
 }
 
-async function proxy(target, request, { label, origin, hint }) {
+async function proxy(target, request, { label, origin, hint, stripHeaders = [] }) {
+  let upstreamRequest = new Request(target, request);
+  if (stripHeaders.length) {
+    // Only bodyless (GET/HEAD) callers pass stripHeaders, so no body needs
+    // preserving when the request is rebuilt without those headers.
+    const headers = new Headers(upstreamRequest.headers);
+    for (const name of stripHeaders) headers.delete(name);
+    upstreamRequest = new Request(target, {
+      method: upstreamRequest.method,
+      headers,
+    });
+  }
   let response;
   try {
-    response = await fetch(new Request(target, request));
+    response = await fetch(upstreamRequest);
   } catch (err) {
     return upstreamError(label, origin, err, hint);
   }
@@ -196,14 +212,16 @@ function resolveInstallScriptRef(env) {
   return { ref };
 }
 
-// /install.sh: the script every `curl ... | sh` one-liner runs. Serve the copy
-// at the configured release tag so a merge to main can never change what
-// users install between releases (#3547). Not cached in the Cache API: the
-// public URL stays /install.sh when the tag is bumped, and cacheControlFor
-// gives 2xx a 60 s policy so a new tag propagates quickly; errors are no-store.
-async function serveInstallScript(request, env) {
+// The install one-liners: the scripts every `curl ... | sh` and PowerShell
+// one-liner runs. Serve each copy at the configured release tag so a merge to
+// main can never change what users install between releases (#3547). Not
+// cached in the Cache API: the public URLs stay put when the tag is bumped,
+// and cacheControlFor gives 2xx a 60 s policy so a new tag propagates
+// quickly; errors are no-store. Visitor cookies are never forwarded to
+// GitHub.
+async function serveInstallScript(request, env, scriptFile, publicPath) {
   if (request.method !== "GET" && request.method !== "HEAD") {
-    return new Response("website-router: /install.sh serves GET and HEAD only.\n", {
+    return new Response(`website-router: ${publicPath} serves GET and HEAD only.\n`, {
       status: 405,
       headers: {
         "content-type": "text/plain; charset=utf-8",
@@ -215,17 +233,18 @@ async function serveInstallScript(request, env) {
   const { ref, error } = resolveInstallScriptRef(env);
   if (error) return error;
   const response = await proxy(
-    `https://raw.githubusercontent.com/amd/gaia/${ref}/${INSTALL_SCRIPT_FILE}`,
+    `https://raw.githubusercontent.com/amd/gaia/${ref}/${scriptFile}`,
     request,
     {
       label: "GitHub raw (tagged installer)",
       origin: "raw.githubusercontent.com",
       hint:
         `Check INSTALL_SCRIPT_REF in workers/website-router/wrangler.toml: ` +
-        `tag ${ref} must contain ${INSTALL_SCRIPT_FILE}.`,
+        `tag ${ref} must contain ${scriptFile}.`,
+      stripHeaders: ["cookie"],
     }
   );
-  const cacheControl = cacheControlFor(INSTALL_SCRIPT_PATH, response.status);
+  const cacheControl = cacheControlFor(publicPath, response.status);
   if (cacheControl === null) return response;
   const out = new Response(response.body, response);
   out.headers.set("cache-control", cacheControl);
@@ -253,8 +272,13 @@ export default {
     // Install one-liner: tag-pinned script from GitHub raw (#3547). Handled
     // before the Railway config, so installing never depends on the website
     // origin being configured.
-    if (url.pathname === INSTALL_SCRIPT_PATH) {
-      return serveInstallScript(request, env);
+    if (Object.hasOwn(INSTALL_SCRIPTS, url.pathname)) {
+      return serveInstallScript(
+        request,
+        env,
+        INSTALL_SCRIPTS[url.pathname],
+        url.pathname
+      );
     }
 
     const { origin: websiteOrigin, error: configFailure } =

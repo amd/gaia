@@ -82,10 +82,10 @@ pinning one fails before anything installs.
 Any other value fails before anything installs.
 
 ```bash
-curl -fsSL https://amd-gaia.ai/install.sh | GAIA_RELEASE_TAG=v0.25.1-rc2 sh
+curl -fsSL https://raw.githubusercontent.com/amd/gaia/v0.25.1-rc2/installer/scripts/install.sh | GAIA_RELEASE_TAG=v0.25.1-rc2 sh
 ```
 ```powershell
-$env:GAIA_RELEASE_TAG = "v0.25.1-rc2"; irm https://amd-gaia.ai/install.ps1 | iex
+$env:GAIA_RELEASE_TAG = "v0.25.1-rc2"; irm https://raw.githubusercontent.com/amd/gaia/v0.25.1-rc2/installer/scripts/install.ps1 | iex
 Remove-Item Env:GAIA_RELEASE_TAG   # or the next run pins it too
 ```
 

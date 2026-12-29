@@ -430,4 +430,33 @@ describe("Install one-liner (/install.sh)", () => {
       `https://raw.githubusercontent.com/amd/gaia/${REF}/installer/scripts/install.sh`
     );
   });
+
+  it("serves the PowerShell one-liner from the same pinned tag", async () => {
+    const c = ctx();
+    const res = await router.fetch(
+      new Request("https://amd-gaia.ai/install.ps1"),
+      INSTALL_ENV,
+      c
+    );
+    await c.settle();
+    assert.equal(res.status, 200);
+    assert.equal(
+      calls[0].url,
+      `https://raw.githubusercontent.com/amd/gaia/${REF}/installer/scripts/install.ps1`
+    );
+  });
+
+  it("does not forward visitor cookies to GitHub", async () => {
+    const c = ctx();
+    const res = await router.fetch(
+      new Request("https://amd-gaia.ai/install.sh", {
+        headers: { cookie: "session=secret" },
+      }),
+      INSTALL_ENV,
+      c
+    );
+    await c.settle();
+    assert.equal(res.status, 200);
+    assert.equal(calls[0].headers.get("cookie"), null);
+  });
 });
