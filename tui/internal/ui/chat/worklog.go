@@ -64,6 +64,26 @@ func (m *ChatModel) lastNote() string {
 // tool arrives just ahead of its confirmation, so that step is the open one;
 // when there is none, the confirmation gets a row of its own.
 func (m *ChatModel) awaitApproval(action string) {
+	// A server question arrives during the tool call, with its own action
+	// name and no parent ID. Only join it to an unambiguous open call.
+	if action == "connector_question" {
+		open := -1
+		for i, item := range m.activity {
+			if item.Kind != "tool" || item.Done {
+				continue
+			}
+			if open >= 0 {
+				open = -1
+				break
+			}
+			open = i
+		}
+		if open >= 0 && computerVerb(m.activity[open].Tool) != "" && m.activity[open].Approval == "" {
+			m.activity[open].Approval = approvalWaiting
+			m.approvalAt = open
+			return
+		}
+	}
 	for i := len(m.activity) - 1; i >= 0; i-- {
 		item := &m.activity[i]
 		if item.Kind != "tool" || item.Done {

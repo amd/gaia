@@ -120,7 +120,7 @@ ANSWER = "Hello from the fake model server. The install works."
 EMBED_DIM = 768
 DEFAULT_CTX = 65536
 VISION_ANSWER = "red"
-TRANSCRIPT = "This is a test."
+TRANSCRIPT = os.environ.get("FAKE_LEMONADE_TRANSCRIPT", "This is a test.")
 
 #: What a pull stops with, by FAKE_LEMONADE_PULL_FAIL.
 PULL_ERRORS = {

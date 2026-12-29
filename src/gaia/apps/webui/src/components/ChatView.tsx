@@ -5,7 +5,7 @@ import { Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, us
 import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
-import { toolRowText } from './AgentActivity';
+import { applyToolUpdate, startToolActivity } from './toolActivity';
 import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
@@ -15,13 +15,13 @@ import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
-import { readsAloudWhenDone } from '../utils/autoReadAloud';
+import { automaticSpeech, readsAloudWhenDone } from '../utils/autoReadAloud';
 import { useReadAloudSettings } from '../hooks/useReadAloudSettings';
 import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
 import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
-import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
+import { policyAlertNotification, showPermissionRequest } from '../utils/toolEvents';
 import * as api from '../services/api';
 import { isStarting, mayBeStarting } from '../services/statusPoll';
 import { refreshActiveRuns } from '../services/activeRuns';
@@ -37,8 +37,10 @@ import { ConnectorRetryBanner } from './ConnectorRetryBanner';
 import { answerQuestion, QuestionGoneError, resolveTypedAnswer, waitingQuestionId } from './render/NeedsInputCard';
 import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, SystemStatus } from '../types';
 
+import { DesktopDock } from './DesktopDock';
 import './ChatView.css';
 import { Composer } from './Composer';
+import { ComposerVoice } from './ComposerVoice';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
@@ -124,6 +126,7 @@ interface ChatViewProps {
 }
 
 interface SendOptions {
+    voice?: boolean;
     /** Re-subscribe to a run already in flight server-side. */
     attach?: boolean;
     /** Ask a question again: this shown message and all after it give way to the new turn, and return if it gets no answer. */
@@ -149,7 +152,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const {
         sessions, messages, setMessages, addMessage, removeMessage, removeMessagesFrom, updateSessionInList,
         isStreaming, streamingContent, setStreaming, setStreamContent, clearStreamContent,
-        agentSteps, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps,
+        agentSteps, addAgentStep, updateLastAgentStep, appendThinkingContent, clearAgentSteps,
         cards, appendCard, clearCards,
         setDocuments, setShowFileBrowser, isLoadingMessages, setLoadingMessages,
     } = useChatStore();
@@ -616,6 +619,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const fromQueue = options?.queued === true;
         // reconnect=N re-attaches a stream that went silent, replacing the dead one still marked live.
         const reconnect = reattach ? options?.reconnect ?? 0 : 0;
+        // A transcript can arrive after another request claimed this chat.
+        // Returning false keeps the words in the draft instead of the text queue.
+        const voiceBlocked = () => {
+            if (!options?.voice || reattach) return false;
+            const state = useChatStore.getState();
+            return mayBeStarting(state) || state.isLoadingMessages || state.isStreaming
+                || comparingRef.current || readingSkillsRef.current || checkingModelRef.current
+                || (!options.opening && (state.pendingPrompt?.sessionId === sessionId
+                    || !!state.messageQueues[sessionId]?.length || !!inputNowRef.current));
+        };
+        if (voiceBlocked()) return false;
         const fromComposer = !reattach && givenText === undefined;
         const typed = (fromComposer ? input : givenText ?? '').trim();
         const text = fromComposer && browserPaneApi() ? expandDesktopCommands(typed) : typed;
@@ -684,7 +698,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             // Don't double-attach if a stream is already live in this view.
             if (isStreaming && !reconnect) return false;
         } else if (!fromQueue && (text || hasAttachments) && (isInitializing || isStreaming || comparingRef.current || waiting)) {
-            if (pageRequest) return false;
+            if (pageRequest || options?.voice) return false;
             // Asked now: a queued send skips the check below, and the image would reach a turn that can't see it.
             if (hasImage && !modelKnownReady('vision') && !(await ensureModel('vision'))) return false;
             // Its own turn by default: a model handed a message mid-turn may finish without answering it.
@@ -742,6 +756,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             }
         }
 
+        if (voiceBlocked()) return false;
         if (options?.browser) {
             if (!options.browser.current()) return false;
             const resuming = resumeBrowserForSend(sessionId);
@@ -1073,43 +1088,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     return;
                 }
 
-                // Tool completion updates the last TOOL step (not just the last step,
-                // since thinking/status events may have been interleaved during execution)
-                // The call is over, so the live line must stop naming it; the model has the turn again.
-                if ((event.type === 'tool_end' || event.type === 'tool_result')
-                    && useChatStore.getState().livePhase === 'tool') {
-                    useChatStore.getState().setLiveStatus(null);
-                }
-                if (event.type === 'tool_end') {
-                    updateLastToolStep({ active: false, success: event.success !== false, liveOutput: undefined });
-                    return;
-                }
-                if (event.type === 'tool_result') {
-                    // Structured card (#2108): a non-empty render key mounts a
-                    // registered card component against event.data.
-                    if (typeof event.render === 'string' && event.render.length > 0) {
-                        appendCard({ render: event.render, data: event.data });
-                    }
-                    updateLastToolStep(toolResultUpdates(event));
-                    return;
-                }
-                // Tool args update the last TOOL step with detail
-                if (event.type === 'tool_args') {
-                    // A call with no arguments keeps its tool_start label, not "{}".
-                    const hasArgs = !!event.args && Object.keys(event.args).length > 0;
-                    const detail = event.detail || (hasArgs ? JSON.stringify(event.args) : '');
-                    updateLastToolStep({
-                        ...(detail ? { detail } : {}),
-                        ...(event.narration ? { narration: event.narration } : {}),
-                        ...(event.model_title ? { modelTitle: true } : {}),
-                    });
-                    const store = useChatStore.getState();
-                    const tool = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
-                    if (event.narration && tool?.active && store.livePhase === 'tool') {
-                        store.setLiveStatus(toolRowText(tool, getT()), 'tool');
-                    }
-                    return;
-                }
+                if (applyToolUpdate(event)) return;
 
                 // A load_skill call is already its own row; other pickups get one.
                 if (event.type === 'skill_use') {
@@ -1187,10 +1166,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     addAgentStep(step);
                     if (event.type === 'tool_start') {
                         toolOccurredRef.current = true;
-                        // The model's phase ended with the call; say a tool runs, not the model.
-                        useChatStore.getState().setLiveStatus(toolRowText(step, getT()), 'tool');
-                        // A relayed agent sends no skill_use for load_skill; the panel still re-reads.
-                        if (event.tool === 'load_skill') useChatStore.getState().addSkillStep(null);
+                        startToolActivity(step, event.tool);
                     }
                 }
             },
@@ -1273,8 +1249,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     if (!event.message_id) temporaryRepliesRef.current.add(assistantMsg);
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
-                    if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
-                        void readAloud.read(`${sessionId}:${assistantMsg.id}`, cleanToolCallContent(content));
+                    if ((options?.voice || readAloud.settings?.auto) && readAloud.settings?.available !== false && readsAloudWhenDone(assistantMsg)) {
+                        const speech = automaticSpeech(cleanToolCallContent(content), stepsSnapshot, text);
+                        void readAloud.read(`${sessionId}:${assistantMsg.id}`, speech);
                     }
                 }
 
@@ -1396,7 +1373,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     const reattach = () => {
                         reconnectTimerRef.current = null;
                         if (!mountedRef.current || isStale() || stopRequestedRef.current) return;
-                        sendMessageRef.current(undefined, { attach: true, reconnect: attempt });
+                        // Keep the request for speech formatting. attach never sends another user turn.
+                        sendMessageRef.current(text, { attach: true, reconnect: attempt, voice: options?.voice });
                     };
                     if (delay > 0) reconnectTimerRef.current = setTimeout(reattach, delay);
                     else reattach();
@@ -1446,10 +1424,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     return;
                 }
                 // Plain cause + next step; the raw text stays in the log above.
-                const { kind, text } = classifyChatError(err);
+                const { kind, text: explanation } = classifyChatError(err);
                 const errorContent = kind === 'stream'
-                    ? text
-                    : text + '\n\n---\n*Unexpected error?* '
+                    ? explanation
+                    : explanation + '\n\n---\n*Unexpected error?* '
                         + `[Report it on GitHub](${bugReportUrl((err.message || '').slice(0, 80))})`;
                 const errMsg: Message = {
                     id: Date.now() + 2,
@@ -1487,7 +1465,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         streamController = controller;
         abortRef.current = controller;
         return true;
-    }, [input, attach, isStreaming, sessionId, session, pendingPrompt?.browser, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
+    }, [input, attach, isStreaming, sessionId, session, pendingPrompt?.browser, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
@@ -1814,6 +1792,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
     }, [handleResendMessage]);
 
+    // The desktop harness recognizes this command and requires fresh
+    // observations. Never retry the original turn or discard the draft.
+    const handleResumeDesktop = useCallback(() => {
+        void sendMessageRef.current('Resume');
+    }, []);
+
     // Continue a stopped reply: the partial answer stays in the chat history the model reads.
     const handleContinue = useCallback(() => {
         void sendMessageRef.current(t('msg.continuePrompt'));
@@ -1957,6 +1941,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
+            <DesktopDock running={isStreaming} steps={agentSteps} stopping={stopping}
+                waiting={awaitingUser || hasLiveQuestion || hasOpenPrompt} stop={handleStop} />
             <header ref={header} className={fit === 'menu' ? 'task-header is-compact' : 'task-header'}>
                 <div className="task-header-left">
                     {editingTitle ? (
@@ -2091,6 +2077,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 onRetryWith={handleRetryWith}
                                 onTryAgain={handleTryAgain}
                                 onContinue={handleContinue}
+                                onResumeDesktop={handleResumeDesktop}
                                 onKeepAnswer={handleKeepAnswer}
                                 onCloseComparison={handleCloseComparison}
                             />
@@ -2100,7 +2087,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     {isStreaming && liveHistoryNotice && <HistoryNotice text={liveHistoryNotice} />}
                     {isStreaming && <RecordingProgress />}
                     {/* Gone the moment the finished answer is in the list, which takes its place as it stands. */}
-                    {initializing && pendingPrompt?.browser && !isStreaming ? (
+                    {initializing && (pendingPrompt?.browser || pendingPrompt?.voice) && !isStreaming ? (
                         <p className="queued-message-state" role="status">{t('queue.starting')}</p>
                     ) : (isStreaming || !!openingShown) && (
                         <div className="streaming-bubble stream-active">
@@ -2229,6 +2216,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         addSwitches={retiredAgent ? undefined : [researchItem, internetItem, privateItem].filter((item) => item !== null)}
                         chips={chips}
                         status={status}
+                        voice={!busy && !composerBlocked && !answeringId && !retiredAgent &&
+                            <ComposerVoice key={sessionId} inputRef={inputRef} setInput={setInput}
+                                canSend={!input && !researchMode && !attach.attachments.length && !queue.length
+                                    && !initializing && !preparing && !isLoadingMessages && !pendingPrompt && !openingShown}
+                                send={(text) => sendMessageRef.current(text, { voice: true })} isStale={isStale} />}
                     />
                 </div>
             </div>

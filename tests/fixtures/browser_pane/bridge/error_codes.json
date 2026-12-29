@@ -1,6 +1,7 @@
 {
   "_doc": "Every BridgeErrorCode. contract.d.ts and _pane_bridge.ERROR_CODES must both equal this list.",
   "codes": [
+    "action_interrupted",
     "already_sent",
     "bad_request",
     "blocked_navigation",
@@ -18,6 +19,7 @@
     "not_actionable",
     "not_in_desktop",
     "off_scope",
+    "person_only",
     "port_in_use",
     "private_tab",
     "secret_prompt",

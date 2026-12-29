@@ -533,6 +533,40 @@ class TestAsGaiasOwnServer:
             proc.kill()
             proc.wait()
 
+    def test_scripted_rounds_are_played_one_after_another(self, tmp_path):
+        script = tmp_path / "script.json"
+        find = {"name": "find", "arguments": {"kind": "setting"}}
+        change = {"name": "change", "arguments": {"value": "on"}}
+        script.write_text(
+            json.dumps(
+                [
+                    {
+                        "when": "two-steps",
+                        "tool_sequence": [find, change],
+                        "then": "Done.",
+                    }
+                ]
+            )
+        )
+        proc, url = _start(tmp_path, "--script", str(script))
+        try:
+            talk = [{"role": "user", "content": "two-steps please"}]
+            for expected in ("find", "change"):
+                reply = _chat(url, talk)
+                assert reply["tool_calls"][0]["function"]["name"] == expected
+                talk += [
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": reply["tool_calls"],
+                    },
+                    {"role": "tool", "content": "ok"},
+                ]
+            assert _chat(url, talk)["content"] == "Done."
+        finally:
+            proc.kill()
+            proc.wait()
+
     def test_a_scripted_delay_holds_the_reply(self, tmp_path):
         script = tmp_path / "script.json"
         script.write_text(json.dumps([{"when": "slow", "then": "Late.", "delay": 0.6}]))

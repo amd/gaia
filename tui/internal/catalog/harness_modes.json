@@ -1,5 +1,5 @@
 {
-  "comment": "Which parts of the GAIA agent run. Read by src/gaia/harness_modes.py; tui/internal/catalog/harness_modes.json must match it (tests/unit/test_harness_modes.py). saves_mb is measured with Qwen3.5 2B on a Radeon 8060S; see docs/guides/features.mdx. gaiacpp_flags_when_off are the flags gaiacpp gets when the part is off.",
+  "comment": "Which parts of the GAIA agent run. Read by src/gaia/harness_modes.py; tui/internal/catalog/harness_modes.json must match it (tests/unit/test_harness_modes.py). saves_mb is measured with Qwen3.5 2B on a Radeon 8060S; see docs/guides/features.mdx. gaiacpp_flags_when_off are the flags gaiacpp gets when the part is off. switches are off until the user turns them on and belong to no mode; gaiacpp_flags_when_on are the flags gaiacpp gets when one is on.",
   "embedder_mb": 780,
   "auto": {
     "comment": "The mode used when harness_mode is unset: by installed RAM (GiB, GPU carve-out included where the OS tells). A chat model in light_models makes it light on a PC with up to light_models_max_ram_gb. A cloud chat model never runs below cloud_min_mode. unknown_ram_mode applies when the RAM can't be read.",
@@ -34,6 +34,9 @@
     {"id": "media", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-media"]},
     {"id": "helpers", "saves_mb": 0, "applies_to": ["gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--max-helpers", "0"]},
     {"id": "full_model_server", "saves_mb": 1090, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-full-model-server"]}
+  ],
+  "switches": [
+    {"id": "computer_use", "applies_to": ["gaiacpp"], "gaiacpp_flags_when_on": ["--computer-use"]}
   ],
   "modes": {
     "light": {"memory": false, "document_search": false, "image_reading": false, "web": true, "skills": false, "media": false, "helpers": false, "full_model_server": false},

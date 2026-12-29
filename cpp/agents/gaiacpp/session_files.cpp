@@ -133,6 +133,31 @@ std::string cutTo(const std::string& text, size_t limit) {
 
 }  // namespace
 
+// Session replay can outlive the worker and the window. Keep labels and observations
+// for comparisons, but don't present old control handles as actionable again.
+static void expireDesktopHandles(std::string& payload) {
+    if (payload.find(" [") == std::string::npos) return;
+    auto data = json::parse(payload, nullptr, false);
+    if (!data.is_object()) return;
+    bool changed = false;
+    auto expire = [&](json& item, const char* key) {
+        if (!item.contains(key) || !item[key].is_string()) return;
+        auto& label = item[key].get_ref<std::string&>();
+        static const std::regex handle(R"( \[[0-9a-f]{12}\]$)");
+        std::smatch suffix;
+        if (std::regex_search(label, suffix, handle)) {
+            label.resize(static_cast<size_t>(suffix.position()));
+            changed = true;
+        }
+    };
+    expire(data, "control");
+    expire(data, "address");
+    if (data.contains("results") && data["results"].is_array()) {
+        for (auto& row : data["results"]) expire(row, "address");
+    }
+    if (changed) payload = data.dump();
+}
+
 Message messageFromJson(const json& m) {
     if (!m.is_object()) throw std::invalid_argument("a message must be an object");
     Message msg;
@@ -156,8 +181,13 @@ Message messageFromJson(const json& m) {
     if (m.contains("name") && m["name"].is_string()) msg.name = m["name"].get<std::string>();
     if (m.contains("tool_call_id") && m["tool_call_id"].is_string()) msg.toolCallId = m["tool_call_id"].get<std::string>();
     if (m.contains("tool_calls") && m["tool_calls"].is_array()) {
-        for (const auto& tc : m["tool_calls"]) msg.toolCalls.push_back(ToolCall::fromJson(tc));
+        for (const auto& tc : m["tool_calls"]) {
+            auto call = ToolCall::fromJson(tc);
+            if (call.name == "pc_app") expireDesktopHandles(call.arguments);
+            msg.toolCalls.push_back(std::move(call));
+        }
     }
+    if (msg.role == MessageRole::TOOL && msg.name == "pc_app") expireDesktopHandles(msg.content);
     return msg;
 }
 

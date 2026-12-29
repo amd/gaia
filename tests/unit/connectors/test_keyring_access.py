@@ -536,6 +536,38 @@ def test_read_for_delete_never_serves_a_normal_read(monkeypatch):
         store.peek_secret("a")
 
 
+@pytest.mark.parametrize("backend_type", [StrongKeyring, PlaintextKeyring])
+@pytest.mark.parametrize("value", [None, "", "apps"])
+def test_delete_if_present_is_idempotent(monkeypatch, backend_type, value):
+    backend = backend_type()
+    _activate(monkeypatch, backend)
+    entry = (SERVICE, "optional")
+    if value is not None:
+        backend.items[entry] = value
+    assert keyring_access.delete_if_present(*entry) is None
+    assert entry not in backend.items
+    expected = [("get", *entry)]
+    if value is not None:
+        expected.append(("delete", *entry))
+    assert backend.calls == expected
+
+
+@pytest.mark.parametrize("method", ["get_password", "delete_password"])
+def test_delete_if_present_surfaces_backend_failures(monkeypatch, method):
+    backend = StrongKeyring()
+    _activate(monkeypatch, backend)
+    entry = (SERVICE, "optional")
+    backend.items[entry] = "apps"
+
+    def broken(*args):
+        raise keyring.errors.KeyringError("backend unavailable")
+
+    monkeypatch.setattr(backend, method, broken)
+    with pytest.raises(keyring.errors.KeyringError, match="backend unavailable"):
+        keyring_access.delete_if_present(*entry)
+    assert entry in backend.items
+
+
 def test_helper_delete_of_absent_entry_raises_keyring_error(strong):
     with pytest.raises(keyring.errors.PasswordDeleteError):
         keyring_access.delete(SERVICE, "never-stored")

@@ -14,6 +14,43 @@
 
 namespace gaia::detail {
 
+/// Keep a leading tool envelope out of live answer deltas. The parser
+/// still receives the original stream. Hold only an undecided tag prefix,
+/// never arguments or a whole reply. Inline examples and code stay visible.
+class ToolEnvelopePreview {
+public:
+    std::string feed(const std::string& piece) {
+        if (hidden_) return {};
+        if (plain_) return piece;
+        if (prefix_.empty()) {
+            const auto first = piece.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) return piece;
+            if (first) return piece.substr(0, first) + feed(piece.substr(first));
+        }
+        std::string text = prefix_ + piece;
+        prefix_.clear();
+        for (const std::string& tag : {std::string("<tool_call>"), std::string("<function=")}) {
+            if (text.compare(0, tag.size(), tag) == 0) {
+                hidden_ = true;
+                return {};
+            }
+            if (tag.compare(0, text.size(), text) == 0) {
+                prefix_ = text;
+                return {};
+            }
+        }
+        plain_ = true;
+        return text;
+    }
+
+    std::string finish() const { return prefix_; }
+
+private:
+    std::string prefix_;
+    bool plain_ = false;
+    bool hidden_ = false;
+};
+
 /// One token's text, split at the <think> tags of the stream so far.
 struct ThinkParts {
     std::string inside;   ///< the text between <think> and </think>

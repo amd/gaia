@@ -10,7 +10,7 @@ import logging
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from ..models import WireModel
 from ..scheduler import DuplicateScheduleName, Scheduler
@@ -26,6 +26,8 @@ router = APIRouter(tags=["schedules"])
 
 class CreateScheduleRequest(BaseModel):
     """Request to create a new scheduled task."""
+
+    allow_desktop: StrictBool = False
 
     name: str = Field(..., description="Unique name for the scheduled task")
     interval: str = Field(
@@ -51,6 +53,8 @@ class UpdateScheduleRequest(BaseModel):
 
 class EditScheduleRequest(BaseModel):
     """Request to change when a scheduled task runs and what it asks."""
+
+    allow_desktop: StrictBool = False
 
     interval: str = Field(
         ..., description="New schedule, in the words the create form accepts"
@@ -83,6 +87,8 @@ class ScheduleDescription(BaseModel):
 
 class ScheduleResponse(BaseModel):
     """A scheduled task."""
+
+    allow_desktop: bool = False
 
     id: str
     name: str
@@ -228,8 +234,10 @@ async def create_schedule(
             interval=request.interval,
             prompt=request.prompt,
             tz=request.timezone,
+            allow_desktop=request.allow_desktop,
         )
-        audit_approval(http_request, f"schedule {request.name!r} created")
+        grant = " with desktop control" if request.allow_desktop else ""
+        audit_approval(http_request, f"schedule {request.name!r} created{grant}")
         return task
     except DuplicateScheduleName as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -318,13 +326,23 @@ async def update_schedule(
 async def edit_schedule(
     name: str,
     request: EditScheduleRequest,
+    http_request: Request,
     scheduler: Scheduler = Depends(get_scheduler),
 ):
     """Change when a scheduled task runs and what it asks; its chat and history stay."""
     try:
-        return await scheduler.edit_task(
-            name, interval=request.interval, prompt=request.prompt, tz=request.timezone
+        task = await scheduler.edit_task(
+            name,
+            interval=request.interval,
+            prompt=request.prompt,
+            tz=request.timezone,
+            allow_desktop=request.allow_desktop,
         )
+        if request.allow_desktop:
+            audit_approval(
+                http_request, f"schedule {name!r} edited with desktop control"
+            )
+        return task
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Schedule '{name}' not found")
     except ValueError as e:

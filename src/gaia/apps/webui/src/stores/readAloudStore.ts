@@ -78,7 +78,9 @@ function endRun(r: Run): void {
     r.abort.abort();
     if (r.audio) {
         r.audio.pause();
-        r.audio.src = '';
+        // Chromium treats an empty src as a failed media request after playback.
+        r.audio.removeAttribute('src');
+        r.audio.load();
     }
     r.urls.forEach((u) => URL.revokeObjectURL(u));
     r.urls = [];

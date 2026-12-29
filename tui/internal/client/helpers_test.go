@@ -17,7 +17,7 @@ func TestBundledHelpersUseOnlyTheTerminalInstall(t *testing.T) {
 		{"bin/gaia-cli", "core/gaia"},
 	} {
 		t.Run(layout.core, func(t *testing.T) {
-			root := t.TempDir()
+			root := filepath.Join(t.TempDir(), "GAIA install")
 			terminal, core := filepath.Join(root, layout.terminal), filepath.Join(root, layout.core)
 			for _, file := range []string{terminal, core} {
 				if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
@@ -38,9 +38,14 @@ func TestBundledHelpersUseOnlyTheTerminalInstall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := append(slices.Clone(env), "GAIA_MEDIA_PYTHON="+target, "GAIA_SKILL_PYTHON="+target)
+			want := append(slices.Clone(env), "GAIA_MEDIA_PYTHON="+target, "GAIA_SKILL_PYTHON="+target, "GAIA_COMPUTER_USE_CLI="+target)
 			if got := withBundledHelpers(env, terminal); !slices.Equal(got, want) {
 				t.Fatalf("helper env %v, want %v", got, want)
+			}
+			custom := []string{"GAIA_COMPUTER_USE_CLI=explicit"}
+			got := withBundledHelpers(custom, terminal)
+			if !slices.Contains(got, custom[0]) || slices.Contains(got, "GAIA_COMPUTER_USE_CLI="+target) {
+				t.Fatalf("overrode configured computer-use CLI: %v", got)
 			}
 		})
 	}

@@ -15,7 +15,7 @@ export function useTweened(value: number, ms = 150): number {
     const [shown, setShown] = useState(value);
     const from = useRef(value);
     useEffect(() => {
-        if (reduced || typeof requestAnimationFrame !== 'function') {
+        if (reduced || ms <= 0 || typeof requestAnimationFrame !== 'function') {
             from.current = value;
             setShown(value);
             return;
@@ -26,7 +26,7 @@ export function useTweened(value: number, ms = 150): number {
         let frame = 0;
         const step = (now: number) => {
             began ??= now;
-            const k = Math.min(1, (now - began) / ms);
+            const k = Math.min(1, Math.max(0, (now - began) / ms));
             const eased = 1 - (1 - k) ** 3;
             const next = start + (value - start) * eased;
             from.current = next;

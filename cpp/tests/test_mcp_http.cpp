@@ -765,6 +765,8 @@ struct McpWarnings : SilentConsole {
 
 class McpCallingAgent : public Agent {
 public:
+    using Agent::adoptMcpClient;
+    using Agent::openMcpClient;
     using Agent::Agent;
     void initForTest() { init(); }
 
@@ -818,6 +820,29 @@ TEST(MCPHttpAgentTest, ARequiredServerThatTimesOutFailsBeforeTheRun) {
     EXPECT_FALSE(failed.at("slow").empty());
     EXPECT_TRUE(agent.pendingMcpServers().empty());
     EXPECT_FALSE(agent.tools().hasTool("mcp_slow_get_weather"));
+}
+
+TEST(MCPHttpAgentTest, PendingComputerUseConnectorKeepsItsNameDuringAdoption) {
+    MockMcpHttpServer configured("tools/list"), builtIn;
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    cfg.headless = false;
+    McpCallingAgent agent(cfg);
+    agent.initForTest();
+    const std::string name = "gaia-computer";
+    ASSERT_TRUE(agent.startMcpServers({{name, httpConfig(configured.url())}}, std::chrono::milliseconds(0)).empty());
+    ASSERT_TRUE(testsupport::waitUntil([&] { return configured.waiting(); }, "configured connector pending"));
+    std::string why;
+    const auto spec = httpConfig(builtIn.url());
+    auto client = agent.openMcpClient(name, spec, why);
+    ASSERT_NE(client, nullptr) << why;
+    EXPECT_THROW(agent.adoptMcpClient(name, spec, std::move(client), why), std::invalid_argument);
+    configured.release();
+    ASSERT_TRUE(testsupport::waitUntil([&] {
+        agent.refreshMcpServers();
+        return agent.pendingMcpServers().empty();
+    }, "configured connector registered"));
+    EXPECT_TRUE(agent.tools().hasTool("mcp_gaia-computer_get_weather"));
 }
 
 TEST(MCPHttpAgentTest, AToolSkippedOnALateConnectionGivesATranslatedWarning) {

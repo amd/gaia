@@ -780,11 +780,14 @@ def test_active_with_nothing_saved(client, lemonade, keys, db):
     assert body["downloaded"] is False
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["opencode.big-model", r"opencode.C:\models/cache\snapshot\big-model"],
+)
 def test_active_names_a_cloud_model_only_lemonade_lists_as_cloud(
-    client, lemonade, keys, db, monkeypatch
+    client, lemonade, keys, db, monkeypatch, model
 ):
     """#7216: the chip warned this cloud model "isn't downloaded yet"."""
-    model = "opencode.big-model"
     entry = {"id": model, "recipe": "cloud", "cloud_provider": "opencode"}
     monkeypatch.setattr(lemonade_client, "_CLOUD_MODELS", lemonade_client._CLOUD_MODELS)
     monkeypatch.setattr(

@@ -207,6 +207,7 @@ export interface ApiSchemas {
   LogSourceInfo: LogSourceInfo;
   LogSourcesResponse: LogSourcesResponse;
   LostModel: LostModel;
+  LowerRequest: LowerRequest;
   MCPServerStatus: MCPServerStatus;
   MCPStatusResponse: MCPStatusResponse;
   MarkdownExportResponse: MarkdownExportResponse;
@@ -690,6 +691,8 @@ export interface AgentStepResponse {
   data?: unknown;
   decision?: string | null;
   declined?: boolean | null;
+  desktopObservation?:
+    ("prices" | "pending" | "search" | "unconfirmed" | "expanded" | "collapsed" | "transferred" | "clicked_tab") | null;
   detail?: string | null;
   fileList?: FileListResponse | null;
   id: number;
@@ -707,6 +710,7 @@ export interface AgentStepResponse {
   params?: {
     [k: string]: string | undefined;
   } | null;
+  permissionWaitMs?: number | null;
   planNarrations?: string[] | null;
   planSteps?: string[] | null;
   policyVersion?: string | null;
@@ -715,6 +719,7 @@ export interface AgentStepResponse {
   refused?: boolean | null;
   render?: string | null;
   result?: string | null;
+  reusedWindow?: boolean | null;
   ruleIds?: string[] | null;
   skipped?: boolean | null;
   stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
@@ -723,6 +728,7 @@ export interface AgentStepResponse {
   timestamp?: number;
   tool?: string | null;
   type: string;
+  windowRegion?: number | null;
 }
 /**
  * Structured output from a shell command execution.
@@ -1412,6 +1418,7 @@ export interface CpuUsage {
  * Request to create a new scheduled task.
  */
 export interface CreateScheduleRequest {
+  allow_desktop?: boolean;
   /**
    * Interval string, e.g. 'every 6h', 'every 30m', 'daily'
    */
@@ -1835,6 +1842,7 @@ export interface DownloadProgress {
  * Request to change when a scheduled task runs and what it asks.
  */
 export interface EditScheduleRequest {
+  allow_desktop?: boolean;
   /**
    * New schedule, in the words the create form accepts
    */
@@ -2665,6 +2673,9 @@ export interface LogSourceInfo {
 }
 export interface LogSourcesResponse {
   sources: LogSourceInfo[];
+}
+export interface LowerRequest {
+  level: string;
 }
 export interface MCPServerStatus {
   connected: boolean;
@@ -3763,6 +3774,7 @@ export interface ScheduleListResponse {
  * A scheduled task.
  */
 export interface ScheduleResponse {
+  allow_desktop?: boolean;
   created_at?: string | null;
   description: string;
   description_parts: ScheduleDescription;

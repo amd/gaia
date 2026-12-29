@@ -748,3 +748,62 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         expect(screen.getByRole('alertdialog')).toHaveTextContent('Create reminder "Call Sam" (at 5pm): Call Sam');
     });
 });
+
+it.each([
+    ['Clock', 'Stopwatch'], ['Claude', 'Code'], ['Slack', 'Activity'],
+])('previews a single verified section in %s before desktop access', (app, query) => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'click', app, query },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.getByText(app + ' · ' + query)).toBeVisible();
+});
+
+it.each([
+    ['Clock', 'visual icon three line navigation menu', 'Clock · Navigation menu'],
+    ['Slack', 'visual icon private', 'Slack'],
+])('previews the app for an image click in %s without echoing raw instructions', (app, query, target) => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'click', app, query },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.getByText(target)).toBeVisible();
+    expect(screen.queryByText(query)).toBeNull();
+});
+
+it('does not promote free-form click arguments into the desktop permission heading', () => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'click', app: 'Clock', query: 'Stopwatch and click Start' },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.queryByText('Clock · Stopwatch and click Start')).toBeNull();
+});
+
+it('previews recognized tab navigation before allowing access', () => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'navigate', query: 'Slack Files > Claude Chats' },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.getByText('Slack · Files → Claude · Chats')).toBeInTheDocument();
+    expect(screen.getByText(/read what’s on screen, open apps and make changes you request/)).toBeInTheDocument();
+});
+
+it('keeps app access in this chat even when other grants are saved everywhere', () => {
+    localStorage.setItem('gaia:always-allow-everywhere', 'true');
+    try {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+            toolArgs: { operation: 'launch', app: 'app:calculatorapp' },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-everywhere')).not.toBeInTheDocument();
+        expect(screen.getByText(/read what’s on screen, open apps and make changes you request/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Always allow desktop app control in this chat/ })).toBeInTheDocument();
+    } finally {
+        localStorage.removeItem('gaia:always-allow-everywhere');
+    }
+});

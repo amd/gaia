@@ -201,3 +201,15 @@ func TestCloudIsRefusedUnderLocalOnly(t *testing.T) {
 		t.Errorf("the listing still offers /mode cloud under Local only:\n%s", listing)
 	}
 }
+
+func TestCompatibleFileChipKeepsPathOutOfHeader(t *testing.T) {
+	id := `lab.C:\Users\person/models\Qwen4.gguf`
+	m := ChatModel{modelID: id, modelDisplay: id}
+	if got := ansi.Strip(m.renderModelChip()); got != " │ Local · Qwen4.gguf" || m.modelID != id {
+		t.Fatalf("unexpected startup header %q or changed id %q", got, m.modelID)
+	}
+	m.modelBackend, m.modelRemote = "lab", true
+	if got := ansi.Strip(m.renderModelChip()); got != " │ Endpoint · lab · Qwen4.gguf" || m.modelID != id {
+		t.Fatalf("unexpected header %q or changed id %q", got, m.modelID)
+	}
+}

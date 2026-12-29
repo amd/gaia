@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { HelpCircle, Loader2, RotateCw, ScrollText, Settings } from 'lucide-react';
+import { HelpCircle, Loader2, RotateCw, ScrollText, Settings, Server } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
@@ -105,7 +105,7 @@ export function ModelStatusPill() {
             ? 'stopped'
             : sameModelId(systemStatus.model_loaded, active?.model) ? 'loaded' : 'idle';
     const lost = active?.lost;
-    const Icon = lost ? (active.place === 'cloud' ? MODE_ICONS.cloud : HelpCircle) : place ? MODE_ICONS[place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local'] : HelpCircle;
+    const Icon = lost ? (active.place === 'cloud' ? MODE_ICONS.cloud : HelpCircle) : place?.endpoint ? Server : place ? MODE_ICONS[place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local'] : HelpCircle;
     const name = active?.model ? displayModelName(active.model) : null;
     const placeText = lost ? lostModelShort(t, lost) : place?.label;
     const text = [placeText, name].filter(Boolean).join(' · ') || t('modelStatus.fallbackName');

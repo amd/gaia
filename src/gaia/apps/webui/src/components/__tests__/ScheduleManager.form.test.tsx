@@ -85,6 +85,22 @@ describe('New schedule form', () => {
     });
 });
 
+it('grants desktop control only when explicitly chosen on the schedule', async () => {
+    const createSchedule = vi.fn(async () => {});
+    useScheduleStore.setState({ createSchedule });
+    render(<ScheduleManager />);
+    fireEvent.click(screen.getByRole('button', { name: /New schedule/ }));
+    const grant = screen.getByRole('checkbox', { name: /Always allow desktop control/ });
+    expect(grant).not.toBeChecked();
+    fireEvent.change(screen.getByLabelText('When to run'), { target: { value: 'every day' } });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Fares' } });
+    fireEvent.change(screen.getByLabelText('What GAIA does'), { target: { value: 'Check prices' } });
+    fireEvent.click(grant);
+    fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+    expect(createSchedule).toHaveBeenCalledWith('Fares', 'every day', 'Check prices', true);
+    expect(await screen.findByRole('button', { name: /New schedule/ })).toBeInTheDocument();
+});
+
 describe('Reusing a schedule name', () => {
     it('marks the Name field with a plain message instead of the server line', async () => {
         const createSchedule = vi.fn(async () => {

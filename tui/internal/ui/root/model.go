@@ -19,6 +19,7 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/chat"
 	"github.com/amd/gaia/tui/internal/ui/components"
 	"github.com/amd/gaia/tui/internal/ui/gateway"
+	"github.com/amd/gaia/tui/internal/ui/modelsetup"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/sessions"
@@ -48,9 +49,14 @@ const (
 // the launch goes straight at it.
 type FlagshipModel struct {
 	providerPanel *providers.Model
-	activeView    view
-	agent         catalog.Agent
-	chat          *chat.ChatModel
+	// computerUse is the optional computer-use step a first launch shows
+	// between the gate and chat; computerUseAsked keeps it to once a launch.
+	computerUse      *modelsetup.Model
+	computerUseAsked bool
+	computerUseCheck *modelsetup.ComputerUseStep
+	activeView       view
+	agent            catalog.Agent
+	chat             *chat.ChatModel
 	// chatClient is held behind a pointer shared by every copy Bubble Tea
 	// makes, so whoever tears the program down can close the child this model
 	// opened. Stored by value it would live on a copy that dies with the
@@ -432,6 +438,25 @@ func beginCmd() tea.Cmd { return func() tea.Msg { return beginMsg{} } }
 type beginMsg struct{}
 
 func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if result, ok := msg.(checkedComputerUse); ok {
+		return m.finishComputerUseCheck(result)
+	}
+	if m.computerUseCheck != nil {
+		switch key := msg.(type) {
+		case preflight.ProceedMsg, tea.MouseMsg:
+			return m, nil
+		case tea.KeyMsg:
+			switch key.String() {
+			case "enter", "esc":
+				m.computerUseCheck = nil
+				return m.proceedFromGate()
+			case "ctrl+c":
+				// Let the normal exit path cancel the gate.
+			default:
+				return m, nil
+			}
+		}
+	}
 	if m.providerPanel != nil {
 		switch v := msg.(type) {
 		case providers.ClosedMsg:
@@ -467,6 +492,11 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			panel := updated.(providers.Model)
 			m.providerPanel = &panel
 			return m, cmd
+		}
+	}
+	if m.computerUse != nil {
+		if next, cmd, took := m.updateComputerUse(msg); took {
+			return next, cmd
 		}
 	}
 	// m.pending, not m.agent: while an agent-switch gate is up, m.agent is
@@ -713,6 +743,12 @@ func (m FlagshipModel) updateGateway(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m FlagshipModel) View() string {
 	if m.providerPanel != nil {
 		return m.providerPanel.View()
+	}
+	if m.computerUseCheck != nil {
+		return "Checking computer use…  Enter to skip"
+	}
+	if m.computerUse != nil {
+		return m.computerUse.View()
 	}
 	var base string
 	switch m.activeView {

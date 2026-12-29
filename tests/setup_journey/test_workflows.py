@@ -56,15 +56,17 @@ class TestPrJourney:
         assert set(self.job["strategy"]["matrix"]["os"]) == OS_MATRIX
         assert self.job["strategy"]["fail-fast"] is False
         assert DRAFT_GATE in self.job["if"]
-        # Read-only; actions: read is for fetching main's gaiacpp build.
-        assert self.wf["permissions"] == {"contents": "read", "actions": "read"}
+        assert self.wf["permissions"] == {"contents": "read"}
 
     def test_the_gaiacpp_journeys_get_a_real_gaiacpp(self):
         names = [s.get("name", "") for s in self.job["steps"]]
-        fetch = self.job["steps"][names.index("Fetch main's gaiacpp")]
-        assert names.index("Fetch main's gaiacpp") < names.index("Walk first-run setup")
-        assert "util/fetch_ci_gaiacpp.py" in fetch["run"]
-        assert "GAIA_E2E_GAIACPP=" in fetch["run"]
+        build = names.index("Build this checkout's gaiacpp")
+        assert build < names.index("Walk first-run setup")
+        commands = self.job["steps"][build]["run"]
+        assert "cmake -S cpp" in commands
+        assert "--target gaiacpp" in commands
+        assert "GAIA_E2E_GAIACPP=" in commands
+        assert "fetch_ci_gaiacpp.py" not in commands
         journeys = (
             REPO / "src" / "gaia" / "apps" / "webui" / "e2e" / "setup.journey.ts"
         ).read_text(encoding="utf-8")

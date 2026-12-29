@@ -615,9 +615,14 @@ json schemaFor(const ToolInfo& tool, bool compact) {
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
+    return buildOpenAiToolSchemas(nullptr);
+}
+
+json ToolRegistry::buildOpenAiToolSchemas(const std::set<std::string>* selection) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled || !tool.listed) continue;
+        // Native per-turn projection replaces the static listing, never the enabled check.
+        if (!tool.enabled || (selection ? !selection->count(name) : !tool.listed)) continue;
         schemas.push_back(schemaFor(tool, compactMcp_ && tool.mcpServer));
     }
     return schemas;
@@ -747,14 +752,16 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         try {
             effectiveArgs = (*tool->validateArgs)(resolvedName, args);
         } catch (const std::invalid_argument& e) {
-            return json{{"status", "error"}, {"error", std::string("Argument validation failed: ") + e.what()}};
+            return json{{"status", "error"}, {"executed", false},
+                        {"error", std::string("Argument validation failed: ") + e.what()}};
         }
     } else if (!tool->parameters.empty()) {
         // Small models send "5" for 5 and "true" for true; accept the obvious ones.
         effectiveArgs = coerceArgsToSchema(tool->parameters, effectiveArgs);
         std::string validationError = validateArgsAgainstSchema(tool->parameters, effectiveArgs);
         if (!validationError.empty()) {
-            return json{{"status", "error"}, {"error", "Invalid arguments for '" + resolvedName + "': " + validationError}};
+            return json{{"status", "error"}, {"executed", false},
+                        {"error", "Invalid arguments for '" + resolvedName + "': " + validationError}};
         }
     }
 
@@ -796,8 +803,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (!riskNote.empty() ||
         (tool->policy == ToolPolicy::CONFIRM && preview.asks &&
          !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
-        // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
-        if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
+        // A pending personal decision precedes workspace auto-approval.
+        const std::string personNote = personOnlyWhy_ ? personOnlyWhy_(*tool) : "";
+        if (sandboxExecutor_ && riskNote.empty() && personNote.empty() && resolvedName == "bash_execute") {
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
             if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) {
                 // The fenced executor never enters the ordinary shell callback.
@@ -823,7 +831,38 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (!preview.shown.empty()) cardArgs.update(preview.shown);
         const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, cardArgs);
         const bool chatOnlyGrant = grantKey.rfind("mcp:", 0) == 0;
-        if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
+        if (!personNote.empty()) {
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
+            json shown = cardArgs.is_object() ? cardArgs : json{{"args", cardArgs}};
+            shown["_risk_note"] = riskNote.empty() ? personNote : personNote + " " + riskNote;
+            askingPersonOnly_ = true;
+            ToolConfirmResult decision = ToolConfirmResult::UNATTENDED;
+            try {
+                if (personOnlyAsk_) decision = personOnlyAsk_(resolvedName, shown);
+            } catch (...) {
+                askingPersonOnly_ = false;
+                throw;
+            }
+            askingPersonOnly_ = false;
+            if (decision == ToolConfirmResult::DENY) {
+                noteDeclined(resolvedName, callArgs);
+                return json{{"status", "denied"},
+                            {"error", deniedActionLabel(resolvedName) +
+                                        " was declined by the user, so it did not run."},
+                            {"hint", declinedHint()}};
+            }
+            if (decision == ToolConfirmResult::UNATTENDED) {
+                return json{{"status", "error"},
+                            {"not_executed", true},
+                            {"error", "Tool '" + resolvedName + "' was not run. " + personNote +
+                                          " Nobody is here to approve it, so tell the user what was not done."}};
+            }
+            noteApproved(resolvedName, callArgs);
+            // The user can switch a setting off while this card is open too.
+            if (settingsCheck_) {
+                if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+            }
+        } else if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
             (!grantKey.empty() && allowedStore_ &&
              (chatOnlyGrant ? allowedStore_->isChatGrant(grantKey)
                             : (allowedStore_->covers(grantKey) ||
@@ -1498,6 +1537,15 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
 
 void ToolRegistry::setConfirmCallback(ToolConfirmCallback cb) {
     confirmCallback_ = std::move(cb);
+}
+
+void ToolRegistry::setPersonOnlyWindow(std::function<std::string(const ToolInfo&)> why, ToolConfirmCallback ask) {
+    personOnlyWhy_ = std::move(why);
+    personOnlyAsk_ = std::move(ask);
+}
+
+ToolConfirmResult ToolRegistry::askPerson(const std::string& prompt, const json& args) const {
+    return confirmCallback_ ? confirmCallback_(prompt, args) : ToolConfirmResult::UNATTENDED;
 }
 
 void ToolRegistry::setDefaultPolicy(ToolPolicy policy) {

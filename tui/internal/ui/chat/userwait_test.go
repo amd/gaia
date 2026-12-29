@@ -162,3 +162,28 @@ func TestALongEmailInTheChatViewMustBeReadBeforeYApproves(t *testing.T) {
 		t.Fatal("y did not approve once everything was read")
 	}
 }
+
+func TestDesktopActionTimingExcludesApprovalAcrossGroupedCalls(t *testing.T) {
+	m := newTestChat(t)
+	start := time.Now()
+	m.queryStart = start
+	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
+	first := ActivityItem{Tool: "pc_app", At: m.workTime(at(1))}
+	cm := components.NewConfirmationModel("run", "pc_app", "Allow desktop control?", "")
+	m.confirmation = &cm
+	m.trackUserWait(at(2))
+	if got := m.workTime(at(40)); !got.Equal(at(2)) {
+		t.Fatalf("action clock advanced during approval: %v", got)
+	}
+	m.confirmation = nil
+	m.trackUserWait(at(62))
+	first.End = m.workTime(at(64))
+	second := ActivityItem{Tool: "pc_app", At: m.workTime(at(65)), End: m.workTime(at(67))}
+	if got := timing(first, true); !strings.Contains(got, "3.0s") {
+		t.Fatalf("expanded call included user wait: %q", got)
+	}
+	group := workEntry{items: []ActivityItem{first, second}}
+	if got := entryElapsed(group); got != 6*time.Second || got > m.turnElapsed(at(67)) {
+		t.Fatalf("group took %v, want 6 seconds of active time", got)
+	}
+}

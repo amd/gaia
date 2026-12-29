@@ -911,7 +911,7 @@ function App() {
             setCreateError(getT()(key, { error: requestErrorParam(modeError) }));
             return false;
         }
-        setPendingPrompt({ sessionId: session.id, text, ...(origin?.memoryOnly && { memoryOnly: true }), ...(browser && { browser: true, followUps }) });
+        setPendingPrompt({ sessionId: session.id, text, ...(origin?.voice && { voice: true }), ...(origin?.memoryOnly && { memoryOnly: true }), ...(browser && { browser: true, followUps }) });
         return true;
     }, [addSession, setCurrentSession, setMessages, setPendingPrompt, loadAgents, loadDefaultPermissionMode]);
 

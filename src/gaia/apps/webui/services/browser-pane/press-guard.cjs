@@ -166,6 +166,7 @@ class PressGuard {
   start(cdp, press) {
     const tab = this.tabs.get(cdp);
     if (!tab) return;
+    press.at = Date.now();
     tab.press = press;
     press.tab = tab;
     press.turn.tabs.add(tab);
@@ -182,9 +183,15 @@ class PressGuard {
     const shows = Date.now() + (this.waiting(press) ? 0 : SHOWS_WITHIN_MS);
     do {
       const now = await this.look(press.frame, press.selector, press.action).catch(() => null);
+      if (!press.turn.sent.has(press)) return;
       press.unchanged = Boolean(now) && now.id === press.id && now.shown === press.shown;
       if (press.unchanged) await new Promise((done) => setTimeout(done, 100));
-    } while (press.unchanged && Date.now() < shows);
+    } while (press.unchanged && press.turn.sent.has(press) && Date.now() < shows);
+  }
+
+  needsConfirmation(press) {
+    // Recurring page traffic may have been removed while the page was settling.
+    return press.turn.sent.has(press) && !this.failed(press) && (this.waiting(press) || press.unchanged);
   }
 
   opened(press, urls) {

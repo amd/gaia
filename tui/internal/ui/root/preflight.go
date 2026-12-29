@@ -186,6 +186,7 @@ func (m FlagshipModel) gateIsFor(agentID string) bool {
 // used to run to its own 90s timeout, and once a fix could spawn `gaia init`,
 // ctrl+c during preflight would have left that child running.
 func (m *FlagshipModel) closeGate() {
+	m.computerUseCheck = nil
 	if m.preflight != nil {
 		m.preflight.Abandon()
 		m.preflight.Cancel()
@@ -199,6 +200,10 @@ func (m *FlagshipModel) closeGate() {
 }
 
 func (m FlagshipModel) proceedFromGate() (tea.Model, tea.Cmd) {
+	m, check := m.offerComputerUseOnce()
+	if check != nil {
+		return m, check
+	}
 	agent := *m.pending
 	report := m.preflight.Report()
 	// The gate has just asked whether setup is ready, so the chat's own

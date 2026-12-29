@@ -3,6 +3,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight, ShieldQuestion } from 'lucide-react';
+import { desktopPermissionTarget } from '../utils/agentActivity.core';
 import {
     useNotificationStore,
     selectSessionPermissionPrompt,
@@ -25,6 +26,7 @@ import {
 import { cmdReading, decodedPowerShell } from './shownText';
 import {
     COMMAND_SUMMARY_TOOLS,
+    CONNECTOR_QUESTION,
     EXACT_SUMMARY_TOOLS,
     PROMPT_CODE_PREVIEW_LINES,
     SCOPE_COMMAND_CHARS,
@@ -502,8 +504,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // It names a file or skill the model chose, so its hidden characters show as codes.
     const markedScope = notification.alwaysScope && visibleStrict(notification.alwaysScope);
     const markedNotice = { ...notification, alwaysScope: markedScope };
+    const scopeLabel = notification.alwaysLabel ?? scope ?? '';
     const scopeText = alwaysScopeText(markedNotice, t)
-        ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
+        ?? visibleStrict(notification.tool === 'pc_app' ? scopeLabel.replace(/ in this chat$/, '') : scopeLabel);
     // A multi-line grant that isn't the command shown is spelled out, its line breaks as "↵".
     const buttonScope = notification.alwaysScope && /^(?:bash_execute|wait_for_condition):(?:exact|cmd|chat):/.test(notification.alwaysScope)
         ? visibleStrict(notification.alwaysScope.replace(/\r?\n/g, ' ↵ '))
@@ -520,9 +523,10 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
+    const desktopOnly = notification.tool === 'pc_app' || scope?.startsWith('pc_app:');
     const codeOnly = chatOnlyCommand(scope);
     const [keepEverywhere, setEverywhere] = useState(readEverywhere);
-    const everywhere = keepEverywhere && !codeOnly;
+    const everywhere = keepEverywhere && !codeOnly && !desktopOnly;
     const scopeEverywhere = everywhere && !chatOnlyAnswer;
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
@@ -530,12 +534,18 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     };
     const automation = AUTOMATION_WRITE_TOOLS.has(notification.tool ?? '');
     const args = notification.toolArgs ?? {};
+    const route = desktopOnly
+        ? (args.operation === 'compose_slide' ? t('activity.composeSlide') : desktopPermissionTarget(args))
+        : undefined;
     const hasArgs = Object.keys(args).length > 0;
     const showAutomationFacts = automation && hasAutomationFacts(args);
     const asked = askedFiles(notification);
     const paths = askedPaths(args);
     const field = automation || asked ? { key: '', text: '' } : summarize(notification);
-    const detail = field.text;
+    // The sidecar summary identifies the server and quotes its question.
+    // Showing the raw args as well repeats it and can hide the attribution.
+    const connectorQuestion = notification.tool === CONNECTOR_QUESTION && !!notification.summary;
+    const detail = desktopOnly || connectorQuestion ? '' : field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
     // Hidden characters are marked before translation adds its own bidi isolates; a forwarding note's two addresses stay LTR.
@@ -711,8 +721,15 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {calendar && hasArgs && <CalendarApproval tool={notification.tool!} args={args} />}
                     {calendar && !hasArgs && notification.summary && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-exact-summary">{notification.summary}</pre>}
                     {showAutomationFacts && <AutomationFacts tool={notification.tool!} args={args} />}
-                    {!detail && !asked && !paths.length && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
-                    {freshConsent && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
+                    {route && <p className="perm-card-detail" dir="ltr"><strong>{route}</strong></p>}
+                    {desktopOnly && <p className="perm-card-detail">{t('prompt.desktopAccess')}</p>}
+                    {!desktopOnly && !detail && !asked && !paths.length && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && (
+                        <p className={connectorQuestion ? 'perm-card-detail perm-card-question' : 'perm-card-detail'}
+                            dir={connectorQuestion ? 'auto' : undefined}>
+                            <bdi>{visibleText(notification.summary, true)}</bdi>
+                        </p>
+                    )}
+                    {freshConsent && !connectorQuestion && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
                     {paths.length > 0 && <PathList paths={paths} />}
                     {asked ? (
                         <FilesApproval asked={asked}>
@@ -747,7 +764,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                 </p>
             )}
             {codeOnly && !expired && <p className="perm-card-hint" data-testid="perm-code-reach">{t('prompt.always.codeReach')}</p>}
-            {scope && !chatOnlyAnswer && !codeOnly && !expired && everywhereBox}
+            {scope && !chatOnlyAnswer && !codeOnly && !desktopOnly && !expired && everywhereBox}
             {changesFolder && !expired && (
                 <div className="perm-card-more">
                     <button type="button" className="perm-card-args-toggle" onClick={() => setShowMore((v) => !v)} aria-expanded={showMore}>

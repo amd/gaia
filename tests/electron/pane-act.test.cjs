@@ -76,6 +76,157 @@ test("a page that closes itself takes its tab with it, and the next page opens i
   expect(host.tabs.get(host.activeTabId).view.webContents.loadURL).toHaveBeenCalledWith("http://127.0.0.1:5000/next.html");
 });
 
+describe("agent pointer", () => {
+  // The press guard also reads the page. Change the target when the pointer
+  // actually starts moving, regardless of how many scripts ran beforehand.
+  function changeDuringPreview(wc, cdp, before, after) {
+    pageSays(wc, before);
+    cdp.pointer = {
+      command: jest.fn(async (op) => {
+        if (op === "move") pageSays(wc, after);
+        return 0;
+      }),
+    };
+  }
+
+  test("moving targets cancel input before dispatch", async () => {
+    const { host, wc, cdp } = makeHost();
+    changeDuringPreview(wc, cdp, POINT, { ...POINT, x: 201 });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toThrow(/moved/);
+    expect(inputSent(cdp)).toEqual([]);
+    expect(cdp.pointer.command.mock.calls).toEqual([["move", 120, 48, "Click"], ["hide"]]);
+  });
+
+  // The page posts its own updates even when nobody is using it.
+  function watchedButton() {
+    const { host, wc, cdp } = makeHost();
+    const site = "http://127.0.0.1:5000";
+    const button = { id: "next", site: "127.0.0.1", label: "Next", submits: false, shown: "Page one" };
+    pageSays(wc, POINT);
+    const look = jest.spyOn(host.presses, "look").mockResolvedValue(button);
+    const events = new EventEmitter();
+    cdp.onPageEvent = events.on.bind(events);
+    host.presses.watch(cdp);
+    const poll = (requestId) => {
+      events.emit("Network.requestWillBeSent", {
+        requestId, type: "Fetch", documentURL: site, request: { method: "POST", url: site + "/seen", postData: "here" },
+      });
+      events.emit("Network.responseReceived", { requestId, response: { status: 200 } });
+    };
+    const click = () => host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    return { cdp, button, look, poll, click };
+  }
+
+  test("a page update during pointer travel is not attributed to the upcoming click", async () => {
+    const { click, cdp, poll } = watchedButton();
+    cdp.pointer = { command: jest.fn(async (op) => {
+      if (op === "move") poll("during-preview");
+      return 0;
+    }) };
+    const reply = await click();
+    expect(inputSent(cdp)).toHaveLength(3);
+    expect(reply.pressed).toBeUndefined();
+    expect(reply.after).toBeUndefined();
+    await expect(click()).resolves.toEqual(expect.any(Object));
+  });
+
+  test("a recurring page update recognized while settling leaves no stale press warning", async () => {
+    const { click, cdp, poll, look, button } = watchedButton();
+    poll("before");
+    cdp.send.mockImplementation(async (_method, params) => {
+      if (params?.type === "mousePressed") poll("during");
+      return {};
+    });
+    look.mockResolvedValueOnce(button).mockImplementationOnce(async () => {
+      poll("again");
+      return button;
+    });
+    const reply = await click();
+    expect(inputSent(cdp)).toHaveLength(3);
+    expect(reply.pressed).toBeUndefined();
+    expect(reply.after).toBeUndefined();
+  });
+
+  test("a real request at mouse down still stops a duplicate click after a preview", async () => {
+    const { click, cdp, poll } = watchedButton();
+    cdp.pointer = { command: jest.fn().mockResolvedValue(0) };
+    cdp.send.mockImplementation(async (_method, params) => {
+      if (params?.type === "mousePressed") poll("from-click");
+      return {};
+    });
+    expect((await click()).pressed).toEqual([expect.stringContaining("once this turn")]);
+    await expect(click()).rejects.toMatchObject({ code: "already_sent" });
+    expect(inputSent(cdp)).toHaveLength(3);
+  });
+
+  test("mouse movement during the glide hands control back before a click", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    cdp.pointer = { command: jest.fn(async op => {
+      if (op === "move") wc.emit("input-event", {}, { type: "mouseMove" });
+      return 0;
+    }) };
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toThrow(/took over/);
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
+  test.each([
+    ["a stationary hover", { type: "mouseMove" }, { x: -240, y: 40 }, false],
+    ["a real movement", { type: "mouseMove" }, { x: -239, y: 40 }, true],
+    ["a relative movement", { type: "mouseMove", movementY: 1 }, { x: -240, y: 40 }, true],
+    ["a drag", { type: "mouseMove", modifiers: ["leftButtonDown"] }, { x: -240, y: 40 }, true],
+    ["a button press", { type: "mouseDown" }, { x: -240, y: 40 }, true],
+    ["a wheel event", { type: "mouseWheel" }, { x: -240, y: 40 }, true],
+    ["a key press", { type: "rawKeyDown" }, { x: -240, y: 40 }, true],
+    ["a missing point", { type: "mouseMove" }, null, true],
+  ])("the pointer preview distinguishes %s from a handoff", async (_label, event, point, stop) => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    const sample = jest.fn().mockReturnValueOnce({ x: -240, y: 40 }).mockReturnValue(point);
+    host.deps.cursorPoint = sample;
+    cdp.pointer = { command: jest.fn(async op => {
+      if (op === "move") wc.emit("input-event", {}, event);
+      return 0;
+    }) };
+    const action = host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    if (stop) await expect(action).rejects.toThrow(/took over/);
+    else await expect(action).resolves.toEqual(expect.any(Object));
+    expect(inputSent(cdp)).toHaveLength(stop ? 0 : 3);
+    expect(host.shownTab().previewPoint).toBeNull();
+    expect(sample.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  test("uses fixed labels, then pulses only after the click", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, { ...POINT, name: "Date grid" });
+    cdp.pointer = { command: jest.fn().mockResolvedValue(0) };
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(cdp.pointer.command.mock.calls).toEqual([["move", 120, 48, "Open date grid"], ["pulse"]]);
+    expect(inputSent(cdp)).toHaveLength(3);
+  });
+
+  test("pulses once for a dispatched press even when the page reports a miss", async () => {
+    const { host, wc, cdp } = makeHost();
+    cdp.pointer = { command: jest.fn().mockResolvedValue(0) };
+    wc.mainFrame.executeJavaScript.mockImplementation((code) =>
+      Promise.resolve(code.includes("scrollIntoView") ? POINT : code.includes("typeof window[key]") ? false : true)
+    );
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
+      code: "not_actionable",
+    });
+    expect(inputSent(cdp)).toHaveLength(3);
+    expect(cdp.pointer.command.mock.calls.filter(([op]) => op === "pulse")).toHaveLength(1);
+  });
+
+  test("a replaced label at the same coordinates cancels the click without displaying page text", async () => {
+    const { host, wc, cdp } = makeHost();
+    changeDuringPreview(wc, cdp, { ...POINT, name: "First" }, { ...POINT, name: "Second" });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toThrow(/moved/);
+    expect(cdp.pointer.command.mock.calls).toEqual([["move", 120, 48, "Click"], ["hide"]]);
+    expect(inputSent(cdp)).toEqual([]);
+  });
+});
+
 describe("trusted input", () => {
   test("a click is a real mouse press and release at the element's centre", async () => {
     const { host, wc, cdp } = makeHost();
@@ -559,6 +710,47 @@ describe("a step the page already got never comes back as a failure", () => {
     expect(host.activeTabId).not.toBe(tab.state.id);
   });
 
+  test("a mouse move that finishes after timeout cannot record a gesture or start watching a press", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, wc, cdp, tab } = makeHost();
+      pageSays(wc, POINT);
+      jest.spyOn(host.presses, "look").mockResolvedValue({ id: "button", label: "Next", site: "127.0.0.1", shown: "First" });
+      const start = jest.spyOn(host.presses, "start");
+      let release;
+      onInput(cdp, "mouseMoved", () => new Promise((resolve) => { release = resolve; }));
+      const stopped = expect(host.agentAct("chat-1", null, CLICK, TARGET, APP)).rejects.toMatchObject({ code: "timeout" });
+      await Promise.all([stopped, jest.advanceTimersByTimeAsync(20000)]);
+      release();
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(start).not.toHaveBeenCalled();
+      expect(tab.agentGestureAt).toBe(0);
+      expect(tab.pendingAgentEchoes || []).toHaveLength(0);
+      expect(inputSent(cdp).map(([, p]) => p.type)).toEqual(["mouseMoved"]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a preview that finishes after timeout never takes the tab back", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, wc, cdp, tab } = makeHost();
+      pageSays(wc, POINT);
+      let release;
+      cdp.pointer = { command: jest.fn(() => new Promise((resolve) => { release = resolve; })) };
+      const stopped = expect(host.agentAct("chat-1", null, CLICK, TARGET, APP)).rejects.toMatchObject({ code: "timeout" });
+      await Promise.all([stopped, jest.advanceTimersByTimeAsync(20000)]);
+      expect(tab.previewing).toBe(false);
+      release(0);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(tab.dispatching).toBe(false);
+      expect(inputSent(cdp)).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("a stalled mouse press is not reported as a completed click", async () => {
     jest.useFakeTimers();
     try {
@@ -726,15 +918,22 @@ describe("a step the page already got never comes back as a failure", () => {
     }
   });
 
-  test("a dialog before the first input does not count as an action", async () => {
+  test("a dialog during the target check stops the preview and the input", async () => {
     const { host, wc, cdp, tab } = makeHost();
-    wc.mainFrame.executeJavaScript.mockImplementation(() => new Promise((resolve) => {
-      queueMicrotask(() => host.openDialog(tab, { type: "alert", message: "Wait", url: wc.getURL() }, () => resolve(POINT)));
-    }));
+    cdp.pointer = { command: jest.fn().mockResolvedValue(0) };
+    wc.mainFrame.executeJavaScript.mockImplementation((code) => {
+      if (!code.includes("scrollIntoView")) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        queueMicrotask(() => host.openDialog(tab, { type: "alert", message: "Wait", url: wc.getURL() }, () => resolve(POINT)));
+      });
+    });
     await expect(host.agentAct("chat-1", null, CLICK, TARGET, APP)).rejects.toMatchObject({ code: "dialog_open" });
     host.answerDialog(tab, false, null);
     await new Promise((resolve) => setImmediate(resolve));
     expect(inputSent(cdp)).toHaveLength(0);
+    expect(cdp.pointer.command).not.toHaveBeenCalled();
+    expect(tab.previewing).toBe(false);
+    expect(tab.dispatching).toBe(false);
   });
 
   test("a script reports a box from another site without its words or full URL", async () => {
@@ -1434,6 +1633,115 @@ describe("the user takes over", () => {
 });
 
 describe("private tabs", () => {
+  test.each(["open", "script", "dialog"])("an interrupted %s reports possible input without reading the tab", async (kind) => {
+    const { host, wc, tab } = makeHost();
+    const withdraw = (current) => host.setControl(current.state.id, "private");
+    let pending;
+    if (kind === "open") {
+      jest.spyOn(host, "agentLoad").mockImplementationOnce(async (current) => withdraw(current));
+      pending = host.agentOpen("chat-1", "http://127.0.0.1:5000/new.html", APP);
+    } else if (kind === "script") {
+      wc.mainFrame.executeJavaScript.mockImplementationOnce(async () => {
+        withdraw(tab);
+        return { text: "private result" };
+      });
+      pending = host.agentScript("chat-1", null, "1", APP);
+    } else {
+      host.openDialog(tab, { type: "confirm", message: "Continue?", defaultText: "", url: wc.getURL() }, jest.fn());
+      jest.spyOn(host, "settle").mockImplementationOnce(async () => withdraw(tab));
+      pending = host.agentAnswerDialog("chat-1", null, false, null, APP);
+    }
+    await expect(pending).rejects.toMatchObject({ code: "action_interrupted", message: expect.stringContaining("do not repeat") });
+  });
+
+  test("a click waiting on user activity expires when the tab goes private, even after resuming", async () => {
+    const { host, wc, tab, cdp } = makeHost();
+    pageSays(wc, POINT);
+    const click = () => host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    jest.useFakeTimers();
+    try {
+      tab.userInputAt = Date.now();
+      const pending = expect(click()).rejects.toMatchObject({ code: "no_such_tab" });
+      host.setControl(tab.state.id, "private");
+      host.setControl(tab.state.id, "shared");
+      await jest.advanceTimersByTimeAsync(USER_PAUSE_MS + 1);
+      await pending;
+      expect(inputSent(cdp)).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+    await click();
+    expect(inputSent(cdp).filter(([, params]) => params.type === "mousePressed")).toHaveLength(1);
+  });
+
+  test.each(["origin", "screenshot", "navigation"])("a queued %s ends on withdrawal", async (kind) => {
+    const { host, tab } = makeHost();
+    let resume;
+    const waiting = new Promise((resolve) => { resume = resolve; });
+    const load = jest.spyOn(host, "agentLoad");
+    const image = jest.spyOn(host, "takePicture");
+    const request = () => {
+      if (kind === "origin") {
+        host.deps.session.cookies.get.mockReturnValueOnce(waiting);
+        return host.agentOrigin("chat-1", null);
+      }
+      if (kind === "screenshot") {
+        tab.shooting = waiting;
+        return host.agentScreenshot("chat-1", null, null, 800, APP);
+      }
+      jest.spyOn(host, "checkAgentAddress").mockReturnValueOnce(waiting);
+      return host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP);
+    };
+    const result = request();
+    host.setControl(tab.state.id, "private");
+    host.setControl(tab.state.id, "shared");
+    resume([]);
+    await expect(result).rejects.toMatchObject({ code: "no_such_tab" });
+    expect(load).not.toHaveBeenCalled();
+    expect(image).not.toHaveBeenCalled();
+  });
+
+  test("sharing again starts a new read, never resumes the previous observation", async () => {
+    const { host, wc, tab } = makeHost();
+    wc.mainFrame.executeJavaScript.mockImplementationOnce(async () => {
+      host.setControl(tab.state.id, "private");
+      host.setControl(tab.state.id, "shared");
+      return "stale";
+    }).mockResolvedValueOnce("current");
+    const read = () => host.agentEvaluate("chat-1", null, "() => document.title", {}, "main", APP);
+    await expect(read()).rejects.toMatchObject({ code: "no_such_tab" });
+    await expect(read()).resolves.toMatchObject({ frames: [expect.objectContaining({ value: "current" })] });
+  });
+
+  test("making a field private after mouse down releases the button without typing", async () => {
+    const { host, wc, tab, cdp } = makeHost();
+    pageSays(wc, { ...POINT, tag: "input", type: "text" });
+    cdp.send.mockImplementation(async (_method, params) => {
+      if (params?.type === "mousePressed") host.setControl(tab.state.id, "private");
+    });
+    const fill = host.agentAct("chat-1", null, { kind: "fill", text: "Example", pressEnter: true }, TARGET, APP);
+    await expect(fill).rejects.toMatchObject({ code: "action_interrupted", message: expect.stringContaining("do not repeat") });
+    expect(inputSent(cdp).map(([, params]) => params.type)).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+  });
+
+  test.each(["click", "navigate"])("a private handoff during %s settle withholds completion metadata", async (kind) => {
+    const { host, wc, tab } = makeHost();
+    pageSays(wc, POINT);
+    const title = jest.spyOn(wc, "getTitle");
+    const settle = jest.spyOn(host, "settle").mockImplementation(async () => {
+      host.setControl(tab.state.id, "private");
+      jest.spyOn(wc, "getURL").mockReturnValue("http://127.0.0.1:5000/private.html");
+      title.mockClear();
+      title.mockReturnValue("Private work");
+    });
+    const action = kind === "navigate"
+      ? host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP)
+      : host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    await expect(action).rejects.toMatchObject({ code: "action_interrupted", message: expect.stringContaining("do not repeat") });
+    expect(settle).toHaveBeenCalled();
+    expect(title).not.toHaveBeenCalled();
+  });
+
   test("never appear in the agent's tab list, and an active one reads as none", () => {
     const { host } = makeHost();
     const mine = host.activeTabId;

@@ -698,7 +698,7 @@ def _list_models(
         m["source_url"] = entry["source_url"] if entry else None
         if provider != LOCAL:
             # The bare model name, whatever the provider's prefix is.
-            m["display_name"] = m["id"].split(".", 1)[1].rsplit("/", 1)[-1]
+            m["display_name"] = _provider_model_name(m["id"])
     if provider != LOCAL and out:
         from gaia.llm.gateway import GatewayError, GatewayState
 
@@ -927,6 +927,12 @@ def model_label(model_id: str) -> str:
     return f"{display_name(model_id)} · {cloud}"
 
 
+def _provider_model_name(model_id: str) -> str:
+    # llama.cpp can publish a full Windows checkpoint path as its model ID.
+    # Keep that ID for routing, but only show the filename in the model chip.
+    return model_id.split(".", 1)[1].replace("\\", "/").rsplit("/", 1)[-1]
+
+
 def display_name(model_id: str) -> str:
     """The name a person reads: friendly for local models, bare for cloud ones."""
     from ..local_models import friendly_name
@@ -935,7 +941,7 @@ def display_name(model_id: str) -> str:
         return "Hybrid"
     if cloud_provider_name(model_id) is None:
         return friendly_name(model_id) if is_local_model(model_id) else model_id
-    return model_id.split(".", 1)[1].rsplit("/", 1)[-1]
+    return _provider_model_name(model_id)
 
 
 def _active_view(db: ChatDatabase) -> Dict[str, Any]:

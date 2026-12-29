@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useChatStore, type PendingPrompt } from '../stores/chatStore';
 import type { Message } from '../types';
+import { mayBeStarting } from '../services/statusPoll';
 import { log } from '../utils/logger';
 import { enqueueFirst, item } from '../utils/messageQueue';
 import { browserOpening, chatDraftKey, readDraft, writeSavedDraft } from '../utils/savedDraft';
@@ -32,7 +33,7 @@ interface OpeningOptions {
     isLoadingMessages: boolean;
     initializing: boolean;
     mountedRef: MutableRefObject<boolean>;
-    send: MutableRefObject<(text: string, options: { opening: true; browser?: BrowserOpening }) => Promise<boolean>>;
+    send: MutableRefObject<(text: string, options: { opening: true; browser?: BrowserOpening; voice?: boolean }) => Promise<boolean>>;
     /** Puts a first message the chat didn't send back in its box. */
     keep: (text: string) => void;
     /** Remove just the submitted part after asynchronous checks. */
@@ -57,7 +58,9 @@ export function useOpeningMessage({
     const [openingText, setOpeningText] = useState<string | null>(null);
     useEffect(() => {
         const pending = pendingPrompt?.text;
-        if (pending && initializing && !pendingPrompt.sending && !pendingPrompt.browser) {
+        // Queued items contain text only. Keep a spoken opening intact so
+        // its first reply still plays when the model is ready.
+        if (pending && initializing && !pendingPrompt.sending && !pendingPrompt.browser && !pendingPrompt.voice) {
             // The chat's queue is saved, so the message outlives a reload, and can be edited or removed.
             const store = useChatStore.getState();
             store.setPendingPrompt(null);
@@ -80,8 +83,8 @@ export function useOpeningMessage({
                 if (mountedRef.current) setOpeningText(null);
                 return;
             }
-            if (!mountedRef.current) {
-                // Left for another chat: it goes out when this one is opened again.
+            if (!mountedRef.current || (handed.voice && mayBeStarting(store))) {
+                // Left the chat or the model restarted just before sending.
                 store.setPendingPrompt(pendingPrompt);
                 return;
             }
@@ -120,7 +123,7 @@ export function useOpeningMessage({
                     log.chat.error(`The first message of chat ${handed.sessionId} was not sent and could not be saved as its draft`);
                 }
             };
-            void send.current(pending, { opening: true, ...(handed.browser && { browser }) })
+            void send.current(pending, { opening: true, ...(handed.voice && { voice: true }), ...(handed.browser && { browser }) })
                 .then((sent) => {
                     if (!sent) return unsent();
                     const replies = handed.followUps;
@@ -136,7 +139,7 @@ export function useOpeningMessage({
     }, [pendingPrompt, isLoadingMessages, initializing]);
 
     // A new chat's first message shows from the first frame, with no history to wait for.
-    const openingShown = (!initializing || pendingPrompt?.browser) && messageCount === 0
+    const openingShown = (!initializing || pendingPrompt?.browser || pendingPrompt?.voice) && messageCount === 0
         ? browserOpening(pendingPrompt) || pendingPrompt?.text.trim() || openingText
         : null;
     const openedTextRef = useRef<string | null>(null);

@@ -30,7 +30,7 @@ namespace color = gaia::color;
 // ---------------------------------------------------------------------------
 // Windows System Health Agent
 // ---------------------------------------------------------------------------
-/// Connects to the Windows MCP server for PowerShell, GUI automation, etc.
+/// Expose only the PowerShell tool used by the diagnostic strategies.
 class WindowsSystemHealthAgent : public gaia::Agent {
 public:
     explicit WindowsSystemHealthAgent(const std::string& modelId)
@@ -43,10 +43,10 @@ public:
                   << color::RESET << std::endl;
         bool success = connectMcpServer("windows", {
             {"command", "uvx"},
-            {"args", {"windows-mcp@0.8.2", "serve"}}
+            {"args", {"windows-mcp@0.8.2", "serve", "--tools", "PowerShell"}}
         });
 
-        if (success) {
+        if (success && tools().isEnabled("mcp_windows_PowerShell")) {
             std::cout << color::GREEN << "  Connected to Windows MCP server"
                       << color::RESET << std::endl;
         } else {

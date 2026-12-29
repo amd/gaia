@@ -14,6 +14,8 @@ vi.mock('../services/memoryApi');
 vi.mock('../services/scheduleApi');
 
 import App from '../App';
+import * as dictation from '../components/DictationButton';
+import { useReadAloudStore } from '../stores/readAloudStore';
 import { useBrowserPaneStore } from '../stores/browserPaneStore';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import type { PickedElement } from '../../services/browser-pane/contract';
@@ -189,6 +191,37 @@ describe('the window width', () => {
 });
 
 describe('a new chat', () => {
+    it.each([true, false])('reads the first reply only for a spoken request when auto is off (voice=%s)', async (voice) => {
+        const command = 'Check the active worksheet in Calc';
+        const read = vi.fn().mockResolvedValue(undefined);
+        const initial = useReadAloudStore.getState();
+        const speech = vi.spyOn(dictation, 'DictationButton').mockImplementation(({ onCommand }) =>
+            onCommand ? <button onClick={() => onCommand(command)}>Speak request</button> : null);
+        try {
+            render(<App />);
+            if (voice) await userEvent.click(await screen.findByRole('button', { name: 'Speak request' }));
+            else await sendFirstMessage(command);
+
+            await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+            const [id, message, callbacks] = mocked.sendMessageStream.mock.calls[0];
+            expect([id, message]).toEqual(['sess-new-0001', command]);
+            if (typeof callbacks === 'function') throw new Error('Missing stream callbacks');
+            mocked.getSession.mockResolvedValue(session({ id, agent_type: 'gaia' }));
+            act(() => {
+                useReadAloudStore.setState({
+                    read,
+                    settings: { auto: false, available: true, voice: '', voices: [], speed: 100, min_speed: 50, max_speed: 200 },
+                });
+                callbacks.onDone({ type: 'done', message_id: 42, content: 'The Returns sheet is open.' });
+            });
+            expect(read).toHaveBeenCalledTimes(voice ? 1 : 0);
+            if (voice) expect(read).toHaveBeenCalledWith(`${id}:42`, expect.stringContaining('Returns'));
+        } finally {
+            speech.mockRestore();
+            act(() => useReadAloudStore.setState({ read: initial.read, settings: initial.settings }));
+        }
+    });
+
     it('creates the session on the flagship agent with its first message', async () => {
         render(<App />);
         await sendFirstMessage('hello there');

@@ -79,6 +79,39 @@ describe('a sent message', () => {
         expect(flights.filter((f) => f.el === copy())).toHaveLength(2);
     });
 
+    it.each([320, 320.01, 1000])('lands when the chat shifts at %d ms before finish dispatch', (elapsed) => {
+        flyIntoChat(FROM, row());
+        showCopyAt(100, 800);
+        nextFrame();
+        const flight = flights.find((f) => f.el === copy())!;
+        const release = vi.spyOn(flights[0].animation, 'cancel');
+        flight.animation.currentTime = elapsed;
+        moveTo(480);
+        nextFrame();
+        expect(flights).toHaveLength(2);
+        expect(ghost()).toBeNull();
+        expect(release).toHaveBeenCalledOnce();
+        expect(frames).toHaveLength(0);
+    });
+
+    it('spends the original time budget across repeated changes in aim', () => {
+        flyIntoChat(FROM, row());
+        showCopyAt(100, 800);
+        nextFrame();
+        flights[1].animation.currentTime = 200;
+        moveTo(480);
+        nextFrame();
+        flights[2].animation.currentTime = 90;
+        moveTo(420);
+        nextFrame();
+        expect(flights[3].timing.duration).toBe(30);
+        flights[3].animation.currentTime = 40;
+        moveTo(440);
+        nextFrame();
+        expect(ghost()).toBeNull();
+        expect(flights).toHaveLength(4);
+    });
+
     it('leaves when the message does', () => {
         const chat = row();
         flyIntoChat(FROM, chat);

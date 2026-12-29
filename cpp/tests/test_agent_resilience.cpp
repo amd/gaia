@@ -6720,6 +6720,35 @@ TEST(AgentReasoningBudget, ABudgetPastTheReplyLimitIsHeldBelowIt) {
         << lastUserText(mock.receivedBodies().at(1));
 }
 
+TEST(AgentHeadlessChecks, CustomBudgetGuidanceReplacesBothClockNoticesButKeepsTheDeadline) {
+    class LinkedWork final : public TimedAgent {
+    public:
+        using TimedAgent::TimedAgent;
+        std::string taskBudgetGuidance() const override { return "Complete the requested checks."; }
+    };
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "advance", R"({"s":210})"));
+    mock.pushResponse(call("c2", "advance", R"({"s":120})"));
+    mock.pushResponse(call("c3", "advance", R"({"s":50})"));
+    mock.pushResponse(answerReply("No changes."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 400;
+    LinkedWork agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("check both");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    for (int i : {1, 2}) {
+        const auto note = lastUserText(bodies.at(i));
+        EXPECT_NE(note.find("[Time]"), std::string::npos);
+        EXPECT_NE(note.find("Complete the requested checks."), std::string::npos);
+        EXPECT_EQ(note.find("working form"), std::string::npos);
+        EXPECT_EQ(note.find("Stop improving"), std::string::npos);
+    }
+    EXPECT_EQ(result.value("stop_reason", ""), "time");
+    EXPECT_NE(lastUserText(bodies.back()).find("[Time limit nearly reached]"), std::string::npos);
+}
+
 // A 400 s limit: at half the time a notice says to get a valid answer in place, at 80% to stop
 // improving, and with less than the closing answer's room left (32 s here) the turn stops for one.
 // (Under about 150 s the closing room comes before 80%, so only the half notice is heard.)
