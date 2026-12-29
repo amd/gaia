@@ -4,8 +4,8 @@
 .popover {
     position: absolute;
     z-index: 50;
-    min-width: 240px;
-    max-width: min(360px, calc(100vw - 32px));
+    min-width: min(240px, var(--popover-span, 100vw));
+    max-width: min(360px, calc(100vw - 32px), var(--popover-span, 100vw));
     max-height: min(420px, 70vh, var(--popover-room, 100vh));
     overflow-y: auto;
     padding: 4px;

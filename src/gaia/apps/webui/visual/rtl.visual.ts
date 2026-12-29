@@ -13974,10 +13974,17 @@ for (const locale of ['en', 'de', 'ar'] as const) {
 }
 
 for (const locale of ['en', 'ar'] as const) {
-    for (const width of [900, 1000, 1200]) {
-        test(`no menu in a chat opens behind the sidebar or a panel (${locale}, ${width}px)`, async ({ page }) => {
+    for (const [width, pane] of [[900, false], [1000, false], [1200, false], [900, true], [1000, true]] as const) {
+        test(`chat buttons with aria-haspopup open clear of the sidebar${pane ? ' and browser pane' : ''} (${locale}, ${width}px)`, async ({ page }) => {
             await page.setViewportSize({ width, height: 640 });
-            await open(page, `#${ANSWER_SESSION}`, locale, RUN_MODE_STATES[0].before);
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await RUN_MODE_STATES[0].before(p);
+                if (pane) await withBrowserPane(p, 1, 360);
+            });
+            if (pane) {
+                await expect(page.locator('.browser-pane')).toBeVisible();
+                await expect.poll(() => page.locator('.main-content').evaluate((el) => el.clientWidth)).toBeLessThan(440);
+            }
             await expect(page.locator('.run-mode-chip-wrap')).toBeVisible();
             const covered: string[] = [];
             const buttons = page.locator('.main-content button[aria-haspopup]:visible');
@@ -13988,12 +13995,16 @@ for (const locale of ['en', 'ar'] as const) {
                 const menu = page.locator('.popover').first();
                 await expect(menu).toBeVisible();
                 // The model menu is at its widest once its list is in.
-                if (await menu.evaluate((el) => el.matches('.model-menu'))) {
+                const isModel = await menu.evaluate((el) => el.matches('.model-menu'));
+                if (isModel) {
                     if (!await menu.locator('.run-mode-models').count()) await menu.locator('.run-mode-expand').first().click();
                     await expect(menu.locator('.run-mode-models').first()).toBeVisible();
                 }
                 await menu.evaluate((el) => Promise.all(el.getAnimations().filter((a) => a.timeline === document.timeline).map((a) => a.finished)));
                 await nextFrames(page);
+                if (width === 1000 && isModel) {
+                    await shot(page, `model-menu-${locale}-${pane ? 'with-browser' : 'chat'}`);
+                }
                 covered.push(...await menu.evaluate((el) => {
                     const r = el.getBoundingClientRect();
                     const points = [r.left + 8, (r.left + r.right) / 2, r.right - 8].flatMap((x) => [r.top + 8, (r.top + r.bottom) / 2, r.bottom - 8].map((y) => [x, y]));
