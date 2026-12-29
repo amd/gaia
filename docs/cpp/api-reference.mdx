@@ -188,10 +188,13 @@ The agent detects **infinite tool call loops** when the model calls the same too
 
 For different calls that read overlapping lines of one file, the model sees a range marker in place of unchanged lines still in view when this shortens the result. This applies to `file_read` and simple shell reads. The command still goes through normal approval and execution. The recorded result and saved history keep the original text.
 
-When the agent stops for a loop and the model gives no closing answer, it returns the following message.
+When the same tool keeps returning the same error across varying calls, every third failure adds a note asking the model to inspect the cause or change approach. Four later replies that hit that same error after the warning end the turn with `stop_reason: "loop"` and a closing answer naming the blocking error. A different error or a genuine successful retry resets the streak; read-only shell checks such as `ls`, `head`, `cat` or `cd` do not, even when the read fails.
+
+When the agent stops for a loop and the model gives no closing answer, it returns one of the following messages (the host `failure_log` omits the tool's raw error text).
 
 ```
 "Task stopped before it was finished: the model kept repeating the same tool call."
+"Task stopped before it was finished: <tool> kept failing with the same error: <error>."
 ```
 
 ---
