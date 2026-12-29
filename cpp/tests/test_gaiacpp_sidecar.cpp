@@ -6989,6 +6989,27 @@ TEST_F(GaiacppSidecar, DisallowedToolsAreWithheldAndNamedOnTheFinal) {
     EXPECT_NE(events.back()["detail"].get<std::string>().find("No tool matches no_such_tool*"), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, AOneShotCanOfferOnlyTheLastToolOfALargeConnector) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 80; ++i) names.push_back("lookup_" + std::to_string(i));
+    names.push_back("weather");
+    bench::MockMcpToolsServer tools(std::move(names));
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers", {{"city", tools.config()}}}}.dump();
+    mock().pushResponse(answerReply("OK."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn turn(port_, queryBody("run-only-weather", "hi", {{"allowed_tools", {"mcp_city_weather"}}}));
+    ASSERT_TRUE(turn.waitDone(seconds(30))) << turn.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(turn.events(), "final"));
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_NE(bodies.front().find("- mcp_city_weather("), std::string::npos);
+    EXPECT_EQ(bodies.front().find("mcp_city_lookup_"), std::string::npos);
+    EXPECT_EQ(bodies.front().find("More connector tools are available."), std::string::npos);
+    EXPECT_EQ(tools.calls("weather"), 0);
+}
+
 TEST_F(GaiacppSidecar, AllowedToolsKeepOnlyTheListedOnesAndNameTheRestOnTheFinal) {
     const fs::path target = work_ / "blocked.md";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));

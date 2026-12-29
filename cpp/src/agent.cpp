@@ -22,7 +22,9 @@
 #include "coding_progress.h"
 #include "document_sources.h"
 #include "gaia/utf8.h"
+#include "gaia/visible_text.h"
 #include "lemonade_error.h"
+#include "mcp_startup.h"
 #include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
@@ -773,6 +775,11 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
+    if (tools_.hasDeferredMcp()) {
+        oss << "More connector tools are available. Find them with search_tools, then use call_tool(name, arguments).\n";
+    }
+    if (!mcpPendingNotice_.empty()) oss << mcpPendingNotice_ << "\n";
+    for (const auto& [name, notice] : mcpLateFailures_) oss << notice << "\n";
     const std::string rule = toolCallRule();
     if (!willSendTools) {
         std::string format =
@@ -2690,7 +2697,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 if (freeRoom()) continue;
                 throw ContextWindowFull(
                     "The conversation no longer fits the model's context window. Start a new chat, "
-                    "ask about fewer or smaller files at a time, or load the model with a larger context window.");
+                    "ask about fewer or smaller files at a time, or load the model with a larger context window." +
+                    (mcpLargestServer_.empty() ? std::string() : " " + mcpContextAdvice()));
             }
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
@@ -4047,44 +4055,154 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
 
 std::map<std::string, std::string> Agent::connectMcpServers(
     const MCPRegistry& registry, const std::function<bool(const std::string&)>& active) {
+    auto batch = std::make_unique<detail::McpStartup>();
     std::map<std::string, std::string> failed;
     for (const auto& id : registry.listServers()) {
         if (registry.isDisabled(id) || !active(id)) continue;
         try {
-            std::string why;
-            if (!connectMcpServer(id, registry.require(id), why)) failed[id] = why;
-        } catch (const MCPRegistryError& e) {
-            failed[id] = e.what();
-        } catch (const std::invalid_argument& e) {
-            // A wrong entry is this server's alone: the others still connect.
+            batch->servers.push_back(prepareMcpServer(id, registry.require(id)));
+        } catch (const std::exception& e) {
             failed[id] = e.what();
         }
     }
+    failed.merge(runMcpStartup(std::move(batch), std::chrono::seconds(3)));
     return failed;
 }
 
-bool Agent::connectMcpServer(const std::string& name, const json& config, std::string& why) {
+std::map<std::string, std::string> Agent::startMcpServers(
+    const std::map<std::string, json>& servers, std::chrono::milliseconds wait,
+    const std::set<std::string>& required) {
+    auto batch = std::make_unique<detail::McpStartup>();
+    for (const auto& [name, spec] : servers) batch->servers.push_back(prepareMcpServer(name, spec));
+    return runMcpStartup(std::move(batch), wait, required);
+}
+
+std::unique_ptr<detail::McpConnection> Agent::prepareMcpServer(const std::string& name, const json& config) {
     if (!jsonDepthWithin(config, kMaxConfigJsonDepth)) {
         throw std::invalid_argument("MCP server '" + name + "': its configuration nests more than " +
                                     std::to_string(kMaxConfigJsonDepth) + " levels deep. Fix the entry.");
     }
-    // The old connection would keep the name and be sent the new server's tools.
-    if (mcpClients_.count(name)) {
+    const auto pending = pendingMcpServers();
+    if (mcpClients_.count(name) || std::find(pending.begin(), pending.end(), name) != pending.end()) {
         throw std::invalid_argument("MCP server '" + name + "' is already connected. Call disconnectMcpServer(\"" +
                                     name + "\") first, or connect this one under another name.");
     }
-    const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
-    // A connection lost under this name leaves its tools and their pre-approval behind.
+    auto s = std::make_unique<detail::McpConnection>();
+    s->name = name;
+    s->config = config;
+    s->alwaysAllow = mcpAlwaysAllow(name, config);
+    // A lost connection leaves its tools and their pre-approval behind.
     dropMcpServerTools(name);
-    bool debugMode;
-    {
-        std::lock_guard<std::mutex> lock(configMutex_);
-        debugMode = config_.debug;
+    s->client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, this->config().debug));
+    return s;
+}
+
+std::map<std::string, std::string> Agent::runMcpStartup(
+    std::unique_ptr<detail::McpStartup> batch, std::chrono::milliseconds wait,
+    const std::set<std::string>& required) {
+    if (batch->servers.empty()) return {};
+    // A one-shot run has no later message on which to collect optional tools.
+    const bool all = config().headless;
+    batch->start(wait);
+    if (all || !required.empty()) {
+        std::vector<std::string> needed;
+        batch->waitForRequired(needed, required, all);
+        bool earlier = false;
+        for (auto it = mcpStarts_.rbegin(); it != mcpStarts_.rend(); ++it) {
+            if ((*it)->waitForRequired(needed)) earlier = true;
+        }
+        if (earlier) refreshMcpServers();
     }
-    // A bad entry is the caller's to fix, so it is thrown, not printed: a console may show nothing.
-    std::unique_ptr<MCPClient> client;
+    std::vector<std::string> pendingPrefixes;
+    for (const auto& id : pendingMcpServers()) pendingPrefixes.push_back(detail::mcpPrefix(id));
+    auto failed = collectMcpServers(*batch, pendingPrefixes);
+    tools_.expectMcpTools(std::move(pendingPrefixes));
+    std::vector<std::string> pending;
+    batch->pending(pending);
+    if (!pending.empty()) mcpStarts_.push_back(std::move(batch));
+    return failed;
+}
+
+std::vector<std::string> Agent::pendingMcpServers() const {
+    std::vector<std::string> pending;
+    for (const auto& batch : mcpStarts_) batch->pending(pending);
+    return pending;
+}
+
+std::map<std::string, std::string> Agent::collectMcpServers(
+    detail::McpStartup& batch, std::vector<std::string>& pendingPrefixes) {
+    std::map<std::string, std::string> failed;
+    auto ready = batch.takeReady(pendingPrefixes);
+    for (const auto& server : ready) {
+        std::string why;
+        if (!registerMcpServer(*server, why)) failed[server->name] = why;
+    }
+    if (!ready.empty()) updateMcpPrompt();
+    return failed;
+}
+
+void Agent::updateMcpPrompt() {
+    mcpLargestServer_ = visible(utf8Clip(tools_.limitMcpPrompt(detail::kMcpPromptBytes), 96), Shown::Name);
+    if (!tools_.mcpPromptOverShare()) mcpSizeWarned_.clear();
+    rebuildSystemPrompt();
+}
+
+std::string Agent::mcpContextAdvice() const {
+    return "To free space, turn off the '" + mcpLargestServer_ +
+           "' connector in Settings or your MCP config. Its tools take up the most space among your connectors.";
+}
+
+void Agent::onMcpServersFailed(const std::map<std::string, std::string>& failed) {
+    for (const auto& [name, reason] : failed) {
+        const auto server = visible(utf8Clip(name, 96), Shown::Name);
+        const auto why = visible(utf8Clip(reason, 512), Shown::Line);
+        auto& notice = mcpLateFailures_[name];
+        notice = "MCP server '" + server + "' could not start. Check its configuration. " + why;
+        console_->printKeyedWarning(notice, "chat.mcpStartupFailed", {{"server", server}, {"reason", why}});
+    }
+    rebuildSystemPrompt();
+}
+
+void Agent::refreshMcpServers() {
+    if (!mcpStarts_.empty()) {
+        const auto before = mcpClients_.size();
+        std::map<std::string, std::string> failed;
+        std::vector<std::string> pendingPrefixes;
+        for (const auto& batch : mcpStarts_) failed.merge(collectMcpServers(*batch, pendingPrefixes));
+        if (!failed.empty()) onMcpServersFailed(failed);
+        for (const auto& pattern : tools_.expectMcpTools(std::move(pendingPrefixes))) {
+            mcpStartupWarnings_.push_back({"No connector tool matched '" + pattern + "'. Check your tool filters.",
+                                           "chat.mcpFilterUnmatched", {{"pattern", pattern}}});
+        }
+        const auto pending = pendingMcpServers();
+        if (pending.empty()) mcpStarts_.clear();
+        if (before != mcpClients_.size()) onMcpServersReady();
+        const auto names = visible(utf8Clip(detail::join(pending, ", "), 256), Shown::Line);
+        const std::string notice = mcpStarts_.empty() ? "" :
+            "MCP servers still starting: " + names + ". Their tools will be available on a later message if they connect.";
+        if (notice != mcpPendingNotice_) {
+            mcpPendingNotice_ = notice;
+            rebuildSystemPrompt();
+            if (!notice.empty()) console_->printKeyedWarning(notice, "chat.mcpStarting", {{"servers", names}});
+        }
+    }
+    if (tools_.mcpPromptOverShare() && mcpSizeWarned_ != mcpLargestServer_) {
+        console_->printKeyedWarning(
+            "The connector tools exceed 8 KiB. Tool search is unavailable, so all are included. " +
+                mcpContextAdvice(),
+            "chat.mcpOverShare", {{"server", mcpLargestServer_}});
+        mcpSizeWarned_ = mcpLargestServer_;
+    }
+    for (const auto& warning : mcpStartupWarnings_) {
+        console_->printKeyedWarning(warning.message, warning.key, warning.params);
+    }
+    mcpStartupWarnings_.clear();
+}
+
+bool Agent::connectMcpServer(const std::string& name, const json& config, std::string& why) {
+    std::unique_ptr<detail::McpConnection> s;
     try {
-        client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
+        s = prepareMcpServer(name, config);
     } catch (const std::invalid_argument&) {
         throw;
     } catch (const std::exception& e) {
@@ -4092,25 +4210,34 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
+    s->discover();
+    if (!registerMcpServer(*s, why)) {
+        console_->printError("Failed to connect to MCP server '" + name + "': " + why);
+        return false;
+    }
+    updateMcpPrompt();
+    return true;
+}
+
+bool Agent::registerMcpServer(detail::McpConnection& server, std::string& why) {
+    const auto& name = server.name;
+    auto& client = server.client;
+    const auto& alwaysAllow = server.alwaysAllow;
     try {
-        if (!client->connect()) {
-            why = client->lastError();
-            console_->printError("Failed to connect to MCP server '" + name + "': " + why);
+        if (!server.error.empty()) {
+            why = server.error;
             return false;
         }
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
-
-        // Store config for potential reconnect later
-        mcpServerConfigs_[name] = config;
-
-        // List tools and register them
-        auto mcpTools = client->listTools();
+        for (const auto& warning : server.warnings) mcpStartupWarnings_.push_back(warning);
+        mcpServerConfigs_[name] = server.config;
         std::set<std::string> allowUsed;
         size_t registered = 0;
         std::string withheld;
-        for (const auto& mcpTool : mcpTools) {
+        for (const auto& mcpTool : server.tools) {
             ToolInfo toolInfo = mcpTool.toToolInfo(name);
+            tools_.noteMcpTool(toolInfo.name);
             if (tools_.isWithheld(toolInfo.name)) {
                 withheld += (withheld.empty() ? "" : ", ") + toolInfo.name;
                 continue;
@@ -4163,16 +4290,14 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         client->setCancelCheck([this] { return cancelRequested(); });
         const json caps = client->capabilities();
         mcpClients_.emplace(name, std::move(client));
+        mcpLateFailures_.erase(name);
+        if (server.paused) pausedMcpServers_.insert(name);
         if (caps.contains("resources")) registerMcpResourceTools();
         if (caps.contains("prompts")) registerMcpPromptTools();
-
-        // Rebuild system prompt to include new tools
-        rebuildSystemPrompt();
         return true;
 
     } catch (const std::exception& e) {
         why = e.what();
-        console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
 }
@@ -4291,11 +4416,12 @@ void Agent::dropMcpServerTools(const std::string& name) {
     // removeTool() forgets the tool's "alwaysAllow" grant with it.
     for (const auto& toolName : gone) tools_.removeTool(toolName);
     mcpServerConfigs_.erase(name);
-    if (!gone.empty()) rebuildSystemPrompt();
+    if (!gone.empty()) updateMcpPrompt();
 }
 
 std::vector<std::string> Agent::pauseMcpServers() {
     std::vector<std::string> stopped;
+    for (const auto& batch : mcpStarts_) batch->pause(stopped);
     for (const auto& [name, client] : mcpClients_) {
         const auto config = mcpServerConfigs_.find(name);
         if (config == mcpServerConfigs_.end() || !config->second.contains("command") || !client->isConnected()) continue;
@@ -4313,6 +4439,11 @@ MCPClient* Agent::mcpClient(const std::string& name) {
 }
 
 void Agent::disconnectMcpServer(const std::string& name) {
+    if (mcpLateFailures_.erase(name)) rebuildSystemPrompt();
+    for (const auto& batch : mcpStarts_) batch->cancel(name);
+    std::vector<std::string> pendingPrefixes;
+    for (const auto& id : pendingMcpServers()) pendingPrefixes.push_back(detail::mcpPrefix(id));
+    tools_.expectMcpTools(std::move(pendingPrefixes));
     pausedMcpServers_.erase(name);
     auto it = mcpClients_.find(name);
     if (it != mcpClients_.end()) {
@@ -4323,6 +4454,12 @@ void Agent::disconnectMcpServer(const std::string& name) {
 }
 
 void Agent::disconnectAllMcp() {
+    mcpStarts_.clear();
+    tools_.expectMcpTools({});
+    mcpStartupWarnings_.clear();
+    if (!mcpPendingNotice_.empty() || !mcpLateFailures_.empty()) rebuildSystemPrompt();
+    mcpLateFailures_.clear();
+    mcpPendingNotice_.clear();
     for (auto& [name, client] : mcpClients_) {
         client->disconnect();
     }
@@ -5510,6 +5647,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
+    refreshMcpServers();
     onTurnStart();
     const std::string material = std::exchange(nextMaterial_, std::string());
     hasTurnMaterial_ = !material.empty();
@@ -5701,6 +5839,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         // Said once a turn; the step log has each one.
         if (std::exchange(overCapWarned, true)) return;
+        if (!mcpLargestServer_.empty()) {
+            console_->printKeyedWarning(mcpContextAdvice(), "chat.mcpContextAdvice", {{"server", mcpLargestServer_}});
+        }
         console_->printKeyedWarning(
             "This request is about " + std::to_string(left) + " tokens, more than the " + std::to_string(room) +
                 " a " + std::to_string(window) +

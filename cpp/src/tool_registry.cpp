@@ -4,6 +4,7 @@
 #include "gaia/tool_registry.h"
 #include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
+#include "gaia/utf8.h"
 
 #include "gaia/ignore.h"
 #include "gaia/process.h"
@@ -121,6 +122,7 @@ void ToolRegistry::registerTool(ToolInfo info) {
                                  "names the file a draft is for. Set draftArgument too.");
     }
     std::string name = info.name;
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     tools_.emplace(std::move(name), std::move(info));
 }
 
@@ -228,6 +230,8 @@ bool ToolRegistry::hasTool(const std::string& name) const {
 bool ToolRegistry::removeTool(const std::string& name) {
     preApproved_.erase(name);
     turnLimits_.erase(name);
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    deferredMcp_.erase(name);
     return tools_.erase(name) > 0;
 }
 
@@ -303,6 +307,33 @@ bool ToolRegistry::canonicalizeCall(std::string& name, json& args) const {
     return true;
 }
 
+std::vector<std::string> ToolRegistry::expectMcpTools(std::vector<std::string> prefixes) {
+    pendingMcpPrefixes_ = std::move(prefixes);
+    if (!pendingMcpPrefixes_.empty()) return {};
+    std::vector<std::string> unmatched(pendingMcpPatterns_.begin(), pendingMcpPatterns_.end());
+    pendingMcpPatterns_.clear();
+    return unmatched;
+}
+
+bool ToolRegistry::awaitMcpMatch(const std::string& pattern) {
+    const auto wildcard = pattern.find_first_of("*?[");
+    for (const auto& prefix : pendingMcpPrefixes_) {
+        // A wildcard can span the boundary between a connector and its tool.
+        const auto common = (std::min)(prefix.size(), wildcard);
+        if (pattern.compare(0, common, prefix, 0, common) != 0) continue;
+        pendingMcpPatterns_.insert(pattern);
+        return true;
+    }
+    return false;
+}
+
+void ToolRegistry::noteMcpTool(const std::string& name) {
+    for (auto it = pendingMcpPatterns_.begin(); it != pendingMcpPatterns_.end();) {
+        if (globMatch(*it, name)) it = pendingMcpPatterns_.erase(it);
+        else ++it;
+    }
+}
+
 std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns,
                                                      bool requireMatch) {
     checkToolGlobs(patterns);
@@ -319,7 +350,7 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
             any = true;
             matched.insert(name);
         }
-        if (!any) problems.push_back(p);
+        if (!any && !awaitMcpMatch(p)) problems.push_back(p);
     }
     if (requireMatch && !problems.empty()) {
         std::string list, all;
@@ -346,7 +377,7 @@ std::vector<std::string> ToolRegistry::allowOnlyTools(const std::vector<std::str
             std::any_of(tools_.begin(), tools_.end(), [&](const auto& t) { return globMatch(p, t.first); }) ||
             std::any_of(withheldNames_.begin(), withheldNames_.end(),
                         [&](const std::string& name) { return globMatch(p, name); });
-        if (!any) problems.push_back(p);
+        if (!any && !awaitMcpMatch(p)) problems.push_back(p);
     }
     if (requireMatch && !problems.empty()) {
         std::string list, all;
@@ -407,11 +438,20 @@ const std::map<std::string, ToolInfo>& ToolRegistry::allTools() const {
     return tools_;
 }
 
+void ToolRegistry::visitCatalog(const std::function<void(const ToolInfo&)>& visitor) const {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    for (const auto& [name, tool] : tools_) visitor(tool);
+}
+
 size_t ToolRegistry::size() const {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     return tools_.size();
 }
 
 void ToolRegistry::clear() {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    deferredMcp_.clear();
+    compactMcp_ = mcpOverLimit_ = false;
     tools_.clear();
     skillTools_ = {};
     turnLimits_.clear();
@@ -422,12 +462,14 @@ void ToolRegistry::clear() {
 bool ToolRegistry::setEnabled(const std::string& name, bool enabled) {
     auto it = tools_.find(name);
     if (it == tools_.end()) return false;
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     it->second.enabled = enabled;
     turnLimits_.erase(name);
     return true;
 }
 
 void ToolRegistry::setTurnLimit(const std::string& name, TurnLimit limit) {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     auto it = tools_.find(name);
     if (it == tools_.end()) return;
     const auto prior = turnLimits_.find(name);
@@ -435,7 +477,10 @@ void ToolRegistry::setTurnLimit(const std::string& name, TurnLimit limit) {
     // the model stays compact, so track the reason even while disabled.
     if (!it->second.enabled && prior == turnLimits_.end()) return;
     if (limit == TurnLimit::Unrestricted) {
-        if (prior != turnLimits_.end()) setEnabled(name, true);
+        if (prior != turnLimits_.end()) {
+            it->second.enabled = true;
+            turnLimits_.erase(prior);
+        }
         return;
     }
     if (prior != turnLimits_.end() && prior->second == limit) return;
@@ -459,6 +504,8 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
 bool ToolRegistry::setListed(const std::string& name, bool listed) {
     auto it = tools_.find(name);
     if (it == tools_.end()) return false;
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    deferredMcp_.erase(name);
     it->second.listed = listed;
     return true;
 }
@@ -489,13 +536,23 @@ std::string toolSignature(const ToolInfo& tool) {
     return out + ")";
 }
 
+namespace {
+std::string promptDescription(const std::string& text, bool compact, size_t maxBytes) {
+    return compact && text.size() > maxBytes ? utf8Clip(text, maxBytes - 3) + "..." : text;
+}
+
+void promptLine(std::ostream& oss, const ToolInfo& tool, bool withDescriptions, bool compact = false) {
+    oss << "- " << toolSignature(tool);
+    if (withDescriptions) oss << ": " << promptDescription(tool.description, compact, 512);
+    oss << "\n";
+}
+} // namespace
+
 std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-        oss << "- " << toolSignature(tool);
-        if (withDescriptions) oss << ": " << tool.description;
-        oss << "\n";
+        promptLine(oss, tool, withDescriptions, compactMcp_ && tool.mcpServer);
     }
     return oss.str();
 }
@@ -514,52 +571,109 @@ bool isValidOpenAiFunctionName(const std::string& name) {
     }
     return true;
 }
+
+json schemaFor(const ToolInfo& tool, bool compact) {
+    const auto& name = tool.name;
+    if (!isValidOpenAiFunctionName(name)) {
+        throw std::invalid_argument(
+            "Tool '" + name + "' cannot be sent as an OpenAI function: names must "
+            "match ^[a-zA-Z0-9_-]{1,64}$ (got " + std::to_string(name.size()) +
+            " chars). Rename the tool — or, for an MCP tool, the MCP server whose "
+            "name is prefixed onto it. To keep this tool on the prompt-JSON path "
+            "instead, set AgentConfig::nativeToolCalls = NativeToolCalls::Never.");
+    }
+
+    json properties = json::object();
+    json required = json::array();
+    for (const auto& param : tool.parameters) {
+        json prop;
+        // UNKNOWN maps to "string" — the same coercion Python's
+        // _python_to_json_type applies to an unrecognized annotation.
+        prop["type"] = (param.type == ToolParamType::UNKNOWN)
+                           ? "string"
+                           : paramTypeToString(param.type);
+        if (param.schema.is_object()) prop = param.schema;
+        if (!param.description.empty()) {
+            prop["description"] = promptDescription(param.description, compact, 256);
+        }
+        properties[param.name] = prop;
+        if (param.required) {
+            required.push_back(param.name);
+        }
+    }
+
+    return json{
+        {"type", "function"},
+        {"function",
+         {{"name", name},
+          {"description", promptDescription(tool.description, compact, 512)},
+          {"parameters",
+           {{"type", "object"},
+            {"properties", properties},
+            {"required", required}}}}}};
+}
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-
-        if (!isValidOpenAiFunctionName(name)) {
-            throw std::invalid_argument(
-                "Tool '" + name + "' cannot be sent as an OpenAI function: names must "
-                "match ^[a-zA-Z0-9_-]{1,64}$ (got " + std::to_string(name.size()) +
-                " chars). Rename the tool — or, for an MCP tool, the MCP server whose "
-                "name is prefixed onto it. To keep this tool on the prompt-JSON path "
-                "instead, set AgentConfig::nativeToolCalls = NativeToolCalls::Never.");
-        }
-
-        json properties = json::object();
-        json required = json::array();
-        for (const auto& param : tool.parameters) {
-            json prop;
-            // UNKNOWN maps to "string" — the same coercion Python's
-            // _python_to_json_type applies to an unrecognized annotation.
-            prop["type"] = (param.type == ToolParamType::UNKNOWN)
-                               ? "string"
-                               : paramTypeToString(param.type);
-            if (param.schema.is_object()) prop = param.schema;
-            if (!param.description.empty()) {
-                prop["description"] = param.description;
-            }
-            properties[param.name] = prop;
-            if (param.required) {
-                required.push_back(param.name);
-            }
-        }
-
-        schemas.push_back(json{
-            {"type", "function"},
-            {"function",
-             {{"name", name},
-              {"description", tool.description},
-              {"parameters",
-               {{"type", "object"},
-                {"properties", properties},
-                {"required", required}}}}}});
+        schemas.push_back(schemaFor(tool, compactMcp_ && tool.mcpServer));
     }
     return schemas;
+}
+
+std::string ToolRegistry::limitMcpPrompt(size_t maxBytes) {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    const auto usable = [&](const char* name) {
+        const auto* tool = findTool(name);
+        return tool && tool->enabled && tool->listed && tool->policy != ToolPolicy::DENY;
+    };
+    // An explicit list can leave no discovery route. Never hide the only way to use a tool.
+    const bool searchable = usable("search_tools") && usable("call_tool");
+    const auto eligible = [&](const ToolInfo& tool) {
+        return tool.mcpServer && tool.enabled && (tool.listed || deferredMcp_.count(tool.name));
+    };
+    const auto cost = [](const ToolInfo& tool, bool compact) {
+        // Charge the actual native schema and the accompanying signature. Together
+        // they also bound the prose-only format, which has no separate schema.
+        std::ostringstream line;
+        promptLine(line, tool, false);
+        return schemaFor(tool, compact).dump(-1, ' ', false, json::error_handler_t::replace).size() +
+               1 + line.str().size();
+    };
+    // Shorten only the prompt, and only when the complete list would not fit.
+    // Search and a later, narrower allow-list keep the original descriptions.
+    compactMcp_ = mcpOverLimit_ = false;
+    size_t left = maxBytes;
+    for (const auto& [name, tool] : tools_) {
+        if (!eligible(tool)) continue;
+        const auto bytes = cost(tool, false);
+        if (bytes > left) {
+            compactMcp_ = true;
+            break;
+        }
+        left -= bytes;
+    }
+    std::map<std::string, size_t> sent;
+    left = maxBytes;
+    for (auto& [name, tool] : tools_) {
+        if (!eligible(tool)) continue;
+        const auto bytes = cost(tool, compactMcp_);
+        if (searchable && bytes > left) {
+            tool.listed = false;
+            deferredMcp_.insert(name);
+        } else {
+            tool.listed = true;
+            deferredMcp_.erase(name);
+            if (bytes > left) mcpOverLimit_ = true;
+            left -= (std::min)(left, bytes);
+            sent[*tool.mcpServer] += bytes;
+        }
+    }
+    const auto largest = std::max_element(sent.begin(), sent.end(),
+                                          [](const auto& a, const auto& b) { return a.second < b.second; });
+    return largest == sent.end() ? "" : largest->first;
 }
 
 namespace {

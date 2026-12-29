@@ -99,7 +99,10 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
     for (const auto& [name, tool] : registry.allTools()) {
         // Held-back tools stay searchable: hidden from the sent list is not off.
         if (!tool.enabled || name == "search_tools" || name == "call_tool") continue;
-        toolScores.emplace_back(name, score(wanted, name, tool.description));
+        // Connector names often differ only in short codes that words() omits.
+        const bool exact = tool.mcpServer && (name == query || tool.mcpToolName == query);
+        const int points = exact ? static_cast<int>(2 * wanted.size() + 1) : score(wanted, name, tool.description);
+        toolScores.emplace_back(name, points);
         byName[name] = &tool;
     }
     const auto available = [&](const std::string& name, bool listed) {

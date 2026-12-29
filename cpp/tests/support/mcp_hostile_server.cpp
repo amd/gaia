@@ -161,7 +161,8 @@ int main(int argc, char** argv) {
         const json params = message.value("params", json::object());
         if (method == "initialize") {
             // A second argument names a file: while it exists, the server never answers the handshake.
-            if (argc > 2 && std::ifstream(argv[2]).good()) std::this_thread::sleep_for(std::chrono::seconds(60));
+            for (int i = 0; i < 6000 && argc > 2 && std::ifstream(argv[2]).good(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
             emit(reply(id, {{"protocolVersion", "2025-11-25"},
                             {"capabilities", {{"tools", json::object()}}},
                             {"serverInfo", {{"name", "hostile"}}}}));

@@ -437,6 +437,8 @@ protected:
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void prepareTurnHistory(std::vector<Message>& history) override;
     void onTurnStart() override;
+    void onMcpServersReady() override;
+    void onMcpServersFailed(const std::map<std::string, std::string>& failed) override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
@@ -947,6 +949,9 @@ private:
     std::string mcpNoticeKey_;  // the Agent UI's translation of mcpNotice_, and its fill-ins
     json mcpNoticeParams_;
     std::string mcpNoticeShown_;
+    std::map<std::string, std::string> mcpFailures_;
+    MCPWarning mcpLimitWarning_;
+    bool mcpLimitShown_ = false;
     std::vector<std::string> mcpSettingsPaths_;
     std::string mcpSettingsAtConnect_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every

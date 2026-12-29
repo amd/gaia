@@ -890,6 +890,42 @@ TEST(GaiaAgentTest, FastConversationsKeepTheVoiceAndOnlyTheSmallToolSetOnEveryTu
     EXPECT_FALSE(agent.tools().hasTool("file_read"));
 }
 
+TEST(GaiaAgentTest, FilteringTheToolsRecomputesWhichConnectorActionsFit) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    for (bool exclude : {false, true}) {
+        SCOPED_TRACE(exclude);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        auto& tools = agent.toolRegistry();
+        for (int i = 0; i <= 80; ++i) {
+            const std::string name = i == 80 ? "weather" : "lookup_" + std::to_string(i);
+            ToolInfo t;
+            t.name = std::string("mcp_city_") + name;
+            t.mcpServer = "city";
+            t.mcpToolName = name;
+            t.description = "Forecast.";
+            t.parameters = {{"city", ToolParamType::STRING, true, "Which city"}};
+            t.callback = [](const json&) { return json::object(); };
+            tools.registerTool(std::move(t));
+        }
+        agent.applyLaunchConfig();
+        ASSERT_TRUE(tools.hasDeferredMcp());
+        ASSERT_FALSE(tools.isListed("mcp_city_weather"));
+
+        if (exclude) {
+            // Disallowing tools names no replacements, but the remaining ones can now fit.
+            agent.applyLaunchConfig({"mcp_city_lookup_*"});
+        } else {
+            const std::vector<std::string> keep = {"mcp_city_weather", "search_tools", "call_tool"};
+            tools.allowOnlyTools(keep);
+            agent.offerListedTools(keep);
+        }
+        EXPECT_TRUE(tools.isListed("mcp_city_weather"));
+        EXPECT_FALSE(tools.hasDeferredMcp());
+        EXPECT_FALSE(tools.hasTool("mcp_city_lookup_0"));
+    }
+}
+
 TEST(GaiaAgentTest, FastDocumentationSearchKeepsInternalCallsHiddenAndPolicyChecked) {
     testsupport::EnvGuard mode("GAIA_FAST");
     mode.set("1");
@@ -927,6 +963,27 @@ TEST(GaiaAgentTest, FastDocumentationSearchKeepsInternalCallsHiddenAndPolicyChec
     ASSERT_EQ(offline.connectUserMcpServers(config.u8string(), ledger.u8string()), "");
     EXPECT_FALSE(offline.tools().hasTool("search_documentation"));
     EXPECT_FALSE(offline.tools().hasTool("mcp_context7_query-docs"));
+}
+
+TEST(GaiaAgentTest, FastModeKeepsAConfiguredContext7FailureInTheModelRequest) {
+    testsupport::EnvGuard mode("GAIA_FAST");
+    mode.set("1");
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Check the connector settings."));
+    const auto config = w.path / "mcp_servers.json";
+    const auto ledger = w.path / "activations.json";
+    writeText(config, R"({"mcpServers":{"context7":{"command":"unused","timeout":-1}}})");
+    writeText(ledger, R"({"version":1,"activations":{"context7":{"installed:gaia":true}}})");
+    auto opts = optionsFor(w);
+    opts.webTools = true;
+    GaiaAgent agent(cfgFor(mock), opts);
+    const auto notice = agent.connectUserMcpServers(config.u8string(), ledger.u8string());
+    ASSERT_NE(notice.find("context7 is set up in "), std::string::npos) << notice;
+    agent.processQuery("Which docs can I search?");
+    ASSERT_EQ(mock.requestCount(), 1);
+    const std::string sent = json::parse(mock.receivedBodies().front())["messages"].back()["content"];
+    EXPECT_NE(sent.find(notice), std::string::npos) << sent;
 }
 
 TEST(GaiaAgentTest, FastShellCommandsStillRequireApproval) {

@@ -1296,6 +1296,7 @@ int StdioServer::run() {
                 continue;
             }
             if (item.kind == Item::ListTools) {
+                agent_.refreshMcpServers();
                 // Read on the turn thread so skill and MCP changes are visible in queue order.
                 json catalog = json::object();
                 for (const auto& [name, info] : agent_.tools().allTools()) {

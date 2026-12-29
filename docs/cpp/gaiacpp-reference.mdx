@@ -419,10 +419,10 @@ A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_
 | `env` | object | Extra environment for a stdio server: strings, numbers or booleans |
 | `type` | `"stdio"`, `"http"` | Transport. A `url` alone means `http` (Streamable HTTP); an entry with both `command` and `url` must say which |
 | `url`, `headers` | string, object | An HTTP server and the headers sent to it. `${VAR}` in a header value is replaced; an unset variable is an error |
-| `timeout` | seconds, above 0, at most 600 (30) | How long one call may take. On a stdio server each progress report starts it again, up to ten times this in all, at most an hour |
+| `timeout` | seconds, above 0, at most 600 (30) | How long each request can wait, including the initial handshake and tool list. Required servers use this timeout at startup. On a stdio server each progress report starts the wait again, up to ten times this in all, at most an hour |
 | `alwaysAllow` | array of names or globs | That server's own tool names (`file_search`, not `mcp_files_file_search`) that run without asking. See [Pre-approving a server's tools](/cpp/security#pre-approving-tools-with-alwaysallow) |
 | `disabled` | boolean | `true` skips the entry |
-| `optional` | boolean | `true` starts the agent without this server when it can't connect, and says so on stderr. Otherwise a server that fails stops the agent |
+| `optional` | boolean | `true` lets the agent continue if this server fails. In a chat, optional servers can join on a later message after a shared three-second wait. A one-shot `-p` run waits for them to finish or time out. A required server that fails stops the agent |
 
 An `env` or `headers` value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`: the secret is read from the OS keyring and kept in memory only.
 
