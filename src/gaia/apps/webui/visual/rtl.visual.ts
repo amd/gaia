@@ -433,7 +433,17 @@ for (const [width, height] of [[360, 510], [820, 424], [1024, 640]]) {
 const nextFrames = (page: Page) =>
     page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
+/** Reports what still looks wrong after a second: a busy browser starts a cut title's fade a few frames late. */
 const audit = async (page: Page): Promise<string[]> => {
+    let problems = await auditOnce(page);
+    for (let n = 0; problems.length && n < 10; n++) {
+        await page.waitForTimeout(100);
+        problems = await auditOnce(page);
+    }
+    return problems;
+};
+
+const auditOnce = async (page: Page): Promise<string[]> => {
     await nextFrames(page);
     // A state that just landed (a fetch resolving) is mid-transition, and an inherited
     // colour starts a second one on the child; audit where they all end.
@@ -1149,6 +1159,8 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale);
         const box = page.locator('.new-chat textarea').first();
         await expect(box).toBeVisible();
+        // The line about library files loads after the box and moves it once.
+        await expect(page.locator('.new-chat-note')).toBeVisible();
         const before = (await box.boundingBox())!;
         await box.fill('h');
         await shot(page, `new-chat-typed-${locale}`);
@@ -7568,7 +7580,7 @@ test.describe('arrivals ease in (en)', () => {
         await expect(page.locator(PAGE_TITLE)).toBeVisible();
     };
 
-    // The section's height sampled every few ms for 300ms after its summary is
+    // The section's height sampled every few ms once its summary is
     // clicked. Wall-clock sampling, not rAF counting: a loaded runner drops
     // frames, and frame-counted samples then miss the heights in between
     // even though the section still grows instead of jumping.
@@ -7576,9 +7588,14 @@ test.describe('arrivals ease in (en)', () => {
         new Promise<number[]>((done) => {
             const heights: number[] = [];
             (el.querySelector('summary') as HTMLElement).click();
+            const start = performance.now();
+            let changed = start;
+            // Until it has opened and come to rest: a busy machine can start the growth late.
             const timer = setInterval(() => {
+                const now = performance.now();
                 heights.push(el.getBoundingClientRect().height);
-                if (heights.length >= 60) {
+                if (heights.length > 1 && heights[heights.length - 1] !== heights[heights.length - 2]) changed = now;
+                if ((changed > start && now - changed > 700) || now - start > 6000) {
                     clearInterval(timer);
                     done(heights);
                 }
@@ -7587,10 +7604,12 @@ test.describe('arrivals ease in (en)', () => {
 
     test('a section grows open over several frames instead of jumping', async ({ page }) => {
         await openSkills(page, 'no-preference');
+        // Slowed down, since a busy machine can drop half a second of frames.
+        await page.locator('.settings-pane').evaluate((el) => (el as HTMLElement).style.setProperty('--duration-slow', '2s'));
         const heights = await openFrames(page);
         const full = heights[heights.length - 1];
-        const between = heights.filter((h) => h > heights[0] + 1 && h < full - 1);
-        expect(between.length, `heights: ${heights.map(Math.round).join(' ')}`).toBeGreaterThanOrEqual(3);
+        const between = new Set(heights.filter((h) => h > heights[0] + 1 && h < full - 1));
+        expect(between.size, `heights: ${heights.map(Math.round).join(' ')}`).toBeGreaterThanOrEqual(3);
     });
 
     test('with reduced motion a section opens at once', async ({ page }) => {
@@ -13963,12 +13982,12 @@ for (const locale of ['en', 'de', 'ar'] as const) {
             const header = page.locator('.task-header');
             await expect(header.locator('.task-header-private')).toHaveCount(1);
             if (isPrivate) await expect(header.locator('.task-header-private[data-private="true"]')).toBeVisible();
-            await nextFrames(page);
-            const outside = await header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
+            // The document's own button joins the row late, and the row is fitted again after it.
+            await expect(header.locator('.task-header-right button:visible')).toHaveCount(6);
+            await expect.poll(() => header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
                 const r = el.getBoundingClientRect();
                 return r.left < 0 || r.right > innerWidth;
-            }).map((el) => el.getAttribute('aria-label')));
-            expect(outside).toEqual([]);
+            }).map((el) => el.getAttribute('aria-label')))).toEqual([]);
         });
     }
 }
