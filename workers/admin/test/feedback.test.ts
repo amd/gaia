@@ -85,6 +85,22 @@ describe("parseSubmission", () => {
   });
 });
 
+describe("feedback upgrades", () => {
+  it("keeps reports and rate records from 0015 and accepts new attachments", async () => {
+    const db = memoryD1({
+      after: "0015_feedback.sql",
+      // Existing installations have exactly these three columns in feedback_rate.
+      sql: `INSERT INTO feedback_rate VALUES (1, 'old', '2026-06-15T11:55:00.000Z');
+            INSERT INTO feedback (created_at, message, note) VALUES ('2026-06-15T11:55:00.000Z', 'Earlier report', 'Reviewed');`,
+    });
+    const env = devEnv(db);
+    expect(await db.prepare("SELECT sender, size FROM feedback_rate WHERE id = 1").first()).toEqual({ sender: "old", size: 0 });
+    expect(await (await admin(env, "/api/feedback/1")).json()).toMatchObject({ message: "Earlier report", note: "Reviewed", files: [] });
+    expect((await send(env, { message: "New report", files: [PNG] })).status).toBe(201);
+    expect(await (await admin(env, "/api/feedback/2")).json()).toMatchObject({ files: [{ name: "shot.png" }] });
+  });
+});
+
 describe("POST /api/feedback (public)", () => {
   it("stores feedback without any Access sign-in, and never stores the address", async () => {
     const env = prodEnv();

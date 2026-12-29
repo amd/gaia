@@ -206,7 +206,8 @@ dashboard unauthenticated. Neither value is a secret.
 npx wrangler deploy
 ```
 
-Apply migrations `0013` to `0015` first (step 2's `migrations apply` runs them). This creates
+Apply migrations through `0016_feedback_files.sql` before deploying (step 2). This includes
+existing inboxes that already ran `0015_feedback.sql`. The deployment creates
 the `amd-gaia.ai/admin*` and `amd-gaia.ai/api/feedback` routes and the nightly 03:17 UTC collection.
 
 ### 6. Check the sign-in
