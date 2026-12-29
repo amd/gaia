@@ -4372,7 +4372,8 @@ constexpr SectionEntry kSections[] = {
          "uses the one your server already has; when it has none, GAIA asks before adding it\n"
          "there, and changes nothing else on your server. **Use\n"
          "GAIA's own** is refused, with nothing changed, when GAIA's own server isn't\n"
-         "installed; `gaia init --gaia-lemonade` installs it and switches. See\n"
+         "installed. In a terminal, `gaia init --gaia-lemonade` installs it and switches.\n"
+         "If `LEMONADE_BASE_URL` selects a server in that terminal, unset it there first. See\n"
          "Use a Lemonade you already run.",
      "",
      "settings.advanced"},
@@ -5115,8 +5116,9 @@ constexpr SectionEntry kSections[] = {
          "server's setup: it doesn't register cloud providers or hand it keys, and the\n"
          "`/provider` panel uses a provider only if your server already has it. Setup\n"
          "downloads only the models your server lacks. To switch\n"
-         "back, run `gaia config set lemonade_mode gaia` (it's refused until GAIA's own\n"
-         "server is installed; `gaia init --gaia-lemonade` does both). See\n"
+         "back, run `gaia config set lemonade_mode gaia` once GAIA's server is installed.\n"
+         "To install it and switch, run `gaia init --gaia-lemonade`. If `LEMONADE_BASE_URL`\n"
+         "selects a server in the terminal, unset it there first. See\n"
          "Use a Lemonade you already run.\n"
          "\n"
          "When setup finishes, the gate checks the models by **loading** them once \342\200\224 the\n"

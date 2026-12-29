@@ -4201,8 +4201,10 @@ afterwards (or `swebench <run_dir>` does, later).
     init_parser.add_argument(
         "--gaia-lemonade",
         action="store_true",
-        help="Use GAIA's own Lemonade Server, and save that choice (skips the "
-        "offer to use one already running)",
+        help="Use GAIA's own Lemonade Server and save that choice (skips the "
+        "offer to use one already running). If LEMONADE_BASE_URL selects "
+        "a server, unset it first. Run separately from --agent-only and "
+        "--profile mcp.",
     )
     init_parser.add_argument(
         "--skip-chat-model",
@@ -6684,6 +6686,16 @@ Let me know your answer!
         # --minimal flag overrides --profile
         profile = "minimal" if args.minimal else args.profile
 
+        own_server = getattr(args, "gaia_lemonade", False)
+        if own_server and (args.agent_only or profile == "mcp"):
+            option = "--agent-only" if args.agent_only else "--profile mcp"
+            print(
+                f"Error: {option} skips server setup. "
+                "Run `gaia init --gaia-lemonade` separately.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
         if args.agent_only:
             if profile != "gaia" or args.check:
                 print(
@@ -6743,6 +6755,16 @@ Let me know your answer!
                 file=sys.stderr,
             )
             sys.exit(2)
+        # Model choices can write settings, and --plan and --check skip InitCommand.
+        if own_server and (chooses or args.plan or args.check):
+            from gaia.config import GaiaConfigError
+            from gaia.installer.init_command import validate_gaia_lemonade
+
+            try:
+                validate_gaia_lemonade(getattr(args, "lemonade_url", None))
+            except (GaiaConfigError, ValueError) as e:
+                print(f"Error: {e}", file=sys.stderr)
+                sys.exit(2 if args.check or args.plan else 1)
         if chooses or args.plan:
             log_manager.configure_agent_console(debug=getattr(args, "verbose", False))
             exit_code = _init_model_choices(args, profile)

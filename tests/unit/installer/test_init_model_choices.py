@@ -1292,6 +1292,68 @@ def _gaia_init(monkeypatch, *flags):
     return stop.value.code
 
 
+@pytest.mark.parametrize("flags", [("--agent-only",), ("--profile", "mcp")])
+def test_gaia_lemonade_requires_a_server_setup(
+    monkeypatch, home, gaia_owned_lemonade, capsys, flags
+):
+    with (
+        patch("gaia.installer.init_command.run_agent_refresh") as refresh,
+        patch("gaia.installer.mcp_init.run_mcp_init") as mcp,
+    ):
+        assert _gaia_init(monkeypatch, "--gaia-lemonade", *flags) == 2
+    refresh.assert_not_called()
+    mcp.assert_not_called()
+    error = capsys.readouterr().err
+    assert "--gaia-lemonade" in error and " ".join(flags) in error
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        (),
+        ("--server-only",),
+        ("--check",),
+        ("--check", "--json"),
+        ("--plan",),
+        ("--plan", "--json", "--use-model", TINY_DEFAULT_MODEL_NAME),
+        ("--skip-model", DEFAULT_EMBEDDING_MODEL),
+        ("--download-model", DEFAULT_MODEL_NAME),
+    ],
+)
+def test_gaia_lemonade_refuses_an_override_before_setup(
+    monkeypatch, home, capsys, flags
+):
+    monkeypatch.delenv("GAIA_LEMONADE_EMBEDDED", raising=False)
+    monkeypatch.setenv("LEMONADE_BASE_URL", URL)
+    _saved(home, lemonade_mode="external", lemonade_base_url=URL)
+    before = home.read_bytes()
+    with (
+        patch.object(InitCommand, "run") as run,
+        patch("gaia.installer.init_command.check_setup_status") as check,
+        patch("gaia.cli._init_model_choices") as choices,
+    ):
+        expected = 2 if "--plan" in flags or "--check" in flags else 1
+        assert _gaia_init(monkeypatch, "--gaia-lemonade", *flags) == expected
+    run.assert_not_called()
+    check.assert_not_called()
+    choices.assert_not_called()
+    output = capsys.readouterr()
+    assert "Unset LEMONADE_BASE_URL" in output.err
+    assert "gaia init --gaia-lemonade" in output.err
+    assert URL not in output.err + output.out
+    assert "Using GAIA's own" not in output.err + output.out
+    assert home.read_bytes() == before
+
+
+def test_gaia_lemonade_override_leaves_damaged_settings_in_place(monkeypatch, home):
+    monkeypatch.delenv("GAIA_LEMONADE_EMBEDDED", raising=False)
+    monkeypatch.setenv("LEMONADE_BASE_URL", URL)
+    home.write_text("{")
+    with pytest.raises(ValueError, match="Unset LEMONADE_BASE_URL"):
+        InitCommand(gaia_lemonade=True, yes=True)
+    assert home.read_text() == "{"
+
+
 def test_use_model_starts_the_server_before_checking_the_fit(
     clean_pc, monkeypatch, home
 ):

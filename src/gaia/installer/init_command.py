@@ -1761,6 +1761,25 @@ def _gb_to_bytes(size_gb) -> Optional[int]:
     return int(size_gb * 1e9) if isinstance(size_gb, (int, float)) else None
 
 
+def validate_gaia_lemonade(lemonade_url: Optional[str]) -> None:
+    """Refuse a switch that this shell would override, before setup changes anything."""
+    from gaia.llm import lemonade_choice as choice
+
+    if lemonade_url:
+        raise ValueError(
+            "Choose one: --lemonade-url uses your Lemonade Server, "
+            "--gaia-lemonade uses GAIA's own."
+        )
+    if choice._raw_env_url() and (
+        _unparsable_config() is not None or choice.env_override_note() is not None
+    ):
+        raise ValueError(
+            "--gaia-lemonade cannot switch servers while LEMONADE_BASE_URL "
+            "selects a server. Unset LEMONADE_BASE_URL in this shell and "
+            "run `gaia init --gaia-lemonade` again."
+        )
+
+
 class InitCommand:
     """
     Main handler for the `gaia init` command.
@@ -1841,11 +1860,8 @@ class InitCommand:
                 server is up, which judging its fit needs; returns the exit
                 code to stop with, or None to go on.
         """
-        if lemonade_url and gaia_lemonade:
-            raise ValueError(
-                "Choose one: --lemonade-url uses your Lemonade Server, "
-                "--gaia-lemonade uses GAIA's own."
-            )
+        if gaia_lemonade:
+            validate_gaia_lemonade(lemonade_url)
         self.lemonade_url = lemonade_url
         self.gaia_lemonade = gaia_lemonade
         self._chose_now = False
