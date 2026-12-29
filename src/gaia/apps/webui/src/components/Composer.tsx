@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, BookOpen, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Globe, Loader2, Paperclip, Presentation, RotateCw, Square, X } from 'lucide-react';
+import { ArrowRight, ArrowUp, BookOpen, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Globe, Loader2, Paperclip, Presentation, RotateCw, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
+import { getLocale } from '../i18n/registry';
+import type { NextQuery } from '../utils/nextQuery';
 import { useT } from '../i18n/useT';
 import { middleTruncate } from '../utils/format';
 import { isVideoFile } from '../utils/mediaFiles';
@@ -59,6 +61,8 @@ interface ComposerProps {
     creatingChat?: boolean;
     attachments: UseAttachments;
     placeholder?: string;
+    /** An optional, unsent follow-up for the finished answer in this chat. */
+    suggestion?: NextQuery;
     autoFocus?: boolean;
     inputRef?: RefObject<HTMLTextAreaElement | null>;
     /** A send is waiting on a check, so the message hasn't left the box yet. */
@@ -91,7 +95,7 @@ export { MAX_MESSAGE_CHARS };
 
 export function Composer({
     value, onChange, onSubmit, onSubmitStart, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
-    placeholder, autoFocus, inputRef, submitBlock, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
+    placeholder, suggestion, autoFocus, inputRef, submitBlock, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
@@ -169,7 +173,15 @@ export function Composer({
         textareaRef.current?.focus();
     };
 
-    const shownPlaceholder = disabledReason || (starting && t('composer.startingPlaceholder')) || (creatingChat && t('composer.queueNext')) || placeholder || t('composer.placeholder');
+    // A suggestion stays a placeholder until explicitly taken. Native field
+    // sizing can wrap it without a second layer over the caret or the IME.
+    const [dismissed, setDismissed] = useState<string>();
+    const offer = suggestion && dismissed !== suggestion.key && value === '' && !disabled && !chipsBlock
+        && !batchSize && !starting && !creatingChat && !waitingMessages && !streaming && !stopping
+        && !answering && !preparing && !dropReady ? suggestion : undefined;
+    const rtl = getLocale(t.locale).meta.dir === 'rtl';
+    const acceptKey = rtl ? 'ArrowLeft' : 'ArrowRight';
+    const shownPlaceholder = offer?.text || disabledReason || (starting && t('composer.startingPlaceholder')) || (creatingChat && t('composer.queueNext')) || placeholder || t('composer.placeholder');
     // The caret, or null while a range is selected: the `/` menu follows the word it is in.
     const [caret, setCaret] = useState<number | null>(null);
     const readCaret = useCallback((el: HTMLTextAreaElement) => {
@@ -178,6 +190,16 @@ export function Composer({
     }, []);
     const skillMenu = useSkillCommands(disabled ? '' : value, caret);
     const placeCaret = useRef<number | null>(null);
+    const takeSuggestion = useCallback((insert: boolean) => {
+        const box = textareaRef.current;
+        if (!offer || !box || box.value) return;
+        setDismissed(offer.key);
+        if (insert) {
+            placeCaret.current = offer.text.length;
+            onChange(offer.text);
+        }
+        box.focus({ preventScroll: true });
+    }, [offer, onChange, textareaRef]);
     const pickSkill = useCallback((name: string) => {
         const word = skillMenu.word;
         if (!word) return;
@@ -281,6 +303,13 @@ export function Composer({
                 return;
             }
         }
+        if (offer && (e.key === acceptKey || e.key === 'Escape') && !e.nativeEvent.isComposing
+            && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat) {
+            e.preventDefault();
+            e.stopPropagation();
+            takeSuggestion(e.key === acceptKey);
+            return;
+        }
         if (onEditLast && isEditLastKey(e, value)) {
             e.preventDefault();
             onEditLast();
@@ -290,7 +319,7 @@ export function Composer({
             e.preventDefault();
             if (canSend) onSubmit();
         }
-    }, [canSend, onSubmit, onEditLast, value, skillMenu, pickSkill]);
+    }, [canSend, onSubmit, onEditLast, value, skillMenu, pickSkill, offer, acceptKey, takeSuggestion]);
 
     const handleDrop = useCallback((e: React.DragEvent) => {
         if (!e.dataTransfer?.files?.length) return;
@@ -445,6 +474,7 @@ export function Composer({
                     onKeyDown={handleKeyDown}
                     onPaste={handlePaste}
                     placeholder={shownPlaceholder}
+                    data-suggested={offer ? true : undefined}
                     rows={1}
                     disabled={disabled}
                     autoFocus={autoFocus}
@@ -455,6 +485,18 @@ export function Composer({
                     aria-activedescendant={skillMenu.open && skillMenu.matches.length > 0 ? skillOptionId(skillMenu.selected) : undefined}
                     dir={value ? 'auto' : undefined}
                 />
+                {offer && <div key={offer.key} className="composer-next">
+                    <button type="button" aria-keyshortcuts={acceptKey}
+                        aria-label={t('composer.next.insert')} title={t.hint(t('composer.next.insert'), rtl ? '←' : '→')}
+                        onClick={() => takeSuggestion(true)}>
+                        <ArrowRight size={16} aria-hidden="true" />
+                    </button>
+                    <button type="button" aria-keyshortcuts="Escape"
+                        aria-label={t('composer.next.dismiss')} title={t.hint(t('composer.next.dismiss'), 'Esc')}
+                        onClick={() => takeSuggestion(false)}>
+                        <X size={14} aria-hidden="true" />
+                    </button>
+                </div>}
             </div>
             {tipAt && commandSkill && command && (
                 <SkillTip anchor={tipAt} name={commandSkill.name} description={commandSkill.description} />

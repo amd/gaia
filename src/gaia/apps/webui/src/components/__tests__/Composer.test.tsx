@@ -12,12 +12,13 @@ vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
 
-function Harness({ initial = '', streaming = false, disabledReason = null as string | null, onSubmit = vi.fn(), onStop = vi.fn() }) {
+function Harness({ suggestion = undefined as { key: string; text: string } | undefined, initial = '', streaming = false, disabledReason = null as string | null, onSubmit = vi.fn(), onStop = vi.fn() }) {
     const [value, setValue] = useState(initial);
     const attachments = useAttachments();
     return (
         <Composer
             value={value}
+            suggestion={suggestion}
             onChange={setValue}
             onSubmit={onSubmit}
             onStop={onStop}
@@ -33,6 +34,56 @@ beforeEach(() => {
     // jsdom has no object URLs; image attachments ask for one.
     URL.createObjectURL = vi.fn(() => 'blob:preview');
     URL.revokeObjectURL = vi.fn();
+});
+
+describe('Composer follow-up', () => {
+    const suggestion = { key: 'work:42', text: 'Which tests cover this change?' };
+
+    it('leaves Enter, Tab and IME input alone and inserts an editable draft on the forward arrow', () => {
+        const onSubmit = vi.fn();
+        render(<Harness suggestion={suggestion} onSubmit={onSubmit} />);
+        const box = screen.getByRole('textbox', { name: 'Message' });
+        expect(box).toHaveAttribute('placeholder', suggestion.text);
+        fireEvent.keyDown(box, { key: 'Enter' });
+        fireEvent.keyDown(box, { key: 'Tab' });
+        fireEvent.keyDown(box, { key: 'ArrowRight', isComposing: true });
+        fireEvent.keyDown(box, { key: 'ArrowRight', shiftKey: true });
+        expect(box).toHaveValue('');
+        fireEvent.keyDown(box, { key: 'ArrowRight' });
+        expect(box).toHaveValue(suggestion.text);
+        expect(box).toHaveFocus();
+        expect(onSubmit).not.toHaveBeenCalled();
+        fireEvent.change(box, { target: { value: 'Just the UI tests' } });
+        expect(box).toHaveValue('Just the UI tests');
+        fireEvent.keyDown(box, { key: 'Enter' });
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets me ignore a suggestion, then click to take one from a later reply', () => {
+        const { rerender } = render(<Harness suggestion={suggestion} />);
+        const box = screen.getByRole('textbox', { name: 'Message' });
+        fireEvent.click(screen.getByLabelText('Dismiss this suggestion'));
+        expect(box).toHaveFocus();
+        expect(box).not.toHaveAttribute('placeholder', suggestion.text);
+        rerender(<Harness suggestion={{ ...suggestion, key: 'work:43' }} />);
+        fireEvent.click(screen.getByLabelText('Use suggestion'));
+        expect(box).toHaveValue(suggestion.text);
+        expect(screen.queryByLabelText('Use suggestion')).toBeNull();
+    });
+
+    it('stays out of drafts, uploads and active replies', () => {
+        const { rerender } = render(<Harness suggestion={suggestion} initial="My answer" />);
+        expect(screen.queryByLabelText('Use suggestion')).toBeNull();
+        const box = screen.getByRole('textbox', { name: 'Message' });
+        fireEvent.change(box, { target: { value: '' } });
+        expect(screen.getByLabelText('Use suggestion')).toBeVisible();
+        rerender(<Harness streaming suggestion={suggestion} />);
+        expect(screen.queryByLabelText('Use suggestion')).toBeNull();
+        rerender(<Harness suggestion={suggestion} />);
+        mockedApi.uploadFile.mockReturnValue(new Promise(() => {}));
+        fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(['memo'], 'memo.txt')] } });
+        expect(screen.queryByLabelText('Use suggestion')).toBeNull();
+    });
 });
 
 describe('Composer file shelf', () => {

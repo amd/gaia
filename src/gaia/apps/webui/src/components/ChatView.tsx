@@ -7,6 +7,7 @@ import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
 import { toolRowText } from './AgentActivity';
 import { agentEventToStep } from '../utils/streamSteps';
+import { nextQuery } from '../utils/nextQuery';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
 import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, keptAfterFailedResend, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, resendStart, stripStreamingEnvelope } from '../utils/chatStream';
@@ -1956,6 +1957,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // A card speaks for itself: the reply's wording is read only without one.
         && (hasConnectCard(lastMessage) ? lastConnectProviders.length > 0 : isAuthRequiredMessage(lastMessage.content));
 
+    const pickedElement = usePickedElementsStore((s) => s.chips.length > 0);
+    const canSuggest = gaiaReady && sessionKnown && !busy && !runningHere && !pendingPrompt && !modelSwitching
+        && !isLoadingMessages && !hasLiveQuestion && !hasOpenPrompt && !awaitingUser && !lastIsConnectorError
+        && !pickedElement && !deletedMessage && !researchMode && !retiredAgent && session.kind !== 'scheduled';
+    const suggestion = useMemo(() => canSuggest ? nextQuery(messages, sessionId, t) : undefined,
+        [canSuggest, messages, sessionId, t]);
+
     const latencyByMsgId = useMemo(() => answerLatencies(messages), [messages]);
 
     const composerBlocked = retiredAgent
@@ -2222,6 +2230,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     />
                     <Composer
                         value={input}
+                        suggestion={suggestion}
                         onChange={setInput}
                         onSubmit={answeringId ? answerFromComposer : () => sendMessage()}
                         answering={!!answeringId}
