@@ -1978,11 +1978,12 @@ environment variable; see [the Microsoft connector guide](/connectors/microsoft#
 Runs GAIA agents on gateway-hosted models — larger on-prem models and frontier
 models — alongside local inference.
 
-You enter your token once. Lemonade holds it in memory and forgets it on
-restart, so GAIA keeps a copy in your **OS credential store** (DPAPI, Keychain,
-SecretService) and replays it — encrypted at rest, never in a GAIA file.
-`install` replays it as well; installing with a different `--base-url` deletes it, so
-it is never sent to another gateway.
+Lemonade holds your token in memory and forgets it on restart. By default,
+GAIA keeps an encrypted copy in `~/.gaia/connectors/vault.enc` and restores it
+when Lemonade starts. Your operating system's credential store protects the
+key. See [Credential storage](/security/connections#credential-storage).
+`install` also restores the token. Installing with a different `--base-url`
+deletes the saved copy so it cannot be sent to another gateway.
 
 ```bash
 gaia gateway install --base-url https://llm-api.amd.com/Unified/v1  # register the gateway
@@ -1995,9 +1996,9 @@ gaia gateway use amd.Claude-Opus-5    # make it the default for chat/llm/prompt
 gaia gateway use hybrid               # route each agent turn to a cheap or strong model
 gaia gateway test "Say hello"         # end-to-end round trip on the active model
 gaia gateway test --model amd.Gemma-4-31B "Say hello"  # test a specific model
-gaia gateway auth --no-remember       # ask me every restart instead
+gaia gateway auth --no-remember       # do not save this token
 gaia gateway logout                   # drop Lemonade's copy, keep the stored one
-gaia gateway logout --forget          # also delete it from the credential store
+gaia gateway logout --forget          # also remove the saved copy
 gaia gateway uninstall                # remove the provider
 ```
 
@@ -2010,7 +2011,7 @@ gaia gateway uninstall                # remove the provider
 | `--allow-insecure-http` | `install` | Permit an `http://` gateway. Lemonade refuses to hold a token over plaintext otherwise; only for an on-prem gateway without TLS |
 | `--token` | `auth` | Token value — prefer the prompt, which keeps it out of shell history |
 | `--token-stdin` | `auth` | Read the token from stdin — best for scripts |
-| `--no-remember` | `auth` | Do not store the token, and delete an older stored one; you are asked again after a restart |
+| `--no-remember` | `auth` | Skip saving a new copy. GAIA removes a different saved token. If the same token was already saved, it stays until you run `gaia gateway logout --forget`. |
 | `--forget` | `logout` | Also delete the stored token |
 | `--model` | `test` | Model to test (default: the active gateway model) |
 

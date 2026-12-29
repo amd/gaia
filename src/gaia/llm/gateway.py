@@ -12,11 +12,9 @@ clients: they go to the gateway's Anthropic route directly
 (``GatewayClaudeProvider``), the only route that honours prompt caching.
 gaiacpp reaches them through Lemonade, uncached.
 
-**No API token is ever written to a GAIA file.** Tokens go straight to
-Lemonade's ``POST /api/v1/cloud/auth``, which holds them in process memory only.
-Because that is lost on restart, a copy also goes to the OS credential store
-(DPAPI / Keychain / SecretService) and is replayed from there — encrypted at
-rest, and refused outright if only a plaintext keyring backend is available.
+Lemonade's ``POST /api/v1/cloud/auth`` keeps the token in process memory.
+To restore it after a restart, GAIA can save an encrypted copy in the
+connectors vault. The OS credential store protects the key.
 ``LEMONADE_AMD_API_KEY`` in Lemonade's environment still takes precedence. The
 file this module writes (``~/.gaia/gateway.json``) records the base URL, which
 models the user enabled, and learned model capabilities; it has no field a
@@ -423,22 +421,16 @@ def describe_unavailable(model_id: str, entry: Dict[str, Any]) -> str:
     )
 
 
-# Slot name in the OS credential store. Namespaced by provider so a second
+# Vault entry name. Namespaced by provider so a second
 # gateway would not collide.
 GATEWAY_SECRET_NAME = f"gateway:{GATEWAY_PROVIDER}"
 
 
 def remember_token(token: str) -> None:
-    """Keep the token in the OS credential store so it survives a restart.
+    """Remember the token in the encrypted vault so it survives a restart.
 
-    Lemonade holds a token in memory only, which means re-entering it every
-    time Lemonade restarts — several times a day for anyone running an agent
-    harness. This is the one place GAIA persists it, and it is encrypted at
-    rest by the OS (DPAPI on Windows, Keychain on macOS, SecretService on
-    Linux). ``verify_keyring_backend`` refuses plaintext backends, so it cannot
-    quietly become a readable file.
-
-    Still never written to ``gateway.json`` or any other GAIA file.
+    The OS credential store protects the vault key. The token stays out
+    of ``gateway.json``.
     """
     from gaia.connectors.store import peek_secret, save_secret
 
@@ -484,8 +476,8 @@ def _no_credential_store_message(platform: Optional[str] = None) -> str:
 
     if platform.startswith("linux"):
         return (
-            "The OS credential store did not keep the token, so it cannot be "
-            "remembered.\n"
+            "GAIA could not save the token in its encrypted vault. "
+            "The OS credential store must protect the key.\n"
             "  This is normal on a headless Linux session: there is no "
             "gnome-keyring or\n"
             "  kwallet to talk to, and keyring silently falls back to a store "
@@ -499,8 +491,8 @@ def _no_credential_store_message(platform: Optional[str] = None) -> str:
         )
     if platform == "darwin":
         return (
-            "The macOS Keychain did not keep the token, so it cannot be "
-            "remembered.\n"
+            "GAIA could not save the token in its encrypted vault. "
+            "The macOS Keychain must protect the key.\n"
             "  Keychain is built in, so this usually means it is locked, or "
             "PYTHON_KEYRING_BACKEND\n"
             "  is pointing at a null backend — check that first.\n\n"
@@ -508,8 +500,8 @@ def _no_credential_store_message(platform: Optional[str] = None) -> str:
             "  To skip storage entirely, use `gaia gateway auth --no-remember`."
         )
     return (
-        "The OS credential store did not keep the token, so it cannot be "
-        "remembered.\n"
+        "GAIA could not save the token in its encrypted vault. "
+        "The OS credential store must protect the key.\n"
         "  Windows Credential Manager is built in, so this usually means "
         "PYTHON_KEYRING_BACKEND\n"
         "  is pointing at a null backend — check that first.\n\n"
@@ -521,7 +513,7 @@ def _no_credential_store_message(platform: Optional[str] = None) -> str:
 def read_stored_token() -> Optional[str]:
     """The remembered token, or None when none is stored.
 
-    Raises ``GatewayError`` when the OS credential store can't be read, so a
+    Raises ``GatewayError`` when the stored token can't be read, so a
     caller that has no prompt to fall back on can say why.
     """
     try:
@@ -530,7 +522,7 @@ def read_stored_token() -> Optional[str]:
         return peek_secret(GATEWAY_SECRET_NAME)
     except Exception as e:  # noqa: BLE001 - keyring backends raise anything
         raise GatewayError(
-            f"Could not read the gateway token from the OS credential store: {e}. "
+            f"Could not read the gateway token from the encrypted vault: {e}. "
             f"Fix or unlock the credential store, or set {GATEWAY_ENV_VAR} or "
             f"GAIA_GATEWAY_TOKEN in GAIA's environment. "
             f"See https://amd-gaia.ai/docs/guides/llm-gateway."
@@ -610,12 +602,17 @@ def gateway_anthropic_base_url(state: Optional[GatewayState] = None) -> str:
     )
 
 
+# Keep the existing source identifier for callers. Use describe_token_source
+# for the user-facing label, which distinguishes the vault and its key.
 STORED_TOKEN_SOURCE = "OS credential store"
 
 _TOKEN_SOURCE_LABELS = {
     GATEWAY_ENV_VAR: f"{GATEWAY_ENV_VAR} from GAIA's environment",
     "GAIA_GATEWAY_TOKEN": "GAIA_GATEWAY_TOKEN from GAIA's environment",
-    STORED_TOKEN_SOURCE: "the gateway key GAIA stored in the OS credential store",
+    STORED_TOKEN_SOURCE: (
+        "the gateway key from GAIA's encrypted vault "
+        "(the OS credential store protects the vault key)"
+    ),
 }
 
 
@@ -637,7 +634,7 @@ def resolve_gateway_token_with_source() -> tuple[str, str]:
     """GAIA's one gateway token, and the non-secret name of where it came from.
 
     Order: ``LEMONADE_AMD_API_KEY`` then ``GAIA_GATEWAY_TOKEN`` in GAIA's
-    environment, then the OS credential store. The Claude route sends this
+    environment, then GAIA's encrypted vault. The Claude route sends this
     token, and ``GatewayManager.ensure_authenticated`` hands Lemonade the same
     one, so the two routes share a single source.
     """
@@ -1080,7 +1077,7 @@ class GatewayManager:
 
         Lemonade keeps it in process memory and never writes it to disk, so it
         is gone on restart. Surviving that is a separate step, and this method
-        is not it: callers use ``remember_token`` for the OS credential store,
+        is not it: callers use ``remember_token`` for the encrypted vault,
         or ``LEMONADE_AMD_API_KEY`` in Lemonade's own environment.
         """
         if cloud_blocked():
