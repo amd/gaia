@@ -12,5 +12,6 @@ CREATE TABLE feedback_files (
 );
 CREATE INDEX feedback_files_feedback ON feedback_files (feedback_id);
 
--- Earlier submissions did not record their size. Keep their counts until they expire.
+-- For the daily limits, rounded up to 100 KB as created_at is rounded down to 5 minutes. A rate row holds no
+-- report id. Earlier submissions did not record their size; keep their counts until they expire.
 ALTER TABLE feedback_rate ADD COLUMN size INTEGER NOT NULL DEFAULT 0;

@@ -150,6 +150,10 @@ const DAY_MS = 86_400_000;
 const RATE_STEP_MS = 5 * 60_000;
 const rateTime = (ms: number) => new Date(Math.floor(ms / RATE_STEP_MS) * RATE_STEP_MS).toISOString();
 
+/** Rate-limit sizes are rounded up to this. */
+const RATE_SIZE_STEP = 100_000;
+const rateSize = (size: number) => Math.ceil(size / RATE_SIZE_STEP) * RATE_SIZE_STEP;
+
 const textSize = (s: string | null) => (s ? [...s].length : 0);
 /** What a submission adds to the database: characters of text and bytes of files. */
 function submissionSize(s: Submission): number {
@@ -201,7 +205,7 @@ export async function storeSubmission(db: D1Database, s: Submission, address: st
 
   // Recorded before it is counted, so a burst sent at once can't slip past the limit together.
   const sender = await keyedHash(`rate\n${address}`, salt);
-  const slot = await db.prepare("INSERT INTO feedback_rate (sender, created_at, size) VALUES (?, ?, ?) RETURNING id").bind(sender, rateTime(now.getTime()), size).first<{ id: number }>();
+  const slot = await db.prepare("INSERT INTO feedback_rate (sender, created_at, size) VALUES (?, ?, ?) RETURNING id").bind(sender, rateTime(now.getTime()), rateSize(size)).first<{ id: number }>();
   if (!slot) throw new Error("Recording the rate limit returned no row id.");
   const c = await db
     .prepare("SELECT COUNT(*) AS today, IFNULL(SUM(created_at >= ?2), 0) AS recent, SUM(size) AS size FROM feedback_rate WHERE sender = ?1 AND id <= ?3")

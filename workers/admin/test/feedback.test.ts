@@ -268,11 +268,11 @@ describe("POST /api/feedback (public)", () => {
     expect((await send(env, { message: "more", logs: "log" }, {}, "198.51.100.1")).status).toBe(201);
   });
 
-  it("keeps no rate-limit time that matches a report's", async () => {
+  it("stores rate-limit times and sizes in coarse steps", async () => {
     vi.setSystemTime(new Date("2026-06-15T12:03:21.456Z"));
     const env = prodEnv();
     await send(env, { message: "hi" });
-    expect(await env.DB.prepare("SELECT created_at FROM feedback_rate").first()).toEqual({ created_at: "2026-06-15T12:00:00.000Z" });
+    expect(await env.DB.prepare("SELECT created_at, size FROM feedback_rate").first()).toEqual({ created_at: "2026-06-15T12:00:00.000Z", size: 100_000 });
     expect(await env.DB.prepare("SELECT created_at FROM feedback").first()).toEqual({ created_at: "2026-06-15T12:03:21.456Z" });
   });
 
