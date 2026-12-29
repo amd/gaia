@@ -19,6 +19,7 @@ import queue
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -284,23 +285,42 @@ def embedded_lemonade_log_path(base_url: Optional[str] = None) -> Optional[Path]
     return state_path.with_name("lemond.log") if state_path is not None else None
 
 
-def _server_log_size(base_url: str) -> int:
-    """Bytes in GAIA's own server's log now; 0 when it isn't that server."""
-    path = embedded_lemonade_log_path(base_url)
-    return path.stat().st_size if path is not None and path.is_file() else 0
+def _server_log_size(base_url: str) -> Optional[int]:
+    """Bytes before this load, or None if we can't identify the new lines."""
+    try:
+        path = embedded_lemonade_log_path(base_url)
+        if path is None:
+            return None
+        # is_file() can hide an access error. Only a missing file is a new log.
+        try:
+            info = path.stat()
+        except FileNotFoundError as exc:
+            log.debug("No Lemonade log yet at load start: %s", exc)
+            return 0
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+    except OSError as exc:
+        log.warning("Could not check the Lemonade log before loading: %s", exc)
+        return None
 
 
-def _server_log_since(base_url: str, start: int) -> str:
+def _server_log_since(base_url: str, start: Optional[int]) -> str:
     """What GAIA's own server logged after byte *start* (its last 256 KB)."""
-    path = embedded_lemonade_log_path(base_url)
-    if path is None or not path.is_file():
+    if start is None:
         return ""
-    size = path.stat().st_size
-    if size < start:  # rotated since
-        start = 0
-    with path.open("rb") as f:
-        f.seek(max(start, size - 256 * 1024))
-        return f.read().decode("utf-8", errors="replace")
+    try:
+        path = embedded_lemonade_log_path(base_url)
+        if path is None or not stat.S_ISREG(path.stat().st_mode):
+            return ""
+        with path.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            if size < start:  # rotated since
+                start = 0
+            length = min(size - start, 256 * 1024)
+            f.seek(size - length)
+            return f.read(length).decode("utf-8", errors="replace")
+    except OSError as exc:
+        log.warning("Could not read the Lemonade log after loading failed: %s", exc)
+        return ""
 
 
 def lemonade_log_hint(base_url: Optional[str] = None) -> str:
@@ -8290,7 +8310,7 @@ class LemonadeClient:
         return gpu_linux.access_problem()
 
     def _unusable_gpu_hint(
-        self, request_data: Dict[str, Any], error: Exception, log_start: int
+        self, request_data: Dict[str, Any], error: Exception, log_start: Optional[int]
     ) -> str:
         """Says llama.cpp had no usable GPU for a failed load, or "" when it did.
 
