@@ -674,8 +674,50 @@ class TestInitCommandRepairsHubBinary:
             cmd._ensure_hub_agent_package()
         install.assert_called_once_with("gaia", trusted=True)
 
-    def test_published_branch_ignores_none_from_hub_installed_binary(self):
+    def test_published_branch_reinstalls_when_binary_missing(
+        self, tmp_path, monkeypatch
+    ):
+        from gaia.hub import catalog
+        from gaia.installer.init_command import InitCommand
+
+        home = tmp_path / ".gaia"
+        agent_dir = home / "agents" / "gaia"
+        agent_dir.mkdir(parents=True)
+        sentinel_data = {
+            "id": "gaia",
+            "version": "0.3.1",
+            "language": "python",
+            "installed_at": "2026-07-15T00:00:00+00:00",
+            "artifact_sha256": SHA,
+            "artifact_kind": "binary",
+            "executable": "gaia-agent",
+        }
+        (agent_dir / ".installed").write_text(
+            json.dumps(sentinel_data), encoding="utf-8"
+        )
+        monkeypatch.setenv("GAIA_HOME", str(home))
+        current = installer.read_sentinel("gaia")
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(prerelease, "flagship_source", return_value=None),
+            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
+            patch.object(installer, "read_sentinel", return_value=current),
+            patch.object(installer, "published_artifact_sha256", return_value=SHA),
+            patch.object(
+                catalog,
+                "load_index",
+                return_value=SimpleNamespace(agents=[{"id": "gaia"}]),
+            ),
+            patch.object(installer, "install") as install,
+            patch.object(InitCommand, "_restart_replaced_agent"),
+        ):
+            cmd._ensure_hub_agent_package()
+        install.assert_called_once_with("gaia", trusted=True)
+
+    def test_published_branch_clears_stale_problem_after_repair_reinstall(self):
         from gaia.daemon.sidecars import fetch as sidecar_fetch
+        from gaia.daemon.sidecars.errors import IntegrityError
+        from gaia.hub import catalog
         from gaia.installer.init_command import InitCommand
 
         current = SimpleNamespace(
@@ -684,13 +726,35 @@ class TestInitCommandRepairsHubBinary:
             artifact_kind=installer.ARTIFACT_KIND_BINARY,
         )
         cmd = InitCommand(profile="gaia", yes=True)
+
+        def stale_after_network_error(_agent_id, _installed):
+            cmd._agent_problem = "Could not check hub"
+            cmd._agent_kept = True
+            return False
+
         with (
             patch.object(prerelease, "flagship_source", return_value=None),
             patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
             patch.object(installer, "read_sentinel", return_value=current),
-            patch.object(installer, "published_artifact_sha256", return_value=SHA),
-            patch.object(sidecar_fetch, "hub_installed_binary", return_value=None),
+            patch.object(
+                InitCommand,
+                "_installed_agent_is_stale",
+                side_effect=stale_after_network_error,
+            ),
+            patch.object(
+                sidecar_fetch,
+                "hub_installed_binary",
+                side_effect=IntegrityError("corrupt"),
+            ),
+            patch.object(
+                catalog,
+                "load_index",
+                return_value=SimpleNamespace(agents=[{"id": "gaia"}]),
+            ),
             patch.object(installer, "install") as install,
+            patch.object(InitCommand, "_restart_replaced_agent"),
         ):
             cmd._ensure_hub_agent_package()
-        install.assert_not_called()
+        install.assert_called_once_with("gaia", trusted=True)
+        assert cmd._agent_problem is None
+        assert cmd._agent_kept is False

@@ -4904,6 +4904,8 @@ class InitCommand:
                 )
             return
         self._print_success(f"Installed the '{agent_id}' agent")
+        self._agent_problem = None
+        self._agent_kept = False
         self._restart_replaced_agent(agent_id, result, before)
 
         # No AgentRegistry exists in this process to hot-register into (we
@@ -4998,9 +5000,9 @@ class InitCommand:
     def _verify_hub_agent_binary(self, agent_id: str, installed) -> bool:
         """Verify checksum and repair executable bits for a Hub binary install.
 
-        Returns ``False`` only on ``IntegrityError`` so the caller falls through
-        to reinstall. Non-binary sentinels and a ``None`` return from
-        ``hub_installed_binary`` are treated as OK.
+        Returns ``False`` on ``IntegrityError`` or when the binary is missing /
+        unreadable (``None`` from ``hub_installed_binary``) so the caller falls
+        through to reinstall. Non-binary sentinels are treated as OK.
         """
         from gaia.daemon.sidecars import fetch as sidecar_fetch
         from gaia.daemon.sidecars.errors import IntegrityError
@@ -5012,7 +5014,13 @@ class InitCommand:
         ):
             return True
         try:
-            sidecar_fetch.hub_installed_binary(agent_id)
+            if sidecar_fetch.hub_installed_binary(agent_id) is None:
+                log.warning(
+                    "Installed '%s' agent binary is missing or unreadable; "
+                    "reinstalling",
+                    agent_id,
+                )
+                return False
         except IntegrityError as exc:
             log.warning(
                 "Installed '%s' agent failed integrity check; reinstalling: %s",
