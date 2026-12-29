@@ -265,8 +265,17 @@ The choice is stored as `lemonade_mode` and `lemonade_base_url` in
 `~/.gaia/config.json`. Switching tells a running GAIA daemon right away. It stops
 GAIA's own server when you switch to yours, and starts it again when you switch back.
 Switching back needs GAIA's own server installed, and waits until it answers: if it
-isn't installed or won't start, the switch is refused or undone and nothing changes. Run `gaia init --gaia-lemonade` to install it and switch in one
-step.
+isn't installed or won't start, the switch is refused or undone and nothing changes.
+
+To install GAIA's server and switch in one step, run `gaia init --gaia-lemonade`.
+If `LEMONADE_BASE_URL` selects another server in this terminal, setup stops
+before saving your choices or installing anything. Clear the variable for this
+terminal and run the command again. In PowerShell, use
+`Remove-Item Env:LEMONADE_BASE_URL`. In Bash or Zsh, use `unset LEMONADE_BASE_URL`.
+
+`--plan` and `--check` use the current server. To switch before previewing or
+checking models, run `gaia init --gaia-lemonade --server-only` first. Then run
+`gaia init --plan` or `gaia init --check` separately.
 
 ### Try backends GAIA hasn't tested
 

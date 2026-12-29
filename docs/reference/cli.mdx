@@ -464,7 +464,7 @@ gaia init [OPTIONS]
 | `--verbose` | flag | false | Enable verbose output |
 | `--remote` | flag | false | Use the Lemonade Server `LEMONADE_BASE_URL` names instead of GAIA's own (checks it, downloads models via its API). Requires `LEMONADE_BASE_URL`; implied when it is a non-localhost URL. |
 | `--lemonade-url` | string | — | Use the Lemonade Server you already run at this address instead of installing GAIA's own, and save that choice. See [Use a Lemonade you already run](#use-a-lemonade-you-already-run) |
-| `--gaia-lemonade` | flag | false | Use GAIA's own Lemonade Server, without the offer to use one already running. The choice is saved once that server is installed and running |
+| `--gaia-lemonade` | flag | false | Use GAIA's own Lemonade Server, without the offer to use one already running. If `LEMONADE_BASE_URL` selects a server in this terminal, unset it first. GAIA saves the choice once its server is running. Run this separately from `--agent-only`, `--profile mcp`, `--plan` and `--check` |
 | `--skip-chat-model` | flag | false | Skip the profile's chat LLM but still install Lemonade and any embedding model the profile needs — for a session backed by a remote LLM (e.g. the Go TUI's `--use-claude`) that never calls the local chat model but still needs Lemonade for RAG/memory embeddings. If the llama.cpp backend or the embedding model fails to download, the run warns, finishes and exits 0, and its last line says memory and document search are missing; run it again to install them. With the embedding model in `skipped_models` too (setup's "memory and document search" box turned off), nothing runs locally, so the llama.cpp backend is not installed either; memory and document search stay off until the model is added (`gaia init --download-model <id>`, or Settings → Models → Model provider) |
 | `--check` | flag | false | Report setup readiness without downloading or installing anything. Starts the GAIA daemon and its Lemonade Server if needed. Profiles `gaia` and `npu` require a working `gaiacpp`. Platforms without a published build get a warning that chat is unavailable. Exit code `0` means ready and `1` means setup is incomplete. The TUI uses this on first launch and for `/setup`. |
 | `--load` | flag | false | With `--check`: once everything is downloaded, load each model once — the chat model at its context size, the embedding model with a one-word embedding — so "downloaded but will not load" is caught before first use. Exit code `3` means a downloaded model would not load; re-running setup will not fix that. Used by the Go TUI's readiness gate |
@@ -2530,8 +2530,11 @@ provider your server lacks asks first and, on yes, adds that provider and its ke
 (`users_server_providers` in `~/.gaia/config.json`). The
 [install guide](/guides/install#use-a-lemonade-you-already-run) covers what GAIA
 does on your server. `gaia config set lemonade_mode gaia` is refused, with nothing
-changed, until GAIA's own server is installed; `gaia init --gaia-lemonade` installs
-it and switches.
+changed, until GAIA's own server is installed. `gaia init --gaia-lemonade` installs
+it and switches. If `LEMONADE_BASE_URL` selects a server, unset it in this terminal
+first. Otherwise setup stops before it installs anything or saves model choices.
+`--plan` and `--check` use the current server. To switch first without fetching
+models, run `gaia init --gaia-lemonade --server-only` before either command.
 
 ```bash
 gaia lemonade detect                           # is one running on this PC's default ports?

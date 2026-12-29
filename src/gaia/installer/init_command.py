@@ -1761,6 +1761,25 @@ def _gb_to_bytes(size_gb) -> Optional[int]:
     return int(size_gb * 1e9) if isinstance(size_gb, (int, float)) else None
 
 
+def validate_gaia_lemonade(lemonade_url: Optional[str]) -> None:
+    """Refuse a switch that this shell would override, before setup changes anything."""
+    from gaia.llm import lemonade_choice as choice
+
+    if lemonade_url:
+        raise ValueError(
+            "Choose one: --lemonade-url uses your Lemonade Server, "
+            "--gaia-lemonade uses GAIA's own."
+        )
+    if choice._raw_env_url() and (
+        _unparsable_config() is not None or choice.env_override_note() is not None
+    ):
+        raise ValueError(
+            "--gaia-lemonade cannot switch servers while LEMONADE_BASE_URL "
+            "selects a server. Unset LEMONADE_BASE_URL in this shell and "
+            "run the same command again."
+        )
+
+
 class InitCommand:
     """
     Main handler for the `gaia init` command.
@@ -1837,15 +1856,12 @@ class InitCommand:
                 vision model when ``default_model`` replaced it.
             server_only: Start the model server and stop, fetching nothing
                 else, so the user can choose before anything downloads.
-            choose_model: Saves the chat model asked for. Called once the
-                server is up, which judging its fit needs; returns the exit
-                code to stop with, or None to go on.
+            choose_model: Applies model choices once the selected server is
+                up, so the catalog and memory checks use that server. Returns
+                an exit code to stop with, or None to go on.
         """
-        if lemonade_url and gaia_lemonade:
-            raise ValueError(
-                "Choose one: --lemonade-url uses your Lemonade Server, "
-                "--gaia-lemonade uses GAIA's own."
-            )
+        if gaia_lemonade:
+            validate_gaia_lemonade(lemonade_url)
         self.lemonade_url = lemonade_url
         self.gaia_lemonade = gaia_lemonade
         self._chose_now = False
@@ -2499,7 +2515,7 @@ class InitCommand:
             else:
                 self._print_error(
                     "Setup did not finish: fix the problem above, then run "
-                    f"`{self._rerun_command()}` again."
+                    f"{self._retry_target()} again."
                 )
         return 1
 
@@ -2534,9 +2550,8 @@ class InitCommand:
             return False
         if not self._tell_daemon():
             return False
-        # GAIA's own, chosen but not yet running, wins over a saved server;
-        # LEMONADE_BASE_URL still wins over both.
-        if self._gaia_choice_pending and choice.env_override_note() is None:
+        # Keep using the old setting only if no switch is pending.
+        if self._gaia_choice_pending:
             self._lemonade_base_url = None
         else:
             self._lemonade_base_url = configured_lemonade_url()
@@ -3489,7 +3504,23 @@ class InitCommand:
         command = "gaia init"
         if self.profile != "gaia":
             command += f" --profile {self.profile}"
+        if self._gaia_choice_pending:
+            command += " --gaia-lemonade"
+            if self.skip_models:
+                command += " --skip-models"
+            if self.skip_chat_model:
+                command += " --skip-chat-model"
         return command + (" --yes" if self.yes else "")
+
+    def _retry_target(self, *, agent: bool = False) -> str:
+        # The model callback can capture flags we can't reconstruct. Never
+        # suggest a shorter command that downloads a different set of models.
+        if self._gaia_choice_pending and (
+            self._choose_model is not None or self.extra_models
+        ):
+            return "the original command with all its options"
+        command = self._flagship_install_command() if agent else self._rerun_command()
+        return f"`{command}`"
 
     def _say_retrying(self, model_id: str, until: float) -> None:
         left = max(0, int(until - time.time()))
@@ -4667,6 +4698,9 @@ class InitCommand:
         A bare `gaia init` would switch an `npu` machine to the default
         profile's models, so a profile that installs the flagship names itself.
         """
+        # The agent install can fail after the server failed to start.
+        if self._gaia_choice_pending:
+            return self._rerun_command()
         if (
             self.profile == DEFAULT_INIT_PROFILE
             or not self._profile_installs_flagship()
@@ -4769,13 +4803,13 @@ class InitCommand:
                 self._agent_kept = True
                 self._print_warning(
                     f"Could not update gaiacpp ({e}); keeping the one at "
-                    f"{installed}. Run `{self._flagship_install_command()}` again "
+                    f"{installed}. Run {self._retry_target(agent=True)} again "
                     "to retry."
                 )
                 return
             kind = _failure_kind(e)
             if kind == "transient":
-                remedy = f"Run `{self._flagship_install_command()}` again."
+                remedy = f"Run {self._retry_target(agent=True)} again."
             elif "GAIA_GAIACPP_PATH" in str(e):
                 remedy = ""
             else:
@@ -5516,7 +5550,7 @@ def run_init(
         keep_trying: Retry a dropped download for up to two minutes
         extra_models: Models to download beside the profile's
         server_only: Start the model server and stop
-        choose_model: Saves the chat model asked for, once the server is up
+        choose_model: Applies model choices once the selected server is up
 
     Returns:
         Exit code (0 for success, non-zero for failure)
