@@ -266,6 +266,66 @@ go() {
     }
 
 
+@pytest.mark.parametrize("stamp", ["false", "true", "absent", "unreadable", "missing"])
+def test_rehearsal_checks_each_terminal_binary_before_upload(tmp_path, stamp):
+    rehearsal = _jobs("release_train_dryrun.yml")
+    for flavor in ("rc", "final"):
+        caller = rehearsal[f"tui-{flavor}-binaries"]
+        assert caller["uses"] == "./.github/workflows/tui_installers.yml"
+        assert not caller["with"].get("release_binaries")
+    job = _jobs("tui_installers.yml")["tui-build"]
+    check = _step(job, "Check the source stamp on each terminal binary")
+    assert check["if"] == "${{ !inputs.release_binaries }}"
+    steps = job["steps"]
+    assert steps.index(_step(job, "Prepare all targets")) < steps.index(check)
+    assert steps.index(check) < steps.index(_step(job, "Upload binaries"))
+    built = tmp_path / "bin"
+    built.mkdir(parents=True)
+    names = {
+        "gaia-linux-x64",
+        "gaia-linux-arm64",
+        "gaia-darwin-x64",
+        "gaia-darwin-arm64",
+        "gaia-win-x64.exe",
+        "gaia-win-arm64.exe",
+    }
+    target = "gaia-win-arm64.exe"
+    for name in names:
+        if name != target or stamp != "missing":
+            (built / name).write_text(stamp if name == target else "false")
+
+    # Simulate the metadata command so these checks need no Go compiler.
+    report = r"""
+go() {
+  [[ "$1" == version && "$2" == -m && -f "$3" ]] || return 1
+  printf '%s\n' "${3##*/}" >> checked
+  local mark
+  mark="$(< "$3")"
+  printf '\tbuild\tvcs=git\n'
+  case "$mark" in
+    unreadable) return 17 ;;
+    absent) return 0 ;;
+    *) printf '\tbuild\tvcs.modified=%s\n' "$mark" ;;
+  esac
+}
+"""
+    result = subprocess.run(
+        [_installer_bash(), "-c", report + check["run"]],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if stamp == "false":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert sorted((tmp_path / "checked").read_text().splitlines()) == sorted(names)
+    else:
+        assert result.returncode != 0
+        if stamp != "unreadable":
+            assert target in result.stdout
+
+
 @pytest.mark.parametrize("fault", [None, "missing", "empty", "wrong-version", "exit"])
 def test_installers_stage_the_exact_release_binaries(tmp_path, publish, fault):
     """Run the release and setup scripts with distinct payloads for all six targets."""

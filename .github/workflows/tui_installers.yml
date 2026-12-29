@@ -229,6 +229,23 @@ jobs:
             rmdir "${build_dir}"
           fi
 
+      - name: Check the source stamp on each terminal binary
+        if: ${{ !inputs.release_binaries }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for binary in bin/gaia-{linux,darwin}-{x64,arm64} bin/gaia-win-{x64,arm64}.exe; do
+            if [ ! -s "${binary}" ]; then
+              echo "::error::Missing or empty ${binary}."
+              exit 1
+            fi
+            info="$(go version -m "${binary}")"
+            if ! grep -Fxq $'\tbuild\tvcs.modified=false' <<< "${info}"; then
+              echo "::error::${binary} does not report a clean source checkout (vcs.modified=false)."
+              exit 1
+            fi
+          done
+
       - name: Verify the built binary reports the release version
         shell: bash
         env:
