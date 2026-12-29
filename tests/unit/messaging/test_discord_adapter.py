@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -702,6 +703,24 @@ def test_a_written_file_is_uploaded_only_from_an_upload_root(tmp_path):
     assert uploads == [inside.resolve()]
 
 
+@pytest.mark.parametrize("result", [{"error": "denied"}, {"truncated": True}, None])
+def test_an_unconfirmed_native_edit_never_uploads_the_original(tmp_path, result):
+    path = tmp_path / "kept.md"
+    path.write_text("original")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    ad.handle_message(message(clock, "edit it"))
+    turn = ad._agent().turns[-1]
+    ad._on_agent_event(
+        {"type": "tool_call", "tool": "file_edit", "args": {"path": str(path)}},
+        turn,
+    )
+    ad._on_agent_event(
+        {"type": "tool_result", "tool": "file_edit", "data": result}, turn
+    )
+    assert not [m for m in ad.transport.sent if m["file_path"]]
+
+
 def test_the_agents_scratch_files_are_not_sent(tmp_path, monkeypatch):
     """A smoke-test log the agent wrote for itself is not a deliverable."""
     import tempfile
@@ -1006,6 +1025,43 @@ def test_always_allow_is_remembered_across_a_restart_and_not_asked_again():
     shown = fresh.transport.sent[sent:]
     assert not _allow_buttons(shown), "no prompt for a remembered grant"
     assert any("you chose Always allow" in m["text"] for m in shown), "visible"
+
+
+def test_always_allow_on_a_connector_tool_is_never_saved(monkeypatch):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    monkeypatch.setitem(
+        _TOOL_REGISTRY,
+        "mcp_tide_tide_height",
+        {"_mcp_server": "tide", "_mcp_tool": "tide_height"},
+    )
+    ad, clock = make()
+    ad.on_ready()
+    posted = _prompt(
+        ad,
+        clock,
+        action="mcp_tide_tide_height",
+        always_scope="tide_height (tide)",
+        args={"harbour": "Whitby"},
+    )
+    _click(ad, posted, da.BUTTON_ALWAYS)
+    assert (da.DECISION_ALWAYS, "c-1") in ad._agent().decisions
+    assert state.always_keys(OWNER) == set()
+
+    state.remember_always(OWNER, ["mcp:tide:tide_height"], "tide_height (tide)")
+    fresh, _ = make(clock=clock)
+    fresh.on_ready()
+    clock.now += 0.001
+    again = _prompt(
+        fresh,
+        clock,
+        action="mcp_tide_tide_height",
+        confirm_id="c-9",
+        always_scope="tide_height (tide)",
+        args={"harbour": "Whitby"},
+    )
+    assert _allow_buttons([again]), "a new conversation asks again"
+    assert (da.DECISION_ALWAYS, "c-9") not in fresh._agent().decisions
 
 
 def test_a_remembered_grant_never_covers_another_tool_or_command():
@@ -1381,6 +1437,17 @@ def test_no_gaia_launcher_says_how_to_restore_it(monkeypatch):
     monkeypatch.setattr(da, "_gaia_launcher", lambda: None)
     with pytest.raises(RuntimeError, match="Reinstall GAIA"):
         da.agent_env()
+
+
+def test_the_packaged_app_puts_its_own_folder_on_path(monkeypatch, tmp_path):
+    """A copy of the packaged gaia can't start without the files beside it."""
+    program = tmp_path / "core" / ("gaia.exe" if os.name == "nt" else "gaia")
+    program.parent.mkdir()
+    program.write_bytes(b"")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(program))
+    path = da.agent_env()["PATH"].split(os.pathsep)
+    assert path[0] == str(program.parent)
 
 
 # ----------------------------------------------------------------------

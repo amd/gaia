@@ -3,14 +3,8 @@
 """`gaia gateway auth` help text must not contradict what the command does.
 
 The help said the token was "never stored on disk" long after `auth` started
-remembering it in the OS credential store by default. That is the worst kind of
-doc error for a credential: a user who reads it and expects the token to vanish
-with the session gets one that persists, and never learns otherwise. Everything
-else — the success message, the CLI reference — was already correct, so the help
-string was the single outlier and nothing flagged the disagreement.
-
-These tests pin the two together so the next edit to either has to face the
-other.
+saving it in the encrypted vault by default. The help should also distinguish
+the saved token from the key protected by the OS credential store.
 """
 
 from __future__ import annotations
@@ -57,7 +51,10 @@ def test_help_does_not_claim_the_token_is_never_stored(auth_help: str):
 
 def test_help_says_where_the_token_goes_by_default(auth_help: str):
     """Storing a credential by default has to be visible before it happens."""
+    assert "encrypted" in auth_help.lower()
+    assert "vault" in auth_help.lower()
     assert "credential store" in auth_help.lower()
+    assert "key" in auth_help.lower()
 
 
 def test_help_names_the_flag_that_makes_it_session_only(auth_help: str):

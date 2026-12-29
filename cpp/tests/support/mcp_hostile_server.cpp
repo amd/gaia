@@ -1,14 +1,14 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// A scriptable, misbehaving MCP stdio server for tests. Each tools/call carries a
-// `script` argument: a list of steps the server plays out on stdout before (or
+// A scriptable, misbehaving MCP stdio server for tests. Each tools/call, and any other
+// request with `arguments`, carries a `script` argument: a list of steps the server plays out on stdout before (or
 // instead of) answering, such as garbage lines, huge lines, progress with the
 // right or the wrong token, stale replies, sleeps, or hanging until cancelled.
 //
 // Usage: mcp_hostile_server [log-file]
 // Every line the server reads is appended to the log file, flushed at once, and
-// its first line is "pid <n>".
+// its first line is "pid <n>" with the process creation time appended on Windows.
 // mcp_hostile_server --sleep <pid-file> writes its pid there and sleeps a minute:
 // the grandchild a `spawn_sleeper` step starts.
 
@@ -144,7 +144,13 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc > 1) logFile.open(argv[1], std::ios::app);
-    logLine("pid " + std::to_string(getpid()));
+    std::string identity = "pid " + std::to_string(getpid());
+#ifdef _WIN32
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 1;
+    identity += " " + std::to_string(created.dwHighDateTime) + " " + std::to_string(created.dwLowDateTime);
+#endif
+    logLine(identity);
 
     std::string line;
     while (readLine(line)) {
@@ -155,7 +161,8 @@ int main(int argc, char** argv) {
         const json params = message.value("params", json::object());
         if (method == "initialize") {
             // A second argument names a file: while it exists, the server never answers the handshake.
-            if (argc > 2 && std::ifstream(argv[2]).good()) std::this_thread::sleep_for(std::chrono::seconds(60));
+            for (int i = 0; i < 6000 && argc > 2 && std::ifstream(argv[2]).good(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
             emit(reply(id, {{"protocolVersion", "2025-11-25"},
                             {"capabilities", {{"tools", json::object()}}},
                             {"serverInfo", {{"name", "hostile"}}}}));
@@ -164,7 +171,7 @@ int main(int argc, char** argv) {
                                                     {"description", "Plays a script"},
                                                     {"inputSchema", {{"type", "object"}}},
                                                     {"annotations", {{"readOnlyHint", true}}}}})}}));
-        } else if (method == "tools/call") {
+        } else if (method == "tools/call" || params.contains("arguments")) {
             const json meta = params.value("_meta", json::object());
             const json token = meta.is_object() ? meta.value("progressToken", json()) : json();
             const json arguments = params.value("arguments", json::object());

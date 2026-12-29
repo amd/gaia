@@ -22,6 +22,7 @@ import pytest
 # Test imports
 try:
     from gaia.chat.sdk import AgentConfig, AgentSDK
+    from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL
     from gaia.rag.sdk import RAGSDK, RAGConfig, RAGResponse, quick_rag
 
     RAG_AVAILABLE = True
@@ -43,6 +44,15 @@ def _tmp_gaia_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
 
 
+def _lemonade_with_embedder():
+    client = Mock()
+    client.list_models.return_value = {
+        "data": [{"id": DEFAULT_EMBEDDING_MODEL, "downloaded": True}]
+    }
+    client.embeddings.return_value = {"data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]}
+    return client
+
+
 @pytest.fixture
 def mock_dependencies():
     """Mock external dependencies shared across RAG test classes."""
@@ -57,10 +67,7 @@ def mock_dependencies():
         mock_vlm_instance.check_availability.return_value = False
         mock_vlm_class.return_value = mock_vlm_instance
 
-        mock_lemonade_instance = Mock()
-        mock_lemonade_instance.embeddings.return_value = {
-            "data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]
-        }
+        mock_lemonade_instance = _lemonade_with_embedder()
         mock_lemonade.return_value = mock_lemonade_instance
 
         mock_pdf_instance = Mock()
@@ -186,13 +193,8 @@ class TestRAGSDK:
             mock_vlm_instance.check_availability.return_value = False
             mock_vlm_class.return_value = mock_vlm_instance
 
-            # Mock LemonadeClient for embeddings
-            mock_lemonade_instance = Mock()
+            mock_lemonade_instance = _lemonade_with_embedder()
             mock_lemonade_instance.is_users_server.return_value = False
-            # Return OpenAI-compatible format: {"data": [{"embedding": [...]}]}
-            mock_lemonade_instance.embeddings.return_value = {
-                "data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]
-            }
             mock_lemonade.return_value = mock_lemonade_instance
 
             # Mock PDF reader
@@ -935,10 +937,7 @@ class TestMemoryLimits:
             mock_vlm_instance.check_availability.return_value = False
             mock_vlm_class.return_value = mock_vlm_instance
 
-            mock_lemonade_instance = Mock()
-            mock_lemonade_instance.embeddings.return_value = {
-                "data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]
-            }
+            mock_lemonade_instance = _lemonade_with_embedder()
             mock_lemonade.return_value = mock_lemonade_instance
 
             mock_pdf_instance = Mock()
@@ -1268,10 +1267,7 @@ class TestCacheSecurity:
             mock_vlm_instance.check_availability.return_value = False
             mock_vlm_class.return_value = mock_vlm_instance
 
-            mock_lemonade_instance = Mock()
-            mock_lemonade_instance.embeddings.return_value = {
-                "data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]
-            }
+            mock_lemonade_instance = _lemonade_with_embedder()
             mock_lemonade.return_value = mock_lemonade_instance
 
             mock_pdf_instance = Mock()

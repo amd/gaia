@@ -1,9 +1,8 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-# This workflow tests ChatAgent, which ships in the flagship gaia-agent-gaia
-# wheel (#6099), plus the framework-side session, RAG, and path-validation
-# suites.
+# Exercise the source-only ChatAgent baseline, the native wrapper and the
+# framework's session, RAG and path-validation suites.
 
 name: Chat Agent Tests
 
@@ -23,6 +22,7 @@ on:
       - 'src/gaia/rag/**'
       - 'src/gaia/filesystem/index.py'
       - 'src/gaia/chat/**'
+      - 'src/gaia/gaiacpp_client/**'
       - 'src/gaia/llm/**'
       - 'src/gaia/ui/**'
       - 'tests/unit/chat/ui/**'
@@ -117,6 +117,7 @@ on:
       - 'src/gaia/rag/**'
       - 'src/gaia/filesystem/index.py'
       - 'src/gaia/chat/**'
+      - 'src/gaia/gaiacpp_client/**'
       - 'src/gaia/llm/**'
       - 'src/gaia/ui/**'
       - 'tests/unit/chat/ui/**'
@@ -230,8 +231,7 @@ jobs:
           uv pip install --system -e .[dev,rag,ui,api]
           # Install pytest-mock for mocking tests
           uv pip install --system pytest-mock
-          # ChatAgent ships in the flagship wheel (#6099), which the retrieval
-          # harness also binds.
+          # The registry tests need the installed flagship entry point.
           uv pip install --system -e hub/agents/gaia/python
 
       - name: Check no test file skips wholesale

@@ -156,6 +156,7 @@ for (const locale of ['en', 'ar']) {
         // The middle of the thumb, on a column of the list's own scrollbar that nothing else covers.
         const grip = await list(page).evaluate((el) => {
             const box = el.getBoundingClientRect();
+            if (!(el instanceof HTMLElement)) throw new Error("Expected a message scroll container");
             const gutter = el.offsetWidth - el.clientWidth;
             const rtl = getComputedStyle(el).direction === 'rtl';
             // Arrow buttons are as long as the bar is wide; the thumb's length follows the visible share.

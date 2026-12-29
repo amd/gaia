@@ -33,6 +33,7 @@ from gaia.llm.lemonade_client import (
     LemonadeClientError,
     LemonadeUnresponsiveError,
 )
+from gaia.llm.model_fit import DISK_RESERVE_GB
 from gaia.ui import setup_plan, setup_runner
 
 
@@ -220,6 +221,14 @@ _WATCHDOG_500 = (
     'responding and was reset","type":"server_error"}}'
 )
 
+# Lemonade can report the failed restart without mentioning its watchdog.
+_UNAVAILABLE_500 = (
+    "Error in chat completions (status 500) from the model server at "
+    "http://localhost:13305: "
+    '{"error":{"message":"Backend for model m is unavailable","type":"backend_error",'
+    '"details":{"code":"backend_unavailable","retryable":true}}}'
+)
+
 
 def _failing_chat(message):
     client = MagicMock()
@@ -234,9 +243,10 @@ def _chat_test_command(monkeypatch):
     return cmd
 
 
-def test_a_backend_that_crashed_mid_test_is_not_a_broken_model(monkeypatch):
+@pytest.mark.parametrize("message", [_WATCHDOG_500, _UNAVAILABLE_500])
+def test_a_backend_that_crashed_mid_test_is_not_a_broken_model(monkeypatch, message):
     cmd = _chat_test_command(monkeypatch)
-    ok, error = cmd._test_model_inference(_failing_chat(_WATCHDOG_500), "m")
+    ok, error = cmd._test_model_inference(_failing_chat(message), "m")
     assert ok is False
     assert init_command.kind_of_test_failure(error) == "stuck"
     cmd._emit_test("chat", "m", "failed", error)
@@ -244,6 +254,37 @@ def test_a_backend_that_crashed_mid_test_is_not_a_broken_model(monkeypatch):
     assert event["kind"] == "stuck" and event["cause"] == "server_crashed"
     # Details starts with the server's own words.
     assert "Error in chat completions (status 500)" in event["error"]
+
+
+def test_an_unavailable_backend_during_vision_is_also_a_server_failure():
+    cmd = _command()
+    ok, _ = cmd._run_test(
+        "vision", "m", cmd._test_vision, _failing_chat(_UNAVAILABLE_500), "m"
+    )
+    assert not ok
+    event = cmd.events.seen[-1]
+    assert event["kind"] == "stuck" and event["cause"] == "server_crashed"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        _UNAVAILABLE_500.replace("status 500", "status 403"),
+        _UNAVAILABLE_500.replace('"details":', '"status_code":403,"details":'),
+        _UNAVAILABLE_500.replace("backend_error", "invalid_request_error"),
+        _UNAVAILABLE_500.replace("backend_unavailable", "model_missing"),
+        _UNAVAILABLE_500.replace(',"retryable":true', ""),
+        _UNAVAILABLE_500.replace("true", "false"),
+        _UNAVAILABLE_500.replace("true", '"true"'),
+        _UNAVAILABLE_500.replace("true", "1"),
+        _UNAVAILABLE_500[:-1],
+        _UNAVAILABLE_500.replace(": {", ": not JSON {"),
+        "Error in chat completions (status 500): backend_unavailable",
+    ],
+)
+def test_only_a_structured_retryable_backend_loss_changes_the_diagnosis(message):
+    ok, error = _command()._test_vision(_failing_chat(message), "m")
+    assert not ok and init_command.kind_of_test_failure(error) == "broken"
 
 
 @pytest.mark.parametrize(
@@ -345,6 +386,20 @@ def _tests(cmd):
     return [e for e in cmd.events.seen if e["event"] == "test"]
 
 
+def test_setup_does_not_recommend_deleting_a_model_after_backend_loss(monkeypatch):
+    cmd = _command()
+    monkeypatch.setitem(
+        init_command.INIT_PROFILES, cmd.profile, {"models": ["Gemma-4-E4B-it-GGUF"]}
+    )
+    client = _client()
+    client.chat_completions.side_effect = LemonadeClientError(_UNAVAILABLE_500)
+    with cmd.console.capture() as output:
+        assert _verify(cmd, client, cmd._test_model_inference) is False
+    text = " ".join(output.get().split())
+    assert "Restart the model server" in text
+    assert "--force-models" not in text
+
+
 def test_what_the_user_ticked_is_tested_too():
     cmd = _command()
     cmd.extra_models = ["Whisper-Large-v3-Turbo"]
@@ -427,7 +482,7 @@ def real_agent_turn(monkeypatch):
 @pytest.fixture
 def installed_agent():
     with patch(
-        "gaia.hub.installer.read_sentinel", return_value=MagicMock()
+        "gaia.daemon.sidecars.fetch.verified_native_flagship", return_value=MagicMock()
     ) as sentinel:
         yield sentinel
 
@@ -451,7 +506,7 @@ def test_the_agent_turn_goes_through_the_installed_binary_not_gaia_p():
 @pytest.mark.usefixtures("real_agent_turn")
 def test_no_installed_binary_says_the_assistant_is_missing():
     with (
-        patch("gaia.hub.installer.read_sentinel", return_value=None),
+        patch("gaia.daemon.sidecars.fetch.verified_native_flagship", return_value=None),
         patch("gaia.ui._chat_helpers.relay_one_prompt") as relay,
     ):
         assert (
@@ -567,6 +622,7 @@ def test_a_missing_model_is_named_with_its_size_and_source():
     assert need["model"]["size_gb"] == 5.97
     assert need["model"]["source"].startswith("huggingface.co/")
     assert need["disk_free_gb"] == 400
+    assert need["disk_reserve_gb"] == DISK_RESERVE_GB
 
 
 def test_a_model_on_disk_needs_nothing():
@@ -674,7 +730,7 @@ def test_the_checks_start_the_server_and_fetch_nothing_else():
         patch.object(cmd, "_ensure_lemonade_ready", return_value=True),
         patch.object(cmd, "_download_models") as models,
         patch.object(cmd, "_install_pip_extras") as packages,
-        patch.object(cmd, "_ensure_hub_agent_installed") as agent,
+        patch.object(cmd, "_ensure_profile_agent") as agent,
         patch.object(cmd, "_ensure_llamacpp_backend") as backend,
     ):
         assert cmd.run() == 0
@@ -712,7 +768,7 @@ def _run_with_failing(step, monkeypatch, tmp_path, skip_chat_model):
             cmd, "_download_models", return_value=step != "_download_models"
         ) as models,
         patch.object(cmd, "_install_pip_extras", return_value=True),
-        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_ensure_profile_agent"),
         patch.object(cmd, "_agent_component_state", return_value="done"),
         patch.object(cmd, "_print_completion", return_value=True),
         patch.object(cmd, "_test_model_inference") as inference,
@@ -746,7 +802,7 @@ def test_a_setup_with_no_local_chat_goes_on_without_the_local_pieces(
 def _completion_lines(monkeypatch, tmp_path, local_models_off):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     cmd = InitCommand(profile="gaia", yes=True, skip_chat_model=True)
-    cmd._is_hub_agent_available = lambda _id: True
+    monkeypatch.setattr(init_command, "_native_agent_ready", lambda: True)
     cmd._local_models_off = local_models_off
     printed = []
     cmd._print = lambda msg, end="\n": printed.append(str(msg))
@@ -795,7 +851,7 @@ def test_a_refused_force_models_is_not_called_a_missing_embedder(
         patch.object(cmd, "_ensure_llamacpp_backend", return_value=True),
         patch.object(cmd, "_uses_saved_server", return_value=True),
         patch.object(cmd, "_install_pip_extras") as extras,
-        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_ensure_profile_agent"),
         patch.object(cmd, "_print_completion") as completion,
     ):
         code = cmd.run()
@@ -863,7 +919,7 @@ def _run_with_embedder_skipped(monkeypatch, tmp_path, skip_chat_model, skipped):
         patch.object(cmd, "_ensure_llamacpp_backend", return_value=True) as backend,
         patch.object(cmd, "_download_models", return_value=True) as models,
         patch.object(cmd, "_install_pip_extras", return_value=True),
-        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_ensure_profile_agent"),
         patch.object(cmd, "_agent_component_state", return_value="done"),
         patch.object(cmd, "_print_completion", return_value=True),
         patch.object(cmd, "_verify_setup", return_value=True),
@@ -919,7 +975,7 @@ def test_the_backend_is_still_fetched_when_something_local_runs(
 def test_a_cloud_setup_with_the_memory_model_off_says_so_last(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     cmd = InitCommand(profile="gaia", yes=True, skip_chat_model=True)
-    cmd._is_hub_agent_available = lambda _id: True
+    monkeypatch.setattr(init_command, "_native_agent_ready", lambda: True)
     cmd._local_models_skipped = True
     printed = []
     cmd._print = lambda msg, end="\n": printed.append(str(msg))
@@ -937,14 +993,49 @@ def test_a_server_that_will_not_start_fetches_no_agent_either():
     with (
         patch.object(cmd, "_choose_lemonade", return_value=True),
         patch.object(cmd, "_ensure_lemonade_ready", return_value=False),
-        patch.object(cmd, "_ensure_hub_agent_installed") as agent,
+        patch.object(cmd, "_ensure_profile_agent") as agent,
     ):
         assert cmd.run() == 1
     agent.assert_not_called()
 
 
+@pytest.mark.usefixtures("gaia_owned_lemonade")
+@pytest.mark.parametrize("ostree", [False, True])
+def test_fedora_setup_reports_the_package_without_reinstall(
+    monkeypatch, tmp_path, ostree
+):
+    from gaia.llm import lemonade_embedded as embedded
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    cmd = InitCommand(profile="gaia", yes=True, server_only=True, gaia_lemonade=True)
+    cmd.events = _Events()
+    with (
+        patch.object(cmd, "_choose_lemonade", return_value=True),
+        patch.object(cmd, "_replace_outdated_daemon", return_value=True),
+        patch.object(embedded, "EmbeddedLemonade") as engine,
+    ):
+        engine.return_value.status.return_value = embedded.EmbeddedStatus(
+            installed=True, running=False, version=embedded.LEMONADE_VERSION
+        )
+        engine.return_value.start.side_effect = embedded.FedoraOpenSSL3Missing(
+            "libcrypto.so.3 missing", ostree=ostree
+        )
+        assert cmd.run() == 1
+    engine.return_value.install.assert_not_called()
+    runner = setup_runner.SetupRunner()
+    runner._run = setup_runner.SetupRun(skip_chat_model=False)
+    for event in cmd.events.seen:
+        runner._on_event(event)
+    view = runner._run.view()
+    assert view["components"]["server"] == "failed"
+    expected = "fedora_openssl3_ostree" if ostree else "fedora_openssl3"
+    assert view["component_kinds"]["server"] == expected
+    assert "openssl3-libs" in view["error"]
+    assert "libcrypto.so.3 missing" in view["error"]
+
+
 def test_the_summary_names_what_setup_found_across_the_stack(monkeypatch, tmp_path):
-    from gaia.hub import installer as hub_installer
+    from gaia.daemon.sidecars import gaiacpp_fetch
 
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
 
@@ -977,13 +1068,12 @@ def test_the_summary_names_what_setup_found_across_the_stack(monkeypatch, tmp_pa
     }
     client = MagicMock()
     client.health_check.return_value = {"version": "2026.44.1"}
-    agent = MagicMock(version="0.3.3")
-    monkeypatch.setattr(hub_installer, "read_sentinel", lambda *_a: agent)
+    monkeypatch.setattr(gaiacpp_fetch, "ready_version", lambda: "0.28.2")
 
     found = setup_plan._system_summary(info, client)
 
     assert found["lemonade_version"] == "2026.44.1"
-    assert found["agent_version"] == "0.3.3"
+    assert found["agent_version"] == "0.28.2"
     assert found["os"].startswith("Windows 11")
     assert [d["kind"] for d in found["devices"]] == ["cpu", "amd_gpu", "amd_npu"]
     assert found["devices"][1]["family"] == "gfx1151"
@@ -992,9 +1082,9 @@ def test_the_summary_names_what_setup_found_across_the_stack(monkeypatch, tmp_pa
 
 
 def test_the_summary_says_nothing_it_could_not_find(monkeypatch):
-    from gaia.hub import installer as hub_installer
+    from gaia.daemon.sidecars import gaiacpp_fetch
 
-    monkeypatch.setattr(hub_installer, "read_sentinel", lambda *_a: None)
+    monkeypatch.setattr(gaiacpp_fetch, "ready_version", lambda: None)
     found = setup_plan._system_summary(None, None)
     assert found["lemonade_version"] is None
     assert found["agent_version"] is None

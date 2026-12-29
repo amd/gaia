@@ -26,6 +26,7 @@ const { appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, i
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
+const { PressGuard } = require("./press-guard.cjs");
 const { AgentCursor, cursorLabels } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
 const chromeCookieImport = require("./chrome-cookie-import.cjs");
@@ -43,6 +44,7 @@ const {
 
 /** @typedef {import("./contract").TabId} TabId */
 /** @typedef {import("./contract").ChatKey} ChatKey */
+/** @typedef {ChatKey | number} TabOwner Includes a held draft, never a view or an agent id. */
 /** @typedef {import("./contract").TabState} TabState */
 /** @typedef {import("./contract").PaneState} PaneState */
 /** @typedef {import("./contract").RecentPage} RecentPage */
@@ -98,6 +100,23 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
   }))()`;
 }
 const LOAD_TIMEOUT_MS = 30000;
+/** A load this slow checks that the page being left still answers. */
+const LEAVE_CHECK_MS = 3000;
+/** How long that page may stay silent before it counts as frozen and is ended. */
+const FROZEN_MS = 7000;
+/** How long a read waits for a page that is still arriving, before it reads what is there. */
+const READY_TIMEOUT_MS = 10000;
+/** How long a read waits for a loaded page's own scripts to put something on it. */
+const BLANK_WAIT_MS = 3000;
+const PAGE_SHOWS_SCRIPT = `(() => {
+  const body = document.body;
+  const shows = Boolean(body) && (
+    (body.innerText || "").trim() !== "" ||
+    body.querySelector("a[href],button,input,select,textarea,img,svg,canvas,video,iframe,frame,object,embed") !== null ||
+    [...body.querySelectorAll("*")].some((el) => el.shadowRoot)
+  );
+  return { state: document.readyState, shows };
+})()`;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
 const SHOT_TIMEOUT_MS = 20000;
@@ -133,6 +152,7 @@ const LEAVE_MESSAGE = "Leave this page? Changes you made may not be saved.";
 const LEAVE_ONCE_MS = 30000;
 const SCRIPT_TIMEOUT_MS = 5000;
 const MAX_SCRIPT_RESULT = 4000;
+const STOPPED_WAITING = "GAIA stopped waiting for this step, so the rest of it was not sent.";
 const STOPPED_FOR_DIALOG = "A box opened on the page, so GAIA stopped this step there.";
 // Pages kept alive across all chats. Each is a renderer process of roughly 50 to 150 MB,
 // so 12 stays near 1 to 2 GB while holding a QA chat's tabs and a few chats besides.
@@ -230,6 +250,17 @@ function originOf(url) {
   } catch {
     return null;
   }
+}
+
+// The address bar changes before a load commits and title events can arrive
+// late. Send only the title paired with this URL by Chromium, never the
+// independently updated title still visible in the tab strip.
+function agentTabTitle(view, url) {
+  const wc = view?.webContents;
+  if (!wc || wc.isDestroyed() || !url || wc.getURL() !== url) return "";
+  const history = wc.navigationHistory;
+  const page = history.getEntryAtIndex(history.getActiveIndex());
+  return page?.url === url ? page.title : "";
 }
 
 function withTimeout(promise, ms, what) {
@@ -533,16 +564,17 @@ class PaneHost {
     this.deps = { ...deps, historyStore, importStatusStore };
     this.chromeImporter = deps.chromeImporter || chromeCookieImport;
     this.window = deps.window;
+    this.presses = new PressGuard();
     /** Every chat's tabs; each record's `chat` says whose. */
-    /** @type {Map<TabId, { chat: ChatKey, state: TabState, view: Electron.WebContentsView | null }>} */
+    /** @type {Map<TabId, { chat: TabOwner, state: TabState, view: Electron.WebContentsView | null }>} */
     this.tabs = new Map();
     /** Each chat's own active tab. A chat with no tabs has no entry. */
-    /** @type {Map<ChatKey, TabId>} */
+    /** @type {Map<TabOwner, TabId>} */
     this.activeByChat = new Map();
     /** @type {ChatKey} The chat the window shows; the bridge's attach answers from it. */
     this.shown = null;
     /** Chats most recently shown first: whose pages to close first past LIVE_VIEW_CAP. */
-    /** @type {ChatKey[]} */
+    /** @type {TabOwner[]} */
     this.recency = [null];
     this.nextId = 1;
     this.visible = false;
@@ -550,7 +582,7 @@ class PaneHost {
     /** @type {Electron.Rectangle | null} */
     this.bounds = null;
     /** Each chat's recent pages, the chat visited last at the end. */
-    /** @type {Map<ChatKey, RecentPage[]>} */
+    /** @type {Map<TabOwner, RecentPage[]>} */
     this.recent = deps.recentStore.load();
     /** Recent pages seeded from imported history: shown, but never written to the plain-text recent file. */
     this.seededRecent = new WeakSet();
@@ -581,6 +613,7 @@ class PaneHost {
     this.gone = deps.goneChats;
     /** @type {{ tabId: TabId, session: PickerSession } | null} */
     this.picker = null;
+    this.pickingPaused = false;
     this.pickRuns = 0;
     this.nextPickRef = 1;
     this._cookieDebounceTimer = null;
@@ -634,8 +667,9 @@ class PaneHost {
    *
    * @param {ChatKey} chat
    * @param {boolean} visible
+   * @param {boolean} [pickingPaused] The first message already owns its selection.
    */
-  setView(chat, visible) {
+  setView(chat, visible, pickingPaused = false) {
     if (chat !== null) this.requireLiveChat(chat);
     const before = this.shown;
     if (chat !== before) {
@@ -646,7 +680,8 @@ class PaneHost {
       for (const tab of this.chatTabs(chat)) if (tab.saved) this.restoreView(tab);
     }
     this.visible = visible;
-    if (!visible) this.stopPicking();
+    this.pickingPaused = pickingPaused;
+    if (!visible || pickingPaused) this.stopPicking();
     if (visible && this.activeTabId === null) this.activeByChat.set(chat, this.addTab(chat));
     this.trimViews(chat);
     this.syncViews();
@@ -654,26 +689,52 @@ class PaneHost {
   }
 
   /**
-   * The new-chat screen's first message made `sessionId`: its tabs, and the
-   * screen itself if it still shows, become that chat's. Idempotent.
-   *
-   * @param {string} sessionId
+   * Transfer the draft in place. A numeric ticket is local to this window.
+   * Neither a real session id nor the next draft (null) can select its tabs.
+   * @param {import("./contract").DraftClaim} claim
    */
-  claimDraft(sessionId) {
-    this.requireLiveChat(sessionId);
-    const moved = this.chatTabs(null);
-    for (const tab of moved) tab.chat = sessionId;
-    const draftActive = this.activeByChat.get(null);
-    this.activeByChat.delete(null);
-    if (draftActive !== undefined && !this.activeByChat.has(sessionId)) this.activeByChat.set(sessionId, draftActive);
-    const draftPages = this.recent.get(null);
-    if (draftPages) {
-      this.recent.delete(null);
-      for (const page of [...draftPages].reverse()) this.remember(sessionId, page.url, page.title);
+  claimDraft(claim) {
+    const direct = typeof claim === "string";
+    const from = direct || claim.action === "hold" ? null : claim.ticket;
+    if (!direct && claim.action === "discard") {
+      for (const tab of this.chatTabs(claim.ticket)) this.dropTab(tab);
+      this.activeByChat.delete(claim.ticket);
+      this.recent.delete(claim.ticket);
+      return;
     }
-    if (this.shown === null) {
-      this.shown = sessionId;
-      this.recency = [sessionId, ...this.recency.filter((c) => c !== sessionId)];
+    const to = direct ? claim : claim.action === "hold" ? claim.ticket : claim.sessionId;
+    if (typeof to === "string") this.requireLiveChat(to);
+    if (typeof to === "number" && this.activeByChat.has(to)) return;
+    const moved = this.chatTabs(from);
+    for (const tab of moved) tab.chat = to;
+    const active = this.activeByChat.get(from);
+    this.activeByChat.delete(from);
+    if (active !== undefined && (to === null || !this.activeByChat.has(to))) {
+      if (to === this.shown) this.stopPicking();
+      this.activeByChat.set(to, active);
+    }
+    // A failed request can be restored into a pane that is already on
+    // screen. No chat switch will reload its pages after memory pressure.
+    if (to === this.shown && moved.length) {
+      for (const tab of moved) if (tab.saved) this.restoreView(tab);
+      this.trimViews(to);
+    }
+    const pages = this.recent.get(from);
+    if (pages) {
+      this.recent.delete(from);
+      const urls = new Set(pages.map((page) => page.url));
+      const rest = (this.recent.get(to) ?? []).filter((page) => !urls.has(page.url));
+      this.recent.set(to, [...pages, ...rest].slice(0, RECENT_LIMIT));
+      this.saveRecent();
+    }
+    if (from === null && this.shown === null) {
+      if (typeof to === "number") {
+        this.stopPicking();
+        this.visible = false;
+      } else {
+        this.shown = to;
+        this.recency = [to, ...this.recency.filter((c) => c !== to)];
+      }
     }
     this.syncViews();
     this.publish();
@@ -686,6 +747,7 @@ class PaneHost {
    */
   forgetChat(sessionId) {
     this.gone.add(sessionId);
+    this.presses.endTurn(sessionId);
     for (const tab of this.chatTabs(sessionId)) this.dropTab(tab);
     this.activeByChat.delete(sessionId);
     this.recency = this.recency.filter((c) => c !== sessionId);
@@ -733,17 +795,19 @@ class PaneHost {
   }
 
   /**
-   * A new tab that becomes `chat`'s active tab. A popup opens in its opener's chat.
+   * A new tab that becomes `chat`'s active tab, or with `behind` waits in the
+   * tab strip. A popup opens in its opener's chat.
    *
-   * @param {ChatKey} chat
+   * @param {TabOwner} chat
    * @param {string | null} url
+   * @param {{ behind?: boolean }} [options]
    * @returns {TabId}
    */
-  openTabIn(chat, url) {
-    if (chat !== null) this.requireLiveChat(chat);
-    if (chat === this.shown) this.stopPicking();
+  openTabIn(chat, url, { behind = false } = {}) {
+    if (typeof chat === "string") this.requireLiveChat(chat);
+    if (chat === this.shown && !behind) this.stopPicking();
     const id = this.addTab(chat);
-    this.activeByChat.set(chat, id);
+    if (!behind) this.activeByChat.set(chat, id);
     if (url !== null) this.navigateTab(this.requireTab(id), url);
     this.syncViews();
     this.publish();
@@ -752,8 +816,13 @@ class PaneHost {
 
   /** @param {TabId} id */
   closeTab(id) {
-    const tab = this.userTab(id);
+    this.removeTab(this.userTab(id));
+  }
+
+  /** Close `tab` and show the one beside it if it was its chat's active tab. */
+  removeTab(tab) {
     const { chat } = tab;
+    const { id } = tab.state;
     const order = this.chatTabs(chat).map((t) => t.state.id);
     const index = order.indexOf(id);
     this.dropTab(tab);
@@ -812,7 +881,36 @@ class PaneHost {
     tab.state.url = url;
     const loading = view.webContents.loadURL(url);
     this.publish();
-    return loading;
+    return this.pastFrozenPage(tab, loading, () => view.webContents.loadURL(url));
+  }
+
+  /**
+   * Chromium loads nothing until the page being left lets go, which a page
+   * stuck in a script never does. End such a page, and load `again`.
+   */
+  async pastFrozenPage(tab, loading, again) {
+    const wc = tab.view.webContents;
+    let onAnswer;
+    const answered = new Promise((resolve) => {
+      onAnswer = () => resolve(true);
+      wc.once("did-navigate", onAnswer);
+      loading.then(onAnswer, onAnswer);
+    });
+    const check = {};
+    tab.leaveCheck = check;
+    // After Stop, or behind a box or the user's debugger, the page may still be wanted.
+    const held = () => tab.leaveCheck !== check || wc.isDestroyed() || wc.isCrashed() || tab.state.dialog !== null || wc.isDevToolsOpened();
+    try {
+      if ((await within(answered, LEAVE_CHECK_MS)) || held()) return await loading;
+      wc.mainFrame.executeJavaScript("0", false).then(onAnswer, onAnswer);
+      if ((await within(answered, FROZEN_MS)) || held()) return await loading;
+      const gone = new Promise((resolve) => wc.once("render-process-gone", resolve));
+      wc.forcefullyCrashRenderer();
+      await gone;
+      return await again();
+    } finally {
+      wc.removeListener("did-navigate", onAnswer);
+    }
   }
 
   /**
@@ -830,8 +928,10 @@ class PaneHost {
     if (action === "back") wc.navigationHistory.goBack();
     else if (action === "forward") wc.navigationHistory.goForward();
     else if (action === "reload") wc.reload();
-    else if (action === "stop") wc.stop();
-    else throw new Error(`Unknown history action "${action}"; use back, forward, reload or stop.`);
+    else if (action === "stop") {
+      tab.leaveCheck = null;
+      wc.stop();
+    } else throw new Error(`Unknown history action "${action}"; use back, forward, reload or stop.`);
   }
 
   /** Repeat a history step that "leave this page?" stopped, and wait for its load. */
@@ -890,6 +990,7 @@ class PaneHost {
     /** @type {Map<ChatKey, RecentPage[]>} */
     const kept = new Map();
     for (const [chat, list] of this.recent) {
+      if (typeof chat === "number") continue;
       const own = list.filter((page) => !this.seededRecent.has(page));
       if (own.length > 0) kept.set(chat, own);
     }
@@ -1173,6 +1274,7 @@ class PaneHost {
 
   /** Start picking elements on the tab the user is looking at, or end it if it runs. */
   async togglePicking() {
+    if (this.pickingPaused) return;
     if (this.picker) {
       this.stopPicking();
       return;
@@ -1188,7 +1290,9 @@ class PaneHost {
       wc,
       allocateRef: () => `p${this.nextPickRef++}`,
       encodeCrop,
-      onSelection: (elements) => this.deps.onPicked({ run, elements }),
+      onSelection: (elements) => {
+        if (this.picker?.session === session) this.deps.onPicked({ chat: this.shown, run, elements });
+      },
       onEnd: () => {
         if (this.picker && this.picker.session === session) {
           this.picker = null;
@@ -1201,12 +1305,13 @@ class PaneHost {
     try {
       await session.start();
     } catch (err) {
+      if (this.picker?.session !== session) return;
       this.picker = null;
       this.publish();
       throw new Error(`Could not start picking elements on ${tab.state.url}: ${err.message}`);
     }
-    // Arrow keys and Escape reach the picker only when the page has focus.
-    wc.focus();
+    // Switching chats can stop the picker while the page is getting ready.
+    if (this.picker?.session === session) wc.focus();
   }
 
   /** End picking, keeping the chips already made. */
@@ -1239,7 +1344,7 @@ class PaneHost {
     if (sessionId !== this.shown || this.gone.has(sessionId)) {
       throw new BridgeError(
         "not_in_desktop",
-        "The user switched GAIA desktop to another chat, so this chat can't use the browser pane now. Ask the user to switch back to this chat."
+        "This chat isn't the one open in the GAIA window, so it can't use the browser pane now. Ask the user to open this chat there."
       );
     }
   }
@@ -1253,10 +1358,10 @@ class PaneHost {
     const active = this.activeByChat.get(sessionId) ?? null;
     const visible = this.chatTabs(sessionId).filter(({ state }) => state.control !== "private");
     return {
-      tabs: visible.map(({ state }) => ({
+      tabs: visible.map(({ state, view }) => ({
         id: state.id,
         url: state.url,
-        title: state.title,
+        title: agentTabTitle(view, state.url),
         active: state.id === active,
         openedBy: state.openedBy,
         control: state.control,
@@ -1386,7 +1491,7 @@ class PaneHost {
       clearTimeout(tab.actTimer);
       tab.state.agentActing = true;
     }
-    tab.scope = { allowed: allowedOrigins, blocked: null, acting };
+    tab.scope = { allowed: allowedOrigins, blocked: null, acting, opened: [] };
     this.publish();
     try {
       const result = await fn();
@@ -1488,7 +1593,7 @@ class PaneHost {
     return {
       tabId: tab.state.id,
       url: tab.state.url,
-      title: tab.state.title,
+      title: agentTabTitle(tab.view, tab.state.url),
       control: tab.state.control,
       pauseReason: tab.state.pauseReason,
       loginReason: tab.state.loginReason,
@@ -1507,7 +1612,7 @@ class PaneHost {
     if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
       await this.yieldToUserInput(tab);
     }
-    this.requireNoDialog(tab);
+    this.requireNoDialog(tab, allowedOrigins);
     if (to === "back" || to === "forward" || to === "reload") {
       if (!tab.view) throw new BridgeError("no_page", "This tab has no page yet, so it has no history.");
       const wc = tab.view.webContents;
@@ -1519,13 +1624,25 @@ class PaneHost {
       const step = { back: -1, forward: 1, reload: 0 }[to];
       const dest = (entries[nav.getActiveIndex() + step] || {}).url || "";
       if (!inScope(dest, allowedOrigins)) throw this.offScopeError(dest, "open");
-      await this.withAgent(tab, allowedOrigins, async () => {
+      const reply = await this.withAgent(tab, allowedOrigins, async () => {
         const done = this.nextLoad(wc);
         this.historyStep(tab, to);
-        const went = await this.raceDialog(tab, done);
-        if (went.dialog) throw this.dialogError(went.dialog);
-        await this.settle(wc);
+        let went;
+        try {
+          went = await this.raceDialog(tab, done);
+          if (went.dialog) {
+            if (to !== "back") throw this.dialogError(went.dialog, allowedOrigins);
+            return { ...this.actedReply(tab, wc, null), uncertain: true };
+          }
+          await this.settle(wc);
+        } catch (err) {
+          if (to !== "back") throw err;
+          // A second browser_back would skip a page if the first one already moved.
+          return { ...this.actedReply(tab, wc, err), uncertain: !went };
+        }
+        if (to === "back") return this.actedReply(tab, wc, null);
       });
+      if (reply) return reply;
     } else {
       this.checkAgentUrl(to, allowedOrigins);
       const resolving = this.checkAgentAddress(to);
@@ -1574,11 +1691,11 @@ class PaneHost {
   async agentLoad(tab, url) {
     try {
       const loaded = await this.raceDialog(tab, withTimeout(this.load(tab, url), LOAD_TIMEOUT_MS, `Loading ${url}`));
-      if (loaded.dialog) throw this.dialogError(loaded.dialog);
+      if (loaded.dialog) throw this.dialogError(loaded.dialog, tab.scope.allowed);
     } catch (err) {
       if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       // "Leave this page?" stops the load first; the box is the answer, not the failed load.
-      if (tab.state.dialog) throw this.dialogError(tab.state.dialog);
+      if (tab.state.dialog) throw this.dialogError(tab.state.dialog, tab.scope.allowed);
       if (err instanceof BridgeError) throw err;
       // An in-scope client or canonical-URL redirect (e.g. Reddit /r/cryptocurrency -> /r/CryptoCurrency)
       // aborts the original loadURL() promise with ERR_ABORTED (-3) while the replacement navigation loads.
@@ -1591,7 +1708,7 @@ class PaneHost {
         const wc = tab.view.webContents;
         if (wc.isLoading()) {
           const done = await this.raceDialog(tab, this.nextLoad(wc));
-          if (done.dialog) throw this.dialogError(done.dialog);
+          if (done.dialog) throw this.dialogError(done.dialog, tab.scope.allowed);
         }
         if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       } else {
@@ -1615,6 +1732,29 @@ class PaneHost {
       wc.removeListener("did-stop-loading", done);
       wc.removeListener("did-navigate-in-page", done);
     });
+  }
+
+  /** Wait until the page has something to read: one read too early looks like an empty page. */
+  async pageReady(wc) {
+    if (typeof wc.isLoadingMainFrame !== "function") return;
+    const start = Date.now();
+    while (!wc.isDestroyed()) {
+      const loading = wc.isLoadingMainFrame();
+      const left = start + (loading ? READY_TIMEOUT_MS : BLANK_WAIT_MS) - Date.now();
+      const main = wc.mainFrame;
+      const arrived = Boolean(main.url) && main.url !== "about:blank";
+      if (!loading && !arrived) return;
+      // A page that has only begun to arrive answers with nothing at all.
+      const page = arrived
+        ? await withTimeout(main.executeJavaScript(PAGE_SHOWS_SCRIPT, false), Math.max(left, 500), "Loading the page").catch(() => null)
+        : null;
+      if (page && page.shows && page.state !== "loading") return;
+      if (left <= 0) {
+        if (!loading || (page && page.shows)) return;
+        throw new BridgeError("timeout", "The page is still loading and shows nothing yet, so it was not read. That doesn't mean an earlier step failed. Call browser_snapshot again in a moment.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 
   /** Wait briefly for a script redirect or SPA route render, and for its load if one starts. */
@@ -1656,30 +1796,36 @@ class PaneHost {
   async agentEvaluate(sessionId, id, script, args, frames, allowedOrigins, label = null) {
     const tab = this.agentTab(sessionId, id);
     const wc = this.requirePage(tab, allowedOrigins);
-    this.requireNoDialog(tab);
+    this.requireNoDialog(tab, allowedOrigins);
     return this.withAgent(tab, allowedOrigins, async () => {
       if (tab.cursor && tab.state.control === "shared") {
         tab.cursor.setStatus(label || cursorLabels(this.deps.locale).observing, { thinking: true, eyes: "read" }).catch(() => {});
       }
+      const ready = await this.raceDialog(tab, this.pageReady(wc));
+      if (ready.dialog) throw this.dialogError(ready.dialog, allowedOrigins);
+      this.requirePage(tab, allowedOrigins);
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
       const code = `(${script})(${JSON.stringify(args)})`;
       const results = [];
       for (const frame of targets) {
         const frameId = frame === main ? null : `${frame.processId}:${frame.routingId}`;
+        const origin = frameOriginOf(frame);
         // A frame from another site is read only once that site is approved, like a page on it.
         if (frame !== main && isUnapprovedFrame(frame, allowedOrigins)) {
-          const origin = frameOriginOf(frame);
-          results.push({ frameId, url: frame.url, ok: false, error: `Not read: a frame from ${origin || frame.url}, which was not approved.`, unapproved: origin });
+          results.push({ frameId, url: frame.url, origin, ok: false, error: `Not read: a frame from ${origin || frame.url}, which was not approved.`, unapproved: origin });
           continue;
         }
+        const moved = () => frame !== main && frameOriginOf(frame) !== origin;
         try {
           const read = await this.raceDialog(tab, withTimeout(frame.executeJavaScript(code, false), EVAL_TIMEOUT_MS, "Reading the page"));
-          if (read.dialog) throw this.dialogError(read.dialog);
-          results.push({ frameId, url: frame.url, ok: true, value: read.value });
+          if (read.dialog) throw this.dialogError(read.dialog, allowedOrigins);
+          if (moved()) throw new Error("Not read: the frame moved to another site while GAIA was reading it.");
+          results.push({ frameId, url: frame.url, origin, ok: true, value: read.value });
         } catch (err) {
           if (err instanceof BridgeError && err.code === "dialog_open") throw err;
-          results.push({ frameId, url: frame.url, ok: false, error: err.message });
+          // Moving can also make the read itself fail.
+          results.push({ frameId, url: frame.url, origin, ok: false, error: err.message, ...(moved() ? { moved: true } : {}) });
         }
       }
       this.requirePage(tab, allowedOrigins);
@@ -1688,7 +1834,7 @@ class PaneHost {
       }
       const userInteracted = Boolean(tab.userTouchedSinceEval);
       tab.userTouchedSinceEval = false;
-      return { tabId: tab.state.id, url: wc.getURL(), frames: results, ...(userInteracted ? { userInteracted: true } : {}) };
+      return { tabId: tab.state.id, url: wc.getURL(), frames: results, pressed: this.presses.lines(sessionId, wc.getURL()), ...(userInteracted ? { userInteracted: true } : {}) };
     }, { acting: Boolean(label) });
   }
 
@@ -1716,12 +1862,12 @@ class PaneHost {
     try {
       await before;
       const wc = this.requirePage(tab, allowedOrigins);
-      this.requireNoDialog(tab);
+      this.requireNoDialog(tab, allowedOrigins);
       // In the tray nothing is drawn, so a capture would only ever time out.
       if (!this.window.isVisible() && !this.window.isMinimized()) throw shotHiddenError();
       return await this.withAgent(tab, allowedOrigins, async () => {
         const shot = await this.raceDialog(tab, this.whilePageLives(tab, wc, this.takePicture(tab, wc, clip, maxWidth, allowedOrigins)));
-        if (shot.dialog) throw this.dialogError(shot.dialog);
+        if (shot.dialog) throw this.dialogError(shot.dialog, allowedOrigins);
         return shot.value;
       });
     } finally {
@@ -1852,8 +1998,9 @@ class PaneHost {
   /**
    * The only way the agent changes a page: a click, typing, or a key, as
    * trusted input (input.cjs). Refused in a tab the user paused; yields briefly
-   * to recent user input. Waits for a navigation the action starts, and follows
-   * a popup the pane opened as a new tab.
+   * to recent user input. Waits for a navigation the action starts. A popup
+   * opens behind this tab. Fails only when the page was sent nothing; whatever
+   * goes wrong later comes back in the reply's `after`.
    *
    * @param {string} sessionId
    * @param {TabId | null} id
@@ -1869,7 +2016,7 @@ class PaneHost {
       await this.yieldToUserInput(tab);
     }
     const wc = this.requirePage(tab, allowedOrigins);
-    this.requireNoDialog(tab);
+    this.requireNoDialog(tab, allowedOrigins);
     const frame = target ? input.frameFor(wc, target.frameId) : null;
     // Input in a frame lands on that frame's site, which needs approval like a page on it.
     if (frame && frame !== wc.mainFrame && isUnapprovedFrame(frame, allowedOrigins)) {
@@ -1877,17 +2024,35 @@ class PaneHost {
       throw new BridgeError("off_scope", `That element is in a frame from ${origin}, which this call was not approved to use.`, { origin });
     }
     this.deps.onShowRequest(sessionId);
-    const before = this.activeByChat.get(sessionId);
     return this.withAgent(
       tab,
       allowedOrigins,
       async () => {
+        const pressIn = frame || wc.focusedFrame || wc.mainFrame;
+        // The step itself refuses a key in an unapproved frame, so nothing there is read.
+        const readable = pressIn === wc.mainFrame || !isUnapprovedFrame(pressIn, allowedOrigins);
+        let press = null;
+        if (readable) {
+          const looking = this.presses.check(sessionId, pressIn, target && target.selector, action);
+          const looked = await this.raceDialog(tab, looking);
+          // The user can switch chats or take the tab back while the page answers.
+          this.requireSession(sessionId);
+          if (this.agentTab(sessionId, id) !== tab || this.requirePage(tab, allowedOrigins) !== wc) {
+            throw new BridgeError("not_actionable", "Nothing was pressed: the browser tab changed while reading the page.");
+          }
+          this.requireAgentInput(tab);
+          if (looked.dialog) throw this.dialogError(looked.dialog, allowedOrigins);
+          press = looked.value;
+        }
         const stop = { reason: null };
+        const baseCtx = input.context(tab.cdp, stop);
+        const { sent } = baseCtx;
         tab.dispatching = true;
         this.noteGesture(tab);
+        tab.agentGestureAt = Date.now();
         let done;
+        let trouble = null;
         try {
-          const baseCtx = input.context(tab.cdp, stop);
           const ctx = {
             ...baseCtx,
             send: (method, params, sessionId) => {
@@ -1917,36 +2082,106 @@ class PaneHost {
                 }
               : null,
           };
+          if (press) this.presses.start(tab.cdp, press);
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
           done = await this.raceDialog(tab, withTimeout(acting, ACT_TIMEOUT_MS, "Acting on the page"));
           // The page waits on the box, so the rest of this action must never land after it is answered.
           // Keep tab.dispatching true through settle() so delayed CDP input-event echoes from heavy
           // pages (e.g. modals/re-renders taking >100ms) are not mistaken for user input.
-          if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
-          else {
+          if (done.dialog) {
+            stop.reason = STOPPED_FOR_DIALOG;
+            if (!sent.did) throw this.dialogError(done.dialog, allowedOrigins);
+          } else {
             await this.settle(wc);
+            if (press && tab.scope.opened.length) this.presses.opened(press, tab.scope.opened.map(({ url }) => url));
+            if (press) await this.raceDialog(tab, this.presses.settled(press));
             if (tab.cursor && tab.state.control === "shared") {
               tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
             }
           }
         } catch (err) {
-          if (err instanceof BridgeError) {
-            if (err.code === "window_hidden") this.missedWhileHidden = true;
-            throw err;
+          // Whatever is still running must not reach the page once the caller has its answer.
+          if (!stop.reason) stop.reason = STOPPED_WAITING;
+          if (!sent.did) {
+            if (err instanceof BridgeError) {
+              if (err.code === "window_hidden") this.missedWhileHidden = true;
+              throw err;
+            }
+            throw new BridgeError("internal", `Could not act on the page: ${err.message}`);
           }
-          throw new BridgeError("internal", `Could not act on the page: ${err.message}`);
+          console.warn(`[browser-pane] After GAIA's ${action.kind} was sent: ${err.message}`);
+          trouble = err;
         } finally {
           tab.dispatching = false;
           if (!done || done.dialog) tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
-        const reply = { tabId: tab.state.id, url: wc.getURL(), title: wc.getTitle() };
-        const after = this.activeByChat.get(sessionId);
-        if (after !== before && after !== undefined) reply.adoptedTabId = after;
-        if (tab.state.dialog) reply.dialog = tab.state.dialog;
+        const reply = this.actedReply(tab, wc, trouble);
+        const pressed = this.presses.lines(sessionId, reply.url);
+        if (pressed.length) reply.pressed = pressed;
+        if (press && !this.presses.failed(press) && (this.presses.waiting(press) || press.unchanged)) {
+          (reply.after ||= []).push(`${this.presses.line([press])} Read the page again before deciding that it failed; don't press it again.`);
+        }
+        if (!sent.whole) reply.did = sent.did;
+        // Input was sent, but Chromium did not acknowledge it. A failed
+        // settle after perform resolved is different: the action finished.
+        else if (trouble && !done) reply.uncertain = true;
         return reply;
       },
       { acting: true }
     );
+  }
+
+  /**
+   * The answer to a step the page already got. Nothing here throws: a failure
+   * would make the model do the step again. `after` says what happened next,
+   * in GAIA's words, naming a site the user hasn't approved but nothing on it.
+   *
+   * @param {any} tab
+   * @param {Electron.WebContents} wc
+   * @param {Error | null} trouble
+   */
+  actedReply(tab, wc, trouble) {
+    const { allowed, opened, blocked, refused } = tab.scope;
+    tab.scope.blocked = null;
+    tab.scope.refused = null;
+    const site = (url) => originOf(url) || "a page that is not a web address";
+    const after = [];
+    let stranger = null;
+    for (const { id, url } of opened) {
+      const popup = this.tabs.get(id);
+      const popupWc = popup && popup.view && popup.view.webContents;
+      const shown = popupWc && !popupWc.isDestroyed() ? popupWc.getURL() : "";
+      const now = originOf(shown) ? shown : url;
+      stranger = [now, url].find((u) => !inScope(u, allowed));
+      after.push(
+        stranger
+          ? `It opened a new tab (${id}) on ${site(stranger)}, which the user hasn't approved, so nothing on it was read. GAIA is still on the tab it was using. To read the new one, call browser_tabs with switch_to="${id}", then browser_snapshot, which asks the user first. Don't open the site's address instead: that is a different page.`
+          : `It opened a new tab (${id}) on ${site(now)}. GAIA is still on the tab it was using; switch to the new one to read it.`
+      );
+    }
+    if (blocked) after.push(`The page then tried to go to ${site(blocked)}, which the user hasn't approved, so GAIA stopped it there.`);
+    if (refused) after.push(`The page then tried to go to an address the browser pane doesn't open, so it stayed where it was. ${refused.message}`);
+    const gone = wc.isDestroyed() || !this.tabs.has(tab.state.id);
+    const crashed = !gone && wc.isCrashed();
+    const url = gone ? tab.state.url || "" : wc.getURL();
+    const readable = inScope(url, allowed);
+    if (gone) after.push("The tab closed.");
+    else if (crashed) after.push("The page stopped working; it needs a reload.");
+    else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read. To read it, call browser_snapshot, which asks the user first.`);
+    else if (trouble && trouble.code === "timeout") after.push("The page was still busy when GAIA stopped waiting for it.");
+    else if (trouble instanceof BridgeError && !["blocked_navigation", "dialog_open"].includes(trouble.code)) after.push(trouble.message);
+    else if (trouble) after.push("GAIA could not check the page afterwards.");
+    const reply = { tabId: tab.state.id, url: readable ? url : originOf(url) || "", title: readable && !gone ? wc.getTitle() : "" };
+    if (after.length) reply.after = after;
+    if (blocked) reply.blockedUrl = blocked;
+    if (stranger) reply.openedUnapproved = true;
+    const { dialog } = tab.state;
+    if (dialog) reply.dialog = this.scopedDialog(dialog, allowed);
+    return reply;
+  }
+
+  scopedDialog(dialog, allowed) {
+    return inScope(dialog.url, allowed) ? dialog : { ...dialog, message: "", defaultText: "", url: originOf(dialog.url) || "" };
   }
 
   /**
@@ -1974,24 +2209,28 @@ class PaneHost {
       );
     }
     this.requirePage(tab, allowedOrigins);
-    this.requireNoDialog(tab);
+    this.requireNoDialog(tab, allowedOrigins);
     return this.withAgent(
       tab,
       allowedOrigins,
       async () => {
-        const reply = { tabId: tab.state.id, url: wc.getURL() };
+        const answer = (result) => {
+          const { title: _title, ...reply } = this.actedReply(tab, wc, null);
+          return { ...reply, ...result };
+        };
+        tab.agentGestureAt = Date.now();
         let ran;
         try {
           ran = await this.raceDialog(tab, withTimeout(wc.mainFrame.executeJavaScript(scriptSource(expression), false), SCRIPT_TIMEOUT_MS, "The script"));
         } catch (err) {
-          return { ...reply, ok: false, error: err.message };
+          return answer({ ok: false, error: err.code === "timeout" ? `${err.message} It had started, so part of it may have run.` : err.message });
         }
-        if (ran.dialog) return { ...reply, ok: false, error: STOPPED_FOR_DIALOG, dialog: ran.dialog };
+        if (ran.dialog) return answer({ ok: false, error: STOPPED_FOR_DIALOG });
         // The page runs the wrapper too, so its shape and size are checked here, not trusted.
         const value = ran.value && typeof ran.value === "object" ? ran.value : { text: String(ran.value) };
-        if (value.error !== undefined) return { ...reply, ok: false, error: String(value.error).slice(0, MAX_SCRIPT_RESULT) };
+        if (value.error !== undefined) return answer({ ok: false, error: String(value.error).slice(0, MAX_SCRIPT_RESULT) });
         const text = typeof value.text === "string" ? value.text : String(value.text);
-        return { ...reply, ok: true, json: text.slice(0, MAX_SCRIPT_RESULT), truncated: value.truncated === true || text.length > MAX_SCRIPT_RESULT };
+        return answer({ ok: true, json: text.slice(0, MAX_SCRIPT_RESULT), truncated: value.truncated === true || text.length > MAX_SCRIPT_RESULT });
       },
       { acting: true }
     );
@@ -2004,12 +2243,12 @@ class PaneHost {
   // A box the agent's own action opened is dismissed when its turn ends, so
   // the page is never left waiting on nobody.
 
-  /** @param {any} tab */
-  requireNoDialog(tab) {
-    if (tab.state.dialog) throw this.dialogError(tab.state.dialog);
+  requireNoDialog(tab, allowedOrigins) {
+    if (tab.state.dialog) throw this.dialogError(tab.state.dialog, allowedOrigins);
   }
 
-  dialogError(dialog) {
+  dialogError(raw, allowedOrigins) {
+    const dialog = this.scopedDialog(raw, allowedOrigins);
     return new BridgeError("dialog_open", `Nothing was done: the page is showing a ${dialog.type} box ("${dialog.message}"). Answer it first.`, { dialog });
   }
 
@@ -2107,18 +2346,19 @@ class PaneHost {
       tab,
       allowedOrigins,
       async () => {
+        tab.agentGestureAt = Date.now();
         const { dialog, leaving } = this.answerDialog(tab, accept, text);
         const wc = tab.view.webContents;
-        if (leaving) {
-          const left = await this.raceDialog(tab, withTimeout(leaving, LOAD_TIMEOUT_MS, "Leaving the page")).catch((err) => {
-            throw new BridgeError("navigation_failed", err.message, { url: wc.getURL() });
-          });
-          if (!left.dialog) await this.settle(wc);
-        } else {
+        let trouble = null;
+        try {
+          const left = leaving && (await this.raceDialog(tab, withTimeout(leaving, LOAD_TIMEOUT_MS, "Leaving the page")));
           // A page often opens a second box right after the first.
-          await this.settle(wc);
+          if (!left || !left.dialog) await this.settle(wc);
+        } catch (err) {
+          console.warn(`[browser-pane] After GAIA answered a box: ${err.message}`);
+          trouble = err;
         }
-        return { tabId: tab.state.id, answered: dialog, url: wc.getURL(), title: wc.getTitle(), dialog: tab.state.dialog };
+        return { dialog: null, ...this.actedReply(tab, wc, trouble), answered: this.scopedDialog(dialog, allowedOrigins) };
       },
       { acting: true }
     );
@@ -2137,6 +2377,13 @@ class PaneHost {
     return { dismissed };
   }
 
+  /** The chat's agent finished its turn: what it pressed no longer stops a press the user asks for next. */
+  endTurn(sessionId) {
+    this.presses.endTurn(sessionId);
+    if (sessionId !== this.shown || this.gone.has(sessionId)) return { dismissed: 0 };
+    return this.releaseDialogs(sessionId);
+  }
+
   /** Called by Electron when a page's beforeunload asks to stay; it must decide now. */
   onPreventUnload(tab, event) {
     const leave = tab.leaving;
@@ -2146,7 +2393,10 @@ class PaneHost {
       event.preventDefault();
       return;
     }
-    this.openDialog(tab, { type: "beforeunload", message: LEAVE_MESSAGE, defaultText: "", url: tab.view.webContents.getURL() }, { leave });
+    // getURL() already names the page it would go to.
+    const url = tab.view.webContents.mainFrame.url;
+    tab.state.url = url;
+    this.openDialog(tab, { type: "beforeunload", message: LEAVE_MESSAGE, defaultText: "", url }, { leave });
   }
 
   /**
@@ -2298,7 +2548,7 @@ class PaneHost {
   // ── Internals ─────────────────────────────────────────────────────────
 
   /**
-   * @param {ChatKey} chat
+   * @param {TabOwner} chat
    * @returns {TabId}
    */
   addTab(chat) {
@@ -2336,6 +2586,7 @@ class PaneHost {
       userInputAt: 0,
       userTouchedSinceEval: false,
       userGestureAt: 0,
+      agentGestureAt: 0,
       gestureAt: 0,
       popups: 0,
       dispatching: false,
@@ -2348,7 +2599,7 @@ class PaneHost {
     return id;
   }
 
-  /** @param {ChatKey} chat The chat's tabs, in the order they opened. */
+  /** @param {TabOwner} chat The chat's tabs, in the order they opened. */
   chatTabs(chat) {
     return [...this.tabs.values()].filter((t) => t.chat === chat);
   }
@@ -2389,7 +2640,7 @@ class PaneHost {
    * shown first. Never the shown chat's, `keep`'s, or a chat whose page is
    * busy with the agent or waiting on a box.
    *
-   * @param {ChatKey} keep
+   * @param {TabOwner} keep
    */
   trimViews(keep) {
     let live = [...this.tabs.values()].filter((t) => t.view).length;
@@ -2414,7 +2665,7 @@ class PaneHost {
     const nav = tab.view.webContents.navigationHistory;
     const entries = nav.getAllEntries();
     // A page that never finished its first load has no entry yet; its address is all there is.
-    tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: tab.state.title }], index: 0 };
+    tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: "" }], index: 0 };
     if (tab.cursor) {
       tab.cursor.dispose().catch(() => {});
       tab.cursor = null;
@@ -2473,6 +2724,7 @@ class PaneHost {
     tab.view = view;
     const suspendedForAuth = Boolean(initialUrl && isAuthHostUrl(initialUrl));
     tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
+    this.presses.watch(tab.cdp);
     tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
     // Each navigation can swap the page's renderer, and the new one starts asleep.
@@ -2490,7 +2742,9 @@ class PaneHost {
   destroyView(view) {
     if (!view) return;
     if (!this.window.isDestroyed()) this.window.contentView.removeChildView(view);
-    if (!view.webContents.isDestroyed()) view.webContents.close();
+    // Undefined once the page has closed itself.
+    const wc = view.webContents;
+    if (wc && !wc.isDestroyed()) wc.close();
   }
 
   readNavigation(tab) {
@@ -2512,7 +2766,12 @@ class PaneHost {
 
     attachTabPolicy(wc, {
       blockedPorts: this.deps.blockedPorts,
-      openTab: (url) => this.openTabIn(tab.chat, url),
+      openTab: (url) => {
+        // GAIA stays on its tab; only a click of the person's own brings a popup forward.
+        const behind = tab.agentGestureAt >= tab.userGestureAt && Date.now() - tab.agentGestureAt <= POPUP_GESTURE_MS;
+        const id = this.openTabIn(tab.chat, url, { behind });
+        if (tab.scope && behind) tab.scope.opened.push({ id, url });
+      },
       allowPopup: () => {
         if (tab.popups < 1 || Date.now() - tab.gestureAt > POPUP_GESTURE_MS) return false;
         tab.popups -= 1;
@@ -2530,10 +2789,10 @@ class PaneHost {
           nodeIntegration: false,
         },
       },
-      onBlocked: update((url, message) => {
+      onBlocked: update((url, message, source) => {
         s.notice = { kind: "blocked", url, message };
-        // GAIA's own click led there: tell it why nothing opened. A pop-up the page tried is not its doing.
-        if (tab.scope && tab.scope.acting && this.urlRefusal(url)) tab.scope.refused = new BridgeError("blocked_url", message, { url });
+        // A refused pop-up must not invite a retry of a click that already ran.
+        if (source === "navigation" && tab.scope?.acting) tab.scope.refused = new BridgeError("blocked_url", message, { url });
       }),
       // While an agent op runs, the page may not wander to a site the user didn't approve.
       stopsAgent: (url) => {
@@ -2650,6 +2909,12 @@ class PaneHost {
       if (code === ERR_ABORTED) return;
       s.notice = { kind: "load-failed", url, message: `${description} (${code})` };
     }));
+    const { view } = tab;
+    wc.on("destroyed", () => {
+      // The page closed itself: a tab without a page can neither show nor open anything.
+      if (this.disposed || this.window.isDestroyed()) return;
+      if (this.tabs.get(s.id) === tab && tab.view === view) this.removeTab(tab);
+    });
     wc.on("render-process-gone", update((_event, details) => {
       s.loading = false;
       tab.authNavInFlight = false;
@@ -2674,8 +2939,10 @@ class PaneHost {
       if (!USER_INPUT.has(event.type)) return;
       if (this.isPassiveKeyEvent(tab, event)) return;
       this.noteGesture(tab);
-      if (this.consumeAgentEcho(tab, event)) return;
-      if (tab.dispatching || Date.now() < tab.agentEchoUntil) return;
+      if (this.consumeAgentEcho(tab, event) || tab.dispatching || Date.now() < tab.agentEchoUntil) {
+        tab.agentGestureAt = Date.now();
+        return;
+      }
       if (event.type === "mouseDown" || event.type === "keyDown" || event.type === "rawKeyDown") {
         tab.userGestureAt = Date.now();
       }

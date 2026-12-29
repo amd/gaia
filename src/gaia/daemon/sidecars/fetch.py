@@ -13,8 +13,8 @@ Three verified sources, checked in order; there is NO 'use it anyway' path:
    Re-checked against that record before every spawn, like source 1.
 3. **Lock fetch** — resolve the host platform -> look up the artifact in
    binaries.lock.json -> download -> **verify its SHA-256 against the lock and
-   raise loudly on any mismatch** -> write atomically into the cache -> chmod +x
-   on POSIX. Source 3 is a repo-checkout/npm-package convenience: the lock is
+   raise loudly on any mismatch** -> write to a temp file -> chmod +x on POSIX ->
+   move atomically into the cache. Source 3 is a repo-checkout/npm-package convenience: the lock is
    NOT wheel package data, so on a pip install the Hub install (source 1, which
    verifies against the hub manifest) is the only path — an absent lock reports
    "not installed" with an install remedy, never a broken-install error.
@@ -36,11 +36,13 @@ import re
 import shutil
 import stat
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from gaia.config import gaia_agents_dir
+from gaia.daemon.paths import _replace_file
 from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
     BinaryNotFoundError,
@@ -48,11 +50,21 @@ from gaia.daemon.sidecars.errors import (
     PlatformError,
     SidecarError,
 )
+from gaia.env import child_env
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+# Metadata probes never authenticate to the API listener or a model server.
+_PROBE_DENY = (
+    "GAIA_API_KEY",
+    "LEMONADE_API_KEY",
+    "FIREWORKS_API_KEY",
+    "ANTHROPIC_API_KEY",
+)
 
 
 def sha256_hex(data: bytes) -> str:
@@ -194,6 +206,7 @@ def _hub_installed_binary(cache: Path, platform_key: str) -> Optional[FetchResul
             f"  expected {sentinel.artifact_sha256}\n  actual   {actual}\n"
             "The install is corrupt or was tampered with — reinstall the agent."
         )
+    _ensure_executable(binary_path)
     logger.info(
         "sidecar fetch: using hub-installed verified binary %s (v%s)",
         binary_path,
@@ -217,16 +230,11 @@ NATIVE_FLAGSHIP = "gaiacpp"
 
 
 def saved_flagship() -> str:
-    """The saved ``flagship_agent`` as written, even one this version can't run; the default if never chosen.
-
-    The default is gaiacpp on a PC a release builds it for, else the Python one
-    (:func:`gaia.harnesses.default_harness`). For showing the choice (Settings,
-    the program list), never for starting it.
-    """
+    """Resolve old launcher names even when reading a pre-upgrade file."""
     from gaia.config import GaiaConfig
-    from gaia.harnesses import default_harness
+    from gaia.harnesses import canonical_harness, default_harness
 
-    return GaiaConfig.load().flagship_agent or default_harness()
+    return canonical_harness(GaiaConfig.load().flagship_agent or default_harness())
 
 
 def chosen_flagship() -> str:
@@ -271,13 +279,21 @@ def pinned_flagship() -> Optional[str]:
             f"{path} does not name a GAIA agent program. Delete that file; the "
             "agent then starts on the saved choice."
         )
-    return program if over == saved_flagship() else None
+    from gaia.harnesses import canonical_harness
+
+    return (
+        canonical_harness(program)
+        if canonical_harness(over) == saved_flagship()
+        else None
+    )
 
 
 def pin_flagship(program: str) -> None:
     """Start the GAIA agent on *program* from now on, until ``flagship_agent`` changes."""
     from gaia.daemon import paths
+    from gaia.harnesses import canonical_harness
 
+    program = canonical_harness(program)
     saved = saved_flagship()
     if program == saved:
         _flagship_pin_path().unlink(missing_ok=True)
@@ -352,11 +368,16 @@ def native_flagship() -> Optional[Path]:
 def native_install_record(binary: Path) -> Optional[dict]:
     """The record the download or installer wrote beside *binary*, else ``None``."""
     record = binary.parent / NATIVE_INSTALL_RECORD_NAME
-    if binary.name != native_flagship_executable_name() or not record.is_file():
+    # On Windows shutil.which can return gaiacpp.EXE from PATHEXT.
+    # Use the platform's path comparison so this still enforces the record.
+    if (
+        binary != binary.parent / native_flagship_executable_name()
+        or not record.is_file()
+    ):
         return None
     try:
         data = json.loads(record.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeError, json.JSONDecodeError) as e:
         raise IntegrityError(
             f"the gaiacpp install record at {record} cannot be read: {e}. "
             "Download gaiacpp again in Settings."
@@ -364,6 +385,11 @@ def native_install_record(binary: Path) -> Optional[dict]:
     if not isinstance(data, dict) or not isinstance(data.get("sha256"), str):
         raise IntegrityError(
             f"the gaiacpp install record at {record} has no checksum. "
+            "Download gaiacpp again in Settings."
+        )
+    if not isinstance(data.get("version"), str) or not data["version"].strip():
+        raise IntegrityError(
+            f"the gaiacpp install record at {record} has no version. "
             "Download gaiacpp again in Settings."
         )
     return data
@@ -399,6 +425,7 @@ def native_flagship_stamp(binary: Path) -> str:
     try:
         done = subprocess.run(
             [str(binary), "--version"],
+            env=child_env(deny=_PROBE_DENY),
             capture_output=True,
             text=True,
             timeout=20,
@@ -436,6 +463,7 @@ def native_flagship_flags(binary: Path) -> frozenset:
         try:
             done = subprocess.run(
                 [str(binary), "--help"],
+                env=child_env(deny=_PROBE_DENY),
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -529,8 +557,8 @@ def installer_verified_binary(
     record that digest and the version beside the binary
     (``gaia-agent.install.json``). Returns ``None`` when there is no copy or
     no record; raises :class:`IntegrityError` when the copy no longer matches
-    its record. The daemon starts this copy and `gaia init --check` counts
-    it, so the two agree on it.
+    its record. This checks only the optional compatibility launcher.
+    Flagship chat and setup verify the native engine independently.
     """
     if agent_dir_name != FLAGSHIP_AGENT_ID:
         return None
@@ -575,6 +603,15 @@ def hub_installed_binary(agent_dir_name: str) -> Optional[Path]:
         default_cache_dir(agent_dir_name), plat.current_platform_key()
     )
     return installed.binary_path if installed is not None else None
+
+
+def _ensure_executable(path: Path) -> None:
+    if os.name == "nt":
+        return
+    mode = path.stat().st_mode
+    exec_mode = mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    if exec_mode != mode:
+        path.chmod(exec_mode)
 
 
 def fetch_binary(
@@ -632,6 +669,7 @@ def fetch_binary(
     if not force:
         existing = file_sha256(binary_path)
         if existing and existing.lower() == entry.sha256.lower():
+            _ensure_executable(binary_path)
             logger.info("sidecar fetch: cache hit %s matches lock sha256", binary_path)
             return FetchResult(
                 binary_path,
@@ -648,7 +686,10 @@ def fetch_binary(
         session = requests.Session()
     logger.info("sidecar fetch: downloading %s binary from %s", key, url)
     resp = session.get(
-        url, timeout=timeout, headers={"accept": "application/octet-stream"}
+        url,
+        timeout=timeout,
+        headers={"accept": "application/octet-stream"},
+        proxies=proxies_for(url),
     )
     if not getattr(resp, "ok", resp.status_code == 200):
         raise RuntimeError(
@@ -659,19 +700,26 @@ def fetch_binary(
     data = resp.content
     sha = verify_sha256(data, entry.sha256, f"{key} ({url})")
 
-    # Write to a temp then rename so a crash mid-write never leaves a
-    # half-written "verified" binary. Clean up the temp on any failure.
-    tmp = binary_path.with_suffix(binary_path.suffix + f".download.{os.getpid()}")
+    # Write to a unique temp then rename so a crash mid-write never leaves a
+    # half-written "verified" binary. Avoid tempfile.mkstemp: on Windows Python
+    # <= 3.12 it retries a refused create up to 10,000 times (#5469).
+    tmp = binary_path.with_suffix(binary_path.suffix + f".download.{uuid.uuid4().hex}")
     try:
-        tmp.write_bytes(data)
-        os.replace(tmp, binary_path)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        _ensure_executable(tmp)
+        _replace_file(tmp, binary_path)
     except OSError:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            logger.warning(
+                "sidecar fetch: could not delete partial download %s: %s",
+                tmp,
+                cleanup_error,
+            )
         raise
-    if os.name != "nt":
-        binary_path.chmod(
-            binary_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-        )
     logger.info("sidecar fetch: installed verified binary -> %s", binary_path)
     return FetchResult(
         binary_path,

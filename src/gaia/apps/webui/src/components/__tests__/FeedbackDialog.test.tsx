@@ -8,6 +8,7 @@ import * as feedbackApi from '../../services/feedbackApi';
 import { useChatStore } from '../../stores/chatStore';
 import { EMPTY_DRAFT, useFeedbackStore } from '../../stores/feedbackStore';
 import type { FeedbackPreview, FeedbackRequest } from '../../types/api.gen';
+import { copyText } from '../../utils/clipboard';
 import { FeedbackDialog, MAX_FEEDBACK, PREVIEW_DELAY_MS } from '../FeedbackDialog';
 
 vi.mock('../../services/feedbackApi', async (importOriginal) => {
@@ -15,6 +16,7 @@ vi.mock('../../services/feedbackApi', async (importOriginal) => {
     return { ...actual, sendFeedback: vi.fn(), previewFeedback: vi.fn() };
 });
 const mocked = vi.mocked(feedbackApi);
+vi.mock('../../utils/clipboard', () => ({ copyText: vi.fn() }));
 
 const DETAILS = { app_version: '0.28.2', os: 'Windows 11 (AMD64)', harness: 'gaiacpp', surface: 'browser' };
 let tokens = 0;
@@ -155,7 +157,7 @@ describe('FeedbackDialog', () => {
             expect(screen.queryByRole('button', { name: 'This chat' })).toBeNull();
         });
 
-        it('shows a masked message before it can go', async () => {
+        it.each([false, true])('asks before sending a masked message (preview ready: %s)', async (ready) => {
             const masked = (req: FeedbackRequest) => {
                 const p = reply(req);
                 return { ...p, payload: { ...p.payload, message: 'Key [redacted]' } };
@@ -163,12 +165,30 @@ describe('FeedbackDialog', () => {
             await open();
             mocked.previewFeedback.mockImplementation(async (req) => masked(req));
             type('Key sk-secret');
+            if (ready) await settle();
             await press('Send');
             expect(mocked.sendFeedback).not.toHaveBeenCalled();
             expect(screen.getByText('Look over what will be sent, then press Send again.')).toBeInTheDocument();
             expect(screen.getByRole('region', { name: 'Your message, as it will be sent' })).toHaveTextContent('Key [redacted]');
             await press('Send');
             expect(mocked.sendFeedback).toHaveBeenCalledTimes(1);
+        });
+
+        it('asks again after editing a masked message', async () => {
+            await open();
+            mocked.previewFeedback.mockImplementation(async (req) => {
+                const p = reply(req);
+                return { ...p, payload: { ...p.payload, message: 'Key [redacted]' } };
+            });
+            type('Key one');
+            await press('Send');
+            type('Key two');
+            await settle();
+            expect(screen.queryByText('Look over what will be sent, then press Send again.')).toBeNull();
+            await press('Send');
+            expect(mocked.sendFeedback).not.toHaveBeenCalled();
+            await press('Send');
+            expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null);
         });
 
         it('shows markup as text', async () => {
@@ -227,6 +247,27 @@ describe('FeedbackDialog', () => {
             expect(button('Send')).toBeEnabled();
         });
 
+        it.each([501, 503])('copies only the reviewed message after a %i and waits for edits', async (status) => {
+            await open();
+            vi.mocked(copyText).mockResolvedValue(undefined);
+            mocked.sendFeedback.mockRejectedValue(new ApiError('Unavailable', status, 'Unavailable', null));
+            mocked.previewFeedback.mockImplementation(async (req) => {
+                const p = reply(req);
+                return { ...p, payload: { ...p.payload, message: 'Folder [hidden]' } };
+            });
+            type('Folder private');
+            await settle();
+            await press('Send');
+            await press('Send');
+            expect(button('Copy text')).toBeEnabled();
+            type('Folder changed');
+            expect(button('Copy text')).toBeDisabled();
+            await settle();
+            await press('Copy text');
+            expect(copyText).toHaveBeenCalledExactlyOnceWith('Folder [hidden]');
+            expect(box()).toHaveValue('Folder changed');
+        });
+
         it('keeps the text across a restart, but not what was attached', async () => {
             await open('s-1');
             type('Half written');
@@ -279,6 +320,19 @@ describe('FeedbackDialog', () => {
         });
     });
 
+    it('shows the reference if the send finishes after closing the window', async () => {
+        let sent!: (value: { id: number; duplicate: boolean }) => void;
+        mocked.sendFeedback.mockReturnValue(new Promise((resolve) => { sent = resolve; }));
+        await open();
+        type('Closing early');
+        await settle();
+        await press('Send');
+        fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]);
+        await act(async () => { sent({ id: 203, duplicate: false }); });
+        expect(screen.getByRole('status')).toHaveTextContent('Reference #203');
+        expect(screen.getByText('#203')).toHaveAttribute('dir', 'ltr');
+    });
+
     it('says how a send ended after the window was closed', async () => {
         let fail!: (e: unknown) => void;
         mocked.sendFeedback.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
@@ -310,15 +364,27 @@ describe('FeedbackDialog', () => {
             expect(screen.getByRole('heading', { name: 'Report this problem' })).toBeInTheDocument();
             expect(button('Bug')).toHaveAttribute('aria-pressed', 'true');
             expect(box()).toHaveValue('');
-            expect(button('Full error and logs')).toHaveAttribute('aria-pressed', 'false');
+            expect(button('Error and recent logs')).toHaveAttribute('aria-pressed', 'false');
             expect(lastAsked()).toMatchObject({ include_logs: false, error: null });
         });
 
-        it('adds the full error only with the logs', async () => {
+        it('adds the reported error only with the logs', async () => {
             await report('Boom\nline 2');
-            await press('Full error and logs');
+            await press('Error and recent logs');
             await settle();
             expect(lastAsked()).toMatchObject({ include_logs: true, error: 'Boom\nline 2' });
+        });
+
+        it('starts a new report without the previous attachments and keeps omissions', async () => {
+            act(() => useFeedbackStore.getState().edit({
+                message: 'Half written', chatId: 'chat-a', logs: true, system: true, leaveOut: ['os'],
+            }));
+            await report('A different problem');
+            expect(box()).toHaveValue('Half written');
+            expect(useFeedbackStore.getState().draft.chatId).toBeNull();
+            expect(lastAsked()).toMatchObject({
+                include_logs: false, include_system: false, include_transcript: false, error: null, leave_out: ['os'],
+            });
         });
 
         it('keeps a message already being written', async () => {

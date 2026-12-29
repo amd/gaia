@@ -1,5 +1,5 @@
 {
-  "about": "Shell commands an approval covers one time only, for gaiapy (tests/unit/test_gaiacpp_one_time_commands_parity.py) and gaiacpp (cpp/tests/test_one_time_commands.cpp). 'once': both ask once, or gaiapy refuses. 'covered': both may offer 'always'. 'only_gaiapy_asks_once': gaiapy asks once for every gh and git call outside its policy; gaiacpp keeps 'always' for these, so routine work asks less. 'spelled' and 'ordinary' are checked on gaiacpp only: a once-only call reached another way, and commands that keep 'always'.",
+  "about": "Shell commands an approval covers one time only, for gaiapy (tests/unit/test_gaiacpp_one_time_commands_parity.py) and gaiacpp (cpp/tests/test_one_time_commands.cpp). 'once': both ask once, or gaiapy refuses. 'covered': both may offer 'always'. 'only_gaiapy_asks_once': gaiapy asks once for every gh and git call outside its policy and for inline Python; gaiacpp keeps 'always' for these, so routine work asks less. 'spelled' and 'ordinary' are checked on gaiacpp only: a once-only call reached another way, and commands that keep 'always'.",
   "once": [
     "gh auth token",
     "gh -R o/r auth token",
@@ -53,9 +53,7 @@
     "git rebase -x make main",
     "git rebase --exec=make main",
     "git submodule foreach make",
-    "git bisect run make",
-    "python -c print(1)",
-    "python3 -c print(1)"
+    "git bisect run make"
   ],
   "covered": [
     "gh --version",
@@ -115,7 +113,9 @@
     "git stash drop",
     "git rebase main",
     "git clone https://github.com/o/r",
-    "gh api -X GET search/issues -f q=x"
+    "gh api -X GET search/issues -f q=x",
+    "python -c print(1)",
+    "python3 -c print(1)"
   ],
   "spelled": [
     "/usr/bin/gh auth token",
@@ -149,9 +149,6 @@
     "/usr/bin/git -c core.pager=less log",
     "FOO=1 git push",
     "git config alias.x '!sh run.sh'",
-    "python3 -Ic 'import os'",
-    "py -3 -c 'import os'",
-    "uptime; python3.12 -c 'import os'",
     "powershell -Command \"Get-Date\"",
     "pwsh Get-Date",
     "echo $(date)",
@@ -177,6 +174,9 @@
     "",
     "git commit -m 'costs $(5)'",
     "echo $((1 + 2))",
+    "python3 -Ic 'import os'",
+    "py -3 -c 'import os'",
+    "uptime; python3.12 -c 'import os'",
     "python script.py -c",
     "python -m pytest -c setup.cfg",
     "powershell -File build.ps1",

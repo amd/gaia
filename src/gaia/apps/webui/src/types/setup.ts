@@ -63,6 +63,8 @@ export interface ModelNeed {
     needed: boolean;
     model: { id: string; name: string; size_gb: number | null; source: string | null } | null;
     disk_free_gb: number | null;
+    /** Free space the download should leave there; sent with `model`. */
+    disk_reserve_gb?: number | null;
     /** Why the job is off on this PC, so nothing can be downloaded for it: chat runs on the NPU. */
     off?: 'npu';
 }
@@ -148,6 +150,7 @@ export interface SetupConfirm {
     capacity_gb?: number | null;
     free_gb?: number | null;
     free_up_gb?: number | null;
+    reserve_gb?: number | null;
     path?: string | null;
     drop?: string[];
 }
@@ -292,10 +295,12 @@ export interface SetupRunStatus {
     model_failed?: boolean;
     /** Each piece besides the models, by id. */
     components?: Record<string, 'active' | 'done' | 'failed'>;
-    /** Why a failed piece failed, when setup knows: `transient` may pass on Retry;
+    /** `fedora_openssl3` means the server needs the OpenSSL 3 compatibility package.
+     *  `fedora_openssl3_ostree` means installing it requires rpm-ostree and a restart.
+     *  `transient` may pass on Retry;
      *  `no_release` is a GAIA release with no gaiacpp to download;
      *  `custom_build` is a GAIA built from source, which has none either. */
-    component_kinds?: Record<string, 'transient' | 'no_release' | 'custom_build' | 'other'>;
+    component_kinds?: Record<string, 'transient' | 'no_release' | 'custom_build' | 'fedora_openssl3' | 'fedora_openssl3_ostree' | 'other'>;
     tests?: SetupTest[];
     /** The run only starts the model server; models are chosen and pulled after. */
     server_only?: boolean;
@@ -344,8 +349,9 @@ export interface SetupPlan {
     models: Array<{ id: string; role: 'chat' | 'embedding'; size_gb: number | null }>;
     download_gb: number | null;
     capacity_gb?: number | null;
-    /** The drive Lemonade stores models on; `free_gb` null when it couldn't be read. */
-    disk?: { path: string | null; free_gb: number | null; source: 'lemonade' | 'local' | null };
+    /** The drive Lemonade stores models on; `free_gb` null when it couldn't be read.
+     *  Setup asks before a download leaves less than `reserve_gb` there. */
+    disk?: { path: string | null; free_gb: number | null; reserve_gb: number; source: 'lemonade' | 'local' | null };
     disk_warning?: string | null;
     skipped_models?: string[];
     catalog?: SetupCatalogEntry[];

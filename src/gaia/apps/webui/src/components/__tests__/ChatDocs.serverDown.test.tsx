@@ -34,6 +34,11 @@ const BUSY: Document = {
     error_kind: 'model_server_busy', last_error: 'Lemonade Server timed out',
 };
 
+const MISSING: Document = {
+    ...BROKEN, id: 'doc-missing', filename: 'report.pdf', filepath: '/home/me/report.pdf',
+    error_kind: 'embedder_missing', last_error: 'raw backend error',
+};
+
 const session: Session = {
     id: 'chat-1', title: 'Notes', model: 'qwen', agent_type: 'gaia',
     created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
@@ -53,7 +58,7 @@ function stubFetch() {
         const method = init?.method ?? 'GET';
         if (method === 'POST' && url.pathname === '/api/documents/upload') {
             const file = (init?.body as FormData).get('file') as File;
-            return json(file.name === DOWN.filename ? DOWN : BROKEN);
+            return json([DOWN, MISSING].find((doc) => doc.filename === file.name) ?? BROKEN);
         }
         if (url.pathname === `/api/sessions/${session.id}/messages`) return json({ messages: [], total: 0 });
         if (url.pathname.startsWith('/api/chat/permissions/')) return json({ session_id: session.id, mode: 'ask', grants: [] });
@@ -93,6 +98,16 @@ afterEach(() => {
 });
 
 describe("the chat's document bar", () => {
+    it('shows indexing, cancellation and a late failure without counting the file as ready', () => {
+        const bar = showBar([{ ...BROKEN, indexing_status: 'indexing', error_kind: null }]);
+        expect(bar).toHaveAttribute('aria-label', 'Indexing');
+        expect(screen.getByTitle('Indexing broken.pdf...')).toBeInTheDocument();
+        act(() => { useChatStore.setState({ documents: [{ ...BROKEN, indexing_status: 'cancelled' }] }); });
+        expect(bar).toHaveAttribute('aria-label', 'Cancelled');
+        act(() => { useChatStore.setState({ documents: [BROKEN] }); });
+        expect(bar).toHaveAttribute('aria-label', "1 couldn't be read");
+    });
+
     it('counts a server-down file as waiting for the model server, not unreadable', () => {
         const bar = showBar([DOWN, BROKEN]);
 
@@ -109,11 +124,18 @@ describe("the chat's document bar", () => {
         expect(screen.getByTitle(/^busy\.md wasn't added because GAIA's model server was busy/)).toBeInTheDocument();
     });
 
-    it('still calls a file GAIA could not read unreadable', () => {
-        const bar = showBar([BROKEN]);
+    it.each(['failed', 'missing'] as const)('counts a %s file as unreadable', (indexing_status) => {
+        const bar = showBar([{ ...BROKEN, indexing_status }]);
 
         expect(bar).toHaveAttribute('aria-label', "1 couldn't be read");
         expect(bar).not.toHaveTextContent('waiting for the model server');
+    });
+
+    it('counts a missing search model as a retry after downloading it', () => {
+        const bar = showBar([MISSING]);
+
+        expect(bar).toHaveAttribute('aria-label', '1 to retry');
+        expect(screen.getByTitle(/report\.pdf.*Settings › Models › Model provider/)).toBeInTheDocument();
     });
 
     it('says the same in Arabic', () => {
@@ -136,6 +158,13 @@ describe("the chat's document bar", () => {
 
 describe('a file dropped on the chat', () => {
     beforeEach(stubFetch);
+
+    it('directs the user to the missing search model', async () => {
+        const alert = await drop(MISSING.filename);
+
+        expect(alert).toHaveTextContent(/report\.pdf.*Settings › Models › Model provider/);
+        expect(alert).not.toHaveTextContent(/busy|stopped|couldn't be read/);
+    });
 
     it('says it is waiting for the model server when the server was down', async () => {
         const alert = await drop(DOWN.filename);

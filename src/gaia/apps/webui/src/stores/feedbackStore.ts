@@ -66,7 +66,11 @@ export const useFeedbackStore = create<FeedbackState>((set) => ({
     error: null,
     draft: savedDraft(),
     show: () => set({ open: true, error: null }),
-    report: (error) => set((s) => ({ open: true, error, draft: { ...s.draft, kind: 'bug' } })),
+    report: (error) => set((s) => ({
+        open: true,
+        error,
+        draft: { ...s.draft, kind: 'bug', chatId: null, logs: false, system: false },
+    })),
     hide: () => set({ open: false }),
     edit: (change) => set((s) => {
         const draft = { ...s.draft, ...change };

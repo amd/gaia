@@ -4,6 +4,7 @@
 package modelsetup
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -136,20 +137,59 @@ func TestTooBigModelAsksWithRealNumbersAndCanBeConfirmed(t *testing.T) {
 	h.expect("Qwen3.6-35B-A3B queued")
 }
 
+// #12032: a download that fits but nearly fills the drive went ahead unasked.
+func TestADownloadThatNearlyFillsTheDriveAsksFirst(t *testing.T) {
+	p := coldPlan()
+	p.Disk.FreeGB = f.Float(29.7)
+	api := &f.Fake{P: p, G: discreteGPU()}
+	h := newHarness(t, ModeFirstRun, api)
+	h.expect("This download leaves only 100 MB free on C:. Free 9.9 GB to keep 10 GB spare, or untick Qwen3.6-35B-A3B (saves 23.3 GB).")
+	h.key("enter")
+	h.expect("y continue anyway")
+	if api.Called("run") {
+		t.Fatal("downloaded before the user confirmed")
+	}
+	h.key("y")
+	if !api.Called("run cloud=false ack=true") {
+		t.Fatalf("the confirmed run must acknowledge the low disk: %v", api.CallList())
+	}
+}
+
+func TestDiskWarningStaysQuiet(t *testing.T) {
+	downloading := selection{rows: []rowEntry{{id: "m", name: "M", leftGB: f.Float(5)}}, ticked: map[string]bool{"m": true}}
+	nothing := selection{}
+	for name, c := range map[string]struct {
+		sel  selection
+		disk setupapi.Disk
+		want bool
+	}{
+		"nothing to download":  {nothing, setupapi.Disk{FreeGB: f.Float(1), ReserveGB: 10}, false},
+		"free space unknown":   {downloading, setupapi.Disk{ReserveGB: 10}, false},
+		"exactly the reserve":  {downloading, setupapi.Disk{FreeGB: f.Float(15), ReserveGB: 10}, false},
+		"under the reserve":    {downloading, setupapi.Disk{FreeGB: f.Float(14.9), ReserveGB: 10}, true},
+		"older GAIA, it fits":  {downloading, setupapi.Disk{FreeGB: f.Float(5)}, false},
+		"older GAIA, too full": {downloading, setupapi.Disk{FreeGB: f.Float(4)}, true},
+	} {
+		if got := c.sel.shortfall(c.disk, "C:") != ""; got != c.want {
+			t.Errorf("%s: warned = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestDiskShortfallNamesHowMuchToFreeAndTheModelToDrop(t *testing.T) {
 	p := coldPlan()
-	p.Disk.FreeGB = f.Float(10)
+	p.Disk.FreeGB = f.Float(17)
 	api := &f.Fake{P: p, G: discreteGPU()}
 	h := newHarness(t, ModeFirstRun, api)
 
-	h.expect("Needs 29.6 GB; only 10.0 GB free on C:. Free 19.6 GB or untick Qwen3.6-35B-A3B (saves 23.3 GB).")
+	h.expect("Needs 29.6 GB; only 17.0 GB free on C:. Free 22.6 GB to keep 10 GB spare, or untick Qwen3.6-35B-A3B (saves 23.3 GB).")
 	h.expect("enter continue anyway")
 
 	// Every choice updates the totals.
 	h.focusID(gemma)
 	h.key("space")
-	h.expect("Download 6.3 GB · free on C: 10.0 GB · after 3.7 GB")
-	h.expectNot("Free 19.6 GB")
+	h.expect("Download 6.3 GB · free on C: 17.0 GB · after 10.7 GB")
+	h.expectNot("GB spare")
 	h.focusID(qwen)
 	h.key("space")
 
@@ -165,7 +205,7 @@ func TestShortfallWithNoSingleModelToDropSaysUntickMore(t *testing.T) {
 	p := coldPlan()
 	p.Disk.FreeGB = f.Float(1)
 	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
-	h.expect("Free 28.6 GB, or untick more models.")
+	h.expect("Free 38.6 GB to keep 10 GB spare, or untick more models.")
 }
 
 func TestUnknownFreeSpaceNeverGuesses(t *testing.T) {
@@ -1953,6 +1993,162 @@ func TestAPCThatSharesRAMSaysWhatItKeepsForApps(t *testing.T) {
 	big := newHarness(t, ModeFirstRun, &f.Fake{P: coldPlan(), G: discreteGPU()})
 	big.key("d")
 	big.expectNot("for your other apps")
+}
+
+// A tight default still appears but is not labelled as a recommendation.
+func TestATightDefaultWarnsInsteadOfPromisingRoom(t *testing.T) {
+	p := smallPC()
+	p.Catalog[0].Tight = true
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
+	h.focusID(qwen2b)
+	h.expect(tightLine)
+	h.expectNot(fitLine(4.1, 10.7))
+	// The embedding model can still be recommended independently of chat.
+	var chatRow, embeddingRow string
+	for _, line := range strings.Split(h.screen(), "\n") {
+		switch {
+		case strings.Contains(line, "(•) "+shortName(qwen2b)):
+			chatRow = line
+		case strings.Contains(line, "[x] "+shortName(emb)):
+			embeddingRow = line
+		}
+	}
+	if !strings.Contains(chatRow, tightChip) || strings.Contains(chatRow, markRecommended) {
+		t.Fatalf("expected a tight chat model without a recommendation, got %q", chatRow)
+	}
+	if !strings.Contains(embeddingRow, markRecommended) {
+		t.Fatalf("expected the embedding recommendation, got %q", embeddingRow)
+	}
+	h.key("d")
+	h.expectNot(leftForAppsLine(13.1))
+}
+
+func TestTightDefaultNeedsConfirmationEvenOnDisk(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		p := smallPC()
+		p.Catalog[0].Tight = true
+		p.Catalog[0].Downloaded = f.Bool(installed)
+		api := &f.Fake{P: p, G: discreteGPU()}
+		h := newHarness(t, ModeFirstRun, api)
+		h.key("enter")
+		h.expect("use it anyway")
+		h.key("n")
+		if api.Called("run") || api.Called("chat") {
+			t.Fatalf("declining the tight default changed setup: %v", api.CallList())
+		}
+		h.key("enter", "y")
+		if !api.Called("run") || api.Called("chat") {
+			t.Fatalf("accepting the default should run without changing the chat choice: %v", api.CallList())
+		}
+	}
+}
+
+func TestOverBudgetDefaultNeedsConfirmationEvenOnDisk(t *testing.T) {
+	p := smallPC()
+	p.Catalog[0].Fits = f.Bool(false)
+	p.Catalog[0].NeedGB = f.Float(12.0)
+	p.Catalog[0].Downloaded = f.Bool(true)
+	api := &f.Fake{P: p, G: discreteGPU()}
+	h := newHarness(t, ModeFirstRun, api)
+	h.key("enter")
+	h.expect("Needs about 12.0 GB; this PC has 10.7 GB.")
+	h.expect("use it anyway")
+	h.expectNot("download anyway")
+	h.key("n")
+	if api.Called("run") || api.Called("chat") {
+		t.Fatalf("declining a downloaded default changed setup: %v", api.CallList())
+	}
+	h.key("enter", "y")
+	if !api.Called("run") || api.Called("chat") {
+		t.Fatalf("confirmation should use the default: %v", api.CallList())
+	}
+}
+
+func TestChatRowUsesTheSameBudgetAsTheMachineDetails(t *testing.T) {
+	p := smallPC()
+	p.CapacityGB = f.Float(6.4)
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
+	h.focusID(qwen2b)
+	h.expect(fitLine(4.1, 6.4))
+	h.expectNot(fitLine(4.1, 10.7))
+}
+
+func TestRevertingSearchAfterDecliningChatSavesTheVisibleChoice(t *testing.T) {
+	p := smallPC()
+	api := &f.Fake{P: p, G: discreteGPU(), NoFit: map[string]setupapi.Ack{
+		qwen4b: {Code: "no_fit", ModelID: qwen4b, Message: "This model may be slow."},
+	}}
+	h := newHarness(t, ModeFirstRun, api)
+	// The real backend returns a fresh plan for every change.
+	api.P.Catalog = append([]setupapi.CatalogEntry(nil), p.Catalog...)
+	h.m.sel.pickChat(qwen4b)
+	h.focusID(emb)
+	h.key("space", "enter")
+	h.expect("This model may be slow.")
+	if !api.Called("skip "+emb+" true") || api.Called("run") {
+		t.Fatalf("expected only the search change before confirmation: %v", api.CallList())
+	}
+	h.key("n")
+	h.m.sel.pickChat(qwen2b)
+	h.focusID(emb)
+	h.key("space", "enter")
+	if !api.Called("skip "+emb+" false") || !api.Called("run") || api.P.Catalog[1].Skipped {
+		t.Fatalf("expected the restored search choice before setup: %v", api.CallList())
+	}
+}
+
+func TestSaveErrorKeepsTheLastSavedSearchChoiceAndPendingEdits(t *testing.T) {
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: smallPC(), G: discreteGPU()})
+	h.m.sel.pickChat(qwen4b)
+	h.focusID(emb)
+	h.key("space")
+	saved := smallPC()
+	saved.Catalog[1].Skipped, saved.Catalog[1].Selected = true, false
+	h.m, _ = h.m.applied(appliedMsg{plan: saved, err: errors.New("chat model unavailable")})
+	if _, changed := h.m.sel.searchChange(); changed || h.m.sel.chat != qwen4b {
+		t.Fatal("lost the saved search change or the pending chat model")
+	}
+	h.focusID(emb)
+	h.key("space")
+	if _, changed := h.m.sel.searchChange(); !changed {
+		t.Fatal("reverting search must send a new choice")
+	}
+}
+
+func TestChangingSearchDefersAnOldChatMemoryVerdict(t *testing.T) {
+	p := smallPC()
+	p.Catalog[0].Fits = f.Bool(false)
+	p.Catalog[0].NeedGB = f.Float(12.0)
+	api := &f.Fake{P: p, G: discreteGPU()}
+	h := newHarness(t, ModeFirstRun, api)
+	h.focusID(emb)
+	h.key("space")
+	// Skipping the pending search download brings the default back in budget.
+	api.P.Catalog[0].Fits, api.P.Catalog[0].NeedGB = f.Bool(true), f.Float(9.0)
+	h.key("enter")
+	if !api.Called("skip") || !api.Called("run") {
+		t.Fatalf("the stale plan prevented the updated fit check: %v", api.CallList())
+	}
+}
+
+func TestRecheckTightChatAfterEnablingSearch(t *testing.T) {
+	p := smallPC()
+	p.Catalog[1].Skipped, p.Catalog[1].Selected = true, false
+	api := &f.Fake{P: p, G: discreteGPU()}
+	h := newHarness(t, ModeFirstRun, api)
+	h.focusID(emb)
+	h.key("space")
+	// Skip returns a new plan where the two models together need more RAM.
+	api.P.Catalog[0].Tight = true
+	h.key("enter")
+	h.expect("use it anyway")
+	if !api.Called("skip") || api.Called("run") {
+		t.Fatalf("new search model downloaded before confirmation: %v", api.CallList())
+	}
+	h.key("y")
+	if !api.Called("run") {
+		t.Fatalf("the confirmed selection didn't run: %v", api.CallList())
+	}
 }
 
 // A model that fits but leaves other apps little room is marked and explained.

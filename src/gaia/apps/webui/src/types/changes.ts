@@ -9,6 +9,8 @@ export interface TurnFileChange {
     path: string;
     change: FileChangeKind;
     tool: string | null;
+    /** Offered only if a mid-turn re-read changed this file's undo baseline. */
+    turn_start?: 'restore' | 'remove' | null;
 }
 
 /** Work that may have changed files without GAIA keeping a copy. */
@@ -20,6 +22,8 @@ export interface UntrackedWork {
     paths: string[];
     /** Always true in a listing; work known not to write files is left out. */
     may_write?: boolean;
+    /** The call ended without saying whether it happened. */
+    uncertain?: boolean | null;
 }
 
 export interface TurnChanges {
@@ -51,6 +55,8 @@ export interface UndoResult {
     restored: string[];
     removed: string[];
     kept_folders: string[];
+    /** Saved versions the undo did not put back. */
+    kept_copies?: string[];
     untracked: UntrackedWork[];
     incomplete: boolean;
 }

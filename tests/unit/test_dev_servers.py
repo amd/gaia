@@ -532,13 +532,49 @@ def test_an_always_answer_covers_the_same_command_only(agent, bridge, project):
     assert asks
 
 
-def test_the_same_server_already_running_starts_with_no_prompt(agent, bridge, project):
+def test_a_running_server_opens_without_a_prompt_or_a_launch(agent, bridge, project):
+    spec = spec_named(project, "web", allowed=allow(project))
+    bridge.servers = [server_state(spec)]
+    bridge.replies["evaluate"] = page_at(spec.url)
+    _shown, asks, run = call(agent, action="start", name="web")
+    assert not asks
+    assert "was already running" in run()
+    assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
+    assert bridge.last("tabs")["body"]["url"] == spec.url
+
+
+@pytest.mark.parametrize("full_access", [False, True])
+def test_a_server_that_just_stopped_restarts_unasked_only_under_full_access(
+    agent, bridge, project, monkeypatch, full_access
+):
+    monkeypatch.setattr(
+        agent.console,
+        "auto_approve_confirmations_enabled",
+        lambda: full_access,
+        raising=False,
+    )
+    bridge.servers = [server_state(spec_named(project, "web", allowed=allow(project)))]
+    _shown, asks, run = call(agent, action="start", name="web")
+    assert not asks
+    bridge.servers.clear()
+    assert ("just stopped" in run()) is not full_access
+    assert ("ensure" in [b["op"] for b in dev_ops(bridge)]) is full_access
+
+
+def test_reuse_does_not_restart_a_server_that_exited_after_the_check(
+    agent, bridge, project
+):
     spec = spec_named(project, "web", allowed=allow(project))
     bridge.servers = [server_state(spec)]
     _shown, asks, run = call(agent, action="start", name="web")
     assert not asks
-    run()
-    assert [b["op"] for b in dev_ops(bridge)].count("ensure") == 1
+    bridge.servers[0]["status"] = "exited"
+    out = run()
+    assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
+    assert "tabs" not in bridge.ops() and "navigate" not in bridge.ops()
+    assert "not started" in out
+    _shown, asks, _run = call(agent, action="start", name="web")
+    assert asks
 
 
 def test_a_server_that_crashes_reports_its_last_log_lines(agent, bridge):
@@ -645,13 +681,13 @@ def test_a_folder_keeps_its_port_so_always_still_covers_it(agent, bridge, site):
 def test_a_running_static_server_keeps_its_port(agent, bridge, site):
     running = dev_servers.static_spec(site, 18321)
     bridge.servers = [server_state(running)]
+    bridge.replies["evaluate"] = page_at(running.url)
     shown, asks, run = call(agent, action="start", project=str(site))
     assert shown["port"] == 18321
     assert not asks
-    run()
-    assert [b for b in dev_ops(bridge) if b["op"] == "ensure"][0]["spec"]["port"] == (
-        18321
-    )
+    assert "was already running on port 18321" in run()
+    assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
+    assert bridge.last("tabs")["body"]["url"] == running.url
 
 
 def test_launch_json_wins_over_html_files(agent, bridge, project):
@@ -767,6 +803,25 @@ def test_the_static_server_imports_nothing_from_the_folder_it_serves(tmp_path):
         proc.terminate()
         proc.wait(timeout=10)
     assert not marker.exists(), marker.read_text()
+
+
+def test_the_packaged_app_can_run_the_static_servers_command(tmp_path, monkeypatch):
+    """There sys.executable is GAIA itself, which runs its own modules and no script."""
+    from gaia import frozen
+
+    ran = []
+    monkeypatch.setattr(frozen, "core_executable", sys.executable)
+    monkeypatch.setattr(sys, "argv", ["gaia"])
+    monkeypatch.setattr(
+        frozen.runpy, "run_module", lambda name, **_: ran.append((name, sys.argv[1:]))
+    )
+    argv = dev_servers.static_spec(tmp_path, 18123).argv
+    assert argv[0] == sys.executable
+    assert frozen.dispatch(argv[1:]) == 0
+    folder = str(tmp_path.resolve())
+    assert ran == [
+        ("gaia.browser.static_server", ["--port", "18123", "--directory", folder])
+    ]
 
 
 def _fetch_when_up(url: str) -> str:

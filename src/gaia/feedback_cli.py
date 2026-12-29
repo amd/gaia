@@ -18,9 +18,10 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Send a bug report, an idea or a comment to the GAIA team",
         description=(
             "Send feedback to the GAIA team at amd-gaia.ai. The message is sent with "
-            "the GAIA version, OS and agent program unless you leave them out; "
-            "secrets and your home folder are taken out first. No chat, no log and no ID "
-            "is included."
+            "the GAIA version, OS, agent program and the fact that you used the "
+            "command line. Use --leave-out surface to omit that last detail. "
+            "GAIA removes recognized keys and your home folder first. "
+            "No chat, log or ID is included."
         ),
         epilog=f"Issues, collaboration or feature requests? Email {HELP_EMAIL}.",
     )

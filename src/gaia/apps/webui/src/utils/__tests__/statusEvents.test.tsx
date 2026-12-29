@@ -10,6 +10,7 @@ import { stripIsolates } from '../../i18n/registry';
 import { useChatStore } from '../../stores/chatStore';
 import type { StreamEvent } from '../../types';
 import { applyStatusEvent, selectToolStatus } from '../statusEvents';
+import { toolRowText } from '../../components/AgentActivity';
 import { statusText } from '../streamSteps';
 
 vi.mock('../../services/api');
@@ -25,6 +26,23 @@ it('shows a warning while the turn runs', () => {
 
     render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
     expect(screen.getByText(notice)).toBeVisible();
+});
+
+it('shows the relayed model reload warning even while a thought is active', () => {
+    useChatStore.setState({ locale: 'de' });
+    const ids = { current: 0 };
+    useChatStore.getState().addAgentStep({
+        id: ++ids.current, type: 'thinking', label: 'Thinking', detail: 'Earlier reasoning', active: true, timestamp: 1,
+    });
+    applyStatusEvent({
+        type: 'status', status: 'warning', key: 'live.modelReloading', params: {},
+        message: 'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.',
+    }, ids);
+
+    const steps = useChatStore.getState().agentSteps;
+    expect(steps[0].detail).toBe('Earlier reasoning');
+    render(<AgentActivity steps={steps} isActive />);
+    expect(screen.getByText(/Das Modell wurde unerwartet beendet und wird neu geladen/)).toBeVisible();
 });
 
 it('does not write a warning over the progress row before it', () => {
@@ -246,4 +264,32 @@ it('renders a saved structured warning from its key, not its English label', () 
         timestamp: 1,
     }]} />);
     expect(screen.getByText(/الذاكرة غير متاحة في هذه الجلسة/)).toBeVisible();
+});
+
+it('shows a device code only on the live line', () => {
+    const message = 'Enter TEST-1234 on GitHub';
+    applyStatusEvent({ type: 'status', status: 'working', message, phase: 'device_login' }, { current: 0 });
+    const state = useChatStore.getState();
+    expect(selectToolStatus(state)).toBe(message);
+    expect(state.agentSteps).toHaveLength(0);
+});
+
+it('goes back to the running command once Auto has decided, twice in a row', () => {
+    const ids = { current: 0 };
+    const store = () => useChatStore.getState();
+    const checking = 'Checking whether this needs your OK…';
+    for (const narration of ['Checking folder sizes', 'Listing files in Downloads']) {
+        store().addAgentStep({ id: ++ids.current, type: 'tool', label: 'Using tool', tool: 'bash_execute', narration, active: true, timestamp: 1 });
+        applyStatusEvent({ type: 'status', status: 'working', phase: 'auto_check', message: checking }, ids);
+        expect(store().liveStatus).toBe(checking);
+        applyStatusEvent({ type: 'status', status: 'working', phase: 'auto_checked', message: narration }, ids);
+
+        const call = store().agentSteps[store().agentSteps.length - 1];
+        expect(call).toMatchObject({ type: 'tool', narration, active: true });
+        expect(store().liveStatus).toBe(toolRowText(call));
+        expect(store().liveStatus).toContain(narration);
+        expect(selectToolStatus(store())).toBeNull();
+        store().updateLastToolStep({ active: false, success: true });
+    }
+    expect(store().agentSteps.map((s) => s.type)).toEqual(['tool', 'tool']);
 });

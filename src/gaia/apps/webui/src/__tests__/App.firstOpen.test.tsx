@@ -62,6 +62,10 @@ describe('the first open of a page', () => {
             await act(async () => {});
             expect(warmPages).toHaveBeenCalled();
             await act(async () => { await vi.mocked(warmPages).mock.results[0].value; });
+            if (label === 'Usage' || label === 'Scheduled') {
+                const toggle = container.querySelector('.sb-tools-toggle')!;
+                if (toggle.getAttribute('aria-expanded') === 'false') fireEvent.click(toggle);
+            }
             const nav = [...container.querySelectorAll<HTMLElement>('.sb-nav-item')].find((b) => b.textContent === label);
             fireEvent.click(nav!);
             // No await: React.lazy holds its fallback for 300 ms here.

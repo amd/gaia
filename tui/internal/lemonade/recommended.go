@@ -36,8 +36,7 @@ type Recommended struct {
 	// (gaia.llm.lemonade_client.NPU_OPTIONAL_CHAT_MODELS): offered, tagged
 	// Untested backend, only with Experimental backends on or once chosen.
 	Untested bool `json:"untested"`
-	// Floor marks the smallest default (DEFAULT_MODEL_LADDER[-1]): never shown
-	// as tight, since there is no smaller model to suggest instead.
+	// Floor marks the smallest default, still offered when no model fits comfortably.
 	Floor bool `json:"floor"`
 	// Experimental marks a model that may crash
 	// (gaia.llm.lemonade_client.EXPERIMENTAL_CHAT_MODELS): tagged, with a
@@ -101,6 +100,9 @@ type fitConstants struct {
 	// LoomRuntimeFraction is what a Loom model holds beyond its weights, as a
 	// share of its download (gaia.llm.model_fit.LOOM_RUNTIME_FRACTION).
 	LoomRuntimeFraction float64 `json:"loom_runtime_fraction"`
+	// DiskReserveGB is the free space a download should leave on its drive
+	// (gaia.llm.model_fit.DISK_RESERVE_GB).
+	DiskReserveGB float64 `json:"disk_reserve_gb"`
 }
 
 //go:embed recommended_models.json

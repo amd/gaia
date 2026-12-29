@@ -72,7 +72,9 @@ _URL = re.compile(
 )
 _FOOTNOTE = re.compile(
     r"(?<=[\w.,;:!?%)\"”])\[\d{1,3}\]|[¹²³⁴⁵⁶⁷⁸⁹]|^[*†‡]\s?\S"
-    r"|(?<=[a-z)%][.,;])(?<!\bp\.)(?<!\bpp\.)(?<!\bNo\.)(?<!\bFig\.)\d{1,2}(?=\s+[A-Z])",
+    r"|(?<=[a-z)%][.,;])(?<!\bp\.)(?<!\bpp\.)(?<!\bNo\.)(?<!\bFig\.)\d{1,2}(?=\s+[A-Z])"
+    # How a note of a Word file is read
+    r"|\b(?:Footnote|Endnote): \S",
     re.M,
 )
 # Letters and digits in hyphenated groups: three groups ("QX-4471-B") or a run
@@ -845,7 +847,7 @@ def document_text(path: str) -> Tuple[str, Dict[str, object], bool]:
     suffix = os.path.splitext(path)[1].lower()
     if suffix in READABLE_DOCUMENTS:
         try:
-            text, meta = extract_document_text(path)
+            text, meta = extract_document_text(path, docx_body_only=True)
         except ValueError as e:
             raise DictationError(str(e)) from e
     elif suffix in TEXT_SUFFIXES:

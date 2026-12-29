@@ -5,7 +5,8 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChangesSection, totalText } from '../ChangesSection';
+import { useChatStore } from '../../../stores/chatStore';
+import { ChangesSection, totalText, useChanges } from '../ChangesSection';
 import type { ChatFileChange, GitRepo, SessionChanges } from '../../../types/sessionPanel';
 import { NO_CHANGES, resetPanelState, SID, stubPanelApi } from './testUtils';
 
@@ -69,8 +70,13 @@ beforeEach(() => {
     mocked.getSessionChanges.mockResolvedValue(CHANGES);
 });
 
+function Section({ busy, onJump }: { busy: boolean; onJump: (id: number) => boolean }) {
+    const data = useChanges(SID, busy);
+    return <ChangesSection sessionId={SID} busy={busy} data={data} outputPaths={new Set()} onJumpToMessage={onJump} />;
+}
+
 function renderSection(onJump = vi.fn(() => true), busy = false) {
-    return render(<ChangesSection sessionId={SID} busy={busy} onJumpToMessage={onJump} />);
+    return render(<Section busy={busy} onJump={onJump} />);
 }
 
 describe('ChangesSection', () => {
@@ -116,10 +122,17 @@ describe('ChangesSection', () => {
     it('reviews every file as one diff across turns', async () => {
         renderSection();
         fireEvent.click(await screen.findByRole('button', { name: /Review changes/ }));
-        const dialog = screen.getByRole('dialog', { name: "Review this chat's changes" });
+        const dialog = screen.getByRole('dialog', { name: 'Review changes' });
         expect(dialog).toHaveTextContent('C:\\repo\\app.py');
         expect(dialog).toHaveTextContent('x = 2');
         expect(dialog).toHaveTextContent('C:\\repo\\util.py');
+        const filter = within(dialog).getByRole('searchbox');
+        expect(filter).toHaveFocus();
+        fireEvent.change(filter, { target: { value: 'UTIL' } });
+        expect(dialog).not.toHaveTextContent('app.py');
+        expect(dialog).toHaveTextContent('1 / 3');
+        fireEvent.change(filter, { target: { value: '' } });
+        expect(dialog).toHaveTextContent('app.py');
     });
 
     it('undoes everything only after confirmation', async () => {
@@ -136,7 +149,7 @@ describe('ChangesSection', () => {
         const confirm = screen.getByRole('group', { name: 'Confirm undo all' });
         expect(confirm).toHaveTextContent('Put 3 files back');
         fireEvent.click(within(confirm).getByRole('button', { name: 'Undo all' }));
-        await waitFor(() => expect(mocked.undoAllChanges).toHaveBeenCalledWith(SID, false));
+        await waitFor(() => expect(mocked.undoAllChanges).toHaveBeenCalledWith(SID, false, []));
         expect(await screen.findByRole('status')).toHaveTextContent('Undone: restored 2 files, removed 1 new file.');
         expect(undone).toEqual([SID]);
         expect(mocked.listTurnChanges).toHaveBeenCalledWith(SID);
@@ -165,8 +178,28 @@ describe('ChangesSection', () => {
         fireEvent.click(within(screen.getByRole('group', { name: 'Confirm undo all' })).getByRole('button', { name: 'Undo all' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('changed after this chat last changed them');
         expect(mocked.undoAllChanges).toHaveBeenCalledTimes(1);
-        fireEvent.click(screen.getByRole('button', { name: 'Undo anyway and lose those changes' }));
-        await waitFor(() => expect(mocked.undoAllChanges).toHaveBeenLastCalledWith(SID, true));
+        fireEvent.click(screen.getByRole('button', { name: 'Undo anyway and save a copy' }));
+        await waitFor(() => expect(mocked.undoAllChanges).toHaveBeenLastCalledWith(SID, true, []));
+    });
+
+    it('offers the original of a file that also changed mid-turn, and names the saved copy', async () => {
+        mocked.getSessionChanges.mockResolvedValue({
+            ...CHANGES,
+            files: CHANGES.files.map((f, i) => (i === 0 ? { ...f, turn_start: 'restore' as const } : f)),
+        });
+        mocked.undoAllChanges.mockResolvedValueOnce({
+            turn_ids: ['t1'], restored: ['app.py'], removed: [], kept_folders: [],
+            kept_copies: ['C:\\gaia\\t1\\kept\\app.py'], untracked: [], incomplete: false,
+        });
+        mocked.listTurnChanges.mockResolvedValue({ turns: [] });
+        renderSection();
+        fireEvent.click(await screen.findByRole('button', { name: /Undo all/ }));
+        const box = screen.getByRole('checkbox', { name: /Restore the original file/ });
+        expect(box).not.toBeChecked();
+        fireEvent.click(box);
+        fireEvent.click(within(screen.getByRole('group', { name: 'Confirm undo all' })).getByRole('button', { name: 'Undo all' }));
+        expect(await screen.findByRole('status')).toHaveTextContent('saved in C:\\gaia\\t1\\kept for as long as');
+        expect(mocked.undoAllChanges).toHaveBeenCalledWith(SID, false, [CHANGES.files[0].path]);
     });
 
     it("can't undo while a reply is running", async () => {
@@ -186,15 +219,15 @@ describe('ChangesSection', () => {
         });
         renderSection();
         expect(await screen.findByRole('note')).toHaveTextContent(
-            "In this chat, GAIA ran 2 Python snippets and 1 command. Undo all only restores files GAIA edited itself, so anything they changed or installed stays.",
+            "Undo all only restores files GAIA edited itself, so this stays: Ran Python code 2 times, ran 1 command.",
         );
     });
 
     it('re-reads totals when a reply ends', async () => {
         const { rerender } = renderSection();
         await waitFor(() => expect(mocked.getSessionChanges).toHaveBeenCalledTimes(1));
-        rerender(<ChangesSection sessionId={SID} busy onJumpToMessage={() => true} />);
-        rerender(<ChangesSection sessionId={SID} busy={false} onJumpToMessage={() => true} />);
+        rerender(<Section busy onJump={() => true} />);
+        rerender(<Section busy={false} onJump={() => true} />);
         await waitFor(() => expect(mocked.getSessionChanges).toHaveBeenCalledTimes(2));
     });
 });
@@ -220,6 +253,19 @@ describe('ChangesSection git', () => {
         expect(await screen.findByText('Committed 3 files as abc1234.')).toBeInTheDocument();
     });
 
+    it('shows every eligible commit path even if only one had edits at the last status check', async () => {
+        mocked.getSessionGit.mockResolvedValue({
+            available: true, repos: [{ ...REPO, uncommitted: ['util.py'] }],
+        });
+        renderSection();
+        fireEvent.click(await screen.findByRole('button', { name: /Commit…/ }));
+        const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
+        expect(within(dialog).getAllByRole('listitem')).toHaveLength(3);
+        expect(within(dialog).getByText('Uncommitted').parentElement).toHaveTextContent('util.py');
+        expect(within(dialog).getByRole('button', { name: 'Commit changes' })).toBeEnabled();
+        expect(dialog).toHaveTextContent('including any you made outside GAIA');
+    });
+
     it('names the files git ignores as left out of the commit', async () => {
         mocked.getSessionGit.mockResolvedValue({
             available: true,
@@ -228,7 +274,7 @@ describe('ChangesSection git', () => {
         renderSection();
         fireEvent.click(await screen.findByRole('button', { name: /Commit…/ }));
         const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
-        expect(within(dialog).getByText(/Left out, because git ignores it: out\/summary\.csv/)).toBeInTheDocument();
+        expect(within(dialog).getByText('out/summary.csv').parentElement).toHaveTextContent('Ignored by Git');
         expect(within(dialog).getByRole('button', { name: 'Commit 1 file' })).toBeInTheDocument();
     });
 
@@ -255,11 +301,51 @@ describe('ChangesSection git', () => {
         renderSection();
         fireEvent.click(await screen.findByRole('button', { name: /Create PR…/ }));
         const dialog = screen.getByRole('dialog', { name: 'Create a pull request' });
-        expect(dialog).toHaveTextContent('Pushes feature/totals to origin (never forced)');
+        expect(within(dialog).getByText('feature/totals')).toBeVisible();
+        expect(within(dialog).getByText('origin')).toBeVisible();
+        expect(dialog).toHaveTextContent('Push the branch’s commits to the remote');
+        expect(dialog).toHaveTextContent('Uncommitted edits stay on this PC');
+        expect(dialog).toHaveTextContent(/Files touched in this chat.*3/);
+        expect(within(dialog).getAllByText('Uncommitted')).toHaveLength(3);
         expect(mocked.createPullRequest).not.toHaveBeenCalled();
         fireEvent.click(within(dialog).getByRole('button', { name: 'Push and open PR' }));
         await waitFor(() => expect(mocked.createPullRequest).toHaveBeenCalledWith(SID, 'C:\\repo', REPO.draft.title, REPO.draft.body));
         expect(await screen.findByText('Opened https://github.com/o/r/pull/7')).toBeInTheDocument();
+    });
+
+    it.each([false, true])('never guesses the commit status when it has no pending paths (unchecked %s)', async (unknown) => {
+        const why = 'Git status was unavailable.';
+        mocked.getSessionGit.mockResolvedValue({
+            available: true, repos: [{ ...REPO, uncommitted: [], status_unchecked: unknown ? why : undefined }],
+        });
+        renderSection();
+        fireEvent.click(await screen.findByRole('button', { name: /Create PR…/ }));
+        const dialog = screen.getByRole('dialog', { name: 'Create a pull request' });
+        expect(Boolean(within(dialog).queryByText(why))).toBe(unknown);
+        expect(dialog).not.toHaveTextContent('Uncommitted');
+        expect(within(dialog).getAllByRole('listitem')).toHaveLength(3);
+    });
+
+    it.each([
+        ["You're on main. Switch to a new branch to open a pull request.", /Du bist auf main/],
+        ['Install the GitHub CLI (gh) to open a pull request from here.', /Installiere GitHub/],
+        ['This repository has no remote to push to.', /kein Remote/],
+        ['Server refused this repository.', /Server refused/],
+    ] as const)('explains %s in the selected language when known', async (reason, translated) => {
+        const locale = useChatStore.getState().locale;
+        useChatStore.setState({ locale: 'de' });
+        try {
+            mocked.getSessionGit.mockResolvedValue({
+                available: true,
+                repos: [{ ...REPO, branch: 'main', pr_blocked: reason,
+                    status_unchecked: "This repository's git settings name programs that `git status` would run, so GAIA didn't check which of these files are committed." }],
+            });
+            renderSection();
+            expect(await screen.findByText(translated)).toBeVisible();
+            expect(screen.getByText(/Programme starten/)).toBeVisible();
+        } finally {
+            act(() => useChatStore.setState({ locale }));
+        }
     });
 
     it('explains why a PR cannot be opened from here', async () => {
@@ -285,7 +371,8 @@ describe('ChangesSection git', () => {
         expect(commit).toBeEnabled();
         fireEvent.click(commit);
         const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
-        expect(within(dialog).getByRole('button', { name: 'Commit 3 files' })).toBeInTheDocument();
+        expect(within(dialog).getByRole('button', { name: 'Commit changes' })).toBeInTheDocument();
+        expect(within(dialog).getAllByRole('listitem')).toHaveLength(3);
         expect(mocked.commitChanges).not.toHaveBeenCalled();
     });
 
@@ -330,7 +417,7 @@ describe('ChangesSection marks hidden characters in names', () => {
         expect(name.getAttribute('title')).toBe('C:\\repo\\invoice[U+202E]txt.md');
 
         fireEvent.click(screen.getByRole('button', { name: /Review changes/ }));
-        const dialog = screen.getByRole('dialog', { name: "Review this chat's changes" });
+        const dialog = screen.getByRole('dialog', { name: 'Review changes' });
         expect(dialog).toHaveTextContent('C:\\repo\\invoice[U+202E]txt.md');
         expect(document.body.textContent).not.toContain('\u202E');
     });

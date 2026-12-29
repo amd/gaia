@@ -65,9 +65,24 @@
 }
 
 .settings-nav-item.is-active {
-    background: var(--bg-active);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
     color: var(--text-primary);
     font-weight: var(--fw-title);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .settings-dialog { animation: settings-open var(--duration) var(--ease); }
+    .settings-nav-item { transition: background-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease); }
+    .settings-nav-item.is-active .settings-nav-icon { animation: settings-seat var(--duration) var(--ease); }
+}
+
+@keyframes settings-open {
+    from { opacity: .3; translate: 0 9px; }
+    to { opacity: 1; translate: 0 0; }
+}
+@keyframes settings-seat {
+    45% { rotate: -8deg; scale: 1.1; }
 }
 
 .settings-nav-group {
@@ -86,6 +101,18 @@
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
+}
+
+/* An action, not a page: it sits apart at the foot of the list. */
+.settings-nav-quit {
+    margin-block-start: auto;
+    color: var(--text-muted);
+}
+
+.settings-nav-quit kbd {
+    flex: none;
+    font-family: inherit;
+    font-size: 12px;
 }
 
 /* flex: none, over .settings-input, or the column would stretch the field. */
@@ -305,10 +332,6 @@
 .settings-link-chevron {
     flex: none;
     color: var(--text-muted);
-}
-
-[dir='rtl'] .settings-link-chevron {
-    transform: scaleX(-1);
 }
 
 .settings-pane-lede {
@@ -1202,10 +1225,6 @@
 
 .settings-setup-row-value {
     display: block;
-}
-
-[dir='rtl'] .settings-setup-chevron {
-    transform: scaleX(-1);
 }
 
 /* ── Messaging ─────────────────────────────────────────────────── */

@@ -3,7 +3,7 @@
 
 /** The session panel's container (#5279): docking, size, sections, overlay, and when it reads. */
 
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionPanel, SessionPanelToggle } from '../SessionPanel';
 import { useSessionPanelStore, PANEL_DEFAULT_WIDTH, PANEL_MIN_WIDTH } from '../../../stores/sessionPanelStore';
@@ -12,6 +12,7 @@ import { useModelStore } from '../../../stores/modelStore';
 import { useBrowserPaneStore } from '../../../stores/browserPaneStore';
 import type { Message, TurnSummary } from '../../../types';
 import { resetPanelState, SID, stubPanelApi, stubWindowWidth } from './testUtils';
+import { useSlideDraftStore } from '../../../stores/slideDraftStore';
 
 vi.mock('../../../services/api');
 
@@ -62,6 +63,85 @@ afterEach(() => {
 });
 
 describe('SessionPanel', () => {
+    function writtenFiles() {
+        const files = ['summary.md', 'notes.txt'].map((name) => ({
+            path: 'C:\\work\\' + name, name, openable: true, mtime: 100,
+        }));
+        const messages = [ANSWERED[0], { ...ANSWERED[1], turnSummary: {
+            ...SUMMARY, files, live_data: { attempted: 0, failed: 0 },
+        } }];
+        mocked.getOutputs.mockResolvedValue({ session_id: SID, items: files.map(({ name, path }, i) => ({
+            id: name, name, path, kind: 'file', detail: null, message_id: 2, created_at: null,
+            change: i ? 'edited' : 'created', state: 'present', openable: true, revealable: true,
+        })) });
+        mocked.getSessionChanges.mockResolvedValue({
+            files: files.map(({ path }, i) => ({
+                path: path.replace(/\\/g, '/').toLowerCase(), change: 'created',
+                additions: 3, deletions: 0, message_ids: i ? [1, 2] : [2], changed_since: null,
+                unified: '', binary: false, too_large: false, truncated: false, before_size: 0, after_size: 10,
+            })),
+            totals: { files: 2, additions: 6, deletions: 0, uncounted: 0 }, turns: 2, pending: false, untracked: [], incomplete: false,
+        });
+        mocked.getFileStatus.mockResolvedValue({ files: files.map(({ path }) => ({ path, exists: true, mtime: 100 })) });
+        mocked.openFileInApp.mockResolvedValue({ status: 'ok', path: files[0].path });
+        mocked.openFileOrFolder.mockResolvedValue({ status: 'ok', path: files[0].path });
+        return { messages, files };
+    }
+
+    it('lists each written file once, with its actions and change details', async () => {
+        const jump = vi.fn(() => true);
+        const { messages, files } = writtenFiles();
+        render(<Panel messages={messages} onJump={jump} />);
+        await screen.findByRole('button', { name: 'Review changes' });
+        await screen.findByRole('list', { name: 'What this chat produced' });
+        for (const { name } of files) expect(within(panel()).getAllByText(name)).toHaveLength(1);
+        expect(screen.queryByRole('button', { name: /^This answer/ })).not.toBeInTheDocument();
+        const row = within(screen.getByText('summary.md').closest('li')!);
+        fireEvent.click(row.getByRole('button', { name: 'Open' }));
+        expect(mocked.openFileInApp).toHaveBeenCalledWith(files[0].path, SID);
+        fireEvent.click(row.getByRole('button', { name: 'Show in folder' }));
+        expect(mocked.openFileOrFolder).toHaveBeenCalledWith(files[0].path, true, SID);
+        fireEvent.click(row.getByRole('button', { name: /Go to/ }));
+        expect(jump).toHaveBeenCalledWith(2);
+        expect(row.getByRole('button', { name: 'Open here' })).toBeInTheDocument();
+        const edited = screen.getByText('notes.txt').closest('li');
+        expect(edited).toHaveTextContent('File edited');
+        expect(edited).toHaveTextContent('Created · +3 −0 · 2 turns');
+        expect(screen.getByRole('button', { name: 'Undo all' })).toBeInTheDocument();
+    });
+
+    it('keeps tracked changes separate from a file later seen at the same path', async () => {
+        const { messages, files } = writtenFiles();
+        const { name, path } = files[0];
+        mocked.getOutputs.mockResolvedValue({ session_id: SID, items: [{
+            id: name, name, path, kind: 'file', detail: null, message_id: 3, created_at: null,
+            change: null, state: 'present', openable: true, revealable: true, observed_only: true,
+        }] });
+        render(<Panel messages={messages} />);
+        const list = await screen.findByRole('list', { name: 'Chat outputs and files seen during commands' });
+        await waitFor(() => expect(within(panel()).getAllByText(name)).toHaveLength(2));
+        expect(list).not.toHaveTextContent('+3');
+        expect(screen.getByRole('button', { name: 'Review changes' })).toBeInTheDocument();
+    });
+
+    it('keeps tracked files and review available when Outputs fails', async () => {
+        const { messages } = writtenFiles();
+        mocked.getOutputs.mockRejectedValueOnce(new Error('read failed'));
+        render(<Panel messages={messages} />);
+        expect(await screen.findByText(/Couldn't list what this chat produced: read failed/)).toBeInTheDocument();
+        expect(await screen.findByText('notes.txt')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Review changes' })).toBeInTheDocument();
+    });
+
+    it('keeps the output actions when Changes fails', async () => {
+        const { messages } = writtenFiles();
+        mocked.getSessionChanges.mockRejectedValueOnce(new Error('read failed'));
+        render(<Panel messages={messages} />);
+        expect(await screen.findByText(/Couldn't total this chat's changes: read failed/)).toBeInTheDocument();
+        const name = await screen.findByText('summary.md');
+        expect(within(name.closest('li')!).getByRole('button', { name: 'Open' })).toBeInTheDocument();
+    });
+
     it("names this turn's model the way the model chip does, not by its raw id", () => {
         useModelStore.setState({ names: { 'Gemma-4-E4B-it-GGUF': 'Gemma 4 E4B' } });
         const local = { ...SUMMARY, model: { ...SUMMARY.model!, remote: true, name: 'Gemma-4-E4B-it-GGUF' } };
@@ -97,6 +177,22 @@ describe('SessionPanel', () => {
         fireEvent.click(screen.getByRole('button', { name: /Show session panel/ }));
         expect(panel()).toHaveClass('is-docked');
         expect(window.localStorage.getItem('gaia.sessionPanel.open')).toBe('1');
+    });
+
+    it('indexes a long live deck and lets the user jump to a slide by title', () => {
+        const markdown = ['Plan', 'Build', 'Test', 'Release', 'Measure'].map((name) => `## ${name}\n- Notes\n`).join('\n');
+        useSlideDraftStore.getState().update(SID, { status: 'writing', markdown });
+        try {
+            render(<Panel />);
+            const option = screen.getByRole('option', { name: /Release/ }) as HTMLOptionElement;
+            const slide = screen.getByText('Release').closest('.sd-slide')!;
+            const jump = vi.fn();
+            Object.defineProperty(slide, 'scrollIntoView', { value: jump });
+            fireEvent.change(screen.getByRole('combobox', { name: 'Slide preview' }), { target: { value: option.value } });
+            expect(jump).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' }));
+        } finally {
+            useSlideDraftStore.setState({ drafts: {} });
+        }
     });
 
     it("opens on its own when a reply makes the chat's first file, and not while the browser pane is open", () => {

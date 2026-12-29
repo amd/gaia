@@ -7,15 +7,14 @@ Lemonade >= 11.8 can register any OpenAI-compatible endpoint as a *cloud
 provider* and expose its models in its own ``/api/v1/models`` under a
 ``<provider>.`` namespace. Registering the AMD gateway that way means every
 GAIA agent can address a gateway model with no new LLM client — see
-``docs/guides/llm-gateway.mdx``. Claude models are the exception: they go to
-the gateway's Anthropic route directly (``GatewayClaudeProvider``), the only
-route that honours prompt caching.
+``docs/guides/llm-gateway.mdx``. Claude models are the exception in Python
+clients: they go to the gateway's Anthropic route directly
+(``GatewayClaudeProvider``), the only route that honours prompt caching.
+gaiacpp reaches them through Lemonade, uncached.
 
-**No API token is ever written to a GAIA file.** Tokens go straight to
-Lemonade's ``POST /api/v1/cloud/auth``, which holds them in process memory only.
-Because that is lost on restart, a copy also goes to the OS credential store
-(DPAPI / Keychain / SecretService) and is replayed from there — encrypted at
-rest, and refused outright if only a plaintext keyring backend is available.
+Lemonade's ``POST /api/v1/cloud/auth`` keeps the token in process memory.
+To restore it after a restart, GAIA can save an encrypted copy in the
+connectors vault. The OS credential store protects the key.
 ``LEMONADE_AMD_API_KEY`` in Lemonade's environment still takes precedence. The
 file this module writes (``~/.gaia/gateway.json``) records the base URL, which
 models the user enabled, and learned model capabilities; it has no field a
@@ -61,6 +60,7 @@ from gaia.llm.surface_hints import (
     TUI_MODEL_SWITCH_HINT,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 from gaia.version import LEMONADE_MIN_VERSION
 
 log = get_logger(__name__)
@@ -92,7 +92,7 @@ DEFAULT_AUTH_HEADER_NAME = "Ocp-Apim-Subscription-Key"
 DEFAULT_AUTH_HEADER_PREFIX = ""
 
 # The gateway's Anthropic Messages route. Its OpenAI-style route, which
-# Lemonade calls, ignores cache_control, so Claude is sent here instead: this
+# Lemonade calls, ignores cache_control, so Python clients send Claude here: this
 # route serves a repeated prompt prefix from cache. Same host, same APIM key.
 GATEWAY_ANTHROPIC_ENV_VAR = "GAIA_GATEWAY_ANTHROPIC_BASE_URL"
 AMD_GATEWAY_ANTHROPIC_BASE_URL = "https://llm-api.amd.com/Anthropic"
@@ -356,33 +356,77 @@ class GatewayState:
             raise
 
 
-def clear_default_model_if(model_id: Optional[str]) -> bool:
-    """Drop GAIA's persistent ``default_model`` when it names *model_id*.
+def clear_default_model_if(
+    model_id: Optional[str], *, provider_removed: bool = False
+) -> bool:
+    """Clear saved choices that depended on a removed model or provider.
 
-    ``gaia gateway use`` writes the choice to two places: this module's state
-    file and ``GaiaConfig.default_model``. Removing a model from only the first
-    left ``gaia chat`` / ``llm`` / ``prompt`` resolving a gateway id that no
-    longer exists, with no way to clear it short of editing config.json.
-
-    Returns True when a value was actually cleared.
+    Apps restore their last choice before checking the global default. Either
+    choice can use the gateway even when it has no active model. Disabling a
+    single model keeps its existing, narrower default-only behavior.
     """
-    if not model_id:
+    if not model_id and not provider_removed:
         return False
-    try:
-        from gaia.config import GaiaConfig, GaiaConfigError
 
-        cfg = GaiaConfig.load()
-        if cfg.get("default_model") != model_id:
+    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError, HybridSettings, is_hybrid_model
+
+    def uses_gateway(value: Optional[str], cfg: GaiaConfig) -> bool:
+        if is_hybrid_model(value):
+            settings = HybridSettings.load(cfg)
+            routes = (
+                settings.cheap_model,
+                settings.strong_model,
+                settings.classifier_model,
+            )
+            return any(
+                route.strip().startswith(f"{GATEWAY_PROVIDER}.") for route in routes
+            )
+        return isinstance(value, str) and value.strip().startswith(
+            f"{GATEWAY_PROVIDER}."
+        )
+
+    def changes(cfg: GaiaConfig) -> Dict[str, Any]:
+        if not provider_removed:
+            return {"default_model": ""} if cfg.default_model == model_id else {}
+        patch: Dict[str, Any] = {}
+        if uses_gateway(cfg.default_model, cfg):
+            patch["default_model"] = ""
+        if uses_gateway(cfg.last_model, cfg):
+            patch.update(last_model=None, last_provider=None)
+        # Switching back to Cloud can otherwise restore the removed model.
+        for name in ("run_profiles", "remote_profiles"):
+            profiles = cfg.get(name)
+            retained = {
+                mode: profile
+                for mode, profile in profiles.items()
+                if not uses_gateway(profile.get("chat"), cfg)
+            }
+            if retained != profiles:
+                patch[name] = retained
+        return patch
+
+    cleared = False
+
+    def clear(cfg: GaiaConfig) -> None:
+        nonlocal cleared
+        for key, value in changes(cfg).items():
+            cfg.set(key, value)
+            cleared = True
+
+    try:
+        # Avoid writing a config for unrelated choices. Recheck under the
+        # settings lock so a newer choice made by another app survives.
+        if not changes(GaiaConfig.load()):
             return False
-        cfg.set("default_model", "")
-        cfg.save()
-        return True
-    except (GaiaConfigError, OSError) as e:
+        GaiaConfig.update(clear)
+        return cleared
+    except (GaiaConfigError, HybridConfigError, OSError) as e:
         # Surfaced rather than swallowed: the caller reports it alongside the
         # operation that triggered it.
         raise GatewayError(
-            f"Removed the gateway model but could not clear GAIA's default "
-            f"model ({e}). {TUI_MODEL_SWITCH_HINT}"
+            f"Removed the gateway model but could not clear GAIA's saved "
+            f"model choices ({e}). {TUI_MODEL_SWITCH_HINT}"
         ) from e
 
 
@@ -421,22 +465,16 @@ def describe_unavailable(model_id: str, entry: Dict[str, Any]) -> str:
     )
 
 
-# Slot name in the OS credential store. Namespaced by provider so a second
+# Vault entry name. Namespaced by provider so a second
 # gateway would not collide.
 GATEWAY_SECRET_NAME = f"gateway:{GATEWAY_PROVIDER}"
 
 
 def remember_token(token: str) -> None:
-    """Keep the token in the OS credential store so it survives a restart.
+    """Remember the token in the encrypted vault so it survives a restart.
 
-    Lemonade holds a token in memory only, which means re-entering it every
-    time Lemonade restarts — several times a day for anyone running an agent
-    harness. This is the one place GAIA persists it, and it is encrypted at
-    rest by the OS (DPAPI on Windows, Keychain on macOS, SecretService on
-    Linux). ``verify_keyring_backend`` refuses plaintext backends, so it cannot
-    quietly become a readable file.
-
-    Still never written to ``gateway.json`` or any other GAIA file.
+    The OS credential store protects the vault key. The token stays out
+    of ``gateway.json``.
     """
     from gaia.connectors.store import peek_secret, save_secret
 
@@ -482,8 +520,8 @@ def _no_credential_store_message(platform: Optional[str] = None) -> str:
 
     if platform.startswith("linux"):
         return (
-            "The OS credential store did not keep the token, so it cannot be "
-            "remembered.\n"
+            "GAIA could not save the token in its encrypted vault. "
+            "The OS credential store must protect the key.\n"
             "  This is normal on a headless Linux session: there is no "
             "gnome-keyring or\n"
             "  kwallet to talk to, and keyring silently falls back to a store "
@@ -497,8 +535,8 @@ def _no_credential_store_message(platform: Optional[str] = None) -> str:
         )
     if platform == "darwin":
         return (
-            "The macOS Keychain did not keep the token, so it cannot be "
-            "remembered.\n"
+            "GAIA could not save the token in its encrypted vault. "
+            "The macOS Keychain must protect the key.\n"
             "  Keychain is built in, so this usually means it is locked, or "
             "PYTHON_KEYRING_BACKEND\n"
             "  is pointing at a null backend — check that first.\n\n"
@@ -506,8 +544,8 @@ def _no_credential_store_message(platform: Optional[str] = None) -> str:
             "  To skip storage entirely, use `gaia gateway auth --no-remember`."
         )
     return (
-        "The OS credential store did not keep the token, so it cannot be "
-        "remembered.\n"
+        "GAIA could not save the token in its encrypted vault. "
+        "The OS credential store must protect the key.\n"
         "  Windows Credential Manager is built in, so this usually means "
         "PYTHON_KEYRING_BACKEND\n"
         "  is pointing at a null backend — check that first.\n\n"
@@ -519,7 +557,7 @@ def _no_credential_store_message(platform: Optional[str] = None) -> str:
 def read_stored_token() -> Optional[str]:
     """The remembered token, or None when none is stored.
 
-    Raises ``GatewayError`` when the OS credential store can't be read, so a
+    Raises ``GatewayError`` when the stored token can't be read, so a
     caller that has no prompt to fall back on can say why.
     """
     try:
@@ -528,7 +566,7 @@ def read_stored_token() -> Optional[str]:
         return peek_secret(GATEWAY_SECRET_NAME)
     except Exception as e:  # noqa: BLE001 - keyring backends raise anything
         raise GatewayError(
-            f"Could not read the gateway token from the OS credential store: {e}. "
+            f"Could not read the gateway token from the encrypted vault: {e}. "
             f"Fix or unlock the credential store, or set {GATEWAY_ENV_VAR} or "
             f"GAIA_GATEWAY_TOKEN in GAIA's environment. "
             f"See https://amd-gaia.ai/docs/guides/llm-gateway."
@@ -608,12 +646,17 @@ def gateway_anthropic_base_url(state: Optional[GatewayState] = None) -> str:
     )
 
 
+# Keep the existing source identifier for callers. Use describe_token_source
+# for the user-facing label, which distinguishes the vault and its key.
 STORED_TOKEN_SOURCE = "OS credential store"
 
 _TOKEN_SOURCE_LABELS = {
     GATEWAY_ENV_VAR: f"{GATEWAY_ENV_VAR} from GAIA's environment",
     "GAIA_GATEWAY_TOKEN": "GAIA_GATEWAY_TOKEN from GAIA's environment",
-    STORED_TOKEN_SOURCE: "the gateway key GAIA stored in the OS credential store",
+    STORED_TOKEN_SOURCE: (
+        "the gateway key from GAIA's encrypted vault "
+        "(the OS credential store protects the vault key)"
+    ),
 }
 
 
@@ -635,7 +678,7 @@ def resolve_gateway_token_with_source() -> tuple[str, str]:
     """GAIA's one gateway token, and the non-secret name of where it came from.
 
     Order: ``LEMONADE_AMD_API_KEY`` then ``GAIA_GATEWAY_TOKEN`` in GAIA's
-    environment, then the OS credential store. The Claude route sends this
+    environment, then GAIA's encrypted vault. The Claude route sends this
     token, and ``GatewayManager.ensure_authenticated`` hands Lemonade the same
     one, so the two routes share a single source.
     """
@@ -816,6 +859,7 @@ class GatewayManager:
                 json=payload,
                 headers=self._headers(base_url),
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
         except requests.exceptions.RequestException as e:
             raise GatewayError(
@@ -925,7 +969,11 @@ class GatewayManager:
         )
         try:
             response = requests.get(
-                url, headers=headers, timeout=_PROBE_TIMEOUT, allow_redirects=False
+                url,
+                headers=headers,
+                timeout=_PROBE_TIMEOUT,
+                allow_redirects=False,
+                proxies=proxies_for(url),
             )
         except requests.exceptions.RequestException as e:
             raise GatewayError(
@@ -1053,8 +1101,10 @@ class GatewayManager:
             "answered."
         )
 
-    def uninstall(self) -> Dict[str, Any]:
-        """Remove the provider and forget the enabled-model selection."""
+    def uninstall(
+        self, *, on_selection_cleared: Optional[Callable[[], None]] = None
+    ) -> Dict[str, Any]:
+        """Remove the provider and report a change to saved model choices."""
         result = self._request(
             "POST",
             "uninstall",
@@ -1065,7 +1115,9 @@ class GatewayManager:
         state.enabled_models = []
         state.active_model = None
         state.save()
-        clear_default_model_if(previously_active)
+        cleared = clear_default_model_if(previously_active, provider_removed=True)
+        if cleared and on_selection_cleared is not None:
+            on_selection_cleared()
         return result
 
     def set_token(self, api_key: str) -> Dict[str, Any]:
@@ -1073,7 +1125,7 @@ class GatewayManager:
 
         Lemonade keeps it in process memory and never writes it to disk, so it
         is gone on restart. Surviving that is a separate step, and this method
-        is not it: callers use ``remember_token`` for the OS credential store,
+        is not it: callers use ``remember_token`` for the encrypted vault,
         or ``LEMONADE_AMD_API_KEY`` in Lemonade's own environment.
         """
         if cloud_blocked():

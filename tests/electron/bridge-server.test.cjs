@@ -341,6 +341,23 @@ describe("who may call", () => {
   });
 });
 
+test.each([
+  [{ beforeInput: true }, 409],
+  [{ beforeInput: false }, 504],
+  [{}, 504],
+])("only a timeout known to precede input is a refusal (%j)", async (data, status) => {
+  const { bridge, auth } = await running({
+    act: async () => { throw new BridgeError("timeout", "The page took too long.", data); },
+  });
+  try {
+    const res = await post(bridge.port, "act", fixture("requests.json").act_click, auth);
+    expect(res.status).toBe(status);
+    expect(res.body.error).toMatchObject({ code: "timeout", data });
+  } finally {
+    await bridge.close();
+  }
+});
+
 describe("byte caps", () => {
   const { MAX_BODY_BYTES, MAX_SCRIPT_CHARS, MAX_TYPED_CHARS, MAX_EXPRESSION_CHARS, MAX_ARGV } = LIMITS;
   const requests = fixture("requests.json");
@@ -456,6 +473,23 @@ describe("parsing", () => {
   test("a dev server's origins match the ones Python trusts", () => {
     const { port, origins } = fixture("dev_server_origins.json");
     expect(devServerOrigins(port)).toEqual(origins);
+  });
+
+  test.each(["list", "select"])("tabs %s identifies only the chat's running dev servers", async (op) => {
+    const { host } = makeHost();
+    const list = jest.fn(() => [
+      { port: 5234, status: "ready" },
+      { port: 5235, status: "starting" },
+      { port: 5236, status: "stopped" },
+    ]);
+    const handlers = createHandlers({ getHost: () => host, devServers: { list }, appVersion: "x" });
+    const tabId = host.activeTabId;
+    const reply = await handlers.tabs({ sessionId: "chat-1", op, tabId });
+    expect(list).toHaveBeenCalledWith("chat-1");
+    expect(reply.activeTabId).toBe(tabId);
+    expect(reply.devServerOrigins).toEqual([...devServerOrigins(5234), ...devServerOrigins(5235)]);
+    list.mockReturnValue([]);
+    expect((await handlers.tabs({ sessionId: "chat-1", op, tabId })).devServerOrigins ?? []).toEqual([]);
   });
 
   test("checkUrl says why an address can't open, without opening or looking it up", async () => {
@@ -618,6 +652,17 @@ describe("agent ops", () => {
     });
   });
 
+  test("browser traces follow the GAIA folder unless an explicit log or opt-out wins", () => {
+    const { resolveTracePath } = require(path.join(PANE, "trace-log.cjs"));
+    const home = path.join(os.tmpdir(), "gaia relocated");
+    const expected = path.join(home, "logs", "browser-actions.jsonl");
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_CONFIG_DIR: "older" })).toBe(expected);
+    expect(resolveTracePath({ GAIA_CONFIG_DIR: home })).toBe(expected);
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_BROWSER_TRACE_LOG: "elsewhere.jsonl" })).toBe("elsewhere.jsonl");
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_BROWSER_TRACE_LOG: "off" })).toBeNull();
+    expect(resolveTracePath({ GAIA_HOME: home, JEST_WORKER_ID: "1" })).toBeNull();
+  });
+
   test("trace-log records bridge actions as JSONL without writing raw typed text, and skips ok tabs/list", async () => {
     const traceFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gaia-trace-")), "browser-actions.jsonl");
     tempDirs.push(path.dirname(traceFile));
@@ -714,8 +759,8 @@ describe("agent ops", () => {
     const res = await host.agentEvaluate("chat-1", null, "(args) => ({ title: document.title })", { gen: 1 }, "all", ["http://localhost:5173"]);
     expect(wc.mainFrame.executeJavaScript).toHaveBeenCalledWith('((args) => ({ title: document.title }))({"gen":1})', false);
     expect(res.frames).toEqual([
-      { frameId: null, url: "", ok: true, value: { title: "App" } },
-      { frameId: "4:7", url: "http://localhost:5173/frame", ok: false, error: "cross-origin" },
+      { frameId: null, url: "", origin: null, ok: true, value: { title: "App" } },
+      { frameId: "4:7", url: "http://localhost:5173/frame", origin: "http://localhost:5173", ok: false, error: "cross-origin" },
     ]);
   });
 
@@ -840,6 +885,15 @@ describe("agent ops", () => {
     expect(res).toMatchObject({ url: "https://docs.example/a", title: "Title of https://docs.example/a" });
   });
 
+  test("back already moved when the follow-up read fails", async () => {
+    const { host, nav } = withHistory({ before: "https://docs.example/a" });
+    host.settle = async () => { throw new Error("read failed"); };
+    const res = await host.agentNavigate("chat-1", null, "back", ["http://localhost:5173", "https://docs.example"]);
+    expect(nav.goBack).toHaveBeenCalledTimes(1);
+    expect(res.uncertain).toBe(false);
+    expect(res.after).toEqual(["GAIA could not check the page afterwards."]);
+  });
+
   test("a step that lands somewhere not approved never returns that page's address or title", async () => {
     const { host } = withHistory({ landsOn: "https://other.example/secret-path" });
     const err = await host.agentNavigate("chat-1", null, "reload", ["http://localhost:5173"]).catch((e) => e);
@@ -871,6 +925,7 @@ describe("agent ops", () => {
     expect(host.activeTabId).toBe(second);
 
     const firstTab = host.tabs.get(first);
+    firstTab.view.webContents.navigationHistory.getAllEntries.mockReturnValue([]);
     firstTab.cursor = { hide: jest.fn(() => Promise.resolve()), setStatus: jest.fn(() => Promise.resolve()), onNavigationStarted: jest.fn(), dispose: jest.fn(() => Promise.resolve()) };
     firstTab.state.agentBusy = true;
     firstTab.state.agentActing = true;
@@ -885,7 +940,7 @@ describe("agent ops", () => {
     expect(res).toEqual({
       tabId: first,
       url: "https://app.example.com/login",
-      title: "New tab",
+      title: "",
       control: "user",
       pauseReason: "login",
       loginReason: "Sign in with your GitHub account",
@@ -1281,6 +1336,27 @@ describe("the browser's own view of the page's frames", () => {
     expect(located.at(-1)).toEqual(["DOM.getNodeForLocation", expect.objectContaining({ x: 50, y: 50 }), "s1"]);
   });
 
+  test("GAIA's cursor layer over the page doesn't hide the embedded page under it", async () => {
+    const { cdp } = await browserSees({
+      frames: { main: tree("M", `${PAGE}/`), s1: tree("W", `${WIDGET}/pay`, [], "M") },
+      boxes: { 101: { content: [100, 200, 400, 200, 400, 300, 100, 300], width: 300, height: 100 } },
+    });
+    const CURSOR_LAYER = 7;
+    const send = cdp.wc.debugger.sendCommand.getMockImplementation();
+    cdp.wc.debugger.sendCommand.mockImplementation((method, params = {}, sid) => {
+      if (method === "DOM.getNodeForLocation") {
+        if (sid) return Promise.resolve({ backendNodeId: 5, frameId: "W" });
+        // As in Chromium: true also hits elements with pointer-events: none.
+        return Promise.resolve({ backendNodeId: params.ignorePointerEventsNone ? CURSOR_LAYER : 101, frameId: "M" });
+      }
+      if (method === "DOM.describeNode") {
+        return Promise.resolve({ node: params.backendNodeId === 101 ? { nodeName: "IFRAME", frameId: "W" } : { nodeName: "DIV" } });
+      }
+      return send(method, params, sid);
+    });
+    await expect(cdp.landingOrigin(150, 250)).resolves.toBe(WIDGET);
+  });
+
   test("a point in the page itself, or in a blank frame it wrote, is the page's site", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`, [tree("B", "about:srcdoc", [], "M")]) },
@@ -1290,7 +1366,7 @@ describe("the browser's own view of the page's frames", () => {
     await expect(cdp.landingOrigin(150, 10)).resolves.toBe(PAGE);
   });
 
-  test("a point on a scrolled page adds layout viewport scroll offsets and ignores pointer-events:none", async () => {
+  test("a point on a scrolled page adds layout viewport scroll offsets", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`) },
       hits: { main: (x, y) => ({ backendNodeId: 5, frameId: "M", at: [x, y] }) },
@@ -1305,7 +1381,39 @@ describe("the browser's own view of the page's frames", () => {
     const located = cdp.wc.debugger.sendCommand.mock.calls.filter(([m]) => m === "DOM.getNodeForLocation");
     expect(located.at(-1)).toEqual([
       "DOM.getNodeForLocation",
-      expect.objectContaining({ x: 180, y: 1520, ignorePointerEventsNone: true }),
+      expect.objectContaining({ x: 180, y: 1520, ignorePointerEventsNone: false }),
+    ]);
+  });
+
+  test("a point is followed through scrolled pages into an embedded page and one inside it", async () => {
+    const NESTED = "https://nested.example";
+    const { cdp } = await browserSees({
+      frames: { main: tree("M", `${PAGE}/`), s1: tree("W", `${WIDGET}/pay`, [], "M"), s2: tree("N", `${NESTED}/`, [], "W") },
+      hits: {
+        main: () => ({ backendNodeId: 101, frameId: "M" }),
+        s1: () => ({ backendNodeId: 102, frameId: "W" }),
+        s2: () => ({ backendNodeId: 5, frameId: "N" }),
+      },
+      boxes: {
+        101: { content: [100, 200, 400, 200, 400, 300, 100, 300], width: 300, height: 100 },
+        102: { content: [10, 20, 210, 20, 210, 80, 10, 80], width: 200, height: 60 },
+      },
+    });
+    const scrolled = { main: 1200, s1: 300, s2: 40 };
+    const inside = { 101: "W", 102: "N" };
+    const send = cdp.wc.debugger.sendCommand.getMockImplementation();
+    cdp.wc.debugger.sendCommand.mockImplementation((method, params = {}, sid) => {
+      if (method === "Page.getLayoutMetrics") return Promise.resolve({ cssLayoutViewport: { pageX: 0, pageY: scrolled[sid || "main"] } });
+      if (method === "DOM.describeNode") return Promise.resolve({ node: { frameId: inside[params.backendNodeId] } });
+      return send(method, params, sid);
+    });
+    await expect(cdp.landingOrigin(150, 250)).resolves.toBe(NESTED);
+    const located = cdp.wc.debugger.sendCommand.mock.calls.filter(([m]) => m === "DOM.getNodeForLocation");
+    // Each frame gets the point inside it, plus only its own scroll.
+    expect(located.map(([, p, sid]) => [sid || "main", p.x, p.y])).toEqual([
+      ["main", 150, 250 + 1200],
+      ["s1", 50, 50 + 300],
+      ["s2", 40, 30 + 40],
     ]);
   });
 

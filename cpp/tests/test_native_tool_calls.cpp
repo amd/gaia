@@ -699,7 +699,7 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnceOnFirstToolFailureOnly) {
     EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
 }
 
-TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
+TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanAndLeavesTheTicksToTheModel) {
     bench::MockLlmServer mock;
     mock.passStageGateToQueue(true);
     // 1) Stage gate reply -> 3 stages
@@ -757,15 +757,13 @@ TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
     }
     EXPECT_TRUE(seededPlanInHistory);
 
-    // Three checklist emissions: initial (stage 0 in_progress), after tool (stage 1 in_progress), final (all completed).
-    ASSERT_EQ(planHistory.size(), 3u);
+    // The start and the finish. A tool that ran says nothing about which stage it finished, so only the model ticks one.
+    ASSERT_EQ(planHistory.size(), 2u);
     EXPECT_EQ(planHistory[0]["items"][0]["status"], "in_progress");
     EXPECT_EQ(planHistory[0]["items"][1]["status"], "pending");
     EXPECT_EQ(planHistory[1]["items"][0]["status"], "completed");
-    EXPECT_EQ(planHistory[1]["items"][1]["status"], "in_progress");
-    EXPECT_EQ(planHistory[2]["items"][0]["status"], "completed");
-    EXPECT_EQ(planHistory[2]["items"][1]["status"], "completed");
-    EXPECT_EQ(planHistory[2]["items"][2]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][1]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][2]["status"], "completed");
 }
 
 TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstReplyThinking) {
@@ -1350,19 +1348,50 @@ TEST(NativeToolCallsTest, NonObjectArgumentsThrow) {
     EXPECT_THROW(tc.parsedArgs(), std::runtime_error);
 }
 
-TEST(NativeToolCallsTest, MalformedToolCallsSurfaceAsAnErrorNotAProseAnswer) {
+TEST(NativeToolCallsTest, ACallWithoutANameRejectsTheWholeBatchAndAsksForACorrection) {
+    const std::string body = toolCallsResponse(
+        R"([{"id":"first","function":{"name":"ping","arguments":"{}"}},)"
+        R"({"id":"second","function":{"arguments":"{}"}}])", R"("Ignore this prose.")");
+    // A server can answer a streaming request with ordinary JSON too.
+    for (const bool streaming : {false, true}) {
+        SCOPED_TRACE(streaming);
+        bench::MockLlmServer mock;
+        mock.pushResponse(body);
+        mock.pushResponse(toolCallsResponse(R"([{"id":"fixed","function":{"name":"add","arguments":{"a":3}}}])"));
+        mock.pushResponse(kPlainAnswer);
+        auto cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+        cfg.streaming = streaming;
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const auto result = agent.processQuery("go", 5);
+        EXPECT_EQ(result["result"], "All done.") << result.dump();
+        EXPECT_EQ(agent.executed, std::vector<std::string>{"add"});
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        const auto next = json::parse(bodies[1]).at("messages");
+        EXPECT_EQ(next.back()["role"], "user");
+        EXPECT_NE(next.back().at("content").get<std::string>().find("function.name"), std::string::npos);
+        for (const auto& message : next) {
+            EXPECT_FALSE(message.contains("tool_calls"));
+            EXPECT_NE(message["role"], "tool");
+        }
+    }
+}
+
+TEST(NativeToolCallsTest, RepeatedNamelessCallsStopAfterThreeReplies) {
     bench::MockLlmServer mock;
-    // Both the first attempt and the one retry return the same malformed body.
-    mock.pushResponse(toolCallsResponse(R"([{"id":"call_1","type":"function","function":{"arguments":"{}"}}])"));
-    mock.pushResponse(toolCallsResponse(R"([{"id":"call_1","type":"function","function":{"arguments":"{}"}}])"));
+    mock.pushResponses(toolCallsResponse(R"([{"function":{"name":"  ","arguments":"{}"}}])"), 3);
+    mock.pushResponse(kPlainAnswer);
 
     ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
     agent.initForTest();
-    json result = agent.processQuery("go", 2);
+    json result = agent.processQuery("go", 10);
 
-    // The loop reports the LLM error rather than silently answering with prose.
     const std::string answer = result["result"].get<std::string>();
-    EXPECT_NE(answer.find("LLM error"), std::string::npos) << answer;
+    EXPECT_EQ(result["status"], "error");
+    EXPECT_NE(answer.find("function.name"), std::string::npos) << answer;
+    EXPECT_EQ(mock.requestCount(), 3);
     EXPECT_TRUE(agent.executed.empty());
 }
 

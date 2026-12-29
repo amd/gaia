@@ -12,6 +12,15 @@ export function isProgressTick(event: StreamEvent): boolean {
         && (event.message ?? '').startsWith(PROGRESS_TICK_PREFIX);
 }
 
+/** Auto deciding whether to ask: state for the live line, never a step of the turn. */
+export const AUTO_CHECK_PHASE = 'auto_check';
+/** Same as AUTO_CHECKED_PHASE in run_activity.py: Auto has decided, so the line is the step's again. */
+export const AUTO_CHECKED_PHASE = 'auto_checked';
+
+export function isAutoCheck(event: StreamEvent): boolean {
+    return event.phase === AUTO_CHECK_PHASE || event.phase === AUTO_CHECKED_PHASE;
+}
+
 /** A status event's line for the user; known phases are said in their language. */
 export function statusText(event: StreamEvent, t: Translate): string {
     if (event.phase === 'loading_tools') return t('chat.loadingTools');
@@ -91,7 +100,7 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
             return {
                 id, type: 'plan', label: t('activity.createdPlan'),
                 planSteps: event.steps, planNarrations: event.step_narrations,
-                currentStep: event.current_step, active: false,
+                currentStep: event.current_step, stageStatuses: event.stage_statuses, active: false,
                 success: true, timestamp: ts,
             };
         case 'step':

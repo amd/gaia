@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Launch the GAIA terminal UI against the agent in THIS checkout.
-#
-# The TUI spawns the flagship as a child process and finds it by looking for
-# `gaia-agent` on PATH FIRST, then ~/.gaia/agents/gaia/. So the only way to run
-# your working tree instead of the last installed build is to put a `gaia-agent`
-# earlier on PATH — which is what scripts/dev/bin does. Without it you are
-# testing the installed binary and any tool you just added simply will not
-# exist, no matter what PYTHONPATH says (a frozen binary ignores it).
+# Run this checkout's terminal UI. PATH also exposes the gaia-agent compatibility shim.
+# Set GAIA_GAIACPP_PATH to an absolute path to use a local native build.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

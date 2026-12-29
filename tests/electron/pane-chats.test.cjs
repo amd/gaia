@@ -137,6 +137,54 @@ describe("each chat shows its own tabs", () => {
   });
 });
 
+describe("agent tab titles", () => {
+  test.each(["list", "select"])("%s never pairs an earlier title with this chat's dev server", async (op) => {
+    const { host } = makeHost();
+    const sessionId = "chat-a";
+    const original = "https://example.com/original";
+    const destination = "http://127.0.0.1:5234/public";
+    host.setView(sessionId, true);
+    const tabId = host.activeTabId;
+    host.navigate(tabId, original);
+    const wc = wcOf(host, tabId);
+    const history = wc.navigationHistory;
+    const previous = { url: original, title: "Prior sensitive title" };
+    history.getAllEntries.mockReturnValue([previous]);
+    wc.emit("did-navigate", {}, original);
+    wc.emit("page-title-updated", {}, previous.title);
+    const handlers = createHandlers({
+      getHost: () => host,
+      devServers: { list: () => [{ port: 5234, status: "ready" }] },
+      appVersion: "x",
+    });
+    const read = async () => {
+      const reply = await handlers.tabs({ sessionId, op, tabId });
+      expect(reply.devServerOrigins).toContain(new URL(destination).origin);
+      return reply.tabs.find((t) => t.id === tabId);
+    };
+    expect(await read()).toMatchObject(previous);
+
+    host.navigate(tabId, destination);
+    const pending = { url: destination, title: "" };
+    expect(await read()).toMatchObject(pending);
+    wc.emit("page-title-updated", {}, "Late update before commit");
+    expect(await read()).toMatchObject(pending);
+    history.getAllEntries.mockReturnValue([previous, pending]);
+    history.getActiveIndex.mockReturnValue(1);
+    wc.emit("did-navigate", {}, destination);
+    expect(await read()).toMatchObject(pending);
+    wc.emit("page-title-updated", {}, "Late update after commit");
+    expect(await read()).toMatchObject(pending);
+
+    const current = { url: destination, title: "Public page" };
+    history.getAllEntries.mockReturnValue([previous, current]);
+    wc.emit("page-title-updated", {}, current.title);
+    expect(await read()).toMatchObject(current);
+    wc.emit("page-title-updated", {}, previous.title);
+    expect(await read()).toMatchObject(current);
+  });
+});
+
 describe("recently visited pages", () => {
   const visit = (host, id, url, title) => {
     wcOf(host, id).emit("did-navigate", {}, url);
@@ -193,6 +241,58 @@ describe("recently visited pages", () => {
 });
 
 describe("the new-chat screen", () => {
+  test.each(["chat-old", null])("holds tabs away from the new composer via %s until their chat exists", (via) => {
+    const { host } = makeHost();
+    host.setView(null, true);
+    const first = host.state().activeTabId;
+    host.navigate(first, LOCAL + "/first");
+    const second = host.openTab(LOCAL + "/second");
+    host.selectTab(first);
+    host.remember(null, LOCAL + "/first", "First");
+    if (via) host.setView(via, false);
+    host.claimDraft({ action: "hold", ticket: 1 });
+    host.setView(null, true);
+    const replacement = host.state().activeTabId;
+    expect(replacement).not.toBe(first);
+    host.navigate(replacement, LOCAL + "/replacement");
+    host.remember(null, LOCAL + "/replacement", "Next");
+    expect(host.state().recent.map((p) => p.title)).toEqual(["Next"]);
+
+    host.claimDraft({ action: "claim", ticket: 1, sessionId: "chat-new" });
+    expect(host.state()).toMatchObject({ chat: null, activeTabId: replacement });
+    expect(urls(host.state())).toEqual([LOCAL + "/replacement"]);
+    host.setView("chat-new", true);
+    expect(host.state().activeTabId).toBe(first);
+    expect(host.state().tabs.map((t) => t.id)).toEqual([first, second]);
+    expect(host.state().recent.map((p) => p.title)).toEqual(["First"]);
+    host.setView(null, true);
+    expect(host.state().activeTabId).toBe(replacement);
+    expect(wcOf(host, first).loadURL).toHaveBeenCalledTimes(1);
+  });
+
+  test("out-of-order claims, restoring an unsent draft and dropping another stay separate", () => {
+    const { host } = makeHost();
+    const reserve = (ticket) => {
+      host.setView(null, true);
+      const id = host.state().activeTabId;
+      host.claimDraft({ action: "hold", ticket });
+      return id;
+    };
+    const first = reserve(1);
+    const later = reserve(2);
+    const last = reserve(3);
+    host.claimDraft({ action: "claim", ticket: 2, sessionId: "second" });
+    host.claimDraft({ action: "discard", ticket: 3 });
+    expect(host.tabs.has(last)).toBe(false);
+    host.claimDraft({ action: "claim", ticket: 1, sessionId: null });
+    host.setView(null, true);
+    expect(host.state().activeTabId).toBe(first);
+    host.setView("second", true);
+    expect(host.state().activeTabId).toBe(later);
+    host.claimDraft({ action: "discard", ticket: 2 });
+    expect(host.state().activeTabId).toBe(later);
+  });
+
   test("its tabs and active tab go to the chat its first message makes", () => {
     const { host } = makeHost();
     host.setView("chat-old", true);
@@ -323,7 +423,7 @@ describe("an agent only reaches its own chat's tabs", () => {
     await expect(call(handlers, "evaluate", { ...opsOn(own)[0][1] })).resolves.toMatchObject({ tabId: own });
   });
 
-  test("a popup from its own click is adopted only if it opened in its own chat", async () => {
+  test("a popup from its own click opens behind its tab, in its own chat", async () => {
     const { host } = await twoChats();
     host.navigate(host.state().activeTabId, `${LOCAL}/b`);
     const mine = host.state().activeTabId;
@@ -338,7 +438,8 @@ describe("an agent only reaches its own chat's tabs", () => {
       return Promise.resolve(probe ? POINT : true);
     });
     const reply = await host.agentAct("chat-b", null, { kind: "click" }, { frameId: null, selector: "button" }, [LOCAL]);
-    expect(reply.adoptedTabId).toBe(host.state().activeTabId);
+    expect(reply.after).toEqual([expect.stringContaining(`on ${LOCAL}. GAIA is still on the tab it was using`)]);
+    expect(host.listTabs("chat-b").activeTabId).toBe(mine);
     expect(host.listTabs("chat-b").tabs.map((t) => t.url)).toEqual([`${LOCAL}/b`, `${LOCAL}/b-popup`]);
     expect(host.listTabs("chat-a").tabs.map((t) => t.url)).toEqual([`${LOCAL}/secret`]);
   });
@@ -353,6 +454,23 @@ describe("live pages past the cap", () => {
   }
   const live = (host) => [...host.tabs.values()].filter((t) => t.view).length;
   const chatPages = (host, chat) => host.chatTabs(chat).filter((t) => t.view).length;
+
+  test("restoring a held page brings its view back and leaves the current draft's tabs intact", () => {
+    const { host } = makeHost();
+    fill(host, null, 1);
+    const original = host.activeTabId;
+    host.claimDraft({ action: "hold", ticket: 11 });
+    fill(host, "chat-other", LIVE_VIEW_CAP);
+    expect(host.tabs.get(original).view).toBeNull();
+    fill(host, null, 1);
+    const replacement = host.activeTabId;
+    host.claimDraft({ action: "claim", ticket: 11, sessionId: null });
+    expect(host.activeTabId).toBe(original);
+    expect(host.tabs.get(original).view).not.toBeNull();
+    expect(host.tabs.get(replacement).view).not.toBeNull();
+    expect(host.tabs.get(original).view.webContents.navigationHistory.restore).toHaveBeenCalledTimes(1);
+    expect(live(host)).toBeLessThanOrEqual(LIVE_VIEW_CAP);
+  });
 
   test("the least recently shown chat's pages close first, keeping each tab's address and title", () => {
     const { host } = makeHost();
@@ -373,6 +491,9 @@ describe("live pages past the cap", () => {
   test("showing a discarded chat loads its pages again from their saved history", () => {
     const { host } = makeHost();
     fill(host, "chat-old", 4);
+    const loading = host.chatTabs("chat-old")[0];
+    loading.view.webContents.navigationHistory.getAllEntries.mockReturnValue([]);
+    loading.view.webContents.emit("page-title-updated", {}, "Title from the previous page");
     const saved = host.chatTabs("chat-old")[2];
     saved.view.webContents.navigationHistory.getAllEntries.mockReturnValue([
       { url: `${LOCAL}/chat-old/earlier`, title: "Earlier", pageState: "c2Nyb2xs" },
@@ -387,6 +508,10 @@ describe("live pages past the cap", () => {
     host.setView("chat-old", true);
 
     expect(chatPages(host, "chat-old")).toBe(4);
+    expect(loading.view.webContents.navigationHistory.restore).toHaveBeenCalledWith({
+      entries: [{ url: loading.state.url, title: "" }],
+      index: 0,
+    });
     expect(saved.view.webContents.navigationHistory.restore).toHaveBeenCalledWith({
       entries: [
         { url: `${LOCAL}/chat-old/earlier`, title: "Earlier", pageState: "c2Nyb2xs" },
@@ -459,6 +584,13 @@ describe("deleting a chat", () => {
     const window = new BrowserWindow();
     const host = service.attach(window);
     const send = (channel, ...args) => ipcMain.emit(channel, { sender: window.webContents }, ...args);
+    send(CHANNELS.setView, null, true);
+    const draft = host.state().activeTabId;
+    send(CHANNELS.claimDraft, { action: "hold", ticket: 1 });
+    send(CHANNELS.claimDraft, { action: "claim", ticket: 1, sessionId: "from-draft" });
+    send(CHANNELS.setView, "from-draft", true);
+    expect(host.state().activeTabId).toBe(draft);
+
     send(CHANNELS.setView, "chat-a", true);
     const a = host.state().activeTabId;
     expect(host.state().chat).toBe("chat-a");

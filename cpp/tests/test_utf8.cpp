@@ -123,3 +123,30 @@ TEST(Utf8Fuzz, ClippedWellFormedTextStaysWellFormedAndLosesAtMostOneCharacter) {
         if (s.size() > max) ASSERT_GT(cut.size() + 4, max) << "more than one character was dropped, round " << round;
     }
 }
+
+TEST(Utf8Ends, KeepsBothEndsWholeInEveryScript) {
+    const std::string note = " [cut] ";
+    for (const std::string word : {"Straßenbahnhöfe ", "الريحان ", "🌿👩‍🌾 ", "盆栽", "a"}) {
+        std::string paste;
+        for (int i = 0; i < 4000; ++i) paste += word;
+        const std::string s = "FIRST " + paste + " LAST";
+        const std::string cut = utf8Ends(s, 1500, note);
+        const size_t at = cut.find(note);
+        ASSERT_NE(at, std::string::npos) << word;
+        EXPECT_TRUE(wellFormed(cut)) << word;
+        EXPECT_EQ(cut.substr(0, 6), "FIRST ") << word;
+        EXPECT_EQ(cut.substr(cut.size() - 5), " LAST") << word;
+        EXPECT_EQ(s.compare(0, at, cut, 0, at), 0) << word;
+        EXPECT_LE(at, 1500u * 4) << word;
+        // Where the text has spaces, whole words are kept, so a joined emoji stays joined.
+        if (word.back() == ' ') EXPECT_EQ(cut.compare(at + note.size(), word.size(), word), 0) << word;
+    }
+}
+
+TEST(Utf8Ends, LeavesAShorterTextAlone) {
+    std::string s;
+    for (int i = 0; i < 3000; ++i) s += "ß";
+    EXPECT_EQ(utf8Ends(s, 1500, "[cut]"), s);
+    EXPECT_NE(utf8Ends(s + "ß", 1500, "[cut]"), s + "ß");
+    EXPECT_EQ(utf8Ends("", 1500, "[cut]"), "");
+}

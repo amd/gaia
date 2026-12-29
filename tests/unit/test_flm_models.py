@@ -10,6 +10,7 @@ the model list mirrors the shape of FastFlowLM's ``src/model_list.json``.
 """
 
 import asyncio
+import contextlib
 import json
 from unittest.mock import MagicMock
 
@@ -111,12 +112,14 @@ def web(monkeypatch, tmp_path):
         "urls": [],
     }
 
-    def get(url, headers=None):
+    def get(url, headers=None, *, stream=False):
         state["urls"].append(url)
         if url.startswith("https://huggingface.co/api/models/"):
             return _Resp(200, {"siblings": state["siblings"]})
         if url.startswith("https://raw.githubusercontent.com/ROCm/FastFlowLM/"):
             return _Resp(*state["list"])
+        if "/resolve/main/" in url and stream:
+            return contextlib.nullcontext(_Resp(503))
         raise AssertionError(f"unexpected fetch {url}")
 
     monkeypatch.setattr(cm, "_http_get", get)
@@ -981,14 +984,23 @@ def test_no_npu_or_no_room_offers_none(npu_gb):
     assert lc.npu_chat_models_that_fit(_capacity(npu_gb), experimental=True) == []
 
 
-def test_the_npu_is_judged_on_system_ram_not_the_gpu_pool():
+@pytest.mark.parametrize("embedder_available", [False, True])
+def test_the_npu_is_judged_on_system_ram_not_the_gpu_pool(embedder_available):
     model = {"id": "gemma4-it-e4b-FLM", "recipe": "flm"}
-    assert local_models._fit(model, 9.1, _capacity(32.0, gpu_gb=4.0)) == ""
+    capacity = _capacity(32.0, gpu_gb=4.0)
+    assert (
+        local_models._fit(model, 9.1, capacity, embedder_available=embedder_available)
+        == ""
+    )
 
 
-def test_a_pc_without_an_npu_says_why():
+@pytest.mark.parametrize("embedder_available", [False, True])
+def test_a_pc_without_an_npu_says_why(embedder_available):
     model = {"id": "qwen3.5-4b-FLM", "recipe": "flm"}
-    assert "Ryzen AI NPU" in local_models._fit(model, 5.0, _capacity(None))
+    reason = local_models._fit(
+        model, 5.0, _capacity(None), embedder_available=embedder_available
+    )
+    assert "Ryzen AI NPU" in reason
 
 
 def test_setup_judges_an_flm_default_on_system_ram():

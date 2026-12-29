@@ -124,6 +124,11 @@
         ],
         "title": "Inference Remote"
       },
+      "is_custom": {
+        "default": false,
+        "title": "Is Custom",
+        "type": "boolean"
+      },
       "is_default": {
         "title": "Is Default",
         "type": "boolean"
@@ -2138,6 +2143,21 @@
         "title": "Truncated",
         "type": "boolean"
       },
+      "turn_start": {
+        "anyOf": [
+          {
+            "enum": [
+              "restore",
+              "remove"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Turn Start"
+      },
       "unified": {
         "title": "Unified",
         "type": "string"
@@ -3323,7 +3343,8 @@
           {
             "enum": [
               "timeout",
-              "disabled"
+              "disabled",
+              "settings_changed"
             ],
             "type": "string"
           },
@@ -8072,6 +8093,7 @@
   "InternetRequest": {
     "properties": {
       "on": {
+        "description": "False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.",
         "title": "On",
         "type": "boolean"
       }
@@ -9922,6 +9944,31 @@
     "title": "MemoryEntity",
     "type": "object"
   },
+  "MemoryForgetSuggestion": {
+    "additionalProperties": true,
+    "description": "An active, plain row to review before forgetting it separately.",
+    "properties": {
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "content",
+      "revision"
+    ],
+    "title": "MemoryForgetSuggestion",
+    "type": "object"
+  },
   "MemoryHealthResponse": {
     "additionalProperties": true,
     "description": "The damaged memory file, or nulls when it is sound.",
@@ -10255,6 +10302,20 @@
         ],
         "title": "Status",
         "type": "string"
+      },
+      "suggestions": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/MemoryForgetSuggestion"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Suggestions"
       }
     },
     "required": [
@@ -11420,7 +11481,7 @@
   },
   "OutputItem": {
     "additionalProperties": true,
-    "description": "Something the chat produced, tied to the answer that made it.",
+    "description": "A chat output or a file seen changing during a command.",
     "properties": {
       "change": {
         "anyOf": [
@@ -11491,6 +11552,11 @@
       "name": {
         "title": "Name",
         "type": "string"
+      },
+      "observed_only": {
+        "default": false,
+        "title": "Observed Only",
+        "type": "boolean"
       },
       "openable": {
         "title": "Openable",
@@ -12900,6 +12966,11 @@
           }
         ]
       },
+      "provider_missing": {
+        "default": false,
+        "title": "Provider Missing",
+        "type": "boolean"
+      },
       "rank": {
         "anyOf": [
           {
@@ -13039,6 +13110,17 @@
           }
         ],
         "title": "Capacity Error"
+      },
+      "capacity_gb": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Capacity Gb"
       },
       "memory_gb": {
         "anyOf": [
@@ -14587,9 +14669,10 @@
   },
   "SessionEnvironment": {
     "additionalProperties": true,
-    "description": "The folders this chat may touch and whether it may use the internet.",
+    "description": "This chat's folder permissions and Internet filter settings.",
     "properties": {
       "enforced": {
+        "description": "Whether GAIA enforces this chat's folder scope.",
         "title": "Enforced",
         "type": "boolean"
       },
@@ -14601,10 +14684,12 @@
         "type": "array"
       },
       "internet": {
+        "description": "Saved switch position. False requests a filter for tools and commands GAIA recognises as going online. Scripts can still use the network. True removes this filter.",
         "title": "Internet",
         "type": "boolean"
       },
       "internet_enforced": {
+        "description": "True when GAIA manages the Internet filter for this chat, even when internet is on. False means the agent uses its own network rules. This flag does not guarantee network isolation.",
         "title": "Internet Enforced",
         "type": "boolean"
       },
@@ -14689,7 +14774,7 @@
   },
   "SessionOutputs": {
     "additionalProperties": true,
-    "description": "Everything the chat produced, newest first.",
+    "description": "Chat outputs and files seen during commands, newest first.",
     "properties": {
       "items": {
         "items": {
@@ -15194,7 +15279,7 @@
             "type": "null"
           }
         ],
-        "description": "HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.",
+        "description": "HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to an empty string to clear the override. Null leaves it unchanged.",
         "title": "Custom Model"
       },
       "developer_coder": {
@@ -15234,7 +15319,7 @@
             "type": "null"
           }
         ],
-        "description": "Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
+        "description": "Developer mode lets GAIA work on its own source through its engineering skill and tools. It requires the native GAIA agent, its Python engineering service and a DeepSeek chat model served by Fireworks. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
         "title": "Developer Mode"
       },
       "dynamic_tools": {
@@ -15248,6 +15333,20 @@
         ],
         "description": "Dynamic tool loading: send the tool list in short form and full docs only as needed, to cut first-turn TTFT without breaking the prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides this at runtime when set. Omit the field to leave the persisted value unchanged.",
         "title": "Dynamic Tools"
+      },
+      "expected_custom_model": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Only clear the override if this exact custom model ID is still set.",
+        "title": "Expected Custom Model"
       },
       "feature_tier": {
         "anyOf": [
@@ -15279,7 +15378,7 @@
             "type": "null"
           }
         ],
-        "description": "Which program is the GAIA agent: gaiacpp (the native C++ agent, the default) or gaiapy (the full-featured Python agent). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
+        "description": "The native GAIA agent (gaiacpp). The legacy gaiapy name is accepted as an alias. Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
         "title": "Flagship Agent"
       },
       "history_compaction": {
@@ -15616,6 +15715,12 @@
           }
         ],
         "title": "Support"
+      },
+      "tight": {
+        "default": false,
+        "description": "Fits the device but leaves other apps less memory than GAIA reserves.",
+        "title": "Tight",
+        "type": "boolean"
       }
     },
     "required": [
@@ -15967,6 +16072,17 @@
         ],
         "title": "Path"
       },
+      "reserve_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          }
+        ],
+        "title": "Reserve Gb"
+      },
       "source": {
         "anyOf": [
           {
@@ -15986,6 +16102,7 @@
     "required": [
       "path",
       "free_gb",
+      "reserve_gb",
       "source"
     ],
     "title": "SetupDisk",
@@ -16170,6 +16287,20 @@
           }
         ],
         "title": "Disk Free Gb"
+      },
+      "disk_reserve_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Disk Reserve Gb"
       },
       "job": {
         "enum": [
@@ -16871,6 +17002,12 @@
           }
         ],
         "title": "Support"
+      },
+      "tight": {
+        "default": false,
+        "description": "Fits the device but leaves other apps less memory than GAIA reserves.",
+        "title": "Tight",
+        "type": "boolean"
       }
     },
     "required": [
@@ -16929,6 +17066,7 @@
             "type": "null"
           }
         ],
+        "description": "Memory for models after reserving space for other apps, in decimal GB.",
         "title": "Capacity Gb"
       },
       "catalog": {
@@ -16979,6 +17117,20 @@
           }
         ],
         "title": "Download Gb"
+      },
+      "left_for_apps_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Left For Apps Gb"
       },
       "lemonade": {
         "$ref": "#/components/schemas/SetupLemonade"
@@ -17167,6 +17319,7 @@
             "type": "null"
           }
         ],
+        "description": "Memory for models after reserving space for other apps, in decimal GB.",
         "title": "Capacity Gb"
       },
       "catalog": {
@@ -17228,6 +17381,20 @@
           }
         ],
         "title": "Freed Gb"
+      },
+      "left_for_apps_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Left For Apps Gb"
       },
       "lemonade": {
         "$ref": "#/components/schemas/SetupLemonade"
@@ -19851,6 +20018,21 @@
           }
         ],
         "title": "Tool"
+      },
+      "turn_start": {
+        "anyOf": [
+          {
+            "enum": [
+              "restore",
+              "remove"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Turn Start"
       }
     },
     "required": [
@@ -20189,6 +20371,13 @@
         "title": "Incomplete",
         "type": "boolean"
       },
+      "kept_copies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Kept Copies",
+        "type": "array"
+      },
       "kept_folders": {
         "items": {
           "type": "string"
@@ -20230,6 +20419,7 @@
       "restored",
       "removed",
       "kept_folders",
+      "kept_copies",
       "untracked",
       "incomplete"
     ],
@@ -20240,9 +20430,17 @@
     "properties": {
       "force": {
         "default": false,
-        "description": "Undo even files changed after the turn, losing those changes.",
+        "description": "Undo even files changed after the turn. Those versions are saved.",
         "title": "Force",
         "type": "boolean"
+      },
+      "original_paths": {
+        "description": "For these recorded files only, restore the version from before the turn, or the chat, instead of the re-read one.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Original Paths",
+        "type": "array"
       }
     },
     "title": "UndoRequest",
@@ -20255,6 +20453,13 @@
       "incomplete": {
         "title": "Incomplete",
         "type": "boolean"
+      },
+      "kept_copies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Kept Copies",
+        "type": "array"
       },
       "kept_folders": {
         "items": {
@@ -20294,6 +20499,7 @@
       "restored",
       "removed",
       "kept_folders",
+      "kept_copies",
       "untracked",
       "incomplete"
     ],
@@ -20414,6 +20620,17 @@
         },
         "title": "Paths",
         "type": "array"
+      },
+      "uncertain": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Uncertain"
       }
     },
     "required": [
@@ -21072,7 +21289,7 @@
     "type": "object"
   },
   "WarmUpStatus": {
-    "description": "Whether a new chat's first turn will find its prompt already read.",
+    "description": "Whether a new chat's local model is ready for its first turn.",
     "properties": {
       "cached_tokens": {
         "anyOf": [
@@ -21231,6 +21448,11 @@
   },
   "gaia__ui__routers__system__DownloadModelRequest": {
     "properties": {
+      "acknowledge_low_disk": {
+        "default": false,
+        "title": "Acknowledge Low Disk",
+        "type": "boolean"
+      },
       "force": {
         "default": false,
         "title": "Force",

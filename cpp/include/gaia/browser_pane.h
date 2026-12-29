@@ -34,8 +34,9 @@ struct BrowserPaneDiscovery {
 GAIA_API std::string browserPaneDiscoveryPath();
 
 /// Read the running desktop app's browser-pane bridge info, or nullopt when absent or dead PID.
+/// `path` names one window's discovery file; empty reads browserPaneDiscoveryPath().
 /// Throws std::runtime_error on malformed JSON or unsupported protocol version.
-GAIA_API std::optional<BrowserPaneDiscovery> discoverBrowserPane();
+GAIA_API std::optional<BrowserPaneDiscovery> discoverBrowserPane(const std::string& path = "");
 
 /// Normalize a user/model URL for the browser pane.
 /// Prepends http:// for loopback host:port, https:// for bare public hostnames.
@@ -51,8 +52,11 @@ GAIA_API bool isLoopbackBrowserUrl(const std::string& url);
 /// Wrap untrusted page text so injected instructions cannot masquerade as system prompts.
 GAIA_API std::string fenceBrowserPage(const std::string& url, const std::string& title, const std::string& body);
 
-/// True when an element label contains destructive or irreversible action words
-/// (e.g. delete, remove, submit, buy, purchase, order, pay, checkout, send, post, publish, confirm).
+/// True when a label names, in any of the UI's languages, an action that can't be undone (e.g. "Delete account",
+/// "Place order", "Jetzt kaufen"). Precise enough for links, whose text can be any headline.
+GAIA_API bool isIrreversibleBrowserLabel(const std::string& label);
+
+/// The same for a control that acts when pressed, where a bare "Submit", "Send" or "Confirm" counts too.
 GAIA_API bool isDestructiveBrowserLabel(const std::string& label);
 
 /// Keep only the most recent browser snapshot tool result in full and compact earlier ones
@@ -66,7 +70,8 @@ public:
 
     explicit BrowserPaneSession(std::string sessionId,
                                 std::shared_ptr<std::atomic<bool>> internetOff = nullptr,
-                                std::function<bool()> cancelCheck = nullptr);
+                                std::function<bool()> cancelCheck = nullptr,
+                                std::string discoveryPath = "");
 
     /// Injected JS scripts (exposed for testing and inspection).
     static const char* snapshotScript();
@@ -79,6 +84,11 @@ public:
     bool isOriginAllowed(const std::string& origin) const;
     std::vector<std::string> allowedOrigins() const;
 
+    /// Record a site the user let GAIA read inside another page. It is not approval to act there.
+    void allowReading(const std::string& origin);
+    bool mayRead(const std::string& origin) const;
+    std::vector<std::string> readOnlyOrigins() const;
+
     /// Reveal the chat's browser pane without navigating anywhere yet.
     json showPane();
 
@@ -88,11 +98,21 @@ public:
     /// Why the pane would refuse `url` whoever approves it, or "". Ask before the user is asked.
     std::string openRefusal(const std::string& url) const;
 
+    /// How to get at an embedded page that was not read, for a model that has browser_snapshot.
+    static constexpr const char* kFrameSiteHint =
+        " If the task needs it, call browser_snapshot with frame_site set to that address, which asks the user first.";
+
+    /// Why browser_snapshot can't read an embedded page from `site`, or "" when the page embeds one.
+    std::string frameRefusal(const std::string& site) const;
+
     /// The web or file address the link `ref` leads to, or "" when it isn't such a link.
     std::string linkTarget(const std::string& ref) const;
 
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
     json snapshot(const std::string& cursorLabel = "");
+
+    /// Let the chat read embedded pages from `site`, and read the active tab with them. Ask the user first.
+    json snapshotWithFrame(const std::string& site);
 
     /// Click an element by snapshot ref ("g1e3") or picked ref ("p1").
     json click(const std::string& ref, const std::string& cursorLabel = "");
@@ -140,17 +160,32 @@ public:
     /// Role for a ref from the latest snapshot (lowercased, empty if unknown).
     std::string roleForRef(const std::string& ref) const;
 
-    /// True if clicking `ref` should require fresh confirmation (destructive button/action, never a navigation link).
+    /// The words around a ref that shares its label with others on the page, or "".
+    std::string contextForRef(const std::string& ref) const;
+
+    /// True if clicking `ref` needs the user's yes every time, whatever they allowed for the site.
     bool isDestructiveRef(const std::string& ref) const;
+
+    /// True if `ref` is in an embedded page from a site other than `site` with no standing grant of its own.
+    bool inUngrantedFrame(const std::string& ref, const std::string& site) const;
+
+    /// Why pressing Enter in `ref` needs the user's yes every time, as a sentence for the card, or "".
+    std::string enterRisk(const std::string& ref) const;
 
     /// The approval card's sentence for a browser_click or browser_type call: the element as the latest
     /// snapshot named it, quoted and capped, on the site the desktop app says is open.
     std::string actSummary(const std::string& tool, const json& args);
 
+    /// What this turn's presses sent from the page's site, in words, as the pane last told it.
+    json pressed() const { std::lock_guard<std::mutex> lock(mu_); return pressed_; }
+
+    /// Whether the last snapshot showed something its address had not shown before.
+    bool pageIsNew() const { std::lock_guard<std::mutex> lock(mu_); return pageIsNew_; }
+
     /// Why a click or typing can't work until the user opens the GAIA window, or "" when it can.
     std::string windowRefusal() const;
 
-    /// Fast, non-throwing summary of the active open tab ("<title> (<url>)", or a blank-tab note), or "" if none.
+    /// Fast summary for the next turn. A tab the chat may not read shows at most its site.
     std::string activeTabSummary() const noexcept;
 
     /// Enforce the chat's internet-off policy for a normalized URL.
@@ -158,6 +193,9 @@ public:
 
     /// Release any unanswered page dialog opened during this turn.
     void releaseDialogsIfTouched();
+
+    /// Run one tool call on the page. A failure says whether the page got it, in "acted" and "uncertain".
+    json runStep(const std::function<json()>& step);
 
     /// Register browser-pane tools on `registry`.
     static void registerTools(ToolRegistry& registry,
@@ -174,31 +212,63 @@ private:
         std::string label;
         std::string role;
         std::string href;
-        std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        std::string frameOrigin;  // the site the desktop app says it acts as; "" in the main frame or when it has none
+        std::string shown;        // the visible text, when `label` says something else
+        bool leads = false;       // an <a> with an address, not a script
+        std::string whole;        // all its words, when `label` or `shown` had to be cut
+        bool field = false;       // holds what the user typed, so Enter can't press it
+        std::string context;      // the words around it, when others on the page have its label
     };
+    static bool isDestructive(const RefMeta& meta);
 
-    json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
+    json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
+                      int pollIntervalMs, std::string& lastUrl);
+    json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5,
+                    bool cancellable = true) const;
+    /// Send one step to the page. Throws only when the page was sent nothing.
+    json postStep(const std::string& op, const json& body) const;
+    json postAct(const json& action, const json& target, const std::vector<std::string>& origins) const;
+    /// Answer the "leave this page?" box GAIA's own step opened with "stay". False when there is none.
+    bool stayOnUnsavedPage() const;
+
+    /// The page after a step it already got. Never throws: a failure would make the model repeat the step.
+    json readAfterStep(const json& reply, const std::string& did);
     std::string requireSessionId() const;
+    /// What to show instead of the tab's title and address, or "" if this chat may read them.
+    std::string unapprovedTab(const json& tab, const json& listing) const;
     json takeSnapshot(const std::string& cursorLabel = "");
     std::string formatSnapshot(const json& merged) const;
     std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;
+    std::vector<std::string> originsToReadLocked() const;
+    /// The approved sites, and the site of the frame `target` is in: its step has been approved by now.
+    std::vector<std::string> originsToActOnLocked(const std::optional<RefMeta>& target) const;
     std::string findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const;
 
     std::string sessionId_;
+    std::string discoveryPath_;  // this chat's window; empty = the default
     std::shared_ptr<std::atomic<bool>> internetOff_;
     std::function<bool()> cancelCheck_;
     std::function<bool(const std::string& origin)> isOriginAlwaysAllowed_;
     std::function<std::string(const std::string& path)> checkFilePath_;
 
+    enum class Sent { Nothing, Maybe, All };
+    mutable std::atomic<Sent> sent_{Sent::Nothing};
     mutable std::mutex mu_;
     int generation_ = 0;
     std::map<std::string, RefMeta> refMeta_;      // ref -> metadata from latest snapshot
     std::map<std::string, RefMeta> prevRefMeta_;  // ref -> metadata from previous snapshot
     std::string lastSnapshotUrl_;
+    std::vector<std::string> unlistedLabels_;  // controls the latest snapshot had no room for
+    bool unlistedFull_ = false;                // there were too many of those to name
     std::string lastClickUrl_;
     std::string lastClickSlot_;
     int sameSlotClickStreak_ = 0;
+    std::set<size_t> pagesSeen_;  // what lastSnapshotUrl_ has shown, so "+" isn't taken for a toggle
+    bool pageIsNew_ = false;
+    bool lastClickDestructive_ = false;
+    json pressed_ = json::array();
     std::set<std::string> approvedOrigins_;
+    std::set<std::string> readOnlyOrigins_;
     bool touched_ = false;
 };
 

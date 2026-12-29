@@ -2,7 +2,7 @@
 name: automations
 description: Reminders, alerts, triggers, summaries and the heartbeat — work GAIA does on its own and reports later. "Remind me at 5pm", "alert me if main breaks", "tell me when a good weather window opens", "summarize my inbox every morning", "check in every 30 minutes", "what are you watching?", "pause that", "stop those updates". Use whenever the user wants something done later, repeatedly, or only when something changes, or wants to see or change what is set up.
 license: MIT
-version: 2.2.0
+version: 2.2.1
 metadata:
   gaia:
     security_tier: community
@@ -16,14 +16,22 @@ metadata:
 
 # Automations
 
-GAIA can act without being asked again. Listing changes nothing; every change
-asks the user first. Tell them where results arrive in the words you get back.
+GAIA can act without being asked again. Listing changes nothing.
+Tell the user where results arrive in the words you get back.
 
-**If you have a `create_automation` tool, use it** and the other `*_automation`
-tools, never the matching command: only they deliver to the chat the user asked
-in. Their fields are the flags below without the dashes (`--rename` is `name`).
-Use `run_shell_command` with the commands if you lack those tools, and for what
-they don't do: `run`, `remove --all`, GitHub watches and `waiting:` rows.
+**If you have a `create_automation` tool, use it** so the reminder returns to
+this chat. Use `list_automations` to find a reminder. Pass its id or exact name
+as `ref` to `edit_automation`, `pause_automation`, `resume_automation` or
+`remove_automation`. The other fields match the flags below without the dashes
+(`--rename` is `name`).
+
+A tool missing from the starting list may still be available. If the loaded
+instructions name it for `call_tool`, use that route. Use `search_tools` when
+available to check its fields. Follow the normal approval flow. Never retry
+a refused action in the terminal.
+
+Use `run_shell_command` only when the agent lacks the matching tool or for
+`run`, `remove --all`, GitHub watches and `waiting:` rows.
 
 ## Pick the kind by when GAIA should speak
 

@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from gaia.installer.model_choice import (
     ROLE_CHAT,
@@ -159,6 +159,8 @@ class SetupDisk(WireModel):
 
     path: Optional[str]
     free_gb: Optional[_Number]
+    #: Free space a download should leave there; setup asks before going below it.
+    reserve_gb: _Number
     source: Optional[Literal["lemonade", "local"]]
 
 
@@ -192,6 +194,10 @@ class SetupCatalogEntry(WireModel):
     capacity_gb: Optional[_Number]
     fit_reason: Optional[str]
     fit_code: Optional[Literal["memory", "npu", "backend"]]
+    tight: bool = Field(
+        False,
+        description="Fits the device but leaves other apps less memory than GAIA reserves.",
+    )
 
 
 class SetupPlanModel(SetupCatalogEntry):
@@ -284,7 +290,10 @@ class SetupPlanResponse(WireModel):
     decided_after_server: bool
     memory_gb: Optional[int]
     memory_source: Optional[str]
-    capacity_gb: Optional[_Number]
+    capacity_gb: Optional[_Number] = Field(
+        description="Memory for models after reserving space for other apps, in decimal GB."
+    )
+    left_for_apps_gb: Optional[_Number] = None
     disk: SetupDisk
     download_gb: Optional[_Number]
     disk_warning: Optional[str]
@@ -321,6 +330,8 @@ class SetupModelNeedResponse(WireModel):
     needed: bool
     model: Optional[SetupNeedModel]
     disk_free_gb: Optional[_Number]
+    #: The free space a download should leave there; sent with ``model``.
+    disk_reserve_gb: Optional[_Number] = None
     off: Optional[Literal["npu"]] = None
 
 
@@ -467,14 +478,20 @@ def setup_check(skip_chat_model: bool = False, load: bool = False) -> Dict[str, 
     response_model=SetupPlanResponse,
     response_model_exclude_unset=True,
 )
-def setup_plan(skip_chat_model: Optional[bool] = None) -> Dict[str, Any]:
+def setup_plan(
+    skip_chat_model: Optional[bool] = None, skip_embedding_model: Optional[bool] = None
+) -> Dict[str, Any]:
     """The server, chat model and downloads setup will use; loads nothing.
 
     *skip_chat_model* unset plans no local chat model while chat runs on a cloud
     model; the setup screen passes false to see what a local setup downloads.
+    *skip_embedding_model* previews a change to the document search download
+    before setup asks the user to confirm a tight chat model.
     """
     try:
-        return build_plan(skip_chat_model=skip_chat_model)
+        return build_plan(
+            skip_chat_model=skip_chat_model, skip_embedding_model=skip_embedding_model
+        )
     except SetupPlanError as e:
         raise _plan_error(e, _PLAN_FAILED) from e
 
@@ -792,7 +809,7 @@ def setup_run(
 ) -> Dict[str, Any]:
     """Start ``gaia init --profile gaia --yes``; follow it with ``/api/setup/status``.
 
-    When the selected models need more disk than is free, answers 409
+    When the selected models would leave the model drive too full, answers 409
     ``low_disk`` until ``acknowledge_low_disk`` confirms it.
     """
     return start_run(body, lambda run: agent_ui_chat_model(db, run))

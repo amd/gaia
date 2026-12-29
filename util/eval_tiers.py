@@ -55,7 +55,9 @@ PROTECTED_CATEGORIES = frozenset(
 FULL_EVAL_RE = re.compile(r"\[full eval\]", re.IGNORECASE)
 MEMORY_TIERS = ("memory", "memory-full")
 DISPATCH_TIERS = ("smoke", "full", "backlog", *MEMORY_TIERS)
-DEFAULT_HARNESS = "gaiapy"
+DEFAULT_HARNESS = "gaiacpp"
+# Unlabelled baseline files predate native scoring. Never relabel historical results.
+LEGACY_BASELINE_HARNESS = "gaiapy"
 VALID_HARNESSES = ("gaiapy", "gaiacpp")
 #: Uploaded by a full sweep's aggregate job; verify-final looks for it.
 FULL_MARKER = "flagship-tier-full"
@@ -258,7 +260,7 @@ def check(
         )
     harness_baselines = doc.get("harness_baselines") or {}
     baseline_checks: list[tuple[str, str, str]] = [
-        (DEFAULT_HARNESS, model, rel) for model, rel in baselines.items()
+        (LEGACY_BASELINE_HARNESS, model, rel) for model, rel in baselines.items()
     ]
     for harness, model_map in harness_baselines.items():
         if harness not in VALID_HARNESSES:
@@ -284,7 +286,7 @@ def check(
                 f"baseline for {model} ({harness}) is {rel}, but its meta.json names "
                 f"{meta.get('model')!r}. A run would be compared with another model."
             )
-        meta_harness = meta.get("harness") or DEFAULT_HARNESS
+        meta_harness = meta.get("harness") or LEGACY_BASELINE_HARNESS
         if meta_harness != harness:
             problems.append(
                 f"baseline for {model} ({harness}) is {rel}, but its meta.json names "
@@ -447,7 +449,7 @@ def resolve_model(doc: dict, requested: str, harness: str = "") -> tuple[str, st
     harness_baselines = doc.get("harness_baselines") or {}
     if chosen_harness in harness_baselines:
         baselines = harness_baselines[chosen_harness] or {}
-    elif chosen_harness == DEFAULT_HARNESS:
+    elif chosen_harness == LEGACY_BASELINE_HARNESS:
         baselines = doc["baselines"]
     else:
         raise TierError(

@@ -207,11 +207,16 @@ sheets you need.
 Binding loopback is not access control, so GAIA's local HTTP services ask
 every caller for a secret, including callers on the same PC:
 
-- **Agent UI backend** — a per-install token in `~/.gaia/agent-ui-token` on
-  every `/api` and `/v1` route. See [Agent UI security](/sdk/sdks/agent-ui#security).
-- **Agent sidecars** — a per-launch bearer token the launcher writes to an
-  owner-only file and passes by path. A sidecar started without one refuses to
-  start unless `GAIA_SIDECAR_ALLOW_NO_TOKEN=1` is set, for local development only.
+- **Agent UI backend** — a per-install [token](/sdk/sdks/agent-ui#api-token)
+  from the GAIA folder or `GAIA_UI_TOKEN_FILE` on every `/api` and `/v1` route.
+  See [Agent UI security](/sdk/sdks/agent-ui#security).
+- **Native agent (`gaiacpp`)** — the launcher supplies a fresh bearer token in
+  an owner-only file. For a [manual launch](/guides/gaia#authenticating-your-requests),
+  supply `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN`. With
+  only `--host` and `--port` and neither variable set, you get a terminal chat
+  and no HTTP service.
+- **Python sidecars** that use GAIA's shared caller authentication refuse to
+  start without a token by default.
 
 ---
 
@@ -227,7 +232,7 @@ weaken GAIA unnoticed. Unset them unless you meant to:
 | `GAIA_AUTO_APPROVE_TOOLS` | Approves confirmation-gated tools with nobody asked (honored only from the real environment, never a `.env`) |
 | `GAIA_BROWSER_ALLOW_PRIVATE` | Lets the live browser open private and local addresses |
 | `GAIA_AUTONOMOUS_ALLOW_TUNNEL` | Runs goals and scheduled tasks while mobile access is on |
-| `GAIA_SIDECAR_ALLOW_NO_TOKEN` | Lets an agent sidecar start without its caller token |
+| `GAIA_SIDECAR_ALLOW_NO_TOKEN` | Relaxes the token requirement for Python sidecars that use GAIA's shared caller authentication. Both `gaiacpp` and the `gaia-agent --serve` launcher ignore this setting. |
 | `GAIA_WEB_ALLOWED_HOSTS` | Lets the web tools reach loopback for the hosts listed |
 | `GAIA_UI_ALLOWED_HOSTS`, `GAIA_UI_ALLOWED_ORIGINS` | Widen the Agent UI backend's host and origin checks |
 | `GAIA_MCP_ALLOWED_ORIGINS` | Widens the MCP bridge's origin check |

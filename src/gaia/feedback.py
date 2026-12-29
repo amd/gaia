@@ -240,9 +240,11 @@ def recent_logs(error: Optional[str] = None) -> str:
     from gaia.log_sources import find_file
 
     secrets = _known_secrets()
-    parts: List[str] = []
+    # Keep the reported error even when the newest log lines fill the attachment.
+    prefix = ""
     if error and error.strip():
-        parts.append(f"Error shown:\n{error.strip()}")
+        prefix = f"Error shown:\n{_redact_attachment(error.strip())}\n\n"
+    parts: List[str] = []
     for source in LOG_SOURCES:
         found = find_file(source, None)
         if found is None:
@@ -259,9 +261,13 @@ def recent_logs(error: Optional[str] = None) -> str:
             f"--- {source} log ({found.name}), last {len(read.lines)} lines\n{lines}"
         )
     text = _redact_attachment("\n\n".join(parts)).strip()
-    if len(text) > MAX_LOGS:
-        text = _TRIMMED_LOGS + text[-(MAX_LOGS - len(_TRIMMED_LOGS)) :]
-    return text
+    room = MAX_LOGS - len(prefix)
+    if len(text) > room:
+        keep = room - len(_TRIMMED_LOGS)
+        if keep <= 0:
+            return prefix[:MAX_LOGS].rstrip()
+        text = _TRIMMED_LOGS + text[-keep:]
+    return prefix + text
 
 
 def _cpu_name() -> Optional[str]:

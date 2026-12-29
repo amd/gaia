@@ -1,11 +1,42 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// Internal: the time limits of an MCP call. Not part of the public API.
+// Internal MCP limits. Not part of the public API.
 
 #pragma once
 
+#include <chrono>
+#include <cctype>
+#include <stdexcept>
+#include <string>
+
 namespace gaia::detail {
+
+inline constexpr size_t kMaxFunctionName = 64;
+inline constexpr size_t kMcpNameHead = kMaxFunctionName - 9;  // Room for the hash suffix.
+inline constexpr size_t kMcpPromptBytes = 8 * 1024;
+
+inline std::string normalizeMcpName(std::string name) {
+    for (char& c : name) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte >= 0x80 || (!std::isalnum(byte) && c != '_' && c != '-')) c = '_';
+    }
+    return name;
+}
+
+inline std::string mcpPrefix(const std::string& server) {
+    return normalizeMcpName("mcp_" + server + "_").substr(0, kMcpNameHead);
+}
+
+
+/// Keep the server diagnostic for MCP clients. GAIA's own helpers need the
+/// actual deadline without guessing from elapsed time or parsing that text.
+class StdioTimeout : public std::runtime_error {
+public:
+    StdioTimeout(std::chrono::milliseconds duration, const std::string& message)
+        : std::runtime_error(message), limit(duration) {}
+    const std::chrono::milliseconds limit;
+};
 
 /// The longest "timeout" (seconds) an MCP server's config may ask for; same cap as the
 /// Python client's MAX_SERVER_TIMEOUT_S.

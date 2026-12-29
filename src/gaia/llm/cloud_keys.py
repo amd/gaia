@@ -8,9 +8,9 @@ only. So a Fireworks key typed into one TUI worked until that Lemonade stopped,
 and every TUI started afterwards — or pointed at a freshly started embedded
 Lemonade — had to be given it again.
 
-This keeps a copy in the OS credential store (DPAPI / Keychain / SecretService,
-never a GAIA file) and replays it into any Lemonade that has the provider
-registered but no key. ``LEMONADE_<PROVIDER>_API_KEY`` in Lemonade's own
+This saves a copy in the encrypted vault and replays it into any Lemonade
+that has the provider registered but no key. The OS credential store protects
+the vault key. ``LEMONADE_<PROVIDER>_API_KEY`` in Lemonade's own
 environment still takes precedence, and is the remedy where no credential store
 exists.
 
@@ -41,6 +41,7 @@ from gaia.llm.local_only import (
 )
 from gaia.llm.providers.fireworks import API_KEY_SECRET_NAME
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -102,7 +103,7 @@ def env_var_for(provider: str) -> str:
 
 
 def remember_key(provider: str, key: str) -> None:
-    """Keep *key* in the OS credential store. Raises when it was not kept.
+    """Keep *key* in the encrypted vault. Raises when it was not kept.
 
     Read back after writing: keyring's null backend (headless Linux,
     ``PYTHON_KEYRING_BACKEND=null``) accepts a write and stores nothing, and
@@ -482,6 +483,7 @@ def _request(
             headers=headers,
             timeout=_TIMEOUT,
             allow_redirects=False,
+            proxies=proxies_for(url),
         )
     except requests.RequestException as e:
         raise CloudKeyError(

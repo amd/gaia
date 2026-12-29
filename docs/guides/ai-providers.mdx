@@ -165,15 +165,12 @@ window, so the context cache grows only with the other half: 24 KiB per token on
 the 20B (3.2 GB at 128K) and 36 KiB on the 120B (4.8 GB at 128K). The window
 grows with memory exactly as Qwen3.6's does, from 65,536 up to 131,072.
 
-**Reasoning effort.** gpt-oss always reasons; it takes a low, medium or high
-effort instead of an on/off switch. GAIA starts every request at medium, and
-the agent sets it for the rest of a request with its `set_reasoning_effort`
-tool: high for a hard plan or a calculation, low when the rest is routine. It
-sets it once rather than per step, because each change makes the model re-read
-the whole conversation. The next message starts at medium again. Set
-`GAIA_REASONING_EFFORT` to `low`, `medium` or `high` to change that starting
-point. Calls that need only a short, structured reply always use low: chat
-titles, memory upkeep, document summaries and `gaia llm`.
+**Reasoning effort.** gpt-oss always reasons. When starting `gaiacpp`,
+choose `low`, `medium` or `high` with the `--effort` option or the
+`GAIA_REASONING_EFFORT` environment variable. For example, use `--effort high`
+for a complex plan. The desktop app has no thinking level selector for
+gpt-oss. If you leave the level unset, the local server chooses. See
+[the native launch options](/cpp/gaia-agent#choosing-the-model-endpoint).
 
 ### Add a model from Hugging Face
 
@@ -188,11 +185,16 @@ model list. Paste its link and GAIA checks it before saving anything:
   Lemonade can't download them for you. GAIA checks without your Hugging Face
   token, so a private repo you can see still counts as private.
 - **GGUF weights** and a **chat model** — the repo needs GGUF files and a chat
-  template; a base model without one can't hold a conversation.
+  template; a base model without one can't hold a conversation. When Hugging Face's
+  summary of the repo leaves out the template, architecture or context length, GAIA
+  reads what is missing from the start of the `.gguf` file it would download. If only
+  the context length can't be found, you can still add the model, with a warning.
 - **Supported architecture** — the model's architecture must be in the llama.cpp
-  release your Lemonade runs. GAIA reads that release's own architecture table, so
+  release your Lemonade runs. GAIA checks that release's own architecture table, so
   a model that needs a newer llama.cpp is refused with the release it was checked
-  against. Update Lemonade, then add it again.
+  against. Update Lemonade, then add it again. The table for the Lemonade that
+  `gaia init` installs comes with GAIA; for any other version GAIA reads it from
+  GitHub once.
 - **Fits this PC** — the download plus working room must fit this PC's memory
   and free disk. GAIA picks a quantization that fits: a 4-bit one such as Q4_K_M
   first, else the largest that fits. Choose another from the list if you prefer.
@@ -432,6 +434,10 @@ Use `/provider` to reconnect or switch destinations, or `/model <id>` (flagship
 agent only) to select an already-discovered model. Successful switches preserve the current conversation
 and loaded skills. A failed switch keeps the previous model. If the agent restarts
 mid-session, the TUI reports any reversion to its launch model.
+
+If an online provider still lists a model but reports it missing during a
+reply, `/model` and `/provider` mark it **Unavailable** for this chat. You
+can still pick it. The warning clears when the model answers again.
 
 ### Your model is remembered
 

@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <string>
@@ -355,15 +356,29 @@ TEST(MCPCancelTest, StressCancelDuringACallLeavesNoServerRunning) {
     for (int i = 0; i < kRounds; ++i) {
         client.setCancelCheck(nullptr);
         ASSERT_TRUE(client.connect()) << "round " << i << ": " << client.lastError();
+        const auto pids = log.pids();
+        ASSERT_EQ(pids.size(), static_cast<size_t>(i + 1));
+        const long pid = pids.back();
+#ifdef _WIN32
+        // Hold the live server's handle across cancellation. By the end of
+        // 25 rounds Windows can have assigned its PID to an unrelated test.
+        std::unique_ptr<void, decltype(&CloseHandle)> server(
+            OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid)), CloseHandle);
+        ASSERT_NE(server.get(), nullptr) << pid;
+        ASSERT_EQ(WaitForSingleObject(server.get(), 0), WAIT_TIMEOUT) << pid;
+#endif
         client.setCancelCheck(cancelAfterMs(i % 5 * 20));
         const auto start = Clock::now();
         EXPECT_THROW(client.callTool("get_script", {{"script", kHang}}), MCPCancelledError) << "round " << i;
         EXPECT_LT(secondsSince(start), 3.0) << "round " << i;
         EXPECT_FALSE(client.isConnected()) << "round " << i;
+#ifdef _WIN32
+        EXPECT_EQ(WaitForSingleObject(server.get(), 0), WAIT_OBJECT_0) << pid;
+#else
+        EXPECT_FALSE(processAlive(pid)) << pid;
+#endif
     }
-    const auto pids = log.pids();
-    EXPECT_EQ(pids.size(), static_cast<size_t>(kRounds));
-    for (long pid : pids) EXPECT_FALSE(processAlive(pid)) << pid;
+    EXPECT_EQ(log.pids().size(), static_cast<size_t>(kRounds));
 }
 
 // ---- A hostile stdio server ----
@@ -632,6 +647,37 @@ TEST(MCPAgentLivenessTest, APausedServerStopsKeepsItsToolsAndStartsAgainOnTheNex
     ASSERT_EQ(log.pids().size(), 2u);
     EXPECT_TRUE(processAlive(log.pids().back()));
     EXPECT_EQ(agent.pauseMcpServers().size(), 1u) << "it can be paused again";
+}
+
+TEST(MCPAgentLivenessTest, AnIdleChatStopsALateServerEvenBeforeItsNextTurn) {
+    ServerLog log("agent-paused-starting");
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    McpTestAgent agent(cfg);
+    agent.initForTest();
+    const auto hold = log.path() + ".hold";
+    std::ofstream(hold) << "wait";
+    auto config = hostileConfig(log);
+    config["args"].push_back(hold);
+    ASSERT_TRUE(agent.startMcpServers({{"h", config}}, std::chrono::milliseconds(0)).empty());
+    ASSERT_TRUE(testsupport::waitUntil([&] { return !log.pids().empty(); }, "the local connector to start"));
+    ASSERT_EQ(agent.pendingMcpServers(), std::vector<std::string>{"h"});
+    fs::remove(hold);
+    ASSERT_TRUE(testsupport::waitUntil([&] { return !agent.pauseMcpServers().empty(); },
+                                        "the idle agent to stop the late server"));
+    ASSERT_EQ(log.pids().size(), 1u);
+    ASSERT_TRUE(testsupport::waitUntil([&] { return processExited(log.pids().front()); }, "late server to exit"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_h_get_script"));
+    agent.processQuery("hello");
+    ASSERT_TRUE(agent.tools().hasTool("mcp_h_get_script"));
+    EXPECT_EQ(log.pids().size(), 1u);
+    const auto r = agent.toolRegistry().executeTool("mcp_h_get_script", {{"x", 7}});
+    EXPECT_TRUE(contains(r.dump(), "echo")) << r.dump();
+    EXPECT_EQ(log.pids().size(), 2u);
 }
 
 TEST(MCPAgentLivenessTest, StopEndsTheWaitForAPausedServerToStart) {
@@ -1020,7 +1066,8 @@ TEST(MCPProgressTest, ProgressCannotKeepAStdioCallAliveForever) {
     try {
         transport.sendRequest("tools/call", call(forever));
         FAIL() << "a call that only ever reports progress must still end";
-    } catch (const std::runtime_error& e) {
+    } catch (const detail::StdioTimeout& e) {
+        EXPECT_EQ(e.limit, std::chrono::milliseconds(700));
         EXPECT_TRUE(contains(e.what(), "0.7s limit on one call")) << e.what();
     }
     EXPECT_LT(secondsSince(start), 5.0) << "the 100 reports would take 10 s";

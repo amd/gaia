@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	upstream "github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/third_party/textarea"
 )
 
 func numberedWords(n int) string {
@@ -74,6 +76,28 @@ func TestTypingStaysQuickAfterALongPaste(t *testing.T) {
 	}
 	if best > 30*time.Millisecond*raceSlowdown {
 		t.Errorf("one keystroke took %s with a long message in the composer", best)
+	}
+}
+
+func TestComposerWrapPreservesCursorPositions(t *testing.T) {
+	got, want := textarea.New(), upstream.New()
+	for _, width := range []int{12, 20, 40} {
+		got.SetWidth(width)
+		want.SetWidth(width)
+		for _, line := range []string{
+			"", " a  b c d   ", strings.Repeat("x", 85), "a b\t c\u2003d",
+			"日本語 and English", "emoji 🧑‍💻 and e\u0301", "text before " + strings.Repeat("字", 25),
+		} {
+			got.SetValue(line)
+			want.SetValue(line)
+			for i := 0; i <= len([]rune(line)); i++ {
+				got.SetCursor(i)
+				want.SetCursor(i)
+				if g, w := upstream.LineInfo(got.LineInfo()), want.LineInfo(); g != w {
+					t.Fatalf("%q at width %d, cursor %d: got %+v, want %+v", line, width, i, g, w)
+				}
+			}
+		}
 	}
 }
 

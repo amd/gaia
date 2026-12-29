@@ -189,6 +189,7 @@ OS_MODULE_PREFIXES = PLATFORM_MODULE_PREFIXES + (
     "gaia.agents.tools.workspace_paths",
     "gaia.agents.base.credential_reads",
     "gaia.agents.base.workspace_sandbox",
+    "gaia.browser.dev_servers",
     "gaia.connectors",
     "gaia.mcp.client.transports.stdio",
     "gaia.mcp.ports",

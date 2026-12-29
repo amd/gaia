@@ -6,6 +6,7 @@ import type { StartCard } from '../types';
 import { bracketParts } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { cardPrompt, cardText } from './startCardText';
+import { StarterPrint } from './StarterPrint';
 
 export { cardPrompt, cardText };
 import './StartCards.css';
@@ -41,6 +42,7 @@ export function StartCards({ cards, onPick, disabled }: StartCardsProps) {
                             disabled={disabled}
                             title={card.needs_input ? `${prompt.trimEnd()}…` : prompt}
                         >
+                            <StarterPrint topic={card.skill} />
                             <span className="start-card-title">
                                 {title}
                                 <ArrowUpRight size={13} aria-hidden="true" />

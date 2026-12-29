@@ -630,7 +630,8 @@ def test_401_with_a_stale_gaia_copy_asks_for_a_current_key(
     monkeypatch.setattr(gateway_env, "read_stored_token", lambda: "stored-copy-tok")
     lemonade = _lemonade_reports(monkeypatch, runtime_key_set=True)
     message = _rejected(fake_sdk, _gateway_client())
-    assert "stored in the OS credential store" in message
+    assert "encrypted vault" in message
+    assert "OS credential store" in message
     assert "GAIA's has gone stale" in message
     assert TUI_GATEWAY_KEY_HINT in message
     assert "stored-copy-tok" not in message
@@ -719,6 +720,7 @@ def test_gateway_test_exercises_the_anthropic_route_for_claude(fake_sdk, capsys)
     assert "Anthropic route" in out
     assert "pong" in out
     assert "from cache" in out
+    assert 'gaia -p "Say hello" --model amd.Claude-Opus-5-5' in out
 
 
 def test_gateway_test_reports_a_claude_failure_and_exits(fake_sdk, capsys):

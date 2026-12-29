@@ -7,7 +7,6 @@ import { ImageSettings } from '../ImageSettings';
 import { ApiError, downloadModel, getSetupPlan } from '../../../services/api';
 import { QWEN_READS, plan } from '../../setup/__tests__/fixtures';
 import * as api from '../../../services/imageApi';
-import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { useModelStore } from '../../../stores/modelStore';
 
@@ -44,7 +43,6 @@ const text = (el: Element) => (el.textContent ?? '').replace(/[⁦⁩]/g, '');
 
 beforeEach(() => {
     vi.clearAllMocks();
-    useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ settingsSection: null });
     mockedApi.getImageSettings.mockResolvedValue(SETTINGS);
     mockedApi.updateImageSettings.mockImplementation(async (change) => ({ ...SETTINGS, ...change }));
@@ -126,7 +124,6 @@ describe('ImageSettings', () => {
 
     it('loads image settings and keeps the image reader on Fast and light (gaiacpp)', async () => {
         vi.mocked(getSetupPlan).mockResolvedValueOnce(plan([{ ...QWEN_READS, planned: true, downloaded: true }]));
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<ImageSettings />);
         expect(await screen.findByLabelText('Model')).toBeTruthy();
         expect(await screen.findByLabelText('Reading images')).toBeInTheDocument();
@@ -157,6 +154,23 @@ describe('ImageSettings', () => {
         render(<ImageSettings />);
         expect((await screen.findByRole('alert')).textContent).toBe("The download didn't finish: disk full");
         expect(screen.getByRole('button', { name: 'Download again' })).toBeTruthy();
+    });
+
+    it.each([false, true])('waits for low disk confirmation on the image model (accept %s)', async (accept) => {
+        mockedApi.getImageSettings.mockResolvedValue({ ...SETTINGS, model: 'SDXL-Turbo' });
+        vi.mocked(downloadModel).mockRejectedValueOnce(new ApiError('x', 409, 'x', null, [], {
+            code: 'low_disk', acknowledge: 'acknowledge_low_disk', message: 'server text',
+            need_gb: 6.5, free_gb: 8, free_up_gb: 8.5, reserve_gb: 10, path: 'D:/hub',
+        })).mockResolvedValue({ status: 'downloading', model: 'SDXL-Turbo' });
+        render(<ImageSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Download now' }));
+        const dialog = await screen.findByRole('alertdialog');
+        expect(dialog).toHaveTextContent('1.5 GB free on D:');
+        expect(downloadModel).toHaveBeenCalledExactlyOnceWith('SDXL-Turbo');
+        fireEvent.click(within(dialog).getByRole('button', { name: accept ? 'Download anyway' : 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        if (accept) expect(downloadModel).toHaveBeenLastCalledWith('SDXL-Turbo', false, false, true);
+        else expect(downloadModel).toHaveBeenCalledTimes(1);
     });
 
     it('says why a download could not start', async () => {

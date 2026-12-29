@@ -56,6 +56,7 @@ function makeHost(url = PAGE) {
   host.openTab(url);
   const tab = host.tabs.get(host.activeTabId);
   const wc = tab.view.webContents;
+  wc.mainFrame.url = url;
   wc.mainFrame.executeJavaScript.mockImplementation((code) => Promise.resolve(code.includes("el.disabled") ? POINT : true));
   return { host, tab, wc, cdp: cdps[0] };
 }
@@ -139,6 +140,7 @@ describe("the agent and page boxes", () => {
     const reply = await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
     expect(Date.now() - started).toBeLessThan(2000);
     expect(reply.dialog).toEqual({ type: "confirm", message: "Delete account? This cannot be undone.", defaultText: "", url: PAGE, openedBy: "agent" });
+    expect(host.releaseDialogs("chat-1")).toEqual({ dismissed: 1 });
   });
 
   test("the rest of an action never lands after its box is answered", async () => {
@@ -271,8 +273,10 @@ describe('"leave this page?"', () => {
   test("staying keeps the page and asks again next time", async () => {
     const { host, tab, wc } = makeHost("http://127.0.0.1:5000/unsaved.html");
     host.navigate(tab.state.id, "http://127.0.0.1:5000/second.html");
+    expect(tab.state.url).toBe("http://127.0.0.1:5000/second.html");
     leaveAsked(wc);
     expect(tab.state.dialog).toMatchObject({ type: "beforeunload", openedBy: "page" });
+    expect(tab.state.url).toBe("http://127.0.0.1:5000/unsaved.html");
     const loads = wc.loadURL.mock.calls.length;
     host.userAnswerDialog(tab.state.id, false, null);
     expect(wc.loadURL.mock.calls.length).toBe(loads);

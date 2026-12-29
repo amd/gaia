@@ -25,11 +25,13 @@ The pack lives in the hub's skills lane,
 [`hub/skills/`](https://github.com/amd/gaia/tree/main/hub/skills) — one directory
 per skill, alongside `hub/agents/` and `hub/components/`.
 
-**GAIA already includes them.** The `gaia` agent ships with all of these skills
-built in, plus `document-extract`, `gaia-voice` and `gaia-harness-engineering`,
-so there is nothing to install to use them. The built-in copy wins over one in
-`~/.gaia/skills/`. The rest of this page is for reading them, forking them, and
-installing skills the hub offers that GAIA does not ship.
+**GAIA already includes the starter pack.** The built-in copy of each skill
+takes precedence over one in `~/.gaia/skills/`. The native engine (`gaiacpp`)
+also uses the `gaia-voice` instructions.
+
+For a [document inventory](/guides/document-extraction), ask GAIA to read
+the whole file and list every occurrence with a short quote. The Python
+client (`gaiapy`) uses the same engine and starter skills as the apps.
 
 ## Find and install skills from the hub
 
@@ -89,7 +91,7 @@ GAIA reads every skill in it. For [pstack](https://github.com/michael-denyer/pst
 a popular MIT-licensed set of engineering workflows, the Skills panel has a one-click
 **Get pstack** button, and `pstack` works anywhere a link does.
 
-- **Agent UI** — click **Skills** in the sidebar, paste the link (or click **Get
+- **Agent UI** — click **More tools → Skills** in the sidebar, paste the link (or click **Get
   pstack**), then pick the skills you want and click **Add**.
 - **Terminal UI** — `/skills add <link>` lists what the link holds; `/skills add
   <link> confirm` adds it.
@@ -131,27 +133,21 @@ In chat, ask the agent to use a skill by name. From code, load it with
 ```python
 from gaiapy import GaiaAgent, GaiaAgentConfig
 
-agent = GaiaAgent(GaiaAgentConfig())
-agent.load_skill("research-report")     # body joins the prompt
-
-print(agent.process_query("What's the current state of NPU support in llama.cpp?"))
+with GaiaAgent(GaiaAgentConfig()) as agent:
+    agent.load_skill("research-report")
+    result = agent.process_query("What's the current state of NPU support in llama.cpp?")
+    print(result["result"])
+    agent.unload_skill("research-report")
 ```
 
-`load_skill` resolves the name across the discovery roots, validates the
-manifest, registers any tools the skill provides under `<skill-name>/<tool>`,
-bridges its permissions to connector requirements, and injects the procedure
-into the session context at the start of the first user message. `unload_skill(name)` reverses all of it.
+The native agent looks up an installed skill and updates the session prompt.
+A disabled or unknown skill raises an error. Unloading a skill removes it from
+the prompt. Skills required by the current role stay loaded.
 
-On most agents a loaded body then renders in the prompt on every turn. The
-flagship `gaia` agent is the exception: it selects per turn which loaded
-bodies are relevant, and collapses the rest to a one-line menu entry — see
-[the skill spec](/spec/agent-skills) for the mechanics.
-
-`GaiaAgent` is the agent to target for this pack: its default config turns on
-the web, RAG, scratchpad, memory, file, and shell tools these skills consume. A
-skill loaded into a narrower agent, or into a `ChatAgent` with `enable_browser`
-and `enable_scratchpad` left at their default of off, still loads, but any tool
-it names that the agent lacks is logged as unavailable.
+To see which tools the session has enabled, call `agent.get_tools_info()` between
+turns. Loading a skill doesn't override the settings in
+`GaiaAgentConfig`. The older `gaiapy.chat_agent.ChatAgent` name refers to
+the same `GaiaAgent` class.
 
 ## The skills
 
@@ -216,10 +212,14 @@ check. It pairs with `office-docs` and `slide-decks`, which write the file.
     subfolder, or pass one data file as `folder`, for the full detail.
   - `series_from_workbook(file_path, labels)`: named series matched by label,
     values exactly as stored, each cited to its cell, with units, footnote
-    flags and a provenance line. The default is `periods="last 12"`;
-    `periods_available` says how many periods the file has. It reads wide
-    tables (periods across, including a year over its quarters) and long ones
-    (periods down). It never guesses:
+    flags and a provenance line. The default `periods="last 12"` selects the
+    last 12 periods with data. `periods_available` gives the total count.
+    A formula with no saved result leaves a gap in the series. Check `notes`
+    for the affected cells. Gaps can extend the chart beyond 12 periods.
+    Use `periods="2025Q1, 2025"` to read a quarter and the annual total
+    together. Make separate charts for quarters and years.
+    The tool reads wide tables (periods across, including a year over its
+    quarters) and long ones (periods down). It never guesses:
     - two close labels come back as ambiguous, a missing one with its nearest
       labels;
     - one period over several columns (2024 Actual and 2024 Budget) comes back
@@ -264,7 +264,11 @@ saved in the working folder.
 
 A chart or table takes its values in the call (`rows`: a header row, then one
 row per label) or from a .csv or .xlsx file (`data_path` with `range` and
-`sheet`), so no other tool is needed to get a series. Pass
+`sheet`), so no other tool is needed to get a series. If a formula has no saved
+result, a table shows the formula marked `(not calculated)`. A warning counts the
+affected cells on that slide. A chart needs the result, so its warning names the
+first affected cell. Recalculate and save the workbook in Excel, choose a
+`range` that excludes those cells, or provide the values in `rows`. Pass
 `expect={"min_charts": 4}` when the request asks for charts or tables: a deck
 with fewer fails its check, and the issue gives the call that adds one. Without
 `expect`, a text slide that is plainly numbers is a warning with the call that
@@ -285,6 +289,10 @@ slide it replaced and replaces a cover with a content slide only with
   `list_blueprints`, `outline_from_blueprint`, `deck_outline_from_markdown`,
   `update_deck_prefs`, and `export_slide_image` (a slide as a PNG, or a JPEG
   if you ask, drawn from the real slide; needs LibreOffice).
+- **Asks** — a new deck in the chat's folder is approved like any file edit, and a
+  scheduled run saves it with nobody there.
+  Changing a deck GAIA didn't make in this chat asks each time. Saving
+  preferences asks once, with **Always allow** for the rest of the chat.
 - **Configure** — nothing. Saved preferences (theme, brand colours, density,
   notes, template) apply automatically; pairs with `report-from-sources`.
 
@@ -419,11 +427,10 @@ duplicates, ranks by severity × reach, and posts the reply once you approve it.
   an "always" scoped to that one command class for the session. Commands that
   print a credential (`gh auth token`) or run arbitrary code (`gh alias`,
   `gh extension`) are never pre-approved: each shows its exact text and runs only
-  on a one-time yes, with no "always". `gh api -X POST` is an unbounded write:
-  Full-featured (`gaiapy`) asks for the same one-time yes, and Fast and light
-  (`gaiacpp`) refuses it while this skill is loaded. Routine calls the skill
-  doesn't grant, such as `gh pr checkout`, ask too: once each time on
-  Full-featured, with an "always" on Fast and light. Anything that ends or deletes
+  on a one-time yes, with no "always". The skill blocks unbounded writes such
+  as `gh api -X POST`. For routine commands outside the skill's grants, such as
+  `gh pr checkout`, you can approve once or choose "always" for the session.
+  Anything that ends or deletes
   someone else's work (`gh issue close`, `gh pr close`, `gh pr merge`,
   `gh repo delete`, `gh api -X DELETE`) is refused outright while this skill is
   loaded, with no prompt. GAIA tells you so and gives you the command to run
@@ -492,7 +499,8 @@ account, through the mailbox the flagship's reading tools use.
 
 - **Demonstrates** — a tool-providing skill built on an agent's own mixin: its
   tools reach the agent's mailbox connection while they run, and its manifest
-  marks every send, draft edit and draft deletion `requires_confirmation: true`.
+  marks every send and every draft it saves, changes or deletes
+  `requires_confirmation: true`.
   The prompt shows the sending account and the exact message. Full access
   doesn't skip a send, and a run with nobody to ask refuses it.
 - **Provides** — `send-email/list_drafts`, `send-email/create_draft`,
@@ -536,9 +544,11 @@ generation is slow enough that you only get a couple of attempts.
   session history rather than regenerating from scratch.
 - **Consumes** — `generate_image`, `list_sd_models`, `get_generation_history`.
 - **Configure** — a house style clause, if you always want the same look.
-- **Note** — these tools are only registered on the flagship `gaia` agent, which
-  turns `enable_sd_tools` on. Generating evicts the chat model to make room for
-  the SD model, so the next reply reloads it; `ChatAgent` keeps the flag off.
+- **Note** — Generating an image can unload the chat model. The next reply
+  may have to wait for it to reload. In Python, `enable_sd_tools` defaults to
+  `True`, but [compact models](/guides/gaia#smaller-models) withhold all three
+  tools unless you set `image_model` for the session. To disable them, use
+  `GaiaAgentConfig(enable_sd_tools=False)`.
 
 ### coding
 
@@ -650,11 +660,14 @@ reference of its own.
   folder that is deleted when the check ends. That is what the
   `program:run:soffice` and `scratch:write` permissions declare.
 
-  Without LibreOffice the same checks run on the formulas as written. Nothing
-  is computed, so a finding that depends on a value (a division by an empty
-  cell, arithmetic on text) is a warning, not an error. The result has no
-  computed values. Its `next` field tells the agent to compute the figures it
-  reports with pandas and to say the formulas were not recalculated.
+  If LibreOffice cannot recalculate the workbook, GAIA checks the formulas
+  as written and flags any saved Excel errors. A possible problem that
+  depends on a formula result appears as a warning. GAIA withholds saved totals,
+  which can be out of date. A new budget can even store a temporary zero
+  for every line. The `next` field tells the agent to use the original
+  inputs, such as quantity and price, to calculate the figures with pandas.
+  The agent should say which figures it verified and explain that it could
+  not recalculate the workbook itself.
 
   The tool refuses a workbook over 50 MB or 500,000 cells and says to check a
   smaller summary workbook.

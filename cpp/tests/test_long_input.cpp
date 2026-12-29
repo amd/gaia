@@ -7,7 +7,6 @@
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -16,7 +15,6 @@
 #include <sstream>
 #include <string>
 #include <thread>
-#include <vector>
 
 #include <httplib.h>
 
@@ -28,6 +26,7 @@
 #include "gaia/agent.h"
 #include "gaia/api_server.h"
 #include "gaia/process.h"
+#include "gaia/shell_guard.h"
 #include "gaia/types.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
@@ -168,6 +167,23 @@ TEST(LongInput, ScriptChecksReadALongCommandInOnePass) {
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python -c \"import os; for " + words + "\""), "");
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python" + std::string(bytes, ' ') + "-c 'print(1)'"), "");
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("echo python" + std::string(bytes, '3')), "");
+}
+
+TEST(LongInput, APowerShellScriptIsReadInOnePass) {
+    const size_t bytes = 1 << 16;
+    for (const std::string unit : {"$x ", "$(", "$((", "`n", "`", "$? ", "$1 ", "\\", "powershell ", "powershell -ep ",
+                                   "(", "'", "<<E ", "pwsh -c \"$(", "$(a;", "\"$(\" "}) {
+        const std::string many = repeated(unit, bytes);
+        for (const std::string& text : {"powershell -c \"" + many + "\"", many + "; powershell -c \"$_\"",
+                                        "powershell -Command - <<EOF\n" + many + "\nEOF\n"}) {
+            const auto start = Clock::now();
+            const std::string runs = gaia::GaiaAgent::keepScriptDollars(text, many);
+            EXPECT_LT(secondsSince(start), 1.0) << unit << " in " << text.substr(0, 30);
+            const auto judging = Clock::now();
+            gaia::judgeShellCommand(runs, "", {}, nullptr);
+            EXPECT_LT(secondsSince(judging), 2.0) << unit << " in " << text.substr(0, 30);
+        }
+    }
 }
 
 TEST(LongInput, ScriptDollarsTheShellSetsAreLeftAlone) {
@@ -450,12 +466,16 @@ TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
     ASSERT_TRUE(serve.terminate());
     EXPECT_TRUE(serve.waitExit(5000)) << "serve ignored SIGTERM";
     std::ifstream log(steps);
-    std::vector<std::string> kinds;
-    for (std::string line; std::getline(log, line);) kinds.push_back(json::parse(line).value("kind", ""));
-    // 200 KB of text is far past the mock's 16K window, so the log says so before the call.
-    ASSERT_FALSE(kinds.empty()) << "serve wrote no step log";
-    EXPECT_EQ(kinds.front(), "context_over_cap");
-    EXPECT_NE(std::find(kinds.begin(), kinds.end(), "llm"), kinds.end());
+    std::string step;
+    ASSERT_TRUE(static_cast<bool>(std::getline(log, step))) << "serve wrote no step log";
+    // The deliberately oversized turn must record the warning before the
+    // server sends it. The mock accepts it, so the call must still be logged.
+    const auto warning = json::parse(step);
+    EXPECT_EQ(warning["kind"], "context_over_cap") << step;
+    EXPECT_EQ(warning["step"], 1);
+    EXPECT_GT(warning.at("request_tokens_est").get<long>(), warning.at("room").get<long>());
+    ASSERT_TRUE(static_cast<bool>(std::getline(log, step))) << "serve omitted the call after the warning";
+    EXPECT_EQ(json::parse(step)["kind"], "llm") << step;
 }
 #endif
 

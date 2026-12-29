@@ -8,6 +8,7 @@
  */
 
 import type { SetupCatalogEntry, SetupOverall, SetupPlan, SetupRunStatus } from '../../types';
+import { diskShort, type DiskShort } from './diskSpace';
 
 export interface Selection {
     /** Models the user wants on this PC. */
@@ -37,6 +38,13 @@ export const isVisionChoice = (e: SetupCatalogEntry, experimental = false) =>
     && (isVision(e) || (!!e.downloaded && (e.reads_images || (experimental && !!e.vision_label))));
 export const isEmbedding = (e: SetupCatalogEntry) => e.roles.includes('embedding');
 export const isNpu = (e: SetupCatalogEntry) => e.recipe === 'flm';
+/** The NPU has its own pool. For other devices, reserve room for the user's apps. */
+export const modelBudget = (e: SetupCatalogEntry, plan: SetupPlan) =>
+    isNpu(e) || e.capacity_gb == null || plan.capacity_gb == null ? e.capacity_gb : Math.min(plan.capacity_gb, e.capacity_gb);
+
+export const withModelBudget = (e: SetupCatalogEntry, plan: SetupPlan): SetupCatalogEntry =>
+    ({ ...e, capacity_gb: modelBudget(e, plan) });
+
 /** No second model loads beside an NPU chat model, so it reads images itself or none do. */
 export const visionOffOnNpu = (chat: SetupCatalogEntry | undefined) => !!chat && isNpu(chat) && !chat.reads_images;
 /** Nothing on this PC can run it, whatever its size: not a choice to confirm. */
@@ -266,23 +274,19 @@ export function totals(plan: SetupPlan, sel: Selection, agentGb = 0): Totals {
     };
 }
 
-export interface Shortfall {
-    needGb: number;
-    freeGb: number;
-    /** How much to free for the whole selection to fit. */
-    freeUpGb: number;
-    /** The largest pending model whose skip alone makes it fit, else null. */
+export interface Shortfall extends DiskShort {
+    /** The largest pending model whose skip alone clears it, else null. */
     drop: SetupCatalogEntry | null;
 }
 
-/** The disk shortfall of the selection, as the backend's `disk_shortfall` words it; null when it fits or is unknown. */
+/** The backend's `disk_shortfall` for the selection; null when it leaves the reserve or is unknown. */
 export function shortfall(plan: SetupPlan, sel: Selection): Shortfall | null {
     // The model drive only: an agent goes to GAIA's own folder.
     const { downloadGb, freeGb } = totals(plan, sel);
-    if (downloadGb == null || freeGb == null || downloadGb <= freeGb) return null;
-    const freeUpGb = round1(downloadGb - freeGb);
-    const drop = pendingDownloads(catalogOf(plan), sel).find((e) => e.size_gb != null && downloadGb - e.size_gb <= freeGb) ?? null;
-    return { needGb: downloadGb, freeGb, freeUpGb, drop };
+    const short = diskShort(downloadGb, freeGb, plan.disk?.reserve_gb ?? 0);
+    if (!short) return null;
+    const drop = pendingDownloads(catalogOf(plan), sel).find((e) => (e.size_gb ?? 0) >= short.freeUpGb) ?? null;
+    return { ...short, drop };
 }
 
 /** Ticked models (and the default chat model) that may not fit this PC's memory,
@@ -290,6 +294,13 @@ export function shortfall(plan: SetupPlan, sel: Selection): Shortfall | null {
 export function tooBig(catalog: SetupCatalogEntry[], sel: Selection): SetupCatalogEntry[] {
     return catalog.filter((e) => (e.fits === false && (sel.ticked.has(e.id) || e.id === sel.defaultChat))
         || (e.fits === true && !!e.tight && e.id === sel.defaultChat));
+}
+
+/** An installed model only needs confirmation when it will be the chat default. */
+export function fitWarnings(plan: SetupPlan, sel: Selection): SetupCatalogEntry[] {
+    return tooBig(catalogOf(plan), sel)
+        .filter((e) => !e.downloaded || e.id === sel.defaultChat)
+        .map((e) => withModelBudget(e, plan));
 }
 
 /** Every model in *asks* fits, so the question is about room for other apps. */
@@ -324,6 +335,12 @@ export function skipChanges(plan: SetupPlan, sel: Selection): Array<{ id: string
         if (want && e.skipped) changes.push({ id: e.id, skipped: false });
     }
     return changes;
+}
+
+/** Search can share memory with chat. Preview its proposed download before saving either choice. */
+export function searchChange(plan: SetupPlan, sel: Selection) {
+    const catalog = catalogOf(plan);
+    return skipChanges(plan, sel).find((c) => catalog.some((e) => e.id === c.id && isEmbedding(e)));
 }
 
 /** Ticked models setup doesn't plan and that aren't on disk: pulled beside the plan's. */

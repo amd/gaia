@@ -78,7 +78,8 @@ export function FeedbackDialog() {
     const [sending, setSending] = useState(false);
     const [sentId, setSentId] = useState<number | null>(null);
     const [failure, setFailure] = useState<Failure | null>(null);
-    const [look, setLook] = useState(false);
+    /** A second Send confirms only the preview we asked the user to review. */
+    const [review, setReview] = useState<FeedbackPreview | 'expired' | null>(null);
     /** A send that ended after the dialog was closed. */
     const [late, setLate] = useState<'sent' | 'failed' | null>(null);
     const [preview, setPreview] = useState<{ key: string; data: FeedbackPreview } | null>(null);
@@ -118,8 +119,9 @@ export function FeedbackDialog() {
         }
         setSentId(null);
         setLate(null);
-        setLook(false);
     }, [open]);
+
+    useEffect(() => { setReview(null); }, [open, requestKey]);
 
     useEffect(() => {
         if (!open) return;
@@ -160,7 +162,7 @@ export function FeedbackDialog() {
         inFlight.current = true;
         setSending(true);
         setFailure(null);
-        setLook(false);
+        setReview(null);
         try {
             let data = current && shown?.token ? shown : null;
             if (!data) {
@@ -170,9 +172,15 @@ export function FeedbackDialog() {
                 if (!data.token || data.blocked || masked || newDetails) {
                     // Never send what wasn't on screen.
                     setPreview({ key: requestKey, data });
-                    setLook(!data.blocked);
+                    if (!data.blocked) setReview(data);
                     return;
                 }
+            } else if (data.payload.message !== trimmed && (
+                !review || review === 'expired' || JSON.stringify(review.payload) !== JSON.stringify(data.payload)
+            )) {
+                // The automatic preview may have finished before the first Send.
+                setReview(data);
+                return;
             }
             // A snapshot can be sent once.
             setPreview({ key: requestKey, data: { ...data, token: null } });
@@ -184,7 +192,7 @@ export function FeedbackDialog() {
             const status = err instanceof ApiError ? err.httpStatus ?? 0 : 0;
             setRefresh((n) => n + 1);
             // 409: a privacy setting changed meanwhile; the fresh preview says which. 410: the snapshot expired.
-            if (status === 410) setLook(true);
+            if (status === 410) setReview('expired');
             if (status === 410 || status === 409) return;
             const known = SEND_FAILURES[status];
             setFailure({ status, text: known ? t(known, { email: HELP_EMAIL }) : t('feedback.failed', { error: errorText(err) }) });
@@ -210,7 +218,10 @@ export function FeedbackDialog() {
         if (!late) return null;
         return createPortal(
             <div className="toast toast-dismissible" role={late === 'failed' ? 'alert' : 'status'}>
-                <span>{t(late === 'failed' ? 'feedback.late.failed' : 'feedback.sent')}</span>
+                <span>
+                    {t(late === 'failed' ? 'feedback.late.failed' : 'feedback.sent')}
+                    {late === 'sent' && sentId != null && <> {t('feedback.sentRef')} <bdi dir="ltr">#{sentId}</bdi></>}
+                </span>
                 {late === 'failed' && (
                     <button type="button" className="feedback-link" onClick={() => useFeedbackStore.setState({ open: true })}>{t('feedback.late.open')}</button>
                 )}
@@ -248,6 +259,8 @@ export function FeedbackDialog() {
     }
 
     const payload = shown?.payload;
+    // A failed report may be pasted into a public issue. Copy only the current preview.
+    const copyMessage = current && typeof payload?.message === 'string' ? payload.message : '';
     const detailText = (field: FeedbackDetail, value: string) =>
         field === 'app_version' ? `GAIA ${value}` : field === 'surface' ? t.bare(value === 'desktop' ? 'feedback.surface.desktop' : 'feedback.surface.browser') : value;
     // Shown while it is what would go: a masked message, then each attachment word for word.
@@ -353,13 +366,13 @@ export function FeedbackDialog() {
                         )}
                     </div>
                 )}
-                {look && !blocked && <p className="feedback-problem" role="status">{t('feedback.look')}</p>}
+                {review && !blocked && <p className="feedback-problem" role="status">{t('feedback.look')}</p>}
                 {failure && (
                     <div className="feedback-problem is-error" role="alert">
                         <p>{failure.text}</p>
                         {trimmed && (
                             <span className="feedback-ways">
-                                <button type="button" className="feedback-link" onClick={() => copy(draft.message)}>
+                                <button type="button" className="feedback-link" disabled={!copyMessage} onClick={() => copy(copyMessage)}>
                                     {t(copied === 'copied' ? 'feedback.copied' : copied === 'failed' ? 'feedback.copyFailed' : 'feedback.copy')}
                                 </button>
                                 {USE_GITHUB.has(failure.status) && (

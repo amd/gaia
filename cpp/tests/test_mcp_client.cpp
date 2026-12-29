@@ -79,6 +79,10 @@ TEST(MCPClientTest, MCPToolSchemaToToolInfo) {
     }
     EXPECT_TRUE(foundCommand);
     EXPECT_TRUE(foundTimeout);
+
+    // "Always" for a connector tool is this chat's, keyed by the server and the tool.
+    EXPECT_EQ(mcpGrantKey(info), "mcp:windows:Shell");
+    EXPECT_EQ(standingGrantKey(info, json::object()), "mcp:windows:Shell");
 }
 
 TEST(MCPToolSchemaTest, AnyServerNameForAToolBecomesOneModelsAccept) {
@@ -744,6 +748,87 @@ std::vector<MCPToolSchema> listToolsFrom(const json& toolsArray) {
 
 } // namespace
 
+TEST(MCPConfirmationTest, BadToolEntriesDoNotHideTheUsableTools) {
+    const json items = json::array({
+        {{"name", nullptr}}, nullptr, {{"name", ""}},
+        {{"name", "bad_docs"}, {"description", nullptr}},
+        {{"name", "bad_args"}, {"inputSchema", {{"properties", 3}}}},
+        {{"name", "list_notes"}, {"description", "Show notes."}},
+    });
+    const json reply = {{"result", {{"tools", items}}}};
+    MCPClient client("notes", std::make_unique<FakeToolsListTransport>(reply));
+    const auto tools = client.listTools();
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_EQ(tools.front().name, "list_notes");
+    EXPECT_TRUE(tools.front().requiresConfirmation());
+    const auto& warnings = client.toolWarnings();
+    ASSERT_EQ(warnings.size(), 5u);
+    EXPECT_NE(warnings[0].message.find("entry 1"), std::string::npos);
+    EXPECT_EQ(warnings[0].key, "chat.mcpMissingToolName");
+    EXPECT_EQ(warnings[0].params["index"], "1");
+    EXPECT_EQ(warnings[3].key, "chat.mcpBadToolDescription");
+    EXPECT_EQ(warnings[3].params["tool"], "bad_docs");
+    EXPECT_EQ(warnings[4].key, "chat.mcpBadToolSchema");
+    EXPECT_EQ(warnings[4].params["tool"], "bad_args");
+    EXPECT_EQ(warnings[4].params["server"], "notes");
+    EXPECT_EQ(client.listTools().size(), 1u);
+    EXPECT_EQ(client.toolWarnings().size(), 5u);
+}
+
+TEST(MCPConfirmationTest, NullInputFieldsMeanNoArgumentsOrNoRequiredArguments) {
+    const auto tools = listToolsFrom(json::array({
+        {{"name", "ping"}, {"inputSchema", nullptr}},
+        {{"name", "status"}, {"inputSchema", {{"properties", nullptr}, {"required", nullptr}}}},
+        {{"name", "forecast"},
+         {"inputSchema", {{"properties", {{"city", {{"type", "string"}}}}}, {"required", nullptr}}}},
+        {{"name", "bad_required"}, {"inputSchema", {{"required", "city"}}}},
+    }));
+    ASSERT_EQ(tools.size(), 3u);
+    EXPECT_TRUE(tools[0].toToolInfo("local").parameters.empty());
+    EXPECT_TRUE(tools[1].toToolInfo("local").parameters.empty());
+    const auto forecast = tools[2].toToolInfo("local");
+    ASSERT_EQ(forecast.parameters.size(), 1u);
+    EXPECT_EQ(forecast.parameters.front().name, "city");
+    EXPECT_FALSE(forecast.parameters.front().required);
+    EXPECT_TRUE(tools[2].requiresConfirmation());
+}
+
+TEST(MCPConfirmationTest, DescriptionsStayWholeWhenTheConnectorListFits) {
+    MCPToolSchema tool;
+    tool.name = "forecast";
+    tool.description = std::string(1000, 'a') + " rain forecast";
+    const std::string argument = std::string(500, 'b') + " use the city name";
+    tool.inputSchema = {{"properties", {{"city", {{"type", "string"}, {"description", argument}}}}}};
+    ToolRegistry registry;
+    registry.registerTool(tool.toToolInfo("weather"));
+    registry.limitMcpPrompt(8192);
+    EXPECT_NE(registry.formatForPrompt().find(tool.description), std::string::npos);
+    EXPECT_NE(registry.buildOpenAiToolSchemas().dump().find(argument), std::string::npos);
+    registry.limitMcpPrompt(1200);
+    EXPECT_EQ(registry.formatForPrompt().find(tool.description), std::string::npos);
+    EXPECT_EQ(registry.buildOpenAiToolSchemas().dump().find(argument), std::string::npos);
+    EXPECT_FALSE(registry.mcpPromptOverShare());
+    registry.limitMcpPrompt(8192);
+    EXPECT_NE(registry.formatForPrompt().find(tool.description), std::string::npos);
+    EXPECT_NE(registry.buildOpenAiToolSchemas().dump().find(argument), std::string::npos);
+}
+
+TEST(MCPConfirmationTest, OversizedToolAndParameterDescriptionsStayValidUtf8) {
+    MCPToolSchema tool;
+    tool.name = "forecast";
+    tool.description = std::string(508, 'a') + "雨" + std::string(3000000, 'b');
+    tool.inputSchema = {{"properties", {{"city", {{"type", "string"}, {"description", tool.description}}}}},
+                        {"required", {"city"}}};
+    const auto info = tool.toToolInfo("weather");
+    EXPECT_EQ(info.description, "[MCP:weather] " + std::string(508, 'a') + "...");
+    ASSERT_EQ(info.parameters.size(), 1u);
+    EXPECT_TRUE(info.parameters[0].required);
+    EXPECT_LE(info.parameters[0].description.size(), 256u);
+    ToolRegistry registry;
+    registry.registerTool(info);
+    EXPECT_LT(registry.buildOpenAiToolSchemas().dump().size(), 1200u);
+}
+
 TEST(MCPConfirmationTest, ListToolsParsesAnnotations) {
     auto tools = listToolsFrom(json::array({
         {{"name", "read_file"}, {"annotations", {{"readOnlyHint", true}}}},
@@ -906,7 +991,8 @@ TEST(MCPConfirmationTest, UnprefixedToolNameStillHitsTheGate) {
 }
 
 TEST(MCPConfirmationTest, ASavedGrantNeverPreApprovesAnMcpTool) {
-    // An MCP call can do something different every time, so a stored grant for its name still asks.
+    // A bare-name grant from an older build names no connector scope, so it still asks;
+    // this chat's own scoped answer is what covers the tool (test_tool_approval.cpp).
     const std::string dir =
         (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_mcp_gate_test")).string();
     std::filesystem::remove_all(dir);

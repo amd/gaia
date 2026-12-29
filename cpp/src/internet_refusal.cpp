@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "long_option.h"
+#include "shell_words.h"
 #include "text_util.h"
 
 #include <nlohmann/json.hpp>
@@ -29,6 +30,50 @@ namespace gaia {
 using json = nlohmann::json;
 using detail::lowerAscii;
 using detail::programName;
+
+namespace detail {
+// PowerShell takes -, -- or / before a switch (a typographic dash too), in any case, and any
+// prefix of its name: -e, -en and -enc all mean -EncodedCommand, while -ex and -ep are
+// -ExecutionPolicy.
+PowerShellSwitch powershellSwitch(const std::string& word) {
+    const std::string w = word.substr(0, 64);
+    const auto dashAt = [&w](size_t at) -> size_t {
+        if (at < w.size() && w[at] == '-') return 1;
+        // En dash, em dash and horizontal bar in UTF-8.
+        if (at + 2 < w.size() && w[at] == '\xE2' && w[at + 1] == '\x80' &&
+            (w[at + 2] == '\x93' || w[at + 2] == '\x94' || w[at + 2] == '\x95')) {
+            return 3;
+        }
+        return 0;
+    };
+    size_t skip = dashAt(0);
+    if (skip == 0 && !w.empty() && w[0] == '/') skip = 1;
+    if (skip == 0) return PowerShellSwitch::NotSwitch;
+    skip += dashAt(skip);
+    std::string name = lowerAscii(w.substr(skip));
+    // -ExecutionPolicy:Bypass carries its value, so the next word is not it.
+    const bool valueAttached = name.find(':') != std::string::npos;
+    name = name.substr(0, name.find(':'));
+    if (name.empty()) return PowerShellSwitch::Stdin;
+    const auto abbreviates = [&name](const char* full, size_t shortest) {
+        return name.size() >= shortest && std::string(full).rfind(name, 0) == 0;
+    };
+    if (name == "ec" || abbreviates("encodedcommand", 1)) return PowerShellSwitch::Encoded;
+    if (abbreviates("command", 1)) return PowerShellSwitch::Command;
+    if (abbreviates("file", 1)) return PowerShellSwitch::File;
+    if (name == "?" || abbreviates("help", 1)) return PowerShellSwitch::Exits;
+    // -Version only prints in pwsh; Windows PowerShell 5.1 takes a version and goes on to run.
+    static const std::vector<std::pair<const char*, size_t>> valued = {
+        {"executionpolicy", 2}, {"ep", 2}, {"windowstyle", 1}, {"outputformat", 1}, {"of", 2},
+        {"inputformat", 3}, {"if", 2}, {"workingdirectory", 2}, {"wd", 2}, {"configurationname", 3},
+        {"configurationfile", 3}, {"psconsolefile", 2}, {"settingsfile", 2}, {"custompipename", 2},
+        {"encodedarguments", 8}, {"ea", 2}, {"version", 1}};
+    for (const auto& [full, shortest] : valued) {
+        if (abbreviates(full, shortest)) return valueAttached ? PowerShellSwitch::Option : PowerShellSwitch::TakesValue;
+    }
+    return PowerShellSwitch::Option;
+}
+}  // namespace detail
 
 namespace {
 bool urlIsLocal(const std::string& url) {
@@ -712,6 +757,7 @@ bool codeGoesOnline(const std::string& language, const std::string& code, bool u
     std::string lower, squeezed;
     for (const char c : code) {
         if (c == '\'' || c == '"') continue;
+        if (c == '`' && language == "powershell") continue;  // its escape: c`url runs curl
         const char l = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         lower.push_back(l);
         if (l != ' ' && l != '\t' && l != '\r' && l != '\n') squeezed.push_back(l);
@@ -812,51 +858,6 @@ InterpreterWord interpreterWord(const std::string& language, const std::string& 
         if (word == "-c" || word == "-d" || word == "-z") return InterpreterWord::TakesValue;
     }
     return InterpreterWord::Option;
-}
-
-// How powershell.exe and pwsh read one of their own switches.
-enum class PowerShellSwitch { NotSwitch, Encoded, Command, File, Stdin, Exits, TakesValue, Option };
-
-// PowerShell takes -, -- or / before a switch (a typographic dash too), in any case, and any
-// prefix of its name: -e, -en and -enc all mean -EncodedCommand, while -ex and -ep are
-// -ExecutionPolicy.
-PowerShellSwitch powershellSwitch(const std::string& word) {
-    const std::string w = word.substr(0, 64);
-    const auto dashAt = [&w](size_t at) -> size_t {
-        if (at < w.size() && w[at] == '-') return 1;
-        // En dash, em dash and horizontal bar in UTF-8.
-        if (at + 2 < w.size() && w[at] == '\xE2' && w[at + 1] == '\x80' &&
-            (w[at + 2] == '\x93' || w[at + 2] == '\x94' || w[at + 2] == '\x95')) {
-            return 3;
-        }
-        return 0;
-    };
-    size_t skip = dashAt(0);
-    if (skip == 0 && !w.empty() && w[0] == '/') skip = 1;
-    if (skip == 0) return PowerShellSwitch::NotSwitch;
-    skip += dashAt(skip);
-    std::string name = lowerAscii(w.substr(skip));
-    // -ExecutionPolicy:Bypass carries its value, so the next word is not it.
-    const bool valueAttached = name.find(':') != std::string::npos;
-    name = name.substr(0, name.find(':'));
-    if (name.empty()) return PowerShellSwitch::Stdin;
-    const auto abbreviates = [&name](const char* full, size_t shortest) {
-        return name.size() >= shortest && std::string(full).rfind(name, 0) == 0;
-    };
-    if (name == "ec" || abbreviates("encodedcommand", 1)) return PowerShellSwitch::Encoded;
-    if (abbreviates("command", 1)) return PowerShellSwitch::Command;
-    if (abbreviates("file", 1)) return PowerShellSwitch::File;
-    if (name == "?" || abbreviates("help", 1)) return PowerShellSwitch::Exits;
-    // -Version only prints in pwsh; Windows PowerShell 5.1 takes a version and goes on to run.
-    static const std::vector<std::pair<const char*, size_t>> valued = {
-        {"executionpolicy", 2}, {"ep", 2}, {"windowstyle", 1}, {"outputformat", 1}, {"of", 2},
-        {"inputformat", 3}, {"if", 2}, {"workingdirectory", 2}, {"wd", 2}, {"configurationname", 3},
-        {"configurationfile", 3}, {"psconsolefile", 2}, {"settingsfile", 2}, {"custompipename", 2},
-        {"encodedarguments", 8}, {"ea", 2}, {"version", 1}};
-    for (const auto& [full, shortest] : valued) {
-        if (abbreviates(full, shortest)) return valueAttached ? PowerShellSwitch::Option : PowerShellSwitch::TakesValue;
-    }
-    return PowerShellSwitch::Option;
 }
 
 // What a command's redirects feed its stdin: heredoc lines and here-strings, or a file.
@@ -1067,30 +1068,30 @@ bool inlineCodeGoesOnline(const std::string& line, CodeScan& scan, int depth, bo
                 if (!t.separator && !urlNearby && mentionsRemoteUrl(t.text)) urlNearby = true;
                 if (done) continue;
                 if (!inCommand && !t.separator) {
-                    switch (powershellSwitch(t.text)) {
-                        case PowerShellSwitch::Encoded:
+                    switch (detail::powershellSwitch(t.text)) {
+                        case detail::PowerShellSwitch::Encoded:
                             return true;  // can't be read
-                        case PowerShellSwitch::File:
+                        case detail::PowerShellSwitch::File:
                             // -File - reads the script from stdin.
                             if (isWordToken(tokens, j + 1) && tokens[j + 1].text == "-") readsStdin = true;
                             done = true;
                             continue;
-                        case PowerShellSwitch::Exits:
+                        case detail::PowerShellSwitch::Exits:
                             done = true;
                             continue;
-                        case PowerShellSwitch::Command:
+                        case detail::PowerShellSwitch::Command:
                             inCommand = true;
                             continue;
-                        case PowerShellSwitch::Stdin:
+                        case detail::PowerShellSwitch::Stdin:
                             readsStdin = true;
                             done = true;
                             continue;
-                        case PowerShellSwitch::TakesValue:
+                        case detail::PowerShellSwitch::TakesValue:
                             if (isWordToken(tokens, j + 1)) ++j;
                             continue;
-                        case PowerShellSwitch::Option:
+                        case detail::PowerShellSwitch::Option:
                             continue;
-                        case PowerShellSwitch::NotSwitch:
+                        case detail::PowerShellSwitch::NotSwitch:
                             break;
                     }
                 }
@@ -1400,6 +1401,7 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
     }
+    if (tool.name == "download_file") return "Web access is off. No file was downloaded.";
     if (tool.name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1440,6 +1442,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     if (name == "web_search") {
         return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
     }
+    if (name == "download_file") return "The internet is off. No file was downloaded.";
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1459,6 +1462,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         return "";
     }
     // Every install reaches a package index (winget, brew, apt), as the Python agent judges it.
+    if (name == "sign_in_cli") return why + "GitHub sign-in. Turn the internet on to sign in.";
     if (name == "install_cli") {
         const auto named = args.is_object() ? args.find("binary") : args.end();
         const std::string binary = named != args.end() && named->is_string() ? named->get<std::string>() : "";

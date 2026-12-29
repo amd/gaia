@@ -46,7 +46,13 @@ from gaia.agents.base.tool_grants import (
     SITE_ARG,
     pane_tool_name,
 )
-from gaia.browser.errors import BrowserError, PageDialogOpen, PaneSignInByHand
+from gaia.browser.errors import (
+    BrowserError,
+    PageDialogOpen,
+    PaneNoReply,
+    PaneSignInByHand,
+    StepOutcome,
+)
 from gaia.browser.snapshot import as_ref, is_pick_ref
 from gaia.browser.untrusted import fence, page_words, site_words
 from gaia.logger import get_logger
@@ -88,6 +94,16 @@ _IRREVERSIBLE_PHRASES = (
     "place order",
     "order now",
     "confirm order",
+    "place your order",
+    "place my order",
+    "submit order",
+    "submit your order",
+    "complete order",
+    "complete your order",
+    "complete booking",
+    "complete your booking",
+    "place bid",
+    "buy it now",
     "checkout",
     "check out",
     "transfer",
@@ -102,7 +118,11 @@ _IRREVERSIBLE_PHRASES = (
     "terminate",
     "erase",
     "wipe",
+    "empty trash",
     "cancel subscription",
+    "cancel my subscription",
+    "cancel your subscription",
+    "cancel membership",
     "unsubscribe",
     # publishing / outbound
     "send email",
@@ -110,6 +130,14 @@ _IRREVERSIBLE_PHRASES = (
     "publish",
     "send invite",
     "create account",
+    "create an account",
+    "create your account",
+    "create my account",
+    "create new account",
+    "create a new account",
+    "create free account",
+    "create a free account",
+    "create your free account",
     # access and data
     "remove account",
     "revoke",
@@ -255,6 +283,10 @@ class BrowserUseToolsMixin:
     _dialog_memo: Optional[Tuple[Tuple[Any, str, str], Optional[dict]]] = None
     #: (id(args), spec, already running) of the dev server the prompt showed.
     _dev_pending: Optional[Tuple[Tuple[Any, str, str], "DevServerSpec", bool]] = None
+    #: A browser tool's answer was a failure; whoever reads it resets it.
+    browser_call_failed: bool = False
+    #: That failure came before the page got anything.
+    browser_call_refused: bool = False
     #: This chat is the one open in GAIA desktop's window, as of startup.
     _browser_pane_attached: bool = False
     #: Tool name -> body for the browser-pane skill; empty without a pane.
@@ -1286,6 +1318,11 @@ class BrowserUseToolsMixin:
         from gaia.browser.snapshot import render
 
         def _fail(e: Exception) -> str:
+            mixin.browser_call_failed = True
+            # A step the page got comes back as a result, so these mean it got nothing.
+            mixin.browser_call_refused = isinstance(
+                e, (_Refused, BrowserError)
+            ) and not isinstance(e, PaneNoReply)
             # BrowserError messages are already written for the model: what
             # failed, what to do, where to look. Anything else gets a prefix so
             # the model can tell a browser failure from a tool-arg mistake.
@@ -1392,12 +1429,10 @@ class BrowserUseToolsMixin:
             with mixin._reading("browser_click") as driver:
                 try:
                     snap = driver.click(ref)
-                except PageDialogOpen as e:
-                    if not e.done:
-                        raise
-                    return f"{driver.where}\nClicked {ref}. {e}"
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line(f"Clicked {ref}.", e)
             _seen(snap)
-            return f"{driver.where}\nClicked {ref}.\n\n" + render(snap)
+            return _step_page(driver.where, f"Clicked {ref}.", snap)
 
         @tool(atomic=True, registry=shared)
         def browser_click(ref: str) -> str:
@@ -1414,13 +1449,11 @@ class BrowserUseToolsMixin:
             with mixin._reading("browser_type") as driver:
                 try:
                     snap = driver.type_text(ref, text, press_enter=press_enter)
-                except PageDialogOpen as e:
-                    if not e.done:
-                        raise
-                    return f"{driver.where}\nTyped into {ref}. {e}"
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line(f"Typed into {ref}.", e)
             _seen(snap)
             suffix = " and pressed Enter" if press_enter else ""
-            return f"{driver.where}\nTyped into {ref}{suffix}.\n\n" + render(snap)
+            return _step_page(driver.where, f"Typed into {ref}{suffix}.", snap)
 
         @tool(atomic=True, registry=shared)
         def browser_type(ref: str, text: str, press_enter: bool = False) -> str:
@@ -1474,13 +1507,13 @@ class BrowserUseToolsMixin:
                     )
                 try:
                     snap = driver.upload(ref, resolved)
-                except PageDialogOpen as e:
-                    if not e.done:
-                        raise
-                    return f"{driver.where}\nUploaded {len(resolved)} file(s) via {ref}. {e}"
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line(
+                        f"Uploaded {len(resolved)} file(s) via {ref}.", e
+                    )
             _seen(snap)
             names = ", ".join(Path(p).name for p in resolved)
-            return f"{driver.where}\nUploaded {names} via {ref}.\n\n" + render(snap)
+            return _step_page(driver.where, f"Uploaded {names} via {ref}.", snap)
 
         @tool(atomic=True, registry=shared)
         def browser_upload(ref: str, paths: List[str]) -> str:
@@ -1536,9 +1569,12 @@ class BrowserUseToolsMixin:
 
         def _back() -> str:
             with mixin._reading("browser_back") as driver:
-                snap = driver.back()
+                try:
+                    snap = driver.back()
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line("Went back.", e)
             _seen(snap)
-            return f"{driver.where}\nWent back.\n\n" + render(snap)
+            return _step_page(driver.where, "Went back.", snap)
 
         @tool(atomic=True, registry=shared)
         def browser_back() -> str:
@@ -1725,12 +1761,10 @@ class BrowserUseToolsMixin:
             with mixin._reading("browser_press") as driver:
                 try:
                     snap = driver.press(key, ref or None)
-                except PageDialogOpen as e:
-                    if not e.done:
-                        raise
-                    return f"{driver.where}\nPressed {key}{on}. {e}"
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line(f"Pressed {key}{on}.", e)
             seen(snap)
-            return f"{driver.where}\nPressed {key}{on}.\n\n" + render(snap)
+            return _step_page(driver.where, f"Pressed {key}{on}.", snap)
 
         def browser_press(key: str, ref: str = "") -> str:
             return answer("browser_press", _press, key, ref)
@@ -1772,15 +1806,25 @@ class BrowserUseToolsMixin:
 
         def _dialog(accept: bool, text: str) -> str:
             with mixin._reading("browser_dialog") as driver:
-                res = driver.answer_dialog(accept, text or None)
+                from gaia.browser.pane_driver import after_step
+
+                try:
+                    res = driver.answer_dialog(accept, text or None)
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line("The box was answered.", e)
                 box = res["answered"]
                 lines = [driver.where, _answered_line(box, accept)]
+                note = after_step(res)
                 if res.get("dialog"):
                     from gaia.browser.errors import describe_dialog
 
+                    lines += [str(note)] if note else []
                     lines.append(describe_dialog(res["dialog"]))
                     return "\n".join(lines)
-                snap = driver.snapshot()
+                try:
+                    snap = driver.read_after(note)
+                except StepOutcome as e:
+                    return "\n".join([*lines, str(e)])
             seen(snap)
             return "\n".join(lines) + "\n\n" + render(snap)
 
@@ -1789,17 +1833,28 @@ class BrowserUseToolsMixin:
 
         def _eval(expression: str) -> str:
             with mixin._reading("browser_eval") as driver:
-                res = driver.run_script(expression)
+                try:
+                    res = driver.run_script(expression)
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line("The script started.", e)
             text = str(res.text)
+            after = f"\n{res.note}" if res.note else ""
             truncated = res.truncated or len(text) > MAX_SCRIPT_RESULT_CHARS
             text = text[:MAX_SCRIPT_RESULT_CHARS]
             if not res.ok:
-                return f"{driver.where}\nThe script failed: " + fence(
-                    "web page", "The error the page's script raised.", text
+                return (
+                    f"{driver.where}\nThe script failed: "
+                    + fence("web page", "The error the page's script raised.", text)
+                    + "\nThe script may have changed the page. Don't run it again unless "
+                    "the page shows nothing happened." + after
                 )
             cut = " (cut short)" if truncated else ""
-            return f"{driver.where}\nValue on {site_words(res.url)}{cut}:\n" + fence(
-                "web page", "The value the script returned from the page.", text
+            return (
+                f"{driver.where}\nValue on {site_words(res.url)}{cut}:\n"
+                + fence(
+                    "web page", "The value the script returned from the page.", text
+                )
+                + after
             )
 
         def browser_eval(expression: str) -> str:
@@ -1894,24 +1949,38 @@ class BrowserUseToolsMixin:
                             unread = True
                             continue
                         line, read = _read_step(driver, name, args)
-                except PageDialogOpen as e:
-                    # The page waits on the box, so nothing after it can run or be read.
+                except StepOutcome as e:
+                    # The page waits on a box, or isn't what the next step was planned for.
+                    box = isinstance(e, PageDialogOpen)
+                    acted = name in _BATCH_ACTS
                     if e.done:
-                        done.append(f"{n}. {_act_line(name, args)}")
-                        stop = f"Step {n} ({name}) opened a box on the page, so the batch stopped. {e}"
+                        line = _act_line(name, args) if acted else "Went back."
+                        done.append(f"{n}. {getattr(e, 'did', '') or line}")
+                        why = "opened a box on the page" if box else "changed the plan"
+                        stop = f"Step {n} ({name}) {why}, so the batch stopped. {e}"
                     else:
                         stop = f"Stopped at step {n} ({name}). {e}"
-                    unread = False
+                    unread = e.done and not box and acted
                     break
                 except Exception as e:  # noqa: BLE001 — reported in the result
                     logger.error("browser_batch step %d (%s) failed: %s", n, name, e)
                     stop = f"Step {n} ({name}) failed, so the batch stopped: {e}"
                     break
-                done.append(f"{n}. {line}")
                 if read is not None:
                     snap, unread = read, False
                     seen(snap)
+                    if name == "browser_back" and snap.get("step_note"):
+                        if snap.get("step_incomplete"):
+                            line = "Requested the previous page."
+                        stop = (
+                            f"Step {n} ({name}) changed the plan, so the batch stopped."
+                        )
+                done.append(f"{n}. {line}")
+                if stop:
+                    break
+            read_error = ""
             if unread:
+                snap = None  # A previous snapshot does not describe the page after this action.
                 try:
                     with driver.scoped(
                         approved, mixin._granted_frames("browser_snapshot")
@@ -1919,10 +1988,12 @@ class BrowserUseToolsMixin:
                         snap = driver.snapshot()
                     seen(snap)
                 except Exception as e:  # noqa: BLE001 — reported in the result
-                    done.append(f"Could not read the page afterwards: {e}")
+                    read_error = f"Could not read the page afterwards: {e}"
             lines = [driver.where, f"Ran {len(done)} of {len(plan)} steps:", *done]
             if stop:
                 lines.append(stop)
+            if read_error:
+                lines.append(read_error)
             if snap is not None:
                 lines += ["", render(snap)]
             return "\n".join(lines)
@@ -1940,32 +2011,58 @@ class BrowserUseToolsMixin:
 
     def _dev_server_tools(self, fail, seen) -> Dict[str, Callable[..., Any]]:
         """The dev_server body: only GAIA desktop runs dev servers."""
+        from gaia.agents.base.person_approval import preapproved
+        from gaia.agents.base.tool_outcome import note_change
         from gaia.browser.dev_servers import describe, pick_running
         from gaia.browser.snapshot import render
 
         mixin = self
 
+        def _ensure(driver, spec: "DevServerSpec", *, reuse_only: bool) -> str:
+            if reuse_only:
+                # No launch was approved. Even after a fresh list, ensure could
+                # start the command if the server exits in between.
+                if any(_same_server(s, spec) for s in driver.dev_servers()):
+                    return "was already running"
+                raise _Refused(
+                    "Error: not started. The server was running and has just stopped. "
+                    "Call browser-pane/dev_server again to ask the user to start it."
+                )
+            try:
+                res = driver.dev_server_ensure(spec.key, spec.to_wire())
+                if not isinstance(res, dict) or not isinstance(res.get("reused"), bool):
+                    raise PaneNoReply("no report of whether the preview started")
+            except BrowserError as exc:
+                # The command may have written files before it exited, timed out
+                # or lost its reply. A busy port is refused before launch.
+                if isinstance(exc, PaneNoReply) or exc.bridge_code in (
+                    "dev_server_failed",
+                    "internal",
+                    "timeout",
+                ):
+                    note_change("the dev server", sure=False)
+                raise
+            if res["reused"]:
+                return "was already running"
+            # The server keeps running even if the page fails to load.
+            note_change("the dev server")
+            return f"started in {res['ms'] / 1000:.1f} s"
+
         def _start(driver, name: str, project: str) -> str:
             pending, mixin._dev_pending = mixin._dev_pending, None
-            shown = pending[1] if pending is not None else None
+            port = pending[1].port if pending is not None else 0
             # Resolved even when unapproved, so a config error is what the model reads.
-            spec = mixin._dev_spec(
-                name, project, lambda _key: shown.port if shown else 0
-            )
-            if shown is None or spec.digest != shown.digest:
+            spec = mixin._dev_spec(name, project, lambda _key: port)
+            if pending is None or spec.digest != pending[1].digest:
                 raise _Refused(
                     "Error: not started. The server's command changed after the user "
                     "approved it, or it was never approved. Call browser-pane/dev_server again and "
                     "GAIA will ask the user."
                 )
-            res = driver.dev_server_ensure(spec.key, spec.to_wire())
+            reuse_only = pending[2] and not preapproved(getattr(mixin, "console", None))
+            how = _ensure(driver, spec, reuse_only=reuse_only)
             snap = driver.goto(spec.url)
             seen(snap)
-            how = (
-                "was already running"
-                if res["reused"]
-                else f"started in {res['ms'] / 1000:.1f} s"
-            )
             return (
                 f'{driver.where}\nDev server "{spec.name}" (`{spec.command_line}`) {how} '
                 f"on port {spec.port}. The browser pane shows {spec.url}.\n\n{render(snap)}"
@@ -2048,6 +2145,21 @@ class BrowserUseToolsMixin:
                 return fail(e)
 
         return {DEV_SERVER_TOOL: dev_server}
+
+
+def _step_page(where: str, line: str, snap: dict) -> str:
+    """Keep the current page, without claiming an unconfirmed or partial step finished."""
+    from gaia.browser.snapshot import render
+
+    heading = "" if snap.get("step_incomplete") else f"{line}\n\n"
+    return f"{where}\n{heading}" + render(snap)
+
+
+def _step_line(line: str, e: StepOutcome) -> str:
+    """A step that has no page to show: what was done, then what happened. Raises ``e`` if nothing was."""
+    if not e.done:
+        raise e
+    return str(e) if getattr(e, "did", "") else f"{line} {e}"
 
 
 def _answered_line(box: Dict[str, Any], accept: bool) -> str:

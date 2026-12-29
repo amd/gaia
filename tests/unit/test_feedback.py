@@ -197,6 +197,27 @@ class TestBodySize:
 
 
 class TestRecentLogs:
+    def test_long_logs_keep_the_reported_error_and_the_newest_lines(
+        self, monkeypatch, tmp_path
+    ):
+        from gaia import log_sources
+        from gaia.log_sources import LogFile
+
+        log = tmp_path / "gaia.log"
+        log.write_text("older line\n" * 50 + "newest line\n", encoding="utf-8")
+        monkeypatch.setattr(feedback, "LOG_SOURCES", ("gaia",))
+        monkeypatch.setattr(feedback, "MAX_LOGS", 172)
+        monkeypatch.setattr(
+            log_sources,
+            "find_file",
+            lambda source, name: LogFile(name=log.name, path=log),
+        )
+        text = feedback.recent_logs("Failed for a@example.com")
+        assert text.startswith("Error shown:\nFailed for [email]\n\n")
+        assert "earlier log lines left out" in text
+        assert text.endswith("newest line")
+        assert len(text) <= feedback.MAX_LOGS
+
     def test_starts_with_the_error_then_each_log_redacted(self, monkeypatch, tmp_path):
         from gaia import log_sources
         from gaia.log_sources import LogFile
@@ -703,7 +724,9 @@ class TestCli:
         feedback_cli.add_subparser(parser.add_subparsers(dest="action"))
         with pytest.raises(SystemExit):
             parser.parse_args(["feedback", "--help"])
-        assert "Email gaia@amd.com" in capsys.readouterr().out
+        help_text = " ".join(capsys.readouterr().out.split())
+        assert "Email gaia@amd.com" in help_text
+        assert "command line" in help_text
 
     def test_sends_and_prints_the_reference(self, monkeypatch, capsys):
         from gaia import feedback_cli

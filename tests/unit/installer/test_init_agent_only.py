@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """`gaia init --agent-only`: the desktop app's agent refresh after an update.
 
-It must reach the hub install and nothing else, and every way the agent can
-stay out of date must exit non-zero with the cause as stderr's last line.
+It updates the native engine and any existing managed launcher. A failed
+launcher update reports its cause and permits native chat while it awaits retry.
 """
 
 import sys
@@ -35,7 +35,6 @@ def installed(sha="old"):
 def hub(monkeypatch):
     """A final-release hub that publishes `new`, with `old` installed."""
     monkeypatch.setattr(prerelease, "flagship_source", lambda *a, **k: None)
-    monkeypatch.setattr(InitCommand, "_is_hub_agent_available", lambda *a: True)
     monkeypatch.setattr(hub_installer, "read_sentinel", lambda *a: installed())
     monkeypatch.setattr(
         hub_installer, "published_artifact_sha256", lambda *a, **k: "new"
@@ -98,9 +97,8 @@ def test_every_failure_exits_nonzero_with_its_cause_last(
     else:
         hub.side_effect = boom
 
-    # An unreachable hub keeps the working agent: the app retries later.
-    kept = broken == "published_artifact_sha256"
-    assert run_agent_refresh() == (init_command.AGENT_KEPT_EXIT if kept else 1)
+    # The native engine is available. Retry the optional launcher later.
+    assert run_agent_refresh() == init_command.AGENT_KEPT_EXIT
 
     last = capsys.readouterr().err.strip().splitlines()[-1]
     assert cause in last
@@ -113,8 +111,19 @@ def test_a_broken_release_candidate_fails_loudly(hub, monkeypatch, capsys):
         "flagship_source",
         MagicMock(side_effect=prerelease.PrereleaseFlagshipError("bad manifest")),
     )
-    assert run_agent_refresh() == 1
+    assert run_agent_refresh() == init_command.AGENT_KEPT_EXIT
     assert "bad manifest" in capsys.readouterr().err
+
+
+def test_a_native_refresh_error_is_fatal_before_optional_updates(
+    hub, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        InitCommand, "_ensure_native_flagship", MagicMock(side_effect=OSError("denied"))
+    )
+    assert run_agent_refresh() == 1
+    assert "denied" in capsys.readouterr().err
+    hub.assert_not_called()
 
 
 def _offline_candidate(cause):
@@ -135,19 +144,30 @@ def test_an_offline_release_candidate_keeps_the_installed_agent(hub, monkeypatch
     hub.assert_not_called()
 
 
-def test_an_offline_release_candidate_with_no_agent_still_fails(hub, monkeypatch):
+def test_launcher_removed_during_offline_refresh_is_not_reported_kept(
+    hub, monkeypatch, capsys
+):
     import requests
 
-    monkeypatch.setattr(InitCommand, "_is_hub_agent_available", lambda *a: False)
+    # The launcher exists when refresh starts but disappears during lookup.
+    sentinel = MagicMock(side_effect=[installed(), None])
+    monkeypatch.setattr(hub_installer, "read_sentinel", sentinel)
     monkeypatch.setattr(
         prerelease,
         "flagship_source",
         _offline_candidate(requests.Timeout("slow")),
     )
-    assert run_agent_refresh() == 1
+    warn = MagicMock()
+    monkeypatch.setattr(InitCommand, "_print_warning", warn)
+
+    assert run_cli(monkeypatch, "--agent-only") == init_command.AGENT_KEPT_EXIT
+    assert "could not read the release" in capsys.readouterr().err
+    assert sentinel.call_count == 2
+    warn.assert_not_called()
+    hub.assert_not_called()
 
 
-def test_a_missing_release_candidate_build_still_fails(hub, monkeypatch):
+def test_a_missing_release_candidate_launcher_is_retryable(hub, monkeypatch):
     import requests
 
     monkeypatch.setattr(
@@ -155,7 +175,7 @@ def test_a_missing_release_candidate_build_still_fails(hub, monkeypatch):
         "flagship_source",
         _offline_candidate(requests.HTTPError("404 Not Found")),
     )
-    assert run_agent_refresh() == 1
+    assert run_agent_refresh() == init_command.AGENT_KEPT_EXIT
 
 
 def run_cli(monkeypatch, *argv):

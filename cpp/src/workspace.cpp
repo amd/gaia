@@ -6,6 +6,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/shell_guard.h"
 #include "long_option.h"
 #include "path_utils.h"
 #include "sha256.h"
@@ -27,6 +28,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <regex>
 #include <set>
@@ -44,6 +46,8 @@
 #endif
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -60,7 +64,9 @@ std::string spelled(const fs::path& abs) {
 #ifdef _WIN32
     s = gaia::detail::lowerAscii(std::move(s));
 #endif
-    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    // A drive keeps its slash: "c:" alone is the current folder on that drive.
+    const size_t least = abs.has_root_name() && s.size() > 2 && s[1] == ':' ? 3 : 1;
+    while (s.size() > least && s.back() == '/') s.pop_back();
     return s;
 }
 
@@ -99,9 +105,8 @@ std::string normalized(const fs::path& p) {
 bool under(const std::string& path, const std::string& root) {
     if (path.empty() || root.empty()) return false;
     if (path == root) return true;
-    if (root == "/") return true;
     return path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
-           path[root.size()] == '/';
+           (root.back() == '/' || path[root.size()] == '/');
 }
 
 // True for a \\host\share, //host/share, \\?\ or \\.\ path that lies under no root. Decided
@@ -542,9 +547,72 @@ std::mutex& scratchMu() {
     return mu;
 }
 
-// How many agents in this process hold each scratch folder, keyed by spelled().
-std::map<std::string, int>& scratchHolders() {
-    static std::map<std::string, int> holders;
+// Serialize the check and removal with the next process opening the same
+// folder. Never keep a thread-owned mutex across turns or across threads.
+std::unique_ptr<MachineLock> scratchOperation() {
+    try {
+        auto guard = std::make_unique<MachineLock>("native-scratch-cleanup");
+        if (guard->acquire(5000)) return guard;
+        std::cerr << "gaiacpp: timed out waiting for scratch folder cleanup\n";
+    } catch (const std::exception& e) {
+        std::cerr << "gaiacpp: cannot coordinate scratch folders: " << e.what() << "\n";
+    }
+    return {};
+}
+
+// The OS drops the last reference on process exit, including a crash. On
+// Windows use a named object so an open handle never blocks folder recreation.
+class ScratchLease {
+public:
+    ScratchLease(const fs::path& path, bool exclusive) {
+#ifdef _WIN32
+        Sha256 hash;
+        const auto key = spelled(path);
+        hash.update(key.data(), key.size());
+        const auto name = "Local\\gaia-scratch-holder-" + hash.hex();
+        handle_ = CreateEventA(nullptr, TRUE, FALSE, name.c_str());
+        if (handle_ && exclusive && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(handle_);
+            handle_ = nullptr;
+        }
+#else
+        fd_ = ::open(path.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
+        if (fd_ >= 0 && ::flock(fd_, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+#endif
+    }
+    ScratchLease(const ScratchLease&) = delete;
+    ScratchLease& operator=(const ScratchLease&) = delete;
+#ifdef _WIN32
+    ~ScratchLease() { if (handle_) CloseHandle(handle_); }
+    bool held() const { return handle_ != nullptr; }
+    bool covers(const fs::path&) const { return held(); }  // Named by path, independent of the directory.
+
+private:
+    HANDLE handle_ = nullptr;
+#else
+    ~ScratchLease() { if (fd_ >= 0) ::close(fd_); }
+    bool held() const { return fd_ >= 0; }
+    bool covers(const fs::path& path) const {
+        struct stat held {}, current {};
+        return fd_ >= 0 && ::fstat(fd_, &held) == 0 && ::lstat(path.c_str(), &current) == 0 &&
+               held.st_dev == current.st_dev && held.st_ino == current.st_ino;
+    }
+
+private:
+    int fd_ = -1;
+#endif
+};
+
+struct ScratchHolders {
+    int count = 0;
+    std::unique_ptr<ScratchLease> lease;
+};
+
+std::map<std::string, ScratchHolders>& scratchHolders() {
+    static std::map<std::string, ScratchHolders> holders;
     return holders;
 }
 
@@ -623,6 +691,10 @@ void removeFolder(const fs::path& dir, const std::atomic<bool>& stop, std::error
 fs::path claimStaleFolder(const fs::path& dir, fs::file_time_type cutoff, std::error_code& ec) {
     std::lock_guard<std::mutex> lock(scratchMu());
     if (scratchHolders().count(spelled(dir))) return {};
+    auto guard = scratchOperation();
+    if (!guard || !isRealFolder(dir)) return {};
+    ScratchLease removal(dir, true);
+    if (!removal.held()) return {};
     std::error_code ageEc;
     const fs::file_time_type last = lastActivity(dir, ageEc);
     if (ageEc || last > cutoff) return {};
@@ -779,6 +851,8 @@ private:
 bool removeScratchDir(const fs::path& path) {
     // Only ever a folder this code made in temp, whatever the caller passed.
     if (!isScratchFolderName(path)) return false;
+    ScratchLease removal(path, true);
+    if (!removal.held()) return false;
     std::error_code ec;
     fs::remove_all(path, ec);
     if (ec) {
@@ -809,11 +883,22 @@ std::string acquireScratchDir(const std::string& anchor) {
     {
         // Held throughout: the sweep must not take a folder between it being found here and counted as held.
         std::lock_guard<std::mutex> lock(scratchMu());
+        auto guard = scratchOperation();
+        if (!guard) return "";
         dir = stableScratchDir(anchor);
         if (dir.empty()) return dir;
-        // A folder in use must not look stale to another process's sweep.
-        touchFolder(fs::u8path(dir));
-        ++scratchHolders()[spelled(fs::u8path(dir))];
+        const auto path = fs::u8path(dir);
+        auto& held = scratchHolders()[spelled(path)];
+        if (!held.lease || !held.lease->covers(path)) {
+            held.lease = std::make_unique<ScratchLease>(path, false);
+            if (!held.lease->held()) {
+                if (!held.count) scratchHolders().erase(spelled(path));
+                std::cerr << "gaiacpp: could not hold scratch folder " << dir << "\n";
+                return "";
+            }
+        }
+        ++held.count;
+        touchFolder(path);
         sweep = !scratchSwept;
         scratchSwept = true;
     }
@@ -826,26 +911,24 @@ std::string acquireScratchDir(const std::string& anchor) {
 bool releaseScratchDir(const std::string& dir) {
     if (dir.empty()) return false;
     const fs::path path = fs::u8path(dir);
-    {
-        std::lock_guard<std::mutex> lock(scratchMu());
-        auto& holders = scratchHolders();
-        const auto it = holders.find(spelled(path));
-        if (it != holders.end() && it->second > 1) {
-            --it->second;
-            return false;
-        }
-        if (it != holders.end()) holders.erase(it);
-    }
-    return removeScratchDir(path);
+    std::lock_guard<std::mutex> lock(scratchMu());
+    auto& holders = scratchHolders();
+    const auto it = holders.find(spelled(path));
+    if (it == holders.end() || --it->second.count > 0) return false;
+    auto guard = scratchOperation();
+    holders.erase(it);
+    return guard && removeScratchDir(path);
 }
 
 void releaseAllScratchDirs() {
-    std::map<std::string, int> held;
-    {
-        std::lock_guard<std::mutex> lock(scratchMu());
-        held.swap(scratchHolders());
+    std::lock_guard<std::mutex> lock(scratchMu());
+    auto guard = scratchOperation();
+    auto& holders = scratchHolders();
+    for (auto& holder : holders) {
+        holder.second.lease.reset();
+        if (guard) removeScratchDir(fs::u8path(holder.first));
     }
-    for (const auto& holder : held) removeScratchDir(fs::u8path(holder.first));
+    holders.clear();
 }
 
 bool ensureScratchDir(const std::string& dir) {
@@ -853,11 +936,22 @@ bool ensureScratchDir(const std::string& dir) {
     const fs::path path = fs::u8path(dir);
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(path, ec);
-    if (!ec && st.type() == fs::file_type::directory) return false;
+    const bool exists = !ec && st.type() == fs::file_type::directory;
+    std::lock_guard<std::mutex> lock(scratchMu());
+    auto it = scratchHolders().find(spelled(path));
+    if (exists && (it == scratchHolders().end() || it->second.lease->covers(path))) return false;
+    auto guard = scratchOperation();
+    if (!guard) throw std::runtime_error("Cannot coordinate scratch folder recreation");
     std::string err;
     if (!makePrivateDir(path, err)) {
         throw std::runtime_error("scratch folder " + dir + " was deleted and could not be re-created: " + err);
     }
+    if (it != scratchHolders().end()) {
+        auto lease = std::make_unique<ScratchLease>(path, false);
+        if (!lease->held()) throw std::runtime_error("Cannot hold re-created scratch folder " + dir);
+        it->second.lease = std::move(lease);
+    }
+    if (exists) return false;  // Another process already recreated it.
     std::cerr << "gaiacpp: scratch folder " << dir << " had been deleted; re-created it\n";
     return true;
 }
@@ -979,19 +1073,70 @@ void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provi
     readOnly_ = std::move(provider);
 }
 
+void Workspace::setScratch(std::string dir) {
+    std::lock_guard<std::mutex> lock(mu_);
+    scratch_ = std::move(dir);
+}
+
+namespace {
+// A shared temp folder as `path` spells it, and the part after it as "/x"; nullopt when it is under none.
+std::optional<std::pair<std::string, std::string>> underSharedTemp(const std::string& path) {
+    for (const char* temp : {"/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "$TMPDIR", "$TEMP", "$TMP"}) {
+        const size_t n = std::strlen(temp);
+        if (path.compare(0, n, temp) != 0 || (path.size() > n && path[n] != '/' && path[n] != '\\')) continue;
+        std::string rest = fs::u8path(path.substr(n)).generic_u8string();
+        while (!rest.empty() && rest.back() == '/') rest.pop_back();
+        if ((rest + "/").find("/../") != std::string::npos) return std::nullopt;
+        return std::make_pair(std::string(temp), rest);
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+std::string Workspace::scratchPathFor(const std::string& path) const {
+    std::string scratch;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        scratch = scratch_;
+    }
+    const auto rest = scratch.empty() ? std::nullopt : underSharedTemp(path);
+    // Forward slashes read the same in bash, in PowerShell and to the file tools.
+    return rest ? fs::u8path(scratch).generic_u8string() + rest->second : "";
+}
+
+std::string Workspace::scratchPathForNew(const std::string& path) const {
+    const std::string instead = scratchPathFor(path);
+    if (instead.empty()) return "";
+    // A subfolder already there can be another project or an export destination, however deep in it the
+    // new file goes. Keep its usual approval.
+    const auto [folder, rest] = *underSharedTemp(path);
+    const std::string top = rest.substr(0, rest.find('/', 1));
+    const auto taken = [&top](const std::string& temp) {
+        std::error_code ec;
+        return fs::symlink_status(fs::u8path(temp + top), ec).type() != fs::file_type::not_found;
+    };
+    if (path[0] != '$' && taken(folder)) return "";
+    // $TMPDIR, and Git Bash's /tmp, are the system's temp folder.
+    std::error_code ec;
+    const fs::path temp = fs::temp_directory_path(ec);
+    return ec || taken(temp.u8string()) ? "" : instead;
+}
+
 std::shared_ptr<const Workspace> Workspace::forReading() const {
     std::vector<std::string> roots;
     std::function<std::vector<std::string>()> provider;
-    std::string remedy;
+    std::string remedy, scratch;
     {
         std::lock_guard<std::mutex> lock(mu_);
         roots = roots_;
         provider = readOnly_;
         remedy = remedy_;
+        scratch = scratch_;
     }
     // The constructor holds every root to GAIA_ALLOWED_PATHS again.
     auto view = std::make_shared<Workspace>(std::move(roots));
     view->setRemedy(std::move(remedy));
+    view->setScratch(std::move(scratch));
     if (!provider) return view;
     for (const auto& extra : provider()) {
         if (extra.empty()) continue;
@@ -1043,7 +1188,7 @@ std::string Workspace::noFolderRefusal() const {
            "folder inside that limit for this chat, or to change GAIA_ALLOWED_PATHS.";
 }
 
-std::string Workspace::refusal(const std::string& path) const {
+std::string Workspace::refusal(const std::string& path, bool suggestScratch) const {
     std::string list, remedy;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -1059,15 +1204,20 @@ std::string Workspace::refusal(const std::string& path) const {
         remedy = "GAIA_ALLOWED_PATHS limits this run to " + limits + ", and no approval can widen that. " + remedy;
     }
     if (list.empty()) list = "none are open";
-    return "Refused: " + path + " is outside the folders this agent may use (" + list +
-           "). Work inside them. " + remedy;
+    if (const std::string instead = suggestScratch ? scratchPathForNew(path) : ""; !instead.empty()) {
+        return "Refused: use " + instead + " instead of " + path + ". The shared temp folder is outside the "
+               "folders this agent may use (" + list + "). Keep every other temporary file in that folder too.";
+    }
+    const std::string own = suggestScratch ? scratchPathFor(path) : "";
+    return "Refused: " + path + " is outside the folders this agent may use (" + list + "). Work inside them. " +
+           (own.empty() ? "" : "For a temporary file of your own, use " + own + ". ") + remedy;
 }
 
-std::string Workspace::outsideRefusal(const std::string& word, const std::string& why) const {
-    return refusal(word) + (why.empty() ? "" : " " + why);
+std::string Workspace::outsideRefusal(const std::string& word, const std::string& why, bool suggestScratch) const {
+    return refusal(word, suggestScratch) + (why.empty() ? "" : " " + why);
 }
 
-Workspace::Place Workspace::locate(const std::string& path, const std::string& cwd) const {
+Workspace::Place Workspace::locate(const std::string& path, const std::string& cwd, PathUse use) const {
     const std::vector<std::string> roots = this->roots();
     const std::string expanded = homeInShell(path);
     if (outsideNetworkPath(expanded, roots)) return {};
@@ -1080,7 +1230,10 @@ Workspace::Place Workspace::locate(const std::string& path, const std::string& c
     const std::string abs = spelled(fs::u8path(place.real));
     if (std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(abs, r); })) {
         place.allowed = true;
-    } else if (inSystemDir(abs) || (absolute && looksLikePattern(abs))) {
+    } else if (inSystemDir(abs) ||
+               (absolute && looksLikePattern(abs) && (use == PathUse::PossibleMention || scratchPathFor(path).empty()))) {
+        // Git Bash knows /tmp even if it is absent at the drive root. Apply that extra check to
+        // files the shell uses. A word in a message or remote command can refer to another machine.
         place.allowed = place.system = true;
     }
     return place;
@@ -1101,7 +1254,7 @@ std::string Workspace::checkPath(const std::string& path) const { return judgePa
 
 Workspace::Outside Workspace::judgePath(const std::string& path) const {
     if (path.empty() || contains(path)) return {};
-    Outside out{refusal(path), ""};
+    Outside out{refusal(path), "", scratchPathForNew(path)};
     const std::string expanded = expandHome(path);
     if (outsideNetworkPath(expanded, roots())) return out;
     const std::string target = resolveWriteTarget(expanded);
@@ -1231,7 +1384,7 @@ std::string Workspace::checkCommand(const std::string& command, bool posixShell)
 
 Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posixShell,
                                            const std::string& cwd) const {
-    const auto refused = [](std::string why) { return Outside{std::move(why), ""}; };
+    const auto refused = [](std::string why) { return Outside{std::move(why), "", ""}; };
     const std::vector<std::string> roots = this->roots();
     const auto tooLong = [&](size_t size) {
         return refused("Refused: the command is " + std::to_string(size) + " bytes long and the limit is " +
@@ -1277,7 +1430,14 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             bool cmdRelative = false;
             if (!pathStart(command, i, i > 0 ? command[i - 1] : '\0', cmdRelative)) continue;
             const size_t end = (std::min)(command.find_first_of(kEnds, i), command.size());
-            pathWords.emplace_back(i, command.substr(i, end - i));
+            // A PowerShell string embedded in a Bash argument can end in /dev/null\".
+            // The backslash quotes the double quote. Keep the device name for the usual check.
+            size_t wordEnd = end;
+            if (end < command.size() && command[end] == '"' && command.compare(i, 5, "/dev/") == 0 &&
+                command[end - 1] == '\\' && command[end - 2] != '\\') {
+                --wordEnd;
+            }
+            pathWords.emplace_back(i, command.substr(i, wordEnd - i));
             i = end;  // the character that ended this word may open the next
         }
     } else {
@@ -1466,7 +1626,17 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             // A virtual environment's python is asked about as its environment, not the interpreter it links to.
             place = venv;
         }
-        return Outside{refusal(token), place.empty() ? "" : resolveWriteTarget(place)};
+        const std::string ask = place.empty() ? "" : resolveWriteTarget(place);
+        const std::string instead = scratchPathForNew(token);
+        // The raw scan also sees prose in commit messages and heredocs. Preserve the usual
+        // folder check, but only redirect a temporary file the shell would actually open.
+        if (!instead.empty() && posixShell) {
+            const auto judged = judgeShellCommand(command, cwd, {}, this);
+            if (judged.outsideMention || judged.outsideWord != token) {
+                return Outside{refusal(token, /*suggestScratch=*/false), ask, ""};
+            }
+        }
+        return Outside{refusal(token), ask, instead};
     }
     // \\host\share, which the path pattern above does not see.
     for (size_t at = command.find("\\\\"); at != std::string::npos; at = command.find("\\\\", at + 1)) {
@@ -1530,7 +1700,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             if (abs.empty() || contains(abs) || inSystemDir(abs) || !attachedFileFolder(abs).empty()) continue;
             return Outside{outsideRefusal(word, "Changing folder there would leave them, and every later command "
                                                 "would run outside."),
-                           abs};
+                           abs, ""};
         }
     }
     // A relative name that exists here but resolves elsewhere is a link out of the folder.

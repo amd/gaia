@@ -264,6 +264,11 @@ class FakeBackend:
                         )
                     backend.attaches += 1
                     return self._stream(run)
+                if url.path.startswith("/api/sessions/"):
+                    sid = url.path.rsplit("/", 1)[-1]
+                    if sid in backend.sessions:
+                        return self._json(200, {"id": sid})
+                    return self._json(404, {"detail": "Session not found"})
                 return self._json(404, {"detail": "not found"})
 
             def do_POST(self):
@@ -369,6 +374,53 @@ def _prompt(turns, sid):
 
 
 # ── The golden path ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("asks", [True, False])
+def test_auto_check_narrates_the_running_call_without_adding_a_step(asks):
+    t = TurnTracker("s", "mcp")
+    tool = "run_shell_command"
+    t.apply({"type": "tool_start", "tool": tool})
+    for phase, line in (("auto_check", "Checking…"), ("auto_checked", "Listing files")):
+        t.apply(
+            {"type": "status", "status": "working", "phase": phase, "message": line}
+        )
+        with t.cond:
+            status = t.status()
+        assert status["live_status"] == line
+        assert status["current_step"]["tool"] == tool
+        assert status["steps_so_far"] == 1
+    if asks:
+        t.apply({"type": "permission_request", "tool": tool, "confirm_id": "c"})
+    else:
+        t.apply({"type": "status", "status": "warning", "message": "Auto ran the step"})
+    with t.cond:
+        status = t.status()
+    assert status["current_step"]["tool"] == tool
+    assert status["steps_so_far"] == (1 if asks else 2)
+    assert bool(status["pending_prompt"]) == asks
+    t.apply({"type": "tool_result", "success": True, "summary": "Done"})
+    with t.cond:
+        assert t.status()["live_status"] is None
+
+
+@pytest.mark.parametrize(
+    ("phase", "terminal"),
+    [
+        ("auto_check", {"type": "error", "content": "The call failed"}),
+        ("auto_checked", {"type": "done", "cancelled": True}),
+    ],
+)
+def test_auto_status_ends_even_when_the_tool_never_returns(phase, terminal):
+    t = TurnTracker("s", "mcp")
+    t.apply({"type": "tool_start", "tool": "run_shell_command"})
+    t.apply({"type": "status", "status": "working", "phase": phase, "message": "Busy"})
+    t.apply(terminal)
+    with t.cond:
+        status = t.status()
+    assert status["state"] == "idle"
+    assert status["live_status"] is None
+    assert status["steps_so_far"] == 1
 
 
 def test_full_turn_prompt_approve_read_back(backend, turns):
@@ -672,6 +724,17 @@ def test_stop_ends_a_turn_waiting_on_a_prompt(backend, turns):
 
 def test_stop_with_nothing_running_is_an_error(backend, turns):
     assert turns.stop("nobody")["status"] == "error"
+
+
+def test_an_unknown_session_is_an_error_not_idle(backend, turns):
+    assert "Session not found" in turns.status("ghost")["detail"]
+    assert turns.wait("ghost", until="idle")["status"] == "error"
+
+
+def test_a_session_with_no_turn_yet_is_idle(backend, turns):
+    backend.sessions["s1"] = "plain"
+    assert turns.status("s1")["state"] == "idle"
+    assert turns.wait("s1", until="idle")["matched"] is True
 
 
 def test_start_reports_missing_and_busy_sessions(backend, turns):

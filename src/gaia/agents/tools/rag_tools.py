@@ -18,6 +18,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Literal,
     Optional,
@@ -30,6 +31,7 @@ from typing import (
 from gaia.agents.base.errors import require_host_attr
 from gaia.agents.base.file_snapshots import before_change
 from gaia.agents.base.planted_instructions import find_planted_instructions
+from gaia.agents.base.surfaces import agent_surface, in_app
 from gaia.agents.install_hints import missing_extra_hint
 from gaia.agents.tools.path_access import (
     missing_file_error,
@@ -43,7 +45,9 @@ from gaia.logger import get_logger
 from gaia.rag.keyword_search import _MIN_SCORE as _KEYWORD_MIN_SCORE
 from gaia.rag.keyword_search import keyword_index
 from gaia.rag.normalize import search_form
+from gaia.rag.pdf_utils import damaged_pages_note, page_ranges
 from gaia.rag.sdk import (
+    CLI_EMBEDDER_DOWNLOAD_HINT,
     EmbeddingUnavailableError,
     folder_index_skip_reason,
     text_scripts,
@@ -118,13 +122,10 @@ def _split_oversized_page(page: str, max_words: int) -> List[str]:
     return split_by_units(page, max(max_words // 4, 1))
 
 
-def _section_pages(section: str) -> str:
-    """``"12-19"`` for the ``[Page N]`` markers in *section*, ``""`` with none."""
-    pages = [int(n) for n in re.findall(r"\[Page (\d+)\]", section)]
-    if not pages:
-        return ""
-    low, high = min(pages), max(pages)
-    return str(low) if low == high else f"{low}-{high}"
+def _section_pages(section: str, damaged: set[int]) -> str:
+    """Report only readable page markers, leaving gaps for damaged pages."""
+    pages = {int(n) for n in re.findall(r"\[Page (\d+)\]", section)}
+    return page_ranges(sorted(pages - damaged))
 
 
 def _partial_summary(
@@ -134,15 +135,17 @@ def _partial_summary(
     sections: List[str],
     done: List[Dict[str, Any]],
     reason: str,
-    planted: Dict[str, Any],
+    source_details: Dict[str, Any],
+    damaged: List[int],
 ) -> Dict[str, Any]:
     """What a summary that stopped part-way covered, and what it did not."""
+    unreadable = set(damaged)
     missing = [
-        _section_pages(text) or f"section {n}"
+        _section_pages(text, unreadable) or f"section {n}"
         for n, text in enumerate(sections, 1)
         if n > len(done)
     ]
-    covered = [_section_pages(sections[s["section"] - 1]) for s in done]
+    covered = [_section_pages(sections[s["section"] - 1], unreadable) for s in done]
     return {
         "status": "partial",
         "error": reason,
@@ -154,7 +157,7 @@ def _partial_summary(
         "pages_covered": [c for c in covered if c],
         "pages_missing": missing,
         "section_summaries": done,
-        **planted,
+        **source_details,
         "instruction": (
             f"This summary stopped after {len(done)} of {len(sections)} sections "
             f"({reason}). Present it as a partial summary of the pages covered, "
@@ -464,6 +467,51 @@ def _note_not_searched(host: Any, rag: Any, result: Dict[str, Any]) -> None:
         )
 
 
+def _damaged_pages(rag: Any, path: str) -> List[int]:
+    """Pages of *path* that could not be read, so its indexed text lacks them."""
+    records = getattr(rag, "file_metadata", None)
+    record = records.get(str(path)) if isinstance(records, dict) else None
+    return list((record or {}).get("damaged_pages") or [])
+
+
+# Documents with damaged pages named in one result; the rest are counted.
+_DAMAGED_NAMED = 10
+
+
+def damaged_documents(rag: Any, paths: Iterable[str]) -> Dict[str, str]:
+    """``{file name: "3, 5-9"}``, the damaged pages of those *paths* that have any."""
+    found: Dict[str, str] = {}
+    for path in sorted(str(p) for p in paths):
+        pages = _damaged_pages(rag, path)
+        if pages:
+            name = display_file_name(path)
+            found[path if name in found else name] = page_ranges(pages)
+    return found
+
+
+def damaged_documents_note(damaged: Dict[str, str]) -> str:
+    """What the model must know about pages missing from the indexed text."""
+    named = "; ".join(
+        f"{name}: {pages}" for name, pages in list(damaged.items())[:_DAMAGED_NAMED]
+    )
+    more = len(damaged) - _DAMAGED_NAMED
+    return (
+        "Damaged pages that couldn't be read, so their text is not indexed: "
+        f"{named}{f'; and {more} more documents' if more > 0 else ''}. If the answer "
+        "may be on one of them, tell the user which pages are missing."
+    )
+
+
+def _note_damaged_pages(rag: Any, paths: Iterable[str], result: Dict[str, Any]) -> None:
+    """Tell the model which pages of the *paths* it used could not be read."""
+    damaged = damaged_documents(rag, paths)
+    if damaged:
+        result["damaged_pages"] = dict(list(damaged.items())[:_DAMAGED_NAMED])
+        result["instruction"] = (
+            f"{damaged_documents_note(damaged)}\n\n{result.get('instruction', '')}"
+        ).strip()
+
+
 def _indexing_in_progress(job: _IndexJob) -> Dict[str, Any]:
     """Tool result for a document that is still indexing in the background."""
     name = Path(job.path).name
@@ -588,17 +636,19 @@ def _bring_current(host: Any, rag: Any, paths) -> Dict[str, Dict[str, Any]]:
                 job,
             )
         elif not result.get("success"):
-            left_out[path] = _reindex_failure(path, result)
+            left_out[path] = _reindex_failure(path, result, host)
         elif isinstance(getattr(host, "indexed_files", None), set):
             _forget_evicted(host.indexed_files, result.get("evicted", []))
     return left_out
 
 
-def _reindex_failure(path: str, result: Dict[str, Any]) -> Dict[str, Any]:
+def _reindex_failure(
+    path: str, result: Dict[str, Any], host: Any = None
+) -> Dict[str, Any]:
     """Left-out entry for a failed re-index, keeping the index tool's advice."""
     error_type = result.get("error_type")
     if error_type == "embedding_unavailable":
-        advice = _index_embedding_error(result)
+        advice = _index_embedding_error(result, host)
     elif error_type in _CACHE_LOCK_HINTS:
         advice = _index_cache_error(result, path)
     else:
@@ -607,7 +657,7 @@ def _reindex_failure(path: str, result: Dict[str, Any]) -> Dict[str, Any]:
         path,
         "reindex_failed",
         f"{Path(path).name} changed since it was indexed, and re-indexing it "
-        f"failed: {result.get('error', 'unknown error')}",
+        f"failed: {_embedding_detail(result.get('error', 'unknown error'), host)}",
     )
     if error_type:
         entry["error_type"] = error_type
@@ -917,16 +967,45 @@ def _rag_unavailable_message(host: Any) -> str:
     """
     error = getattr(host, "_rag_init_error", None)
     if error is None or isinstance(error, ImportError):
+        if in_app(host):
+            return (
+                "GAIA couldn't load document search. Paste the relevant text "
+                "in this chat to ask about it."
+            )
         return _rag_not_available()
     return f"RAG failed to start: {type(error).__name__}: {error}"
 
 
-def _embedding_next_step(unreachable: bool, retry: str, busy: bool = False) -> str:
+def _embedding_setup_hint(host: Any) -> str:
+    from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT, TUI_SETUP_HINT
+
+    return AGENT_UI_SETUP_HINT if agent_surface(host) == "agent_ui" else TUI_SETUP_HINT
+
+
+def _embedding_detail(error: Any, host: Any) -> str:
+    """Replace only the SDK's setup command. A different server keeps its own advice."""
+    detail = str(error)
+    if in_app(host):
+        return detail.replace(CLI_EMBEDDER_DOWNLOAD_HINT, _embedding_setup_hint(host))
+    return detail
+
+
+def _embedding_next_step(
+    unreachable: bool,
+    retry: str,
+    busy: bool = False,
+    missing: bool = False,
+    host: Any = None,
+) -> str:
+    if missing:
+        return f"Once the embedding model is downloaded on that server, {retry}."
     if busy:
         return (
             "The embedding model's GPU or CPU is busy with another model or app. "
             f"Wait for that work to finish, then {retry}."
         )
+    if in_app(host):
+        return _embedding_setup_hint(host)
     if unreachable:
         from gaia.llm.lemonade_launcher import describe_start_hint
 
@@ -938,14 +1017,20 @@ def _embedding_next_step(unreachable: bool, retry: str, busy: bool = False) -> s
     )
 
 
-def _embedding_error(error: EmbeddingUnavailableError) -> Dict[str, Any]:
+def _embedding_error(
+    error: EmbeddingUnavailableError, host: Any = None
+) -> Dict[str, Any]:
     """The result for a search the embedder could not run — never "no results"."""
     return {
         "status": "error",
         "error_type": "embedding_unavailable",
-        "error": f"Document search did not run. {error}",
+        "error": f"Document search did not run. {_embedding_detail(error, host)}",
         "next_step": _embedding_next_step(
-            error.unreachable, "retry the search", busy=error.busy
+            error.unreachable,
+            "retry the search",
+            busy=error.busy,
+            missing=error.missing,
+            host=host,
         ),
         "instruction": (
             "Tell the user document search is unavailable, why, and the next "
@@ -955,16 +1040,18 @@ def _embedding_error(error: EmbeddingUnavailableError) -> Dict[str, Any]:
     }
 
 
-def _index_embedding_error(stats: Dict[str, Any]) -> Dict[str, Any]:
+def _index_embedding_error(stats: Dict[str, Any], host: Any = None) -> Dict[str, Any]:
     """The result for a document the embedder could not index."""
     return {
         "status": "error",
         "error_type": "embedding_unavailable",
-        "error": f"Indexing failed: {stats.get('error')}",
+        "error": f"Indexing failed: {_embedding_detail(stats.get('error'), host)}",
         "next_step": _embedding_next_step(
             bool(stats.get("lemonade_unreachable")),
             "index it again",
             busy=bool(stats.get("embedder_busy")),
+            missing=bool(stats.get("embedder_missing")),
+            host=host,
         ),
     }
 
@@ -1379,6 +1466,32 @@ class RAGToolsMixin:
     are provided by FileSearchToolsMixin from gaia.agents.tools.file_tools
     """
 
+    def _generate_search_keys(self, query: str) -> List[str]:
+        """Keep the Python retrieval benchmark comparable to the original ChatAgent."""
+        stop_words = set(
+            "what how when where who why is are was were the a an and or but "
+            "in on at to for of with by from about can could would should do "
+            "does did tell me you".split()
+        )
+        keys = [query]
+        words = query.lower().split()
+        keywords = [
+            word.strip("?,.:;!")
+            for word in words
+            if word not in stop_words and len(word) > 2
+        ]
+        keyword_query = " ".join(keywords)
+        if keywords and keyword_query != query:
+            keys.append(keyword_query)
+        if query.lower().startswith("what is"):
+            topic = query[8:].strip("?").strip()
+            keys.extend([f"{topic} definition", f"{topic} explanation"])
+        elif query.lower().startswith("how to"):
+            topic = query[7:].strip("?").strip()
+            keys.extend([f"{topic} steps", f"{topic} guide"])
+        logger.debug("Generated search keys: %s", keys)
+        return keys
+
     def _no_documents_message(self) -> str:
         """What an empty index means, as the tools report it to the model.
 
@@ -1420,9 +1533,33 @@ class RAGToolsMixin:
             self.rebuild_system_prompt()
         return save_warning
 
+    def _report_background_indexes(self) -> None:
+        """Send each finished index once, over the next live chat stream."""
+        pending = getattr(self, "_pending_index_reports", None)
+        if not pending:
+            return
+        report = getattr(self.console, "report_indexed_document", None)
+        if report is None:
+            return
+        for path, job in list(pending.items()):
+            if not job.done.is_set():
+                continue
+            # The user may have removed or replaced the file between turns.
+            if (
+                job.failure() is None
+                and path in self.indexed_files
+                and self.rag
+                and self.rag.is_current(path)
+            ):
+                report(path, job.result.get("num_chunks", 0))
+            del pending[path]
+
     def register_rag_tools(self) -> None:
         """Register RAG-related tools."""
         from gaia.agents.base.tools import tool
+
+        if not hasattr(self, "_pending_index_reports"):
+            self._pending_index_reports: Dict[str, _IndexJob] = {}
 
         @tool(
             atomic=True,
@@ -1574,7 +1711,7 @@ class RAGToolsMixin:
                 # Keyword hits alone would pass a half-run search off as a result.
                 if search_keys and len(key_failures) == len(search_keys):
                     if embedding_errors:
-                        return _embedding_error(embedding_errors[-1])
+                        return _embedding_error(embedding_errors[-1], self)
                     raise key_failures[-1]
 
                 # Several documents: each one's best passage, for those the
@@ -1667,6 +1804,7 @@ class RAGToolsMixin:
                             _left_out_note(left_out) + result["instruction"]
                         )
                     _note_not_searched(self, rag, result)
+                    _note_damaged_pages(rag, set(indexed) - set(left_out), result)
                     if debug_info:
                         result["debug_info"] = debug_info
                     return result
@@ -1827,6 +1965,7 @@ class RAGToolsMixin:
                         _left_out_note(left_out) + result["instruction"]
                     )
                 _note_not_searched(self, rag, result)
+                _note_damaged_pages(rag, set(indexed) - set(left_out), result)
 
                 # Add debug info to result if debug mode is enabled
                 if debug_info:
@@ -1837,7 +1976,7 @@ class RAGToolsMixin:
 
                 return result
             except EmbeddingUnavailableError as e:
-                return _embedding_error(e)
+                return _embedding_error(e, self)
             except Exception as e:
                 logger.error(f"Error in query_documents: {e}")
                 return {
@@ -1963,7 +2102,7 @@ class RAGToolsMixin:
                             elif (
                                 idx_result.get("error_type") == "embedding_unavailable"
                             ):
-                                return _index_embedding_error(idx_result)
+                                return _index_embedding_error(idx_result, self)
                             elif idx_result.get("error_type") in _CACHE_LOCK_HINTS:
                                 return _index_cache_error(idx_result, file_path)
                             else:
@@ -2098,7 +2237,7 @@ class RAGToolsMixin:
 
                 if search_keys and len(key_failures) == len(search_keys):
                     if embedding_errors:
-                        return _embedding_error(embedding_errors[-1])
+                        return _embedding_error(embedding_errors[-1], self)
                     raise key_failures[-1]
 
                 # HYBRID SEARCH: the chunks that best match the query's words.
@@ -2177,6 +2316,7 @@ class RAGToolsMixin:
                         "chunks": [],
                         "file": str(target_file),
                     }
+                    _note_damaged_pages(rag, [target_file], result)
                     if debug_info:
                         result["debug_info"] = debug_info
                     return result
@@ -2288,6 +2428,7 @@ class RAGToolsMixin:
                         _chunks_have_pages(formatted_chunks),
                     ),
                 }
+                _note_damaged_pages(rag, [target_file], result)
                 if save_warning:
                     result["warning"] = save_warning
                     result["message"] += f". {save_warning}"
@@ -2299,7 +2440,7 @@ class RAGToolsMixin:
                 return result
 
             except EmbeddingUnavailableError as e:
-                return _embedding_error(e)
+                return _embedding_error(e, self)
             except Exception as e:
                 logger.error(f"Error in query_specific_file: {e}")
                 return {
@@ -2419,6 +2560,7 @@ class RAGToolsMixin:
                     if left_out:
                         result["files_left_out"] = _public(list(left_out.values()))
                         result["instruction"] = _left_out_note(left_out)
+                    _note_damaged_pages(self.rag, set(indexed) - set(left_out), result)
                     if debug_info:
                         result["debug_info"] = debug_info
                     return result
@@ -2478,6 +2620,7 @@ class RAGToolsMixin:
                     result["instruction"] = (
                         _left_out_note(left_out) + result["instruction"]
                     )
+                _note_damaged_pages(self.rag, set(indexed) - set(left_out), result)
 
                 # Add debug info to result if debug mode is enabled
                 if debug_info:
@@ -2579,6 +2722,8 @@ class RAGToolsMixin:
 
                 # Resolve to real path for consistent validation
                 real_file_path = os.path.realpath(file_path)
+                # A retry supplies its own result, even if it joins the same job.
+                self._pending_index_reports.pop(real_file_path, None)
                 # Before the guard: a background index can finish right after it.
                 asked_at = time.perf_counter()
 
@@ -2600,14 +2745,19 @@ class RAGToolsMixin:
                     logger.debug(
                         "Skipping re-index for already-indexed file: %s", file_path
                     )
+                    msg = f"Already indexed: {Path(file_path).name}"
+                    pages = _damaged_pages(self.rag, real_file_path)
+                    if pages:
+                        msg += f". {damaged_pages_note(pages)} Tell the user."
                     return {
                         "status": "success",
-                        "message": f"Already indexed: {Path(file_path).name}",
+                        "message": msg,
                         "file_name": Path(file_path).name,
                         "file_path": real_file_path,
                         "already_indexed": True,
                         "from_cache": True,
                         "total_indexed_files": len(self.indexed_files),
+                        **({"damaged_pages": page_ranges(pages)} if pages else {}),
                     }
 
                 # A document too big to index within the budget keeps indexing
@@ -2621,6 +2771,10 @@ class RAGToolsMixin:
                     since=asked_at,
                 )
                 if result is None:
+                    if hasattr(
+                        getattr(self, "console", None), "report_indexed_document"
+                    ):
+                        self._pending_index_reports[real_file_path] = job
                     return _indexing_in_progress(job)
 
                 if result.get("success"):
@@ -2646,6 +2800,9 @@ class RAGToolsMixin:
                     unread = result.get("unread_images_note")
                     if unread:
                         msg += f". {unread} Tell the user."
+                    damaged = result.get("damaged_pages_note")
+                    if damaged:
+                        msg = f"{msg.rstrip('.')}. {damaged} Tell the user."
                     return {
                         "status": "success",
                         "message": f"{msg}. {save_warning}" if save_warning else msg,
@@ -2668,11 +2825,16 @@ class RAGToolsMixin:
                             if unread
                             else {}
                         ),
+                        **(
+                            {"damaged_pages": page_ranges(result["damaged_pages"])}
+                            if damaged
+                            else {}
+                        ),
                     }
                 else:
                     if result.get("error_type") == "embedding_unavailable":
                         return {
-                            **_index_embedding_error(result),
+                            **_index_embedding_error(result, self),
                             "file_name": result.get("file_name", Path(file_path).name),
                         }
                     if result.get("error_type") in _CACHE_LOCK_HINTS:
@@ -2923,7 +3085,8 @@ class RAGToolsMixin:
                         and "full_text" in self.rag.file_metadata[target_file]
                     ):
                         # Use cached text - no need to re-run VLM or extraction!
-                        full_text = self.rag.file_metadata[target_file]["full_text"]
+                        metadata = self.rag.file_metadata[target_file]
+                        full_text = metadata["full_text"]
                         logger.debug(
                             f"Using cached extracted text for {Path(target_file).name}"
                         )
@@ -2933,7 +3096,9 @@ class RAGToolsMixin:
                             f"No cached text found for {Path(target_file).name}, extracting..."
                         )
                         # pylint: disable=protected-access
-                        full_text, _ = self.rag._extract_text_from_file(target_file)
+                        full_text, metadata = self.rag._extract_text_from_file(
+                            target_file
+                        )
 
                     if not full_text or not full_text.strip():
                         return {
@@ -2947,7 +3112,15 @@ class RAGToolsMixin:
                         "error": f"Failed to extract text from document: {e}",
                     }
 
-                planted = _planted_in_document(full_text)
+                source_details = _planted_in_document(full_text)
+                damaged = (metadata or {}).get("damaged_pages") or []
+                if damaged:
+                    source_details["damaged_pages"] = page_ranges(damaged)
+                    source_details["note"] = (
+                        f"{damaged_pages_note(damaged)} Tell the user which pages "
+                        "are missing from the summary. Those pages cannot be searched."
+                    )
+                status = "partial" if damaged else "success"
 
                 # Split text into sections based on page boundaries
                 # This is the simplest and most reliable semantic boundary
@@ -3056,13 +3229,13 @@ heading/template that conflicts with the requested style.
                         summary_text = _summary_text(self.rag.chat, prompt)
 
                         return {
-                            "status": "success",
+                            "status": status,
                             "summary": summary_text,
                             "summary_type": summary_type,
                             "document": str(Path(target_file).name),
                             "total_words": total_words,
                             "sections_processed": 1,
-                            **planted,
+                            **source_details,
                             "instruction": (
                                 "Present this as a draft in the requested summary style. "
                                 "If the user asked for an unsupported shape such as executive "
@@ -3099,7 +3272,8 @@ heading/template that conflicts with the requested style.
                             sections,
                             section_summaries,
                             f"out of time after {elapsed:.0f}s",
-                            planted,
+                            source_details,
+                            damaged,
                         )
                     logger.info(
                         f"Summarizing section {section_num}/{num_sections} ({count_units(section_text)} words)"
@@ -3136,7 +3310,8 @@ Generate a summary of this section:"""
                             sections,
                             section_summaries,
                             f"section {section_num} failed: {e}",
-                            planted,
+                            source_details,
+                            damaged,
                         )
                     section_summaries.append(
                         {"section": section_num, "summary": segment_summary}
@@ -3176,14 +3351,14 @@ references from the section summaries.
                     final_summary = _summary_text(self.rag.chat, final_prompt)
 
                     return {
-                        "status": "success",
+                        "status": status,
                         "summary": final_summary,
                         "summary_type": summary_type,
                         "document": str(Path(target_file).name),
                         "total_words": total_words,
                         "sections_processed": len(section_summaries),
                         "section_summaries": section_summaries,
-                        **planted,
+                        **source_details,
                         "instruction": (
                             "Present this as a draft in the requested summary style. "
                             "If the user asked for an unsupported shape such as executive "
@@ -3201,7 +3376,7 @@ references from the section summaries.
                         "total_words": total_words,
                         "iterations": len(section_summaries),
                         "segment_summaries": section_summaries,
-                        **planted,
+                        **source_details,
                     }
 
             except Exception as e:
@@ -3412,12 +3587,14 @@ references from the section summaries.
                                 logger.info(f"Indexed: {file_path.name}")
                             else:
                                 failed_files.append(str(file_path))
-                                failure_reasons[file_path.name] = str(
-                                    result.get("error", "unknown error")
+                                failure_reasons[file_path.name] = _embedding_detail(
+                                    result.get("error", "unknown error"), self
                                 )
                                 if result.get("error_type") == "embedding_unavailable":
                                     # Every remaining file would fail the same way.
-                                    embedding_failure = _index_embedding_error(result)
+                                    embedding_failure = _index_embedding_error(
+                                        result, self
+                                    )
                                     break
                         except Exception as e:
                             logger.warning(f"Failed to index {file_path}: {e}")
@@ -3455,6 +3632,7 @@ references from the section summaries.
                     )
                 elif failed_files:
                     result["message"] += f"; {len(failed_files)} failed"
+                _note_damaged_pages(self.rag, indexed_files, result)
                 return result
 
             except Exception as e:

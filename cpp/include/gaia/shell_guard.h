@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <vector>
@@ -42,7 +43,27 @@ struct ShellWrites {
     bool complete = true;
 };
 
+/// One command of a line, as written.
+struct ShellPart {
+    std::vector<std::string> words;  // quotes removed; a variable reads as $NAME
+    std::string text;                // less its redirections and settings
+    bool expands = false;            // the shell fills in a variable
+    bool redirects = false;          // reads or writes a file by redirection, or sets a variable
+    bool quotes = false;             // a word holds quoted or escaped text
+    bool fed = false;                // may read a pipe, a here-doc or a file on its standard input
+    bool braces = false;             // a word holds a brace list ({a,b}, {1..3}) the shell expands
+    bool bracesHide = false;         // ...and may give an option, or a path that isn't plainly inside the folder
+};
+
 struct ShellJudgement {
+    /// Every command on the line, those inside a subshell included.
+    std::vector<ShellPart> commands;
+    /// `commands` can't be taken as all the line runs: words from a substitution, a function, a changed PATH.
+    bool unlisted = false;
+    /// The shell may read the line another way than this check does (a carriage return, a here-doc
+    /// marker that isn't plain, a line joined after `$`, `$[`, a NUL in `$'...'`). Asked about every time; sets `unlisted` too.
+    bool uncertain = false;
+
     /// A place outside the folders, as the command wrote it. "" = none found.
     std::string outsideWord;
     /// Where that leads, for asking the user: for a wildcard, the folder it is read from.
@@ -52,6 +73,8 @@ struct ShellJudgement {
     std::string refusal;
     /// Extra words for the refusal ("cd would leave the folder"). May be "".
     std::string outsideWhy;
+    /// A possible path in text still needs its usual folder check, but no scratch suggestion.
+    bool outsideMention = false;
 
     /// Why the check cannot tell where the command reads or writes. "" = it can.
     std::string opaque;
@@ -88,5 +111,37 @@ struct ShellJudgement {
 /// `opaque`, `hidden`, `network`, `writes` and `compound` are filled.
 GAIA_API ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
                                           const std::map<std::string, std::string>& env, const Workspace* ws);
+
+/// The working directory at a script invocation (`cd sub && sh ../fix.sh`)
+/// or at a Black formatter target (language "black").
+struct ShellScriptInvocation {
+    std::string language, path, cwd;
+};
+
+/// Also report the working directory at each invocation for undo preflight.
+/// Keep the original ShellJudgement layout for SDK callers.
+GAIA_API ShellJudgement judgeShellCommandWithScripts(
+    const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
+    const Workspace* ws, std::vector<ShellScriptInvocation>* invocations);
+
+/// One command of a line, in order, and whether the shell waits for it.
+struct ShellStep {
+    std::vector<std::string> words;  // quotes removed; settings and wrappers kept; an expansion reads as $TEXT
+    std::string input;               // the text a here-doc or here-string feeds it
+    bool background = false;         // it, or a group around it, ends in `&`
+    std::size_t shell = 0;           // commands inside ( ) share a new shell
+    std::size_t jobOwner = 0;        // the shell that ran the trailing & can wait for the job
+    bool startsJob = false;          // only the first step of that job replaces the owner's $!
+};
+
+struct ShellLine {
+    std::vector<ShellStep> steps;
+    // Shell 0 is the caller. Each ( opens a subshell that inherits its parent's directory, not its jobs.
+    std::vector<std::size_t> parents{0};
+};
+
+/// The commands of `command` as bash reads them. What `sh -c`, `$( )` or a here-doc holds is
+/// not listed. No steps when the line can't be read.
+GAIA_API ShellLine parseShellLine(const std::string& command);
 
 }  // namespace gaia

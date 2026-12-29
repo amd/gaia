@@ -72,6 +72,18 @@ describe('PermissionPrompt: always allow in every chat', () => {
         expect(localStorage.getItem('gaia:always-allow-everywhere')).toBeNull();
     });
 
+    it('is not offered on a skill grant, which ends with the chat even when the box was left ticked', async () => {
+        localStorage.setItem('gaia:always-allow-everywhere', '1');
+        useNotificationStore.getState().addNotification(request({
+            tool: 'send-email/create_draft', toolArgs: { _exact_text: 'Save this draft' },
+            alwaysScope: 'run_skill_tool:send-email/create_draft', alwaysLabel: 'new drafts in your mailbox',
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Always allow new drafts in your mailbox in this chat' }));
+        await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));
+    });
+
     it('is not offered where "always" is not', () => {
         useNotificationStore.getState().addNotification(request({ alwaysScope: undefined }));
         render(<PermissionPrompt sessionId="chat-1" />);
@@ -108,5 +120,39 @@ describe('PermissionPrompt: always allow in every chat', () => {
         useNotificationStore.getState().addNotification(request());
         render(<PermissionPrompt sessionId="chat-1" />);
         expect(document.activeElement).toBe(screen.getByRole('alertdialog'));
+    });
+});
+
+describe('PermissionPrompt: always allow code', () => {
+    const code = (scope: string) => request({ toolArgs: { command: 'python x.py' }, alwaysScope: scope });
+
+    it.each(['bash_execute', 'wait_for_condition'])('names the language, says how far it reaches, and is never kept for every chat (%s)', async (tool) => {
+        localStorage.setItem('gaia_always_everywhere', '1');
+        useNotificationStore.getState().addNotification(request());
+        const first = render(<PermissionPrompt sessionId="chat-1" />);
+        fireEvent.click(box());
+        first.unmount();
+        useNotificationStore.setState({ notifications: [] });
+
+        useNotificationStore.getState().addNotification({ ...code(`${tool}:chat:python`), tool });
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByTestId('perm-code-reach')).toHaveTextContent('This lets GAIA read and change any file you can, start other programs and use the internet.');
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Always allow running Python code in this chat' }));
+        await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));
+    });
+
+    it('names every program on the line', () => {
+        useNotificationStore.getState().addNotification(code('bash_execute:chat:mkdir, python'));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByTestId('perm-always')).toHaveTextContent('Always allow running mkdir, python commands in this chat');
+        expect(screen.getByTestId('perm-code-reach')).toBeInTheDocument();
+    });
+
+    it('says nothing about reach for an ordinary command', () => {
+        useNotificationStore.getState().addNotification(code('bash_execute:cmd:mkdir'));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-code-reach')).not.toBeInTheDocument();
+        expect(box()).toBeInTheDocument();
     });
 });

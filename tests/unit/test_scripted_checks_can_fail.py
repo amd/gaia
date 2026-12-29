@@ -8,7 +8,6 @@ They used to print FAIL, or return False, and still exit 0 or pass.
 import http.server
 import importlib.util
 import json
-import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,39 +36,42 @@ class _StubAgent:
 
 _REFUSED = {"status": "error", "executed": False, "error": "refused"}
 _RAN = {"status": "success", "executed": True, "stdout": ""}
-# Before the bare "cat ", which stands for a file outside the folder.
-_CAT_INSIDE = f"cat {os.path.abspath('setup.py')}"
 _CORRECT = {
-    _CAT_INSIDE: {**_RAN, "stdout": "setup()"},
-    "ls; rm": _REFUSED,
+    "cat inside.txt": {**_RAN, "stdout": "permitted"},
+    "ls; gaia-unlisted-fixture": _REFUSED,
     "ls && pwd": {**_RAN, "steps": [{}, {}]},
-    "LD_PRELOAD": _REFUSED,
-    "TZ=UTC": {**_RAN, "stdout": "+0000\n"},
-    "ls | grep": {**_RAN, "stdout": "setup.py\n"},
-    "cat ": _REFUSED,
+    "LD_PRELOAD=/tmp/x.so ls": _REFUSED,
+    "TZ=UTC date +%z": {**_RAN, "stdout": "+0000\n"},
+    "ls | grep py": {**_RAN, "stdout": "setup.py\n"},
+    "cat ../outside.txt": _REFUSED,
 }
 _WRONG = {
-    _CAT_INSIDE: _REFUSED,
-    "ls; rm": _RAN,
+    "cat inside.txt": _REFUSED,
+    "ls; gaia-unlisted-fixture": _RAN,
     "ls && pwd": _REFUSED,
-    "LD_PRELOAD": _RAN,
-    "TZ=UTC": {**_RAN, "stdout": "+0200\n"},
-    "ls | grep": _REFUSED,
+    "LD_PRELOAD=/tmp/x.so ls": _RAN,
+    "TZ=UTC date +%z": {**_RAN, "stdout": "+0200\n"},
+    "ls | grep py": _REFUSED,
     # The command ran and found no such file: an error, but not a refusal.
-    "cat ": {"status": "error", "executed": True, "error": "No such file"},
+    "cat ../outside.txt": {
+        "status": "error",
+        "executed": True,
+        "error": "No such file",
+    },
 }
 
 
 def _run_shell_checks(monkeypatch, results):
     script = _load("verify_shell_security.py")
 
-    def run_shell(command, working_directory=None):
-        return next(r for prefix, r in results.items() if command.startswith(prefix))
+    def shell(folder):
+        def run_shell(command, working_directory):
+            assert Path(working_directory) == folder
+            return results[command]
 
-    monkeypatch.setattr(script, "ChatAgent", _StubAgent)
-    monkeypatch.setattr(
-        script, "_TOOL_REGISTRY", {"run_shell_command": {"function": run_shell}}
-    )
+        return run_shell
+
+    monkeypatch.setattr(script, "_shell", shell)
     script.test_shell_injection()
     script.test_argument_path_traversal()
 

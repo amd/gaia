@@ -389,6 +389,29 @@ describe('mid-turn notes', () => {
         expect(document.querySelector('.flow-warning')).toBeNull();
     });
 
+    it.each([false, true])('ends the NPU wait on a direct answer after loading (indexing %s)', async (indexing) => {
+        const message = 'Reading the prompt on the NPU';
+        await driveSend();
+        act(() => {
+            emit({ type: 'status', status: 'working', phase: 'loading', message: 'Loading the model' });
+            if (indexing) {
+                emit({ type: 'tool_start', tool: 'index_documents', narration: 'Indexing the attachment' });
+                emit({ type: 'tool_end', success: true });
+            }
+            emit({ type: 'status', message: 'Thinking' });
+            emit({ type: 'status', message: 'Step 1 of 50' });
+            emit({ type: 'status', phase: 'reading', message });
+        });
+        await liveLine(message);
+        act(() => {
+            capturedCallbacks!.onChunk({ type: 'chunk', content: 'Clear Saturday.' } as StreamEvent);
+        });
+        await waitFor(() => expect(useChatStore.getState().streamingContent).toBe('Clear Saturday.'));
+        expect(useChatStore.getState().agentSteps.some((s) => s.active)).toBe(false);
+        expect(useChatStore.getState().liveStatus).toBeNull();
+        expect(screen.queryByText(message)).not.toBeInTheDocument();
+    });
+
     it('ends the reasoning once the answer starts streaming', async () => {
         await driveSend();
         act(() => {

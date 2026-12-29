@@ -409,23 +409,87 @@ class TestInit:
         # Setup installs GAIA's own, not the user's server it would check.
         assert cmd._lemonade_base_url is None
 
+    @pytest.mark.parametrize("source", ["blank", "embedded", "ignored"])
+    def test_gaia_lemonade_accepts_an_inactive_override(self, monkeypatch, source):
+        monkeypatch.setenv("LEMONADE_BASE_URL", USER_URL)
+        if source == "blank":
+            monkeypatch.setenv("LEMONADE_BASE_URL", "  ")
+        elif source == "embedded":
+            monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
+        else:
+            _save(lemonade_env_url_ignored="http://localhost:13305")
+        cmd = self._cmd(yes=True, gaia_lemonade=True)
+        assert cmd._choose_lemonade() is True
+        assert cmd._gaia_choice_pending and cmd._lemonade_base_url is None
+
+    def test_gaia_lemonade_refuses_a_new_env_address(self, monkeypatch):
+        _save(lemonade_env_url_ignored=USER_URL)
+        monkeypatch.setenv("LEMONADE_BASE_URL", "http://localhost:13405/api/v1")
+        with pytest.raises(ValueError, match="Unset LEMONADE_BASE_URL"):
+            self._cmd(yes=True, gaia_lemonade=True)
+
     def test_both_flags_conflict(self):
         from gaia.installer.init_command import InitCommand
 
         with pytest.raises(ValueError, match="Choose one"):
             InitCommand(lemonade_url=USER_URL, gaia_lemonade=True)
 
-    def test_init_does_not_clobber_the_users_server(self):
-        """No unload and no saved per-model options on someone else's server."""
+    @pytest.mark.parametrize(
+        "resident,window,per_request",
+        [
+            (False, 65536, None),
+            (False, 32768, None),
+            (True, 32768, None),
+            (True, 65536, 32768),
+            (True, 65536, 8192),
+            (True, 65536, 4096),
+        ],
+    )
+    def test_init_does_not_clobber_the_users_server(
+        self, monkeypatch, resident, window, per_request
+    ):
+        """Only a missing model needs a load, and it must not save options."""
+        from gaia.installer.init_command import WindowTooSmall
+
         _save(lemonade_mode="external", lemonade_base_url=USER_URL)
+        monkeypatch.setenv("GAIA_CTX_SIZE", "65536")
+        model = "Gemma-4-E4B-it-GGUF"
         cmd = self._cmd(yes=True)
         cmd.profile = "chat"
         client = mock.Mock()
-        client.check_model_loaded.return_value = True
-        client.list_models.return_value = {"data": []}
-        cmd._test_model_inference(client, "Gemma-4-E4B-it-GGUF")
+        client.check_model_loaded.return_value = resident
+        entry = {"model_name": model, "recipe_options": {"ctx_size": window}}
+        if per_request:
+            entry["parallel"] = {
+                "requests": window // per_request,
+                "context_tokens": per_request,
+            }
+        client.health_check.return_value = {"all_models_loaded": [entry]}
+        client.chat_completions.return_value = {
+            "choices": [{"message": {"content": "ok"}}]
+        }
+        ok, error = cmd._test_model_inference(client, model)
+        available = per_request or window
+        if (not resident and window < 65536) or available < 8192:
+            assert not ok and isinstance(error, WindowTooSmall)
+            client.chat_completions.assert_not_called()
+        else:
+            assert ok and error is None
+            client.chat_completions.assert_called_once()
+            assert cmd._ctx_verified == available
+            if available < 65536:
+                assert f"{available}-token window" in cmd._ctx_warning
         client.unload_model.assert_not_called()
-        assert client.load_model.call_args.kwargs["save_options"] is False
+        if resident:
+            client.load_model.assert_not_called()
+        else:
+            client.load_model.assert_called_once_with(
+                model,
+                auto_download=False,
+                prompt=False,
+                ctx_size=65536,
+                save_options=False,
+            )
 
 
 # ---------------------------------------------------------------------------

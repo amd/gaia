@@ -101,7 +101,7 @@ def turn(monkeypatch, tmp_path):
     monkeypatch.setattr(helpers, "_agent_registry", registry)
     monkeypatch.setattr(helpers, "_maybe_load_expected_model", lambda *a, **k: None)
     monkeypatch.setattr(
-        helpers, "_resolve_rag_paths", lambda _db, _ids: ([str(doc)], [])
+        helpers, "_resolve_rag_paths", lambda _db, _ids, **_kwargs: ([str(doc)], [])
     )
     helpers._agent_cache.clear()
     db = ChatDatabase(":memory:")
@@ -135,6 +135,23 @@ def test_a_non_streaming_turn_tells_the_agent_when_indexing_failed(turn):
     assert registry.agent.query == (
         "Summarise it\n\nFailed to index report.pdf: encrypted PDF"
     )
+
+
+def test_a_cached_non_streaming_turn_names_the_damaged_pages(turn):
+    db, session, registry, _doc = turn
+    first = ChatRequest(session_id=session["id"], message="First", stream=False)
+    assert asyncio.run(helpers._get_chat_response(db, session, first)) == "ok"
+    note = "Page 2 is damaged and couldn't be read."
+    registry.agent.cache_index_result = {"success": True, "damaged_pages_note": note}
+    request = ChatRequest(
+        session_id=session["id"], message="Summarise it", stream=False
+    )
+
+    assert asyncio.run(helpers._get_chat_response(db, session, request)) == (
+        f"ok\n\nreport.pdf: {note}"
+    )
+
+    assert registry.agent.query == f"Summarise it\n\nreport.pdf: {note}"
 
 
 def test_a_cached_non_streaming_turn_tells_the_agent_when_indexing_failed(turn):

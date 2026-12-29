@@ -289,7 +289,9 @@ func (m ChatModel) handleSlackStatus(msg slackStatusMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Tick(slackOfferRetry, func(time.Time) tea.Msg { return msg })
 		}
 		m.slackOffered = true
-		return m.statusNote(slackOfferText()), nil
+		m = m.WithNotice(slackOfferText())
+		m.updateViewport()
+		return m, nil
 	}
 	return m.statusNote(slackStatusText(msg.status)), nil
 }

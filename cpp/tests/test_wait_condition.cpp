@@ -68,6 +68,33 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock) {
 
 }  // namespace
 
+TEST(SleepToolTest, RejectsOutOfRangeDelaysAndMissingStopChannel) {
+    const auto timer = sleepTool([] { return false; });
+    EXPECT_EQ(timer.policy, ToolPolicy::ALLOW);
+    for (double seconds : {-1.0, 0.0, 300.001}) {
+        EXPECT_EQ(timer.callback({{"seconds", seconds}}).at("executed"), false);
+    }
+    EXPECT_EQ(sleepTool({}).callback({{"seconds", 1}}).at("status"), "error");
+}
+
+TEST(SleepToolTest, WaitsForFractionalSecondsAndReportsTheReason) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = sleepTool([] { return false; }).callback({{"seconds", 0.02}, {"reason", "retry"}});
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(20));
+    EXPECT_EQ(result.at("status"), "success");
+    EXPECT_EQ(result.at("reason"), "retry");
+    EXPECT_FALSE(result.at("finished_at").get<std::string>().empty());
+}
+
+TEST(SleepToolTest, StopInterruptsTheLongestDelayWithoutShellAccess) {
+    int polls = 0;
+    const auto timer = sleepTool([&] { return ++polls >= 2; });
+    const auto result = timer.callback({{"seconds", 300}});
+    EXPECT_EQ(result.at("status"), "cancelled");
+    EXPECT_EQ(result.at("requested_seconds"), 300);
+    EXPECT_EQ(polls, 2);
+}
+
 TEST(WaitForConditionTest, ReturnsAtOnceWhenTheConditionAlreadyHolds) {
     int calls = 0;
     ToolInfo wait = waitForConditionTool(fakeShell({exited(0)}, &calls), [] { return false; });
@@ -118,6 +145,24 @@ TEST(WaitForConditionTest, AStopBeforeTheFirstProbeRunsNothing) {
     EXPECT_EQ(r["cancelled"], true);
     EXPECT_EQ(r["executed"], false);
     EXPECT_EQ(calls, 0);
+}
+
+TEST(WaitForConditionTest, AServerTimeoutKeepsTheNoteAndStopsAfterOneProbe) {
+    int calls = 0;
+    auto timedOut = exited(-1);
+    timedOut["timed_out"] = true;
+    timedOut["possible_server"] = true;
+    timedOut["note"] = "Check which step was running.";
+    ToolInfo wait = waitForConditionTool(fakeShell({timedOut, exited(0)}, &calls), [] { return false; });
+    const auto r = wait.callback({{"command", "npm run dev"}, {"timeout", 2}});
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(r.at("polls"), 1);
+    EXPECT_EQ(r.at("status"), "error");
+    EXPECT_EQ(r.at("condition_met"), false);
+    EXPECT_EQ(r.at("timed_out"), true);
+    EXPECT_EQ(r.at("note"), timedOut.at("note"));
+    EXPECT_EQ(r.at("stdout"), timedOut.at("stdout"));
+    EXPECT_NE(r.at("error").get<std::string>().find("Polling stopped"), std::string::npos);
 }
 
 TEST(WaitForConditionTest, ACommandThatCannotRunStopsTheWaitInsteadOfSpinning) {

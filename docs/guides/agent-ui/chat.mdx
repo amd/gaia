@@ -13,7 +13,7 @@ Type a question and send it. GAIA works through it while you watch, and you can 
 
 ## The message box
 
-Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you always see what GAIA may do, which model answers and where, GAIA's size, and how full the chat is.
+Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you can see what GAIA may do, which model answers and where it runs. After the first answer, **Context** shows how full the chat is.
 
 <AccordionGroup>
 
@@ -25,22 +25,32 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   keys move through it, Enter picks and Escape closes it. Whatever is on shows
   as a chip beside **+**; click the chip to turn it off. The folder you gave the
   chat shows there too (**+1** means there is one more), and opens the chat's
-  folders in the session panel. With the
-  internet off, an open chat says so in a line above the box, with **Turn on**.
+  folders in the session panel. **Internet off for this chat** filters online
+  tools. Scripts can still use the network. Choose **Turn on** above the box
+  to remove the [filter](/guides/agent-ui/documents#the-session-panel).
+- **Attached files** fold into a count when you add five or more. Open it to see each file and remove any you don’t want.
+  Keep typing while files upload. If three or more fail, open the file count to see each error. Choose **Try again** for one interrupted upload or **Retry uploads** for several. GAIA keeps the files that already arrived. You can also remove failed uploads and send the rest. Your draft stays in the box until you press **Send**.
+  If a later selection matches a file's name, size and date, choose **Attach anyway** to keep both or **Skip** to keep only the first.
+- **Draft** in the sidebar marks a message you started. Choose that chat to
+  continue typing at the end. While a chat opens, you can keep typing or
+  press **Queue** to send a follow-up after the first message. Wait for the
+  chat to open before you add more files.
+- If you cancel model setup, your message and its files stay in the box.
+  If the first send fails after you switch chats, check **New chat**.
+  Open **An earlier message was not sent** to review it. Finish your current
+  draft first, then choose **Restore draft**. A folder you've picked since
+  stays, and permissions or Internet access may be stricter. Review them
+  before you send.
 - **The one button** says what it will do: **Send**, **Queue** while GAIA is
   answering, **Answer** when it asked you something, or **Stop** when the box is
   empty. While you type during a reply, **Stop** stays beside **Queue**.
-- **Under the box**, from the start: the permission mode, where chat runs and on
-  which model (**Local** or **Cloud**), **Customize** for the run modes, GAIA's
-  size, and, once the chat has answered, **Context**: how full the model's
-  view of the chat is. A priced cloud model adds what the chat has cost beside it. A
-  narrow window puts them on two lines. A new chat also says there whether it will
-  be remembered (**Remember across chats: on**); click it to choose **Private
+- **Under the box** you can choose the permission mode, where chat runs and
+  which model answers. **Advanced** opens run modes, features, keyboard
+  shortcuts or the model server and logs. Use ↑ and ↓ to move between choices, Enter to open one and Escape to return to the draft. After the first reply, **Context**
+  shows how full the model's view of the chat is. A priced cloud model adds
+  what the chat has cost. A new chat also says whether it will
+  be remembered (**Memory · On**). Click it to choose **Private
   chat**, or, when memory is off, to open the setting.
-- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)
-  or **Full-featured** (`gaiapy`), and how much of it runs, such as **Features:
-  Balanced**. Click it to switch agents, or for the way to **Settings › Abilities ›
-  Features** and **Settings › Models › Agent**.
 - **Research:** in the **+** menu. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
   sources and writes a report that cites each page it read. Turned on before a
@@ -80,6 +90,12 @@ One quiet line with GAIA's eyes says what it is doing now, opens to a card of it
   to download a model never hides behind the line. If a local model spends a
   whole reply thinking without answering, the line reads "Trying again without
   extended reasoning" while GAIA asks it once more with thinking off.
+- **Reading the prompt on the NPU** appears while a new chat on the NPU
+  waits for the model's first words. Reading the instructions for a new chat
+  can take longer than answering a follow-up.
+- **Reading files** groups a run of three or more file reads under one label.
+  The count tracks completed steps across the turn. Open the line to see
+  individual filenames and the latest step.
 - **On a longer job** GAIA first lists the stages it will go through, two to
   five short lines in its own words ("Get the price", "Check market signals",
   "Weigh the evidence"), and ticks each one off as it finishes. The list stays
@@ -150,8 +166,8 @@ Under each answer, a line says how long it took and where it ran, for example "A
 
 - **The line under an answer** says how long it took and where it ran
   ("Answered in 40 s on your GPU", or "via Fireworks AI" for a cloud model).
-  Time a permission prompt spent waiting for you is left out of that figure and
-  listed on its own ("Waited 1 min 20 s for you").
+  GAIA leaves out the time you spend answering a question or a permission
+  prompt and lists it separately ("Waited 1 min 20 s for you").
   Hover or click it for the rest: when the first word came, how many steps GAIA
   took, and the exact numbers, including the tokens the whole turn read and
   wrote across every model call. "Steps" is the agent's own count, the same
@@ -176,10 +192,18 @@ The message box works from the moment it appears, in a new chat or an open one.
 Press Enter while GAIA is still starting and the message waits above the box,
 marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes
 it back into the box and **Remove** drops it. It is still there if the window
-reloads or GAIA restarts while it waits. If GAIA can't start, the message stays
+reloads or GAIA restarts while it waits, except in a private chat,
+where closing or reloading the window loses it. One typed before your chats have
+loaded is saved once they have. Close or reload the window before then and it is
+lost. If GAIA can't start, the message stays
 and the bar at the top says why. The **+** menu turns on once GAIA is ready.
 
 </Accordion>
+
+When three or more messages are waiting for the same reply, a stack above
+the box shows the count and the first message. Open it to see the order,
+edit a message or add it to the current reply. Press Escape inside the
+stack to close it. If a send fails, the queue opens to show what happened.
 
 <Accordion title="How the queue behaves">
 
@@ -198,7 +222,8 @@ chats before the reply finishes.
 
 Each chat keeps its own queue. Switch to another chat and the queued messages
 still go out when their chat's reply ends, and the chat list shows how many are
-waiting. They survive a reload of the app too. A message that can't be sent
+waiting. They survive a reload of the app too, except in a
+private chat. A message that can't be sent
 stays in the queue marked **Not sent**, with the reason and **Send again**, and
 the messages after it wait so the order holds. Deleting a chat deletes its
 queued messages when the delete commits; they stay queued through the
@@ -212,10 +237,15 @@ A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on
 from there, and **Try again** asks the question afresh. The stopped answer goes away only
 once the new one is finished.
 
-If the model server stops while GAIA is answering, the reply also keeps what it
-wrote, with a line under it saying the model server stopped. Send your message
-again, or press **Try again**. If the server is still down, press **Start the
-model server** first.
+If the model server on this PC reports a crash while the model is still
+thinking, GAIA tries once more. You may see it start thinking again. Once
+the model starts writing an answer or calling a tool, GAIA won't repeat
+that request.
+
+If the server stops again or the answer breaks off, GAIA keeps any text it
+already wrote and tells you the server stopped. Send your message again or
+press **Try again**. If the server is still down, press **Start the model
+server** first.
 
 If a cloud provider drops the connection before any of the answer has arrived,
 GAIA asks it again a few times. If that doesn't help, or part of the answer
@@ -231,7 +261,7 @@ fault is shown in the connection's own words.
 
 ## Edit a message or try again
 
-Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.
+Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished. **Delete message** takes one message out of the chat, with **Undo** for a few seconds.
 
 <Accordion title="Edit shortcuts and what gets replaced">
 
@@ -247,6 +277,15 @@ closed. The earlier answer and the turns after it come back, with their file
 changes still undoable, and the failed try is shown under them with the reason
 and "Your earlier answer is still above." Press **Try again** there to ask once
 more. An answer you stop partway is kept too, below the earlier one.
+
+</Accordion>
+
+<Accordion title="Deleting one message">
+
+**Delete message**, the bin under a message, takes it away at once and shows
+**Undo** above the message box for 6 seconds. Undo puts it back where it was.
+Sending a new message or leaving the chat finishes the delete straight away, so
+GAIA never reads a message you removed.
 
 </Accordion>
 
@@ -280,6 +319,14 @@ Ask for a recipe, a workout, a packing list, a trip plan or a tip split, and the
 <AccordionGroup>
 
 <Accordion title="The cards and what you can do with each">
+
+On a wide screen, drag a starter into place or focus it and press
+`Alt+Left` or `Alt+Right`. Click it to put its prompt in the message box.
+You can edit it before sending.
+
+When the slide-decks skill shares a draft, open the session panel to see
+**Slide preview**. In decks with four or more slides, choose a title to jump
+to that slide. Open the PowerPoint file to check the final layout.
 
 Ask for a recipe, a workout, how to fix something, a packing list, a trip plan,
 a tip split or a loan payment, and the answer arrives as a card you can use
@@ -317,6 +364,8 @@ are exact even on a small local model.
 
 ## Ask GAIA about the app
 
+Ask “What can you do?” for a short introduction. GAIA checks whether it can read your inbox without opening any messages. Price tracking needs the **price-watch** skill, web access and memory.
+
 Ask how to do something in GAIA itself, such as "how do I turn on dark mode?" or "where do I add an API key?". GAIA looks the answer up in this guide and puts what you need in the chat, often a control you can click.
 
 <Accordion title="What GAIA can put in the chat: controls and buttons">
@@ -336,8 +385,7 @@ chat:
 - **A button for a page**: Memory, the Document library or Scheduled.
 
 The [terminal app](/guides/tui) answers the same questions from its own guide
-and names where to go; it shows no controls. The Fast and light agent
-(`gaiacpp`) doesn't look the guide up yet.
+and names where to go. It shows no controls.
 
 </Accordion>
 
@@ -403,6 +451,18 @@ when you ask it to save speech to a file or to
 ## Private chat
 
 Click the eye button in a chat's header to make that chat private: it isn't saved to memory and can't change what is already there. Click it again to turn private off.
+
+You can switch **Private** on or off without losing the text in the message box.
+Once you make a draft private, GAIA keeps it in this window only. You can
+switch chats and come back to it. Closing or reloading the window loses that
+unsent draft, even if you turned **Private** back off. Send or clear it to
+start a new draft with the current setting. If you left before a private
+chat could open, a failed message stays hidden until you choose to review it.
+
+Messages waiting in a private chat's queue still go out on their own, but they
+aren't saved. A note under them says they wait only in this window: close or
+reload it, and any that haven't been sent are lost. Turn **Private** off and
+GAIA saves the ones still waiting.
 
 <Accordion title="What the eye shows, and keeping the first message private">
 
@@ -505,9 +565,12 @@ of view, and the chat says why.
 This is on by default. Turn it off under Settings › Memory (**Summarize long
 chats**). It runs in every mode, Light included, except in a context window too
 small for it, since GAIA's own instructions take part of the window: under about
-20K tokens with the Fast and light agent, or about 28K with Full-featured. There the
-oldest turns drop as before.
-A smaller context window, including one you set, makes it fold sooner.
+20K tokens. A smaller context window makes GAIA summarize sooner or leave
+the oldest turns out of the request.
+
+Even with summaries on, the model server may say a new question and the chat
+history are too long together. GAIA tries again with fewer older turns and
+tells you when it does. Your question stays intact and the full chat stays saved.
 
 </Accordion>
 
@@ -538,9 +601,14 @@ and how much the new size holds:
   hides from the model. **Turn on chat summaries** appears when the setting is
   the reason; **Switch anyway** changes the size with that loss; the turns stay
   saved in the chat either way.
-- The Fast and light agent summarizes older turns itself when the next message
+- GAIA summarizes older turns itself when the next message
   needs the room, so the panel says so and **Switch anyway** changes the size
   without hiding any.
+
+If a local model's window shrinks during a request on a server GAIA manages,
+the default agent tries once to restore the size and retry the same step.
+Completed tools don't run again. If the request still won't fit, GAIA tries
+to shorten earlier results to make room.
 
 A cloud model's window is its provider's, so the section shows no size to pick.
 
@@ -567,7 +635,7 @@ parallel requests, its share). It moves after every model call of a long turn,
 in the meter and in **Context & performance** alike, not only when the turn
 starts or ends. The parts are then estimates fitted to that
 total, and **Formatting and other** is what Lemonade counted beyond them, such as
-the chat template. With an online model on Fast and light, the provider's own
+the chat template. With an online model, the provider's own
 count is shown the same way, against the window the provider sets or your
 context limit if that is smaller. Any other server keeps the estimate. As the window
 fills, a one-line note above the message box says the oldest turns will soon
