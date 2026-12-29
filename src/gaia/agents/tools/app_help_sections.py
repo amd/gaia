@@ -1643,7 +1643,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Uninstall",
-        "If you want to free space, remove individual models **before** uninstalling.\nOpen **Settings → Models → Model provider → Manage downloads and disk space**.\nOther apps may use the same files. Removing the app or deleting `~/.gaia`\ncan leave models in the shared Hugging Face cache or a separate folder you\nchose during setup.\n\nTo remove GAIA data such as chats and settings, preview\n`gaia uninstall --purge --dry-run` while the command is still installed.\nCheck the list, back up anything you want to keep and follow the\ncleanup guide.\n\nOn Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. Uninstalling covers every platform and what is kept.",
+        "If you want to free space, remove individual models **before** uninstalling.\nOpen **Settings → Models → Model provider → Manage downloads and disk space**.\nOther apps may use the same files. Removing the app or deleting `~/.gaia`\ncan leave models in the shared Hugging Face cache or a separate folder you\nchose during setup.\n\nTo remove GAIA data such as chats and settings, back up what you want to keep\nand close the app. If you installed the terminal, preview the list with\n`gaia uninstall --purge --dry-run`. For a desktop installer, use the\ncommand for your platform with `--dry-run`\nadded. For npm, see the commands below. Check the list before following the\ncleanup guide.\n\nOn Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. Uninstalling covers every platform and what is kept.",
     ),
     (
         "agent_ui",
@@ -1653,7 +1653,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Uninstall › Ubuntu, npm and Python CLI uninstall commands › npm",
-        "```bash\nnpm uninstall -g @amd-gaia/agent-ui\n```",
+        'After the first full launch of `gaia-ui`, use the installed copy to preview\ncleanup even if your terminal cannot find `gaia`.\n\nOn Windows, in PowerShell, run\n\n```powershell\n& "$HOME\\.gaia\\venv\\Scripts\\gaia.exe" uninstall --purge --dry-run\n```\n\nOn macOS or Linux, run\n\n```bash\n~/.gaia/venv/bin/gaia uninstall --purge --dry-run\n```\n\nTo remove only the npm package and keep your data, run\n\n```bash\nnpm uninstall -g @amd-gaia/agent-ui\n```',
     ),
     (
         "agent_ui",

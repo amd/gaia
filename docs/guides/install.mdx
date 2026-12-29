@@ -453,7 +453,15 @@ To also remove your data, run this as your own user before you remove the packag
 ```
 
 ### Linux (AppImage)
-Delete the `.AppImage` file. Its app-grid entry hides itself once the file is gone; to remove it too, delete `~/.local/share/applications/gaia-desktop.desktop` and `~/.local/share/icons/hicolor/256x256/apps/gaia-desktop.png`. To also remove your data, delete `~/.gaia/`.
+If you want to remove your data too, close the app and use the copy of GAIA
+created on first launch. Look in `~/.gaia/app-core/` for the folder matching your
+version. Run `~/.gaia/app-core/<version>/gaia uninstall --purge --dry-run` with
+that folder name in place of `<version>`. Review the list and follow the cleanup
+instructions below before removing the app.
+
+Delete the `.AppImage` file. Its app-grid entry hides itself once the file is
+gone. To remove the entry too, delete `~/.local/share/applications/gaia-desktop.desktop`
+and `~/.local/share/icons/hicolor/256x256/apps/gaia-desktop.png`.
 
 ### Tiered cleanup with `gaia uninstall`
 
@@ -473,13 +481,13 @@ model and confirm. Check whether other apps also use that download.
 `--purge-models` covers only the old Lemonade cache. Recent versions store
 downloads in a shared Hugging Face folder or the folder chosen during setup.
 The separate `--purge-hf-cache` option removes the entire Hugging Face hub
-cache, including downloads used by other apps. Neither option selects a
-separate folder just because you chose it during setup.
+cache, including datasets, Spaces and models used by other apps. Neither
+option selects a separate folder just because you chose it during setup.
 
-If the caches you selected have no models but another folder does, GAIA lists
-that folder and stops before removing anything. You can remove individual
-models first or omit both model cleanup options to keep the downloads.
-Leftover lock files alone do not count as models.
+If the selected caches have no downloads but GAIA finds models elsewhere,
+it lists the folder and stops before removing anything. You can remove
+individual models first or omit both model cleanup options to keep the
+downloads. Leftover lock files alone do not count as downloads.
 
 Preview with `gaia uninstall --purge --dry-run`. If a shared folder overlaps
 data marked for removal, move the downloads you want to keep before trying

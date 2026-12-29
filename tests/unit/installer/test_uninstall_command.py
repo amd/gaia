@@ -487,6 +487,81 @@ class TestPurgeModels:
             assert download.read_text() == "also used by another app"
             assert (fake_home / ".gaia" / "chat" / "history.db").exists()
 
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_nested_legacy_model_counts_as_a_download(self, fake_home, shared):
+        _seed_gaia_tree(fake_home)
+        legacy = uc._lemonade_models_dir(fake_home)
+        weights = legacy / "Qwen3-GGUF" / "q.gguf"
+        weights.parent.mkdir(parents=True)
+        weights.write_text("old model")
+        if shared:
+            kept = _seed_hub_download(uc._huggingface_cache_dir(fake_home))
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_models=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == uc.EXIT_OK, captured.text
+            assert f"(--purge-models) {legacy}" in captured.text
+            assert "No download" not in captured.text
+            assert weights.exists() == dry
+            if shared:
+                assert kept.read_text() == "keep"
+                assert str(uc._huggingface_cache_dir(fake_home)) in captured.text
+
+    def test_hub_only_cleanup_reports_nested_legacy_model(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        legacy = uc._lemonade_models_dir(fake_home)
+        model = legacy / "old-model" / "onnx" / "file.onnx"
+        model.parent.mkdir(parents=True)
+        model.write_text("keep")
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_hf_cache=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == (uc.EXIT_OK if dry else uc.EXIT_ABORTED)
+            assert str(legacy) in captured.text
+            assert "No files were modified." in captured.text
+            assert model.read_text() == "keep"
+            assert (fake_home / ".gaia" / "chat" / "history.db").is_file()
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "datasets--org--corpus/snapshots/abc/rows.parquet",
+            "spaces--org--demo/snapshots/abc/app.py",
+            "datasets--org--corpus/blobs/" + "d" * 40,
+        ],
+    )
+    def test_explicit_hub_purge_counts_non_model_downloads(self, fake_home, relative):
+        _seed_gaia_tree(fake_home)
+        hub = uc._huggingface_cache_dir(fake_home)
+        download = hub / relative
+        download.parent.mkdir(parents=True)
+        download.write_text("download")
+        chosen = fake_home / "shared"
+        kept = _seed_hub_download(chosen)
+        (fake_home / ".gaia" / "config.json").write_text(
+            json.dumps({"lemonade_models_dir": str(chosen)})
+        )
+        # Other repository types matter only for an explicit whole-hub cleanup.
+        assert not uc._has_downloads(hub)
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_hf_cache=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == uc.EXIT_OK, captured.text
+            assert "No download" not in captured.text
+            assert f"(--purge-hf-cache) {hub}" in captured.text
+            assert str(chosen) in captured.text
+            assert kept.read_text() == "keep"
+            assert download.exists() == dry
+
     def test_empty_legacy_folder_does_not_count_as_downloads(self, fake_home):
         _seed_gaia_tree(fake_home)
         (fake_home / ".cache" / "lemonade" / "models").mkdir(parents=True)
@@ -521,7 +596,7 @@ class TestPurgeModels:
                 assert model.read_text() == "keep"
 
     @pytest.mark.parametrize(
-        "cache", ["missing", "empty", "locks", "empty_revision", "metadata"]
+        "cache", ["missing", "empty", "locks", "empty_revision", "metadata", "refs"]
     )
     def test_hub_only_request_reports_custom_downloads(
         self, fake_home, cache, cleared_credentials
@@ -532,6 +607,11 @@ class TestPurgeModels:
             hub.mkdir(parents=True)
         if cache == "locks":
             (hub / ".locks").mkdir()
+        if cache == "refs":
+            repo = hub / "datasets--org--old"
+            (repo / "refs").mkdir(parents=True)
+            (repo / "refs" / "main").write_text("old")
+            (repo / "snapshots" / "empty").mkdir(parents=True)
         if cache in ("empty_revision", "metadata"):
             revision = hub / "models--org--old" / "snapshots" / "abc"
             revision.mkdir(parents=True)

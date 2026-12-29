@@ -126,9 +126,10 @@ wheel's manifest and prints anything that has been altered:
 
 Add `--purge-lemonade` to also uninstall a system-wide Lemonade Server.
 `--purge-models` removes only the old Lemonade cache. `--purge-hf-cache` removes
-the entire Hugging Face hub cache, including other apps' downloads.
+the entire Hugging Face hub cache, including datasets, Spaces and models
+used by other apps.
 
-If the selected caches have no models but a separate folder does, GAIA stops
+If the selected caches have no downloads but GAIA finds models elsewhere, it stops
 before deleting anything. [Remove the models you choose](/guides/install#tiered-cleanup-with-gaia-uninstall)
 first or omit both options to keep them. If folders overlap, move downloads
 you want to keep before retrying. Check access to any file or folder GAIA

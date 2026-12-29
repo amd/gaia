@@ -83,7 +83,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Literal, Optional
 
 from gaia.config import (
     GAIA_HOME_HOLDS_USER_HOME,
@@ -1030,8 +1030,10 @@ def _has_entries(folder: Path) -> bool:
         return False
 
 
-def _has_downloads(folder: Path) -> bool:
-    """Look for model files, ignoring empty revisions, manifests and locks."""
+def _has_downloads(
+    folder: Path, *, scope: Literal["models", "legacy", "hub"] = "models"
+) -> bool:
+    """Find models, or also dataset and Space downloads for a whole-hub purge."""
     if not _has_entries(folder):
         return False
     weights = (
@@ -1044,15 +1046,21 @@ def _has_downloads(folder: Path) -> bool:
         ".pth",
         ".ckpt",
     )
-    # Only enter model repositories, never unrelated projects in a shared cache.
-    # On Windows, snapshots can hold real files instead of links to blobs.
-    pending = [folder]
+    # Lemonade used ordinary subfolders. A shared hub uses repository prefixes.
+    # Only an explicit whole-hub purge includes non-model repositories.
+    pending = [(folder, False)]
     while pending:
-        current = pending.pop()
+        current, other_repo = pending.pop()
         with os.scandir(current) as entries:
             for entry in entries:
                 name = entry.name.lower()
                 if entry.is_file():
+                    if (
+                        other_repo
+                        and not name.startswith(".")
+                        and not name.endswith(".lock")
+                    ):
+                        return True
                     if name.removesuffix(".partial").endswith(weights):
                         return True
                     # The hub stores large downloads by digest, without an extension.
@@ -1061,14 +1069,19 @@ def _has_downloads(folder: Path) -> bool:
                     ):
                         return True
                     continue
-                if current == folder and not name.startswith("models--"):
-                    continue
                 if name.startswith(".") or name == "refs":
                     continue
+                child_other = other_repo
+                if current == folder and scope != "legacy":
+                    child_other = scope == "hub" and name.startswith(
+                        ("datasets--", "spaces--")
+                    )
+                    if not child_other and not name.startswith("models--"):
+                        continue
                 if entry.is_dir(follow_symlinks=False) and not _is_link(
                     Path(entry.path)
                 ):
-                    pending.append(Path(entry.path))
+                    pending.append((Path(entry.path), child_other))
     return False
 
 
@@ -1089,11 +1102,15 @@ def _plan_model_cleanup(plan: UninstallPlan, home: Optional[Path]) -> None:
                 raise _ModelCleanupBlocked(
                     f"The model folder {path} is a link. Check its target first."
                 )
-        found = any(_has_downloads(path) for path in selected)
+        found = (legacy is not None and _has_downloads(legacy, scope="legacy")) or (
+            plan.purge_hf_cache_path is not None and _has_downloads(hub, scope="hub")
+        )
         # A hub-only request can leave older Lemonade downloads untouched.
         folders = [hub, chosen]
+        retained_legacy = None
         if plan.purge_hf_cache_path is not None and legacy is None:
-            folders.append(_lemonade_models_dir(home))
+            retained_legacy = _lemonade_models_dir(home)
+            folders.append(retained_legacy)
         # Even files that are not models matter if a purge overlaps the folder.
         for folder in dict.fromkeys(folders):
             if folder is None or not _has_entries(folder):
@@ -1112,7 +1129,9 @@ def _plan_model_cleanup(plan: UninstallPlan, home: Optional[Path]) -> None:
                         f"Shared model folder {folder} overlaps {path}. "
                         "Move the models you want to keep before uninstalling."
                     )
-            if selected and _has_downloads(folder):
+            if selected and _has_downloads(
+                folder, scope="legacy" if folder == retained_legacy else "models"
+            ):
                 kept.append(str(folder))
     except (OSError, ValueError) as exc:
         location = getattr(exc, "filename", None) or "the model folders"

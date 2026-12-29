@@ -616,9 +616,11 @@ Other apps may use the same files. Removing the app or deleting `~/.gaia`
 can leave models in the shared Hugging Face cache or a separate folder you
 chose during setup.
 
-To remove GAIA data such as chats and settings, preview
-`gaia uninstall --purge --dry-run` while the command is still installed.
-Check the list, back up anything you want to keep and follow the
+To remove GAIA data such as chats and settings, back up what you want to keep
+and close the app. If you installed the terminal, preview the list with
+`gaia uninstall --purge --dry-run`. For a desktop installer, use the
+[command for your platform](/guides/install#uninstalling) with `--dry-run`
+added. For npm, see the commands below. Check the list before following the
 [cleanup guide](/guides/install#tiered-cleanup-with-gaia-uninstall).
 
 On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. [Uninstalling](/guides/install#uninstalling) covers every platform and what is kept.
@@ -629,6 +631,23 @@ On Ubuntu, `sudo apt remove gaia-desktop`.
 
 <Tabs>
   <Tab title="npm">
+    After the first full launch of `gaia-ui`, use the installed copy to preview
+    cleanup even if your terminal cannot find `gaia`.
+
+    On Windows, in PowerShell, run
+
+    ```powershell
+    & "$HOME\.gaia\venv\Scripts\gaia.exe" uninstall --purge --dry-run
+    ```
+
+    On macOS or Linux, run
+
+    ```bash
+    ~/.gaia/venv/bin/gaia uninstall --purge --dry-run
+    ```
+
+    To remove only the npm package and keep your data, run
+
     ```bash
     npm uninstall -g @amd-gaia/agent-ui
     ```

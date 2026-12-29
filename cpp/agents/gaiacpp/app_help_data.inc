@@ -3974,9 +3974,11 @@ constexpr SectionEntry kSections[] = {
          "can leave models in the shared Hugging Face cache or a separate folder you\n"
          "chose during setup.\n"
          "\n"
-         "To remove GAIA data such as chats and settings, preview\n"
-         "`gaia uninstall --purge --dry-run` while the command is still installed.\n"
-         "Check the list, back up anything you want to keep and follow the\n"
+         "To remove GAIA data such as chats and settings, back up what you want to keep\n"
+         "and close the app. If you installed the terminal, preview the list with\n"
+         "`gaia uninstall --purge --dry-run`. For a desktop installer, use the\n"
+         "command for your platform with `--dry-run`\n"
+         "added. For npm, see the commands below. Check the list before following the\n"
          "cleanup guide.\n"
          "\n"
          "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
@@ -3989,7 +3991,24 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 npm",
-     "```bash\n"
+     "After the first full launch of `gaia-ui`, use the installed copy to preview\n"
+         "cleanup even if your terminal cannot find `gaia`.\n"
+         "\n"
+         "On Windows, in PowerShell, run\n"
+         "\n"
+         "```powershell\n"
+         "& \"$HOME\\.gaia\\venv\\Scripts\\gaia.exe\" uninstall --purge --dry-run\n"
+         "```\n"
+         "\n"
+         "On macOS or Linux, run\n"
+         "\n"
+         "```bash\n"
+         "~/.gaia/venv/bin/gaia uninstall --purge --dry-run\n"
+         "```\n"
+         "\n"
+         "To remove only the npm package and keep your data, run\n"
+         "\n"
+         "```bash\n"
          "npm uninstall -g @amd-gaia/agent-ui\n"
          "```",
      "",

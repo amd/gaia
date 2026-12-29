@@ -846,10 +846,11 @@ gaia uninstall --purge --purge-lemonade --yes
 ```
 </CodeGroup>
 
-If the selected caches have no models but another shared folder does,
-GAIA names the folder and stops before deleting anything. This applies to
-`--purge-models`, `--purge-hf-cache` or both. Leftover lock files alone do
-not count as downloads. [Remove individual models](/guides/install#tiered-cleanup-with-gaia-uninstall)
+If the selected caches have no downloads but GAIA finds models elsewhere,
+it names the folder and stops before deleting anything. This applies to
+`--purge-models`, `--purge-hf-cache` or both. The whole hub option includes
+datasets and Spaces. Leftover lock files alone do not count as downloads.
+[Remove individual models](/guides/install#tiered-cleanup-with-gaia-uninstall)
 first or omit both options to keep the downloads.
 
 Every `--purge` checks for shared downloads in folders marked for removal.
