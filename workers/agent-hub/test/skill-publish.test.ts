@@ -920,6 +920,16 @@ describe("skill object routes", () => {
     expect(await errorCode(res)).toBe("invalid_path");
   });
 
+  it("rejects malformed percent-encoding under /skills/ (400)", async () => {
+    const env = makeEnv();
+    const res = await worker.fetch(
+      new Request("https://hub.amd-gaia.ai/skills/%E0%A4%A"),
+      env as never
+    );
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe("invalid_path");
+  });
+
   it("rejects GET on /publish/skill (405)", async () => {
     const env = makeEnv();
     const res = await worker.fetch(
