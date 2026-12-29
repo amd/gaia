@@ -13981,6 +13981,41 @@ for (const locale of ['en', 'de', 'ar'] as const) {
 }
 
 for (const locale of ['en', 'ar'] as const) {
+    for (const width of [900, 1000, 1200]) {
+        test(`no menu in a chat opens behind the sidebar or a panel (${locale}, ${width}px)`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 640 });
+            await open(page, `#${ANSWER_SESSION}`, locale, RUN_MODE_STATES[0].before);
+            await expect(page.locator('.run-mode-chip-wrap')).toBeVisible();
+            const covered: string[] = [];
+            const buttons = page.locator('.main-content button[aria-haspopup]:visible');
+            const count = await buttons.count();
+            expect(count).toBeGreaterThanOrEqual(3);
+            for (let n = 0; n < count; n++) {
+                await buttons.nth(n).click();
+                const menu = page.locator('.popover').first();
+                await expect(menu).toBeVisible();
+                // The model menu is at its widest once its list is in.
+                if (await menu.evaluate((el) => el.matches('.model-menu'))) {
+                    if (!await menu.locator('.run-mode-models').count()) await menu.locator('.run-mode-expand').first().click();
+                    await expect(menu.locator('.run-mode-models').first()).toBeVisible();
+                }
+                await menu.evaluate((el) => Promise.all(el.getAnimations().filter((a) => a.timeline === document.timeline).map((a) => a.finished)));
+                await nextFrames(page);
+                covered.push(...await menu.evaluate((el) => {
+                    const r = el.getBoundingClientRect();
+                    const points = [r.left + 8, (r.left + r.right) / 2, r.right - 8].flatMap((x) => [r.top + 8, (r.top + r.bottom) / 2, r.bottom - 8].map((y) => [x, y]));
+                    return points.filter(([x, y]) => !el.contains(document.elementFromPoint(x, y)))
+                        .map(([x, y]) => `${el.getAttribute('aria-label')} is covered at ${Math.round(x)},${Math.round(y)}`);
+                }));
+                await page.keyboard.press('Escape');
+                await expect(menu).toHaveCount(0);
+            }
+            expect(covered).toEqual([]);
+        });
+    }
+}
+
+for (const locale of ['en', 'ar'] as const) {
     test(`document tabs show no scrollbar, fade where more tabs wait, and move with the wheel (${locale})`, async ({ page }) => {
         await withPaneUnderControls(page, locale, 1400);
         const row = page.locator('.dp-tabs');
