@@ -4830,10 +4830,12 @@ class InitCommand:
         replacing = None
         if self._is_hub_agent_available(agent_id):
             installed = hub_installer.read_sentinel(agent_id)
-            if not self._installed_agent_is_stale(agent_id, installed):
+            if not self._installed_agent_is_stale(
+                agent_id, installed
+            ) and self._verify_hub_agent_binary(agent_id, installed):
                 self._print_success(f"{agent_id} agent is installed")
                 return
-            # The hub publishes other bytes: a newer release, or a candidate's build left behind.
+            # The hub publishes other bytes (or the local copy failed integrity check).
             replacing = installed
             self._print(
                 f"   Replacing the installed '{agent_id}' agent ({installed.version}) "
@@ -4898,6 +4900,8 @@ class InitCommand:
                 )
             return
         self._print_success(f"Installed the '{agent_id}' agent")
+        self._agent_problem = None
+        self._agent_kept = False
         self._restart_replaced_agent(agent_id, result, before)
 
         # No AgentRegistry exists in this process to hot-register into (we
@@ -4989,6 +4993,39 @@ class InitCommand:
             return False
         return bool(want) and want.lower() != installed.artifact_sha256.lower()
 
+    def _verify_hub_agent_binary(self, agent_id: str, installed) -> bool:
+        """Verify checksum and repair executable bits for a Hub binary install.
+
+        Returns ``False`` on ``IntegrityError`` or when the binary is missing /
+        unreadable (``None`` from ``hub_installed_binary``) so the caller falls
+        through to reinstall. Non-binary sentinels are treated as OK.
+        """
+        from gaia.daemon.sidecars import fetch as sidecar_fetch
+        from gaia.daemon.sidecars.errors import IntegrityError
+        from gaia.hub import installer as hub_installer
+
+        if (
+            getattr(installed, "artifact_kind", None)
+            != hub_installer.ARTIFACT_KIND_BINARY
+        ):
+            return True
+        try:
+            if sidecar_fetch.hub_installed_binary(agent_id) is None:
+                log.warning(
+                    "Installed '%s' agent binary is missing or unreadable; "
+                    "reinstalling",
+                    agent_id,
+                )
+                return False
+        except IntegrityError as exc:
+            log.warning(
+                "Installed '%s' agent failed integrity check; reinstalling: %s",
+                agent_id,
+                exc,
+            )
+            return False
+        return True
+
     def _ensure_release_candidate_flagship(self, agent_id: str, rc_source) -> None:
         """Install the release candidate's own flagship unless it already is.
 
@@ -5000,7 +5037,12 @@ class InitCommand:
 
         want = rc_source.sha256_for(current_platform_key())
         installed = hub_installer.read_sentinel(agent_id)
-        if installed is not None and want and installed.artifact_sha256 == want:
+        if (
+            installed is not None
+            and want
+            and installed.artifact_sha256 == want
+            and self._verify_hub_agent_binary(agent_id, installed)
+        ):
             self._print_success(f"{agent_id} agent from {rc_source.tag} is installed")
             return
         if installed is not None:
