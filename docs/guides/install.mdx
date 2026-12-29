@@ -147,8 +147,10 @@ The app then opens on its setup screen, which asks where chat should run:
   large downloads. The pick follows the memory that is **free right now**, not
   just the memory the PC has, and it leaves room for your other apps:
   Qwen3.5-2B-GGUF (~2 GB) on a PC with 16 GB of RAM or less; Gemma-4-E4B-it-GGUF
-  (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) on a
-  64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. Where Lemonade runs AMD's Loom
+  (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) when a PC has
+  64 GB or more of memory and its integrated GPU can use about 42 GB for models, or when there is
+  a 48 GB discrete GPU, where enough memory is free. The choice depends on usable GPU memory,
+  not the chip name. Where Lemonade runs AMD's Loom
   runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose
   Qwen4-35B-A3B-Loom, the same model compiled for Loom and writing about 1.6 times as fast. It
   is tagged **Experimental** because it may crash mid-chat, so setup never picks it for you.
