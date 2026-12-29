@@ -26,8 +26,3 @@ def test_outcomes_use_the_lanes_resolved_model():
     assert "agent_model" in jobs["lanes"]["outputs"]
     task_model = jobs["flagship-tasks"]["env"]["TASK_MODEL"]
     assert task_model == "${{ needs.lanes.outputs.agent_model }}"
-
-
-def test_outcomes_model_is_not_pinned_to_one_model():
-    task_model = _jobs()["flagship-tasks"]["env"]["TASK_MODEL"]
-    assert "Qwen4-35B-A3B-GGUF" not in task_model
