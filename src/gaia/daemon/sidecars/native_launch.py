@@ -325,7 +325,12 @@ def _saved_flags(
         options
     ):
         skip.add("--no-documents")
-    if "--image-model" in options or "--transcribe-model" in options:
+    if {
+        "--image-model",
+        "--transcribe-model",
+        "--enable-3d-tools",
+        "--enable-sd-edit-tools",
+    }.intersection(options):
         skip.add("--no-media")
     defaults = []
     pending = iter(flags)
