@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from '../../services/api';
 import { ApiError } from '../../services/apiErrors';
 import { useChatStore } from '../../stores/chatStore';
-import { useWorkStore } from '../../stores/workStore';
+import { leaveWork, useWorkStore } from '../../stores/workStore';
 import type { Document, Session } from '../../types';
 import type { WorkDesk, WorkProject, WorkTask } from '../../types/api.gen';
 import { MyWork } from '../MyWork';
@@ -1268,5 +1268,86 @@ describe('task list inside My work', () => {
         expect(screen.getByRole('checkbox', { name: /Scan receipts/ })).toBeVisible();
         quick('Ask refund');
         expect(await screen.findByRole('checkbox', { name: /Ask refund/ })).toBeVisible();
+    });
+});
+
+describe('following something', () => {
+    const chat = (count: number) => ({ id: 'c', title: 'Venue quotes', kind: 'chat', private: false, document_ids: [],
+        updated_at: new Date().toISOString(), message_count: count, unread: true } as unknown as Session);
+    const follow = (fields = {}) => ({ kind: 'chat' as const, id: 'c', note: '', seen: '2/', due: null, paused: false, shelved: false, ...fields });
+    const showFollow = (fields = {}, sessions = [chat(2)]) => {
+        useChatStore.setState({ sessions, sessionsRead: true } as never);
+        setState({ desk: { ...fixture([]), watches: [follow(fields)] }, request: { watch: { kind: 'chat', id: 'c' } } });
+        show();
+    };
+
+    it('keeps waiting for an answer that lands while the note is being written', async () => {
+        showFollow();
+        change('Note to myself', 'Ask about parking');
+        act(() => useChatStore.setState({ sessions: [chat(4)] }));
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0]).toMatchObject({ note: 'Ask about parking', seen: '2/' }));
+    });
+
+    it('saves a new note on a reminder whose day has come', async () => {
+        const due = new Date(new Date().setHours(0, 0, 0, 0)).valueOf();
+        showFollow({ due, note: 'Old' });
+        click('Edit');
+        change('Note to myself', 'New');
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0]).toMatchObject({ note: 'New', due }));
+    });
+
+    it('says why a past day cannot be saved', () => {
+        showFollow({ due: Date.now() + 3 * 86400000 });
+        change('Bring back on', '2020-01-01');
+        expect(screen.getByRole('alert')).toHaveTextContent('Choose a date after today.');
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    });
+
+    it('shows the note of a reminder whose chat was deleted', () => {
+        showFollow({ due: Date.now() - 1000, note: 'Return the form' }, []);
+        expect(screen.getByText('Return the form')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Done' })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    });
+});
+
+describe('leaving and deleting', () => {
+    it('opens a chat from outside, and asks first when something is being edited', () => {
+        setState({ request: null });
+        const go = vi.fn();
+        leaveWork(go);
+        expect(go).toHaveBeenCalledTimes(1);
+        setState({ desk: fixture([]), request: { project: project.id } });
+        show();
+        click('Add with details');
+        change('Task', 'Half written');
+        act(() => leaveWork(go));
+        expect(go).toHaveBeenCalledTimes(1);
+        expect(getState().request).not.toBeNull();
+        click('Discard');
+        expect(go).toHaveBeenCalledTimes(2);
+        expect(getState().request).toBeNull();
+    });
+
+    it('keeps the keyboard on the delete question and puts it back after Cancel', async () => {
+        useQuickLine.setState({ known: [project.id] });
+        show();
+        click(/^Review the brief/);
+        const remove = await screen.findByRole('button', { name: 'Delete task' });
+        fireEvent.click(remove);
+        const cancels = screen.getAllByRole('button', { name: 'Cancel' });
+        const cancel = cancels[cancels.length - 1];
+        expect(cancel).toHaveFocus();
+        fireEvent.click(cancel);
+        expect(screen.getByRole('button', { name: 'Delete task' })).toHaveFocus();
+    });
+
+    it('offers a deadline for the very first task', () => {
+        setState({ desk: { ...fixture([]), projects: [] } });
+        show();
+        click('Add with details');
+        expect(screen.getByLabelText('Due date')).toBeVisible();
     });
 });

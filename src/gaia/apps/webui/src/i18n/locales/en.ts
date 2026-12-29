@@ -268,6 +268,7 @@ export const enMessages = {
     'work.monitor.schedule': 'After the next run',
     'work.byDate': 'On a date I choose',
     'work.dateHelp': 'Comes back in GAIA on or after that day.',
+    'work.futureDate': 'Choose a date after today.',
     'work.date': 'Bring back on',
     'work.hideUntil': 'Keep it out of suggestions until then',
     'work.watchNote': 'Note to myself',

@@ -191,7 +191,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
             <Heading>{t('work.tab.tasks')}</Heading>
             <TaskProgress tasks={tasks} />
         </div>
-        {!project?.archived && !search && <QuickTask project={project} projects={projects} onAdded={(task, filed) => {
+        {!project?.archived && !search && <QuickTask project={project} onAdded={(task, filed) => {
             // Only leave the view the task was written in. A view chosen since then stays.
             setFilter(current => current === filter && !includes(filter, taskTiming(task, now)) ? 'open' : current);
             setFresh(list => [task.id, ...list]);

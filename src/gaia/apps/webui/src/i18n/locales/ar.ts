@@ -267,6 +267,7 @@ const messages: Messages = {
     'work.monitor.schedule': 'بعد التشغيل التالي',
     'work.byDate': 'في موعد أختاره',
     'work.dateHelp': 'يظهر مجددًا في GAIA في ذلك اليوم أو بعده.',
+    'work.futureDate': 'اختر تاريخًا بعد اليوم.',
     'work.date': 'إظهار مجددًا في',
     'work.hideUntil': 'إخفاؤه من الاقتراحات حتى ذلك الحين',
     'work.watchNote': 'ملاحظة لنفسي',

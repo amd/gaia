@@ -6,6 +6,7 @@ import { apiFetch } from '../services/api';
 import { ApiError } from '../services/apiErrors';
 import type { WorkChatHits, WorkCreations, WorkDesk, WorkExchangeRequest, WorkExchanges, WorkLink, WorkWatch } from '../types/api.gen';
 import { log } from '../utils/logger';
+import { NEW_CHAT_DRAFT_KEY, readDraft } from '../utils/savedDraft';
 
 /** An in-memory destination. Search text is never stored with a project link. */
 export type WorkJump = WorkLink & { match?: string };
@@ -25,7 +26,8 @@ export interface WorkRequest {
 type Limit = 'tasks' | 'projects' | 'watches' | 'links';
 type Problem = 'load' | 'conflict' | 'save' | 'full' | 'invalid' | 'unreadable' | Limit;
 type Change = (current: WorkDesk) => WorkDesk;
-/** Both leave the screen usable. `task` is one small change that reports its own failure. */
+/** Both leave the screen usable, and both are sent again on another window's newer copy.
+ * `task` is one small change that reports its own failure. */
 export type Background = 'feedback' | 'task';
 
 interface WorkState {
@@ -164,7 +166,7 @@ export const useWorkStore = create<WorkState>((set, get) => {
                 try {
                     if (problem === 'conflict') return await onLatest();
                     return await write(desk).catch((err) => {
-                        if (task && status(err) === 409) return onLatest();
+                        if (background && status(err) === 409) return onLatest();
                         throw err;
                     });
                 } catch (err) {
@@ -184,6 +186,42 @@ export const useWorkStore = create<WorkState>((set, get) => {
         },
     };
 });
+
+const LEAVE = 'gaia:leave-work';
+/** Go somewhere My work would cover. An open edit is asked about first. */
+export function leaveWork(go: () => void) {
+    const { request, close } = useWorkStore.getState();
+    const leave = () => { close(); go(); };
+    if (!request) go();
+    // Nobody answers while My work is still loading its code.
+    else if (window.dispatchEvent(new CustomEvent(LEAVE, { detail: leave, cancelable: true }))) leave();
+}
+export function onLeaveWork(ask: (go: () => void) => void) {
+    const listen = (event: Event) => { event.preventDefault(); ask((event as CustomEvent<() => void>).detail); };
+    window.addEventListener(LEAVE, listen);
+    return () => window.removeEventListener(LEAVE, listen);
+}
+
+// The words of an unsent message survive a restart, so its project does too.
+const DRAFT_PROJECT = 'gaia:draft-project';
+useWorkStore.subscribe((next, prev) => {
+    if (next.draftProject === prev.draftProject) return;
+    try {
+        if (next.draftProject) localStorage.setItem(DRAFT_PROJECT, next.draftProject);
+        else localStorage.removeItem(DRAFT_PROJECT);
+    } catch (err) {
+        log.ui.warn('Could not keep the draft\u2019s project', err);
+    }
+});
+function savedDraftProject(): string | null {
+    try {
+        return readDraft(NEW_CHAT_DRAFT_KEY) ? localStorage.getItem(DRAFT_PROJECT) : null;
+    } catch (err) {
+        log.ui.warn('Could not read the draft\u2019s project', err);
+        return null;
+    }
+}
+useWorkStore.setState({ draftProject: savedDraftProject() });
 
 export function exchangePage(request: WorkExchangeRequest, signal: AbortSignal): Promise<WorkExchanges> {
     return apiFetch('POST', '/my-work/exchanges', request, undefined, signal);

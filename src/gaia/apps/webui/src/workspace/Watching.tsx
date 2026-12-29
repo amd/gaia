@@ -225,9 +225,9 @@ function FollowUp({ item, receipt, act, edit }: {
                 {date && <button className="work-secondary" disabled={saving} onClick={() => act('later')}>
                     <CalendarClock size={15} />{t('work.remindTomorrow')}
                 </button>}
-                <button className="work-secondary" disabled={saving} onClick={edit}>
+                {title && <button className="work-secondary" disabled={saving} onClick={edit}>
                     <Pencil size={14} />{t('work.watchEdit')}
-                </button>
+                </button>}
             </>}
         </div>
     </section>;
@@ -255,9 +255,14 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const state = existing && watchState(existing, index, now);
     const ready = state === 'due' || state === 'changed';
     const seen = observed(source, index);
+    // What the follow was already comparing with, or what was on screen when this one was started.
+    const [opened] = useState(source.kind === 'project' ? null : seen);
+    const baseline = existing && existing.due === null && state !== 'missing' ? existing.seen : opened ?? seen;
     const change = existing && changedLink(existing, index);
-    const due = dated ? new Date(day + 'T00:00:00').valueOf() : null;
-    const invalid = pendingFiles(source, index) || (dated ? !due || due <= Date.now() : seen === null || empty);
+    const sameDay = !!existing?.due && day === localDay(existing.due);
+    const due = !dated ? null : sameDay ? existing.due : new Date(day + 'T00:00:00').valueOf();
+    const past = dated && !!due && due <= Date.now() && !sameDay;
+    const invalid = pendingFiles(source, index) || (dated ? !due || past : seen === null || empty);
     const stale = (edited || shelve) && version !== current;
     const mark = () => { dirty(true); setEdited(true); };
     /** Save only over the follow-up on screen, never over a newer one from another window. */
@@ -272,8 +277,8 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         }
     };
     const submit = () => {
-        if (invalid || saving || stale || !title || (due && due <= Date.now())) return;
-        void finish({ kind: source.kind, id: source.id, seen: seen ?? '', due, note: note.trim(), paused: false, shelved: away });
+        if (invalid || saving || stale || !title) return;
+        void finish({ kind: source.kind, id: source.id, seen: baseline ?? '', due, note: note.trim(), paused: false, shelved: away });
     };
     const act = async (action: FollowAction | 'undo') => {
         if (saving) return;
@@ -314,6 +319,7 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         {existing && <div className="work-status">
             <span>{t(`work.state.${state!}`)} {when(existing.due, t)}</span>
         </div>}
+        {!title && existing?.note && <p dir="auto" className="work-follow-note">{existing.note}</p>}
         {change && !edited && !saving && <LinkedRow link={change} watch={false} />}
         {!edited && !saving && title && <div className="work-actions">
             {source.kind === 'project' && <button className="work-secondary"
@@ -336,8 +342,9 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
                     <span>{t('work.byDate')}<small>{t('work.dateHelp')}</small></span>
                 </label>
                 {dated && <label className="work-field">{t('work.date')}
-                    <input type="date" value={day} min={tomorrow()} required onChange={(e) => { setDay(e.target.value); mark(); }} />
+                    <input type="date" value={day} min={sameDay ? undefined : tomorrow()} required onChange={(e) => { setDay(e.target.value); mark(); }} />
                 </label>}
+                {past && <p role="alert">{t('work.futureDate')}</p>}
                 {source.kind !== 'schedule' && <label className="work-choice">
                     <input type="checkbox" checked={away} onChange={(e) => { setAway(e.target.checked); mark(); }} />
                     <span>{t('work.hideUntil')}</span>

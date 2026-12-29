@@ -203,6 +203,21 @@ export function distinguish(source: Source & { message_id?: number | null }, ind
     return undefined;
 }
 
+/** Deleted for good, not merely private or still being checked. */
+export function sourceGone(source: Source, index: Sources): boolean {
+    if (index.unchecked || index.restricted.has(sourceKey(source)) || titleOf(source, index)) return false;
+    return source.kind !== 'document' || (index.library === 'ready' && !index.filesUnread);
+}
+
+/** Two projects can share a name. The next step or last change tells them apart. */
+export function projectOption(p: WorkProject, all: WorkProject[], date: (at: number) => string): string {
+    const name = p.name.trim().toLowerCase();
+    const same = all.filter(other => other.name.trim().toLowerCase() === name);
+    if (same.length < 2) return p.name;
+    const step = p.next_step && same.every(other => other === p || other.next_step !== p.next_step) ? p.next_step : date(p.updated);
+    return p.name + ' · ' + step;
+}
+
 export function titleOf(source: Source, index: Sources): string | undefined {
     switch (source.kind) {
         case 'chat': return index.chats.get(source.id)?.title;
@@ -318,8 +333,13 @@ export function watchState(watch: WorkWatch, index: Sources, now: number) {
     if (watch.paused) return 'paused';
     if (watch.kind === 'project' && index.projects.get(watch.id)?.archived) return 'missing';
     if (pendingFiles(watch, index)) return index.library === 'checking' ? 'checking' : 'unchecked';
+    // A date the user chose still comes, even when the chat or file it was about is gone.
+    if (watch.due !== null) {
+        const found = !!titleOf(watch, index);
+        if (now >= watch.due && (found || !index.unchecked)) return 'due';
+        return found ? 'later' : 'missing';
+    }
     if (!titleOf(watch, index)) return 'missing';
-    if (watch.due !== null) return now >= watch.due ? 'due' : 'later';
     const latest = observed(watch, index);
     if (latest === null) return 'missing';
     if (latest !== watch.seen) {
@@ -339,7 +359,7 @@ export function watchState(watch: WorkWatch, index: Sources, now: number) {
 export function readyFollowUps(desk: WorkDesk, index: Sources, now: number) {
     let count = 0;
     for (const item of desk.watches) {
-        if (item.kind === 'document' && !index.publicFiles.has(item.id)) continue;
+        if (item.kind === 'document' && !index.publicFiles.has(item.id) && !sourceGone(item, index)) continue;
         const project = item.kind === 'project' && index.projects.get(item.id);
         if (item.kind === 'project' && (!project || !searchableProject(project, index))) continue;
         const state = watchState(item, index, now);

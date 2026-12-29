@@ -9,15 +9,16 @@ import type { WorkProject, WorkTask } from '../types/api.gen';
 import { useDesk, type DeskActions } from './deskContext';
 import { addTask, blankLine, canShow, days, forget, homeList, isHidden, useQuickLine, writeLine, type Filed, type Line, type Unsaved } from './quickLine';
 import { localDay, newTask } from './taskModel';
+import { projectOption } from './workModel';
+import { when } from './WorkParts';
 
 /** The agenda's own line. */
 const AGENDA = '';
 
 /** Write a task down without leaving the list. The box empties at once so
  * the next thought can follow, and a task that wasn't saved is kept. */
-export function QuickTask({ project, projects, onAdded }: {
+export function QuickTask({ project, onAdded }: {
     project?: WorkProject;
-    projects: WorkProject[];
     onAdded: (task: WorkTask, filed: Filed) => void;
 }) {
     const t = useT();
@@ -59,17 +60,17 @@ export function QuickTask({ project, projects, onAdded }: {
             </select>
             {!project && (!place || places.length + (listed ? 0 : 1) > 1) &&
                 <select aria-label={t.bare('work.kind.project')} value={place} onChange={e => patch({ picked: e.target.value })}>
-                    {places.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    {places.map(p => <option key={p.id} value={p.id}>{projectOption(p, places, at => when(at, t, true))}</option>)}
                     {!listed && <option value={home.id}>{home.checking ? inbox : home.name}</option>}
                     {!place && <option value="" disabled>{t.bare('work.task.select')}</option>}
                 </select>}
-            {projects.length > 0 && <button type="button" className="btn-icon" aria-label={t('work.task.detailed')} title={t('work.task.detailed')}
+            <button type="button" className="btn-icon" aria-label={t('work.task.detailed')} title={t('work.task.detailed')}
                 onClick={() => {
                     patch({ title: '' });
                     navigate({ view: 'task', project: project?.id, draft: { title: title.trim(), plan: plan() ?? '', project: waiting ? '' : place } });
                 }}>
                 <MoreHorizontal size={17} />
-            </button>}
+            </button>
         </span>
         <button type="submit" className="work-primary" disabled={!title.trim() || waiting}>{t('work.task.submit')}</button>
     </form>;

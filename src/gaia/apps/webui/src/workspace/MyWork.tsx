@@ -11,7 +11,7 @@ import { useT } from '../i18n/useT';
 import { useMemoryStatus } from '../hooks/useMemoryStatus';
 import { useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
-import { useWorkStore, type WorkRequest, type WorkTab } from '../stores/workStore';
+import { onLeaveWork, useWorkStore, type WorkRequest, type WorkTab } from '../stores/workStore';
 import { DeskContext, useDesk, type DeskActions, type ListPlace, type Page } from './deskContext';
 import { useActivity, useSources, useWorkTime } from './useWork';
 import { isChat, searchableProject, watchState } from './workModel';
@@ -141,6 +141,9 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
         if (editing) setConfirm({ go });
         else go();
     };
+    const leaving = useRef(guard);
+    leaving.current = (go) => editing ? setConfirm({ go }) : go();
+    useEffect(() => onLeaveWork(go => leaving.current(go)), []);
     const navigate = useCallback((next: Page, replace = false) => {
         setEditing(false);
         setConfirm(null);

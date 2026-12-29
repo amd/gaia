@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
+import { leaveWork } from '../stores/workStore';
 import { turnOutcome } from '../utils/sessionList';
 import {
     selectPromptingSessionIds,
@@ -54,9 +55,11 @@ function useElectronNotifications(): void {
                 const id = typeof target === 'string' && target.startsWith('session:')
                     ? target.slice('session:'.length) : null;
                 if (!id) return;
-                const store = useChatStore.getState();
-                if (store.currentSessionId !== id) store.setMessages([]);
-                store.setCurrentSession(id);
+                leaveWork(() => {
+                    const store = useChatStore.getState();
+                    if (store.currentSessionId !== id) store.setMessages([]);
+                    store.setCurrentSession(id);
+                });
             }),
         ];
         return () => offs.forEach((off) => off());

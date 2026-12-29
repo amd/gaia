@@ -123,6 +123,24 @@ describe('edits shared by windows', () => {
         expect(getState()).toMatchObject({ loading: false, desk: { choices: ['code'], revision: 1 } });
     });
 
+    it('sends a card choice again on the newer copy instead of calling it a conflict', async () => {
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce({ ...blank(), revision: 4, choices: ['theirs'] })
+            .mockImplementationOnce((_method, _url, body) => accept(body));
+        expect(await getState().save(add('mine'), 'feedback')).toBe(true);
+        expect(getState()).toMatchObject({ problem: null, desk: { revision: 5, choices: ['mine', 'theirs'] } });
+    });
+
+    it('keeps the project of an unsent message for the next start', async () => {
+        localStorage.setItem('gaia:draft:new-chat', 'Plan the trip');
+        setState({ draftProject: 'p' });
+        vi.resetModules();
+        expect((await import('../../stores/workStore')).useWorkStore.getState().draftProject).toBe('p');
+        setState({ draftProject: null });
+        vi.resetModules();
+        expect((await import('../../stores/workStore')).useWorkStore.getState().draftProject).toBeNull();
+        localStorage.clear();
+    });
+
     it('pauses edits after a conflict until the user reloads, without writing over another window', async () => {
         api.mockRejectedValueOnce(reject(409));
         expect(await Promise.all([getState().save(add('code')), getState().save(add('travel'))])).toEqual([false, false]);

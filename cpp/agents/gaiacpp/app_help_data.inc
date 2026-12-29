@@ -2302,9 +2302,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 My work \342\200\272 Track tasks across projects",
-     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The box is ready for the next one at once, and the task joins your list as soon as it is saved. If that takes a moment, GAIA shows what it is saving. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. Otherwise the task goes into **My tasks**. You can rename that list. If you archive it, your next task there brings it back. A project you pick stays picked for the next task. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words and shows **Try again**, even if you have moved to another tab. A task from a project with a private chat never moves to another project.\n"
+     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The box is ready for the next one at once, and the task joins your list as soon as it is saved. If that takes a moment, GAIA shows what it is saving. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. Otherwise the task goes into **My tasks**. You can rename that list. If you archive it, your next task there brings it back. A project you pick stays picked for the next task. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words until you quit and shows **Try again**, even if you have moved to another tab. A task from a project with a private chat never moves to another project.\n"
          "\n"
-         "For a deadline, an owner or notes, choose **Add with details** (the **\342\213\257** button). Your typed words come with you. Owner, status and notes are under **More details**.",
+         "For a deadline, an owner or notes, choose **Add with details** (the **\342\213\257** button). Your typed words come with you. Owner, status and notes are under **More details**. Save a task or project before you quit GAIA; unlike a chat message, a form you haven\342\200\231t saved doesn\342\200\231t come back.",
      "",
      ""},
     {"agent_ui",
@@ -2322,13 +2322,16 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 My work \342\200\272 Follow a chat, project or file",
      "Open a chat\342\200\231s menu and choose **Follow**. For a project or library file, open **My work \342\206\222 Following \342\206\222 Follow something**.\n"
          "\n"
-         "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder.\n"
+         "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder. The reminder and its note still come back if you delete the chat or file in the meantime.\n"
          "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. You keep following them. A chat you have already opened and read is not reported again.\n"
          "- **While you\342\200\231re writing**, the small number beside **My work** opens the updates ready for review. Everything you follow is in **Following**, including when home suggestions are off, except projects you have archived. To pause or stop following something, open it and choose **Edit** if the reminder is showing.\n"
          "\n"
-         "If My work says this version of GAIA can\342\200\231t read your saved work, update GAIA first. **Start fresh, keep the old copy** gives you an empty My work and leaves the old one stored on this PC.\n"
-         "\n"
-         "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Following something never starts a recurring task.",
+         "If My work says this version of GAIA can\342\200\231t read your saved work, update GAIA first. **Start fresh, keep the old copy** gives you an empty My work and leaves the old one stored on this PC.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Follow a chat, project or file",
+     "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Following something never starts a recurring task.",
      "",
      ""},
     {"agent_ui",

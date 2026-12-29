@@ -4,7 +4,7 @@
 import { formatSize } from '../utils/format';
 import { foldText, splitMatch } from '../utils/chatSearch';
 import { visibleName } from '../utils/calendarApproval.core';
-import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { InfoBubble } from '../components/InfoBubble';
 import { ArrowUpRight, Check, ChevronRight, Eye, FileText, Folder, FolderPlus, MessagesSquare } from 'lucide-react';
 import type { WorkLink } from '../types/api.gen';
@@ -17,6 +17,17 @@ import { WorkPrint } from './WorkPrint';
 
 /** The original spelling stays visible even when the search ignores accents.
  * Keep matches near the start of clipped notes and long paths. */
+/** A delete button swaps places with its question. Saying no puts the cursor back on it. */
+export function useKeptFocus() {
+    const kept = useRef(false);
+    const take = useCallback((el: HTMLElement | null) => {
+        if (!el || !kept.current) return;
+        kept.current = false;
+        el.focus({ preventScroll: true });
+    }, []);
+    return [kept, take] as const;
+}
+
 export function workHit(text: string, query?: string) {
     if (!query) return text;
     const hit = splitMatch(text, query) ?? (query.includes(' ') ? splitMatch(text, query.split(/\s+/)[0]) : null);

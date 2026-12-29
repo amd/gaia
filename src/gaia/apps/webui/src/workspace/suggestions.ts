@@ -8,6 +8,7 @@ import { isPlaceholderTitle } from '../utils/sessionTitle';
 import { byAgenda, taskTiming, type TimedTask } from './taskModel';
 import { proposedGroups } from './groups';
 import {
+    sourceGone,
     changedLinks, searchableProject, chatActivity, chatFileLabel, chatTag, completedKey, DAY, distinguish, engineeringPrint, filePrint, folderOf, iconPrint, readyFile, sourceKey, stamp, titleOf, topic, watchState,
     type Activity, type Print, type Sources, type Suggestion,
 } from './workModel';
@@ -32,6 +33,10 @@ function dayStartWeeksAgo(today: Date, weeks: number) {
 }
 
 interface Pair { last?: Suggestion; earlier?: string }
+
+/** Dismissing "on your plan" must not hide the same task on the day it is due, or once it is late. */
+const taskKey = ({ task, late, todayDue }: TimedTask) =>
+    ['task', task.id, task.updated, ...(late ? ['late'] : todayDue ? ['today'] : [])].join(':');
 
 /** Ranking is explainable, bounded and local. No file or message reads, even
  * for large accounts. No automatic return is allowed to preempt a real ask. */
@@ -80,26 +85,28 @@ export function suggestions(
     const hiddenProjects = new Set<string>();
     for (const p of index.projects.values()) if (!searchableProject(p, index)) hiddenProjects.add(p.id);
     for (const watch of desk.watches) {
-        if ((watch.kind === 'document' && hiddenFile(watch.id)) ||
+        const gone = sourceGone(watch, index);
+        if ((watch.kind === 'document' && hiddenFile(watch.id) && !gone) ||
             (watch.kind === 'project' && hiddenProjects.has(watch.id))) {
             if (watch.shelved && !watch.paused) away.add(sourceKey(watch));
             continue;
         }
         const state = watchState(watch, index, now);
         if (state === 'due' || state === 'changed') {
-            const title = titleOf(watch, index);
-            if (!title) continue;
+            // The note is the reminder once its chat or file is gone.
+            const title = titleOf(watch, index) ?? (gone ? watch.note : undefined);
+            if (title === undefined) continue;
             const changes = changedLinks(watch, index);
             const link = changes[0];
             const project = watch.kind === 'project' ? index.projects.get(watch.id) : undefined;
             if (watch.kind === 'chat' && activity.awaiting[watch.id]) continue;
             for (const source of changes) watching.add(sourceKey(source));
-            const detail = [watch.kind !== 'chat' && distinguish(watch, index), (link && titleOf(link, index)) || watch.note || project?.next_step]
+            const detail = [watch.kind !== 'chat' && distinguish(watch, index), (link && titleOf(link, index)) || (!gone && watch.note) || project?.next_step]
                 .filter(Boolean).join(' · ');
             const key = sourceKey(watch);
             watching.add(key);
             offer({ kind: 'watch', id: key, key: 'watch:' + key, reason: state,
-                title, detail, print: watch.kind === 'document' ? filePrint(index.docs.get(watch.id)!)
+                title, detail, print: watch.kind === 'document' && !gone ? filePrint(index.docs.get(watch.id)!)
                     : topic(title, watch.kind === 'chat' ? index.chats.get(watch.id)?.icon : undefined),
                 count: changes.length, rank: 112, at: watch.due ?? now });
         } else if (watch.shelved && !watch.paused && state !== 'missing') away.add(sourceKey(watch));
@@ -113,9 +120,9 @@ export function suggestions(
         if (task.status === 'done') continue;
         const p = index.projects.get(task.project_id);
         const key = 'project:' + task.project_id;
-        if (!p || p.archived || hiddenProjects.has(p.id) || away.has(key) || watching.has(key)
-            || hidden.has('task:' + task.id + ':' + task.updated)) continue;
+        if (!p || p.archived || hiddenProjects.has(p.id) || away.has(key) || watching.has(key)) continue;
         const item = taskTiming(task, now);
+        if (hidden.has(taskKey(item))) continue;
         if (item.group <= 2 && (!nextTask || byAgenda(item, nextTask) < 0)) nextTask = item;
     }
     for (const p of index.projects.values()) {
@@ -129,7 +136,7 @@ export function suggestions(
         if (shelved || watching.has(key) || hiddenProjects.has(p.id)) continue;
         if (nextTask?.task.project_id === p.id) {
             const { task, late, todayDue } = nextTask;
-            offer({ key: 'task:' + task.id + ':' + task.updated, kind: 'project', id: p.id, title: task.title,
+            offer({ key: taskKey(nextTask), kind: 'project', id: p.id, title: task.title,
                 detail: p.name, taskId: task.id, print: topic(task.title + ' ' + p.name), reason: 'task', at: now, rank: 100,
                 agenda: late ? 'late' : todayDue ? 'today' : 'plan', deadline: task.due_at ?? undefined });
             continue;

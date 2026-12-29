@@ -163,7 +163,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
         topic: illustration(s, i, ideas),
         days: s.kind === 'chat' ? s.previous?.map(id =>
             new Date(stamp(index.chats.get(id)?.updated_at ?? null)).toLocaleDateString(dateLocale(t), { day: 'numeric' })) : undefined,
-        title: s.kind === 'repeat' ? t.bare(('work.again.' + s.id) as MessageKey) : s.title,
+        title: s.kind === 'repeat' ? t.bare(('work.again.' + s.id) as MessageKey) : s.title || t.bare('work.watchDue'),
         prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.id) as MessageKey) : undefined,
         label: s.agenda === 'late' ? t.bare('work.task.late') :
             s.agenda === 'plan' ? t.bare('work.task.onPlan') :

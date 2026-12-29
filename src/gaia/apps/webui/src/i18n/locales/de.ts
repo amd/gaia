@@ -264,6 +264,7 @@ const messages: Messages = {
     'work.monitor.schedule': 'Nach dem nächsten Durchlauf',
     'work.byDate': 'An einem bestimmten Datum',
     'work.dateHelp': 'Erscheint ab diesem Tag wieder in GAIA.',
+    'work.futureDate': 'Wähle ein Datum nach heute.',
     'work.date': 'Wieder anzeigen am',
     'work.hideUntil': 'Bis dahin nicht vorschlagen',
     'work.watchNote': 'Notiz an mich',

@@ -25,7 +25,7 @@ import { NotificationPopover } from './components/NotificationPopover';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
-import { useWorkStore } from './stores/workStore';
+import { leaveWork, useWorkStore } from './stores/workStore';
 import { collectNewChat, takeDraftProject } from './workspace/projectLink';
 import { useWorkAccess } from './workspace/useWork';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
@@ -1037,7 +1037,7 @@ function App() {
     }, [leavePendingComposer, setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
-    const openChatFromTray = useCallback((id: string) => {
+    const openChatFromTray = useCallback((id: string) => leaveWork(() => {
         const store = useChatStore.getState();
         store.closeSettings();
         if (id !== store.currentSessionId) {
@@ -1045,7 +1045,7 @@ function App() {
             setMessages([]);
         }
         setCurrentSession(id);
-    }, [setCurrentSession, setMessages]);
+    }), [setCurrentSession, setMessages]);
     const openChatFromNotification = useCallback((id: string) => {
         const store = useChatStore.getState();
         store.setShowMemoryDashboard(false);
@@ -1067,10 +1067,10 @@ function App() {
         setNewChatSeed((n) => n + 1);
         return true;
     }, [newChat]);
-    const newChatFromTray = useCallback(() => {
+    const newChatFromTray = useCallback(() => leaveWork(() => {
         useChatStore.getState().closeSettings();
         newChat();
-    }, [newChat]);
+    }), [newChat]);
     // Settings would change what setup is choosing, so it waits with New chat.
     const setupOnScreen = setup.state === 'needed' || setup.state === 'addingLocal' || setup.state === 'upgrading' || setupAgain;
     useTrayBridge({

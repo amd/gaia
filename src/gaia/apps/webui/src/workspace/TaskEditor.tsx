@@ -9,6 +9,8 @@ import { useWorkStore } from '../stores/workStore';
 import type { WorkTask } from '../types/api.gen';
 import { useDesk, type Page } from './deskContext';
 import { canShow, fileTask, forget, homeList, useQuickLine } from './quickLine';
+import { projectOption } from './workModel';
+import { useKeptFocus } from './WorkParts';
 import { dueLabel, localDay, localTime, statusChange, taskDay, timedDeadline, writeTask } from './taskModel';
 
 type Editor = Extract<Page, { view: 'task' }>;
@@ -49,6 +51,7 @@ export function TaskEditor({ page }: { page: Editor }) {
     const [form, setForm] = useState(() => ({ ...start, ...(!original && page.draft) }));
     const [detailed] = useState(() => !!(start.owner || start.notes || start.status !== 'open'));
     const [removing, setRemoving] = useState(false);
+    const [kept, focusKept] = useKeptFocus();
     const [accepted, setAccepted] = useState<number>();
     const changed = (value: typeof form) => (Object.keys(start) as (keyof typeof start)[]).some(k => start[k] !== value[k]);
     const patch = (delta: Partial<typeof form>) => {
@@ -152,7 +155,7 @@ export function TaskEditor({ page }: { page: Editor }) {
                 <label className="work-field">{t('work.kind.project')}
                     <select required disabled={!!current && !missing} value={placed ? form.project : ''} onChange={e => patch({ project: e.target.value })}>
                         <option value="" disabled>{t.bare('work.task.select')}</option>
-                        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        {projects.map(p => <option key={p.id} value={p.id}>{projectOption(p, projects, when)}</option>)}
                         {offerHome && <option value={home.id}>{home.name}</option>}
                     </select>
                 </label>}
@@ -195,7 +198,7 @@ export function TaskEditor({ page }: { page: Editor }) {
             {!archived && !missing && <div className="work-actions">
                 {removing ? <>
                     <span role="alert">{t('work.task.confirm')}</span>
-                    <button className="work-secondary" type="button" disabled={saving} onClick={() => setRemoving(false)}>{t('work.cancel')}</button>
+                    <button key="keep" className="work-secondary" type="button" autoFocus disabled={saving} onClick={() => { kept.current = true; setRemoving(false); }}>{t('work.cancel')}</button>
                     <button className="work-secondary" type="button" disabled={saving || stale} onClick={() => void remove()}>{t('work.task.remove')}</button>
                 </> : <>
                     {!changed(form) && current.status !== 'done' && <>
@@ -206,7 +209,7 @@ export function TaskEditor({ page }: { page: Editor }) {
                             <CalendarDays size={15} />{t('work.task.find')}
                         </button>
                     </>}
-                    <button type="button" className="work-secondary work-task-delete" disabled={saving || stale} onClick={() => setRemoving(true)}>
+                    <button key="delete" type="button" ref={focusKept} className="work-secondary work-task-delete" disabled={saving || stale} onClick={() => setRemoving(true)}>
                         <Trash2 size={15} />{t('work.task.remove')}
                     </button>
                 </>}
