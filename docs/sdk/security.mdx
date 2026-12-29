@@ -232,7 +232,7 @@ weaken GAIA unnoticed. Unset them unless you meant to:
 | `GAIA_AUTO_APPROVE_TOOLS` | Approves confirmation-gated tools with nobody asked (honored only from the real environment, never a `.env`) |
 | `GAIA_BROWSER_ALLOW_PRIVATE` | Lets the live browser open private and local addresses |
 | `GAIA_AUTONOMOUS_ALLOW_TUNNEL` | Runs goals and scheduled tasks while mobile access is on |
-| `GAIA_SIDECAR_ALLOW_NO_TOKEN` | Relaxes the token requirement for Python sidecars that use GAIA's shared caller authentication. `gaiacpp` ignores this setting. |
+| `GAIA_SIDECAR_ALLOW_NO_TOKEN` | Relaxes the token requirement for Python sidecars that use GAIA's shared caller authentication. Both `gaiacpp` and the `gaia-agent --serve` launcher ignore this setting. |
 | `GAIA_WEB_ALLOWED_HOSTS` | Lets the web tools reach loopback for the hosts listed |
 | `GAIA_UI_ALLOWED_HOSTS`, `GAIA_UI_ALLOWED_ORIGINS` | Widen the Agent UI backend's host and origin checks |
 | `GAIA_MCP_ALLOWED_ORIGINS` | Widens the MCP bridge's origin check |
