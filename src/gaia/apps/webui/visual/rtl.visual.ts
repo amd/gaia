@@ -7586,7 +7586,7 @@ test.describe('arrivals ease in (en)', () => {
     // even though the section still grows instead of jumping.
     const openFrames = (page: Page) => page.locator('.settings-pane details:not([open])').first().evaluate((el) =>
         new Promise<number[]>((done) => {
-            const heights: number[] = [el.getBoundingClientRect().height];
+            const heights: number[] = [];
             (el.querySelector('summary') as HTMLElement).click();
             const start = performance.now();
             let changed = start;
