@@ -705,9 +705,13 @@ protected:
     virtual void onTurnStart() {}
 
     /// Facts that change every turn (such as the clock), called once after
-    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// onTurnStart(). They go after the user's message, fenced off from it,
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
     virtual std::string turnContext() const { return ""; }
+
+    /// Restore any context omitted because it was in an earlier turn that
+    /// no longer fits. Only the current turn's note should change.
+    virtual void onHistoryTrimmed(std::vector<Message>& /*messages*/, size_t /*turnStart*/) const {}
 
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
@@ -741,6 +745,10 @@ protected:
     /// those of agents that countTokensToward() this one, reach maxTurnTokens, which then
     /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
     bool turnTokenBudgetSpent() const;
+
+    /// Tokens still available for tool results after reserving the next reply.
+    /// Empty before the model has answered or outside a turn.
+    std::optional<long> roomForToolResults() const { return toolRoom_; }
 
     /// One tool call made during the current query.
     struct ToolCallRecord {
@@ -1093,6 +1101,7 @@ private:
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
+    std::optional<long> toolRoom_;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in

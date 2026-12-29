@@ -95,6 +95,91 @@ def _table(tmp_path, ext, rows, **options):
     return analyze("analyze_data_file", _params(tmp_path / f"t.{ext}", raw, **options))
 
 
+def test_missing_formula_results_are_unknown_in_groups_and_spending(tmp_path):
+    rows = [
+        ["Month", "Rent", "Food", "Total"],
+        ["Jan", 900, 302, "=B2+C2"],
+        ["Feb", 900, 303, "=B3+C3"],
+        ["Sum", "=SUM(B2:B3)", "=SUM(C2:C3)", "=SUM(D2:D3)"],
+    ]
+    result = _table(tmp_path, "xlsx", rows, analysis_type="full", group_by="Month")
+    groups = {row["Month"]: row for row in result["group_by_results"]}
+    assert groups["Sum"]["Rent_total"] is None
+    assert groups["Sum"]["Food_total"] is None
+    assert groups["Jan"]["Rent_total"] == 900
+    spending = result["spending_analysis"]
+    assert spending["total_transactions"] == 0
+    assert "Total" in spending["message"]
+    for field in (
+        "net",
+        "total_spending",
+        "total_income",
+        "avg_transaction",
+        "largest_expense",
+        "largest_income",
+    ):
+        assert spending[field] is None
+
+
+@pytest.mark.parametrize(
+    "ext, missing", [("xlsx", "=1+2"), ("csv", "N/A"), ("tsv", "NaN"), ("csv", "")]
+)
+def test_missing_totals_sort_last_and_keep_mixed_values(tmp_path, ext, missing):
+    rows = [
+        ["Team", "Date", "Amount", "Units"],
+        ["Unknown", "2026-01-01", missing, 7],
+        ["Mixed", "2026-02-01", -8, None],
+        ["Mixed", "2026-02-02", None, 4],
+        ["Zero", "2026-03-01", 0, 8],
+        ["Charge", "Q2 2026", -4, 9],
+        ["Pending", "Q3 2026", None, None],
+    ]
+    result = _table(tmp_path, ext, rows, analysis_type="full", group_by="Team")
+    groups = result["group_by_results"]
+    assert [g["Amount_total"] for g in groups] == [0, -4, -8, None, None]
+    assert result["top_1"]["Team"] == "Zero"
+    assert groups[2]["row_count"] == 2 and groups[2]["Units_total"] == 4
+    assert groups[3]["Units_total"] == 7 and groups[4]["Units_total"] is None
+
+    spending = result["spending_analysis"]
+    assert spending["total_transactions"] == 3 and spending["net"] == -12
+    assert spending["monthly_breakdown"] == [
+        {"month": "2026-01", "net": None, "spending": None, "income": None},
+        {"month": "2026-02", "net": -8, "spending": 8, "income": 0},
+        {"month": "2026-03", "net": 0, "spending": 0, "income": 0},
+    ]
+    assert spending["quarterly_breakdown"] == [
+        {"quarter": "2026-Q2", "net": -4, "spending": 4, "income": 0},
+        {"quarter": "2026-Q3", "net": None, "spending": None, "income": None},
+    ]
+
+
+def test_split_debit_and_credit_totals_require_numbers_independently(tmp_path):
+    rows = [["Team", "Debit", "Credit"], ["A", "=C2", 0], ["B", None, 5]]
+    result = _table(tmp_path, "xlsx", rows, analysis_type="spending")
+    spending = result["spending_analysis"]
+    assert spending["total_debits"] is None
+    assert spending["total_credits"] == 5
+    assert spending["net"] is None
+
+    rows = [["Team", "Debit", "Credit"], ["A", 0, "=B2"], ["B", None, None]]
+    result = _table(tmp_path, "xlsx", rows, analysis_type="spending")
+    spending = result["spending_analysis"]
+    assert spending["total_debits"] == 0
+    assert spending["total_credits"] is None
+    assert spending["total_transactions"] == 1
+    assert spending["net"] == spending["avg_transaction"] == 0
+    assert spending["total_income"] == spending["total_spending"] == 0
+    assert "message" not in spending
+
+
+def test_an_unmeasured_column_has_no_top_group(tmp_path):
+    rows = [["Team", "Amount"], ["A", "NaN"], ["B", "NaN"]]
+    result = _table(tmp_path, "csv", rows, analysis_type="full", group_by="Team")
+    assert "top_1" not in result
+    assert [g["Amount_total"] for g in result["group_by_results"]] == [None, None]
+
+
 def _rows_size(result):
     return sum(file_tools._json_bytes(row) + 2 for row in result["sample_rows"])
 
@@ -215,6 +300,8 @@ def test_a_key_in_a_late_row_is_masked_like_one_in_the_first(tmp_path):
     rows = [["id", "note"], *[[i, "ok"] for i in range(8)], [8, f"token {key}"]]
     result = _table(tmp_path, "csv", rows)
     assert key in str(result["sample_rows"][8])
+    assert "per_group_totals" not in result
+    assert "note" in result["per_group_totals_not_computed"]
     masked = redact_file_content(result)
     assert key not in str(masked) and len(masked["sample_rows"]) == 9
 

@@ -220,7 +220,7 @@ func (m Model) askText() (q, yes, no string) {
 			return m.askAck.Message, "use it anyway", "pick another"
 		}
 	case askLowDisk:
-		msg := m.sel.shortfall(m.freeGB(), m.drive())
+		msg := m.sel.shortfall(m.disk(), m.drive())
 		if m.askAck != nil {
 			msg = m.askAck.Message
 		}
@@ -301,7 +301,7 @@ func (m Model) modelsKeys() [][2]string {
 		if len(m.sel.pending()) == 0 {
 			label = "test and start"
 		}
-		if m.sel.shortfall(m.freeGB(), m.drive()) != "" {
+		if m.sel.shortfall(m.disk(), m.drive()) != "" {
 			label = "continue anyway"
 		}
 		if m.resume {
@@ -701,7 +701,7 @@ func (m Model) modelsBottom(w int) []string {
 	if names := m.componentsToFetch(); len(names) > 0 {
 		out = append(out, components.Pad(dimStyle.Render(textutil.Truncate(alsoSetUp(names), width))))
 	}
-	if msg := m.sel.shortfall(m.freeGB(), m.drive()); msg != "" {
+	if msg := m.sel.shortfall(m.disk(), m.drive()); msg != "" {
 		out = append(out, components.IndentAll(wrapStyled(warnStyle, "[!] "+msg, width), indentW)...)
 	}
 	if m.sel.blocked() {

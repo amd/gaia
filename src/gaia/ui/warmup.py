@@ -338,7 +338,7 @@ def _warm_new_chat_prefix(
         logger.info("Warm-up skipped: chat turns run on a cloud provider")
         return None
     registry = chat.get_agent_registry()
-    if registry is None or registry.get(NEW_CHAT_AGENT) is None:
+    if registry is None or chat._agent_type_unknown(NEW_CHAT_AGENT, registry):
         logger.info("Warm-up skipped: the %s agent is not registered", NEW_CHAT_AGENT)
         return None
     # Hybrid is routed per turn. Outside a turn, load its cheap model.

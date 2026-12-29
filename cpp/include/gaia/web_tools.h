@@ -40,6 +40,7 @@ public:
         std::string contentType;
         std::string text;
         bool cut = false;         // the download stopped at the size cap
+        std::string unread;       // which pages of a PDF could not be read, else empty
     };
 
     std::optional<Page> get(const std::string& url) const;

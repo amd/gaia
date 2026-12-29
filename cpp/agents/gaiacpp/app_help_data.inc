@@ -215,12 +215,21 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Getting started \342\200\272 First-time setup \342\200\272 Ready",
      "GAIA says hello and offers a few first jobs that suit the model you chose.\n"
-         "Pick one, or press **Start chatting**.",
+         "Choose **Quick tour** to try the message box with a sample question. You can also pick a job or go straight to **Start chatting**. For a local setup, expand **Model details** to see what GAIA installed.",
      "",
      ""},
     {"agent_ui",
      "Getting started \342\200\272 First-time setup",
      "Something went wrong\? Open **Logs and report** beside the steps on any setup screen, or see Setup in detail.",
+     "",
+     ""},
+    {"agent_ui",
+     "Getting started \342\200\272 Your first chat",
+     "Select **Quick tour** in **New chat** whenever you want a refresher. The four\n"
+         "steps cover writing a request, attaching files, checking where messages go\n"
+         "and finding tools. **Try an example** puts a weekend trip in an empty message\n"
+         "box for you to edit. The tour sends nothing and leaves your settings alone.\n"
+         "Press `Esc` to leave the tour and keep your draft.",
      "",
      ""},
     {"agent_ui",
@@ -263,7 +272,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Find your way around",
-     "- **Left:** the sidebar, with **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents**, **Skills** and your chats.\n"
+     "- The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers if you leave it open.\n"
          "- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n"
          "- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n"
          "- **Bottom left:** where answers run, notifications, phone access and **Settings**.\n"
@@ -289,12 +298,15 @@ constexpr SectionEntry kSections[] = {
          "  meanwhile; a message sent early waits for it to finish rather than starting\n"
          "  over.\n"
          "\n"
-         "Around the message box:\n"
-         "\n"
-         "- **+** attaches files (or drag them in), adds a folder, runs a skill, and offers **Research**, **Private chat** and **Internet off for this chat**. This filters online tools. Scripts can still use the network.\n"
+         "Around the message box:",
+     "",
+     ""},
+    {"agent_ui",
+     "Getting started \342\200\272 Find your way around \342\200\272 The first chat screen, in detail",
+     "- **+** attaches files (or drag them in), adds a folder, runs a skill, and offers **Research**, **Private chat** and **Internet off for this chat**. This filters online tools. Scripts can still use the network.\n"
          "- The shield under the box picks the permission mode: **Ask**, **Auto**, **Workspace** or **Full access**.\n"
          "- The run-mode chip says where chat runs, **Local** or **Cloud**, and names the model. Click it to switch.\n"
-         "- The sidebar on the left holds **Memory**, **Scheduled**, **Connectors**, **Documents**, **Skills** and your chats.",
+         "- The sidebar has **Documents**, **Memory** and your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers whether you leave it open.",
      "",
      ""},
     {"agent_ui",
@@ -415,8 +427,10 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
      "**What you'll get** shows the result of those choices. A chat model you\n"
-         "already chose that is too big for this PC's memory, or a selection too big for\n"
-         "the disk, gets a warning with the numbers, and you can still go ahead.\n"
+         "already chose that is too big for this PC's memory gets a warning with the\n"
+         "numbers, and so does a download that would leave less than 10 GB free on the\n"
+         "drive. The disk warning says how much would be left and how much to free. You can\n"
+         "still go ahead with either.\n"
          "\n"
          "If the disk is too full for the chat model or for GAIA itself, **Download and\n"
          "start** stays off. The screen says which drive is short and how much to free;\n"
@@ -648,6 +662,13 @@ constexpr SectionEntry kSections[] = {
      "Type a question in plain language. GAIA plans the steps, uses the tools it needs, and answers.\n"
          "\n"
          "**Try:** *\"Packing list for a beach weekend.\"* \302\267 The message box",
+     "",
+     ""},
+    {"agent_ui",
+     "What you can do \342\200\272 Ask and get answers \342\200\272 Try the message box",
+     "Choose **Quick tour** when setup finishes or in **New chat**. You can try a sample message, see how to add files and find the model and memory controls before sending anything.\n"
+         "\n"
+         "Choose **Try an example** and change the destination or the number of days. \302\267 Your first chat",
      "",
      ""},
     {"agent_ui",
@@ -954,23 +975,36 @@ constexpr SectionEntry kSections[] = {
          "  folders in the session panel. **Internet off for this chat** filters online\n"
          "  tools. Scripts can still use the network. Choose **Turn on** above the box\n"
          "  to remove the filter.\n"
-         "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
-         "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
-         "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
-         "- **Under the box**, from the start: the permission mode, where chat runs and on\n"
-         "  which model (**Local** or **Cloud**), **Customize** for the run modes,\n"
-         "  and, once the chat has answered, **Context**: how full the model's\n"
-         "  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n"
-         "  narrow window puts them on two lines. A new chat also says there whether it will\n"
-         "  be remembered (**Remember across chats: on**); click it to choose **Private\n"
-         "  chat**, or, when memory is off, to open the setting.\n"
-         "- **Research:** in the **+** menu. While it is on,\n"
-         "  each message in that chat is researched: GAIA searches the web, reads the",
+         "- **Attached files** fold into a count when you add five or more. Open it to see each file and remove any you don\342\200\231t want.\n"
+         "  Keep typing while files upload. If three or more fail, open the file count to see each error. Choose **Try again** for one interrupted upload or **Retry uploads** for several. GAIA keeps the files that already arrived. You can also remove failed uploads and send the rest. Your draft stays in the box until you press **Send**.\n"
+         "  If a later selection matches a file's name, size and date, choose **Attach anyway** to keep both or **Skip** to keep only the first.\n"
+         "- **Draft** in the sidebar marks a message you started. Choose that chat to\n"
+         "  continue typing at the end. While a chat opens, you can keep typing or\n"
+         "  press **Queue** to send a follow-up after the first message. Wait for the\n"
+         "  chat to open before you add more files.\n"
+         "- If you cancel model setup, your message and its files stay in the box.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
-     "  sources and writes a report that cites each page it read. Turned on before a\n"
+     "  If the first send fails after you switch chats, check **New chat**.\n"
+         "  Open **An earlier message was not sent** to review it. Finish your current\n"
+         "  draft first, then choose **Restore draft**. A folder you've picked since\n"
+         "  stays, and permissions or Internet access may be stricter. Review them\n"
+         "  before you send.\n"
+         "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
+         "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
+         "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
+         "- **Under the box** you can choose the permission mode, where chat runs and\n"
+         "  which model answers. **Advanced** opens run modes, features, keyboard\n"
+         "  shortcuts or the model server and logs. Use \342\206\221 and \342\206\223 to move between choices, Enter to open one and Escape to return to the draft. After the first reply, **Context**\n"
+         "  shows how full the model's view of the chat is. A priced cloud model adds\n"
+         "  what the chat has cost. A new chat also says whether it will\n"
+         "  be remembered (**Memory \302\267 On**). Click it to choose **Private\n"
+         "  chat**, or, when memory is off, to open the setting.\n"
+         "- **Research:** in the **+** menu. While it is on,\n"
+         "  each message in that chat is researched: GAIA searches the web, reads the\n"
+         "  sources and writes a report that cites each page it read. Turned on before a\n"
          "  new chat's first message, it stays on in the chat that starts; other chats\n"
          "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n"
          "\n"
@@ -1005,6 +1039,9 @@ constexpr SectionEntry kSections[] = {
          "- **Reading the prompt on the NPU** appears while a new chat on the NPU\n"
          "  waits for the model's first words. Reading the instructions for a new chat\n"
          "  can take longer than answering a follow-up.\n"
+         "- **Reading files** groups a run of three or more file reads under one label.\n"
+         "  The count tracks completed steps across the turn. Open the line to see\n"
+         "  individual filenames and the latest step.\n"
          "- **On a longer job** GAIA first lists the stages it will go through, two to\n"
          "  five short lines in its own words (\"Get the price\", \"Check market signals\",\n"
          "  \"Weigh the evidence\"), and ticks each one off as it finishes. The list stays\n"
@@ -1012,15 +1049,15 @@ constexpr SectionEntry kSections[] = {
          "  long the turn has run; click it for the steps of the stage under way. Click a\n"
          "  finished stage to see the steps it took. A quick question gets no stages,\n"
          "  only its steps.\n"
-         "- **Open a step** for what went in and what came out: the command or the file\n"
-         "  name in one block and its output in another, with a note when GAIA ran it\n"
-         "  without asking because Full access was on. A step that failed says\n"
-         "  \"failed\" at the end of its row and why when you open it. **Details** under",
+         "- **Open a step** for what went in and what came out: the command or the file",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 The timeline, step by step",
-     "  the output shows the tool's name, its raw arguments and, for a command, the\n"
+     "  name in one block and its output in another, with a note when GAIA ran it\n"
+         "  without asking because Full access was on. A step that failed says\n"
+         "  \"failed\" at the end of its row and why when you open it. **Details** under\n"
+         "  the output shows the tool's name, its raw arguments and, for a command, the\n"
          "  folder it ran in and its exit code.\n"
          "- **Once the answer is in**, the whole turn folds into one muted line above it\n"
          "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
@@ -1104,8 +1141,19 @@ constexpr SectionEntry kSections[] = {
          "Press Enter while GAIA is still starting and the message waits above the box,\n"
          "marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\n"
          "it back into the box and **Remove** drops it. It is still there if the window\n"
-         "reloads or GAIA restarts while it waits. If GAIA can't start, the message stays\n"
+         "reloads or GAIA restarts while it waits, except in a private chat,\n"
+         "where closing or reloading the window loses it. One typed before your chats have\n"
+         "loaded is saved once they have. Close or reload the window before then and it is\n"
+         "lost. If GAIA can't start, the message stays\n"
          "and the bar at the top says why. The **+** menu turns on once GAIA is ready.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Type while GAIA works",
+     "When three or more messages are waiting for the same reply, a stack above\n"
+         "the box shows the count and the first message. Open it to see the order,\n"
+         "edit a message or add it to the current reply. Press Escape inside the\n"
+         "stack to close it. If a send fails, the queue opens to show what happened.",
      "",
      ""},
     {"agent_ui",
@@ -1125,7 +1173,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Each chat keeps its own queue. Switch to another chat and the queued messages\n"
          "still go out when their chat's reply ends, and the chat list shows how many are\n"
-         "waiting. They survive a reload of the app too. A message that can't be sent\n"
+         "waiting. They survive a reload of the app too, except in a\n"
+         "private chat. A message that can't be sent\n"
          "stays in the queue marked **Not sent**, with the reason and **Send again**, and\n"
          "the messages after it wait so the order holds. Deleting a chat deletes its\n"
          "queued messages when the delete commits; they stay queued through the\n"
@@ -1216,7 +1265,15 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Cards for recipes, workouts, plans and calculators \342\200\272 The cards and what you can do with each",
-     "Ask for a recipe, a workout, how to fix something, a packing list, a trip plan,\n"
+     "On a wide screen, drag a starter into place or focus it and press\n"
+         "`Alt+Left` or `Alt+Right`. Click it to put its prompt in the message box.\n"
+         "You can edit it before sending.\n"
+         "\n"
+         "When the slide-decks skill shares a draft, open the session panel to see\n"
+         "**Slide preview**. In decks with four or more slides, choose a title to jump\n"
+         "to that slide. Open the PowerPoint file to check the final layout.\n"
+         "\n"
+         "Ask for a recipe, a workout, how to fix something, a packing list, a trip plan,\n"
          "a tip split or a loan payment, and the answer arrives as a card you can use\n"
          "rather than a wall of text. A new chat offers up to three starters under the\n"
          "message box: up to two tasks for what this PC is set up for, such as asking about\n"
@@ -1301,7 +1358,19 @@ constexpr SectionEntry kSections[] = {
      "settings.voice"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Private chat",
-     "Click the eye button in a chat's header to make that chat private: it isn't saved to memory and can't change what is already there. Click it again to turn private off.",
+     "Click the eye button in a chat's header to make that chat private: it isn't saved to memory and can't change what is already there. Click it again to turn private off.\n"
+         "\n"
+         "You can switch **Private** on or off without losing the text in the message box.\n"
+         "Once you make a draft private, GAIA keeps it in this window only. You can\n"
+         "switch chats and come back to it. Closing or reloading the window loses that\n"
+         "unsent draft, even if you turned **Private** back off. Send or clear it to\n"
+         "start a new draft with the current setting. If you left before a private\n"
+         "chat could open, a failed message stays hidden until you choose to review it.\n"
+         "\n"
+         "Messages waiting in a private chat's queue still go out on their own, but they\n"
+         "aren't saved. A note under them says they wait only in this window: close or\n"
+         "reload it, and any that haven't been sent are lost. Turn **Private** off and\n"
+         "GAIA saves the ones still waiting.",
      "",
      ""},
     {"agent_ui",
@@ -1569,6 +1638,10 @@ constexpr SectionEntry kSections[] = {
          "| **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |\n"
          "| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |\n"
          "\n"
+         "GAIA searches the title and readable text of a saved HTML page, including table rows.\n"
+         "If JavaScript fills in the page and GAIA finds no readable text, open it in a\n"
+         "browser, print it to PDF and attach the PDF instead.\n"
+         "\n"
          "In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide\n"
          "the values of settings whose names end in a word such as `password`, `secret`,\n"
          "`token` or `credential`, or in a key such as `api_key` or `private_key`, before it\n"
@@ -1625,7 +1698,11 @@ constexpr SectionEntry kSections[] = {
          "The list shows the open chat's documents first, under **In this chat**, then the\n"
          "rest under **Other documents**. Each row has the name, then its size, when it\n"
          "was added and which other chats use it. The buttons at the row's end open its\n"
-         "folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.",
+         "folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.\n"
+         "When names repeat, the folder appears below each name if GAIA knows it.\n"
+         "With more than five files, filter by filename or folder across the whole library.\n"
+         "Large groups start with 30 files and keep failed and pending files visible.\n"
+         "Choose **Show 30 more** to continue browsing.",
      "",
      ""},
     {"agent_ui",
@@ -1640,6 +1717,11 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "If a document was moved, renamed or deleted, or another program has it locked,\n"
          "GAIA says it can't read it instead of answering from its old text.\n"
+         "\n"
+         "If some pages of a PDF are damaged, GAIA reads the others and names the pages it\n"
+         "couldn't read. On a Mac, or a PC with `pdftotext` installed, such a page may be\n"
+         "listed as having no text instead. To get those pages too, save a new copy of\n"
+         "the PDF from a viewer, or get it again from its source.\n"
          "\n"
          "If the PDF reader times out, split the file into smaller PDFs and try again.\n"
          "If it stops with an exit code, open the PDF in a viewer, save a new copy\n"
@@ -1933,7 +2015,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Outputs",
-     "**Outputs** lists what the chat made, newest first. Each file has one row.\n"
+     "**Outputs** lists results from the chat, newest first. Each file has one row.\n"
+         "If a file changed in a folder while a command ran, GAIA may have seen the\n"
+         "change without knowing which app saved it. A note on that row says another\n"
+         "app may have saved the file. **Undo** leaves it in place. You can show it\n"
+         "in its folder. GAIA does not add it to the chat editor on that evidence alone.\n"
+         "\n"
          "**Go to turn** takes you to the last change still in effect. Undo the latest\n"
          "edit and the row returns to the earlier version. The line counts cover the\n"
          "whole chat, so a file GAIA created and then edited still says **Created**\n"
@@ -1952,11 +2039,15 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 The session panel \342\200\272 Changes: review, undo all, commit and create PR",
      "**Changes** totals the edits across the chat, such as \"4 files changed,\n"
          "+120 \342\210\2228\". Its actions apply to the whole chat. The actions under an answer\n"
-         "apply only to that turn.\n"
-         "\n"
-         "- **Review changes** shows each file as one diff, from before the chat's\n"
+         "apply only to that turn.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 The session panel \342\200\272 Changes: review, undo all, commit and create PR",
+     "- **Review changes** shows each file as one diff, from before the chat's\n"
          "  first turn to after its last. For a file that also changed while GAIA was\n"
-         "  working, it starts from the version GAIA read again.\n"
+         "  working, it starts from the version GAIA read again. Type part of a filename\n"
+         "  or folder to narrow the list. Filtering leaves the commit selection unchanged.\n"
          "- **Undo all** puts back the files GAIA edited, as they were before the\n"
          "  chat, after you confirm. If a file also changed while GAIA was working, it\n"
          "  names the file and keeps the version GAIA read again, unless you check\n"
@@ -1968,13 +2059,21 @@ constexpr SectionEntry kSections[] = {
          "  Undo a turn.\n"
          "- When the files are in a git repository, **Commit** and **Create PR** open\n"
          "  a message drafted from your requests in this chat, which you can edit.\n"
+         "  Expand the file count to check the paths in a large change.\n"
          "  Nothing runs until you press the button in that dialog, whatever the\n"
-         "  permission mode. Commit includes only the files this chat changed, and\n"
-         "  leaves out any that git ignores (the dialog names them) or that sit in a\n"
-         "  folder you removed.\n"
-         "  Create PR pushes the current branch (never forced) and opens the pull\n"
-         "  request with GitHub's `gh` tool; it isn't offered from the default branch\n"
-         "  or while the chat's internet is off.",
+         "  permission mode. **Commit** includes current edits to the files this chat\n"
+         "  changed, even edits you made outside GAIA. It leaves out files Git\n"
+         "  ignores (the dialog names them) and files in folders you removed.\n"
+         "  **Create PR** shows the branch and remote. The list shows files touched\n"
+         "  in this chat. **Push and open PR** pushes the branch's commits, including",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 The session panel \342\200\272 Changes: review, undo all, commit and create PR",
+     "  commits made outside the chat. Uncommitted edits stay on your PC, so\n"
+         "  commit them first if you want them included. GAIA uses GitHub's `gh`\n"
+         "  tool and never force-pushes. You can't open a PR from the default\n"
+         "  branch or while the chat's internet is off.",
      "",
      ""},
     {"agent_ui",
@@ -2063,6 +2162,11 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
      "- **Review changes** shows what the turn did to each file, as a diff.\n"
+         "- GAIA leaves temporary working files out of the count. It still lists files its\n"
+         "  answer names, media and transcripts it saves, and images or documents it\n"
+         "  made in its temporary folder when there is no other output. If you want to\n"
+         "  keep a file from that folder, save a copy elsewhere before you delete the\n"
+         "  chat or close GAIA.\n"
          "- **Undo this turn** asks you to confirm. It restores edited or deleted files\n"
          "  and removes new files, even after you restart GAIA.\n"
          "\n"
@@ -2080,18 +2184,18 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Undo saves a copy of any version you or a script left that it doesn't put back,\n"
          "and names the folder. GAIA's own drafts are not saved unless you undo anyway. The\n"
-         "copies stay for as long as the undo history is kept.\n"
-         "\n"
-         "GAIA compares each file with the bytes it wrote. This covers direct writes,\n"
-         "edits, downloads, images, audio, 3D models and transcripts. Undo also covers\n"
-         "a separate copy you asked GAIA to save, a listening script and transcript\n"
-         "timings. Even an edit you made before the answer appeared can trigger a\n"
-         "conflict.",
+         "copies stay for as long as the undo history is kept.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
-     "If GAIA couldn't record a finished media file or transcript, it leaves the\n"
+     "GAIA compares each file with the bytes it wrote. This covers direct writes,\n"
+         "edits, downloads, images, audio, 3D models and transcripts. Undo also covers\n"
+         "a separate copy you asked GAIA to save, a listening script and transcript\n"
+         "timings. Even an edit you made before the answer appeared can trigger a\n"
+         "conflict.\n"
+         "\n"
+         "If GAIA couldn't record a finished media file or transcript, it leaves the\n"
          "file in place and warns that Undo may be incomplete. For shell commands,\n"
          "GAIA checks the state of the recorded files at the end of the turn.\n"
          "\n"
@@ -2120,6 +2224,11 @@ constexpr SectionEntry kSections[] = {
          "subfolders, Undo can return the recorded files to their old locations. A\n"
          "folder above the limit or with a file GAIA can\342\200\231t copy may be left out.\n"
          "\n"
+         "A script can save a picture or document in its working folder without GAIA\n"
+         "recording a copy for Undo. The file can still appear under **Outputs**.\n"
+         "Undo leaves it in place. Check the file before removing it. A file another\n"
+         "app saved in that folder while the command ran can appear here too.\n"
+         "\n"
          "Review the list of actions outside Undo before restoring files. A script\n"
          "can also write elsewhere. Installations, changes to connected services and\n"
          "other unrecorded effects remain after Undo.",
@@ -2144,14 +2253,16 @@ constexpr SectionEntry kSections[] = {
      "settings.privacy"},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats",
-     "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to search chats by title or by anything said in them.\n"
+     "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to find a chat by its title or by anything said in it.\n"
          "While the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
-     "- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,\n"
-         "  **Documents** and **Skills**, then your chats. Memory opens as a page;\n"
+     "- **Draft** marks an unfinished message beside its chat or **New chat**. Only\n"
+         "  the label appears in the sidebar. Select the chat to resume writing.\n"
+         "- Leave **More tools** open to keep its shortcuts handy. GAIA remembers the choice on this device.\n"
+         "  The collapsed sidebar still shows the tools as icons. Memory opens as a page.\n"
          "  Scheduled and Documents open as dialogs over your chat; Connectors and\n"
          "  Skills open their tabs in Settings.\n"
          "  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n"
@@ -2168,14 +2279,14 @@ constexpr SectionEntry kSections[] = {
          "  the list. To rename a chat, double-click it or click the pencil on its row;\n"
          "  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n"
          "  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n"
-         "  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n"
-         "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
-         "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same",
+         "  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
-     "  menu, and Delete acts at once the same way.",
+     "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
+         "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same\n"
+         "  menu, and Delete acts at once the same way.",
      "",
      ""},
     {"agent_ui",
@@ -2206,7 +2317,13 @@ constexpr SectionEntry kSections[] = {
      "settings.general"},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Search chats",
-     "- **Search chats** (`Ctrl+K`, `\342\214\230K` on macOS): finds a chat by its title or by\n"
+     "- Large groups show their total and start with 30 chats each, even in **Today** and **Pinned**. **Needs you** always shows every chat.\n"
+         "  Up to 30 additional chats with unfinished drafts stay visible in each group.\n"
+         "  Choose **Show 30 more** to keep browsing. Search covers the whole list even\n"
+         "  when you haven't opened the rest. Large search results also appear in batches.\n"
+         "  The arrow keys reveal the next matches as you go. Your current chat, unread chats and chats\n"
+         "  still working or queued stay visible.\n"
+         "- **Search chats** (`Ctrl+K`, `\342\214\230K` on macOS): finds a chat by its title or by\n"
          "  anything said in it, ignoring case and accents, so `resume` also finds `R\303\251sum\303\251`. A chat that\n"
          "  matched inside a message shows the line around the match. Use the arrow keys\n"
          "  and `Enter` to open a result, `Escape` to clear. Private chats are searched\n"
@@ -2316,7 +2433,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose where GAIA runs \342\200\272 Run mode settings and the terminal UI",
-     "The top of **Settings \342\206\222 Models \342\206\222 Model provider** (**Customize** beside the chip, or **Customize\342\200\246** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n"
+     "The top of **Settings \342\206\222 Models \342\206\222 Model provider** (**Advanced \342\206\222 Customize run modes** beside the chip, or **Customize\342\200\246** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n"
          "\n"
          "The mode follows the model. If you pick a gateway or cloud model under **Settings \342\206\222 Models \342\206\222 Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see the TUI guide. Local only blocks the gateway and Cloud entirely.",
      "",
@@ -2660,12 +2777,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 See your usage over time",
-     "**Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.",
+     "**More tools \342\206\222 Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 See your usage over time \342\200\272 What the Usage panel shows",
-     "**Usage** in the sidebar shows what the models on this PC and in the cloud\n"
+     "**More tools \342\206\222 Usage** in the sidebar shows what the models on this PC and in the cloud\n"
          "have answered over the last 7, 30 or 90 days. It stays on this PC.\n"
          "\n"
          "- **Answers**, **Tokens** and the tokens **Run on this PC** at the top.\n"
@@ -2870,9 +2987,8 @@ constexpr SectionEntry kSections[] = {
          "- **Decks and workbooks.** A starter skill's new file in the chat's folder is\n"
          "  saved like any other file. Changing a deck or workbook GAIA didn't make in\n"
          "  this chat, or that changed since, still asks.\n"
-         "- **Smaller models ask more.** On a small local model such as Qwen3.5-2B,\n"
-         "  Auto asks about some routine commands too. It errs toward asking, never\n"
-         "  toward running something risky.\n"
+         "- **Smaller models ask more.** Qwen3.5-2B may ask about routine commands.\n"
+         "  When the model gives no clear reason, you see **Auto mode flagged this action.**\n"
          "- **Always asked in Auto:** widening the chat's folders, trusting a project\n"
          "  folder's instructions, installing or signing in to a tool's CLI, saving a\n"
          "  skill, sharing with a coding app, erasing memory, anything GAIA's own checks\n"
@@ -2963,12 +3079,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices",
-     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
+     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
      "",
      "settings.permissions"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices \342\200\272 Settings \342\206\222 Safety and privacy \342\206\222 Permissions in full",
-     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Auto, Workspace or Full access\n"
+     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Workspace or Full access, in Auto when new chats start in Ask,\n"
          "or with \"always allow\" answers, and lets you turn them off or revoke them; those end\n"
          "when GAIA restarts. Its **Allowed in every chat** list holds the answers kept\n"
          "for every chat, with **Remove** and **Remove all**. A removal applies to the\n"
@@ -3073,7 +3189,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Skills",
-     "A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings \342\206\222 Abilities \342\206\222 Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n"
+     "A skill is a set of instructions GAIA picks up when a request needs it. Open **More tools \342\206\222 Skills** in the sidebar (**Settings \342\206\222 Abilities \342\206\222 Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n"
          "\n"
          "Some skills include Python tools. Opening a skill shows its instructions.\n"
          "GAIA asks before a call that changes or sends something, and shows what it will\n"
@@ -3096,7 +3212,7 @@ constexpr SectionEntry kSections[] = {
      "settings.skills"},
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors",
-     "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **Connectors** in the sidebar (**Settings \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
+     "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **More tools \342\206\222 Connectors** in the sidebar (**Settings \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
          "\n"
          "For mail and calendar, the chat card offers **Connect Google** and **Connect Microsoft Personal**. You can manage **Microsoft Work or School** in **Settings \342\206\222 Connectors**, but chat can\342\200\231t use that account\342\200\231s mail or calendar. A work or school account alone won\342\200\231t show **Triage my inbox** in a new chat.\n"
          "\n"
@@ -3136,7 +3252,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Memory",
-     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the Agent Memory guide.",
+     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. **Delete all** counts all saved memories, including those hidden by filters, and asks before clearing them, conversation history in memory and tool logs. If the count changes, GAIA deletes nothing and asks again with the new total. Learned skills stay. This cannot be undone. See the Agent Memory guide.",
      "",
      "settings.memory"},
     {"agent_ui",
@@ -3153,7 +3269,7 @@ constexpr SectionEntry kSections[] = {
      "settings.memory"},
     {"agent_ui",
      "Connect and extend \342\200\272 Scheduled tasks",
-     "Run a prompt on a recurring schedule, such as \"every morning at 9, summarize my inbox\". Click **Scheduled** in the sidebar, describe when it runs in plain words, and check the preview before you create it. **Edit** on a schedule's card changes when it runs or what it does, and **Past runs** on the card lists earlier answers.\n"
+     "Run a prompt on a recurring schedule, such as \"every morning at 9, summarize my inbox\". Click **More tools \342\206\222 Scheduled** in the sidebar, describe when it runs in plain words, and check the preview before you create it. **Edit** on a schedule's card changes when it runs or what it does, and **Past runs** on the card lists earlier answers.\n"
          "\n"
          "Reminders, summaries and alerts that GAIA sets up when you ask in chat show in the same list, marked with a small robot icon and their kind. Pause or delete them there; to change one, ask GAIA in chat.",
      "",
@@ -3373,6 +3489,11 @@ constexpr SectionEntry kSections[] = {
          "  starts with the pane closed and no tabs. Tabs you open on the new-chat\n"
          "  screen move to the chat your first message starts. Sign-ins are shared by\n"
          "  every chat.\n"
+         "- **Switched chats before your first request went out\?** If you were using\n"
+         "  the browser, choose **Open chat** to return to the page. Review the message\n"
+         "  and any follow-ups in the box, then press **Send**. If the chat couldn't\n"
+         "  be created, open **An earlier message was not sent** in New chat and choose\n"
+         "  **Restore draft**.\n"
          "- **Other chats' pages keep running** in the background, so going back to a\n"
          "  chat doesn't reload them. Past 12 open pages across all chats, the pages of\n"
          "  the chat you looked at longest ago close. Its tabs keep their address and\n"
@@ -3382,16 +3503,20 @@ constexpr SectionEntry kSections[] = {
          "  The chat on screen and a chat whose page waits on a box never lose their\n"
          "  pages this way.\n"
          "- **Deleting a chat** closes its tabs and stops the dev servers only it was\n"
-         "  using.\n"
-         "- **Address bar.** Type a full address or just a host. `example.com` opens\n"
-         "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
-         "  open over http, so local dev servers work as typed.\n"
-         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.",
+         "  using.",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
+     "- **Address bar.** Type a full address or just a host. `example.com` opens\n"
+         "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
+         "  open over http, so local dev servers work as typed.\n"
+         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.\n"
+         "- **A frozen page doesn't hold you up.** If a page stops answering when you or\n"
+         "  GAIA open another address in its tab, it is ended after about 10 seconds and\n"
+         "  the new page loads. Anything typed into the frozen page is lost. Back, Forward\n"
+         "  and Reload don't end a frozen page; open an address instead.\n"
+         "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
          "  page, inspecting that page rather than GAIA.\n"
          "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
          "  and height you type, turned sideways with **Rotate**, and in light or dark\n"
@@ -3405,8 +3530,12 @@ constexpr SectionEntry kSections[] = {
          "  touches your system browser or GAIA's own data.\n"
          "- **Resize** by dragging the pane's left edge, or focus the edge and use the\n"
          "  arrow keys; double-click it for the default width. The width is remembered,\n"
-         "  and so is whether each chat has its pane open. The pane and the session\n"
-         "  panel share the right side, so opening one closes the other.",
+         "  and so is whether each chat has its pane open. The pane and the session",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
+     "  panel share the right side, so opening one closes the other.",
      "",
      ""},
     {"agent_ui",
@@ -3421,7 +3550,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 Send page elements to the chat",
-     "Point at part of a page and ask about it. Click **Select element** in the pane's toolbar (or press **Cmd+Shift+S** on macOS, **Ctrl+Shift+S** on Windows and Linux), then click an element in the page. A chip such as `button.primary \"Save\"` appears above the message box, and you ask your question.",
+     "Point at part of a page and ask about it. Click **Select element** in the pane's toolbar (or press **Cmd+Shift+S** on macOS, **Ctrl+Shift+S** on Windows and Linux), then click an element in the page. A chip such as `button.primary \"Save\"` appears above the message box, and you ask your question.\n"
+         "\n"
+         "Selected elements stay with their chat while the window is open. Wait for\n"
+         "the chat to open before selecting more. Switching chats won't attach them\n"
+         "to your next conversation.",
      "",
      ""},
     {"agent_ui",
@@ -3492,8 +3625,10 @@ constexpr SectionEntry kSections[] = {
          "  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n"
          "  pressing Enter, asks the same way on a page that shows such a button.\n"
          "- **The prompt names what GAIA will press.** It reads like *Click the button\n"
-         "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
-         "  own name for the button, so check the site after them. If GAIA can't tell\n"
+         "  \"Open the gate\" on http://localhost:5173*. When several buttons share a name,\n"
+         "  it adds the words beside the one GAIA picked, like *Click the button \"Add to\n"
+         "  cart\" in \"Desk lamp $20\"*. The words in quotes come from the page, so check\n"
+         "  the site after them. If GAIA can't tell\n"
          "  what it would press, or the page has changed since it looked, the prompt says so.\n"
          "- **GAIA doesn't send the same thing twice.** After a press that sent\n"
          "  something, such as an order, it won't press the same button again while the\n"
@@ -3505,14 +3640,14 @@ constexpr SectionEntry kSections[] = {
          "  to open the window.\n"
          "- **GAIA doesn't ask about an address the pane can't open,** such as the port\n"
          "  one of GAIA's own services uses. It is told why and what to use instead.\n"
-         "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
-         "  this chat is read straight away, so previewing what it built just works.\n"
-         "- **Any other site asks first, `localhost` included,** with **Allow once**,",
+         "- **Dev servers GAIA started need no approval.** A server GAIA started for",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
+     "  this chat is read straight away, so previewing what it built just works.\n"
+         "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
+         "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
          "  programs on this PC listen on `localhost` too, so a local page is not\n"
          "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
          "  page moves to another site while GAIA is reading it,\n"
@@ -3520,12 +3655,17 @@ constexpr SectionEntry kSections[] = {
          "  GAIA is told only where it went.\n"
          "- **Frames from another site ask for that site.** GAIA can read, click and\n"
          "  type inside frames, including ones from another site, but a frame doesn't\n"
-         "  inherit the page's approval: before reading or acting in a frame from a\n"
-         "  site other than the page's own or the chat's dev servers, GAIA asks for that\n"
-         "  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n"
-         "  you approve it, the frame is left out of what GAIA reads, and GAIA takes no\n"
-         "  picture of a page that shows it. A sandboxed or `data:` frame has no site\n"
-         "  to approve, so GAIA never reads or acts in one.",
+         "  inherit the page's approval. In Fast and light, a click or typing in a frame\n"
+         "  from another site asks each time, dev servers included, with no\n"
+         "  **Always allow**, unless you already chose it for that site. The Python agent\n"
+         "  offers **Always allow** there and doesn't ask for the chat's dev servers.\n"
+         "  Until a frame's site is approved, the frame is left out of what GAIA reads,\n"
+         "  and GAIA takes no picture of a page that shows it; a dev server's frame needs\n"
+         "  no approval for that. In Fast and light, GAIA is told which sites were left\n"
+         "  out and can ask for the one it needs. That card is about reading, so it offers\n"
+         "  **Allow once** and no **Always allow**. Your answer lasts for the chat, and GAIA\n"
+         "  still asks before it clicks or types on that site. A sandboxed or `data:` frame has no\n"
+         "  site to approve, so GAIA never reads or acts in one.",
      "",
      ""},
     {"agent_ui",
@@ -3569,7 +3709,9 @@ constexpr SectionEntry kSections[] = {
          "without asking to start a server.\n"
          "\n"
          "An app with its own dev command defines its servers in `.gaia/launch.json` at\n"
-         "the top of the project. When that file exists, GAIA uses it:\n"
+         "the top of the project. Check this file before starting a server. If it lists\n"
+         "several configurations, tell GAIA which one to start by name, such as `web`\n"
+         "in this example.\n"
          "\n"
          "```json\n"
          "{\n"
@@ -3630,12 +3772,20 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 Dev servers \342\200\272 For developers: who owns a server, and what stops it",
-     "- **Servers start only this way.** A shell command or Python script that\n"
-         "  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)\n"
-         "  is refused, because those tools wait for the command to finish and would\n"
-         "  hang the turn. GAIA is told to use the dev server instead, or, outside the\n"
-         "  desktop app, to ask you to run it in your own terminal. The browser does not\n"
-         "  open `file://` pages; GAIA serves the file's folder instead.\n"
+     "- **Previewing a page.** In Ask and Auto, GAIA refuses a shell command it\n"
+         "  recognizes as waiting for a server, such as `python -m http.server` or\n"
+         "  `npm run dev`. It suggests the browser pane's dev server if available.\n"
+         "  For a short test outside the pane, bind the server to `127.0.0.1`, start\n"
+         "  it in the background, stop it after the check and keep the check's exit\n"
+         "  status. To keep it running, use your own terminal. A background\n"
+         "  server that other computers on your network could reach is refused too.\n"
+         "  Full access runs the command as requested. Scripts such as `npm run dev:seed` still run.\n"
+         "  If `npm start` ends by itself, you can run it in your own terminal. On Linux with GNU\n"
+         "  `timeout`, you can also ask GAIA to run `timeout 120 npm start`.\n"
+         "  If a shell command times out, GAIA can flag a\n"
+         "  possible server. Check which step was running before giving it more time.\n"
+         "  A timed-out check that may have started a server stops polling. The browser\n"
+         "  serves a page from its folder instead of opening a `file://` link.\n"
          "- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n"
          "  running server. **Dev servers** names the chat that started each one, and\n"
          "  deleting a chat stops the servers no other chat has asked for. GAIA in one\n"
@@ -3864,7 +4014,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The menu has eight groups. A group's page shows its main settings, and rows below them open the rest, one click away: **Models \342\206\222 Model provider**, for example. **Back to Models** returns to the row you came from.\n"
          "\n"
-         "On a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **Connectors** in the sidebar, goes straight to it.\n"
+         "On a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **More tools \342\206\222 Connectors** in the sidebar, goes straight to it.\n"
          "\n"
          "To use GAIA from your phone, see the Phone App guide.",
      "",
@@ -3898,7 +4048,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings",
      "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
          "| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n"
-         "| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n"
+         "| **Safety and privacy** | **Permissions** | Every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in** | Permissions |\n"
          "|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n"
          "| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n"
          "|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n"
@@ -3951,6 +4101,8 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Model provider",
      "Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See Choose a model.\n"
          "\n"
+         "Before a model download that would leave less than 10 GB on the drive, GAIA shows how much space to free. Choose **Cancel** to keep the space or **Download anyway** to continue. When you choose **Resume all**, GAIA asks separately about each model that would leave too little space. If you close Settings, choose **Review download** to return to the waiting model.\n"
+         "\n"
          "At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See Choose where GAIA runs and Switching models.",
      "settings.model",
      "settings.model"},
@@ -3996,7 +4148,7 @@ constexpr SectionEntry kSections[] = {
      "settings.images|settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Permissions",
-     "Every chat in Auto, Workspace or Full access or with \"always allow\" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.",
+     "Every chat in Workspace or Full access (and in Auto, when new chats start in Ask) or with \"always allow\" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.",
      "settings.permissions",
      "settings.permissions"},
     {"agent_ui",
@@ -4367,7 +4519,7 @@ constexpr SectionEntry kSections[] = {
      "settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Document indexing fails",
-     "- The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it\n"
+     "- Check the reason under the document in the library. If only some pages are damaged, GAIA can still index the readable pages. Check which pages are missing before relying on a summary. If no text can be read, try a fresh copy, remove the password or use text recognition (OCR) on a scan.\n"
          "- Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)\n"
          "- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**\n"
          "- Keep file size under 100MB\n"
@@ -4773,7 +4925,8 @@ constexpr SectionEntry kSections[] = {
          "header keeps the checklist's count. Models are grouped by the job they do, and\n"
          "each row says its size still to download, whether GAIA verified it, whether it\n"
          "fits this PC's memory, and which one is recommended. The free space on the drive\n"
-         "Lemonade stores models on is underneath.\n"
+         "Lemonade stores models on is underneath, and setup asks first when the download\n"
+         "would leave less than 10 GB there.\n"
          "\n"
          "```\n"
          "  Choose your models                                 step 3 of 3 \302\267 part 1 of 3\n"

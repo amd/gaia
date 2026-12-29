@@ -34,8 +34,8 @@ var Binary = func() (string, error) {
 	bin, err := exec.LookPath("gaia")
 	if err != nil {
 		return "", fmt.Errorf("GAIA is not fully installed on this PC, so " +
-			"connectors cannot be listed. Open Connectors in the GAIA desktop " +
-			"app, or see https://amd-gaia.ai/docs/guides/install")
+			"connectors cannot be listed. In the GAIA desktop app, open More tools, " +
+			"then Connectors, or see https://amd-gaia.ai/docs/guides/install")
 	}
 	return bin, nil
 }

@@ -759,8 +759,8 @@ describe("agent ops", () => {
     const res = await host.agentEvaluate("chat-1", null, "(args) => ({ title: document.title })", { gen: 1 }, "all", ["http://localhost:5173"]);
     expect(wc.mainFrame.executeJavaScript).toHaveBeenCalledWith('((args) => ({ title: document.title }))({"gen":1})', false);
     expect(res.frames).toEqual([
-      { frameId: null, url: "", ok: true, value: { title: "App" } },
-      { frameId: "4:7", url: "http://localhost:5173/frame", ok: false, error: "cross-origin" },
+      { frameId: null, url: "", origin: null, ok: true, value: { title: "App" } },
+      { frameId: "4:7", url: "http://localhost:5173/frame", origin: "http://localhost:5173", ok: false, error: "cross-origin" },
     ]);
   });
 
@@ -1336,6 +1336,27 @@ describe("the browser's own view of the page's frames", () => {
     expect(located.at(-1)).toEqual(["DOM.getNodeForLocation", expect.objectContaining({ x: 50, y: 50 }), "s1"]);
   });
 
+  test("GAIA's cursor layer over the page doesn't hide the embedded page under it", async () => {
+    const { cdp } = await browserSees({
+      frames: { main: tree("M", `${PAGE}/`), s1: tree("W", `${WIDGET}/pay`, [], "M") },
+      boxes: { 101: { content: [100, 200, 400, 200, 400, 300, 100, 300], width: 300, height: 100 } },
+    });
+    const CURSOR_LAYER = 7;
+    const send = cdp.wc.debugger.sendCommand.getMockImplementation();
+    cdp.wc.debugger.sendCommand.mockImplementation((method, params = {}, sid) => {
+      if (method === "DOM.getNodeForLocation") {
+        if (sid) return Promise.resolve({ backendNodeId: 5, frameId: "W" });
+        // As in Chromium: true also hits elements with pointer-events: none.
+        return Promise.resolve({ backendNodeId: params.ignorePointerEventsNone ? CURSOR_LAYER : 101, frameId: "M" });
+      }
+      if (method === "DOM.describeNode") {
+        return Promise.resolve({ node: params.backendNodeId === 101 ? { nodeName: "IFRAME", frameId: "W" } : { nodeName: "DIV" } });
+      }
+      return send(method, params, sid);
+    });
+    await expect(cdp.landingOrigin(150, 250)).resolves.toBe(WIDGET);
+  });
+
   test("a point in the page itself, or in a blank frame it wrote, is the page's site", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`, [tree("B", "about:srcdoc", [], "M")]) },
@@ -1345,7 +1366,7 @@ describe("the browser's own view of the page's frames", () => {
     await expect(cdp.landingOrigin(150, 10)).resolves.toBe(PAGE);
   });
 
-  test("a point on a scrolled page adds layout viewport scroll offsets and ignores pointer-events:none", async () => {
+  test("a point on a scrolled page adds layout viewport scroll offsets", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`) },
       hits: { main: (x, y) => ({ backendNodeId: 5, frameId: "M", at: [x, y] }) },
@@ -1360,7 +1381,39 @@ describe("the browser's own view of the page's frames", () => {
     const located = cdp.wc.debugger.sendCommand.mock.calls.filter(([m]) => m === "DOM.getNodeForLocation");
     expect(located.at(-1)).toEqual([
       "DOM.getNodeForLocation",
-      expect.objectContaining({ x: 180, y: 1520, ignorePointerEventsNone: true }),
+      expect.objectContaining({ x: 180, y: 1520, ignorePointerEventsNone: false }),
+    ]);
+  });
+
+  test("a point is followed through scrolled pages into an embedded page and one inside it", async () => {
+    const NESTED = "https://nested.example";
+    const { cdp } = await browserSees({
+      frames: { main: tree("M", `${PAGE}/`), s1: tree("W", `${WIDGET}/pay`, [], "M"), s2: tree("N", `${NESTED}/`, [], "W") },
+      hits: {
+        main: () => ({ backendNodeId: 101, frameId: "M" }),
+        s1: () => ({ backendNodeId: 102, frameId: "W" }),
+        s2: () => ({ backendNodeId: 5, frameId: "N" }),
+      },
+      boxes: {
+        101: { content: [100, 200, 400, 200, 400, 300, 100, 300], width: 300, height: 100 },
+        102: { content: [10, 20, 210, 20, 210, 80, 10, 80], width: 200, height: 60 },
+      },
+    });
+    const scrolled = { main: 1200, s1: 300, s2: 40 };
+    const inside = { 101: "W", 102: "N" };
+    const send = cdp.wc.debugger.sendCommand.getMockImplementation();
+    cdp.wc.debugger.sendCommand.mockImplementation((method, params = {}, sid) => {
+      if (method === "Page.getLayoutMetrics") return Promise.resolve({ cssLayoutViewport: { pageX: 0, pageY: scrolled[sid || "main"] } });
+      if (method === "DOM.describeNode") return Promise.resolve({ node: { frameId: inside[params.backendNodeId] } });
+      return send(method, params, sid);
+    });
+    await expect(cdp.landingOrigin(150, 250)).resolves.toBe(NESTED);
+    const located = cdp.wc.debugger.sendCommand.mock.calls.filter(([m]) => m === "DOM.getNodeForLocation");
+    // Each frame gets the point inside it, plus only its own scroll.
+    expect(located.map(([, p, sid]) => [sid || "main", p.x, p.y])).toEqual([
+      ["main", 150, 250 + 1200],
+      ["s1", 50, 50 + 300],
+      ["s2", 40, 30 + 40],
     ]);
   });
 

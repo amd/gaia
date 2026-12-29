@@ -10,6 +10,7 @@ the model list mirrors the shape of FastFlowLM's ``src/model_list.json``.
 """
 
 import asyncio
+import contextlib
 import json
 from unittest.mock import MagicMock
 
@@ -111,12 +112,14 @@ def web(monkeypatch, tmp_path):
         "urls": [],
     }
 
-    def get(url, headers=None):
+    def get(url, headers=None, *, stream=False):
         state["urls"].append(url)
         if url.startswith("https://huggingface.co/api/models/"):
             return _Resp(200, {"siblings": state["siblings"]})
         if url.startswith("https://raw.githubusercontent.com/ROCm/FastFlowLM/"):
             return _Resp(*state["list"])
+        if "/resolve/main/" in url and stream:
+            return contextlib.nullcontext(_Resp(503))
         raise AssertionError(f"unexpected fetch {url}")
 
     monkeypatch.setattr(cm, "_http_get", get)

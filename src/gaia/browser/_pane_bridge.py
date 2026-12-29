@@ -171,8 +171,8 @@ _STEP_SUMMARIES = {
         "current refs, then retry."
     ),
     "not_in_desktop": (
-        "This chat can't use the browser pane now: the user switched GAIA desktop "
-        "to another chat. Ask the user to switch back to this chat."
+        "This chat can't use the browser pane now: it isn't the one open in the GAIA "
+        "window. Ask the user to open this chat there."
     ),
     "timeout": "The browser pane step took too long and was stopped.",
     "user_active": (

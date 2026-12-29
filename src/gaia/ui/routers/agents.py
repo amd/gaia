@@ -3,9 +3,13 @@
 
 """Agent registry endpoint for GAIA Agent UI: lists the launchable agents."""
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request
 
+from .._chat_helpers import _agent_type_unknown
 from ..models import AgentInfo, AgentListResponse
+from ..security import FLAGSHIP_AGENT_ID
 
 router = APIRouter(tags=["agents"])
 
@@ -131,6 +135,8 @@ async def list_agents(request: Request):
     agents in the picker (#2118). Registry entries win on id collisions.
     """
     registry = _registry(request)
+    # Looks on disk again when the flagship is missing: setup installs it after startup.
+    await asyncio.to_thread(_agent_type_unknown, FLAGSHIP_AGENT_ID, registry)
     infos = [_reg_to_info(r) for r in registry.list() if not r.hidden]
     infos.extend(_installed_sidecar_agents(registry))
     return AgentListResponse(agents=infos, total=len(infos))

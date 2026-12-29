@@ -116,6 +116,8 @@ type ActivityItem struct {
 	// narration so repeat-folding groups by the tool that ran rather than by
 	// the prose, which legitimately differs per call.
 	Tool string
+	// A call_tool result names the wrapper, so remember which row it belongs to.
+	viaCallTool bool
 	// Detail is the one-line outcome drawn under the item once its result
 	// lands ("18 skills · 21ms"). Empty until then.
 	Detail string
