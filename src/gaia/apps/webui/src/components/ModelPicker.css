@@ -8,7 +8,7 @@
 .popover.model-menu {
     width: max-content;
     /* Wider than other popovers: each row also carries setup's Verified / Untested tag. */
-    max-width: min(440px, calc(100vw - 32px), var(--popover-span, 100vw));
+    max-width: min(440px, calc(100vw - 32px), var(--popover-span));
 }
 
 .popover-row {
