@@ -3807,11 +3807,14 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Send feedback",
-     "Found a bug, or have an idea\? Select the speech-bubble button at the top of the sidebar, write a line or two, and select **Send**. It goes to the GAIA team, with no account or ID attached. You can add a screenshot, images and documents. After an answer fails, **Report this** under it opens the same window as a bug report, and after an unexpected error GAIA offers it by itself.",
+     "Select **Send feedback**, the speech-bubble button at the top of the sidebar\n"
+         "or near **Settings** when the sidebar is collapsed. Describe the problem or\n"
+         "your idea, review what you\342\200\231re sharing and select **Send**.\n"
+         "Your feedback goes to the GAIA team without an account or installation ID.",
      "",
      ""},
     {"agent_ui",
-     "The desktop app \342\200\272 Send feedback \342\200\272 What is sent, and how to leave parts out",
+     "The desktop app \342\200\272 Send feedback \342\200\272 What is sent, what GAIA masks and what you can leave out",
      "- **Your message goes with five details:** the GAIA version, your system, the\n"
          "  model, the agent program, and whether you use the desktop app or a browser.\n"
          "  They are listed under **Sent with your message**. Select one to leave it\n"
@@ -3839,7 +3842,7 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
-     "The desktop app \342\200\272 Send feedback \342\200\272 What is sent, and how to leave parts out",
+     "The desktop app \342\200\272 Send feedback \342\200\272 What is sent, what GAIA masks and what you can leave out",
      "  server sees it. To limit abuse it keeps a one-way code made from it, apart\n"
          "  from the reports, and deletes it within two days.",
      "",
@@ -3863,11 +3866,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
-     "The desktop app \342\200\272 Send feedback \342\200\272 When GAIA offers it after an error",
-     "- **It appears only for errors that shouldn't happen,** such as a crash or an\n"
-         "  answer that failed for no known reason, once for each error until GAIA\n"
-         "  restarts. Problems with their own fix, such as no model, no credit or Internet\n"
-         "  off, don't show it.\n"
+     "The desktop app \342\200\272 Send feedback \342\200\272 How to report a failed answer or an unexpected error",
+     "- **Report this** under a failed answer opens the feedback window as a bug\n"
+         "  report. You can include a screenshot, images and documents.\n"
+         "- **GAIA can also offer to open the window** after a crash or an answer that\n"
+         "  failed for no known reason. The offer appears once per error until GAIA\n"
+         "  restarts. Problems with their own fix, such as no model, no credit or\n"
+         "  Internet off, don't trigger an offer.\n"
          "- **Nothing is sent by itself.** **Send feedback** opens the window with the\n"
          "  error in it, where you can read it or take it out.\n"
          "- **To turn it off,** select **Don't show this on errors**. To turn it back on,\n"

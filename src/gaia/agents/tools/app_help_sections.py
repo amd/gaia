@@ -1578,16 +1578,16 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Send feedback",
-        "Found a bug, or have an idea? Select the speech-bubble button at the top of the sidebar, write a line or two, and select **Send**. It goes to the GAIA team, with no account or ID attached. You can add a screenshot, images and documents. After an answer fails, **Report this** under it opens the same window as a bug report, and after an unexpected error GAIA offers it by itself.",
+        "Select **Send feedback**, the speech-bubble button at the top of the sidebar\nor near **Settings** when the sidebar is collapsed. Describe the problem or\nyour idea, review what you’re sharing and select **Send**.\nYour feedback goes to the GAIA team without an account or installation ID.",
     ),
     (
         "agent_ui",
-        "The desktop app › Send feedback › What is sent, and how to leave parts out",
+        "The desktop app › Send feedback › What is sent, what GAIA masks and what you can leave out",
         '- **Your message goes with five details:** the GAIA version, your system, the\n  model, the agent program, and whether you use the desktop app or a browser.\n  They are listed under **Sent with your message**. Select one to leave it\n  out; select it again to add it back. A model you added yourself is sent as\n  "custom model".\n- **You choose what to attach.** You can add **This chat**, **Recent logs**\n  and **PC specs and settings**. After **Report this**, choose **The error**\n  to include it. Long errors and logs can be shortened. Read each attachment in\n  the preview before sending.\n- **GAIA masks sensitive text on your PC.** In chats, logs, error reports and\n  system details, it removes keys it recognizes, email addresses and your home\n  folder. In the settings, web addresses, accounts, file paths and cloud\n  providers you added show only as "(set)". Chats and logs can still name\n  files or people. GAIA also removes recognized keys and your home folder\n  from your message. If the text changes, GAIA shows you the result and waits\n  for you to press **Send** again.\n- **Want a reply?** Add your email.\n- **How long it is kept.** Your email and everything you attach (chat, logs,\n  error, PC specs, files) are deleted after 90 days. Your message and the app\n  details stay until someone deletes them, and the team may turn a message into\n  a public GitHub issue. To have a report deleted, email\n  gaia@amd.com with the reference number shown after\n  you send.\n- **Your internet address isn\'t kept with the report.** Like any website, the',
     ),
     (
         "agent_ui",
-        "The desktop app › Send feedback › What is sent, and how to leave parts out",
+        "The desktop app › Send feedback › What is sent, what GAIA masks and what you can leave out",
         "  server sees it. To limit abuse it keeps a one-way code made from it, apart\n  from the reports, and deletes it within two days.",
     ),
     (
@@ -1597,8 +1597,8 @@ SECTIONS = (
     ),
     (
         "agent_ui",
-        "The desktop app › Send feedback › When GAIA offers it after an error",
-        "- **It appears only for errors that shouldn't happen,** such as a crash or an\n  answer that failed for no known reason, once for each error until GAIA\n  restarts. Problems with their own fix, such as no model, no credit or Internet\n  off, don't show it.\n- **Nothing is sent by itself.** **Send feedback** opens the window with the\n  error in it, where you can read it or take it out.\n- **To turn it off,** select **Don't show this on errors**. To turn it back on,\n  use **Offer to send feedback after an error** in **Settings → Privacy**. The\n  command line follows the same setting.",
+        "The desktop app › Send feedback › How to report a failed answer or an unexpected error",
+        "- **Report this** under a failed answer opens the feedback window as a bug\n  report. You can include a screenshot, images and documents.\n- **GAIA can also offer to open the window** after a crash or an answer that\n  failed for no known reason. The offer appears once per error until GAIA\n  restarts. Problems with their own fix, such as no model, no credit or\n  Internet off, don't trigger an offer.\n- **Nothing is sent by itself.** **Send feedback** opens the window with the\n  error in it, where you can read it or take it out.\n- **To turn it off,** select **Don't show this on errors**. To turn it back on,\n  use **Offer to send feedback after an error** in **Settings → Privacy**. The\n  command line follows the same setting.",
     ),
     (
         "agent_ui",
