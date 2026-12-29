@@ -325,7 +325,7 @@ export function CreationRows({ results, scope, query, compact }: {
         {bad > 0 && <p role="alert">{t('work.partial')}</p>}
         {!restoring && (rows.length > 0 || (!error && !loading)) && <WorkList items={lines} initialRow={initial}
             page={compact ? stack ? 8 : 4 : 36} key={scope ? 'project' : query}
-            empty={next ? t('work.noRecent') : query && !scope ? undefined : scope ? t('work.noCreations') : <Blank print="product">{t('work.noCreations')}</Blank>}>
+            empty={next ? t('work.noRecent') : query && !scope ? undefined : scope ? t('work.noCreations') : <Blank print="product" start>{t('work.noCreations')}</Blank>}>
             {({ start: i, series }) => {
                 const entries = rows[i];
                 const { key, path, created_at } = entries[0];

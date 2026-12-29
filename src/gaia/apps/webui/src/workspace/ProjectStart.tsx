@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useMemo, useState, type ReactNode } from 'react';
-import { ArrowRight, FolderPlus } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, FolderPlus } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import type { WorkLink } from '../types/api.gen';
 import { useDesk } from './deskContext';
@@ -29,8 +29,16 @@ export function Pocket({ link, print: scene = 'collection' }: { link?: WorkLink;
 }
 
 /** One picture and one sentence for a tab with nothing in it yet. */
-export function Blank({ print, children }: { print: Print | 'collection'; children: ReactNode }) {
-    return <div className="work-blank"><Pocket print={print} /><p>{children}</p></div>;
+export function Blank({ print, start, children }: {
+    print: Print | 'collection';
+    /** Only a chat can fill this tab, so offer one. */
+    start?: boolean; children: ReactNode;
+}) {
+    const t = useT();
+    const { prepare } = useDesk();
+    return <div className="work-blank"><Pocket print={print} /><p>{children}</p>
+        {start && <button type="button" className="work-primary" onClick={() => prepare('', [])}><ArrowUpRight size={15} />{t('work.projectStart')}</button>}
+    </div>;
 }
 
 export function ProjectStart() {

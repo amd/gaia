@@ -4,10 +4,13 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Info } from 'lucide-react';
+import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import './InfoBubble.css';
 
 const GAP = 8;
 const EDGE = 8;
+/** Wider than this, a dialog is a page of its own and not a menu to open beside. */
+const MENU_MAX = 480;
 
 /**
  * An info icon whose details open in a bubble on hover or keyboard focus.
@@ -28,48 +31,56 @@ export function InfoBubble({ label, warning, children, id: givenId, pinned = fal
     const icon = useRef<HTMLButtonElement>(null);
     const bubble = useRef<HTMLDivElement>(null);
     const [hovered, setOpen] = useState(false);
-    const open = hovered || pinned;
+    // A click keeps it open. On touch, the tap has already opened it by focus.
+    const [kept, keep] = useState(false);
+    const own = hovered || kept;
+    const open = own || pinned;
+    const dismiss = () => {
+        setOpen(false);
+        keep(false);
+    };
+    useEscapeToClose(own, dismiss);
     const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
-    useLayoutEffect(() => {
-        if (!open) {
-            setPos(null);
-            return;
-        }
-        // Beside the menu the icon sits in, so the bubble never covers the list it describes.
+    const place = () => {
         const a = icon.current?.getBoundingClientRect();
         const b = bubble.current?.getBoundingClientRect();
-        const side = icon.current?.closest('[role="dialog"]')?.getBoundingClientRect() ?? a;
-        if (!a || !b || !side) return;
+        if (!icon.current || !a || !b) return;
+        // Beside the menu the icon sits in, so the bubble never covers the list it describes.
+        const dialog = icon.current.closest('[role="dialog"]')?.getBoundingClientRect();
+        const menu = dialog && dialog.width <= MENU_MAX ? dialog : undefined;
+        const side = menu ?? a;
         const vw = window.innerWidth;
         const vh = window.innerHeight;
-        let left: number;
-        let top: number;
-        if (side.right + GAP + b.width <= vw - EDGE) {
-            left = side.right + GAP;
-            top = a.top + a.height / 2 - b.height / 2;
-        } else if (side.left - GAP - b.width >= EDGE) {
-            left = side.left - GAP - b.width;
-            top = a.top + a.height / 2 - b.height / 2;
-        } else {
-            // No room beside the menu (a narrow window): above the icon, or below it.
-            left = Math.min(Math.max(EDGE, a.right - b.width), vw - EDGE - b.width);
-            top = a.top - GAP - b.height >= EDGE ? a.top - GAP - b.height : a.bottom + GAP;
-        }
-        top = Math.min(Math.max(EDGE, top), vh - EDGE - b.height);
-        setPos({ left, top });
+        const right = side.right + GAP + b.width <= vw - EDGE ? side.right + GAP : undefined;
+        const before = side.left - GAP - b.width >= EDGE ? side.left - GAP - b.width : undefined;
+        // Beside a heading, open away from its words.
+        const rtl = !menu && getComputedStyle(icon.current).direction === 'rtl';
+        const beside = rtl ? before ?? right : right ?? before;
+        // No room beside it (a narrow window): above the icon, or below it.
+        const left = beside ?? Math.min(Math.max(EDGE, a.right - b.width), vw - EDGE - b.width);
+        const top = beside !== undefined ? a.top + a.height / 2 - b.height / 2
+            : a.top - GAP - b.height >= EDGE ? a.top - GAP - b.height : a.bottom + GAP;
+        setPos({ left, top: Math.min(Math.max(EDGE, top), vh - EDGE - b.height) });
+    };
+    useLayoutEffect(() => {
+        if (open) place();
+        else setPos(null);
     }, [open]);
 
     useEffect(() => {
         if (!open) return;
-        // Placed once on open; a scroll would leave it beside the wrong row.
-        const close = () => {
-            setOpen(false);
+        const follow = () => {
+            const a = icon.current?.getBoundingClientRect();
+            const seen = a && document.elementFromPoint?.(a.left + a.width / 2, a.top + a.height / 2);
+            // Tabbing to an icon can scroll it into view, so a scroll alone is no reason to close.
+            if (!pinned && seen && icon.current?.contains(seen)) return place();
+            dismiss();
             onUnpin?.();
         };
-        window.addEventListener('scroll', close, true);
-        return () => window.removeEventListener('scroll', close, true);
-    }, [open, onUnpin]);
+        window.addEventListener('scroll', follow, true);
+        return () => window.removeEventListener('scroll', follow, true);
+    }, [open, pinned, onUnpin]);
 
     return (
         <>
@@ -83,12 +94,12 @@ export function InfoBubble({ label, warning, children, id: givenId, pinned = fal
                 onMouseEnter={() => setOpen(true)}
                 onMouseLeave={() => setOpen(false)}
                 onFocus={() => setOpen(true)}
-                onBlur={() => setOpen(false)}
-                onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+                onBlur={dismiss}
+                onClick={(e) => { e.stopPropagation(); if (kept) dismiss(); else keep(true); }}
                 onKeyDown={(e) => {
                     if (e.key === 'Escape' && open) {
                         e.stopPropagation();
-                        setOpen(false);
+                        dismiss();
                     }
                 }}
             >

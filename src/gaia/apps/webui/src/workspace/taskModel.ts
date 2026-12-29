@@ -134,22 +134,14 @@ export function writeTask(desk: WorkDesk, before: WorkTask | undefined, after: W
     return { ...desk, projects, tasks };
 }
 
-/** Write down one new task. `home` names the project that collects tasks
- * whose own project is gone or was never chosen. It is made when first needed.
- * A task must never land in a home its writer can't see. */
-export function captureTask(desk: WorkDesk, task: WorkTask, home?: string, visible: (p: WorkProject) => boolean = () => true): WorkDesk {
-    const own = desk.projects.find(p => p.id === task.project_id);
-    if (home === undefined || (own && !own.archived)) return writeTask(desk, undefined, task);
-    const place = homeProject(desk.projects.filter(visible), home);
-    if (place) return writeTask(desk, undefined, { ...task, project_id: place.id });
-    const project: WorkProject = {
-        id: own ? crypto.randomUUID() : task.project_id, name: home, notes: '', next_step: '', updated: task.created_at, archived: false, links: [],
-    };
-    return writeTask({ ...desk, projects: [project, ...desk.projects] }, undefined, { ...task, project_id: project.id });
-}
-
-export function homeProject(projects: WorkProject[], name: string) {
-    return projects.find(p => !p.archived && p.name === name);
+/** Write down one new task. `home` takes a task whose own project is gone or
+ * was never chosen. It is made when first needed and comes back if archived. */
+export function captureTask(desk: WorkDesk, task: WorkTask, home?: { id: string; name: string }): WorkDesk {
+    if (!home || desk.projects.some(p => p.id === task.project_id && !p.archived)) return writeTask(desk, undefined, task);
+    const projects = desk.projects.some(p => p.id === home.id)
+        ? desk.projects.map(p => p.id === home.id ? { ...p, archived: false } : p)
+        : [{ id: home.id, name: home.name, notes: '', next_step: '', updated: task.created_at, archived: false, links: [] }, ...desk.projects];
+    return writeTask({ ...desk, projects }, undefined, { ...task, project_id: home.id });
 }
 
 export function newTask(title: string, project: string, plan: string | null, at = Date.now()): WorkTask {

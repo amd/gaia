@@ -9,7 +9,7 @@ import { useT } from '../i18n/useT';
 import type { WorkLink, WorkProject } from '../types/api.gen';
 import { useDesk, type Page } from './deskContext';
 import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups';
-import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
+import { Forward, LinkedRow, SourceInfo, Titled, WatchButton, WorkList, matches, when } from './WorkParts';
 import { Tasks, TaskProgress } from './Tasks';
 import { captureTask, newTask, tasksByProject } from './taskModel';
 import { isHidden, notSaved, useQuickLine } from './quickLine';
@@ -169,16 +169,16 @@ export function ProjectBook({ id }: { id: string }) {
                     onClick={() => navigate({ view: 'watch', source })}>{t('work.manageWatch')}</button>
             </div>
         )}
+        {p.next_step && <div className="work-memo">
+            <h3>{t('work.nextStep')}</h3>
+            <p className="work-note"><bdi>{p.next_step}</bdi></p>
+            {!p.archived && <button type="button" className="work-memo-task" disabled={saving} onClick={() => void promote()}>
+                <ListPlus size={15} />{t('work.task.fromStep')}
+            </button>}
+        </div>}
         <Tasks project={p} />
         <div className="work-spread work-pages-open">
             <section>
-                {p.next_step && <div className="work-memo">
-                    <h3>{t('work.nextStep')}</h3>
-                    <p className="work-note"><bdi>{p.next_step}</bdi></p>
-                    {!p.archived && <button type="button" className="work-memo-task" disabled={saving} onClick={() => void promote()}>
-                        <ListPlus size={15} />{t('work.task.fromStep')}
-                    </button>}
-                </div>}
                 {p.notes && <>
                     <h3>{t('work.notes')}</h3>
                     <p className="work-note"><bdi>{p.notes}</bdi></p>
@@ -336,10 +336,9 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
                     <textarea rows={5} value={form.notes} maxLength={8000} dir="auto"
                         onChange={(e) => patch({ notes: e.target.value })} />
                 </label>
-                <p className="work-hint">{t('work.linksHelp')}</p>
             </section>
             <section>
-                <h3>{t('work.sources')} · {form.links.length}</h3>
+                <Titled level="h3" help={t('work.linksHelp')}>{t('work.sources')} · {form.links.length}</Titled>
                 {form.links.length >= 500 && <p className="work-hint">{t('work.limitLinks')}</p>}
                 {error && <button className="work-secondary" type="button" onClick={retry}>{t('work.reload')}</button>}
                 <div className="work-selection">

@@ -144,11 +144,8 @@
     .work-found { display: block; }
     .work-panel .work-found h2 { padding-block: 5px; }
 }
-.work-panel .work-tabs .work-narrow { display: none; }
-@container (width < 520px) {
-    .work-panel .work-tabs .work-narrow { display: inline; }
-    .work-panel .work-tabs .work-wide { display: none; }
-}
+.work-titled { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.work-panel .work-titled > :is(h2, h3) { margin: 0; }
 .work-panel h3 { font-size: var(--fs-body); font-weight: var(--fw-strong); margin: 0 0 6px; }
 .work-panel p { margin: 0; overflow-wrap: anywhere; }
 .work-panel :is(small, .work-caption, .work-hint, .work-empty) {
@@ -270,6 +267,8 @@
     from { transform: scale(.55); opacity: 0; }
     65% { transform: scale(1.12); }
 }
+/* A note and its date wrap, so neither is the part that gets cut. */
+.work-panel .work-follows small { white-space: normal; animation: none; }
 .work-dot { width: 7px; aspect-ratio: 1; border-radius: 50%; background: var(--accent-solid); flex-shrink: 0; }
 .work-changed { font-size: var(--fs-label); color: var(--accent); }
 .work-panel .work-editor-head, .work-panel .work-section {
@@ -376,8 +375,12 @@
 .work-pages-open > section:first-child { padding-inline-end: 24px; }
 .work-panel .work-memo {
     position: relative;
-    padding: 18px 21px 21px;
-    margin: 0 0 22px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 18px;
+    padding: 14px 21px 16px;
+    margin: 0 0 16px;
     color: var(--text-primary);
     background: color-mix(in srgb, var(--print-honey) 9%, var(--bg-card));
     border-radius: 5px 5px 0 5px;
@@ -407,15 +410,13 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    margin-top: 10px;
-    margin-inline-start: -7px;
     padding: 6px 7px;
     border-radius: var(--radius-md);
     font-size: var(--fs-ui);
     color: var(--accent);
 }
 .work-memo-task:hover { background: var(--bg-hover); }
-.work-panel .work-memo h3 { color: var(--text-secondary); font-size: var(--fs-label); }
+.work-panel .work-memo h3 { grid-column: 1 / -1; margin: 0; color: var(--text-secondary); font-size: var(--fs-label); }
 .work-panel .work-memo p.work-note { margin: 0; font: var(--fw-title) 22px/1.35 var(--font-greeting); }
 .work-signature, .work-signature button, .work-proofs, .work-return {
     display: flex;

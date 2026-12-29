@@ -5,6 +5,7 @@ import { formatSize } from '../utils/format';
 import { foldText, splitMatch } from '../utils/chatSearch';
 import { visibleName } from '../utils/calendarApproval.core';
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { InfoBubble } from '../components/InfoBubble';
 import { ArrowUpRight, Check, ChevronRight, Eye, FileText, Folder, FolderPlus, MessagesSquare } from 'lucide-react';
 import type { WorkLink } from '../types/api.gen';
 import { useT } from '../i18n/useT';
@@ -206,6 +207,8 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true, query, j
     const t = useT();
     const { index, openChat, navigate } = useDesk();
     const available = !!titleOf(link, index);
+    // Beside other buttons the arrow would look like one more.
+    const actions = canAdd || watch;
     const doc = link.kind === 'document' ? index.docs.get(link.id) : null;
     const folder = byFolder && doc && index.folders.get(link.id);
     return (
@@ -213,7 +216,7 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true, query, j
             {link.kind === 'chat' && available ? (
                 <button type="button" className="work-main"
                     onClick={() => openChat(jumpTo ? { ...link, ...jumpTo } : link)}>
-                    <SourceInfo link={link} detail={detail} query={query} /><ArrowUpRight size={15} />
+                    <SourceInfo link={link} detail={detail} query={query} />{!actions && <ArrowUpRight size={15} />}
                 </button>
             ) : doc && readyFile(doc) ? (
                 <button className="work-main" title={visibleName(doc.filepath)}
@@ -228,7 +231,7 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true, query, j
                         </span>
                         <small dir="ltr" aria-hidden="true">{formatSize(doc.file_size)}</small>
                     </> : <SourceInfo link={link} detail={detail} query={query} />}
-                    <ArrowUpRight size={15} />
+                    {!actions && <ArrowUpRight size={15} />}
                 </button>
             ) : (
                 <span className="work-main" title={doc ? visibleName(doc.filepath) : undefined}>
@@ -241,6 +244,13 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true, query, j
             {available && watch && <WatchButton source={link} compact />}
         </div>
     );
+}
+
+/** A heading whose explanation waits behind an info icon. */
+export function Titled({ level: Level = 'h2', help, children }: { level?: 'h2' | 'h3'; help: ReactNode; children: ReactNode }) {
+    const t = useT();
+    return <span className="work-titled"><Level>{children}</Level>
+        <InfoBubble label={t('settings.model.howItWorks')}>{help}</InfoBubble></span>;
 }
 
 export function Forward({ title, detail, go, query }: { title: string; detail?: string; go: () => void; query?: string }) {

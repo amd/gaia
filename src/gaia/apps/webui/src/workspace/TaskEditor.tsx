@@ -8,9 +8,8 @@ import { useT } from '../i18n/useT';
 import { useWorkStore } from '../stores/workStore';
 import type { WorkTask } from '../types/api.gen';
 import { useDesk, type Page } from './deskContext';
-import { forget } from './quickLine';
+import { canShow, fileTask, forget, homeList, useQuickLine } from './quickLine';
 import { dueLabel, localDay, localTime, statusChange, taskDay, timedDeadline, writeTask } from './taskModel';
-import { searchableProject } from './workModel';
 
 type Editor = Extract<Page, { view: 'task' }>;
 
@@ -20,8 +19,12 @@ export function TaskEditor({ page }: { page: Editor }) {
     const [copying, setCopying] = useState(false);
     const parent = copying ? undefined : page.project;
     const ready = useWorkStore(s => s.sessionsReady);
-    const projects = parent ? desk.projects.filter(p => p.id === parent)
-        : ready ? desk.projects.filter(p => !p.archived && searchableProject(p, index)) : [];
+    useQuickLine(s => s.known); // canShow reads it
+    const projects = desk.projects.filter(p => parent ? p.id === parent : !p.archived && canShow(p, index));
+    // My tasks is made with its first task. Until then the form still offers it.
+    const inbox = t.bare('work.task.inbox');
+    const home = homeList(desk.projects, inbox, index);
+    const offerHome = !parent && !home.checking && !projects.some(p => p.id === home.id);
     const [submitted, setSubmitted] = useState<WorkTask>();
     const editing = !!page.id && !copying;
     // Reload can discover a successful create whose response was lost.
@@ -57,6 +60,7 @@ export function TaskEditor({ page }: { page: Editor }) {
     // Words carried over from the quick line are unsaved work too.
     useEffect(() => { if (page.draft?.title) dirty(true); }, [page, dirty]);
     const project = projects.find(p => p.id === form.project);
+    const placed = !!project || (offerHome && form.project === home.id);
     if (page.id && !original) return <p role="alert">{t('work.unavailable')}</p>;
     const archived = !!project?.archived && startedArchived;
     // A conflict reload can remove the task or its whole project. Preserve
@@ -68,22 +72,23 @@ export function TaskEditor({ page }: { page: Editor }) {
     const timed = form.date === start.date && form.time === start.time && original?.due_at != null
         ? original.due_at : timedDeadline(form.date, form.time);
     const invalidTime = !!form.time && timed === null;
-    const blocked = missing || !project || !form.title.trim() || archived || saving || stale || invalidTime
+    const blocked = missing || !placed || !form.title.trim() || archived || saving || stale || invalidTime
         || (editing && !changed(form));
     /** An earlier change that failed no longer matters. */
     const settle = () => { forget(id); finish(); };
     const submit = async () => {
-        if (blocked || !project || removing) return;
+        if (blocked || removing) return;
         const at = Date.now();
         const draft: WorkTask = {
-            id, project_id: project.id, title: form.title.trim(), notes: form.notes.trim(), owner: form.owner.trim(),
+            id, project_id: form.project, title: form.title.trim(), notes: form.notes.trim(), owner: form.owner.trim(),
             planned_date: form.plan || null, due_date: timed === null && form.date ? form.date : null, due_at: timed,
             created_at: current?.created_at ?? at, updated: current?.updated ?? at - 1,
             completed_at: current?.completed_at ?? null, status: form.status,
         };
         const after = statusChange(draft, form.status, at);
         if (!current) setSubmitted(after);
-        if (await save(d => writeTask(d, current, after))) settle();
+        if (await save(d => project ? writeTask(d, current, after)
+            : fileTask(d, after, inbox, index))) settle();
     };
     const remove = async () => {
         if (!current || !removing || saving || stale || archived || missing) return;
@@ -139,16 +144,18 @@ export function TaskEditor({ page }: { page: Editor }) {
             </button>
         </div>}
         <fieldset className="work-fields" disabled={saving || archived}>
-            {parent ? <p className="work-caption"><bdi>{project?.name}</bdi></p> :
-                <label className="work-field">{t('work.kind.project')}
-                    <select required disabled={!ready || (!!current && !missing)} value={project?.id ?? ''} onChange={e => patch({ project: e.target.value })}>
-                        <option value="" disabled>{t.bare('work.task.select')}</option>
-                        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                    </select>
-                </label>}
+            {parent && <p className="work-caption"><bdi>{project?.name}</bdi></p>}
             <label className="work-field">{t('work.task.title')}
                 <input data-focus dir="auto" required maxLength={240} value={form.title} onChange={e => patch({ title: e.target.value })} />
             </label>
+            {!parent &&
+                <label className="work-field">{t('work.kind.project')}
+                    <select required disabled={!!current && !missing} value={placed ? form.project : ''} onChange={e => patch({ project: e.target.value })}>
+                        <option value="" disabled>{t.bare('work.task.select')}</option>
+                        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        {offerHome && <option value={home.id}>{home.name}</option>}
+                    </select>
+                </label>}
             <div className="work-task-fields">
                 <label className="work-field">{t('work.task.plan')}
                     <input type="date" max="9999-12-31" value={form.plan} onChange={e => patch({ plan: e.target.value })} />

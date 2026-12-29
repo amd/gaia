@@ -82,7 +82,7 @@ test('a task added while another window saves keeps both changes', async ({ page
     await line.fill('Order the cake');
     await line.press('Enter');
     await expect.poll(() => state.desk.tasks!.some((t) => t.title === 'Order the cake'), { timeout: 8000 }).toBe(true);
-    expect(state.desk.projects[0].next_step).toBe('Changed in another window');
+    expect(state.desk.projects.map((p) => p.next_step)).toContain('Changed in another window');
 });
 
 test('a list can be added to, ticked and undone without a mouse', async ({ page }) => {

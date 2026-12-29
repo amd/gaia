@@ -41,6 +41,8 @@
 .work-task-meter:dir(rtl) > span { transform-origin: right; }
 .work-task-filters {
     overflow-x: auto;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     scrollbar-width: none;
     margin-block: 10px 4px;
     gap: 0 12px;
@@ -203,7 +205,10 @@
     .work-task-row > .work-main > svg { grid-column: 2; grid-row: 1 / span 2; }
     .work-task-dates { grid-column: 1; text-align: start; max-width: 100%; }
     .work-task-dates:empty { display: none; }
-    .work-task-filters { column-gap: 6px; }
+    .work-task-filters { column-gap: 4px; }
+    .work-task-filters button { padding-inline: 2px; }
+    .work-task-filters button span { margin-inline-start: 0; }
+    .work-task-delete { margin-inline-start: 0; }
     .work-quick { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
     .work-quick-options { grid-row: 2; grid-column: 1 / -1; margin-inline-start: -9px; }
     .work-quick select { flex: 0 1 auto; min-width: 0; max-width: 60cqi; }

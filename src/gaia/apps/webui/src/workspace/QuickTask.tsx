@@ -7,43 +7,35 @@ import { useT } from '../i18n/useT';
 import { useWorkStore } from '../stores/workStore';
 import type { WorkProject, WorkTask } from '../types/api.gen';
 import { useDesk, type DeskActions } from './deskContext';
-import { addTask, blankLine, canShow, days, forget, isHidden, useQuickLine, writeLine, type Line, type Unsaved } from './quickLine';
-import { homeProject, localDay, newTask } from './taskModel';
-import { sourceKey } from './workModel';
+import { addTask, blankLine, canShow, days, forget, homeList, isHidden, useQuickLine, writeLine, type Filed, type Line, type Unsaved } from './quickLine';
+import { localDay, newTask } from './taskModel';
 
-const HOME = '';
+/** The agenda's own line. */
+const AGENDA = '';
 
 /** Write a task down without leaving the list. The box empties at once so
  * the next thought can follow, and a task that wasn't saved is kept. */
 export function QuickTask({ project, projects, onAdded }: {
     project?: WorkProject;
     projects: WorkProject[];
-    onAdded: (task: WorkTask, madeHome: boolean) => void;
+    onAdded: (task: WorkTask, filed: Filed) => void;
 }) {
     const t = useT();
     const { desk, index, navigate } = useDesk();
     const ready = useWorkStore(s => s.sessionsReady);
     const known = useQuickLine(s => s.known);
-    const { title, day, picked } = useQuickLine(s => s.lines[project?.id ?? HOME]) ?? blankLine;
-    const patch = (change: Partial<Line>) => writeLine(project?.id ?? HOME, change);
-    const home = t.bare('work.task.inbox');
+    const { title, day, picked } = useQuickLine(s => s.lines[project?.id ?? AGENDA]) ?? blankLine;
+    const patch = (change: Partial<Line>) => writeLine(project?.id ?? AGENDA, change);
     // `ready` and `known` decide what canShow answers.
     const places = useMemo(() => desk.projects.filter(p => !p.archived && canShow(p, index)),
         [desk.projects, index, ready, known]); // eslint-disable-line react-hooks/exhaustive-deps
-    const inbox = homeProject(places, home);
-    const usual = useMemo(() => {
-        const allowed = new Set(places.map(p => p.id));
-        const last = (desk.tasks ?? []).filter(task => allowed.has(task.project_id))
-            .reduce<WorkTask | undefined>((a, b) => a && a.created_at >= b.created_at ? a : b, undefined);
-        return last?.project_id ?? (places.length === 1 ? places[0].id : inbox?.id ?? HOME);
-    }, [desk.tasks, places, inbox]);
+    const inbox = t.bare('work.task.inbox');
+    const home = homeList(desk.projects, inbox, index);
+    const listed = places.some(p => p.id === home.id);
     const input = useRef<HTMLInputElement>(null);
-    // Once My tasks exists, a choice made before it did means the real one.
-    const chosen = picked === HOME ? inbox?.id ?? HOME : picked;
-    const place = project?.id ?? (chosen !== undefined && (chosen === HOME || places.some(p => p.id === chosen)) ? chosen : usual);
-    // A project the check hasn't cleared yet may be the right one, so any guess could misfile it.
-    const waiting = !project && !places.some(p => p.id === chosen) && (!ready || index.library === 'checking')
-        && desk.projects.some(p => !p.archived && !places.includes(p) && !p.links.some(link => index.restricted.has(sourceKey(link))));
+    // A picked project that is gone, private or unchecked is never swapped for another. The writer picks again.
+    const place = project?.id ?? (picked === undefined || picked === home.id ? home.id : places.some(p => p.id === picked) ? picked : '');
+    const waiting = !place || (!project && place === home.id && !!home.checking);
     const plan = () => day === 'someday' ? null : localDay(Date.now(), day === 'tomorrow' ? 1 : 0);
     const add = async (event: FormEvent) => {
         event.preventDefault();
@@ -51,8 +43,9 @@ export function QuickTask({ project, projects, onAdded }: {
         input.current?.focus();
         if (!text || waiting) return;
         patch({ title: '' });
-        const task = newTask(text, place || crypto.randomUUID(), plan());
-        if (await addTask(task, home, index)) onAdded(task, place === HOME);
+        const task = newTask(text, place, plan());
+        const filed = await addTask(task, inbox, index);
+        if (filed) onAdded(task, filed);
     };
     const label = t.bare('work.task.quick');
     return <form className="work-quick" onSubmit={e => void add(e)}>
@@ -64,10 +57,11 @@ export function QuickTask({ project, projects, onAdded }: {
                 onChange={e => patch({ day: e.target.value as Line['day'] })}>
                 {days.map(key => <option key={key} value={key}>{t.bare(`work.task.${key}`)}</option>)}
             </select>
-            {!project && (places.length > 1 || (places.length === 1 && !inbox)) &&
+            {!project && (!place || places.length + (listed ? 0 : 1) > 1) &&
                 <select aria-label={t.bare('work.kind.project')} value={place} onChange={e => patch({ picked: e.target.value })}>
                     {places.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                    {!inbox && <option value={HOME}>{home}</option>}
+                    {!listed && <option value={home.id}>{home.checking ? inbox : home.name}</option>}
+                    {!place && <option value="" disabled>{t.bare('work.task.select')}</option>}
                 </select>}
             {projects.length > 0 && <button type="button" className="btn-icon" aria-label={t('work.task.detailed')} title={t('work.task.detailed')}
                 onClick={() => {
@@ -106,14 +100,14 @@ export function UnsavedTasks({ desk, index, project, onSettled }: Pick<DeskActio
     const landed = (item: Unsaved) => !!item.task && !!desk.tasks?.some(task => task.id === item.id);
     useEffect(() => unsaved.filter(landed).forEach(item => forget(item.id)));
     const missing = unsaved.filter(item => !landed(item));
-    const homeOf = (item: Unsaved) => desk.projects.find(p => p.id === item.project_id);
+    const homeOf = (item: Unsaved) => item.loose ? undefined : desk.projects.find(p => p.id === item.project_id);
     const named = (item: Unsaved) => {
         const home = homeOf(item);
         return home ? home.id === project || canShow(home, index) : !item.hidden;
     };
     // Remember this while the project is here to ask. It can be deleted before the message is read.
     useEffect(() => {
-        const late = unsaved.filter(item => !item.hidden && isHidden(item.project_id, index)).map(item => item.id);
+        const late = unsaved.filter(item => !item.hidden && !item.loose && isHidden(item.project_id, index)).map(item => item.id);
         if (late.length) useQuickLine.setState(s => ({ unsaved: s.unsaved.map(item => late.includes(item.id) ? { ...item, hidden: true } : item) }));
     }, [unsaved, index, desk]);
     const canRetry = (item: Unsaved) => !!item.task && (!item.hidden || homeOf(item)?.archived === false);
@@ -125,7 +119,7 @@ export function UnsavedTasks({ desk, index, project, onSettled }: Pick<DeskActio
     };
     const again = async (item: Unsaved) => {
         onSettled();
-        if (await addTask(item.task!, item.home!, index, item.hidden)) onSettled();
+        if (await addTask(item.task!, item.home!, index, item)) onSettled();
     };
     return <><Saving titles={saving.filter(named).map(item => item.title)} />{missing.map(item => <div key={item.id} role="alert" className="work-status">
         <span>{message(item)}</span>

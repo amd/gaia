@@ -4,8 +4,8 @@
 import { visibleName } from '../utils/calendarApproval.core';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
-    ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, History, MessageCircleQuestion,
-    MessageSquareText, MoreHorizontal, PencilLine, Shield, Shuffle, SlidersHorizontal, Undo2, X,
+    ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, History, Lightbulb, MessageCircleQuestion,
+    MessageSquareText, MoreHorizontal, PencilLine, Shield, Shuffle, Undo2, X,
 } from 'lucide-react';
 import { TryChips, starterChoices } from '../components/TryChips';
 import { useCardOrder } from '../hooks/useCardOrder';
@@ -367,7 +367,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                     <Shuffle size={14} />{t('work.more')}
                 </button>}
                 <button type="button" onClick={() => open({ preferences: true })} title={t('work.options')} aria-label={t('work.options')}>
-                    <SlidersHorizontal size={15} />
+                    <Lightbulb size={15} />
                 </button>
             </div>
             <div key={offset} id={handId} className="day-hand" hidden={folded} data-size={size} role="group" aria-label={t('newChat.cardsLabel')} data-deal={hand > 0 || undefined}>

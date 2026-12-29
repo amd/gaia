@@ -9,9 +9,9 @@ import type { WorkProject, WorkTask } from '../types/api.gen';
 import { useWorkStore } from '../stores/workStore';
 import { useDesk } from './deskContext';
 import { WorkList, matchTerms, workHit } from './WorkParts';
-import { sourceKey } from './workModel';
+import { sameProject, sourceKey } from './workModel';
 import { QuickTask } from './QuickTask';
-import { canShow, forget, isHidden, notSaved, useQuickLine } from './quickLine';
+import { canShow, forget, isHidden, notSaved, useQuickLine, type Filed } from './quickLine';
 import { Blank } from './ProjectStart';
 import { byAgenda, dayLabel, dueText, localDay, progress, sections, statusChange, taskDay, taskTiming, writeTask, type TimedTask } from './taskModel';
 import './Tasks.css';
@@ -60,7 +60,7 @@ function TaskDates({ row }: { row: TimedTask }) {
 }
 
 /** An acknowledged edit that can be taken back. `before` is absent for a new task. */
-interface Step { before?: WorkTask; after: WorkTask; madeHome?: boolean }
+interface Step extends Filed { before?: WorkTask; after: WorkTask }
 /** A tick on its way to disk. The row keeps its place until it settles. */
 interface Held { place: WorkTask; shown: WorkTask }
 
@@ -86,8 +86,8 @@ export function Tasks({ project }: { project?: WorkProject }) {
     const projects = useMemo(() => project ? [project] : desk.projects.filter(p =>
         !p.archived && canShow(p, index)),
         [project, desk.projects, index, ready, known]); // eslint-disable-line react-hooks/exhaustive-deps
-    const checking = !project && (!ready || (again && desk.projects.some(p => !p.archived && !projects.includes(p)
-        && !p.links.some(link => index.restricted.has(sourceKey(link))) && desk.tasks?.some(task => task.project_id === p.id))));
+    const checking = !project && (!ready || again) && desk.projects.some(p => !p.archived && !projects.includes(p)
+        && !p.links.some(link => index.restricted.has(sourceKey(link))) && desk.tasks?.some(task => task.project_id === p.id));
     const tasks = useMemo(() => {
         const allowed = new Set(projects.map(p => p.id));
         const matches = matchTerms(search);
@@ -147,18 +147,22 @@ export function Tasks({ project }: { project?: WorkProject }) {
         if (mine) land({ task: next, row: true });
     };
     const undo = async (step: Step) => {
-        const { before, after, madeHome } = step;
+        const { before, after, list } = step;
         const hidden = isHidden(after.project_id, index);
         const back = before && { ...before, updated: Math.max(Date.now(), after.updated + 1) };
-        setSteps(list => list.filter(other => other !== step));
+        setSteps(all => all.filter(other => other !== step));
         forget(after.id);
         land({});
         if (await save(d => {
             const next = writeTask(d, after, back);
-            // Take back the list this task made, unless something else is in it now.
-            return madeHome && !next.tasks?.some(item => item.project_id === after.project_id)
-                ? { ...next, projects: next.projects.filter(p => p.id !== after.project_id || p.links.length || p.notes || p.next_step) }
-                : next;
+            const others = next.tasks!.filter(item => item.project_id === after.project_id);
+            // Take back the list this task made or restored, unless it has been used or changed since.
+            const now = list && next.projects.find(p => p.id === after.project_id);
+            if (!now || !sameProject(now, list.project)) return next;
+            if (list.made && !others.length) return { ...next, projects: next.projects.filter(p => p !== now) };
+            if (!list.made && others.every(item => item.updated < after.created_at))
+                return { ...next, projects: next.projects.map(p => p === now ? { ...p, archived: true } : p) };
+            return next;
         }, 'task')) return land({ task: back?.id, row: true });
         // Another window can already have removed the task this would take back.
         if (!before && !useWorkStore.getState().desk?.tasks?.some(item => item.id === after.id)) return;
@@ -185,7 +189,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
             <Heading>{t('work.tab.tasks')}</Heading>
             <TaskProgress tasks={tasks} />
         </div>
-        {!project?.archived && !search && <QuickTask project={project} projects={projects} onAdded={(task, madeHome) => {
+        {!project?.archived && !search && <QuickTask project={project} projects={projects} onAdded={(task, filed) => {
             // Only leave the view the task was written in. A view chosen since then stays.
             setFilter(current => current === filter && !includes(filter, taskTiming(task, now)) ? 'open' : current);
             setFresh(list => [task.id, ...list]);
@@ -193,9 +197,10 @@ export function Tasks({ project }: { project?: WorkProject }) {
             land({ row: true });
             // The save can choose the project, so read back what it wrote.
             const after = useWorkStore.getState().desk?.tasks?.find(item => item.id === task.id);
-            if (after) setSteps(list => [...list, { after, madeHome: madeHome && after.project_id === task.project_id }]);
+            if (after) setSteps(list => [...list, { after, ...filed }]);
         }} />}
-        {checking && (!ready || !tasks.length) ? <p className="work-hint" role="status">{t('work.task.checking')}</p> : !tasks.length ? !project && (search ? <p className="work-hint">{t('work.task.noMatches')}</p>
+        {checking && (!ready || !tasks.length) && <p className="work-hint" role="status">{t('work.task.checking')}</p>}
+        {!tasks.length ? !project && !checking && (search ? <p className="work-hint">{t('work.task.noMatches')}</p>
             : <Blank print="planner">{t('work.task.start')}</Blank>) : <>
             {shown.length > 1 && <div className="work-task-filters" role="group" aria-label={t('work.task.show')}>
                 {shown.map(f => <button type="button" key={f} aria-pressed={filter === f}

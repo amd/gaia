@@ -165,7 +165,7 @@ test('a project task is planned, completed and reopened in the same agenda', asy
     const title = panel.getByLabel('Task', { exact: true });
     await expect(title).toBeFocused();
     await title.fill('Book rehearsal room');
-    await panel.getByLabel('Work on', { exact: true }).fill('2026-10-15');
+    await panel.getByLabel('Plan for', { exact: true }).fill('2026-10-15');
     await panel.getByLabel('Due date').fill('2026-10-20');
     await panel.getByLabel('Due time').fill('14:30');
     await panel.getByText('More details').click();
@@ -2843,7 +2843,7 @@ test('one search finds a project, follow-up, chat, library file and creation wit
     await panel.getByRole('button', { name: 'Creations', exact: true }).click();
     await expect(search).toHaveAccessibleName('Search in Creations');
     await expect(panel.locator('.work-file')).toHaveCount(1);
-    await panel.getByRole('button', { name: 'Current work' }).click();
+    await panel.locator('.work-tabs').getByRole('button', { name: 'All', exact: true }).click();
     await expect(panel.getByRole('region', { name: 'Projects' })).toBeVisible();
     await search.fill('Los Angeles');
     await expect(panel).toContainText('No matches in current work');
@@ -3114,5 +3114,62 @@ test('a delayed file match cannot replace a newer search and one failed service 
     await page.keyboard.press('Escape');
     await expect(search).toHaveValue('cafe');
     await expect(panel).not.toContainText('kitchen');
+    expect(app.issues).toEqual([]);
+});
+
+test('every task filter fits on a phone, and the next step leads its project', async ({ page }) => {
+    const at = NOW.valueOf();
+    const day = (d: number) => new Date(at + d * 86_400_000).toLocaleDateString('sv');
+    const project = { id: 'release', name: 'Autumn release', notes: '', next_step: 'Confirm the date', archived: false, links: [], updated: at };
+    const row = (id: string, status: string, due: string) => ({ id, project_id: 'release', title: 'Task ' + id, notes: '', owner: '', status: status as 'open',
+        planned_date: null, due_date: due, due_at: null, created_at: at, updated: at, completed_at: status === 'done' ? at : null });
+    const app = await desktop(page, { desk: { ...empty(), projects: [project],
+        tasks: [...Array.from({ length: 9 }, (_, i) => row('n' + i, 'open', day(0))), row('b', 'open', day(3)), row('c', 'waiting', day(3)), row('d', 'done', day(0))] } });
+    await openWork(page);
+    await page.setViewportSize({ width: 390, height: 800 });
+    const panel = pane(page);
+    await panel.locator('.work-tabs button', { hasText: 'Tasks' }).click();
+    const filters = panel.locator('.work-task-filters');
+    await expect(filters.getByRole('button')).toHaveCount(5);
+    expect(await filters.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    await panel.locator('.work-tabs button', { hasText: 'Projects' }).click();
+    await panel.locator('.work-folder', { hasText: 'Autumn release' }).click();
+    const top = async (selector: string) => (await panel.locator(selector).boundingBox())!.y;
+    expect(await top('.work-memo')).toBeLessThan(await top('.work-tasks'));
+    expect(app.issues).toEqual([]);
+});
+
+test('an explanation opens by tap and by keyboard, even when its icon was off screen', async ({ page }, info) => {
+    const project = { id: 'release', name: 'Autumn release', notes: '', next_step: '', archived: false, updated: NOW.valueOf(),
+        links: Array.from({ length: 12 }, (_, i) => ({ kind: 'document' as const, id: 'gone-' + i, message_id: null })) };
+    const app = await desktop(page, { desk: { ...empty(), projects: [project] } });
+    await openWork(page);
+    await page.setViewportSize({ width: 390, height: 430 });
+    const panel = pane(page);
+    await panel.locator('.work-tabs button', { hasText: 'Projects' }).click();
+    await panel.locator('.work-folder', { hasText: 'Autumn release' }).click();
+    await panel.getByRole('button', { name: 'Edit project' }).click();
+    const help = panel.getByRole('button', { name: 'How this works' });
+    await expect(help).not.toBeInViewport();
+    await panel.locator('textarea').focus();
+    await page.keyboard.press('Tab');
+    await expect(help).toBeFocused();
+    await expect(help).toBeInViewport();
+    const bubble = page.getByRole('tooltip');
+    // Long enough for the scroll that focus caused to be reported.
+    await page.waitForTimeout(300);
+    await expect(bubble).toBeVisible();
+    await help.click();
+    await expect(bubble).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath('help.png') });
+    // Beside its icon on a wide screen too, not at the far edge of My work.
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await page.keyboard.press('Escape');
+    await expect(bubble).toHaveCount(0);
+    await expect(panel).toBeVisible();
+    await help.click();
+    const [icon, text] = [(await help.boundingBox())!, (await bubble.boundingBox())!];
+    expect(text.x - icon.x - icon.width).toBeLessThan(12);
+    await page.screenshot({ path: info.outputPath('wide.png') });
     expect(app.issues).toEqual([]);
 });

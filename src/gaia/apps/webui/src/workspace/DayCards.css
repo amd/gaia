@@ -197,6 +197,10 @@
 .day-label svg { flex-shrink: 0; color: var(--accent); }
 .day-label span { flex-shrink: 0; max-width: calc(100% - 22px); }
 .day-label bdi { margin-inline-start: auto; }
+/* A deadline or your own note goes on a second line before it is cut. */
+.day-paper[data-reason="due"] .day-label { flex-wrap: wrap; justify-content: space-between; row-gap: 0; }
+.day-paper[data-reason="due"] .day-label > span { margin-inline-end: auto; }
+.day-paper[data-reason="due"] .day-label bdi { margin-inline-start: 0; max-width: 100%; }
 /* The card decides the side its title sits on, whatever language the title is in. */
 :is(.day-title, .day-clue) > bdi { display: block; text-align: left; }
 .day-paper:dir(rtl) :is(.day-title, .day-clue) > bdi { text-align: right; }

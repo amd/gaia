@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from '../../services/api';
 import { ApiError } from '../../services/apiErrors';
@@ -52,7 +52,7 @@ describe('task list inside My work', () => {
         expect(screen.getByLabelText('Task')).toHaveFocus();
         change('Task', '  Send final copy  ');
         change('Owner', 'Ari');
-        change('Work on', '2028-09-15');
+        change('Plan for', '2028-09-15');
         change('Due date', '2028-09-16');
         change('Due time (local)', '13:15');
         change('Status', 'waiting');
@@ -220,7 +220,10 @@ describe('task list inside My work', () => {
             projects: [project, hidden] } });
         show();
         expect(screen.queryByText(/Hidden owner/)).toBeNull();
-        expect(screen.queryByRole('checkbox')).toBeNull();
+        expect(screen.queryByText(/Private project/)).toBeNull();
+        // A project linked to nothing can't be private, so its task needn't wait.
+        expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+        expect(screen.getByText(/Checking which chats are private/)).toBeVisible();
         act(() => {
             useChatStore.setState({ sessions: [{ id: 'p', private: true, document_ids: [] } as unknown as Session] });
             setState({ sessionsReady: true });
@@ -342,7 +345,8 @@ describe('task list inside My work', () => {
         write('Water the plants');
         await screen.findByRole('checkbox', { name: /Water the plants/ });
         expect(screen.getByRole('heading', { name: 'Added' })).toBeVisible();
-        expect(read()).toMatchObject({ planned_date: localDay(Date.now()), due_date: null, project_id: project.id });
+        expect(read()).toMatchObject({ planned_date: localDay(Date.now()), due_date: null });
+        expect(getState().desk?.projects.find(p => p.id === read()?.project_id)?.name).toBe('My tasks');
         click('Undo');
         await waitFor(() => expect(getState().desk?.tasks).toEqual([]));
     });
@@ -366,7 +370,7 @@ describe('task list inside My work', () => {
         change('When', 'tomorrow');
         click('Add with details');
         expect(screen.getByLabelText('Task')).toHaveValue('Plan the offsite');
-        expect(screen.getByLabelText('Work on')).toHaveValue(localDay(Date.now(), 1));
+        expect(screen.getByLabelText('Plan for')).toHaveValue(localDay(Date.now(), 1));
         click('Back');
         expect(screen.getByText('Discard your unsaved changes?')).toBeVisible();
     });
@@ -408,6 +412,18 @@ describe('task list inside My work', () => {
         expect(getState().request).toBeNull();
     });
 
+    it('explains a tab only when asked, and Escape closes just the explanation', () => {
+        setState({ request: { tab: 'watching' } });
+        show();
+        expect(document.body).not.toHaveTextContent('GAIA checks its own activity');
+        const help = screen.getAllByRole('button', { name: 'How this works' })[0];
+        fireEvent.focus(help);
+        expect(screen.getByRole('tooltip')).toHaveTextContent('GAIA checks its own activity');
+        fireEvent.keyDown(help, { key: 'Escape' });
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(getState().request).not.toBeNull();
+    });
+
     it('turns a next step into a task in one save', async () => {
         setState({ desk: { ...fixture([]), projects: [{ ...project, next_step: 'Confirm the date' }] }, request: { project: project.id } });
         show();
@@ -430,7 +446,8 @@ describe('task list inside My work', () => {
         useChatStore.setState({ documents: [doc] });
         setState({ desk: { ...fixture([{ ...named('t', 'File the return'), project_id: 'tax' }]), projects: [garden, tax] } });
         show();
-        expect(screen.getByLabelText('Project')).toHaveValue('tax');
+        expect(screen.getByLabelText('Project')).toHaveDisplayValue('My tasks');
+        change('Project', 'tax');
         act(() => setState({ library: 'checking' }));
         expect(screen.getByLabelText('Project')).toHaveValue('tax');
         enter('Ask about the refund');
@@ -439,14 +456,36 @@ describe('task list inside My work', () => {
         expect(getState().desk?.projects).toHaveLength(2);
     });
 
-    it('waits for the first library check before it guesses a project, and keeps the words', () => {
+    it('adds to My tasks at once while the files of other projects are being checked', async () => {
         useChatStore.setState({ documents: [doc] });
-        setState({ library: 'checking', desk: { ...fixture([]), projects: [tax] } });
+        setState({ library: 'checking', desk: { ...fixture([{ ...named('t', 'File the return'), project_id: 'tax' }]), projects: [tax] } });
+        show();
+        enter('Buy milk');
+        await waitFor(() => expect(titles()).toContain('Buy milk'));
+        const { desk } = getState();
+        expect(desk?.projects.find(p => p.id === desk.tasks?.find(item => item.title === 'Buy milk')?.project_id)?.name).toBe('My tasks');
+        expect(screen.queryByText('Tax')).toBeNull();
+    });
+
+    it('makes My tasks from the full form when the quick box offered it', async () => {
+        setState({ desk: { ...fixture([]), projects: [garden, tax] } });
+        show();
+        change('Add a task', 'Buy milk');
+        click('Add with details');
+        expect(screen.getByLabelText('Project')).toHaveDisplayValue('My tasks');
+        click('Save');
+        await waitFor(() => expect(titles()).toEqual(['Buy milk']));
+        const { desk } = getState();
+        expect(desk?.projects.filter(p => p.name === 'My tasks').map(p => p.id)).toEqual([desk?.tasks?.[0].project_id]);
+    });
+
+    it('waits while My tasks itself is being checked instead of making a second one', () => {
+        useChatStore.setState({ documents: [doc] });
+        setState({ library: 'checking', desk: { ...fixture([]), projects: [{ ...tax, name: 'My tasks' }] } });
         show();
         enter('Ask about the refund');
         expect(api).not.toHaveBeenCalled();
         expect(line()).toHaveValue('Ask about the refund');
-        expect(screen.queryByText('Tax')).toBeNull();
         act(() => setState({ library: 'ready' }));
         expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
     });
@@ -471,7 +510,7 @@ describe('task list inside My work', () => {
         act(() => setState({ sessionsReady: false }));
         expect(line()).toHaveValue('Call the pl');
         expect(line()).toHaveFocus();
-        expect(screen.queryByText('Review the brief')).toBeNull();
+        expect(screen.getByText('Review the brief')).toBeVisible();
         act(() => setState({ sessionsReady: true }));
         fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'brief' } });
         expect(screen.queryByRole('textbox', { name: 'Add a task' })).toBeNull();
@@ -597,19 +636,19 @@ describe('task list inside My work', () => {
     const privateChat = { id: 'p', private: true, document_ids: [] } as unknown as Session;
     const down = () => new ApiError('Down', 500, 'Down', null);
 
-    it('names no project and saves nothing until the chat list says what is private', () => {
+    it('names no project until the chat list says what is private', async () => {
         setState({ sessionsReady: false, desk: { ...fixture([{ ...named('s', 'Call lawyer'), project_id: 'secret' }]), projects: [garden, secret] } });
         show();
         expect(document.body).not.toHaveTextContent('Divorce');
         enter('Buy seeds');
-        expect(api).not.toHaveBeenCalled();
-        expect(line()).toHaveValue('Buy seeds');
+        await waitFor(() => expect(titles()).toContain('Buy seeds'));
+        expect(getState().desk?.tasks?.find(item => item.title === 'Buy seeds')?.project_id).not.toBe('secret');
+        expect(document.body).not.toHaveTextContent('Divorce');
         act(() => {
             useChatStore.setState({ sessions: [privateChat] });
             setState({ sessionsReady: true });
         });
         expect(document.body).not.toHaveTextContent('Divorce');
-        expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
     });
 
     it('starts a new list when the old My tasks holds a private chat', async () => {
@@ -621,7 +660,8 @@ describe('task list inside My work', () => {
         expect(read()?.project_id).not.toBe('secret');
     });
 
-    it('waits for the first library check even when another project is in sight', () => {
+    it('waits for the check of a picked project even when another is in sight', () => {
+        useQuickLine.setState({ lines: { '': { title: '', day: 'someday', picked: 'tax' } } });
         useChatStore.setState({ documents: [doc] });
         setState({ library: 'checking', desk: { ...fixture([{ ...named('t', 'File the return'), project_id: 'tax' }]), projects: [{ ...garden, name: 'My tasks' }, tax] } });
         show();
@@ -722,9 +762,9 @@ describe('task list inside My work', () => {
         expect(screen.getByRole('dialog')).toBeVisible();
     });
 
-    it('waits for a project made since the last check instead of guessing another', () => {
+    it('waits for a picked project made since the last check instead of using another', () => {
         useChatStore.setState({ documents: [doc] });
-        useQuickLine.setState({ known: ['garden'] });
+        useQuickLine.setState({ known: ['garden'], lines: { '': { title: '', day: 'someday', picked: 'tax' } } });
         setState({ library: 'checking', desk: { ...fixture([{ ...named('t', 'File the return'), project_id: 'tax' }]), projects: [garden, tax] } });
         show();
         enter('Ask refund');
@@ -797,7 +837,7 @@ describe('task list inside My work', () => {
     it('files the next task in the project the picker shows after My tasks is made', async () => {
         setState({ desk: { ...fixture([]), projects: [garden, project] } });
         show();
-        fireEvent.change(screen.getByRole('combobox', { name: 'Project' }), { target: { value: '' } });
+        fireEvent.change(screen.getByRole('combobox', { name: 'Project' }), { target: { value: 'my-tasks' } });
         quick('First');
         await waitFor(() => expect(getState().desk?.tasks).toHaveLength(1));
         act(() => setState(({ desk }) => ({ desk: { ...desk!, projects: [{ ...garden, id: 'taxes', name: 'Taxes' }, ...desk!.projects] } })));
@@ -817,7 +857,7 @@ describe('task list inside My work', () => {
         await screen.findByRole('button', { name: 'Try again' });
         act(() => setState(({ desk }) => ({ desk: { ...desk!, projects: [garden, { ...secret, archived: true }] } })));
         await act(async () => { await addTask(useQuickLine.getState().unsaved[0].task!, 'My tasks',
-            workSources([privateChat], [], [], getState().desk!.projects), useQuickLine.getState().unsaved[0].hidden); });
+            workSources([privateChat], [], [], getState().desk!.projects), useQuickLine.getState().unsaved[0]); });
         expect(getState().desk?.tasks).toEqual([]);
         expect(getState().desk?.projects.map(p => p.name)).toEqual(['Garden', 'Divorce']);
     });
@@ -864,6 +904,204 @@ describe('task list inside My work', () => {
         await screen.findByText('“Book hall” wasn’t updated. It was deleted in another window.');
     });
 
+    const homes = () => getState().desk!.projects.filter(p => p.id.startsWith('my-tasks')).map(p => p.id);
+    const mine = (more: Partial<WorkProject> = {}): WorkProject => ({ ...project, id: 'my-tasks', name: 'My tasks', links: [], ...more });
+    const filed = (title: string) => getState().desk!.tasks!.find(item => item.title === title)?.project_id;
+
+    it('makes one My tasks when tasks come faster than the chat list', async () => {
+        setState({ sessionsReady: false, desk: { ...fixture([]), projects: [garden] } });
+        show();
+        quick('One');
+        quick('Two');
+        await waitFor(() => expect(getState().desk?.tasks).toHaveLength(2));
+        expect(homes()).toEqual(['my-tasks']);
+        expect(screen.getByRole('checkbox', { name: 'Complete “Two”' })).toBeVisible();
+    });
+
+    it('uses the My tasks another window has just made', async () => {
+        setState({ sessionsReady: false, desk: { ...fixture([]), projects: [garden] } });
+        show();
+        api.mockImplementationOnce(async () => { throw conflict(); })
+            .mockImplementationOnce(async () => ({ ...fixture([named('x', 'Theirs', { project_id: 'my-tasks' })]), revision: 9, projects: [mine(), garden] }));
+        quick('Ours');
+        await waitFor(() => expect(filed('Ours')).toBe('my-tasks'));
+        expect(homes()).toEqual(['my-tasks']);
+    });
+
+    it.each(['checking', 'failed'] as const)('makes no second My tasks when the file check is %s', library => {
+        useChatStore.setState({ documents: [receipt] });
+        setState({ library, desk: { ...fixture([]), projects: [garden, mine({ links: taxFile.links })] } });
+        show();
+        quick('Buy milk');
+        expect(api).not.toHaveBeenCalled();
+        expect(screen.getByRole('textbox', { name: 'Add a task' })).toHaveValue('Buy milk');
+    });
+
+    it('keeps using My tasks under a new name, and brings it back from the archive', async () => {
+        setState({ desk: { ...fixture([]), projects: [garden, mine({ name: 'Personal', archived: true })] } });
+        show();
+        expect(screen.getByRole('combobox', { name: 'Project' })).toHaveDisplayValue('Personal');
+        quick('Buy milk');
+        await waitFor(() => expect(filed('Buy milk')).toBe('my-tasks'));
+        expect(getState().desk?.projects.map(p => [p.name, p.archived])).toEqual([['Garden', false], ['Personal', false]]);
+    });
+
+    it('leaves a My tasks that turned private alone', async () => {
+        useChatStore.setState({ sessions: [privateChat] });
+        setState({ desk: { ...fixture([]), projects: [garden, mine({ links: secret.links })] } });
+        show();
+        quick('Buy milk');
+        await waitFor(() => expect(filed('Buy milk')).toBe('my-tasks-2'));
+        quick('Buy eggs');
+        await waitFor(() => expect(filed('Buy eggs')).toBe('my-tasks-2'));
+    });
+
+    it('never offers a private task to a new My tasks with the old id', async () => {
+        useChatStore.setState({ sessions: [privateChat] });
+        setState({ desk: { ...fixture([]), projects: [garden, mine({ links: secret.links })] }, request: { project: 'my-tasks' } });
+        show();
+        api.mockImplementationOnce(async () => { throw conflict(); })
+            .mockImplementationOnce(async () => ({ ...fixture([]), revision: 9, projects: [garden] }));
+        quick('Call lawyer');
+        await waitFor(() => expect(alerts()).toContain('A task wasn’t saved because its project was deleted.'));
+        cleanup();
+        setState({ request: { tab: 'tasks' } });
+        show();
+        quick('Buy milk');
+        await waitFor(() => expect(filed('Buy milk')).toBe('my-tasks-2'));
+        expect(document.body).not.toHaveTextContent('Call lawyer');
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
+
+    it('keeps My tasks chosen in the full form when the list is made meanwhile', async () => {
+        const next = slowSaves();
+        setState({ desk: { ...fixture([]), projects: [garden] } });
+        show();
+        quick('One');
+        fireEvent.change(screen.getByRole('textbox', { name: 'Add a task' }), { target: { value: 'Two' } });
+        click('Add with details');
+        await next();
+        await waitFor(() => expect(homes()).toEqual(['my-tasks']));
+        expect(screen.getByRole('combobox', { name: 'Project' })).toHaveDisplayValue('My tasks');
+        click('Save');
+        await next();
+        await waitFor(() => expect(filed('Two')).toBe('my-tasks'));
+    });
+
+    it('asks for a new choice when the picked project turns private or is deleted', () => {
+        setState({ desk: { ...fixture([]), projects: [garden, secret] } });
+        show();
+        fireEvent.change(screen.getByRole('combobox', { name: 'Project' }), { target: { value: 'secret' } });
+        fireEvent.change(screen.getByRole('textbox', { name: 'Add a task' }), { target: { value: 'Call lawyer' } });
+        act(() => useChatStore.setState({ sessions: [privateChat] }));
+        expect(screen.getByRole('combobox', { name: 'Project' })).toHaveDisplayValue('Choose a project');
+        quick('Call lawyer');
+        expect(api).not.toHaveBeenCalled();
+        expect(screen.getByRole('textbox', { name: 'Add a task' })).toHaveValue('Call lawyer');
+        expect(document.body).not.toHaveTextContent('Divorce');
+    });
+
+    it.each(['archived', 'private', 'deleted'])('still lets you add a task after the project you last picked is %s', async how => {
+        setState({ desk: { ...fixture([]), projects: how === 'private' ? [secret] : [garden] } });
+        show();
+        fireEvent.change(screen.getByRole('combobox', { name: 'Project' }), { target: { value: how === 'private' ? 'secret' : 'garden' } });
+        fireEvent.change(screen.getByRole('textbox', { name: 'Add a task' }), { target: { value: 'Buy milk' } });
+        act(() => {
+            if (how === 'private') useChatStore.setState({ sessions: [privateChat] });
+            else setState({ desk: { ...fixture([]), projects: how === 'archived' ? [{ ...garden, archived: true }] : [] } });
+        });
+        const picker = screen.getByRole('combobox', { name: 'Project' });
+        expect(picker).toHaveDisplayValue('Choose a project');
+        fireEvent.change(picker, { target: { value: 'my-tasks' } });
+        quick('Buy milk');
+        await waitFor(() => expect(filed('Buy milk')).toBe('my-tasks'));
+    });
+
+    it('keeps a task out of a private My tasks that another window made during the save', async () => {
+        useChatStore.setState({ sessions: [privateChat] });
+        setState({ desk: { ...fixture([]), projects: [garden] } });
+        show();
+        api.mockImplementationOnce(async () => { throw conflict(); })
+            .mockImplementationOnce(async () => ({ ...fixture([]), revision: 9, projects: [mine({ links: secret.links }), garden] }));
+        quick('Buy milk');
+        await waitFor(() => expect(filed('Buy milk')).toBe('my-tasks-2'));
+        expect(screen.getByRole('checkbox', { name: 'Complete “Buy milk”' })).toBeVisible();
+    });
+
+    it('stays with a numbered or same-named list instead of making or restoring another', async () => {
+        setState({ desk: { ...fixture([]), projects: [garden, mine({ id: 'my-tasks-2', name: 'Personal' })] } });
+        show();
+        quick('One');
+        await waitFor(() => expect(filed('One')).toBe('my-tasks-2'));
+        act(() => setState({ desk: { ...fixture([]), projects: [garden, mine({ archived: true }), mine({ id: 'own' })] } }));
+        quick('Two');
+        await waitFor(() => expect(filed('Two')).toBe('own'));
+        expect(getState().desk!.projects.find(p => p.id === 'my-tasks')?.archived).toBe(true);
+    });
+
+    it('puts a restored My tasks back in the archive on Undo', async () => {
+        setState({ desk: { ...fixture([named('old', 'Old one', { project_id: 'my-tasks' })]), projects: [garden, mine({ archived: true })] } });
+        show();
+        quick('Buy milk');
+        await waitFor(() => expect(filed('Buy milk')).toBe('my-tasks'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+        await waitFor(() => expect(getState().desk!.projects.find(p => p.id === 'my-tasks')?.archived).toBe(true));
+        expect(getState().desk!.tasks!.map(item => item.title)).toEqual(['Old one']);
+    });
+
+    it.each(['in a private list', 'nowhere'])('files a retried task safely when its first list is now %s', async how => {
+        useChatStore.setState({ sessions: [privateChat] });
+        setState({ desk: { ...fixture([]), projects: [garden] } });
+        show();
+        api.mockRejectedValueOnce(new Error('offline'));
+        quick('Buy milk');
+        expect(await screen.findByRole('alert')).toHaveTextContent('“Buy milk” wasn’t added.');
+        act(() => setState({ desk: { ...fixture([]), revision: 9, projects: [mine({ links: secret.links }), garden] } }));
+        if (how === 'nowhere') act(() => setState({ desk: { ...fixture([]), revision: 10, projects: [garden] } }));
+        expect(screen.getByRole('alert')).toHaveTextContent('“Buy milk” wasn’t added.');
+        click('Try again');
+        await waitFor(() => expect(filed('Buy milk')).toBe(how === 'nowhere' ? 'my-tasks' : 'my-tasks-2'));
+        expect(screen.getByRole('checkbox', { name: 'Complete “Buy milk”' })).toBeVisible();
+    });
+
+    it.each([true, false])('keeps a list another window has changed since on Undo (restored: %s)', async restored => {
+        setState({ desk: { ...fixture([]), projects: restored ? [garden, mine({ archived: true })] : [garden] } });
+        show();
+        quick('Buy milk');
+        const undo = await screen.findByRole('button', { name: 'Undo' });
+        act(() => setState(s => ({ desk: { ...s.desk!, projects: s.desk!.projects.map(p => p.id === 'my-tasks' ? { ...p, name: 'House' } : p) } })));
+        fireEvent.click(undo);
+        await waitFor(() => expect(getState().desk!.tasks).toEqual([]));
+        expect(getState().desk!.projects.find(p => p.id === 'my-tasks')).toMatchObject({ name: 'House', archived: false });
+    });
+
+    it('leaves an empty list from another window in place on Undo', async () => {
+        setState({ desk: { ...fixture([]), projects: [garden] } });
+        show();
+        api.mockImplementationOnce(async () => { throw conflict(); })
+            .mockImplementationOnce(async () => ({ ...fixture([]), revision: 9, projects: [mine({ name: 'Personal' }), garden] }));
+        quick('Buy milk');
+        await waitFor(() => expect(filed('Buy milk')).toBe('my-tasks'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+        await waitFor(() => expect(getState().desk!.tasks).toEqual([]));
+        expect(getState().desk!.projects.map(p => p.name)).toContain('Personal');
+    });
+
+    it('keeps an explanation open after a click or tap, and Escape under the mouse closes only it', () => {
+        setState({ request: { tab: 'watching' } });
+        show();
+        const help = screen.getAllByRole('button', { name: 'How this works' })[0];
+        fireEvent.focus(help);
+        fireEvent.click(help);
+        expect(screen.getByRole('tooltip')).toBeVisible();
+        fireEvent.click(help);
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        fireEvent.mouseEnter(help);
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' });
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(getState().request).not.toBeNull();
+    });
+
     const taxFile = { ...project, id: 'tax', name: 'Tax', links: [{ kind: 'document' as const, id: 'receipt', message_id: null }] };
     const receipt = { id: 'receipt', filename: 'receipt.pdf', filepath: 'C:/receipt.pdf' } as unknown as Document;
 
@@ -871,6 +1109,7 @@ describe('task list inside My work', () => {
         useChatStore.setState({ documents: [receipt] });
         setState({ library: 'checking', desk: { ...fixture([named('n', 'New', { project_id: 'tax', created_at: 9 }), named('o', 'Old', { project_id: 'garden' })]),
             projects: [taxFile, garden, project] } });
+        useQuickLine.setState({ lines: { '': { title: '', day: 'someday', picked: 'tax' } } });
         show();
         fireEvent.change(screen.getByRole('textbox', { name: 'Add a task' }), { target: { value: 'Ask refund' } });
         click('Add with details');

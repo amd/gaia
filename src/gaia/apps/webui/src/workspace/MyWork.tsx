@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowLeft, BookOpen, ListChecks, Eye, Files, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, ListChecks, Eye, Files, MessagesSquare, Lightbulb, Search, X } from 'lucide-react';
+import { InfoBubble } from '../components/InfoBubble';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -21,6 +22,7 @@ import { UnsavedTasks } from './QuickTask';
 import { useQuickLine } from './quickLine';
 import { TaskEditor } from './TaskEditor';
 import { WorkChats } from './WorkChats';
+import { Titled } from './WorkParts';
 import { Creations } from './Creations';
 import { WorkSearch } from './WorkSearch';
 import { Brief } from './Brief';
@@ -45,8 +47,7 @@ function Preferences() {
     const t = useT();
     return (
         <section className="work-sheet">
-            <h2>{t('work.options')}</h2>
-            <p>{t('work.explain')}</p>
+            <Titled help={t('work.explain')}>{t('work.options')}</Titled>
             {(['personal', 'examples', 'hidden'] as const).map((mode) => (
                 <label className="work-choice" key={mode}>
                     <input type="radio" name="ideas" checked={desk.mode === mode} disabled={saving}
@@ -56,11 +57,11 @@ function Preferences() {
                     </span>
                 </label>
             ))}
-            <p>{t('work.resetHelp')}</p>
-            <button type="button" className="work-secondary" disabled={saving || !desk.choices.length && !desk.dismissed.length}
+            <div className="work-actions"><button type="button" className="work-secondary" disabled={saving || !desk.choices.length && !desk.dismissed.length}
                 onClick={async () => {
                     if (await save((d) => ({ ...d, choices: [], dismissed: [] }))) notice(t('work.resetDone'));
                 }}>{t('work.reset')}</button>
+                <InfoBubble label={t('settings.model.howItWorks')}>{t('work.resetHelp')}</InfoBubble></div>
         </section>
     );
 }
@@ -273,15 +274,14 @@ export function MyWork({ onOpen, onPrepare }: {
                             }} />
                     </label>}
                     {page.view !== 'options' && <button className="btn-icon" onClick={() => guard(() => navigate({ view: 'options' }))}
-                        aria-label={t('work.options')} title={t('work.options')}><SlidersHorizontal size={17} /></button>}
+                        aria-label={t('work.options')} title={t('work.options')}><Lightbulb size={17} /></button>}
                     <button className="btn-icon" aria-label={t('work.close')} onClick={() => guard(close)}><X size={18} /></button>
                 </header>
                 {page.view === 'list' && <nav className="work-tabs" aria-label={t('work.title')}>
-                    {text.trim() && <button type="button" aria-label={t.bare('work.currentResults')} aria-current={across ? 'page' : undefined}
+                    {text.trim() && <button type="button" aria-current={across ? 'page' : undefined}
                         onClick={() => { setEverywhere(true); body.current?.scrollTo?.({ top: 0 }); }}>
                         <Search size={16} />
-                        <span className="work-wide">{t.bare('work.currentResults')}</span>
-                        <span className="work-narrow">{t.bare('work.filter.all')}</span>
+                        {t.bare('work.filter.all')}
                     </button>}
                     {tabs.map(([tab, Icon]) => <button type="button" key={tab} aria-current={!across && page.tab === tab ? 'page' : undefined}
                         onClick={() => select(tab)}>

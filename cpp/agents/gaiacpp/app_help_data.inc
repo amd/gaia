@@ -2302,14 +2302,14 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 My work \342\200\272 Track tasks across projects",
-     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The box is ready for the next one at once, and the task joins your list as soon as it is saved. If that takes a moment, GAIA shows what it is saving. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. If you have no projects yet, the task goes into one called **My tasks**. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words and shows **Try again**, even if you have moved to another tab. A task from a project with a private chat never moves to another project.\n"
+     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The box is ready for the next one at once, and the task joins your list as soon as it is saved. If that takes a moment, GAIA shows what it is saving. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. Otherwise the task goes into **My tasks**. You can rename that list. If you archive it, your next task there brings it back. A project you pick stays picked for the next task. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words and shows **Try again**, even if you have moved to another tab. A task from a project with a private chat never moves to another project.\n"
          "\n"
          "For a deadline, an owner or notes, choose **Add with details** (the **\342\213\257** button). Your typed words come with you. Owner, status and notes are under **More details**.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 My work \342\200\272 Track tasks across projects",
-     "- **Work on** is the day you plan to start. **Due date** is the deadline. For example, work on a presentation on Tuesday and set the deadline to Thursday at 3 PM. A date without a time stays current until the end of that day. A timed deadline displays in your local time.\n"
+     "- **Plan for** is the day you plan to work on it. **Due date** is the deadline. For example, work on a presentation on Tuesday and set the deadline to Thursday at 3 PM. A date without a time stays current until the end of that day. A timed deadline displays in your local time.\n"
          "- **Open** groups your tasks under **Overdue**, **Today**, **Upcoming** and **No date**.\n"
          "- **Today** brings overdue tasks, work due today and unfinished plans through today together. **Waiting** keeps a handoff visible. Putting a name in **Owner** keeps track of who has the next step. It gives them no access and sends no notification.\n"
          "- Open a saved task and choose **Draft a message** or **Find time**. Review the request in the message box. Only the task title and any deadline go into the draft. Opening a draft leaves your calendar and messages unchanged.\n"

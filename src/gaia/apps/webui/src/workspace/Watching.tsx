@@ -4,6 +4,7 @@
 import { visibleName } from '../utils/calendarApproval.core';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, CalendarClock, Check, Eye, Pause, Pencil, Play, Undo2, X } from 'lucide-react';
+import { InfoBubble } from '../components/InfoBubble';
 import { useT } from '../i18n/useT';
 import { formatSize } from '../utils/format';
 import { dateLocale, type Translate } from '../i18n/translator';
@@ -11,7 +12,7 @@ import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkDesk, WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { Blank } from './ProjectStart';
-import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
+import { Forward, LinkedRow, Titled, WorkList, matches, when } from './WorkParts';
 import { changedLink, chatTag, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
 
 function localDay(time: number): string {
@@ -86,12 +87,11 @@ export function Watching() {
     const due = (w: WorkWatch) => ['changed', 'due'].includes(watchState(w, index, now));
     return <>
         <div className="work-editor-head">
-            <h2>{t('work.tab.watching')}</h2>
+            <Titled help={t('work.watchHelp')}>{t('work.tab.watching')}</Titled>
             <button className="work-primary" onClick={() => setChoosing(!choosing)}>
                 <Eye size={16} />{t(choosing ? 'work.cancel' : 'work.newWatch')}
             </button>
         </div>
-        {(choosing || watches.length > 0) && <p className="work-hint">{t('work.watchHelp')}</p>}
         {choosing ? <WorkList items={list} key={'choose:' + query} rowId={sourceKey} filter="choose">
             {(s) => <Forward title={titleOf(s, index) ?? t('work.unavailable')} key={sourceKey(s)}
                 detail={detail(s, true) || t(`work.kind.${s.kind}`)}
@@ -106,7 +106,7 @@ export function Watching() {
                         ? t('work.sourceChanges', { count: updates.length })
                         : updates.length ? titleOf(updates[0].link, index) : activityDetail(w, w.seen, index, t);
                     const title = titleOf(w, index);
-                    return <div className="work-row" key={sourceKey(w)}>
+                    return <div className="work-row work-follows" key={sourceKey(w)}>
                         <button type="button" className="work-main" onClick={() => navigate({ view: 'watch', source: w })}>
                             <Eye size={17} />
                             <span className="work-row-text">
@@ -119,10 +119,9 @@ export function Watching() {
                 }}
             </WorkList>
             <div className="work-row work-section">
-                <h3>{t('work.scheduled')}</h3>
+                <Titled level="h3" help={t('work.scheduleHelp')}>{t('work.scheduled')}</Titled>
                 <button className="work-secondary" onClick={() => schedule()}>{t('work.manageSchedules')}<ArrowUpRight size={14} /></button>
             </div>
-            <p className="work-hint">{t('work.scheduleHelp')}</p>
             {(schedules.length > 0 || query) && <WorkList items={schedules} rowId={s => 'schedule:' + s.id} key={'schedule:' + query}>
                 {(s) => <Forward key={s.id} title={s.name}
                     detail={s.status !== 'active' ? t('work.state.inactive')
@@ -361,11 +360,13 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
             <button className="work-secondary" disabled={saving} onClick={() => void finish()}><X size={14} />{t('work.stopWatch')}</button>
         </div>}
         {title && !scheduled && !edited && !saving && <>
-            <p className="work-hint">{t('work.scheduleHelp')}</p>
-            <button type="button" className="work-secondary" onClick={() =>
-                schedule(t.bare('work.schedulePrompt', { name: title }), title)}>
-                <CalendarClock size={16} />{t(pendingSchedule ? 'work.scheduleDraft' : 'work.chooseSchedule')}
-            </button>
+            <div className="work-actions">
+                <button type="button" className="work-secondary" onClick={() =>
+                    schedule(t.bare('work.schedulePrompt', { name: title }), title)}>
+                    <CalendarClock size={16} />{t(pendingSchedule ? 'work.scheduleDraft' : 'work.chooseSchedule')}
+                </button>
+                <InfoBubble label={t('settings.model.howItWorks')}>{t('work.scheduleHelp')}</InfoBubble>
+            </div>
         </>}
     </section>;
 }

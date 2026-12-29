@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, FilePenLine, FolderPlus, Search } from 'lucide-react';
+import { FilePenLine, FolderPlus, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { findWorkChats } from '../stores/workStore';
 import type { WorkChatHits } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { useDesk } from './deskContext';
 import { Blank } from './ProjectStart';
-import { SourceInfo, WatchButton, WorkList, matchTerms, sourceAction, when } from './WorkParts';
+import { SourceInfo, Titled, WatchButton, WorkList, matchTerms, sourceAction, when } from './WorkParts';
 import { chatActivity, chatFileLabel, chatRevision, chatTag, type Sources } from './workModel';
 
 function matchRevision(index: Sources, hit: WorkChatHits['results'][number]) {
@@ -83,19 +83,18 @@ export function WorkChats() {
 
     return <>
         <div className="work-editor-head">
-            <h2>{t('work.tab.chats')}</h2>
+            <Titled help={t('work.chatHelp')}>{t('work.tab.chats')}</Titled>
             {index.chats.size > 0 && <div className="work-actions">
                 {(['all', 'drafts', 'input', 'unread'] as const).map((key) =>
                     <button key={key} type="button" className="work-secondary" aria-pressed={key === filter}
                         onClick={() => setFilter(key)}>{t(`work.filter.${key}`)}</button>)}
             </div>}
         </div>
-        {index.chats.size > 0 && <p className="work-hint">{t('work.chatHelp')}</p>}
         {failed && <p role="alert">{t('work.searchFailed')}</p>}
         {loading && <p role="status" className="work-caption"><Search size={14} />{t('work.loading')}</p>}
         {truncated && <p className="work-hint">{t('work.narrow')}</p>}
         {(!loading || rows.length > 0) && <WorkList items={rows} pending={loading}
-            rowId={r => 'chat:' + r.chat.id} filter={filter} key={query + filter} empty={!query && !index.chats.size ? <Blank print="conversation">{t('work.noChats')}</Blank> : undefined}>
+            rowId={r => 'chat:' + r.chat.id} filter={filter} key={query + filter} empty={!query && !index.chats.size ? <Blank print="conversation" start>{t('work.noChats')}</Blank> : undefined}>
             {({ chat, input, draft, detail, jumpTo, at }) => {
                 const link = { id: chat.id, kind: 'chat', message_id: null } as const;
                 return <div key={chat.id} className="work-row">
@@ -104,7 +103,6 @@ export function WorkChats() {
                         {input ? <span className="work-changed">{t('work.reason.input')}</span>
                             : draft ? <FilePenLine size={16} aria-label={t('work.reason.draft')} />
                                 : chat.unread && <span className="work-dot" role="img" aria-label={t('work.filter.unread')} />}
-                        <ArrowUpRight size={15} />
                     </button>
                     <button type="button" className="btn-icon" data-work-action="add" title={t('work.add')} aria-label={sourceAction(t('work.add'), link, index)}
                         onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={17} /></button>
