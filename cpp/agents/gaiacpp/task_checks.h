@@ -100,6 +100,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request);
 struct Permission {
     std::vector<std::string> names;  // as the user wrote them: "tests/", "tests"
     bool everything = false;         // "you can change them", "you can change anything"
+    std::vector<std::string> kept;   // "... just not tests/"
 };
 Permission permittedChanges(const std::string& message);
 

@@ -843,8 +843,8 @@ private:
     void snapshotMissingOutputs(const std::string& folder);
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;
-    /// Take the places `text` rules out, and record what they hold.
-    void noteOffLimits(const std::string& text);
+    /// Take the places the user ruled out, and record what they hold.
+    void noteOffLimits(const std::vector<task_checks::OffLimits>& named);
     /// The place the user ruled out that holds `path`, as they wrote it, or "".
     std::string offLimitsPlace(const std::string& path) const;
     /// Why a file tool or shell command may not run: it writes where the user said not to.

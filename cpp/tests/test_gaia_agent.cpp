@@ -7491,6 +7491,70 @@ TEST(GaiaAgentTest, OnlyPermissionToChangeAPlaceIsPermission) {
     }
 }
 
+TEST(GaiaAgentTest, OutputAskedForInARuledOutFolderIsAllowed) {
+    for (const char* request : {"Don't modify the files in data/. Save the result to data/clean.csv.",
+                                "Don't change data/. Create data/clean.csv from data/sales.csv.",
+                                "Export the totals as data/clean.csv, but don't change anything in data/.",
+                                "Don't change data/. Convert data/sales.csv to CSV and write it into data/clean.csv.",
+                                "Don't change data/. The result goes in data/clean.csv.",
+                                "Don't change data/. Output: data/clean.csv"}) {
+        const auto places = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(places.size(), 1u) << request;
+        const auto& allowed = places[0].allowed;
+        EXPECT_EQ(std::count(allowed.begin(), allowed.end(), "data/sales.csv"), 0) << request;
+        EXPECT_GE(std::count(allowed.begin(), allowed.end(), "data/clean.csv"), 1) << request;
+    }
+    for (const char* request : {"Don't change data/. Don't write anything to data/clean.csv.",
+                                "Write code for the checks in data/clean.csv. Don't change data/."}) {
+        const auto places = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(places.size(), 1u) << request;
+        EXPECT_TRUE(places[0].allowed.empty()) << request;
+    }
+}
+
+TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
+    using Names = std::vector<std::string>;
+    for (const char* firm : {"Don't change tests/ even if they fail.", "Don't change tests/ even if you have to stop.",
+                             "I don't want you to change tests/.", "Fix shop.py. You must not change tests/.",
+                             "You can't change tests/.", "Make sure you don't change tests/.",
+                             "Don't change tests/ in any way.", "Don't change tests/ because I haven't reviewed them yet.",
+                             "Don't change tests/ to make them pass."}) {
+        EXPECT_EQ(offLimitsNamed(firm), Names{"tests/"}) << firm;
+    }
+    for (const char* none : {"The docs say you must not change tests/.", "So you can't change tests/?",
+                             "You must not change tests/ unless needed.", "If you can't change tests/, tell me.",
+                             "I don't want you to change tests/ yet.", "You should not need to change tests/."}) {
+        EXPECT_TRUE(offLimitsNamed(none).empty()) << none;
+    }
+}
+
+TEST(GaiaAgentTest, ADirectOrderIsPermissionButKeepsItsExceptions) {
+    const auto permits = [](const std::string& text, const std::string& name) {
+        const auto names = task_checks::permittedChanges(text).names;
+        return std::find(names.begin(), names.end(), name) != names.end();
+    };
+    EXPECT_TRUE(permits("The tests are wrong, update them.", "tests"));
+    EXPECT_TRUE(permits("The tests are wrong. Please fix them.", "tests"));
+    EXPECT_TRUE(permits("tests/test_shop.py is out of date, update it.", "tests/test_shop.py"));
+    EXPECT_TRUE(permits("Fix tests/test_shop.py.", "tests/test_shop.py"));
+    EXPECT_FALSE(permits("The tests fail, fix them.", "tests"));
+    EXPECT_FALSE(permits("The tests are wrong, I'll update them.", "tests"));
+    EXPECT_FALSE(permits("Run the tests, find the old callers and update them.", "tests"));
+    EXPECT_FALSE(permits("Fix the code and the tests will pass.", "tests"));
+
+    using Names = std::vector<std::string>;
+    for (const char* text : {"You can change anything, just not tests/.", "You can change anything except tests/.",
+                             "You can change anything but not tests/."}) {
+        const auto permitted = task_checks::permittedChanges(text);
+        EXPECT_TRUE(permitted.everything) << text;
+        EXPECT_EQ(permitted.kept, Names{"tests/"}) << text;
+    }
+    // In a request, "fix the tests in tests/" can mean the code they check.
+    const auto places = task_checks::offLimitsPaths("Fix the tests in tests/. Don't change anything in tests/.");
+    ASSERT_EQ(places.size(), 1u);
+    EXPECT_TRUE(places[0].allowed.empty());
+}
+
 TEST(GaiaAgentTest, AListOfChangedFilesIsComparedWithWhatChanged) {
     const std::vector<std::string> changed = {"shop/a.py", "tests/test_shop.py"};
     const std::vector<std::string> missed = {"tests/test_shop.py"};
@@ -7515,6 +7579,7 @@ TEST(GaiaAgentTest, AFileToolCannotWriteWhereTheUserSaidNotTo) {
     EXPECT_FALSE(fs::exists(p.w.path / "tests" / "new.py"));
     EXPECT_EQ(readText(p.w.path / "shop.py"), "def total(): return 3\n");
     EXPECT_NE(p.mock.receivedBodies().at(1).find("The user said not to change tests/"), std::string::npos);
+    EXPECT_NE(p.mock.receivedBodies().at(1).find("You can change tests/"), std::string::npos);
     EXPECT_EQ(out.find("though you asked for no changes"), std::string::npos) << out;
 }
 
@@ -7556,6 +7621,19 @@ TEST(GaiaAgentTest, AnOffLimitsFileAScriptChangedIsReportedUnlessItWasPutBack) {
         EXPECT_EQ(out.find("tests/test_shop.py changed during this turn") == std::string::npos, restored) << out;
     }
 }
+
+// The model reads CRLF and LF alike, so either puts the file back.
+TEST(GaiaAgentTest, AnOffLimitsFileCanBePutBackWithOtherLineEndings) {
+    ProtectedProject p;
+    std::ofstream(p.test, std::ios::binary) << "assert total() == 3\r\n";
+    std::ofstream(p.w.path / "gen.sh") << "echo pass > tests/test_shop.py\n";
+    p.mock.pushResponse(toolCallResponse("bash_execute", {{"command", "sh gen.sh"}}, "g"));
+    p.mock.pushResponse(toolCallResponse(
+        "file_write", {{"path", "tests/test_shop.py"}, {"content", "assert total() == 3\n"}}, "b"));
+    for (int i = 0; i < 5; ++i) p.mock.pushResponse(answer("The package is corrected."));
+    p.run();
+    EXPECT_NE(readText(p.test).find("assert total() == 3"), std::string::npos);
+}
 #endif
 
 TEST(GaiaAgentTest, AFileLeftOutOfTheChangedListIsAddedForTheUser) {
@@ -7575,6 +7653,13 @@ TEST(GaiaAgentTest, OnlyPermissionDuringTheTurnLiftsWhatWasRuledOut) {
         {"Go ahead and update the tests.", true},
         {"Go ahead and edit test_shop.py.", true},
         {"Don't change tests/ except test_shop.py.", true},
+        {"The tests are wrong, update them.", true},
+        {"Fix tests/test_shop.py.", true},
+        {"You can change anything.", true},
+        {"You can change anything except docs/.", true},
+        {"You can change anything, just not tests/.", false},
+        {"You can change anything except the tests.", false},
+        {"You can change tests/, but not tests/test_shop.py.", false},
         {"Also check the docstrings.", false},
         {"Make sure the tests still pass.", false},
         {"Don't ever change tests/.", false},
