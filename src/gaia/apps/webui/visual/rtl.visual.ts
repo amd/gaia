@@ -97,6 +97,14 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
     await page.evaluate(() => document.fonts.ready);
 }
 
+/** Opens the sidebar where the window is too narrow to keep it open. */
+async function showSidebar(page: Page): Promise<void> {
+    // isVisible doesn't wait, so on a busy PC it could answer before the app was drawn.
+    await page.locator('.sb').waitFor({ state: 'attached' });
+    const opener = page.locator('.sidebar-toggle');
+    if (await opener.isVisible()) await opener.click();
+}
+
 for (const [locale, width] of [['en', 1366], ['ar', 1024], ['en', 390]] as const) {
     test(`a browser request waits in the right chat while a new draft stays editable (${locale}, ${width}px)`, async ({ page }) => {
         await page.setViewportSize({ width, height: width < 500 ? 680 : 768 });
@@ -6774,8 +6782,7 @@ async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, 
         await withModelPage(p, models, SETUP_PLAN, status, fireworks, localOnly);
         if (agent) await withAgentPrograms(p, agent);
     }, theme);
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), section);
     await expect(page.locator(section === 'agent' ? '.model-in-use-name' : '.run-mode-card').first()).toBeVisible();
@@ -7296,8 +7303,7 @@ for (const locale of ['ar', 'en']) {
 // Settings › Abilities: the mode cards, the part switches and their notes, in each state.
 async function openFeatures(page: Page, locale: string, view: Record<string, unknown>, put?: { status: number; json: unknown }): Promise<void> {
     await open(page, '', locale, (p) => withHarness(p, view, put));
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), 'features');
     await expect(page.locator('.features-mode').first()).toBeVisible();
@@ -8682,8 +8688,7 @@ for (const locale of ['ar', 'en']) {
         await expect(modeChip(page)).toContainText(locale === 'ar' ? 'سحابي' : 'Cloud');
         await expect(modeChip(page)).toHaveAttribute('title', /big-model.*opencode/);
         await shot(page, `chip-${locale}-cloud-from-lemonade-list`);
-        const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-        if (await sidebar.isVisible()) await sidebar.click();
+        await showSidebar(page);
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await openSection(page.getByRole('dialog'), 'model');
         await expect(page.locator('.run-mode-card').first()).toBeVisible();
@@ -9229,8 +9234,7 @@ for (const locale of ['ar', 'en']) {
     test(`model server log at phone width (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         await open(page, '', locale, (p) => withLogs(p, LOG_STATES[1][1]));
-        const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
-        if (await sidebar.isVisible()) await sidebar.click();
+        await showSidebar(page);
         await page.locator('.sb-location').click();
         await page.locator('.popover .model-status .btn-secondary').filter({ has: page.locator('svg.lucide-scroll-text') }).click();
         const dialog = page.locator('.log-viewer');
@@ -12644,8 +12648,7 @@ const memoryLeftovers = (page: Page): Promise<string[]> =>
 
 async function openMemory(page: Page, locale: string, state: MemoryState = {}, theme: 'light' | 'dark' = 'light'): Promise<void> {
     await open(page, '', locale, (p) => withMemory(p, state), theme);
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.locator('.sb').getByRole('button', { name: /Memory/ }).first().click();
     await expect(page.locator('.memory-dashboard-page')).toBeVisible();
 }
