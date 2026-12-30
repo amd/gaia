@@ -232,7 +232,7 @@ test('a crowded project opens the chosen row and a narrow RTL agenda stays searc
         item.due_at = NOW.getTime() - 5000 + i;
         item.owner = 'صاحب العمل ' + i;
         item.title = 'مراجعة مسودة الاتفاقية ومراجعة تغييرات الجهة الأخرى';
-        if (i < 17) desk.dismissed.push('task:' + item.id + ':' + item.updated);
+        if (i < 17) desk.dismissed.push('task:' + item.id + ':' + item.updated + ':late');
     }
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const app = await desktop(page, { desk, locale: 'ar', memory: true });
