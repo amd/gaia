@@ -62,5 +62,5 @@ def access_problem(root: Path = Path("/")) -> Optional[str]:
     )
     return (
         f"Your account can't open the GPU ({where}), so models can't use it. "
-        f"{fix}, then sign out and back in."
+        f"{fix}, then sign out and back in, and restart GAIA."
     )

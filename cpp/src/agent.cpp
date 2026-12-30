@@ -1440,6 +1440,11 @@ void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
     } else {
         lemonade_.ensureModelLoaded(cfg.modelId);
     }
+    if (cpuNoticeModel_ == cfg.modelId) return;
+    cpuNoticeModel_ = cfg.modelId;
+    if (const auto notice = lemonade_.cpuOnlyNotice(cfg.modelId)) {
+        console_->printKeyedWarning(notice->message, notice->key, notice->params);
+    }
 }
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,

@@ -4,6 +4,8 @@
 // Unit tests for LemonadeClient — no running server required.
 
 #include <gtest/gtest.h>
+#include <gaia/agent.h>
+#include <gaia/console.h>
 #include <gaia/lemonade_client.h>
 
 #include "gpu_linux.h"
@@ -1611,6 +1613,99 @@ TEST(LemonadeClientLoadParity, NoGpuTokenEmbdWhenTheAccountCannotOpenTheGpu) {
     EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
     EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""),
               std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS);
+}
+#endif
+
+#ifdef __linux__
+namespace {
+// A PC whose one AMD GPU has no device node, which blocks it for every account, root included.
+struct PcWithoutGpuDevice {
+    explicit PcWithoutGpuDevice(const std::filesystem::path& root) {
+        std::filesystem::create_directories(root / "sys/class/drm/renderD128/device");
+        std::ofstream(root / "sys/class/drm/renderD128/device/vendor") << "0x1002\n";
+        gpu_linux::testing::setRoot(root);
+    }
+    ~PcWithoutGpuDevice() { gpu_linux::testing::setRoot(emptyPc()); }
+};
+
+json loadedOn(const std::string& backend) {
+    json entry = {{"model_name", "Qwen4-35B-A3B-GGUF"}, {"recipe", "llamacpp"}, {"recipe_options", json::object()}};
+    if (!backend.empty()) entry["recipe_options"]["llamacpp_backend"] = backend;
+    return entry;
+}
+}  // namespace
+
+TEST(LemonadeClientCpuOnly, SaysWhyALoadedModelRunsOnTheCpu) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.systemInfo = {{"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}}};
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    const auto noticeFor = [&](const json& entry) {
+        {
+            std::lock_guard<std::mutex> lk(srv.mu);
+            srv.health["all_models_loaded"] = json::array({entry});
+        }
+        return c.cpuOnlyNotice("Qwen4-35B-A3B-GGUF");
+    };
+    EXPECT_FALSE(noticeFor(loadedOn("vulkan"))) << "a GPU that isn't blocked";
+
+    const PcWithoutGpuDevice pc(cfg.dir / "pc");
+    for (const char* backend : {"vulkan", ""}) {
+        const auto notice = noticeFor(loadedOn(backend));
+        ASSERT_TRUE(notice) << "backend '" << backend << "'";
+        EXPECT_EQ(notice->message.rfind("Qwen4-35B-A3B-GGUF is running on the CPU, so replies are slow. ", 0), 0u);
+        EXPECT_NE(notice->message.find("is missing"), std::string::npos);
+        EXPECT_EQ(notice->key, "chat.gpuBlocked.missing");
+        EXPECT_EQ(notice->params["model"], "Qwen4-35B-A3B-GGUF");
+    }
+    EXPECT_FALSE(noticeFor(loadedOn("cpu"))) << "the CPU was chosen";
+    json entry = loadedOn("vulkan");
+    entry["recipe"] = "flm";
+    EXPECT_FALSE(noticeFor(entry)) << "the NPU needs no GPU";
+    entry = loadedOn("vulkan");
+    entry["pid"] = static_cast<long long>(::getpid());
+    EXPECT_TRUE(noticeFor(entry));
+    c.setUsersServer(true);
+    EXPECT_FALSE(noticeFor(loadedOn("vulkan"))) << "the user's own server";
+}
+
+TEST(LemonadeClientCpuOnly, NamesTheGroupAndTheRestart) {
+    const std::string said = gpu_linux::describe({"/dev/dri/renderD128", "render", false});
+    EXPECT_NE(said.find("Add your account to the render group"), std::string::npos);
+    EXPECT_NE(said.find("restart GAIA"), std::string::npos);
+    EXPECT_FALSE(gpu_linux::ownedByAnotherAccount(::getpid()));
+}
+
+TEST(LemonadeClientCpuOnly, AChatIsToldOnce) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    const PcWithoutGpuDevice pc(cfg.dir / "pc");
+    bench::MockLlmServer mock;
+    json entry = loadedOn("vulkan");
+    entry["recipe_options"]["ctx_size"] = 65536;
+    mock.setHealth(json{{"status", "ok"}, {"all_models_loaded", json::array({entry})}}.dump());
+
+    struct Keys : SilentConsole {
+        std::vector<std::string>* keys;
+        explicit Keys(std::vector<std::string>* k) : keys(k) {}
+        void printKeyedWarning(const std::string&, const std::string& key, const json&) override {
+            keys->push_back(key);
+        }
+    };
+    struct PlainAgent : Agent {
+        explicit PlainAgent(const AgentConfig& c) : Agent(c) { init(); }
+    };
+    AgentConfig config;
+    config.baseUrl = mock.baseUrl();
+    config.modelId = "Qwen4-35B-A3B-GGUF";
+    config.contextSize = 65536;
+    PlainAgent agent(config);
+    std::vector<std::string> keys;
+    agent.setOutputHandler(std::make_unique<Keys>(&keys));
+    agent.processQuery("hi");
+    agent.processQuery("hi again");
+    EXPECT_EQ(keys, std::vector<std::string>{"chat.gpuBlocked.missing"});
 }
 #endif
 

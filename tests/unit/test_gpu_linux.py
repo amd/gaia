@@ -63,6 +63,7 @@ class TestAccessProblem:
         problem = gpu_linux.access_problem(pc.root)
         assert "dev/dri/renderD128" in problem
         assert "Add your account to the render group" in problem
+        assert "restart GAIA" in problem
 
     def test_a_device_owned_by_root_only_asks_for_access(self, pc, monkeypatch):
         pc()
@@ -97,8 +98,8 @@ def client(monkeypatch):
     return LemonadeClient(base_url=BASE, verbose=False)
 
 
-def _load(client, on_load):
-    """Load MODEL with ``/load`` answered by *on_load*; (error, sent bodies)."""
+def _load(client, on_load, model=MODEL):
+    """Load *model* with ``/load`` answered by *on_load*; (error, sent bodies)."""
     bodies, error = [], None
 
     def answer(request):
@@ -109,11 +110,11 @@ def _load(client, on_load):
         responses.RequestsMock(assert_all_requests_are_fired=False) as rsps,
         patch.object(client, "get_hardware_info", return_value=INFO),
     ):
-        catalog = [{"id": MODEL, "recipe": "llamacpp", "downloaded": True}]
+        catalog = [{"id": model, "recipe": "llamacpp", "downloaded": True}]
         rsps.add(responses.GET, f"{BASE}/models", json={"data": catalog})
         rsps.add_callback(responses.POST, f"{BASE}/load", callback=answer)
         try:
-            client.load_model(MODEL, ctx_size=65536, prompt=False, load_retries=0)
+            client.load_model(model, ctx_size=65536, prompt=False, load_retries=0)
         except LemonadeClientError as e:
             error = str(e)
     return error, bodies
@@ -151,6 +152,32 @@ def test_a_failed_load_on_a_blocked_gpu_names_the_group(client, monkeypatch):
     assert BLOCKED in error
     assert "graphics driver" not in error
     assert "GGML_VK_DISABLE_COOPMAT" not in error
+
+
+def test_qwen4_on_a_blocked_gpu_is_warned_about_too(client, monkeypatch):
+    qwen4 = "Qwen4-35B-A3B-GGUF"
+    with patch.object(client.log, "warning") as warned:
+        _load(client, _loads, qwen4)
+        assert not any("on the CPU" in str(c) for c in warned.call_args_list)
+        monkeypatch.setattr(gpu_linux, "access_problem", lambda: BLOCKED)
+        error, bodies = _load(client, _loads, qwen4)
+    assert error is None
+    assert bodies[0]["llamacpp_args"] == CHAT_LLAMACPP_ARGS
+    assert any(BLOCKED in str(c) for c in warned.call_args_list)
+
+
+def test_a_load_short_of_memory_says_so_on_a_blocked_gpu(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(gpu_linux, "access_problem", lambda: BLOCKED)
+    log = tmp_path / "lemond.log"
+    log.write_text("")
+    monkeypatch.setattr(lc, "embedded_lemonade_log_path", lambda _url=None: log)
+
+    def crash():
+        log.write_text("ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate")
+        return _crashes()
+
+    error, _ = _load(client, crash)
+    assert error.index("ran out of memory") < error.index(BLOCKED)
 
 
 @pytest.mark.parametrize("this_load", [True, False])

@@ -1233,6 +1233,15 @@ GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
 #: buffer may be (Qwen4's is 11.5 GB); llama-server can't start with it on the GPU.
 CPU_TOKEN_EMBD_MODELS = frozenset({"qwen4-35b-a3b-gguf"})
 
+#: How llama-server's log says a load ran out of memory.
+_OUT_OF_MEMORY_WORDS = (
+    "out of memory",
+    "failed to allocate",
+    "unable to allocate",
+    "cannot allocate memory",
+    "bad_alloc",
+)
+
 
 def with_gpu_token_embd(args: str) -> str:
     """*args* with the token-embedding tables placed on the Vulkan GPU."""
@@ -8321,7 +8330,16 @@ class LemonadeClient:
             return ""
         blocked = self._gpu_access_problem()
         if blocked:
-            return f" {blocked}"
+            said = f"{error}\n{_server_log_since(self.base_url, log_start)}".lower()
+            if any(words in said for words in _OUT_OF_MEMORY_WORDS):
+                return (
+                    " This PC ran out of memory loading it. Close other apps or pick "
+                    f"a smaller model. Models also run on the CPU here: {blocked}"
+                )
+            return (
+                f" {blocked} If it still fails after that, this PC may be short of "
+                f"memory. {lemonade_log_hint(self.base_url)}"
+            )
         if GPU_TOKEN_EMBD_ARGS not in (request_data.get("llamacpp_args") or ""):
             return ""
         said = f"{error}\n{_server_log_since(self.base_url, log_start)}"
@@ -12395,10 +12413,13 @@ class LemonadeClient:
         # type when Vulkan0 isn't exposed), and callers' explicit args stay as-is.
         if not users_args and gaia_chat_args:
             backend = request_data.get("llamacpp_backend") or saved_backend
+            tables_in_ram = (
+                model_name.lower().removeprefix("user.") in CPU_TOKEN_EMBD_MODELS
+            )
             if (
                 (backend is None or backend == "vulkan")
-                and model_name.lower().removeprefix("user.")
-                not in CPU_TOKEN_EMBD_MODELS
+                # With the GPU blocked, the check below is what warns about it.
+                and (not tables_in_ram or self._gpu_access_problem())
                 and self._token_tables_go_on_gpu(backend)
             ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
