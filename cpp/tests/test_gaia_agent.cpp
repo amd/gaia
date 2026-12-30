@@ -10278,7 +10278,7 @@ TEST(GaiaAgentTest, WithoutEitherDiscoveryToolEveryHeldBackToolIsListed) {
             json first;
             bench::MockLlmServer mock;
             mock.pushResponses(answer("Hi."), 2);
-            auto cfg = cfgFor(mock);
+            auto cfg = cfgFor(mock, "short");
             cfg.nativeToolCalls = NativeToolCalls::Always;
             cfg.featureTier = "full";
             for (const std::string request : {"Hello.", "List the files here"}) {
@@ -10291,6 +10291,10 @@ TEST(GaiaAgentTest, WithoutEitherDiscoveryToolEveryHeldBackToolIsListed) {
                 const auto sent = json::parse(mock.receivedBodies().back());
                 EXPECT_FALSE(has(toolNamesIn(sent), wrapper));
                 EXPECT_TRUE(has(toolNamesIn(sent), "list_files")) << request;
+                // A short prompt must not hide more tools after the
+                // unavailable dispatcher made us list everything.
+                EXPECT_TRUE(has(toolNamesIn(sent), "env_inspect")) << request;
+                EXPECT_TRUE(has(toolNamesIn(sent), "index_document")) << request;
                 EXPECT_EQ(sent["messages"].back().dump().find("call_tool"), std::string::npos);
                 EXPECT_EQ(sent["messages"][0].dump().find("If a tool you need is absent"), std::string::npos);
                 if (first.is_null()) first = sent;

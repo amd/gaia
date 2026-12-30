@@ -906,7 +906,7 @@ private:
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
-    LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
+    LlmResult callLlmResilient(std::vector<Message>& messages, std::multimap<std::string, std::string>& originals,
                                detail::VisibleFileReads& fileReads, const std::string& systemPrompt,
                                const AgentConfig& cfg, bool allowTools = true,
                                std::optional<bool> thinkingOverride = std::nullopt);
@@ -967,7 +967,7 @@ private:
     /// Replace older tool outputs in `messages` with a pointer to the store,
     /// keeping the newest `keepRecent`, recording each whole one in `originals`. Returns the characters freed.
     size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
-                               std::map<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
+                               std::multimap<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
 
     /// Drop the oldest outputs of earlier turns past the cap. Caller holds toolOutputsMutex_.
     void trimToolOutputs();
@@ -976,7 +976,7 @@ private:
     /// that returns them whole, recording each stub's whole result in `originals`.
     /// Returns the tokens freed (estimated).
     long evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
-                          std::map<std::string, std::string>& originals);
+                          std::multimap<std::string, std::string>& originals);
 
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;

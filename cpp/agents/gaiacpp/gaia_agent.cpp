@@ -2474,8 +2474,8 @@ void GaiaAgent::fitToolListToPromptSize() {
         "search_past_conversations",
         "create_automation", "browser_open", "browser_browse", "browser_snapshot",
     };
-    // Without both, nothing could find or run a held-back tool.
-    if (featureAvailable("search_tools") && featureAvailable("call_tool")) {
+    // A host may have unlisted a dispatcher without disabling it.
+    if (hasToolDiscovery()) {
         const auto& allowed = toolRegistry().allowedPatternSets();
         for (const char* name : kNotInTheCore) {
             if (!toolRegistry().hasTool(name) || !toolRegistry().isListed(name)) continue;

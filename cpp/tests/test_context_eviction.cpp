@@ -947,6 +947,53 @@ TEST(ContextEviction, EarlierTurnsBecomeRetrievalStubsInsteadOfKeepingKeyLines) 
     EXPECT_LT(third.size() / 3, 16384u);
 }
 
+TEST(ContextEviction, IdenticalEarlierToolResultsAreBothRestoredBeforeSavingHistory) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answerWith("Both reads are complete."));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 65536;
+    cfg.contextEviction = "on";
+    cfg.evictThresholdTokens = 512;
+    cfg.evictMinBatchTokens = 1;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    FileAgent agent(cfg);
+    agent.initForTest();
+
+    // Prompt-JSON results in saved history do not carry call ids. Repeated
+    // reads can have the very same stub, yet each needs its own original.
+    const std::string original = "[Result from read_file]: " + fileText(1);
+    std::vector<Message> prior;
+    for (const char* request : {"Read file one.", "Read it again."}) {
+        Message user;
+        user.role = MessageRole::USER;
+        user.content = request;
+        prior.push_back(user);
+        user.content = original;
+        prior.push_back(user);
+        Message reply;
+        reply.role = MessageRole::ASSISTANT;
+        reply.content = "Done.";
+        prior.push_back(reply);
+    }
+    agent.setHistory(std::move(prior));
+    const auto turn = agent.processQuery("Did you complete both reads?");
+    ASSERT_EQ(turn.value("status", ""), "success") << turn.dump().substr(0, 1000);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    const auto& request = bodies.back();
+    const auto first = request.find("[evicted: read_file");
+    ASSERT_NE(first, std::string::npos);
+    EXPECT_NE(request.find("[evicted: read_file", first + 1), std::string::npos);
+    const auto saved = agent.history();
+    EXPECT_EQ(std::count_if(saved.begin(), saved.end(), [&](const Message& m) { return m.content == original; }), 2);
+    for (const auto& m : saved) EXPECT_EQ(m.content.find("[evicted:"), std::string::npos);
+}
+
 // Reading one file a turn, the engine may clear old results now and then, but not every turn: each clean-up
 // makes a local model read the rest of the chat again before its first word.
 TEST(ContextEviction, ALongChatClearsOldResultsInBatchesNotOnePerTurn) {

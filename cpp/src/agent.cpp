@@ -2529,7 +2529,7 @@ std::string stripToolCallMarkup(const std::string& text) {
 }
 
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
-                                         std::map<std::string, std::string>& originals,
+                                         std::multimap<std::string, std::string>& originals,
                                          detail::VisibleFileReads& fileReads, const std::string& sysPrompt,
                                          const AgentConfig& cfg,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
@@ -3575,7 +3575,7 @@ std::string Agent::staleOutputReason(int id) const {
 }
 
 size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
-                                  std::map<std::string, std::string>& originals, detail::VisibleFileReads& fileReads) {
+                                  std::multimap<std::string, std::string>& originals, detail::VisibleFileReads& fileReads) {
     std::vector<size_t> toolIdx;
     for (size_t i = 0; i < messages.size(); ++i) {
         if (messages[i].role == MessageRole::TOOL && messages[i].content.size() > 400 &&
@@ -3595,7 +3595,7 @@ size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRec
                                  " chars) removed to fit the context window; read_tool_output "
                                  "output_id=" + std::to_string(id) + " returns it]" + document_sources::trailer(files);
         freed += static_cast<long long>(m.content.size()) - static_cast<long long>(stub.size());
-        originals[stub] = std::move(m.content);
+        originals.emplace(stub, std::move(m.content));
         m.content = stub;
     }
     return freed > 0 ? static_cast<size_t>(freed) : 0;
@@ -3625,7 +3625,7 @@ std::vector<size_t> Agent::resultsShortenedBefore(const std::vector<Message>& me
 }
 
 long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
-                             std::map<std::string, std::string>& originals) {
+                             std::multimap<std::string, std::string>& originals) {
     std::map<std::string, std::string> argsById;
     for (const auto& m : messages) {
         for (const auto& call : m.toolCalls) argsById[call.id] = call.arguments;
@@ -3665,7 +3665,7 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
                                  document_sources::trailer(files);
         freed += estimateTokens(body) - estimateTokens(stub);
         std::string stubbed = m.content.substr(0, at) + stub;
-        originals[stubbed] = std::move(m.content);
+        originals.emplace(stubbed, std::move(m.content));
         m.content = std::move(stubbed);
     }
     return freed;
@@ -5619,8 +5619,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const bool hostedAtStart = runsOnHostedProvider(cfg);
     int evictWindow = turnWindow(cfg, hostedAtStart);
     std::optional<ContextEvictor> evictor;
-    // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
-    std::map<std::string, std::string> evictedOriginals;
+    // Output ids do not survive a restart. Keep one original per occurrence,
+    // including identical results shortened to the same text on this turn.
+    std::multimap<std::string, std::string> evictedOriginals;
     // Per tool message of this turn: its content's hash, and the text it showed, squashed.
     std::map<size_t, std::pair<size_t, std::string>> shownByMessage;
     size_t clearedResults = 0;
@@ -8065,7 +8066,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (it == evictedOriginals.end()) continue;
             restoredTokens += estimateTokens(it->second) - estimateTokens(m.content);
             m.content = std::move(it->second);
-            // Once: a later result whose text is the same stub is its own output.
+            // Consume one entry per result. Repeated reads can share a stub and output id.
             evictedOriginals.erase(it);
         }
     }
@@ -8153,7 +8154,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     if (body.size() > 400 && !isEvictedStub(body)) earlier.push_back(i);
                 }
                 if (!earlier.empty()) {
-                    std::map<std::string, std::string> kept;
+                    std::multimap<std::string, std::string> kept;
                     evictToolOutputs(messages, earlier, kept);
                     tokens = static_cast<long>(static_cast<double>(tokens) * historyBytes(messages) / bytes);
                 }
