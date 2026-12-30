@@ -1176,13 +1176,16 @@ TEST_F(AudioGenerationTest, DictationSaysWhichDamagedPagesAreNotInTheRecording) 
     path.set("/nonexistent-gaia-test");
     approve();
     const auto source = home.path / "report.pdf";
-    std::ofstream(source, std::ios::binary) << gaia::test::pdfWithDamagedPages(4, {3});
+    std::ofstream(source, std::ios::binary) << gaia::test::pdfWithDamagedPages(4, {3}, {}, {}, {2});
     json args = {{"file_path", source.u8string()}, {"audio_format", "wav"}, {"form", "as_written"}};
     auto result = tools.executeTool("dictate_document", args);
     ASSERT_EQ(result.value("status", ""), "success") << result;
     EXPECT_NE(result.value("pages_left_out", "").find("page 3 is damaged"), std::string::npos) << result;
+    EXPECT_NE(result.value("pages_partly_read", "").find("page 2 is damaged"), std::string::npos) << result;
     args["pages"] = "1-2";
     EXPECT_FALSE(tools.executeTool("dictate_document", args).contains("pages_left_out"));
+    args["pages"] = "4";
+    EXPECT_FALSE(tools.executeTool("dictate_document", args).contains("pages_partly_read"));
     args["pages"] = "3";
     result = tools.executeTool("dictate_document", args);
     EXPECT_NE(result.value("error", "").find("page 3 is damaged"), std::string::npos) << result;

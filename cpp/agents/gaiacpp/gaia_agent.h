@@ -33,6 +33,7 @@
 #include <gaia/workspace.h>
 
 #include "mail_tools.h"
+#include "task_checks.h"
 
 #include <atomic>
 #include <ctime>
@@ -321,7 +322,9 @@ public:
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
-    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
+    /// `askedAt` is when the user sent `request`.
+    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer,
+                      std::chrono::system_clock::time_point askedAt);
 
     /// Session id stamped on tool_history rows written during turns; empty disables logging
     /// (e.g. for temporary one-shot runs).
@@ -437,6 +440,7 @@ protected:
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void prepareTurnHistory(std::vector<Message>& history) override;
     void onTurnStart() override;
+    void onFollowupTaken(const std::string& text) override;
     void onMcpServersReady() override;
     void onMcpServersFailed(const std::map<std::string, std::string>& failed) override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
@@ -842,6 +846,14 @@ private:
     void snapshotMissingOutputs(const std::string& folder);
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;
+    /// Take the places the user ruled out, and record what they hold.
+    void noteOffLimits(const std::vector<task_checks::OffLimits>& named);
+    /// The place the user ruled out that holds `path`, as they wrote it, or "".
+    std::string offLimitsPlace(const std::string& path) const;
+    /// Why a file tool or shell command may not run: it writes where the user said not to.
+    std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder);
+    /// Files that differ from before the turn, relative to the working folder where they can be.
+    std::vector<std::string> turnChangedFiles(bool offLimitsOnly) const;
     std::vector<std::string> namedTaskFiles() const;
     Options options_;
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
@@ -865,6 +877,17 @@ private:
     std::set<std::filesystem::path> pendingMissingOutputs_;
     std::map<std::filesystem::path, std::filesystem::file_time_type> createdOutputs_;
     size_t lastShellChange_ = 0;  // one-based tool call number, including changes during review
+    // A place the user ruled out for this turn, resolved against the working folder.
+    struct OffLimitsPlace {
+        std::string named;                 // as the user wrote it
+        std::string root;                  // full path, or the tail to match when `anywhere`
+        bool anywhere = false;             // nothing is at that path, so any folder of that name counts
+        std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
+        void allow(const std::string& path, const std::string& here);
+        bool holds(const std::string& full, const std::string& here) const;
+    };
+    std::vector<OffLimitsPlace> turnOffLimits_;
+    std::map<std::string, std::string> turnFilesBefore_;  // full path -> fileState before the turn changed it
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock

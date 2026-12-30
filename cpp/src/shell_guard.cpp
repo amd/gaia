@@ -3321,21 +3321,28 @@ ShellLine parseShellLine(const std::string& command) {
     ShellLine line;
     auto& steps = line.steps;
     std::size_t shell = 0;
-    std::vector<std::pair<bool, size_t>> groups;  // {opened by `(`, first step of the list around it}
-    size_t listStart = 0;                         // first step a `&` here would put in the background
+    struct Group {
+        bool paren;
+        size_t listStart;  // of the list around it
+        size_t first;      // its first step
+    };
+    std::vector<Group> groups;
+    size_t listStart = 0;  // first step a `&` here would put in the background
+    size_t pipeFrom = 0;   // first step a `|` here would read from
     const auto open = [&](bool paren) {
         if (paren) {
             // A nested group can start a job before its parent runs its first command.
             line.parents.push_back(shell);
             shell = line.parents.size() - 1;
         }
-        groups.emplace_back(paren, listStart);
+        groups.push_back({paren, listStart, steps.size()});
         listStart = steps.size();
     };
     const auto close = [&](bool paren) {
-        if (groups.empty() || groups.back().first != paren) return;
+        if (groups.empty() || groups.back().paren != paren) return;
         if (paren) shell = line.parents[shell];
-        listStart = groups.back().second;
+        listStart = groups.back().listStart;
+        pipeFrom = groups.back().first;
         groups.pop_back();
     };
     for (size_t i = 0; i < tokens.size();) {
@@ -3357,6 +3364,10 @@ ShellLine parseShellLine(const std::string& command) {
                 listStart = steps.size();
             } else if (op == ";" || op == "\n" || op == ";;") {
                 listStart = steps.size();
+            } else if (op == "|" || op == "|&") {
+                for (size_t s = pipeFrom; s < steps.size(); ++s) {
+                    if (!steps[s].pipesTo) steps[s].pipesTo = steps.size();
+                }
             }
             continue;
         }
@@ -3392,6 +3403,7 @@ ShellLine parseShellLine(const std::string& command) {
         }
         if (step.words.empty()) continue;
         step.shell = shell;
+        pipeFrom = steps.size();
         steps.push_back(std::move(step));
     }
     return line;

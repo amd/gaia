@@ -47,6 +47,7 @@ from gaia.agents.tools.connect_card import CONNECT_CARD_KIND
 from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
+from gaia.daemon.sidecars.errors import KIND_START_FAILED
 from gaia.disk_full import (
     DISK_FULL,
     DiskFullError,
@@ -110,6 +111,7 @@ from gaia.ui.sidecar.profiles import (
     working_directory_supported,
 )
 from gaia.ui.turn_changes import TurnRecording
+from gaia.unexpected import is_unexpected
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
 from gaia.utils.file_lock import replace_retrying
@@ -3915,6 +3917,7 @@ def _dispatch_sidecar_query(
                 # Ends the turn, so the saved reply carries the cause and its buttons.
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": exc.kind in _UNNAMED_AGENT_FAULTS,
             }
         )
         return
@@ -4035,6 +4038,7 @@ def _dispatch_sidecar_query(
                 "content": plain_error(exc),
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": exc.kind in _UNNAMED_AGENT_FAULTS,
             }
         )
         return
@@ -4053,6 +4057,7 @@ def _dispatch_sidecar_query(
                 # Fatal ends the turn, so the saved reply keeps the cause.
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": True,
             }
         )
         return
@@ -5111,6 +5116,10 @@ def _turn_failure_kind(answer_event: Optional[dict], result: Any) -> Optional[st
     return None
 
 
+#: Agent start failures with no next step of their own; the rest name one.
+_UNNAMED_AGENT_FAULTS = ("", KIND_START_FAILED)
+
+
 #: Typed failures that mean the model is not there, so asking again with the
 #: same model cannot succeed (#7981). Every other typed ``retryable = False``
 #: only says GAIA must not resend automatically: those failures name a fix
@@ -5233,6 +5242,7 @@ def _done_event(
     library_notices: Optional[list[str]] = None,
     agent_program: Optional[str] = None,
     retryable: Optional[bool] = None,
+    unexpected: bool = False,
 ) -> dict:
     """Build the closing ``done`` SSE payload for a persisted turn.
 
@@ -5242,7 +5252,8 @@ def _done_event(
     ``failed`` marks a turn a model failure ended; its content explains why,
     and ``failure`` names a cause the UI offers a fix for. ``agent_program``
     is ``gaiacpp`` when a failed turn ran on it. ``retryable`` is set only
-    when the failure was classified either way.
+    when the failure was classified either way. ``unexpected`` marks a failure
+    that shouldn't happen, for which the UI offers Send feedback.
     ``documents_added`` are the library documents the turn attached to the chat.
     """
     event: dict = {"type": "done", "message_id": msg_id, "content": content}
@@ -5256,6 +5267,8 @@ def _done_event(
             event["agent_program"] = agent_program
         if retryable is not None:
             event["retryable"] = bool(retryable)
+        if unexpected:
+            event["unexpected"] = True
     if stats:
         event["stats"] = stats
     if turn_summary:
@@ -6770,6 +6783,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 )
             except Exception as e:
                 logger.error("Agent error: %s", e, exc_info=True)
+                result_holder["unexpected"] = is_unexpected(e)
                 # Prefer the typed Lemonade error's user_message over the
                 # raw exception string. ``_classify_chat_exception`` walks
                 # the exception chain so we catch errors raised inside
@@ -6816,6 +6830,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         fatal_error = None
         # The cause a refusal named before the agent ran (MODEL_UNAVAILABLE).
         refusal_failure = None
+        turn_unexpected = False
         captured_steps = []  # Collect agent steps for DB persistence
         run.steps = captured_steps
         persisted_policy_block_msg_id = None
@@ -6980,6 +6995,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     event.get("failure"), str
                 ):
                     refusal_failure = event["failure"]
+                if event_type in ("agent_error", "answer") and event.get("unexpected"):
+                    turn_unexpected = True
 
                 # Capture agent steps for persistence
                 if (
@@ -7689,6 +7706,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 failed=turn_failed,
                 failure=failure_kind,
                 retryable=turn_retryable,
+                unexpected=turn_unexpected or bool(result_holder.get("unexpected")),
                 documents_added=documents_added,
                 library_notices=library_notices,
                 agent_program=(
@@ -7848,6 +7866,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     failed=failed,
                     failure=refusal_failure if failed else None,
                     retryable=turn_retryable,
+                    unexpected=turn_unexpected or bool(result_holder.get("unexpected")),
                     documents_added=documents_added,
                     library_notices=library_notices,
                     agent_program=(
@@ -7903,8 +7922,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             logger.error("Could not persist chat error: %s", exc)
         if link_warning:
             yield _undo_link_warning_event(link_warning)
-        error_data = json.dumps({"type": "error", "content": error_msg})
-        yield f"data: {error_data}\n\n"
+        error_event = {"type": "error", "content": error_msg}
+        if is_unexpected(e):
+            error_event["unexpected"] = True
+        yield _sse(error_event)
     finally:
         await _cleanup_stream()
 

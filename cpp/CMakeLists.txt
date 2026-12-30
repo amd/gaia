@@ -299,6 +299,7 @@ add_library(gaia_core
     src/json_utils.cpp
     src/http_client.cpp
     src/hardware_facts.cpp
+    src/gpu_linux.cpp
     src/lemonade_client.cpp
     src/local_only.cpp
     src/planted_instructions.cpp
@@ -721,6 +722,7 @@ if(GAIA_BUILD_TESTS)
     add_executable(tests_mock
         tests/support/private_temp.cpp
         tests/test_types.cpp
+        tests/test_benchmark_memory.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
         tests/test_scratchpad_tools.cpp

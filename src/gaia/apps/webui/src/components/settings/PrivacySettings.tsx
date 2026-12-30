@@ -12,6 +12,7 @@ import { TroubleshootingReport, type ReportClasses } from '../TroubleshootingRep
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { ChatRetentionSettings } from './ChatRetentionSettings';
+import { FeedbackOfferSetting } from './FeedbackOfferSetting';
 import { UndoHistorySettings } from './UndoHistorySettings';
 
 const REPORT_CLASSES: ReportClasses = {
@@ -33,12 +34,17 @@ export function PrivacySettings() {
     const [deleting, setDeleting] = useState(false);
     const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
     const [localOnly, setLocalOnly] = useState<boolean | null>(null);
+    const [offerFeedback, setOfferFeedback] = useState<boolean | null>(null);
     const [savingPolicy, setSavingPolicy] = useState(false);
     const [policyResult, setPolicyResult] = useState<{ ok: boolean; text: string; details?: string[] } | null>(null);
     useEffect(() => {
         let active = true;
         void api.getSettings()
-            .then((settings) => { if (active) setLocalOnly(settings.network_policy === 'local_ai_only'); })
+            .then((settings) => {
+                if (!active) return;
+                setLocalOnly(settings.network_policy === 'local_ai_only');
+                setOfferFeedback(settings.feedback_after_errors ?? null);
+            })
             .catch((err) => { if (active) setPolicyResult({ ok: false, text: err instanceof Error ? err.message : String(err) }); });
         return () => { active = false; };
     }, []);
@@ -194,6 +200,7 @@ export function PrivacySettings() {
                 <h3 className="settings-label" id="privacy-report-title">{t('settings.privacy.reportTitle')}</h3>
                 <p className="settings-note">{t('settings.privacy.reportNote')}</p>
                 <TroubleshootingReport classes={REPORT_CLASSES} />
+                <FeedbackOfferSetting enabled={offerFeedback} onChange={setOfferFeedback} />
             </section>
             <SettingsDisclosure title={t('settings.privacy.undo')} targetId="undo-history">
                 <UndoHistorySettings />

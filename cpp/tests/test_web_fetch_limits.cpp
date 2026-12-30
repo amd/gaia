@@ -1999,10 +1999,12 @@ TEST(WebFetchContent, APdfWithNoTextSaysSo) {
 }
 
 TEST(WebFetchContent, APdfWithADamagedPageNamesIt) {
-    const json r = fetchReply(gaia::test::pdfWithDamagedPages(4, {3}), "application/pdf");
+    const json r = fetchReply(gaia::test::pdfWithDamagedPages(4, {3}, {}, {}, {2}), "application/pdf");
     EXPECT_EQ(r.value("status", ""), "success") << r.dump();
     EXPECT_TRUE(has(r.value("text", ""), "Marker4.")) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "Marker2.")) << r.dump();
     EXPECT_TRUE(has(r.value("note", ""), "page 3 is damaged")) << r.dump();
+    EXPECT_TRUE(has(r.value("note", ""), "page 2 is damaged and only partly read")) << r.dump();
     const json rest = fetchReply(gaia::test::pdfWithDamagedPages(2, {1}, {}, {2}), "application/pdf");
     EXPECT_EQ(rest.value("status", ""), "error") << rest.dump();
     EXPECT_FALSE(has(rest.value("error", ""), "scan")) << rest.dump();

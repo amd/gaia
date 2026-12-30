@@ -79,16 +79,31 @@ npm install -g @amd-gaia/agent-ui@<version>
 
 #### Uninstall
 
-```bash
-npm uninstall -g @amd-gaia/agent-ui
-rm -rf ~/.gaia
+Removing the npm package keeps your chats, settings and downloaded models.
+To free space, [remove individual models](/guides/agent-ui/desktop#uninstall)
+before uninstalling. Other apps may share these downloads.
+
+If you also want to remove your GAIA data, back up anything you want to keep.
+After the first full launch of `gaia-ui`, you can preview cleanup with the
+copy of GAIA it installed. Close the app first.
+
+<CodeGroup>
+```powershell Windows (PowerShell)
+& "$HOME\.gaia\venv\Scripts\gaia.exe" uninstall --purge --dry-run
 ```
 
-On Windows (PowerShell):
+```bash macOS and Linux
+~/.gaia/venv/bin/gaia uninstall --purge --dry-run
+```
+</CodeGroup>
 
-```powershell
+These commands only show what would be removed. Check the list and follow the
+[cleanup guide](/guides/install#tiered-cleanup-with-gaia-uninstall) to finish.
+
+To remove the npm package on Windows, macOS or Linux, run
+
+```bash
 npm uninstall -g @amd-gaia/agent-ui
-Remove-Item -Recurse -Force "$env:USERPROFILE\.gaia"
 ```
 
 ---

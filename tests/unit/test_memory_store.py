@@ -21,7 +21,11 @@ from pathlib import Path
 
 import pytest
 
-from gaia.agents.base.memory_store import MemoryStore, resolve_memory_db_path
+from gaia.agents.base.memory_store import (
+    _SCHEMA_VERSION,
+    MemoryStore,
+    resolve_memory_db_path,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1929,12 +1933,12 @@ class TestEdgeCases:
             assert mode == "wal"
 
     def test_schema_version_exists(self, store):
-        """schema_version table exists at the current version (v8, executed tool history)."""
+        """The schema_version table exists at the current version."""
         if hasattr(store, "_conn"):
             cursor = store._conn.execute("SELECT version FROM schema_version")
             row = cursor.fetchone()
             assert row is not None
-            assert row[0] == 9
+            assert row[0] == _SCHEMA_VERSION
 
 
 # ===========================================================================
@@ -4022,14 +4026,14 @@ class TestSchemaV2Migration:
         assert any(r["id"] == kid for r in results)
 
     def test_schema_version_is_current(self, store):
-        """A fresh database is stamped at the current schema version (v8, executed tool history)."""
+        """A fresh database is stamped at the current schema version."""
         with store._lock:
             cursor = store._conn.execute(
                 "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1"
             )
             row = cursor.fetchone()
         assert row is not None
-        assert row[0] == 9
+        assert row[0] == _SCHEMA_VERSION
 
 
 # ===========================================================================
@@ -5124,7 +5128,7 @@ class TestProceduresMigration:
         store = MemoryStore(db_path=db)
         store.close()
 
-        assert _schema_version(db) == 9
+        assert _schema_version(db) == _SCHEMA_VERSION
         assert "procedures" in _table_names(db)
         assert "skill_deltas" in _table_names(db)
         assert "synthesis_marks" in _table_names(db)
@@ -5172,7 +5176,7 @@ class TestProceduresMigration:
         # Reopen — triggers the v2→v3 migration.
         store2 = MemoryStore(db_path=db)
         try:
-            assert _schema_version(db) == 9
+            assert _schema_version(db) == _SCHEMA_VERSION
             assert "procedures" in _table_names(db)
 
             con = sqlite3.connect(str(db))
@@ -5216,7 +5220,7 @@ class TestProceduresMigration:
 
         store2 = MemoryStore(db_path=db)
         try:
-            assert _schema_version(db) == 9
+            assert _schema_version(db) == _SCHEMA_VERSION
             row = store2.get_tool_history("write_file")[0]
             assert (
                 row["executed"] is False
@@ -5242,7 +5246,7 @@ class TestProceduresMigration:
 
         store2 = MemoryStore(db_path=db)
         try:
-            assert _schema_version(db) == 9
+            assert _schema_version(db) == _SCHEMA_VERSION
             assert "procedures" in _table_names(db)
             # The v1→v2 ALTERs are re-applied idempotently; the legacy row survives.
             rows = store2.get_by_category("fact")

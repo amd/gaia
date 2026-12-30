@@ -9,7 +9,8 @@ import { translator } from '../i18n/translator';
 import { log } from '../utils/logger';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
 
-import { ApiError, getFriendlyError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus } from './apiErrors';
+import { markExplained, reportUnexpected } from '../utils/unexpectedErrors';
+import { ApiError, getFriendlyError, isBareInternalError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus } from './apiErrors';
 
 export { ApiError, getFriendlyError, isBareInternalError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus } from './apiErrors';
 
@@ -39,6 +40,11 @@ export function redactSecrets(body: unknown): unknown {
 export function shownErrorDetail(errorText: string): string {
     // The page's language, not getT(): the chat store behind it imports this module.
     return localizeDiskFull(translator(document.documentElement.lang), parseErrorDetail(errorText));
+}
+
+/** *path* without its query or the ids, names and folders in it. */
+function routeOf(path: string): string {
+    return path.split('?')[0].split('/').map((part) => (/^[a-z][a-z_-]*$/.test(part) || !part ? part : ':id')).join('/');
 }
 
 /** Fetch wrapper with logging, timing, and error handling. */
@@ -76,6 +82,7 @@ export async function apiFetch<T>(
         res = await fetch(url, init);
     } catch (err) {
         log.api.error(`${method} ${url} - network error`, err);
+        markExplained(err);
         throw err;
     }
 
@@ -84,6 +91,10 @@ export async function apiFetch<T>(
         log.api.error(`${method} ${url} - HTTP ${res.status}`, personal ? '' : { errorText });
         noteBackendAnswer(res.status, errorText);
         const detail = shownErrorDetail(errorText);
+        // The backend's answer for an exception no route handled.
+        if (res.status === 500 && isBareInternalError(detail) && !path.startsWith('/feedback')) {
+            reportUnexpected(`${method} ${routeOf(path)}: HTTP 500 ${detail}`);
+        }
         throw new ApiError(getFriendlyError(res.status, detail), res.status, detail, parseErrorStatus(errorText), parseErrorFields(errorText), parseErrorBody(errorText));
     }
     noteBackendAnswer(res.status);

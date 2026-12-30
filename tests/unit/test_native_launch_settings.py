@@ -478,6 +478,11 @@ def test_explicit_document_or_media_choice_overrides_saved_off_switch(monkeypatc
         assert "--no-media" not in argv
         assert "--no-documents" in argv
 
+    for option in ("--enable-3d-tools", "--enable-sd-edit-tools"):
+        argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio", option])
+        assert "--no-media" not in argv
+        assert "--no-documents" in argv
+
 
 @pytest.mark.parametrize(
     "option",

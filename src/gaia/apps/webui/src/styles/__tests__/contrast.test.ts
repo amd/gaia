@@ -550,6 +550,8 @@ describe('component stylesheets route colour through tokens', () => {
     // canvas -- `getComputedStyle` resolves custom properties even where
     // `var()` is not accepted, which is how the QR modal dropped its pair.
     const LITERAL_ALLOWED: Record<string, string> = {
+        '/src/utils/feedbackImages.ts':
+            'fills transparent pixels in the exported JPEG so the attachment looks the same in every theme',
         '/src/utils/logger.ts':
             'DevTools `%c` category palette -- never painted in the app',
         '/src/utils/palette.core.ts':

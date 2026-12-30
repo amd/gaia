@@ -538,6 +538,21 @@ private:
     bool unanswered_;
 };
 
+/// Rethrow the exception being handled with `note` in front: what already happened stays true whatever failed next.
+[[noreturn]] void rethrowWithNote(const std::string& note) {
+    try {
+        throw;
+    } catch (const HttpCancelledError&) {
+        throw;
+    } catch (const BridgeHttpError& e) {
+        if (note.empty()) throw;
+        throw BridgeHttpError(e.code(), note + " " + e.what(), e.unanswered());
+    } catch (const std::exception& e) {
+        if (note.empty()) throw;
+        throw std::runtime_error(note + " " + e.what());
+    }
+}
+
 /// Page or model text for an approval card: one line, in quotes it can't close, cut to 80 characters.
 std::string quotedForCard(const std::string& raw) {
     constexpr size_t kMaxShown = 80;
@@ -1461,30 +1476,53 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         }
     }
 
+    const auto readPage = [this](const std::string& note) {
+        try {
+            json out = takeSnapshot("Observing page...");
+            if (!note.empty()) out["message"] = note;
+            return out;
+        } catch (const std::exception&) {
+            rethrowWithNote(note);
+        }
+    };
+    std::string note;
     if (alreadyOnUrl) {
-        // Tab is already on this exact URL: approve origin and snapshot without reloading,
-        // so unsaved form fields on the page are preserved.
+        // Tab is already on this exact URL: a page that answers is not reloaded, so unsaved
+        // form fields on it are preserved. The pane reloads one that froze or crashed.
+        constexpr int kReopenTimeoutSec = 75;  // the pane waits 10 s for the page, then loads it
+        try {
+            const json reply = postBridge(
+                "reopen", {{"sessionId", sid}, {"tabId", activeId}, {"allowedOrigins", originsJson}}, kReopenTimeoutSec);
+            if (reply.value("reloaded", false)) {
+                sent_ = Sent::All;  // A subsequent read can fail after the page was replaced.
+                note = "The page had stopped responding, so GAIA reloaded it. Text typed in it before is lost.";
+            }
+        } catch (const BridgeHttpError& e) {
+            if (e.code() != "unknown_op") throw;  // an older desktop app can only read the page
+        }
         allowOrigin(origin);
         {
             std::lock_guard<std::mutex> lock(mu_);
             touched_ = true;
         }
-        return takeSnapshot("Observing page...");
+        return readPage(note);
     }
 
-    std::string kept;
     if (reuseActive) {
         try {
-            postBridge("navigate", {
+            const json reply = postBridge("navigate", {
                 {"sessionId", sid},
                 {"tabId", activeId},
                 {"to", url},
                 {"allowedOrigins", originsJson},
             });
+            if (reply.value("endedFrozen", false)) {
+                note = "The page before it had stopped responding, so GAIA ended it, and text typed in it is lost.";
+            }
         } catch (const BridgeHttpError& e) {
             if (e.code() != "dialog_open" || !stayOnUnsavedPage()) throw;
             reuseActive = false;
-            kept = "The page before it has changes that aren't saved, so it stays open in its own tab.";
+            note = "The page before it has changes that aren't saved, so it stays open in its own tab.";
         }
     }
     if (!reuseActive) {
@@ -1504,9 +1542,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
-    json out = takeSnapshot("Observing page...");
-    if (!kept.empty()) out["message"] = kept;
-    return out;
+    return readPage(note);
 }
 
 json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
@@ -2108,9 +2144,11 @@ json BrowserPaneSession::find(const std::string& text) {
         {"frames", "all"},
         {"allowedOrigins", json(origins)},
     });
-    if (!res.contains("frames") || !res["frames"].is_array() || res["frames"].empty() ||
-        !res["frames"][0].value("ok", false)) {
+    if (!res.contains("frames") || !res["frames"].is_array() || res["frames"].empty()) {
         throw std::runtime_error("Could not search the page in the browser pane.");
+    }
+    if (!res["frames"][0].value("ok", false)) {
+        throw std::runtime_error("Could not search the page in the browser pane: " + res["frames"][0].value("error", "unknown"));
     }
     const json& val = res["frames"][0]["value"];
     constexpr size_t kMaxMatches = 10;
@@ -2271,15 +2309,25 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
     // Cancellation can arrive before or during any bridge call, including
     // navigation, handoff and polling. Only return a URL observed on the bridge.
     std::string lastUrl;
+    std::string note;  // what opening `url` did to the page before it
+    json out;
     try {
-        return loginHandoff(reason, url, wait, timeoutSec, pollIntervalMs, lastUrl);
+        out = loginHandoff(reason, url, wait, timeoutSec, pollIntervalMs, lastUrl, note);
     } catch (const HttpCancelledError&) {
-        return cancelledLogin(lastUrl);
+        out = cancelledLogin(lastUrl);
+    } catch (const std::exception&) {
+        rethrowWithNote(note);
     }
+    if (!note.empty()) {
+        const char* key = out.contains("error") ? "error" : "message";
+        const std::string said = out.value(key, "");
+        out[key] = said.empty() ? note : note + " " + said;
+    }
+    return out;
 }
 
 json BrowserPaneSession::loginHandoff(const std::string& reason, const std::string& url, bool wait,
-                                      int timeoutSec, int pollIntervalMs, std::string& lastUrl) {
+                                      int timeoutSec, int pollIntervalMs, std::string& lastUrl, std::string& note) {
     const std::string sid = requireSessionId();
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -2291,7 +2339,7 @@ json BrowserPaneSession::loginHandoff(const std::string& reason, const std::stri
     const std::string targetUrl = detail::trimAllSpace(url);
     if (!targetUrl.empty()) {
         try {
-            openUrl(targetUrl);
+            note = openUrl(targetUrl).value("message", "");
         } catch (const HttpCancelledError&) {
             throw;
         } catch (const std::exception& e) {
@@ -2742,6 +2790,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 }
                 latestSnap = openUrl(url);
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "open"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
+                if (latestSnap.contains("message")) stepResults.back()["message"] = latestSnap["message"];
             } else if (toolName == "click") {
                 const std::string ref = detail::trimAllSpace(args.value("ref", ""));
                 const std::string curOrigin = currentOrigin();

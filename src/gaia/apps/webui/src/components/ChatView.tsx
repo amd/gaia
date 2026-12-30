@@ -100,6 +100,8 @@ import { type BrowserOpening, useOpeningMessage } from '../hooks/useOpeningMessa
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
+import { describeFailedTurn } from '../utils/failedTurn';
+import { reportUnexpected } from '../utils/unexpectedErrors';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
 import { useTerminalStore } from '../stores/terminalStore';
 import { TerminalPanelPage } from './terminal/terminalPanelPage';
@@ -1256,6 +1258,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 const hasPolicyAlert = stepsSnapshot.some((s) => s.type === 'policy_alert');
                 const unreported = event.message_id == null && !content;
                 if (event.failed || event.no_answer || stopState || unreported) restoreReplaced();
+                if (event.failed && event.unexpected && !stopState) {
+                    // Text that names its own fix has a button for it already.
+                    const { kind, sections } = describeFailedTurn(content, event.failure);
+                    if (kind === 'unknown' && !sections.length) reportUnexpected(content, sessionId);
+                }
                 replacedRef.current = null;
                 if (content || hasPolicyAlert || stopState) {
                     // Update msg count ref so poll doesn't re-fetch what we just added

@@ -568,7 +568,12 @@ class TestCanonicalEventShapes:
         )
         relay.relay_query(handler, proxy, query="q", context=[])
         assert handler.events == [
-            {"type": "agent_error", "content": "Lemonade down", "fatal": True}
+            {
+                "type": "agent_error",
+                "content": "Lemonade down",
+                "fatal": True,
+                "unexpected": True,
+            }
         ]
         assert handler.done_calls == 0  # the caller owns the turn-level sentinel
 
@@ -586,6 +591,62 @@ class TestCanonicalEventShapes:
             "type": "answer",
             "content": "The model stopped.",
             "failed": True,
+            "unexpected": True,
+        }
+
+    def test_refused_request_does_not_offer_feedback(self):
+        handler = _FakeHandler()
+        proxy = _ScriptedProxy(
+            _events({"type": "error", "detail": "Invalid request", "status": 400})
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        assert handler.events == [
+            {
+                "type": "agent_error",
+                "content": "Invalid request",
+                "fatal": True,
+                "unexpected": False,
+            }
+        ]
+        assert handler.done_calls == 0
+
+    @pytest.mark.parametrize(
+        "status, offered", [(401, False), (402, False), (500, True)]
+    )
+    def test_a_provider_refusal_does_not_offer_feedback(self, status, offered):
+        handler = _FakeHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "final",
+                    "answer": "The provider ended the turn.",
+                    "failed": True,
+                    "provider_error": {"status_code": status, "model": "fireworks.x"},
+                }
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        assert handler.events[-1]["unexpected"] is offered
+
+    def test_known_failure_does_not_offer_feedback(self):
+        handler = _FakeHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "final",
+                    "answer": "Start Lemonade Server.",
+                    "failed": True,
+                    "failure": "model_server_down",
+                }
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        assert handler.events[-1] == {
+            "type": "answer",
+            "content": "Start Lemonade Server.",
+            "failed": True,
+            "failure": "model_server_down",
+            "unexpected": False,
         }
 
     def test_connection_shaped_error_detail_gains_actionable_hint_appended(self):
@@ -636,7 +697,12 @@ class TestCanonicalEventShapes:
         )
         relay.relay_query(handler, proxy, query="q", context=[])
         assert handler.events == [
-            {"type": "agent_error", "content": raw_detail, "fatal": True}
+            {
+                "type": "agent_error",
+                "content": raw_detail,
+                "fatal": True,
+                "unexpected": True,
+            }
         ]
 
     def test_unrecognized_type_emits_status_naming_the_type(self):

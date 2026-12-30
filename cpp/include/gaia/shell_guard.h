@@ -132,6 +132,7 @@ struct ShellStep {
     std::size_t shell = 0;           // commands inside ( ) share a new shell
     std::size_t jobOwner = 0;        // the shell that ran the trailing & can wait for the job
     bool startsJob = false;          // only the first step of that job replaces the owner's $!
+    std::size_t pipesTo = 0;         // the step a `|` after it, or after a group around it, feeds; 0 for none
 };
 
 struct ShellLine {
