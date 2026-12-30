@@ -202,9 +202,29 @@ describe('edits shared by windows', () => {
 
     it('keeps saying a change was not saved when a chat is deleted', async () => {
         setState({ desk: { ...blank(), watches: [watch] }, problem: 'save' });
+        api.mockResolvedValueOnce({ ...blank(), revision: 1 });
+        await rereadFollows();
+        expect(getState()).toMatchObject({ problem: 'save', desk: { revision: 1, watches: [] } });
+    });
+
+    it('reads the follows after a chat goes even when the last read failed or is the first', async () => {
+        setState({ desk: { ...blank(), watches: [watch] }, problem: 'load' });
+        api.mockResolvedValueOnce({ ...blank(), revision: 1 });
+        await rereadFollows();
+        expect(getState()).toMatchObject({ problem: null, desk: { watches: [] } });
+
+        setState({ desk: null });
+        api.mockResolvedValueOnce({ ...blank(), watches: [watch] }).mockResolvedValueOnce({ ...blank(), revision: 1 });
+        const first = getState().load();
+        await Promise.all([first, rereadFollows()]);
+        expect(getState().desk?.watches).toEqual([]);
+    });
+
+    it('leaves a conflict on an open page for the person to settle', async () => {
+        setState({ desk: { ...blank(), watches: [watch] }, problem: 'conflict', request: { tab: 'projects' } });
         await rereadFollows();
         expect(api).not.toHaveBeenCalled();
-        expect(getState().problem).toBe('save');
+        expect(getState().problem).toBe('conflict');
     });
 
     it('reads the newer copy when a card is used before a late conflict', async () => {
