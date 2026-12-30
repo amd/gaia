@@ -2898,6 +2898,85 @@ TEST(ForgottenTurns, ACompleteQuotedRepeatCanTeachAPrivateFactAgain) {
     }
 }
 
+TEST(ForgottenTurns, AQuotedRepeatCanKeepTheStoredSubjectWithoutMy) {
+    struct Example {
+        std::string fact, stored, repeat, reply;
+    };
+    const Example examples[] = {
+        {"The festival mascot is 'blue sky'", "'blu fest masc sky'",
+         "The festival mascot is 'blue sky'.", "The festival mascot is blue sky."},
+        {"Our festival mascot is 'blue sky'", "'blu fest masc sky'",
+         "Our festival mascot is 'blue sky'.", "Our festival mascot is blue sky."},
+        {"My wife's locker code is 'blue sky'", "'blu code lock sky' wife",
+         "My wife's locker code is 'blue sky'.", "Your wife's locker code is blue sky."},
+        {"My wife\xE2\x80\x99s locker code is 'blue sky'", "'blu code lock sky' wife",
+         "My wife\xE2\x80\x99s locker code is 'blue sky'.", "Your wife's locker code is blue sky."},
+        {"I keep my key under the 'blue pot'", "'blu keep key pot' unde",
+         "Remember I keep my key under the 'blue pot'.", "You keep your key under the 'blue pot'."},
+        {"I keep my key under the 'blue pot'", "'blu keep key pot' unde",
+         "Remember that I keep my key under the 'blue pot'.", "You keep your key under the 'blue pot'."},
+        {"I keep my key under the 'blue pot'", "'blu keep key pot' unde",
+         "Please remember I keep my key under the 'blue pot'.", "You keep your key under the 'blue pot'."},
+        {"I keep my key under the 'blue pot'", "'blu keep key pot' unde",
+         "Please remember that I keep my key under the 'blue pot'.", "You keep your key under the 'blue pot'."},
+    };
+    for (const auto& [fact, stored, repeat, reply] : examples) {
+        SCOPED_TRACE(repeat);
+        ForgetCase c;
+        c.before("old", "user", "Originally, " + fact + ".");
+        c.forget(fact, true);
+        ASSERT_TRUE(hasForgotten(forgottenRows(c.db), stored, "fact", 1));
+        c.after("early", "assistant", "Before the repeat: " + reply);
+        c.after("new", "user", repeat);
+        c.after("new", "assistant", reply);
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Originally,")) << found;
+            EXPECT_FALSE(has(found, "Before the repeat")) << found;
+            EXPECT_TRUE(has(found, repeat)) << found;
+            EXPECT_TRUE(has("\n" + found, "\n" + reply + "\n")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ANewOwnerDoesNotRestoreAnUnqualifiedPrivateSubject) {
+    ForgetCase c;
+    c.forget("The locker code is 'blue sky'", true);
+    c.after("other", "user", "Remember that their locker code is 'blue sky'.");
+    c.after("named", "user", "My wife's locker code is 'blue sky'.");
+    c.after("mixed", "user", "Please remember that my wife's badge and the locker code are 'blue sky'.");
+    c.after("question", "assistant", "What is their locker code?");
+    c.after("question", "user", "Blue sky.");
+    c.after("reply", "assistant", "What is your locker code?");
+    c.after("reply", "user", "Their code is 'blue sky'.");
+    c.after("leak", "assistant", "The locker code is 'blue sky'.");
+    for (const auto& found : {c.find("blue"), c.all()})
+        EXPECT_FALSE(has(found, "The locker code is 'blue sky'.")) << found;
+}
+
+TEST(ForgottenTurns, AShortReplyCanOnlyTeachTheLockerCodeOfTheOwnerAskedAbout) {
+    for (const std::string question : {"What is your wife's locker code?",
+                                       "What is your wife\xE2\x80\x99s locker code?"}) {
+        SCOPED_TRACE(question);
+        for (const bool spouse : {false, true}) {
+            SCOPED_TRACE(spouse);
+            ForgetCase c;
+            c.forget(spouse ? "My wife's locker code is 'blue sky'" : "The locker code is 'blue sky'", true);
+            c.after("ask", "assistant", question);
+            c.after("ask", "user", "Blue sky.");
+            const std::string reply = spouse ? "Your wife's locker code is blue sky." : "The locker code is blue sky.";
+            c.after("later", "assistant", reply);
+            for (const auto& found : {c.find("blue"), c.all()})
+                EXPECT_EQ(has(found, reply), spouse) << found;
+        }
+    }
+    ForgetCase c;
+    c.forget("The locker code is 'blue sky'", true);
+    c.after("ask", "assistant", "What's your locker code?");
+    c.after("ask", "user", "Blue sky.");
+    c.after("later", "assistant", "Your locker code is blue sky.");
+    EXPECT_TRUE(has(c.find("blue"), "Your locker code is blue sky."));
+}
+
 TEST(ForgottenTurns, SharingQuotedWordsIsNotACompleteRepeat) {
     ForgetCase c;
     c.forget("My marker is 'blue sky'", true);
@@ -2906,6 +2985,7 @@ TEST(ForgottenTurns, SharingQuotedWordsIsNotACompleteRepeat) {
     c.after("partial", "user", "My marker is 'blue', please remember it.");
     c.after("negated", "user", "My marker is not 'blue sky'.");
     c.after("other", "user", "Their marker is 'blue sky'.");
+    c.after("another", "user", "Its marker is 'blue sky'.");
     c.after("friend", "user", "My friend's marker is 'blue sky'.");
     c.after("mixed", "user", "My paint is 'blue sky' and my marker is red.");
     c.after("guess", "assistant", "Is your marker 'blue sky'?");

@@ -799,6 +799,7 @@ namespace {
 
 std::set<std::string> contentStems(const std::string& text, bool wholeWords = false);
 std::set<std::string> scriptStems(const std::string& text);
+std::string straightApostrophes(const std::string& text);
 
 // The category of memory `id`, or nullopt; a profile memory only changes under Memory.
 std::optional<std::string> chatWritableCategory(Database& db, const std::string& id, const char* doing) {
@@ -1916,36 +1917,52 @@ private:
             return std::includes(words.begin(), words.end(), fact.core.begin(), fact.core.end());
         };
         if (covers(subject) || !covers(joined(given, subject))) return false;
-        if (exactSubject) *exactSubject = matchingWords(fact, asked->questionWords);
+        if (exactSubject) {
+            *exactSubject = matchingWords(fact, asked->questionWords);
+            if (exactSubject->empty()) return false;
+            // A question about "your wife's locker code" cannot supply the
+            // subject of "the locker code". Don't mistake "what's" for an owner.
+            static const Stems contractions = {"what's", "who's", "where's", "when's", "why's", "how's"};
+            for (const auto& word : asked->questionWords) {
+                if ((detail::endsWith(word, "'s") || detail::endsWith(word, "s'")) &&
+                    !contractions.count(word) && !exactSubject->count(word)) return false;
+            }
+        }
         given = fact.stems;
         return true;
     }
 
+    // "Our" and "the" leave no stem. Neither does "their", so reject a
+    // conflicting owner before comparing a private statement or question.
+    static bool thirdParty(const std::string& subject) {
+        static const std::regex other(R"(\b(?:he|his|she|her|hers|they|their|theirs|its)\b)", std::regex::icase);
+        return std::regex_search(subject, other);
+    }
+
     // Keep the originally quoted stems: unquoting 'the sky' drops "the" as a stop word.
     Stems quotedTeaching(const Fact& fact, const ConversationTurn& turn, const std::string& sentence) {
-        const auto original = comparedStems(sentence, true);
+        if (negatedText(sentence)) return {};
+        // Compare the statement itself, even when the request to remember it
+        // comes before a fact with no linking verb ("I keep my key under ...").
+        static const std::regex remember(R"(^\s*(?:please\s+)?remember\s+(?:that\s+)?)", std::regex::icase);
+        std::smatch prefix;
+        auto statement = std::regex_search(sentence, prefix, remember) ? prefix.suffix().str() : sentence;
+        const auto quote = statement.find(" '");
+        const auto end = statement.rfind('\'');
+        if (quote != std::string::npos && end > quote + 1 && MemoryStore::asksToStore(statement.substr(end + 1)))
+            statement.resize(end + 1);
+        const auto original = comparedStems(statement, true);
         Stems extra;
         auto given = matchingTerms(fact, original, &extra);
-        if (given.empty() || negatedText(sentence)) return {};
-        auto words = matchingWords(fact, contentStems(sentence, true));
+        if (given.empty()) return {};
+        static const std::regex addressed(R"(\b(?:your|yours)\b)", std::regex::icase);
+        const auto beforeValue = statement.substr(0, quote);
+        if (thirdParty(beforeValue) || std::regex_search(beforeValue, addressed)) return {};
+        auto words = matchingWords(fact, contentStems(statement, true));
         if (given.size() == fact.stems.size()) {
-            // Private stems drop pronouns. "They keep their key" and "I keep
-            // my key" can match exactly, so check ownership before the quotation.
-            static const std::regex self(R"(\b(?:i|my|mine)\b)", std::regex::icase);
-            static const std::regex other(
-                R"(\b(?:he|his|she|her|hers|they|their|theirs|your|yours|our|ours)\b|\w(?:'|\xE2\x80\x99)s\b)",
-                std::regex::icase);
-            const auto subject = sentence.substr(0, sentence.find(" '"));
-            if (!std::regex_search(subject, self) || std::regex_search(subject, other)) return {};
-            // A full quoted repeat need not use "is". Require the whole statement
-            // to match, apart from an explicit request such as ", please remember it".
-            if (original == fact.stems || statesFact(fact, sentence)) return words;
-            const auto end = sentence.rfind('\'');
-            if (end != std::string::npos && MemoryStore::asksToStore(sentence.substr(end + 1))) {
-                const auto statement = sentence.substr(0, end + 1);
-                if (comparedStems(statement, true) == fact.stems)
-                    return matchingWords(fact, contentStems(statement, true));
-            }
+            // A matching possessive ("wife's") contributes its stored stem.
+            // A different possessive adds an extra word even before "is".
+            if (extra.empty() && (original == fact.stems || statesFact(fact, statement))) return words;
             return {};
         }
         Stems subject;
@@ -2083,7 +2100,8 @@ private:
         }
         if ((text->assistant || (hasQuoted_ && turn.role == "user")) && !parts.empty() && questionMark(parts.back())) {
             text->question = comparedStems(parts.back());
-            if (hasQuoted_ && text->assistant) text->questionWords = contentStems(parts.back(), true);
+            if (hasQuoted_ && text->assistant && !thirdParty(parts.back()))
+                text->questionWords = contentStems(parts.back(), true);
         }
         if (texts_.size() >= 512) texts_.clear();
         texts_[turn.id] = text;
@@ -2360,7 +2378,7 @@ std::set<std::string> contentStems(const std::string& text, bool wholeWords) {
     const auto alnum = [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     };
-    std::string low = text;
+    std::string low = wholeWords && !allAscii(text) ? straightApostrophes(text) : text;
     low = gaia::detail::lowerAscii(std::move(low));
     std::set<std::string> stems;
     const auto add = [&](const std::string& w) {
