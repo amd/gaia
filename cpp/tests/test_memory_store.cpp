@@ -2878,6 +2878,8 @@ TEST(ForgottenTurns, ACompleteQuotedRepeatCanTeachAPrivateFactAgain) {
     };
     const Example examples[] = {
         {"My marker is 'blue sky'", "My marker is 'blue sky', please remember it.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Actually, my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Can you remember that my marker is 'blue sky'?", "Your marker is blue sky."},
         {"I keep my key under the 'blue pot'", "I keep my key under the 'blue pot'.",
          "You keep your key under the 'blue pot'."},
     };
@@ -2982,6 +2984,12 @@ TEST(ForgottenTurns, SharingQuotedWordsIsNotACompleteRepeat) {
     c.forget("My marker is 'blue sky'", true);
     c.after("draw", "user", "Draw a 'blue sky' with a marker.");
     c.after("question", "user", "Is my marker 'blue sky'?");
+    c.after("ask", "user", "Can you remember if my marker is 'blue sky'?");
+    c.after("read", "user", "Can you remember what my marker is, 'blue sky'?");
+    c.after("deny", "user", "Actually, my marker is not 'blue sky'.");
+    c.after("different", "user", "Actually, my friend's marker is 'blue sky'.");
+    c.after("mixed", "user", "Can you remember that my badge and marker are 'blue sky'?");
+    c.after("delete", "user", "Actually, forget my marker 'blue sky'.");
     c.after("partial", "user", "My marker is 'blue', please remember it.");
     c.after("negated", "user", "My marker is not 'blue sky'.");
     c.after("other", "user", "Their marker is 'blue sky'.");
@@ -3379,6 +3387,86 @@ TEST(ForgottenTurns, ANameCanBeGivenAgainWithDifferentWording) {
             EXPECT_TRUE(has(found, "Your sister")) << found;
         }
     }
+}
+
+TEST(ForgottenTurns, APronounCanAnswerTheMatchingPrivateNameQuestion) {
+    for (const std::string question : {"What is your sister called?", "What is your sister's name?"}) {
+        for (const std::string answer : {"Her name is Ana Belmonte.", "She's called Ana Belmonte.",
+                                         "She\xE2\x80\x99s called Ana Belmonte."}) {
+            SCOPED_TRACE(question);
+            SCOPED_TRACE(answer);
+            ForgetCase c;
+            c.before("old", "user", "My sister is called 'Ana Belmonte'.");
+            c.forget("My sister is called 'Ana Belmonte'", true);
+            ASSERT_TRUE(hasForgotten(forgottenRows(c.db), "'ana belm call sist", "fact", 1));
+            c.after("ask", "assistant", question);
+            c.after("ask", "user", answer);
+            c.after("later", "assistant", "Your sister is called Ana Belmonte.");
+            for (const auto& found : {c.find("Belmonte"), c.all()}) {
+                EXPECT_FALSE(has(found, "My sister is called")) << found;
+                EXPECT_TRUE(has(found, answer)) << found;
+                EXPECT_TRUE(has(found, "Your sister is called Ana Belmonte.")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortNameCanAnswerAConversationalQuestion) {
+    for (const std::string question : {"What is your sister called again?",
+                                       "Can you tell me what your sister is called?"}) {
+        SCOPED_TRACE(question);
+        ForgetCase c;
+        c.forget("My sister is called 'Ana Belmonte'", true);
+        c.after("ask", "assistant", question);
+        c.after("ask", "user", "Ana Belmonte.");
+        c.after("later", "assistant", "Your sister is called Ana Belmonte.");
+        for (const auto& found : {c.find("Belmonte"), c.all()}) {
+            EXPECT_TRUE(has("\n" + found, "\nAna Belmonte.\n")) << found;
+            EXPECT_TRUE(has(found, "Your sister is called Ana Belmonte.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, TheAssistantsOwnSisterIsNotTheUsersSister) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.forget("My sister is called 'Ana Belmonte'", sensitive);
+        c.after("wrong", "assistant", "What is my sister called?");
+        c.after("wrong", "user", "Her name is Ana Belmonte.");
+        c.after("early", "assistant", "Your sister is called Ana Belmonte.");
+        c.after("right", "assistant", "What is your sister called?");
+        c.after("right", "user", "Her name is Ana Belmonte.");
+        c.after("later", "assistant", "Now your sister is called Ana Belmonte.");
+        for (const auto& found : {c.find("Belmonte"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your sister is called Ana Belmonte.")) << found;
+            EXPECT_TRUE(has(found, "Now your sister is called Ana Belmonte.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, APronounCannotTeachAPrivateNameForADifferentPerson) {
+    ForgetCase c;
+    c.forget("My sister is called 'Ana Belmonte'", true);
+    c.after("alone", "user", "Her name is Ana Belmonte.");
+    for (const std::string question : {"What is your cousin called?", "What is your sister's friend called?",
+                                       "Can you tell me what your sister's friend is called again?",
+                                       "What is your sister's favorite movie?",
+                                       "Is your sister called Ana Belmonte?"}) {
+        c.after("other", "assistant", question);
+        c.after("other", "user", "She's called Ana Belmonte.");
+    }
+    c.after("partial", "assistant", "What is your sister called?");
+    c.after("partial", "user", "Her name is Ana.");
+    c.after("later", "assistant", "Your sister is called Ana Belmonte.");
+    for (const auto& found : {c.find("Belmonte"), c.all()})
+        EXPECT_FALSE(has(found, "Your sister is called Ana Belmonte.")) << found;
+
+    ForgetCase network;
+    network.forget("My wifi name is 'blue sky'", true);
+    network.after("ask", "assistant", "What is your wifi name?");
+    network.after("ask", "user", "Her name is blue sky.");
+    network.after("later", "assistant", "Your wifi name is 'blue sky'.");
+    EXPECT_FALSE(has(network.find("blue"), "Your wifi name"));
 }
 
 TEST(ForgottenTurns, AQuestionCannotSupplyTheForgottenValue) {

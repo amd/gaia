@@ -1513,18 +1513,20 @@ constexpr const char* kPlainWords = R"(
     thing something anything everything nothing someone anyone everyone person
     people way kind sort part new old good bad big small little long short own
     same other another different current main sure able because out off down
-    near between through within myself mine yes
+    near between through within myself mine yes dog cat pet
+)";
+constexpr const char* kPeople = R"(
     mother mom mum father dad parent sister brother sibling wife husband spouse
     partner girlfriend boyfriend fiance fiancee son daughter child children kid
     baby grandmother grandma grandfather grandpa aunt uncle cousin niece nephew
-    friend roommate neighbor neighbour boss manager coworker colleague dog cat
-    pet
+    friend roommate neighbor neighbour boss manager coworker colleague
 )";
 
 // Whether a stem says nothing on its own: a common word, a short number or a year.
 bool plainStem(const std::string& stem) {
     static const std::set<std::string> plain = [] {
         std::set<std::string> words = contentStems(kPlainWords);
+        words.merge(contentStems(kPeople));
         words.insert("like");
         return words;
     }();
@@ -1655,6 +1657,22 @@ private:
         return found;
     }
 
+    static bool personWord(const std::string& word) {
+        static const Stems people = contentStems(kPeople, true);
+        return people.count(word) != 0;
+    }
+
+    // "Your sister's name" and "your sister is called" identify the same
+    // person. Keep the words of the name itself for the exact comparison.
+    static std::string namingWord(const std::string& word) {
+        if (word == "name" || word == "called" || word == "named") return {};
+        if (detail::endsWith(word, "'s")) {
+            const auto person = word.substr(0, word.size() - 2);
+            if (personWord(person)) return person;
+        }
+        return word;
+    }
+
     // "'gre" can stand for both "green" and "grey". Only the actual words in a
     // later teaching can release an answer. These never go into the database.
     static Stems matchingWords(const Fact& fact, const Stems& words) {
@@ -1664,7 +1682,9 @@ private:
             if (first == std::string::npos) continue;
             const auto word = raw.substr(first, raw.find_last_not_of('\'') - first + 1);
             const auto stem = word.find_first_of("0123456789+#") == std::string::npos ? word.substr(0, 4) : word;
-            if (!matchingTerms(fact, {stem}).empty()) found.insert(word);
+            if (matchingTerms(fact, {stem}).empty()) continue;
+            const auto key = fact.core.size() != fact.stems.size() ? namingWord(word) : word;
+            if (!key.empty()) found.insert(key);
         }
         return found;
     }
@@ -1924,8 +1944,13 @@ private:
             // subject of "the locker code". Don't mistake "what's" for an owner.
             static const Stems contractions = {"what's", "who's", "where's", "when's", "why's", "how's"};
             for (const auto& word : asked->questionWords) {
-                if ((detail::endsWith(word, "'s") || detail::endsWith(word, "s'")) &&
-                    !contractions.count(word) && !exactSubject->count(word)) return false;
+                if (contractions.count(word)) continue;
+                if (fact.core.size() != fact.stems.size()) {
+                    // "Your sister's friend" is a different person from "your sister".
+                    const auto key = namingWord(word);
+                    if (!key.empty() && !exactSubject->count(key)) return false;
+                } else if ((detail::endsWith(word, "'s") || detail::endsWith(word, "s'")) &&
+                           !exactSubject->count(word)) return false;
             }
         }
         given = fact.stems;
@@ -1939,25 +1964,51 @@ private:
         return std::regex_search(subject, other);
     }
 
+    static std::string assistantQuestion(const std::string& question) {
+        // In an assistant turn "my sister" isn't the user's sister. Check
+        // before tokenization drops "my". "Tell me" doesn't specify an owner.
+        static const std::regex mine(R"(\b(?:my|mine)\b)", std::regex::icase);
+        if (std::regex_search(question, mine)) return {};
+        // Strip only conversational framing, keeping a qualifier like
+        // "friend" in "Can you tell me what your sister's friend is called?".
+        static const std::regex framing(
+            R"(^\s*(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?(?:tell|remind)\s+me\s+(?:again\s+)?)"
+            R"(|\bagain\s*\?\s*$)", std::regex::icase);
+        return std::regex_replace(question, framing, "");
+    }
+
     // Keep the originally quoted stems: unquoting 'the sky' drops "the" as a stop word.
     Stems quotedTeaching(const Fact& fact, const ConversationTurn& turn, const std::string& sentence) {
         if (negatedText(sentence)) return {};
         // Compare the statement itself, even when the request to remember it
         // comes before a fact with no linking verb ("I keep my key under ...").
-        static const std::regex remember(R"(^\s*(?:please\s+)?remember\s+(?:that\s+)?)", std::regex::icase);
+        static const std::regex lead(
+            R"(^\s*(?:actually\s*,\s*|((?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?remember\s+that\s+))"
+            R"(|(?:please\s+)?remember\s+))", std::regex::icase);
         std::smatch prefix;
-        auto statement = std::regex_search(sentence, prefix, remember) ? prefix.suffix().str() : sentence;
+        auto statement = std::regex_search(sentence, prefix, lead) ? prefix.suffix().str() : sentence;
         const auto quote = statement.find(" '");
         const auto end = statement.rfind('\'');
         if (quote != std::string::npos && end > quote + 1 && MemoryStore::asksToStore(statement.substr(end + 1)))
             statement.resize(end + 1);
+        // "Can you remember that ..." supplies a fact. "Can you remember if ..." asks for it.
+        if (questionMark(statement) && !prefix[1].matched) return {};
         const auto original = comparedStems(statement, true);
         Stems extra;
         auto given = matchingTerms(fact, original, &extra);
         if (given.empty()) return {};
         static const std::regex addressed(R"(\b(?:your|yours)\b)", std::regex::icase);
         const auto beforeValue = statement.substr(0, quote);
-        if (thirdParty(beforeValue) || std::regex_search(beforeValue, addressed)) return {};
+        if (std::regex_search(beforeValue, addressed)) return {};
+        const bool pronoun = thirdParty(beforeValue);
+        if (pronoun) {
+            // Only a partial name answer can borrow a subject from the preceding question.
+            static const std::regex nameAnswer(
+                R"(^\s*(?:(?:her|his)\s+name\s+is|(?:she|he)(?:'s|\s+is)\s+(?:called|named))\s+)",
+                std::regex::icase);
+            if (given.size() == fact.stems.size() || fact.core.size() == fact.stems.size() ||
+                !std::regex_search(straightApostrophes(statement), nameAnswer)) return {};
+        }
         auto words = matchingWords(fact, contentStems(statement, true));
         if (given.size() == fact.stems.size()) {
             // A matching possessive ("wife's") contributes its stored stem.
@@ -1967,6 +2018,7 @@ private:
         }
         Stems subject;
         if (!answered(fact, turn, joined(given, extra), given, &subject)) return {};
+        if (pronoun && std::none_of(subject.begin(), subject.end(), personWord)) return {};
         return joined(words, subject);
     }
 
@@ -2099,9 +2151,10 @@ private:
             }
         }
         if ((text->assistant || (hasQuoted_ && turn.role == "user")) && !parts.empty() && questionMark(parts.back())) {
-            text->question = comparedStems(parts.back());
-            if (hasQuoted_ && text->assistant && !thirdParty(parts.back()))
-                text->questionWords = contentStems(parts.back(), true);
+            const auto question = text->assistant ? assistantQuestion(parts.back()) : parts.back();
+            text->question = comparedStems(question);
+            if (hasQuoted_ && text->assistant && !thirdParty(question))
+                text->questionWords = contentStems(question, true);
         }
         if (texts_.size() >= 512) texts_.clear();
         texts_[turn.id] = text;
