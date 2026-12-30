@@ -8059,6 +8059,61 @@ TEST(GaiaAgentTest, OtherFilesRuleDistinguishesStopControlsAndRequestsToStopEdit
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleSeparatesRuntimeBehaviorFromCancelledFileOperations) {
+    for (const auto* request : {
+             "Stop the agent from crashing in src/a.py.",
+             "Stop the agent from retrying forever in src/a.py.",
+             "Stop the user agent from leaking in src/a.py.",
+             "Stop GAIA from crashing on launch in src/a.py.",
+             "Stop the form from accepting blank emails in src/a.py.",
+             "Stop the app from accepting duplicates in src/a.py.",
+             "Stop the process from accepting invalid input in src/a.py.",
+             "Stop the app from deleting files in src/a.py.",
+             "Stop the app from writing files in src/a.py.",
+             "Stop the app from creating files in src/a.py.",
+             "Stop the app from saving the user's password in src/a.py.",
+             "Stop the update checker from running twice in src/a.py.",
+             "Stop the change handler from firing twice in src/a.py.",
+             "Prevent the app from crashing when offline in src/a.py.",
+             "Prevent the app from crashing in src/a.py when offline.",
+             "Fix the app crashing when offline in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Stop the agent from editing src/a.py.",
+             "Stop the agent from leaking the contents of src/a.py.",
+             "Stop the form from accepting src/a.py.",
+             "Stop the agent from retrying forever with src/a.py.",
+             "Stop yourself from applying the diff in src/a.py.",
+             "Stop yourself from sorting the imports in src/a.py.",
+             "Stop the agent from applying the diff in src/a.py.",
+             "Stop GAIA from rewriting src/a.py.",
+             "Stop the assistant from updating the parser in src/a.py.",
+             "Stop the app from deleting src/a.py.",
+             "Stop the agent from saving files in src/a.py.",
+             "Stop the agent from writing to src/a.py.",
+             "Stop the agent from making changes in src/a.py.",
+             "Stop the script from editing files in src/a.py.",
+             "Stop the script from editing the user's files in src/a.py.",
+             "Stop the app from writing files to src/a.py.",
+             "Stop the app from writing files in src/cache/.",
+             "Stop the app from deleting files in src/a.py only if the tests pass.",
+             "Stop the agent from crashing in src/a.py once the patch is ready.",
+             "Stop the form from accepting the proposed changes in src/a.py.",
+             "Stop the form from accepting blank emails with my approval in src/a.py.",
+             "Stop the form from accepting blank emails in src/a.py only after I approve.",
+             "Stop the changes to the update checker from running twice in src/a.py.",
+             "Prevent changes to src/a.py until I approve.",
+             "Prevent the app from crashing in src/a.py when I approve.",
+             "Prevent the app from crashing when I approve in src/a.py.",
+             "Prevent the app from crashing when offline in src/a.py with my approval.",
+             "Hold off on fixing the crash when offline in src/a.py.",
+             "Fix the app crashing only when offline in src/a.py.",
+             "Update the app when offline in src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleChecksWhosePermissionIsNeeded) {
     for (const auto* request : {
              "Fix the crash in src/a.py when you grant permission.",
