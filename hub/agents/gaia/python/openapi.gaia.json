@@ -120,6 +120,11 @@
             "title": "Reasoning Effort",
             "type": "boolean"
           },
+          "sampling": {
+            "default": false,
+            "title": "Sampling",
+            "type": "boolean"
+          },
           "scripted_declines": {
             "default": false,
             "title": "Scripted Declines",
@@ -170,6 +175,48 @@
           "end_session"
         ],
         "title": "Capabilities",
+        "type": "object"
+      },
+      "ChatSampling": {
+        "additionalProperties": false,
+        "description": "Per-turn overrides. Omit individual fields to retain model defaults.",
+        "properties": {
+          "enable_thinking": {
+            "description": "Local Lemonade models only. Replaces the launch or saved effort.",
+            "title": "Enable Thinking",
+            "type": "boolean"
+          },
+          "min_p": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min P",
+            "type": "number"
+          },
+          "repeat_penalty": {
+            "minimum": 0.0,
+            "title": "Repeat Penalty",
+            "type": "number"
+          },
+          "temperature": {
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Temperature",
+            "type": "number"
+          },
+          "top_k": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Top K",
+            "type": "integer"
+          },
+          "top_p": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Top P",
+            "type": "number"
+          }
+        },
+        "title": "ChatSampling",
         "type": "object"
       },
       "EventReceipt": {
@@ -632,6 +679,22 @@
       },
       "QueryRequest": {
         "additionalProperties": false,
+        "not": {
+          "properties": {
+            "reasoning_effort": {
+              "type": "string"
+            },
+            "sampling": {
+              "required": [
+                "enable_thinking"
+              ]
+            }
+          },
+          "required": [
+            "sampling",
+            "reasoning_effort"
+          ]
+        },
         "properties": {
           "allowed_paths": {
             "anyOf": [
@@ -871,6 +934,10 @@
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
             "title": "Run Id",
             "type": "string"
+          },
+          "sampling": {
+            "$ref": "#/components/schemas/ChatSampling",
+            "description": "Requires capabilities.sampling. A thinking switch cannot accompany a reasoning_effort string."
           },
           "scripted_declines": {
             "anyOf": [

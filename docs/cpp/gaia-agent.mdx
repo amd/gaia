@@ -114,18 +114,33 @@ by default. You cannot combine multiple attempts with `--time-limit`. See
 [moving existing workflows](/reference/harnesses#moving-existing-workflows)
 for more examples.
 
+## Local chat settings
+
+Local runs use the thinking and sampling choices saved for that model in
+**Settings → Models** or with `/sampling` in the terminal UI. Omit a flag to
+keep the saved choice. To override it for one invocation, for example:
+
+```bash
+gaiacpp -p "Suggest three names for a weather station" --thinking off --temperature 0.7 --top-p 0.9 --top-k 20 --min-p 0.05 --repeat-penalty 1.1
+```
+
+Use `--thinking on`, `--thinking off` or `--thinking auto` for the template
+switch. For models with native levels, use `--effort LEVEL` instead. Flags
+do not change saved settings. **Reset to defaults** in the Agent UI or
+`/sampling reset` clears thinking and sampling for the selected model.
+
 ## Choosing the model endpoint
 
 `gaiacpp` talks to any OpenAI-compatible endpoint. Settings apply in this order, each overriding the one before:
 
-1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window (65536 for a local model GAIA loads with at least that, such as Qwen4 or Gemma 4 E4B; [the size chosen in GAIA](#context-size-chosen-in-gaia) replaces both), a reply limit sized from it (8192 tokens at a 32768-token window; see [A reply cut off at its limit](#what-the-agent-loop-handles)), a 1000-step limit, and the sampling the model's card publishes (temperature 0.2 for a model GAIA has no card for). A `temperature` in the settings file or `--temperature` replaces the card's sampling with that temperature alone
+1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window (65536 for a local model GAIA loads with at least that, such as Qwen4 or Gemma 4 E4B; [the size chosen in GAIA](#context-size-chosen-in-gaia) replaces both), a reply limit sized from it (8192 tokens at a 32768-token window; see [A reply cut off at its limit](#what-the-agent-loop-handles)), a 1000-step limit, and the sampling the model's card publishes (temperature 0.2 for a model GAIA has no card for). Local chat overrides replace only the sampling fields you choose.
 2. The settings file: `--config FILE`, else `$GAIACPP_CONFIG`, else `$XDG_CONFIG_HOME/gaiacpp/config.json` or `~/.config/gaiacpp/config.json` (`%APPDATA%\gaiacpp\config.json` on Windows) when it exists
 3. Environment: `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS`, `GAIA_REASONING_EFFORT`, `GAIA_FEATURE_TIER`, `GAIA_MAX_HELPERS`. `GAIA_AGENT_MAX_STEPS` also sets the step limit. When both are set, `GAIA_MAX_STEPS` wins
-4. Flags: `--base-url`, `-m/--model`, `--provider`, `--api-key-env`, `--api-key-header`, `--ctx-size`, `--max-tokens`, `--max-steps`, `--max-turn-seconds`, `--max-turn-tokens`, `--temperature`, `--effort`, `--native-tools`, `--feature-tier`, `--max-helpers`
+4. Flags: `--base-url`, `-m/--model`, `--provider`, `--api-key-env`, `--api-key-header`, `--ctx-size`, `--max-tokens`, `--max-steps`, `--max-turn-seconds`, `--max-turn-tokens`, `--temperature`, `--top-p`, `--top-k`, `--min-p`, `--repeat-penalty`, `--thinking`, `--effort`, `--native-tools`, `--feature-tier`, `--max-helpers`
 
 Older setups can still use `GAIA_CPP_BASE_URL` and `GAIA_CPP_CTX_SIZE`. Move them to `GAIA_BASE_URL` and `GAIA_CONTEXT_SIZE`. Each current name takes precedence over its older name. The flags `--base-url` and `--ctx-size` take precedence over both. The descriptions below use the current names and include each older name when its replacement is unset.
 
-`--effort LEVEL` (settings file `reasoningEffort`, environment `GAIA_REASONING_EFFORT`) sends `reasoning_effort` with every request the agent makes, including a helper's and the closing answer's (not an image description, which goes to the vision model): any one-word level the model takes. The levels differ by model (Qwen4 takes `low`, `high` and `xhigh`, not `medium`), and a level the model refuses ends the run with a message listing the ones it takes. Unset, nothing is sent and the server picks. Behind the daemon, a `/query` request's `reasoning_effort` sets the level for that turn. When neither the request nor the launch specifies a level, models with a thinking level selector under **Settings → Models → Agent** use their saved choice (`thinking_levels` in `~/.gaia/config.json`). Qwen4 has this selector. For [gpt-oss](/guides/ai-providers#gpt-oss-20b-and-120b), use the launch option or environment variable. A saved level the model no longer takes stops the turn with a message asking you to choose another. With none of these, a hosted model is sent GAIA's [`cloud_reasoning_effort`](/guides/llm-gateway#reasoning) (`low`, `medium` or `high`; `off` sends nothing). One that refuses it is asked again without it, with a warning, and is sent none for the rest of the session.
+`--effort LEVEL` (settings file `reasoningEffort`, environment `GAIA_REASONING_EFFORT`) sends `reasoning_effort` with every request the agent makes, including a helper's and the closing answer's (not an image description, which goes to the vision model): any one-word level the model takes. Levels vary by model and backend. Use `/sampling levels` in the terminal UI to see what the loaded model reports. For example, the Qwen4 GGUF registry entry lists `low`, `high` and `xhigh`. A different backend may offer other levels. Behind the daemon, a `/query` request's `reasoning_effort` sets the level for that turn. Agent UI and the terminal send saved model settings from `~/.gaia/config.json` (`chat_sampling` and `thinking_levels`). With none of these, a hosted model is sent GAIA's [`cloud_reasoning_effort`](/guides/llm-gateway#reasoning) (`low`, `medium` or `high`; `off` sends nothing). One that refuses it is asked again without it, with a warning, and is sent none for the rest of the session.
 
 To run against a plain OpenAI-compatible endpoint, such as a benchmark's metering proxy, with no request but `POST <base-url>/chat/completions`: name the tool protocol and the reply limit, so nothing asks the server about its models or its window, and switch off the tools that reach anything else:
 

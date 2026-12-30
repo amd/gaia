@@ -79,6 +79,21 @@ bool historyCompactionEnabled();
 /// Machine document search model from embedding_device, defaulting to GPU.
 std::string savedEmbeddingModel();
 
+/// Values specified at launch take precedence over the current model's saved values.
+struct ChatLaunch {
+    json sampling = json::object();
+    std::string effort;
+    bool automaticThinking = false;
+};
+
+/// Parse only Lemonade's allowed fields. Invalid input throws std::invalid_argument.
+ChatSampling parseChatSampling(const json& sampling);
+
+/// Reload this model's per-turn settings, including removal of a previous selection.
+/// Returns whether the configuration changed.
+bool applyChatChoices(AgentConfig& cfg, const ChatLaunch& launch, const std::function<bool()>& hosted,
+                      bool explicitTarget = false);
+
 /// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
 /// Throws when the entry is not a one-word level, naming the file.
 std::string savedThinkingLevel(const std::string& modelId);

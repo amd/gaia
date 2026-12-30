@@ -6071,6 +6071,17 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":3})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":[]})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"model":"other"}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"temperature":2.1}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"temperature":false}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"top_p":1.1}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"top_k":2.5}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"top_k":2147483648}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"min_p":-1}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"repeat_penalty":-1}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"enable_thinking":0}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"enable_thinking":false},"reasoning_effort":"high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":512})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":"65536"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":65536.5})", 422},
@@ -6153,6 +6164,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
+        EXPECT_EQ(v["capabilities"]["sampling"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["document_status"], true) << path;
         EXPECT_EQ(v["capabilities"]["browser_pane_file"], true) << path;
@@ -6408,6 +6420,68 @@ TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChat
     EXPECT_EQ(sent[0]["model"], "cloud-chat-model");
     EXPECT_EQ(sent[1]["model"], "local-reader") << "the picture is read by the model the user chose for images";
     EXPECT_EQ(sent[4]["model"], "cloud-chat-model") << "a turn that names none reads with the chat's own model";
+}
+
+TEST_F(GaiacppSidecar, ChatSamplingOverridesTheSelectedCardForOneTurnOnly) {
+    for (int i = 0; i < 4; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_REASONING_EFFORT", std::string("low")}}));
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-sampling";
+        extra["model"] = "Qwen4-35B-A3B-GGUF";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    const json overrides = {{"temperature", 0}, {"top_p", 0}, {"top_k", 0}, {"min_p", 0.15},
+                            {"repeat_penalty", 1.25}, {"enable_thinking", false}};
+    ASSERT_NO_FATAL_FAILURE(turn("sample-1", {{"sampling", overrides}}));
+    ASSERT_NO_FATAL_FAILURE(turn("sample-2", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("sample-3", {{"sampling", {{"enable_thinking", true}}}}));
+    ASSERT_NO_FATAL_FAILURE(turn("sample-4", {{"reasoning_effort", "none"}, {"sampling", {{"top_k", 7}}}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    for (const char* key : {"temperature", "top_p", "top_k", "min_p", "repeat_penalty"}) {
+        EXPECT_EQ(sent[0].at(key), overrides.at(key)) << key;
+    }
+    EXPECT_EQ(sent[0].at("enable_thinking"), false);
+    EXPECT_FALSE(sent[0].contains("reasoning_effort"));
+    EXPECT_EQ(sent[0].at("chat_template_kwargs").at("enable_thinking"), false);
+    EXPECT_EQ(sent[0].at("presence_penalty"), 1.5) << "the non-thinking card supplies unspecified fields";
+    EXPECT_EQ(sent[1].at("reasoning_effort"), "low");
+    EXPECT_EQ(sent[1].at("temperature"), 1.0);
+    EXPECT_EQ(sent[1].at("top_p"), 0.95);
+    EXPECT_EQ(sent[1].at("top_k"), 20);
+    EXPECT_EQ(sent[1].at("min_p"), 0);
+    EXPECT_EQ(sent[1].at("repeat_penalty"), 1);
+    EXPECT_FALSE(sent[2].contains("reasoning_effort"));
+    EXPECT_EQ(sent[2].at("chat_template_kwargs").at("enable_thinking"), true);
+    EXPECT_EQ(sent[3].at("reasoning_effort"), "none");
+    EXPECT_EQ(sent[3].at("chat_template_kwargs").at("enable_thinking"), false);
+    EXPECT_EQ(sent[3].at("temperature"), 0.7);
+    EXPECT_EQ(sent[3].at("top_k"), 7);
+}
+
+TEST_F(GaiacppSidecar, CustomModelReceivesExplicitThinkingWithoutARegistryEntry) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    json extra = {{"session_id", "chat-custom"}, {"model", "user.Qwen4-35B-A3B-Gufo"},
+                  {"sampling", {{"enable_thinking", true}, {"temperature", 0.37}}}};
+    Turn first(port_, queryBody("custom-1", "hi", extra));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(first.events(), "final")) << first.describe();
+    extra.erase("sampling");
+    Turn second(port_, queryBody("custom-2", "again", extra));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(second.events(), "final")) << second.describe();
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0].at("chat_template_kwargs").at("enable_thinking"), true);
+    EXPECT_EQ(sent[0].at("enable_thinking"), true);
+    EXPECT_EQ(sent[0].at("temperature"), 0.37);
+    EXPECT_FALSE(sent[1].contains("enable_thinking"));
+    EXPECT_FALSE(sent[1].contains("chat_template_kwargs"));
+    EXPECT_EQ(sent[1].at("temperature"), 0.2);
 }
 
 TEST_F(GaiacppSidecar, ATurnsThinkingLevelReachesTheModelAndDoesNotCarryIntoTheNextTurn) {

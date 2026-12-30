@@ -1269,7 +1269,16 @@ export interface ChatCompacted {
     fits: boolean;
 }
 
-/** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
+/** Omitted fields inherit model-card or backend defaults. Zero is an override. */
+export interface SamplingValues {
+    temperature?: number;
+    top_p?: number;
+    top_k?: number;
+    min_p?: number;
+    repeat_penalty?: number;
+}
+
+/** GET/PUT /api/providers/local/thinking — local model settings for the next message. */
 export interface ThinkingChoice {
     model: string;
     display_name: string;
@@ -1277,6 +1286,9 @@ export interface ThinkingChoice {
     /** A saved level the model no longer takes; chat refuses it until it is reset. */
     stale?: string | null;
     options: string[];
+    /** Older servers return only thinking levels. */
+    sampling?: SamplingValues;
+    defaults?: SamplingValues;
 }
 
 /** GET /api/providers/local/status — the sidebar pill's popover. */
