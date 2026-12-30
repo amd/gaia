@@ -7,20 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// The search order is the Agent UI backend's: the named file, GAIA home's bin,
-// beside the terminal UI, PATH, then the agent install directory.
+// The search order is the Agent UI backend's: GAIA home's bin, beside the terminal UI, PATH, then the agent install directory.
 func TestGaiacppSearchOrder(t *testing.T) {
 	f := isolateNative(t)
-	custom := writeProgram(t, t.TempDir(), NativeAgentBinary)
-	t.Setenv(NativePathEnv, custom)
 
 	// Earliest first; each is removed in turn so the next one must win.
 	places := []struct{ name, path string }{
-		{NativePathEnv, custom},
 		{"GAIA home's bin", writeProgram(t, filepath.Join(f.home, ".gaia", "bin"), NativeAgentBinary)},
 		{"beside the terminal UI", writeProgram(t, f.beside, NativeAgentBinary)},
 		{"PATH", writeProgram(t, f.path, NativeAgentBinary)},
@@ -46,12 +43,9 @@ func TestGaiacppSearchOrder(t *testing.T) {
 // The "Looked in" list names the places in the order they are searched.
 func TestGaiacppLookedInListFollowsTheSearchOrder(t *testing.T) {
 	f := isolateNative(t)
-	custom := filepath.Join(t.TempDir(), "my-gaiacpp")
-	t.Setenv(NativePathEnv, custom)
 
 	got := FindNative(true).Looked
 	want := []string{
-		custom + " (" + NativePathEnv + ")",
 		filepath.Join(f.home, ".gaia", "bin"),
 		f.beside,
 		"your PATH",
@@ -64,6 +58,53 @@ func TestGaiacppLookedInListFollowsTheSearchOrder(t *testing.T) {
 	for i := range want {
 		if !strings.EqualFold(filepath.Clean(got[i]), filepath.Clean(want[i])) && got[i] != want[i] {
 			t.Errorf("place %d is %q, want %q", i+1, got[i], want[i])
+		}
+	}
+}
+
+func TestNamedGaiacppIsUsedAheadOfEveryOtherCopy(t *testing.T) {
+	f := isolateNative(t)
+	writeProgram(t, filepath.Join(f.home, ".gaia", "bin"), NativeAgentBinary)
+	custom := writeProgram(t, t.TempDir(), NativeAgentBinary)
+	t.Setenv(NativePathEnv, custom)
+
+	for _, inRepo := range []bool{false, true} {
+		if l := FindNative(inRepo); !samePath(t, l.Path, custom) {
+			t.Fatalf("FindNative(%v) picked %q, want %q", inRepo, l.Path, custom)
+		}
+	}
+}
+
+// A mistyped path is refused by name, never swapped for an installed copy.
+func TestNamedGaiacppThatCannotRunIsRefused(t *testing.T) {
+	f := isolateNative(t)
+	writeProgram(t, filepath.Join(f.home, ".gaia", "bin"), NativeAgentBinary)
+	writeProgram(t, f.path, NativeAgentBinary)
+	bad := map[string]string{
+		"a missing file": filepath.Join(t.TempDir(), "gaiacpp-typo"),
+		"a folder":       t.TempDir(),
+	}
+	if runtime.GOOS != "windows" {
+		plain := filepath.Join(t.TempDir(), NativeAgentBinary)
+		if err := os.WriteFile(plain, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		bad["a file that is not executable"] = plain
+	}
+	for name, path := range bad {
+		for _, choice := range []string{"", NativeAgentBinary, PythonAgentChoice} {
+			t.Run(name+"/"+choice, func(t *testing.T) {
+				t.Setenv(NativePathEnv, path)
+				err := selectAgent(NewCatalog(), choice)
+				if !errors.Is(err, ErrNoExecutable) || !strings.Contains(err.Error(), NativePathEnv+" names "+path) {
+					t.Fatalf("want an error naming %s, got %v", path, err)
+				}
+				// The recovery screens offer a download for this type; it would not be used.
+				var missing *MissingProgramError
+				if errors.As(err, &missing) {
+					t.Error("a bad override is reported as a gaiacpp to download")
+				}
+			})
 		}
 	}
 }

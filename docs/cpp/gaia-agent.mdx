@@ -678,7 +678,7 @@ A no to an approval card is remembered, in the Agent UI, the terminal UI and the
 Use `gaia agent-program download` to install the engine where a release build is available. For a source build, set `GAIA_GAIACPP_PATH` to the compiled executable.
 The desktop app offers **Download** or **Update** under **Settings → Models → Agent** when a matching release is available. A failed verification stops the launch.
 
-The daemon starts the binary named by `GAIA_GAIACPP_PATH` when set. Otherwise it checks the checkout's build directories and installed locations. A missing or invalid executable stops launch.
+The daemon starts only the binary named by `GAIA_GAIACPP_PATH` when set. When it is unset it checks the checkout's build directories and installed locations. A missing or invalid executable stops launch.
 
 ## Running as the agent of the GAIA terminal UI
 

@@ -43,6 +43,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **A mistyped `GAIA_GAIACPP_PATH` is an error.** `gaia run`, `gaia fetch` and
+  `gaia serve` ignored it and used or downloaded another copy of the engine. They now
+  stop with a `BinaryNotFoundError` that names the path.
 - **A forgotten memory no longer comes back from an earlier chat.** `gaiacpp`'s
   `search_past_conversations` returned the old messages that stated it. It now leaves
   them out, along with replies that repeat it or only its value ("Saved: B7K2X9"),
