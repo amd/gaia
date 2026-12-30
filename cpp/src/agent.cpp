@@ -1791,6 +1791,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         };
         lemonade_.setMaxToolCallsPerReply(nativeTools ? kMaxStreamedToolCallsPerReply : 0);
         StreamSummary toolSummary;
+        bool invalidToolList = false;
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
@@ -1806,10 +1807,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 },
                 streamedToolCalls,
                 timeoutSec,
-                silenceSec
+                silenceSec,
+                invalidToolList
             );
-            if (nativeTools && !streamedToolCalls.empty()) {
+            if (nativeTools && (invalidToolList || !streamedToolCalls.empty())) {
                 toolSummary = summarizeStream(rawResponse, replyTrace_.reasoningTokens);
+                if (invalidToolList) {
+                    throw InvalidToolBatch(toolSummary.usage,
+                        "Expected a list of objects in 'tool_calls'. No calls from this reply ran.");
+                }
                 validateToolBatch(streamedToolCalls, toolSummary.usage);
             }
         } catch (const std::exception& e) {

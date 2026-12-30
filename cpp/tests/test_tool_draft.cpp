@@ -400,6 +400,38 @@ TEST_F(FileWriteDraft, ADamagedBatchDoesNotRepeatAShownDraftOrWriteTheFile) {
     }
 }
 
+TEST_F(FileWriteDraft, AnInvalidLaterListRejectsTheDraftAndCountsTheWholeReply) {
+    const auto path = work_ / "plan.md";
+    const auto args = json{{"path", path.u8string()}, {"content", "Visible draft"}}.dump();
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    auto stream = sse({callStart("file_write", args), json{{"tool_calls", json::array({nullptr})}}});
+    stream.insert(stream.find("data: [DONE]"),
+                  "data: {\"usage\":{\"prompt_tokens\":23,\"completion_tokens\":7}}\n\n");
+    mock.pushSseStream(stream);
+    auto cfg = streamingCfg(mock);
+    cfg.llmRetries = 0;
+    std::vector<Emitted> drafts;
+    std::vector<json> rejected;
+    WritingAgent agent(cfg);
+    agent.setOutputHandler(std::make_unique<DraftConsole>(drafts));
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("batch_rejected", false)) rejected.push_back(step);
+    });
+    agent.initForTest();
+    const auto r = agent.processQuery("write the plan");
+    EXPECT_EQ(r["status"], "error") << r;
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(r["tool_calls"], 0);
+    EXPECT_EQ(r["llm_calls"], 1);
+    EXPECT_EQ(drafts.size(), 1u);
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_NE(r.value("result", "").find("could not save the displayed draft"), std::string::npos);
+    ASSERT_EQ(rejected.size(), 1u);
+    EXPECT_EQ(rejected[0]["input_tokens"], 23);
+    EXPECT_EQ(rejected[0]["output_tokens"], 7);
+}
+
 TEST_F(FileWriteDraft, ARejectedDraftAfterASuccessfulCallStopsBeforeAClosingSummary) {
     const auto path = work_ / "plan.md";
     const auto args = json{{"path", path.u8string()}, {"content", "Visible draft"}}.dump();

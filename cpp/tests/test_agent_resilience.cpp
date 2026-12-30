@@ -7872,16 +7872,25 @@ TEST(AgentOddReply, AnInvalidBatchDoesNotRunAValidPrefix) {
             SCOPED_TRACE(calls.dump());
             SCOPED_TRACE(streaming);
             bench::MockLlmServer mock;
-            const auto cfg = replyCfg(mock, streaming);
+            auto cfg = replyCfg(mock, streaming);
+            cfg.llmRetries = 0;
             pushCalls(mock, streaming, calls);
             pushText(mock, streaming, "Corrected.");
+            std::vector<json> rejected;
             ResilienceAgent agent(cfg);
+            agent.setStepLogger([&](const json& step) {
+                if (step.value("batch_rejected", false)) rejected.push_back(step);
+            });
             agent.initForTest();
             const auto result = agent.processQuery("go");
             EXPECT_TRUE(agent.executed.empty()) << result;
             ASSERT_EQ(mock.requestCount(), 2);
             EXPECT_EQ(result.at("result"), "Corrected.") << result;
-            expectSendableHistory(mock.receivedBodies()[1]);
+            EXPECT_EQ(result["llm_calls"], 2);
+            EXPECT_EQ(rejected.size(), 1u);
+            const auto retry = mock.receivedBodies()[1];
+            expectSendableHistory(retry);
+            EXPECT_NE(retry.find("[Your tool call was not run]"), std::string::npos);
         }
     }
 }

@@ -1291,6 +1291,17 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       StreamCallback onToken,
                                                       std::vector<ToolCall>& outToolCalls,
                                                       int timeoutSec, int silenceSec) {
+    bool invalidToolList = false;
+    auto raw = chatCompletionsStreaming(requestBody, std::move(onToken), outToolCalls, timeoutSec, silenceSec,
+                                        invalidToolList);
+    if (invalidToolList) throw std::runtime_error("The model returned an invalid list of tool calls.");
+    return raw;
+}
+
+std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody, StreamCallback onToken,
+                                                      std::vector<ToolCall>& outToolCalls, int timeoutSec,
+                                                      int silenceSec, bool& invalidToolList) {
+    invalidToolList = false;
     outToolCalls.clear();
     refuseCloudUnderLocalOnly(requestBody);
 
@@ -1414,6 +1425,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                          "so the rest of it never arrived. Check the log of the model server, or of any "
                          "proxy in front of it, then send the message again.");
     }
+    invalidToolList = parser.invalidToolList();
     outToolCalls = parser.toolCalls();
     return rawBytes;
 }

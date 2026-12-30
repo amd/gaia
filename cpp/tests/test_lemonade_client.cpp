@@ -892,6 +892,26 @@ std::string repeated(const std::string& unit, size_t atLeast) {
 
 }  // namespace
 
+TEST(LemonadeClientReplyLimits, AnInvalidListAndATruncatedStreamRemainDistinct) {
+    for (const bool complete : {false, true}) {
+        SCOPED_TRACE(complete);
+        PiecewiseServer server("text/event-stream", [complete](int step) -> std::optional<Piece> {
+            if (step == 0) return Piece{0, "data: {\"choices\":[{\"delta\":{\"tool_calls\":{}}}]}\n\n"};
+            if (step == 1 && complete) return Piece{0, "data: [DONE]\n\n"};
+            return std::nullopt;
+        });
+        LemonadeClient client(server.baseUrl());
+        std::vector<ToolCall> calls(1);
+        const auto out = runFor(server, 10000, [&] {
+            client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, calls, 2);
+        });
+        EXPECT_TRUE(out.ended);
+        EXPECT_TRUE(calls.empty());
+        EXPECT_NE(out.error.find(complete ? "invalid list of tool calls" : "before [DONE]"), std::string::npos)
+            << out.error;
+    }
+}
+
 TEST(LemonadeClientReplyLimits, AStreamOfKeepAlivesAloneEndsAtTheTimeLimit) {
     const std::string burst = repeated(kKeepAlive, 32 * 1024);
     PiecewiseServer server("text/event-stream", [&](int) { return Piece{20, burst}; });

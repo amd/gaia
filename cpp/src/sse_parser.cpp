@@ -116,8 +116,7 @@ void SseParser::processData(const std::string& payload) {
         const auto& delta = choice["delta"];
 
         if (const auto calls = delta.find("tool_calls"); calls != delta.end() && !calls->is_null()) {
-            if (!calls->is_array()) throw UnusableArguments{};
-            if (accumulateToolCalls(*calls)) progress.made = true;
+            if (!invalidToolList_ && accumulateToolCalls(*calls)) progress.made = true;
         }
 
         for (const char* key : {"reasoning_content", "reasoning"}) {
@@ -164,9 +163,12 @@ void SseParser::finish() {
 }
 
 bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
-    // Validate the entire event before publishing a draft for its first call.
-    for (const auto& entry : deltaToolCalls) {
-        if (!entry.is_object()) throw UnusableArguments{};
+    // A bad list is a model error. The stream can still carry the final
+    // usage or an answer for a client that did not request any tools.
+    if (!deltaToolCalls.is_array() ||
+        std::any_of(deltaToolCalls.begin(), deltaToolCalls.end(), [](const json& c) { return !c.is_object(); })) {
+        invalidToolList_ = true;
+        return false;
     }
     int positional = 0;
     bool grew = false;
@@ -258,6 +260,7 @@ bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
 
 std::vector<ToolCall> SseParser::toolCalls() const {
     std::vector<ToolCall> out;
+    if (invalidToolList_) return out;
     out.reserve(toolCallsByIndex_.size());
     for (const auto& [index, tc] : toolCallsByIndex_) {
         (void)index;

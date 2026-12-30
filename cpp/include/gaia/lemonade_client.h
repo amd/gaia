@@ -381,6 +381,13 @@ public:
                                          int timeoutSec = LEMONADE_REQUEST_TIMEOUT,
                                          int silenceSec = 0);
 
+    /// For callers that handle rejected model replies separately from connection errors.
+    /// On a complete reply with an invalid tool list, returns the raw response (including
+    /// usage), sets invalidToolList and leaves outToolCalls empty. Truncation still throws.
+    std::string chatCompletionsStreaming(const json& requestBody, StreamCallback onToken,
+                                         std::vector<ToolCall>& outToolCalls, int timeoutSec,
+                                         int silenceSec, bool& invalidToolList);
+
     // ---- Configuration ----
 
     const std::string& baseUrl() const { return baseUrl_; }

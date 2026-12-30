@@ -143,7 +143,11 @@ public:
     std::vector<ToolCall> toolCalls() const;
 
     /// Return true if any tool_calls delta has been seen.
-    bool hasToolCalls() const { return !toolCallsByIndex_.empty(); }
+    bool hasToolCalls() const { return invalidToolList_ || !toolCallsByIndex_.empty(); }
+
+    /// A complete JSON event can contain a broken list of calls. Keep reading
+    /// the text and usage but withhold every call, including any earlier ones.
+    bool invalidToolList() const { return invalidToolList_; }
 
     /// Number of distinct tool calls begun so far, complete or not.
     size_t toolCallCount() const { return toolCallsByIndex_.size(); }
@@ -199,6 +203,7 @@ private:
     bool          hasTokens_ = false;
     bool          hasReasoning_ = false;
     bool          stopOnMalformed_ = false;
+    bool          invalidToolList_ = false;
     json          errorEvent_;
     size_t        malformedEvents_ = 0;
     std::string   firstMalformed_;

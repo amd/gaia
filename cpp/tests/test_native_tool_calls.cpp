@@ -1948,6 +1948,32 @@ TEST(NativeToolCallsTest, NeverPolicyIgnoresVolunteeredToolCalls) {
     }
 }
 
+TEST(NativeToolCallsTest, NeverPolicyKeepsTextAlongsideAnInvalidToolList) {
+    for (const bool streaming : {false, true}) {
+        SCOPED_TRACE(streaming);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(streaming);
+        const std::string text = R"({"thought":"t","goal":"g","answer":"prose wins"})";
+        if (streaming) {
+            const json fields = {{"content", text}, {"tool_calls", json::object()}};
+            const json event = {{"choices", json::array({{{"delta", fields}, {"finish_reason", "stop"}}})}};
+            mock.pushSseStream("data: " + event.dump() + "\n\ndata: [DONE]\n\n");
+        } else {
+            mock.pushResponse(toolCallsResponse("{}", json(text).dump()));
+        }
+        auto cfg = makeCfg(mock.baseUrl(), kNonToolCallingModel);
+        cfg.nativeToolCalls = NativeToolCalls::Never;
+        cfg.streaming = streaming;
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("hi", 2)["result"], "prose wins");
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_TRUE(agent.executed.empty());
+        for (const auto& m : agent.history()) EXPECT_TRUE(m.toolCalls.empty());
+    }
+}
+
 TEST(NativeToolCallsTest, NeverPolicySurvivesMalformedVolunteeredToolCalls) {
     // A malformed tool_calls field must not kill a turn whose `content` is a
     // perfectly good prompt-JSON answer.

@@ -38,6 +38,31 @@ TEST(SseParserTest, TheHighestReportedUsageSurvivesABrokenStream) {
     EXPECT_EQ(usage.peakContextTokens, 11);
 }
 
+TEST(SseParserTest, AnInvalidListRejectsAllCallsButKeepsLaterUsage) {
+    std::string text;
+    int previews = 0;
+    SseParser parser([&](const std::string& s) { text += s; });
+    parser.setStopOnMalformed(true);
+    parser.setToolCallCallback([&](const ToolCall&) { ++previews; });
+    const std::string call = R"({"index":0,"function":{"name":"echo","arguments":"{}"}})";
+    const auto send = [&](const std::string& list) {
+        return feedString(parser, "data: {\"choices\":[{\"delta\":{\"tool_calls\":" + list + "}}]}\n\n");
+    };
+    ASSERT_TRUE(send("[" + call + ",null]"));
+    ASSERT_TRUE(send("[" + call + "]"));
+    ASSERT_TRUE(feedString(parser, "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\n"));
+    ASSERT_TRUE(feedString(parser, "data: {\"usage\":{\"prompt_tokens\":23,\"completion_tokens\":7}}\n\n"));
+    EXPECT_FALSE(feedString(parser, "data: [DONE]\n\n"));
+    EXPECT_TRUE(parser.done());
+    EXPECT_TRUE(parser.invalidToolList());
+    EXPECT_TRUE(parser.hasToolCalls());
+    EXPECT_TRUE(parser.toolCalls().empty());
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+    EXPECT_EQ(previews, 0);
+    EXPECT_EQ(text, "Done");
+    EXPECT_EQ(parser.reportedUsage().totalTokens, 30);
+}
+
 TEST(SseParserTest, SingleEvent) {
     std::vector<std::string> tokens;
     SseParser parser([&](const std::string& tok) { tokens.push_back(tok); });
