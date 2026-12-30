@@ -59,6 +59,16 @@ bool isEntry(const fs::path& path) {
     return ext == ".html" || ext == ".htm";
 }
 
+// Match the project's output tree, including static exports and nested
+// targets like dist/<project>/browser. An unrelated example is not a build.
+bool builtEntry(const fs::path& entry, const fs::path& reviewed) {
+    if (entry.empty() || entry.filename() != reviewed.filename()) return false;
+    const auto rel = reviewed.lexically_relative(entry.parent_path());
+    if (rel.empty() || !rel.has_parent_path()) return false;
+    const auto dir = *rel.begin();
+    return dir == "dist" || dir == "build" || dir == "out";
+}
+
 bool startsWithVerdict(const std::string& text, const std::string& word) {
     return text.compare(0, word.size(), word) == 0 &&
            (text.size() == word.size() || !std::isalnum(static_cast<unsigned char>(text[word.size()])));
@@ -100,7 +110,29 @@ bool correctsFragment(const json& failed, const std::string& fragment, const std
                stringField(view, "observed_change").find("\n" + full + "\n") != std::string::npos;
     });
 }
+// An app can work "without a browser extension" or "never open links in a
+// new tab". Match a restriction on running the app, not those requirements.
+bool previewForbidden(const std::string& request) {
+    static const auto skip = detail::longTextRegex(
+        R"(\b(?:source|code|analysis|explanation|plan) only\b|)"
+        R"(\b(?:don'?t|do not|never|without|no)\s+(?:(?:actually|a|any|the|ever|also)\s+){0,2})"
+        R"((?:screenshots?|visual checks?|verify_app|preview(?:ing)?|)"
+        R"((?:us(?:e|ing) (?:a |the )?)?browser(?=\s*(?:$|[.?!,;:]|automation\b|preview\b|tests?\b|please\b))|)"
+        R"((?:run(?:ning)?|test(?:ing)?|execut(?:e|ing)|open(?:ing)?|launch(?:ing)?|render(?:ing)?))"
+        R"((?=\s*(?:$|[.?!,;:]|(?:it|this|that|anything|yet|please|verify_app)\b|)"
+        R"((?:locally|here|now|in (?:a |the |my )?(?:web )?browser|on (?:this |my |the )?(?:machine|computer|device))\b|)"
+        R"((?:(?:a|the|any|my) )?(?:(?:web|built|generated) )?)"
+        R"((?:app|application|page|site|html|project|preview|browser|code|commands?|)"
+        R"((?:["'`][^"'`\r\n]{1,240}|[^\s"'`]{1,240})\.html?)\b)))\b)",
+        std::regex::icase);
+    return std::regex_search(request, skip);
+}
 }  // namespace
+
+bool GaiaAgent::previewDeclined() const {
+    const auto request = appBrief(turnRequest());
+    return previewForbidden(request) || asksForNoAction(request);
+}
 
 bool GaiaAgent::canPreviewApp() const {
     return canReachTool("verify_app") && featureAvailable("analyze_image") && featureAvailable("file_read") &&
@@ -108,7 +140,7 @@ bool GaiaAgent::canPreviewApp() const {
 }
 
 std::string GaiaAgent::appGuidance() const {
-    if (!appBuildRequested()) return {};
+    if (!appBuildRequested() || previewForbidden(appBrief(turnRequest()))) return {};
     std::string note =
         "\nOnly when asked to build or change an app, decide what a user should be able to do and what must "
         "be accurate. Check the plan for missing essentials. For real subjects use trusted data and assets "
@@ -164,8 +196,7 @@ void GaiaAgent::registerPreviewTool(const std::string& python,
     tool.callback = [this, python, critique](const json& args) -> json {
         const auto error = [](const std::string& why) { return json{{"status", "error"}, {"error", why}}; };
         try {
-            const auto request = appBrief(turnRequest());
-            if (previewForbidden(request) || asksForNoAction(request))
+            if (previewDeclined())
                 return error("This request rules out running the preview.");
             if (!canPreviewApp()) return error("App previews need file, command and image access.");
             const auto supplied = paths::expandUser(args.at("path").get<std::string>());
@@ -458,6 +489,7 @@ GaiaAgent::AppReview GaiaAgent::appReview() const {
     size_t change = 0, checked = 0;
     bool interactive = false;
     std::map<fs::path, size_t> confirmedAt;
+    std::map<fs::path, size_t> writtenAt, passedAt;
     fs::path lastEntry, reviewedEntry, source;
     size_t lastSource = 0, lastHtml = 0;
     std::chrono::nanoseconds bundleAdvance{};
@@ -474,6 +506,8 @@ GaiaAgent::AppReview GaiaAgent::appReview() const {
             reviewedEntry = previewPath(workingFolder(), call.args);
             const auto evidence = parseBoundedJsonOrDiscarded(call.output);
             verdict = call.ok() ? stringField(evidence, "verdict") : "unverified";
+            if (verdict == "pass") passedAt[reviewedEntry] = checked;
+            else passedAt.erase(reviewedEntry);
             bundleAdvance = {};
             // Reusing an HTML loader is fine when *both* views loaded fresh code.
             const auto views = evidence.find("views");
@@ -494,6 +528,7 @@ GaiaAgent::AppReview GaiaAgent::appReview() const {
         if (isEntry(path)) {
             lastEntry = absolute(path.u8string());
             lastHtml = i + 1;
+            writtenAt[lastEntry] = lastHtml;
             const auto body = detail::lowerAscii(stringField(call.args, call.name == "file_write" ? "content" : "new_string"));
             interactive |= requested || body.find("<canvas") != std::string::npos ||
                            (body.find("<script") != std::string::npos && body.find("<button") != std::string::npos);
@@ -530,7 +565,11 @@ GaiaAgent::AppReview GaiaAgent::appReview() const {
                 lastEntry = reviewedEntry;
                 break;
             }
-            for (const auto& entry : {"index.html", "dist/index.html", "build/index.html"}) {
+            if (!source.empty() && builtEntry(folder / "index.html", reviewedEntry)) {
+                lastEntry = folder / "index.html";
+                break;
+            }
+            for (const auto& entry : {"index.html", "dist/index.html", "build/index.html", "out/index.html"}) {
                 const auto path = folder / entry;
                 std::error_code ec;
                 if ((!workspace_ || workspace_->checkPath(path.u8string()).empty()) &&
@@ -547,16 +586,29 @@ GaiaAgent::AppReview GaiaAgent::appReview() const {
     }
     if (!checked && (!interactive || appBuildForbidden(request))) return {};
     if (checked && verdict == "unverified") return {};
-    // A builder can emit index.html under dist/ or build/. Merely sharing
-    // the file name with an example in a different directory is insufficient.
-    const auto built = [&](const char* dir) {
-        return reviewedEntry == lastEntry.parent_path() / dir / lastEntry.filename();
-    };
     AppReview state;
+    // Editing another page before checking the home page does not make the
+    // home page stale. Track coverage separately so checking that other page
+    // clears the reminder instead of sending the model back and forth.
+    if (writtenAt.count(reviewedEntry) && lastEntry.parent_path() == reviewedEntry.parent_path()) {
+        // A shared CSS or script edit can affect all pages. A change in a
+        // different project must not invalidate a checked page here.
+        const auto relative = source.lexically_relative(reviewedEntry.parent_path());
+        const size_t shared = !relative.empty() && *relative.begin() != ".." ? lastSource : 0;
+        lastEntry = reviewedEntry;
+        for (const auto& [page, written] : writtenAt) {
+            if (page.parent_path() == reviewedEntry.parent_path() && page != reviewedEntry &&
+                passedAt[page] < (std::max)(written, shared)) {
+                state.uncheckedPage = page.filename().u8string();
+                break;
+            }
+        }
+    }
+    const bool built = builtEntry(lastEntry, reviewedEntry);
     state.stale = change > checked || (!source.empty() && lastEntry.empty()) ||
-                  (!lastEntry.empty() && lastEntry != reviewedEntry && !built("dist") && !built("build"));
+                  (!lastEntry.empty() && lastEntry != reviewedEntry && !built);
     const auto& changedFile = lastHtml > lastSource ? lastEntry : source;
-    if (!state.stale && !changedFile.empty() && (built("dist") || built("build"))) {
+    if (!state.stale && !changedFile.empty() && built) {
         // A static check of an old bundle does not exercise a recent source edit.
         // Compare file-clock deltas so Python and C++ need not agree on an epoch.
         std::error_code sourceError, entryError;
@@ -580,6 +632,9 @@ GaiaAgent::AppReview GaiaAgent::appReview() const {
         state.prompt = "The latest app check found problems. It did not pass. Assess the evidence, fix material issues, "
                        "then recheck the final build. A failed click is unverified. Use a different, working target or "
                        "report the limitation accurately. Never repeat the same failed check without a relevant change.";
+    } else if (verdict == "pass" && !state.uncheckedPage.empty()) {
+        state.prompt = "The checked page passed. The changed page " + json(state.uncheckedPage).dump() +
+                       " still needs a successful verify_app check. Check that page or disclose the gap.";
     } else if (verdict == "pass" && interactive && !state.actionConfirmed) {
         state.prompt = "The preview did not confirm an interaction. If the app has a clickable primary action, use "
                        "verify_app with clicks and expect to check its result on both views. Report limits for other inputs.";
@@ -635,7 +690,8 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedAppClaim(const std::string& answer
     const auto check = parseBoundedJsonOrDiscarded(last->output);
     const auto verdict = stringField(check, "verdict");
     const bool passed = last->executed && last->ok() && verdict == "pass";
-    if (passed && !review.stale && !review.actionMissing && review.actionConfirmed) return {};
+    if (passed && !review.stale && !review.actionMissing && review.uncheckedPage.empty() &&
+        review.actionConfirmed) return {};
     // The record decides whether verification is incomplete. Wording only
     // distinguishes a direct contradiction from a caveat already disclosed.
     static const std::regex success(
@@ -655,11 +711,15 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedAppClaim(const std::string& answer
             if (std::regex_search(it->str(), broad)) claimsInteraction = true;
         }
     }
-    if (!claimed && std::regex_search(answer, disclosed)) return {};
+    // A tool attempt denied by the request was never a required check.
+    // Still challenge a claim that a forbidden preview actually passed.
+    if (!claimed && (previewDeclined() || std::regex_search(answer, disclosed))) return {};
     if (review.stale) return ClaimGap{"the visual check did not cover the last app change"};
     if (review.actionMissing)
         return ClaimGap{"an earlier interaction failed and the later check did not verify its outcome"};
     if (passed) {
+        if (claimed && !review.uncheckedPage.empty())
+            return ClaimGap{"the changed page " + json(review.uncheckedPage).dump() + " still lacks a successful check"};
         if (claimsInteraction) return ClaimGap{"no interaction outcome was confirmed on the final app"};
         return {};
     }

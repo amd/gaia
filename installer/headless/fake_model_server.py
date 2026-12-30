@@ -639,7 +639,11 @@ def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if rule.get("echo_results"):
         # Plain words: an agent reads braces in an answer as a tool call.
         answer = " ".join([answer, *(re.sub(r'[{}\[\]"\\]', " ", r) for r in results)])
-    return {"content": answer, "delay": delay}
+    return {
+        "content": answer,
+        "delay": delay,
+        "finish_reason": rule.get("finish_reason", "stop"),
+    }
 
 
 def _tool_calls(calls: List[Dict[str, Any]], streamed: bool) -> List[Dict[str, Any]]:
@@ -1132,6 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         time.sleep(scripted.get("delay", 0))
         answer = scripted.get("content", answer)
+        finish_reason = scripted.get("finish_reason", "stop")
         calls = scripted.get("tool_calls")
         if calls:
             self._call_tools(body, model, calls, created, usage)
@@ -1147,7 +1152,7 @@ class Handler(BaseHTTPRequestHandler):
                     "choices": [
                         {
                             "index": 0,
-                            "finish_reason": "stop",
+                            "finish_reason": finish_reason,
                             "message": {"role": "assistant", "content": answer},
                         }
                     ],
@@ -1188,7 +1193,7 @@ class Handler(BaseHTTPRequestHandler):
             ],
             {
                 **base,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
                 "usage": usage,
             },
         ]

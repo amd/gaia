@@ -3012,17 +3012,9 @@ private:
                 }
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
-                json usage = {{"steps", r.value("steps_taken", 0)}, {"tools_used", s->console->toolsUsed()}};
-                if (r.contains("usage") && r["usage"].is_object() && r["usage"].value("estimated", false)) {
-                    // An earlier reply had no count. Preserve steps and the
-                    // measured window, but do not price a partial turn as complete.
-                    usage["estimated"] = true;
-                } else if (r.contains("usage") && r["usage"].is_object()) {
-                    // "tokens" is what the model wrote: the UI prices it at the output rate.
-                    usage["tokens"] = r["usage"].value("completion_tokens", 0);
-                    usage["input_tokens"] = r["usage"].value("prompt_tokens", 0);
-                    usage["cached_tokens"] = r["usage"].value("cached_tokens", 0);
-                }
+                json usage = JsonEventOutputHandler::finalUsage(r);
+                usage["steps"] = r.value("steps_taken", 0);
+                usage["tools_used"] = s->console->toolsUsed();
                 if (run->timedOut) {
                     terminal = timeLimitFinal(*run);
                     terminal["usage"] = usage;

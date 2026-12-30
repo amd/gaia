@@ -342,6 +342,9 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
     for (const std::string mode : {"initial", "changed", "different", "failed", "denied", "pass", "fix",
                                    "static", "website", "prohibited", "curly", "dont", "appearance", "long", "long-ban",
                                    "analysis", "no-build", "tutorial", "how-to", "mixed", "exclude-feature",
+                                   "no-tests", "extension", "links", "no-browser", "no-preview", "no-launch",
+                                   "two-pages", "both-checked", "source-out", "source-nested", "source-old-export",
+                                   "css-first", "css-reverse", "css-about-only", "css-between",
                                    "explain", "no-code", "multi-question",
                                    "dist", "stale-html", "sibling", "source-demo", "source-build", "source-stale",
                                    "source-bundle", "source-one-view", "source-missing", "source-custom", "unattended"}) {
@@ -372,8 +375,8 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
         ASSERT_TRUE(tools.removeTool("verify_app"));
         preview.callback = [&mode, &w](const json& args) {
             if (mode == "failed") return json{{"status", "error"}, {"error", "No renderer"}};
-            if (mode == "source-build") {
-                const auto path = w.path / "notes" / "dist" / "index.html";
+            if (mode == "source-build" || mode == "source-out" || mode == "source-nested") {
+                const auto path = w.path / args.at("path").get<std::string>();
                 fs::last_write_time(path, fs::last_write_time(w.path / "notes" / "src" / "ui.js"));
             }
             if (mode == "dist") {
@@ -397,6 +400,12 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
                            mode == "how-to" || mode == "multi-question";
         const auto markup = plain ? "<p>Report</p>" : "<button>Next</button><script>show()</script>";
         const bool demoFirst = mode == "source-demo" || mode == "source-missing";
+        const bool style = mode.rfind("css-", 0) == 0;
+        const bool pages = mode == "two-pages" || mode == "both-checked" || style;
+        const bool both = mode == "both-checked" || (style && mode != "css-about-only");
+        const std::string output = mode == "source-nested" ? "notes/dist/notes/browser/index.html"
+                                 : mode == "source-out" || mode == "source-old-export" ? "notes/out/index.html"
+                                 : "notes/dist/index.html";
         if (mode == "dist" || mode == "stale-html") {
             fs::create_directories(w.path / "dist");
             const auto built = w.path / "dist" / "index.html";
@@ -413,29 +422,42 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
             if (mode == "source-custom") {
                 std::ofstream(w.path / "notes" / "custom.html") << markup;
             } else if (mode != "source-missing") {
-                fs::create_directories(w.path / "notes" / "dist");
-                const auto built = w.path / "notes" / "dist" / "index.html";
+                const auto built = w.path / output;
+                fs::create_directories(built.parent_path());
                 std::ofstream(built) << markup;
                 fs::last_write_time(built, fs::file_time_type::clock::now() - std::chrono::hours(24));
             }
             mock.pushResponse(toolCallResponse("file_write", {{"path", "notes/src/ui.js"}, {"content", "show();"}}));
         } else {
             mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"}, {"content", markup}}));
+            if (pages) mock.pushResponse(toolCallResponse("file_write", {{"path", "about.html"},
+                                                                         {"content", markup}}, "about"));
         }
+        auto writeStyle = [&mock]() {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", "style.css"}, {"content", "body{color:red}"}}, "style"));
+        };
+        if (style && mode != "css-between") writeStyle();
         const bool banned = mode == "prohibited" || mode == "curly" || mode == "dont" || mode == "long-ban" ||
+                            mode == "no-browser" || mode == "no-preview" || mode == "no-launch" ||
                             mode == "analysis" || mode == "no-build" || mode == "explain" || mode == "no-code";
         const bool checked = mode != "initial" && !plain && !banned && mode != "long";
         if (checked) {
             json params = {{"path", mode == "different" ? "unrelated.html" : "index.html"}};
             if (mode == "dist" || mode == "stale-html") params["path"] = "dist/index.html";
             if (mode == "sibling" || demoFirst) params["path"] = "examples/index.html";
-            if (mode.rfind("source-", 0) == 0 && !demoFirst) params["path"] = "notes/dist/index.html";
+            if (mode.rfind("source-", 0) == 0 && !demoFirst) params["path"] = output;
             if (mode == "source-custom") params["path"] = "notes/custom.html";
             if (mode != "appearance") {
                 params["clicks"] = json::array({"Next"});
                 params["expect"] = "Next screen";
             }
+            if (mode == "css-about-only" || mode == "css-reverse") params["path"] = "about.html";
             mock.pushResponse(toolCallResponse("verify_app", params, "preview"));
+            if (mode == "css-between") writeStyle();
+            if (both) {
+                params["path"] = mode == "css-reverse" ? "index.html" : "about.html";
+                mock.pushResponse(toolCallResponse("verify_app", params, "check-about"));
+            }
         }
         if (mode == "changed")
             mock.pushResponse(toolCallResponse("file_write", {{"path", "ui.css"}, {"content", "*{color:red}"}}, "css"));
@@ -454,6 +476,12 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
                            : mode == "exclude-feature" ? "Build a web app. Do not implement payments."
                            : mode == "curly" ? u8"Build an app but don\u2019t run it."
                            : mode == "dont" ? "Build an app but dont run it."
+                           : mode == "no-tests" ? "Build a timer app. No tests needed."
+                           : mode == "extension" ? "Build an app that works without a browser extension."
+                           : mode == "links" ? "Build an app. Never open links in a new tab."
+                           : mode == "no-browser" ? "Build an app but do not use a browser."
+                           : mode == "no-preview" ? "Build an app. No preview."
+                           : mode == "no-launch" ? "Build an app without launching the app."
                            : mode == "prohibited" ? "Create a browser app but do not run it."
                                                   : "Build an interactive timer app.";
         if (mode == "long" || mode == "long-ban") request += "\n" + std::string(17000, 'x') + "\n";
@@ -463,8 +491,10 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
         const bool redirect = mode == "initial" || mode == "long" || mode == "changed" || mode == "different" ||
                               mode == "fix" || mode == "appearance" || mode == "sibling" || mode == "source-demo" ||
                               mode == "stale-html" || mode == "source-stale" || mode == "source-one-view" ||
-                              mode == "source-missing";
-        ASSERT_EQ(bodies.size(), 2u + checked + (mode == "changed") + demoFirst + redirect)
+                              mode == "source-missing" || mode == "two-pages" || mode == "source-old-export" ||
+                              mode == "css-about-only" || mode == "css-between";
+        ASSERT_EQ(bodies.size(), 2u + checked + (mode == "changed") + demoFirst + redirect +
+                                 pages + style + both)
             << result.dump();
         for (const std::string cue : {"Get a working version", "test a known value", "known interval",
                                      "Inspect a close-up", "Label approximations"}) {
@@ -473,6 +503,47 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
         if (redirect) {
             const auto note = json::parse(bodies.back())["messages"].back().value("content", "");
             EXPECT_NE(note.find(mode == "fix" ? "found problems" : "verify_app"), std::string::npos) << note;
+            if (pages) {
+                EXPECT_NE(note.find(style ? "index.html" : "about.html"), std::string::npos) << note;
+                EXPECT_EQ(note.find("app changed"), std::string::npos) << note;
+            }
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AppReviewRespectsExplicitPreviewOptOutEvenIfTheModelCallsTheTool) {
+    for (const std::string stop : {"Do not run locally.", "Do not run in a browser.",
+                                   "Don't open index.html.", "Don't run the generated index.html.",
+                                   "Never open `dist/index.htm`.", "Do not launch \"site/my app.html\".",
+                                   "Don't open 'out/index.html'.", "Do not run on my machine.", "No preview."}) {
+        SCOPED_TRACE(stop);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+        helper.set((w.path / "unused-interpreter").u8string());
+        bench::MockLlmServer mock;
+        auto cfg = cfgFor(mock);
+        auto options = optionsFor(w);
+        GaiaAgent agent(cfg, options);
+        int approvals = 0;
+        agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+            ++approvals;
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        mock.pushResponse(toolCallResponse("verify_app", {{"path", "index.html"}}));
+        const bool falseClaim = stop == "No preview.";
+        mock.pushResponse(answer(falseClaim ? "Visual checks passed." : "I left the preview closed."));
+        const auto result = agent.processQuery("Build a timer app in index.html. " + stop);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_EQ(approvals, 0);
+        EXPECT_EQ(bodies.front().find("Get a working version"), std::string::npos);
+        EXPECT_NE(bodies.back().find("This request rules out running the preview."), std::string::npos)
+            << json::parse(bodies.back())["messages"].back();
+        if (falseClaim) {
+            EXPECT_EQ(result.value("status", ""), "incomplete") << result.dump();
+        } else {
+            EXPECT_EQ(result.value("result", ""), "I left the preview closed.") << result.dump();
         }
     }
 }
@@ -8303,6 +8374,8 @@ TEST(GaiaAgentTest, AppGuidanceFollowsTheRequestedAction) {
                              "What does this app's code do?", "Review this app's code for readability.",
                              "Generate a static visualization.", "How do I build an app?",
                              "Update the app's README.", "Write the app documentation.",
+                             "Write an email about the app launch.", "Create a slide deck about our app.",
+                             "Write the app's press release.", "Build a web app. Analysis only.",
                              "Explain how to code an app. No code changes.",
                              "How can I build an app, then make it responsive?"}) {
         EXPECT_FALSE(GaiaAgent::appRequest(text)) << text;
@@ -8311,16 +8384,15 @@ TEST(GaiaAgentTest, AppGuidanceFollowsTheRequestedAction) {
                              "Please fix the app's controls.", "Build a web app for job applications.",
                              "Build a Three.js interactive simulation.", "Build a D3.js dashboard.",
                              "Build a loan app.", "Create a test runner app.",
+                             "Build an app with no browser storage.", "Build a mail app. No tests needed.",
+                             "Build an interactive email app.", "Build a web app but do not run it.",
                              "Could you make a budget dashboard?", "Explain how to build an app, then implement it.",
                              "Review the issue. Then build an interactive timeline."}) {
         EXPECT_TRUE(GaiaAgent::appRequest(text)) << text;
     }
-    const auto* existing = "No code changes. Run verify_app on index.html and check Save.";
-    EXPECT_FALSE(GaiaAgent::previewForbidden(existing));
+    const auto* existing = "No code changes. Check the Save button in index.html.";
     EXPECT_TRUE(GaiaAgent::appBuildForbidden(existing));
     EXPECT_FALSE(GaiaAgent::appRequest(existing));
-    EXPECT_TRUE(GaiaAgent::previewForbidden("Analysis only. Should I run verify_app on index.html?"));
-    EXPECT_TRUE(GaiaAgent::previewForbidden("No code changes. Do not run the app."));
 }
 
 TEST(GaiaAgentTest, RequestsNotToActAreRecognised) {
@@ -15976,17 +16048,18 @@ TEST(GaiaAgentTest, AnalyzeImageDoesNotRetryWhenThinkingAlreadyOffOrOnCloud) {
     }
 }
 
-TEST(GaiaAgentTest, AnalyzeImageNeverApprovesAPartialVerdict) {
+TEST(GaiaAgentTest, AnalyzeImageReturnsPartialTextWithAWarning) {
     Workdir w;
     fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"CLEAR. The right"}}],"usage":{"prompt_tokens":130,"completion_tokens":8}})");
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     const json result = lookAt(agent, w.path / "dot.png");
-    EXPECT_EQ(result.value("status", ""), "error") << result;
-    EXPECT_NE(result.value("error", "").find("reply limit"), std::string::npos);
+    EXPECT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_TRUE(result.value("truncated", false));
+    EXPECT_NE(result.value("warning", "").find("reply limit"), std::string::npos);
     EXPECT_EQ(result.value("model", ""), agent.config().modelId);
-    EXPECT_FALSE(result.contains("answer"));
+    EXPECT_EQ(result.value("answer", ""), "CLEAR. The right");
     EXPECT_EQ(mock.requestCount(), 1);
 }
 

@@ -503,7 +503,6 @@ public:
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
     static std::string appBrief(const std::string& request);
-    static bool previewForbidden(const std::string& request);
     static bool appBuildForbidden(const std::string& request);
     static bool appRequest(const std::string& request);
     bool appBuildRequested() const;
@@ -1050,9 +1049,11 @@ private:
     void registerPreviewTool(const std::string& python,
                              std::function<json(const Image&, const std::string&, UsageStats&)> critique);
     bool canPreviewApp() const;
+    bool previewDeclined() const;
     std::string appGuidance() const;
     struct AppReview {
         std::optional<std::string> prompt;
+        std::string uncheckedPage;
         bool stale = false;
         bool actionConfirmed = false;
         bool actionMissing = false;

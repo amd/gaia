@@ -78,6 +78,7 @@ on:
       - 'src/gaia/data_service.py'
       - 'src/gaia/mail_service.py'
       - 'src/gaia/native_service.py'
+      - 'src/gaia/preview_service.py'
       - 'src/gaia/skill_service.py'
       - 'src/gaia/workspace_command.py'
       - 'src/gaia/connectors/**'
@@ -122,6 +123,8 @@ on:
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/test_gaiacpp_undo_contract.py'
+      - 'tests/integration/test_gaiacpp_app_review.py'
+      - 'tests/integration/test_preview_service.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
@@ -427,6 +430,24 @@ jobs:
             tests/integration/test_gaia_p_other_model_server.py \
             tests/integration/test_gaiacpp_memory_contract.py \
             tests/integration/test_gaiacpp_undo_contract.py -q --timeout=300
+
+      # Use the installed Chrome or Edge on the Windows runner. No model
+      # service or network access from the preview is needed.
+      - name: Check the built agent and offline browser together
+        if: ${{ !inputs.version && runner.os == 'Windows' }}
+        shell: bash
+        timeout-minutes: 12
+        env:
+          GAIA_MEMORY_DISABLED: "1"
+          GAIA_TEST_REQUIRE_GAIACPP: "1"
+        run: |
+          set -euo pipefail
+          uv pip install --system --quiet -e ".[ui,browser]"
+          bin="$(find cpp/build -type f -name gaiacpp.exe | head -n1)"
+          test -n "$bin"
+          GAIA_TEST_GAIACPP="$(cygpath -aw "$bin")" python -m pytest \
+            tests/integration/test_preview_service.py \
+            tests/integration/test_gaiacpp_app_review.py -q --timeout=300
 
       # build_tui.yml also checks compatibility with main's last build.
       # Here the terminal and the native executable come from one commit.

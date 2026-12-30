@@ -392,6 +392,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Work with your files › Check a web app",
+        'With browser and image support, GAIA can open a local web app at desktop and phone sizes, try a control and check the result again after a repair.\n\n**Try** *"Build a timer web app and check that the reset button works."* · While GAIA works',
+    ),
+    (
+        "agent_ui",
         "What you can do › Work with your files › Let it edit, then review",
         "GAIA can write and change files in the folders you allow. Every change shows as a before-and-after, and you can commit it or open a pull request from the chat.\n\n**Good for:** tidying folders, drafting documents, fixing code. · The session panel",
     ),

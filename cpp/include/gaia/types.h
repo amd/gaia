@@ -392,6 +392,28 @@ struct UsageStats {
     /// At least one provider request omitted a count needed to price this turn.
     bool incomplete = false;
 
+    // Keep the measured part of a mixed total separate from the rough
+    // numbers used for context and run budgets. A call without a complete
+    // pair of provider counts cannot contribute to a spending minimum.
+    struct Reported {
+        int input = 0;
+        int output = 0;
+        int cached = 0;
+    };
+    std::optional<Reported> measuredPart;
+
+    Reported reported() const {
+        if (measuredPart) return *measuredPart;
+        if (estimated || incomplete || promptTokens <= 0 || completionTokens < 0 ||
+            cachedTokens < 0 || cachedTokens > promptTokens) return {};
+        return {promptTokens, completionTokens, cachedTokens};
+    }
+
+    void markIncomplete() {
+        measuredPart = reported();
+        incomplete = true;
+    }
+
     int promptAndCompletion() const {
         const auto count = static_cast<long long>(promptTokens) + completionTokens;
         return static_cast<int>((std::min)(count, static_cast<long long>((std::numeric_limits<int>::max)())));
@@ -403,6 +425,11 @@ struct UsageStats {
             constexpr int high = (std::numeric_limits<int>::max)();
             return b <= 0 ? a : a > high - b ? high : a + b;
         };
+        if (estimated || incomplete || other.estimated || other.incomplete) {
+            const auto a = reported();
+            const auto b = other.reported();
+            measuredPart = Reported{add(a.input, b.input), add(a.output, b.output), add(a.cached, b.cached)};
+        }
         promptTokens = add(promptTokens, other.promptTokens);
         completionTokens = add(completionTokens, other.completionTokens);
         totalTokens = add(totalTokens, other.totalTokens);
@@ -423,7 +450,14 @@ struct UsageStats {
                   {"total_tokens", totalTokens}};
         if (peakContextTokens > 0 || cachedTokens > 0) j["cached_tokens"] = cachedTokens;
         if (peakContextTokens > 0) j["peak_context_tokens"] = peakContextTokens;
-        if (estimated || incomplete) j["estimated"] = true;
+        if (estimated || incomplete) {
+            j["estimated"] = true;
+            const auto known = reported();
+            if (known.input > 0) {
+                j["reported"] = {{"input_tokens", known.input}, {"output_tokens", known.output},
+                                 {"cached_tokens", known.cached}};
+            }
+        }
         return j;
     }
 };

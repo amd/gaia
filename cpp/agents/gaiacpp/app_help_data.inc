@@ -789,6 +789,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Work with your files \342\200\272 Check a web app",
+     "With browser and image support, GAIA can open a local web app at desktop and phone sizes, try a control and check the result again after a repair.\n"
+         "\n"
+         "**Try** *\"Build a timer web app and check that the reset button works.\"* \302\267 While GAIA works",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Let it edit, then review",
      "GAIA can write and change files in the folders you allow. Every change shows as a before-and-after, and you can commit it or open a pull request from the chat.\n"
          "\n"

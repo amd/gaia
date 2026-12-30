@@ -2986,6 +2986,8 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     auto refuse = [](const std::string& why) {
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     };
+    if (tool.name == "verify_app" && previewDeclined())
+        return refuse("This request rules out running the preview.");
     if ((tool.name == "search_documentation" || tool.mcpServer == "context7") &&
         (options_.webOff || (options_.internetOff && options_.internetOff->load())))
         return refuse("Documentation search requires web access.");
@@ -5007,11 +5009,11 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                                  false);
                     break;
                 }
-                // Even a positive opening verdict can be followed by material
-                // qualifications. Never certify an incomplete description.
-                if (cutOff) {
-                    out = {{"status", "error"}, {"model", model},
-                           {"error", "Image analysis reached the reply limit before the description was complete."}};
+                // A partial transcription is useful. A verdict may still be
+                // qualified later, so it must be complete before it counts.
+                constexpr auto limitWarning = "Image analysis reached the reply limit before the description was complete.";
+                if (cutOff && preview) {
+                    out = {{"status", "error"}, {"model", model}, {"error", limitWarning}};
                     break;
                 }
                 {
@@ -5019,6 +5021,10 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                     if (visionStateModel_ == model) ++visionSuccesses_;
                 }
                 out = {{"status", "success"}, {"model", model}, {"answer", text}};
+                if (cutOff) {
+                    out["truncated"] = true;
+                    out["warning"] = limitWarning;
+                }
                 break;
             } catch (const std::exception& e) {
                 // An error body with HTTP 200 (Lemonade) arrives as a non-HttpError std::exception.
@@ -5737,19 +5743,10 @@ std::string GaiaAgent::appBrief(const std::string& request) {
     return text;
 }
 
-bool GaiaAgent::previewForbidden(const std::string& request) {
-    static const auto skip = detail::longTextRegex(
-        R"(\b(?:(?:don'?t|do not|never|without|no)\s+(?:(?:actually|a|any|the|it|this|ever|also)\s+){0,3})"
-        R"((?:run|running|tests?|testing|executing|execute|opening|open|preview|previewing|launch|launching|)"
-        R"(browser|render|rendering|screenshots?|visual checks?|verify_app)|)"
-        R"((?:source|code|analysis|explanation|plan) only)\b)", std::regex::icase);
-    return std::regex_search(request, skip);
-}
-
-// A user can ask to run a preview on an existing file while forbidding edits.
+// Declining a test or a preview does not cancel a request to build the app.
 bool GaiaAgent::appBuildForbidden(const std::string& request) {
     static const auto noBuild = detail::longTextRegex(
-        R"(\b(?:no implementation|(?:write )?no code(?: changes)?|)"
+        R"(\b(?:(?:analysis|explanation|plan) only|no implementation|(?:write )?no code(?: changes)?|)"
         R"((?:don'?t|do not|never) (?:actually )?(?:(?:write|generate|change|edit) (?:any )?code|)"
         R"((?:build|implement|create) (?:it|anything|(?:this|the) (?:app|application)))))"
         R"((?:$|[.,;:?!]| (?:yet|now|until|here|for now)\b))",
@@ -5769,10 +5766,12 @@ bool GaiaAgent::appRequest(const std::string& request) {
         R"((?:build|implement|write|make|create|develop|code|fix|redesign|improve|design|update|add|generate|change)\b)",
         std::regex::icase);
     static const auto otherTask = detail::longTextRegex(
-        R"(\b(?:readme|docs?|documentation|tutorial|tests?|report|review|proposal|plan|essay|cover letter) )"
+        R"(\b(?:readme|docs?|documentation|tutorial|tests?|report|review|proposal|plan|essay|cover letter|)"
+        R"(e-?mail|message|announcement|presentation|slides?|slide deck|article|blog post|press release) )"
         R"((?:for|about|of|on|describing|explaining|to)\b|\b(?:static|non[ -]?interactive)\b)", std::regex::icase);
     static const auto document = detail::longTextRegex(
-        R"(^('s)? (?:readme|docs?|documentation|tutorial|tests?|report|review|proposal|plan)\b)",
+        R"(^('s)? (?:readme|docs?|documentation|tutorial|tests?|report|review|proposal|plan|)"
+        R"(e-?mail|announcement|presentation|slides?|slide deck|article|blog post|press release)\b)",
         std::regex::icase);
     static const auto form = detail::longTextRegex(
         R"(\b(?:job|loan|college|visa|grant|admission|rental) application\b)", std::regex::icase);
@@ -5792,7 +5791,8 @@ bool GaiaAgent::appRequest(const std::string& request) {
         if (std::regex_search(object, noun, surface)) {
             const auto lead = object.substr(0, static_cast<size_t>(noun.position()));
             if (!std::regex_search(lead, otherTask) && !std::regex_search(lead + noun.str(), form) &&
-                !std::regex_search(noun.suffix().str(), document)) return true;
+                (detail::lowerAscii(noun.str()) == "interactive" ||
+                 !std::regex_search(noun.suffix().str(), document))) return true;
         } else if (it->position() > 0 && last != std::string::npos && request[last] != '?' &&
                    std::regex_search(detail::trimAllSpace(object), followUp)) {
             // "Explain how to build an app, then implement it."
@@ -5806,7 +5806,7 @@ bool GaiaAgent::appBuildRequested() const {
     if ((options_.unattended && !options_.operatorApproved) ||
         !featureAvailable("file_write") || !featureAvailable("bash_execute")) return false;
     const auto request = appBrief(turnRequest());
-    return appRequest(request) && !previewForbidden(request) && !asksForNoAction(request);
+    return appRequest(request) && !asksForNoAction(request);
 }
 
 bool GaiaAgent::asksForNoAction(const std::string& request) {

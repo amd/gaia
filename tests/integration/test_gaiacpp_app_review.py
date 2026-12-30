@@ -169,6 +169,7 @@ def test_visual_recheck_separates_remaining_polish_from_a_broken_action(tmp_path
                         check("Behavior test"),
                         replace("Saving", "Saved"),
                         check("Empty reader response"),
+                        check("Truncated visual verdict"),
                         check("Repair confirmation"),
                     ],
                     "then": "Saved appeared after the click.",
@@ -178,6 +179,11 @@ def test_visual_recheck_separates_remaining_polish_from_a_broken_action(tmp_path
                 {"when": "Visibility test", "then": "BLOCKED. Missing content."},
                 {"when": "Behavior test", "then": "CLEAR. The layout fits."},
                 {"when": "Empty reader response", "then": "   "},
+                {
+                    "when": "Truncated visual verdict",
+                    "then": "CLEAR. The right",
+                    "finish_reason": "length",
+                },
                 {"when": "Repair confirmation", "then": "CLEAR. Both layouts fit."},
             ]
         )
@@ -214,6 +220,7 @@ def test_visual_recheck_separates_remaining_polish_from_a_broken_action(tmp_path
             "fix",
             "fix",
             "unverified",
+            "unverified",
             "pass",
         ], reviews
         assert reviews[1]["action_confirmed"] and reviews[1]["appearance_pending"]
@@ -225,7 +232,9 @@ def test_visual_recheck_separates_remaining_polish_from_a_broken_action(tmp_path
             reviews[4]["model"] == model and reviews[4]["usage"]["total_tokens"] == 24
         )
         assert not reviews[4]["passed"]
-        assert reviews[5]["passed"]
+        assert not reviews[5]["passed"] and "reply limit" in reviews[5]["error"]
+        assert reviews[5]["usage"]["total_tokens"] == 24
+        assert reviews[6]["passed"]
     finally:
         world.stop()
 
