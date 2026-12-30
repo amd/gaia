@@ -7488,6 +7488,12 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
              "Change the timeout in src/a.py to 30 and update README.md. Don't change anything else in src/.",
              "There is a bug in src/a.py. Fix it and update README.md. Don't change anything else in src/.",
              "Add a docstring to src/a.py. Don't change anything else in src/.",
+             "Don't use pathlib in src/b.py. Add a docstring to src/a.py. Don't change anything else in src/.",
+             "Don't use pathlib in 'src/b.py'. Add a docstring to 'src/a.py'. Don't change anything else in src/.",
+             "Don't forget to add a docstring to src/a.py. Don't change anything else in src/.",
+             "Don't forget to add a docstring to 'src/a.py'. Don't change anything else in src/.",
+             "Don't use pathlib in `src/b.py`. Add a docstring to `src/a.py`. Don't change anything else in src/.",
+             "Don’t forget to add a docstring to src/a.py. Don’t change anything else in src/.",
              "Fix the off-by-one error on line 10 of src/a.py. Don't change anything else in src/.",
              "Fix the crash when parsing dates in src/a.py. Don't change anything else in src/.",
              "Look at src/a.py and fix the bug. Don't change anything else in src/.",
@@ -7610,6 +7616,11 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
     const auto both = task_checks::offLimitsPaths("Fix src/a.py and src/b.py. Don't change anything else in src/.");
     ASSERT_EQ(both.size(), 1u);
     EXPECT_EQ(both[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"}));
+    check("Don't forget to add a docstring to 'src/my file.py'. Don't change anything else in src/.",
+          "src/", "src/my file.py");
+    const auto quoted = task_checks::offLimitsPaths("Don't edit 'src/my file.py'.");
+    ASSERT_EQ(quoted.size(), 1u);
+    EXPECT_EQ(quoted.front().path, "src/my file.py");
     check("Sort data/a.csv by date. Don't change anything else in data/.", "data/", "data/a.csv");
     for (const char* request : {
              "Don't change tests/, only tests/test_a.py.",
@@ -7835,6 +7846,9 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
                                 "Extract the matching rows from data/input.csv. Don't change anything else in data/.",
                                 "Use src/a.py as a reference. Don't change anything else in src/.",
                                 "Don't use logging instead of print in src/a.py. Don't change anything else in src/.",
+                                "Don't use logging instead of print in 'src/a.py'. Don't change anything else in src/.",
+                                "Don’t use logging instead of print in src/a.py. Don’t change anything else in src/.",
+                                "Don't use pathlib in src/b.py. Don't change anything else in src/.",
                                 "Check data/input.csv for errors. Don't change anything else in data/.",
                                 "Read data/input.csv. Don't edit it. Don't change anything else in data/.",
                                 "Read data/input.csv and edit it only after I approve. Don't change anything else in data/.",

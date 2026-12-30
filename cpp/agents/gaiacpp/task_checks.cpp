@@ -1300,7 +1300,9 @@ std::optional<std::string> weekStartMismatch(const std::string& request, const s
 namespace {
 
 // A path in prose, quoted or bare. Group 1 is quoted, group 2 is bare.
-const char* const kPathToken = R"((?:[`"']([^`"'\n]{1,200})[`"']|([\w.~/\\:@-]{1,200})))";
+// An apostrophe inside "don't" must not quote everything up to the
+// next contraction. Only open or close a quote outside a word.
+const char* const kPathToken = R"((?:(?:[`"]|\B')([^`"'\n]{1,200})(?:[`"]|'\B)|([\w.~/\\:@-]{1,200})))";
 
 // The path a token names, or "" when it is an ordinary word.
 std::string pathNamed(std::string token, bool calledFolder) {
