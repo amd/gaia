@@ -26,6 +26,7 @@
 #include <thread>
 
 #include <gaia/browser_pane.h>
+#include <gaia/http_client.h>
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/mock_llm_server.h"
 #include "support/env.h"
@@ -3779,8 +3780,11 @@ struct RefusalRig {
     int loads = 0;
     int cards = 0;
     bool frozen = false;                              // the page gives no answer until it is loaded again
+    bool staysFrozen = false;                         // loading it again doesn't help
     bool knowsReopen = true;                          // false: an older desktop app
     gaia::json lastReopen;
+    std::atomic<bool> slowRead{false};                // reading the page takes a while, so it can be cancelled
+    std::atomic<bool> reading{false};
 
     explicit RefusalRig(bool knowsCheckUrl = true, gaia::AgentConfig cfg = {}) {
         const auto reply = [](httplib::Response& res, const gaia::json& body) {
@@ -3802,7 +3806,7 @@ struct RefusalRig {
         bridge.Post("/v1/navigate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             tabUrl = gaia::json::parse(req.body).value("to", "");
             ++loads;
-            const bool ended = std::exchange(frozen, false);
+            const bool ended = std::exchange(frozen, staysFrozen);
             if (tabUrl == "back" && dropActReply) {
                 res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
                 return;
@@ -3817,7 +3821,7 @@ struct RefusalRig {
                 return reply(res, {{"error", {{"code", "unknown_op"}, {"message", "Unknown bridge op"}}}});
             }
             lastReopen = gaia::json::parse(req.body);
-            reply(res, {{"reloaded", std::exchange(frozen, false)}});
+            reply(res, {{"reloaded", std::exchange(frozen, staysFrozen)}});
         });
         bridge.Post("/v1/origin", [this, reply](const httplib::Request&, httplib::Response& res) {
             reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"origin", gaia::browserOriginOf(tabUrl)}, {"frameOrigins", embeddedSites}});
@@ -3841,6 +3845,10 @@ struct RefusalRig {
         });
         bridge.Post("/v1/evaluate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             lastRead = gaia::json::parse(req.body);
+            if (slowRead) {
+                reading = true;
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+            }
             if (frozen) {
                 const gaia::json main = {{"frameId", nullptr}, {"url", tabUrl}, {"ok", false}, {"error", "The page isn't responding."}};
                 return reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"frames", gaia::json::array({main})}});
@@ -4032,6 +4040,44 @@ TEST(BrowserPaneFrozenPageTest, LeavingAFrozenPageSaysItWasEnded) {
     rig.frozen = true;
     const auto opened = rig.run("browser_open", {{"url", "https://example.com/next"}});
     EXPECT_NE(opened.value("message", "").find("GAIA ended it, and text typed in it is lost"), std::string::npos) << opened.dump();
+}
+
+TEST(BrowserPaneFrozenPageTest, APageThatFreezesAgainStillSaysItWasReloadedAndTextWasLost) {
+    for (const std::string url : {"https://example.com/", "https://example.com/next"}) {
+        RefusalRig rig;
+        rig.frozen = rig.staysFrozen = true;
+        const auto opened = rig.run("browser_open", {{"url", url}});
+        const std::string error = opened.value("error", "");
+        EXPECT_EQ(opened.value("status", ""), "error") << opened.dump();
+        EXPECT_NE(error.find(url == "https://example.com/" ? "GAIA reloaded it" : "GAIA ended it"), std::string::npos) << error;
+        EXPECT_NE(error.find("is lost"), std::string::npos) << error;
+        EXPECT_NE(error.find("The page isn't responding."), std::string::npos) << error;
+    }
+}
+
+TEST(BrowserPaneFrozenPageTest, StoppingWhileTheReloadedPageIsReadIsStillACancel) {
+    RefusalRig rig;
+    rig.frozen = rig.slowRead = true;
+    gaia::BrowserPaneSession session("chat-refuse", nullptr, [&] { return rig.reading.load(); });
+    EXPECT_THROW(session.openUrl(rig.tabUrl), gaia::HttpCancelledError);
+}
+
+TEST(BrowserPaneFrozenPageTest, TheSignInHandoffSaysTextWasLost) {
+    for (const std::string url : {"https://example.com/", "https://example.com/login"}) {
+        RefusalRig rig;
+        rig.frozen = true;
+        const auto handed = rig.run("browser_wait_for_login", {{"url", url}, {"reason", "Sign in"}});
+        EXPECT_TRUE(handed.value("paused_for_login", false)) << handed.dump();
+        EXPECT_NE(handed.value("message", "").find("is lost"), std::string::npos) << handed.dump();
+        EXPECT_NE(handed.value("message", "").find("handed over to the user"), std::string::npos) << handed.dump();
+
+        // Waiting ends at once here: the tab already reads as shared.
+        rig.frozen = true;
+        gaia::BrowserPaneSession session("chat-refuse");
+        const auto resumed = session.waitForLogin("Sign in", rig.tabUrl, true, 2, 10);
+        EXPECT_TRUE(resumed.value("resumed", false)) << resumed.dump();
+        EXPECT_NE(resumed.value("message", "").find("is lost"), std::string::npos) << resumed.dump();
+    }
 }
 
 TEST(BrowserPaneFrozenPageTest, AnOlderDesktopAppStillReadsTheOpenPage) {

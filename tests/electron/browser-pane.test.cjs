@@ -288,7 +288,8 @@ describe("leaving a page that doesn't let go", () => {
     ["forward", 1],
   ])("%s ends a frozen page and lands exactly one page away", async (action, step) => {
     const { host, id, wc } = await stuck(silent);
-    wc.navigationHistory.getActiveIndex.mockReturnValue(3);
+    // Chromium may already count the page it was still going to.
+    wc.navigationHistory.getActiveIndex.mockReturnValueOnce(3).mockReturnValue(3 + step);
     wc.navigationHistory.canGoBack.mockReturnValue(true);
     wc.navigationHistory.canGoForward.mockReturnValue(true);
     host.history(id, action);

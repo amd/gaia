@@ -176,6 +176,53 @@ describe("a page that stopped answering", () => {
     expect(leaf.executeJavaScript).not.toHaveBeenCalled();
   });
 
+  test("a page that freezes again after its reload is not to be opened again, until it is read", async () => {
+    const { host, wc, reopen } = answering(silent);
+    wc.mainFrame.url = HERE;
+    const readError = async () => {
+      const read = host.agentEvaluate("chat-1", null, "() => 1", null, "main", APP);
+      await jest.advanceTimersByTimeAsync(20_000);
+      return (await read).frames[0].error;
+    };
+    const done = reopen();
+    await jest.advanceTimersByTimeAsync(12_000);
+    await done;
+    wc.mainFrame.executeJavaScript.mockImplementation(() => silent);
+    for (let i = 0; i < 2; i += 1) {
+      const error = await readError();
+      expect(error).toMatch(/still isn't responding after it was reloaded.*Don't open it again/);
+      expect(error).not.toMatch(/call browser_open/);
+    }
+    wc.mainFrame.executeJavaScript.mockImplementation(() => Promise.resolve({ state: "complete", shows: true }));
+    expect(await readError()).toBeUndefined();
+    wc.mainFrame.executeJavaScript.mockImplementation(() => silent);
+    expect(await readError()).toMatch(/call browser_open/);
+  });
+
+  test.each([
+    ["the same address", (host) => host.agentReopen("chat-1", null, APP)],
+    ["another address", (host) => host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP)],
+  ])("a load of %s that fails after the frozen page was ended says what was lost", async (_what, open) => {
+    const { host, wc } = answering(silent);
+    wc.loadURL.mockImplementation(() => (wc.forcefullyCrashRenderer.mock.calls.length ? Promise.reject(new Error("ERR_CONNECTION_REFUSED")) : silent));
+    const done = open(host);
+    done.catch(() => {});
+    await jest.advanceTimersByTimeAsync(12_000);
+    await expect(done).rejects.toMatchObject({
+      code: "navigation_failed",
+      message: expect.stringMatching(/had stopped responding.*text typed in it is lost.*ERR_CONNECTION_REFUSED/),
+    });
+  });
+
+  test("an address that showed only a failed load is loaded again", async () => {
+    const { wc, reopen } = answering(Promise.resolve(0));
+    wc.mainFrame.url = "chrome-error://chromewebdata/";
+    const done = reopen();
+    await jest.advanceTimersByTimeAsync(1_000);
+    await expect(done).resolves.toEqual({ reloaded: false });
+    expect(wc.loadURL.mock.calls).toEqual([[HERE]]);
+  });
+
   test("a read of a page paused in the user's debugger asks for the user", async () => {
     const { host, wc } = answering(silent);
     wc._devTools = true;

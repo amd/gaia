@@ -117,6 +117,8 @@ app.whenReady().then(async () => {
     res.setHeader("Content-Type", "text/html").end(
       req.url === "/form"
         ? `<!doctype html><title>Form</title><input aria-label="Draft" oninput="onbeforeunload = (e) => e.preventDefault()"><a href="/next">Next</a>`
+        : req.url === "/stuck" // freezes by itself each time it is loaded again
+        ? `<!doctype html><title>Stuck</title>Works once<script>if (sessionStorage.seen) setTimeout(() => { for (;;); }, 100); sessionStorage.seen = 1;</script>`
         : `<!doctype html><title>${req.url}</title><p>This is ${req.url}</p>`
     )
   );
@@ -357,6 +359,21 @@ app.whenReady().then(async () => {
     const landed = await Promise.race([loaded, new Promise((done) => setTimeout(done, 20_000, "nowhere"))]);
     reopened[action] = landed.endsWith(path) && (await page().executeJavaScript("document.body.innerText + location.pathname"));
   }
+  // Back from a frozen page that doesn't warn before it is left, as the user and as GAIA.
+  const visit = (path) => turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/${path}` }]);
+  await visit("third");
+  await freeze();
+  const shown = new Promise((done) => page().once("did-navigate", (_event, url) => done(url)));
+  pane.getHost().history(pane.getHost().shownTab().state.id, "back");
+  await Promise.race([shown, new Promise((done) => setTimeout(done, 20_000))]);
+  reopened.plainBack = await Promise.race([page().executeJavaScript("document.body.innerText"), new Promise((done) => setTimeout(done, 3_000, "no answer"))]);
+  await visit("fourth");
+  await freeze();
+  reopened.agentBack = (await turn(["browser_back", {}])).said.join();
+  // A page that freezes again after its reload: said once, with no third try suggested.
+  await visit("stuck");
+  await freeze();
+  reopened.again = (await visit("stuck")).said.join();
   // A form that warns before it is left: GAIA stays, and opens the next address beside it.
   const form = `http://127.0.0.1:${unsavedPort}/form`;
   const tabs = () => pane.getHost().listTabs(chat).tabs.map((t) => `${t.active ? "*" : ""}${new URL(t.url).pathname}`);

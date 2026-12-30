@@ -287,8 +287,16 @@ function within(promise, ms) {
 function notRespondingMessage(tab) {
   const what = "The page isn't responding, so it was not read. ";
   if (tab.view.webContents.isDevToolsOpened()) return `${what}It may be paused in the developer tools the user has open; ask them to resume it.`;
+  if (tab.endedUrl === tab.view.webContents.mainFrame.url) {
+    return "The page still isn't responding after it was reloaded, so it was not read. Don't open it again or read it again: tell the user this page keeps freezing.";
+  }
   return `${what}Don't read it again yet: call browser_open with ${tab.state.url}, which reloads it if it is frozen. Text typed in it is then lost.`;
 }
+
+const ENDED_FROZEN = "The page before had stopped responding, so GAIA ended it, and text typed in it is lost.";
+
+/** Where Chromium says it is when it could not load an address. */
+const LOAD_ERROR_URL = "chrome-error://chromewebdata/";
 
 const shotHiddenError = () =>
   new BridgeError(
@@ -950,6 +958,7 @@ class PaneHost {
 
   async endFrozenPage(tab) {
     const wc = tab.view.webContents;
+    tab.endedUrl = wc.mainFrame.url;
     const gone = new Promise((resolve) => wc.once("render-process-gone", resolve));
     wc.forcefullyCrashRenderer();
     await gone;
@@ -987,7 +996,7 @@ class PaneHost {
     return this.pastFrozenPage(tab, done, () => {
       const again = this.nextLoad(wc);
       // By place, not another step: a second "back" could skip a page.
-      if (nav.getActiveIndex() === target) wc.reload();
+      if (action === "reload") wc.reload();
       else nav.goToIndex(target);
       return again;
     });
@@ -1550,6 +1559,10 @@ class PaneHost {
       if (tab.scope.refused) throw tab.scope.refused;
       if (tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       return result;
+    } catch (err) {
+      // Whatever went wrong next, the page and its text are gone.
+      if (!tab.scope?.endedFrozen || !(err instanceof BridgeError)) throw err;
+      throw new BridgeError(err.code, `${ENDED_FROZEN} ${err.message}`, err.data);
     } finally {
       tab.scope = null;
       tab.busy -= 1;
@@ -1703,26 +1716,31 @@ class PaneHost {
     }
     const wc = tab.view.webContents;
     // Where a page lands is the agent's to read only on an approved site.
-    if (!inScope(wc.getURL(), allowedOrigins)) throw this.offScopeError(wc.getURL(), "read");
+    if (!inScope(wc.getURL(), allowedOrigins)) {
+      const err = this.offScopeError(wc.getURL(), "read");
+      if (endedFrozen) err.message = `${ENDED_FROZEN} ${err.message}`;
+      throw err;
+    }
     return { tabId: tab.state.id, url: wc.getURL(), title: wc.getTitle(), ...(endedFrozen ? { endedFrozen } : {}) };
   }
 
   /**
    * browser_open on the address the tab already shows. A page that answers is
    * left as it is, so what was typed in it stays; one that froze or crashed is
-   * loaded again.
+   * loaded again, and so is an address that never loaded.
    *
    * @param {string} sessionId
    * @param {TabId | null} id
    * @param {string[]} allowedOrigins
-   * @returns {Promise<{ reloaded: boolean }>}
+   * @returns {Promise<{ reloaded: boolean }>} reloaded: a page was lost to a freeze or crash.
    */
   async agentReopen(sessionId, id, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     const wc = this.requirePage(tab, allowedOrigins);
     return this.withAgent(tab, allowedOrigins, async () => {
       const crashed = wc.isCrashed();
-      if (!crashed) {
+      const failed = !crashed && wc.mainFrame.url === LOAD_ERROR_URL;
+      if (!crashed && !failed) {
         const checked = await this.raceDialog(tab, this.isFrozen(tab));
         if (checked.dialog || !checked.value) return { reloaded: false };
       }
@@ -1730,9 +1748,12 @@ class PaneHost {
       const { url } = tab.state;
       this.checkAgentUrl(url, allowedOrigins);
       await this.checkAgentAddress(url);
-      if (!crashed) await this.endFrozenPage(tab);
+      if (crashed) {
+        tab.endedUrl = url;
+        tab.scope.endedFrozen = true;
+      } else if (!failed) await this.endFrozenPage(tab);
       await this.agentLoad(tab, url);
-      return { reloaded: true };
+      return { reloaded: !failed };
     });
   }
 
@@ -1902,6 +1923,7 @@ class PaneHost {
         try {
           const read = await this.raceDialog(tab, withTimeout(frame.executeJavaScript(code, false), EVAL_TIMEOUT_MS, "Reading the page"));
           if (read.dialog) throw this.dialogError(read.dialog, allowedOrigins);
+          if (frame === main) tab.endedUrl = null;
           if (moved()) throw new Error("Not read: the frame moved to another site while GAIA was reading it.");
           results.push({ frameId, url: frame.url, origin, ok: true, value: read.value });
         } catch (err) {
@@ -2233,7 +2255,7 @@ class PaneHost {
     tab.scope.refused = null;
     const site = (url) => originOf(url) || "a page that is not a web address";
     const after = [];
-    if (endedFrozen) after.push("The page before had stopped responding, so GAIA ended it, and text typed in it is lost.");
+    if (endedFrozen) after.push(ENDED_FROZEN);
     let stranger = null;
     for (const { id, url } of opened) {
       const popup = this.tabs.get(id);
@@ -2683,6 +2705,8 @@ class PaneHost {
       dialogWaiters: new Set(),
       leaving: null,
       leaveOnceUntil: 0,
+      // The page last ended because it froze, until a read works again.
+      endedUrl: null,
     });
     return id;
   }

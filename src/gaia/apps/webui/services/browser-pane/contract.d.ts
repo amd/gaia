@@ -477,9 +477,10 @@ export interface BridgeOps {
      */
     res: { tabId: TabId; url: string; title: string; endedFrozen?: boolean; uncertain?: boolean; after?: string[]; blockedUrl?: string; openedUnapproved?: boolean; dialog?: PageDialog };
   };
-  /** Open the address the tab already shows. Loads it again only when the page froze or crashed; a page that answers keeps what was typed in it. */
+  /** Open the address the tab already shows. Loads it again only when the page froze, crashed or never loaded; a page that answers keeps what was typed in it. */
   reopen: {
     req: { sessionId: string; tabId: TabRef; allowedOrigins: AllowedOrigins };
+    /** reloaded: a page was lost to a freeze or crash, with what was typed in it. */
     res: { reloaded: boolean };
   };
   /** The script is Python's own (the snapshot or find script), never model text. */
