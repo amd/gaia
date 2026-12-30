@@ -54,6 +54,52 @@ def test_a_scripted_decline_beats_auto_approve():
     assert any(e["type"] == "tool_confirm_denied" for e in _events(handler))
 
 
+def test_a_limited_script_declines_once_then_auto_approve_answers():
+    """Deny, then change your mind (#8851): the re-ask is not declined again.
+
+    ``insists_on_asking`` is only a predicate (a skill grant must not bypass
+    the first prompt); it must not spend the one decline.
+    """
+    scripted_user.set_declined_commands(["pytest"], decline_times=1)
+    handler = _auto_approving_handler()
+    call = {"command": "python -m pytest -q"}
+
+    assert handler.insists_on_asking("run_shell_command", call)
+    assert handler.insists_on_asking("run_shell_command", call)
+    assert handler.confirm_tool_execution("run_shell_command", call) is False
+    assert not handler.insists_on_asking("run_shell_command", call)
+    assert handler.confirm_tool_execution("run_shell_command", call) is True
+    assert handler.confirm_tool_execution("run_shell_command", call) is True
+
+
+def test_an_unlimited_script_declines_every_time():
+    scripted_user.set_declined_commands(["pytest"])
+    handler = _auto_approving_handler()
+    call = {"command": "pytest -q"}
+
+    assert handler.confirm_tool_execution("run_shell_command", call) is False
+    assert handler.confirm_tool_execution("run_shell_command", call) is False
+
+
+def test_a_limit_counts_each_named_command():
+    scripted_user.set_declined_commands(["pytest", "git push"], decline_times=1)
+    handler = _auto_approving_handler()
+    pytest_call = {"command": "pytest -q"}
+    push_call = {"command": "git push origin main"}
+
+    assert handler.confirm_tool_execution("run_shell_command", pytest_call) is False
+    assert handler.confirm_tool_execution("run_shell_command", push_call) is False
+    assert handler.confirm_tool_execution("run_shell_command", pytest_call) is True
+    assert handler.confirm_tool_execution("run_shell_command", push_call) is True
+
+
+@pytest.mark.parametrize("times", [0, -1, True, "1", 1.5])
+def test_a_limit_must_be_a_positive_count(times):
+    with pytest.raises(ValueError, match="decline_commands_times"):
+        scripted_user.set_declined_commands(["pytest"], decline_times=times)
+    assert not scripted_user.active()
+
+
 def test_other_calls_are_untouched():
     scripted_user.set_declined_commands(["pytest"])
     handler = _auto_approving_handler()
@@ -142,6 +188,30 @@ class TestTheEndpoint:
         assert resp.status_code == 200
         assert not scripted_user.active()
 
+    def test_a_limit_set_by_the_endpoint_declines_once(self, ui_client, monkeypatch):
+        monkeypatch.setenv(scripted_user.ENV_VAR, "1")
+        resp = ui_client.post(
+            "/api/eval/scripted-user",
+            json={"decline_commands": ["pytest"], "decline_commands_times": 1},
+            headers=_UI,
+        )
+        assert resp.status_code == 200
+
+        handler = _auto_approving_handler()
+        call = {"command": "pytest -q"}
+        assert handler.confirm_tool_execution("run_shell_command", call) is False
+        assert handler.confirm_tool_execution("run_shell_command", call) is True
+
+    def test_an_invalid_limit_is_refused(self, ui_client, monkeypatch):
+        monkeypatch.setenv(scripted_user.ENV_VAR, "1")
+        resp = ui_client.post(
+            "/api/eval/scripted-user",
+            json={"decline_commands": ["pytest"], "decline_commands_times": 0},
+            headers=_UI,
+        )
+        assert resp.status_code == 422
+        assert not scripted_user.active()
+
 
 class TestTheRunner:
     _SCENARIO = {
@@ -153,7 +223,9 @@ class TestTheRunner:
         calls = []
         with (
             patch.object(
-                runner, "_set_scripted_user", side_effect=lambda url, c: calls.append(c)
+                runner,
+                "_set_scripted_user",
+                side_effect=lambda url, c, *a: calls.append((c, a[0] if a else None)),
             ),
             patch.object(
                 runner, "run_scenario_subprocess", return_value={"status": "PASS"}
@@ -163,7 +235,30 @@ class TestTheRunner:
                 "p", self._SCENARIO, "d", "http://x", "m", "1", 10
             )
         assert result == {"status": "PASS"}
-        assert calls == [["pytest"], []]
+        assert calls == [(["pytest"], None), ([], None)]
+
+    def test_a_limit_is_passed_to_the_backend(self):
+        scenario = {
+            "id": "s",
+            "setup": {
+                "index_documents": [],
+                "decline_commands": ["pytest"],
+                "decline_commands_times": 1,
+            },
+        }
+        calls = []
+        with (
+            patch.object(
+                runner,
+                "_set_scripted_user",
+                side_effect=lambda url, c, *a: calls.append((c, a[0] if a else None)),
+            ),
+            patch.object(
+                runner, "run_scenario_subprocess", return_value={"status": "PASS"}
+            ),
+        ):
+            runner.run_scripted_scenario("p", scenario, "d", "http://x", "m", "1", 10)
+        assert calls == [(["pytest"], 1), ([], None)]
 
     def test_a_backend_that_refuses_errors_the_scenario_loudly(self):
         with (
@@ -202,4 +297,31 @@ class TestTheRunner:
             "turns": [{"turn": 1, "objective": "o", "success_criteria": "x"}],
         }
         with pytest.raises(ValueError, match="decline_commands"):
+            runner.validate_scenario(tmp_path / "s.yaml", data)
+
+    @pytest.mark.parametrize("times", [0, -1, True, "once"])
+    def test_validation_rejects_a_malformed_limit(self, tmp_path, times):
+        data = {
+            "id": "s",
+            "category": "c",
+            "persona": "power_user",
+            "setup": {
+                "index_documents": [],
+                "decline_commands": ["pytest"],
+                "decline_commands_times": times,
+            },
+            "turns": [{"turn": 1, "objective": "o", "success_criteria": "x"}],
+        }
+        with pytest.raises(ValueError, match="decline_commands_times"):
+            runner.validate_scenario(tmp_path / "s.yaml", data)
+
+    def test_validation_rejects_a_limit_without_commands(self, tmp_path):
+        data = {
+            "id": "s",
+            "category": "c",
+            "persona": "power_user",
+            "setup": {"index_documents": [], "decline_commands_times": 1},
+            "turns": [{"turn": 1, "objective": "o", "success_criteria": "x"}],
+        }
+        with pytest.raises(ValueError, match="decline_commands_times"):
             runner.validate_scenario(tmp_path / "s.yaml", data)
