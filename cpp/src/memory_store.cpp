@@ -1552,7 +1552,7 @@ public:
             const Stems own = shared(fact, text->all);
             if (own.empty()) continue;
             if (!says(fact, *text) && !saysWith(fact, *text, neighbour(turn, false).get()) &&
-                !saysWith(fact, *text, neighbour(turn, true).get())) {
+                !saysWith(fact, *text, neighbour(turn, true).get()) && !ranForget(fact, turn, askedAt)) {
                 continue;
             }
             if (!said || !fact.at || *said <= *fact.at) return true;
@@ -1580,6 +1580,22 @@ private:
         Stems question;  // only the final question in an assistant turn
     };
     using Text = std::shared_ptr<const TurnText>;
+
+    // Whether the forget ran while this turn was being answered. Of several open chats, the last one asked ran it.
+    bool ranForget(const Fact& fact, const ConversationTurn& turn, const std::string& askedAt) {
+        const auto open = [&](const std::string& from, const std::string& to) {
+            const auto asked = instantOf(from), ended = instantOf(to);
+            return asked && ended && fact.at && *asked <= *fact.at && *fact.at <= *ended;
+        };
+        if (!open(askedAt, turn.timestamp)) return false;
+        auto s = db_.prepare(
+            "SELECT asked_at, timestamp FROM conversations WHERE role = 'user' AND session_id <> ? AND asked_at > ?");
+        s.bindAll(turn.sessionId, askedAt);
+        while (s.step()) {
+            if (open(s.columnText(0), s.columnText(1))) return false;
+        }
+        return true;
+    }
 
     static Stems shared(const Fact& fact, const Stems& stems) {
         Stems out;
@@ -1634,7 +1650,7 @@ private:
                 if (digit(w[i]) != digit(w[i - 1])) ++switches;
             }
             if (digits == w.size() && mostly) return true;
-            if (onlyValue(here, sentence) || (digits >= 2 && (switches >= 2 || telling >= 2))) return true;
+            if (onlyValue(here, sentence) || (digits >= 3 && switches >= 2) || (digits >= 2 && telling >= 2)) return true;
         }
         return false;
     }

@@ -807,8 +807,10 @@ def _gives_value(text: set, memory: set) -> bool:
         if digits == len(word) and mostly:
             return True
         # "Saved: ABC123" gives only the value. "Install python311" is a different topic.
-        if text - shared <= _ACKNOWLEDGMENTS or (
-            digits >= 2 and (switches >= 2 or telling >= 2)
+        if (
+            text - shared <= _ACKNOWLEDGMENTS
+            or (digits >= 3 and switches >= 2)
+            or (digits >= 2 and telling >= 2)
         ):
             return True
     return False

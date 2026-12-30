@@ -2608,12 +2608,14 @@ TEST(ForgottenTurns, StandaloneReferencesAreHiddenButOtherTopicsAreNot) {
         c.before("garage", "user", "Garage door jammed.");
         c.before("software", "user", "How do I install LaTeX2e?");
         c.before("tool", "user", "How do I install python311?");
+        c.before("speech", "user", "How does wav2vec2 train?");
         c.forget("My delivery reference is ABC123", sensitive);
         c.forget("My artwork label is AB7CD", sensitive);
         c.forget("My club nickname is marigold", sensitive);
         c.forget("My garage marker is B7K2X9", sensitive);
         c.forget("My project uses LaTeX2e", sensitive);
         c.forget("My project uses python311", sensitive);
+        c.forget("User uses wav2vec2 at work", sensitive);
         EXPECT_EQ(c.find("ABC123"), "");
         EXPECT_EQ(c.find("AB7CD"), "");
         EXPECT_EQ(c.find("marigold"), "");
@@ -2624,6 +2626,35 @@ TEST(ForgottenTurns, StandaloneReferencesAreHiddenButOtherTopicsAreNot) {
         EXPECT_TRUE(has(found, "Garage door jammed."));
         EXPECT_TRUE(has(found, "How do I install LaTeX2e?"));
         EXPECT_TRUE(has(found, "How do I install python311?"));
+        EXPECT_TRUE(has(found, "How does wav2vec2 train?"));
+    }
+}
+
+TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
+    const std::pair<const char*, const char*> exchanges[] = {
+        {"Forget the word marigold.", "Done, it's erased."},
+        {"Forget my locker code word.", "Done, I've erased marigold from memory."},
+        {"Olvida marigold, por favor.", "Hecho, marigold ya no existe."},
+    };
+    for (const auto& [request, reply] : exchanges) {
+        for (const bool sensitive : {false, true}) {
+            ForgetCase c;
+            c.before("garden", "user", "Plant marigold seeds in April");
+            const auto asked = Clock::now() - std::chrono::seconds(10);
+            c.forget("User's locker code word is marigold", sensitive);
+            const auto ended = Clock::now() + std::chrono::seconds(1);
+            c.m->storeTurn("forget", "user", request, ended, asked);
+            c.m->storeTurn("forget", "assistant", reply, ended, asked);
+            // A longer chat that was still being answered when the forget ran in the other one.
+            const auto earlier = asked - std::chrono::minutes(3), later = ended + std::chrono::seconds(9);
+            c.m->storeTurn("slow", "user", "Which code draws a marigold field?", later, earlier);
+            c.after("later", "user", "Are marigold petals edible?");
+            for (const std::string& found : {c.all(), c.find("locker code word"), c.find("marigold")}) {
+                for (const char* gone : {"Forget", "Olvida", "I've erased", "Hecho"}) EXPECT_FALSE(has(found, gone)) << found;
+            }
+            const std::string found = c.find("marigold");
+            for (const char* kept : {"Plant marigold", "marigold field", "marigold petals"}) EXPECT_TRUE(has(found, kept)) << found;
+        }
     }
 }
 

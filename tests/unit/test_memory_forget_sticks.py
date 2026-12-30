@@ -451,6 +451,7 @@ def test_a_fact_in_any_script_stays_forgotten_until_it_is_taught_again(
         ("My artwork inventory label is A7502", "A7502", True),
         ("My project uses LaTeX2e", "How do I install LaTeX2e?", False),
         ("My project uses python311", "How do I install python311?", False),
+        ("User uses wav2vec2 at work", "How does wav2vec2 train?", False),
         ("User's trip to Lima was in 2024", "The 2024 Olympics", False),
     ],
 )
