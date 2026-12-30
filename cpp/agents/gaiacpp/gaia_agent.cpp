@@ -5174,9 +5174,14 @@ std::string dropReportedSpeech(const std::string& text) {
     return out;
 }
 
+// "notes.md—old.txt" is one name. Do not treat its dash as a
+// clause break or take the part before it as an output.
+const std::string kNoJoinedExtension = R"((?![^\s"'<>]{0,160}\.\w))";
+
 // `The file held "I saved the report to a.md"`: a quoted sentence is someone's words. A quoted
 // file name stays, and so does an answer that is one quotation.
 std::string dropQuotedSentences(const std::string& text) {
+    static const std::regex dash(u8"(?:\u2013|\u2014)" + kNoJoinedExtension);
     static const std::regex sentence(R"(^\s*(?:I|we|it)\b[\s\S]*\b)" + kWriteVerbs +
                                          R"(\b|\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:\w+\s+)?)" + kWriteVerbs +
                                          R"(\b|^\s*)" + kWriteVerbs + R"(\s+(?:\S+\s+)*to\s)",
@@ -5194,13 +5199,17 @@ std::string dropQuotedSentences(const std::string& text) {
         if (close == std::string::npos || text[close] != q) continue;
         const bool whole = text.find_first_not_of(" \t\r\n") == i && text.find_last_not_of(" \t\r\n.") == close;
         constexpr size_t kLongestQuote = 400;  // the regex recurses once per character
-        if (!whole && close - i <= kLongestQuote && std::regex_search(text.substr(i + 1, close - i - 1), sentence)) {
-            out.append(text, pos, i - pos);
+        const bool reported = !whole && close - i <= kLongestQuote &&
+                              std::regex_search(text.substr(i + 1, close - i - 1), sentence);
+        if (reported || (close - i <= 221 && validDelimitedPath(text.substr(i + 1, close - i - 1)))) {
+            // A dash separates clauses in prose but belongs to the name inside quotes.
+            out += std::regex_replace(text.substr(pos, i - pos), dash, ";");
+            if (!reported) out.append(text, i, close + 1 - i);
             pos = close + 1;
         }
         i = close;
     }
-    out.append(text, pos, std::string::npos);
+    out += std::regex_replace(text.substr(pos), dash, ";");
     return out;
 }
 
@@ -5289,11 +5298,13 @@ const std::string kFileExts =
 // A word boundary can still be inside a filename. "audit.txt" is
 // neither the requested output nor a claimed edit in "audit.txt.bak".
 // Keep the full stop that ends a sentence separate from an extension.
-// Match sentence punctuation as complete UTF-8 sequences. A non-ASCII
-// letter just after the extension may still be part of the filename.
+// Match complete punctuation marks. Cutting at any non-ASCII byte
+// would turn a name such as notes.mdé into notes.md.
 const std::string kFileEnd =
-    R"(\b(?=\.*(?:$|[\s,;:!?`'"\])}*>]|)"
-    u8"\u2026|\u3001|\u3002|\uFF0C|\uFF01|\uFF1F|\uFF1A|\uFF1B|\u00A0))";
+    R"(\b(?=\.*(?:$|[\s,;:!?`'"\])}*>])"
+    u8"|\u201d|\u2019|\u00bb|\u203a|\u300d|\u300f|\uff09|\u3011|\u00a0|\u202f|\u3000"
+    u8"|(?:\u2013|\u2014|\u2026|\u3002|\u3001|\uff0c|\uff01|\uff1f|\uff1a|\uff1b|\u061f|\u060c|\u061b)" +
+    kNoJoinedExtension + "))";
 
 // Node.js, Vue.js: a library with a file's ending, not a file the answer says it made.
 bool isLibraryName(const std::string& name) {
@@ -5528,6 +5539,10 @@ ExtractedPath findNextClaimedPath(const std::string& prose, size_t from) {
         if (start >= best.start) break;
         // The tail of a glob (`*_notes.md`, `[ab]_log.txt`) names files read, not one written.
         if (start > 0 && std::string("*?[]").find(window[start - 1]) != std::string::npos) continue;
+        // Starting again just after the Unicode separator would claim "old.txt" instead.
+        static const std::regex joined(R"(\.\w+[^\s"'<>.]+$)");
+        if (start > 0 && static_cast<unsigned char>(window[start - 1]) >= 0x80 &&
+            std::regex_search(window.cbegin(), (*it)[0].first, joined)) continue;
         std::string p = it->str();
         while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
         best = {start, start + static_cast<size_t>(it->length(0)), std::move(p)};
@@ -5597,7 +5612,7 @@ std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
     static const std::regex verbRe(R"(\b)" + kWriteVerbs + R"(\b)", std::regex::icase);
     const std::string prose = dropCounterfactual(
-        dropReportedSpeech(dropQuotedSentences(normalizeQuotes(plainPunctuation(dropFencedCode(answer), ";")))));
+        dropReportedSpeech(dropQuotedSentences(normalizeQuotes(dropFencedCode(answer)))));
     // What the sentence says before the path that ends at `end`.
     const auto leadOf = [&prose](const std::string& path, size_t end) {
         const size_t at = prose.rfind(path, end);
@@ -6619,7 +6634,7 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
         R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
         std::regex::icase);
     // A narrow closing save must not hide ordinary delivery checks on a longer brief.
-    const std::string text = plainPunctuation(request, " - ");
+    const std::string text = normalizeQuotes(request);
     static const std::regex directive(
         R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
         std::regex::icase);
@@ -6663,6 +6678,16 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
                 for (;;) {
                     const std::string file = match[1].str();
                     const auto after = match[1].second;
+                    // A quoted destination must match up to its closing quote.
+                    // Never ask the model to create just the prefix of a longer name.
+                    if (match[1].first != clause.cbegin()) {
+                        const char quote = match[1].first[-1];
+                        if ((quote == '`' || quote == '"' || quote == '\'') &&
+                            (after == clause.cend() || *after != quote)) {
+                            out.resize(before);
+                            break;
+                        }
+                    }
                     if (std::find(out.begin(), out.end(), file) == out.end()) out.push_back(file);
                     // A reminder needs a named target, even if the folder after it is unresolved.
                     if (use == OutputUse::Reminder) return false;
