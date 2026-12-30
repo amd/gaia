@@ -132,6 +132,7 @@ func (m ChatModel) WithExpectedModel(id string) ChatModel {
 	}
 	m.modelDisplay = gate
 	m.modelBackend = "lemonade"
+	m.bindSavedSampling()
 	return m
 }
 

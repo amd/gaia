@@ -710,9 +710,12 @@ async def test_a_reply_that_stops_streaming_is_stopped_and_frees_the_bot(monkeyp
     assert all(" more" not in c.args[0] for c in reply.edit_text.await_args_list)
 
 
-def test_idle_limit_must_be_positive():
+@pytest.mark.parametrize(
+    "bad_value", [0, -1, float("nan"), float("inf"), float("-inf")]
+)
+def test_idle_limit_must_be_positive(bad_value):
     with pytest.raises(ValueError, match="idle_limit"):
-        TelegramAdapter(token="t", allowed_users={1}, idle_limit=0)
+        TelegramAdapter(token="t", allowed_users={1}, idle_limit=bad_value)
 
 
 @pytest.mark.asyncio

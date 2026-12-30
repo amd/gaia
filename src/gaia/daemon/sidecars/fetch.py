@@ -13,8 +13,8 @@ Three verified sources, checked in order; there is NO 'use it anyway' path:
    Re-checked against that record before every spawn, like source 1.
 3. **Lock fetch** — resolve the host platform -> look up the artifact in
    binaries.lock.json -> download -> **verify its SHA-256 against the lock and
-   raise loudly on any mismatch** -> write atomically into the cache -> chmod +x
-   on POSIX. Source 3 is a repo-checkout/npm-package convenience: the lock is
+   raise loudly on any mismatch** -> write to a temp file -> chmod +x on POSIX ->
+   move atomically into the cache. Source 3 is a repo-checkout/npm-package convenience: the lock is
    NOT wheel package data, so on a pip install the Hub install (source 1, which
    verifies against the hub manifest) is the only path — an absent lock reports
    "not installed" with an install remedy, never a broken-install error.
@@ -36,11 +36,13 @@ import re
 import shutil
 import stat
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from gaia.config import gaia_agents_dir
+from gaia.daemon.paths import _replace_file
 from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
     BinaryNotFoundError,
@@ -204,6 +206,7 @@ def _hub_installed_binary(cache: Path, platform_key: str) -> Optional[FetchResul
             f"  expected {sentinel.artifact_sha256}\n  actual   {actual}\n"
             "The install is corrupt or was tampered with — reinstall the agent."
         )
+    _ensure_executable(binary_path)
     logger.info(
         "sidecar fetch: using hub-installed verified binary %s (v%s)",
         binary_path,
@@ -325,23 +328,39 @@ def checkout_native_flagships() -> "list[Path]":
     return [build / sub / name if sub else build / name for sub in _CHECKOUT_BUILD_DIRS]
 
 
+def _is_runnable(path: Path) -> bool:
+    return path.is_file() and (sys.platform == "win32" or os.access(path, os.X_OK))
+
+
+def own_build_problem() -> Optional[str]:
+    """Why the build ``GAIA_GAIACPP_PATH`` names can't run; ``None`` when it can or is unset."""
+    explicit = os.environ.get(NATIVE_FLAGSHIP_PATH_ENV, "").strip()
+    if not explicit or _is_runnable(Path(explicit)):
+        return None
+    return (
+        f"{NATIVE_FLAGSHIP_PATH_ENV} names {explicit}, which is not an executable "
+        "file. Correct the path or build gaiacpp there, or unset "
+        f"{NATIVE_FLAGSHIP_PATH_ENV} to use the gaiacpp GAIA installed."
+    )
+
+
 def native_flagship_candidates() -> "list[Path]":
     """Where ``gaiacpp`` is looked for, in order.
 
-    ``GAIA_GAIACPP_PATH`` when set, a build from this checkout's ``cpp/`` when
-    GAIA runs from source, GAIA's bin dir, then beside a packaged gaia and its
-    PATH. A pip install's PATH is not trusted for it.
+    Only the file ``GAIA_GAIACPP_PATH`` names when it is set. Otherwise a build
+    from this checkout's ``cpp/`` when GAIA runs from source, GAIA's bin dir,
+    then beside a packaged gaia and its PATH. A pip install's PATH is not
+    trusted for it.
     """
     from gaia.frozen import is_frozen
     from gaia.home import gaia_home
 
-    name = native_flagship_executable_name()
-    candidates = []
     explicit = os.environ.get(NATIVE_FLAGSHIP_PATH_ENV, "").strip()
     if explicit:
-        candidates.append(Path(explicit))
+        return [Path(explicit)]
+    name = native_flagship_executable_name()
     # A source build's own gaiacpp matches its code; a downloaded one may not.
-    candidates.extend(checkout_native_flagships())
+    candidates = checkout_native_flagships()
     candidates.append(gaia_home() / "bin" / name)
     if is_frozen():
         candidates.append(Path(sys.executable).parent / name)
@@ -354,11 +373,8 @@ def native_flagship_candidates() -> "list[Path]":
 def native_flagship() -> Optional[Path]:
     """The installed ``gaiacpp``, else ``None``. Says nothing about whether it is verified."""
     for path in native_flagship_candidates():
-        if not path.is_file():
-            continue
-        if sys.platform != "win32" and not os.access(path, os.X_OK):
-            continue
-        return path
+        if _is_runnable(path):
+            return path
     return None
 
 
@@ -396,10 +412,14 @@ def verified_native_flagship() -> Optional[Path]:
     """The ``gaiacpp`` to run, checked against its download record when it has one.
 
     Raises:
-        IntegrityError: the file no longer matches what was downloaded.
+        IntegrityError: the file no longer matches what was downloaded, or
+            ``GAIA_GAIACPP_PATH`` names something that can't run.
     """
     binary = native_flagship()
     if binary is None:
+        problem = own_build_problem()
+        if problem:
+            raise IntegrityError(problem)
         return None
     record = native_install_record(binary)
     if record is not None:
@@ -602,6 +622,15 @@ def hub_installed_binary(agent_dir_name: str) -> Optional[Path]:
     return installed.binary_path if installed is not None else None
 
 
+def _ensure_executable(path: Path) -> None:
+    if os.name == "nt":
+        return
+    mode = path.stat().st_mode
+    exec_mode = mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    if exec_mode != mode:
+        path.chmod(exec_mode)
+
+
 def fetch_binary(
     *,
     out_dir: Optional[Path] = None,
@@ -657,6 +686,7 @@ def fetch_binary(
     if not force:
         existing = file_sha256(binary_path)
         if existing and existing.lower() == entry.sha256.lower():
+            _ensure_executable(binary_path)
             logger.info("sidecar fetch: cache hit %s matches lock sha256", binary_path)
             return FetchResult(
                 binary_path,
@@ -687,19 +717,26 @@ def fetch_binary(
     data = resp.content
     sha = verify_sha256(data, entry.sha256, f"{key} ({url})")
 
-    # Write to a temp then rename so a crash mid-write never leaves a
-    # half-written "verified" binary. Clean up the temp on any failure.
-    tmp = binary_path.with_suffix(binary_path.suffix + f".download.{os.getpid()}")
+    # Write to a unique temp then rename so a crash mid-write never leaves a
+    # half-written "verified" binary. Avoid tempfile.mkstemp: on Windows Python
+    # <= 3.12 it retries a refused create up to 10,000 times (#5469).
+    tmp = binary_path.with_suffix(binary_path.suffix + f".download.{uuid.uuid4().hex}")
     try:
-        tmp.write_bytes(data)
-        os.replace(tmp, binary_path)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        _ensure_executable(tmp)
+        _replace_file(tmp, binary_path)
     except OSError:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            logger.warning(
+                "sidecar fetch: could not delete partial download %s: %s",
+                tmp,
+                cleanup_error,
+            )
         raise
-    if os.name != "nt":
-        binary_path.chmod(
-            binary_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-        )
     logger.info("sidecar fetch: installed verified binary -> %s", binary_path)
     return FetchResult(
         binary_path,

@@ -5,7 +5,7 @@
 
 The [GAIA](https://github.com/amd/gaia) C++ agent framework — a native C++17 port of the Python base agent. Part of AMD's open-source AI agent platform for Ryzen AI hardware. See the [Agent UI guide](../docs/guides/agent-ui.mdx) for the consumer desktop experience.
 
-The framework's main product is **`gaiacpp`** ([`agents/gaiacpp/`](agents/gaiacpp/)): the general-purpose GAIA agent as one native binary, and one of the GAIA agent's two harnesses beside the Python `gaiapy`. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx), its [flags, settings and tools](../docs/cpp/gaiacpp-reference.mdx), [how it works](../docs/cpp/gaiacpp-architecture.mdx), its [wire protocols](../docs/spec/gaiacpp-wire-protocol.mdx), [common tasks](../docs/cpp/gaiacpp-recipes.mdx) and [The two harnesses](../docs/reference/harnesses.mdx).
+[**`gaiacpp`**](agents/gaiacpp/) is the native engine for the GAIA agent. The apps and the `gaiapy` Python client run the same engine. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx), its [flags, settings and tools](../docs/cpp/gaiacpp-reference.mdx), [how it works](../docs/cpp/gaiacpp-architecture.mdx), its [wire protocols](../docs/spec/gaiacpp-wire-protocol.mdx), [common tasks](../docs/cpp/gaiacpp-recipes.mdx) and [The GAIA engine and its Python client](../docs/reference/harnesses.mdx).
 
 Included demos:
 
@@ -203,7 +203,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, except installs, learned-skill changes and folders outside the allowed ones. A person in the Agent UI or terminal UI is no longer asked about shell commands, including ones GAIA can't check; `--mcp` still refuses those without `--full-access` |
 | `GAIA_BASE_URL` | library, gaiacpp | - | Endpoint, as `--base-url` and `AgentConfig::baseUrl` |
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
-| `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
+| `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`). A query's `browser_pane_file` overrides it for that turn |
 | `GAIA_BROWSER_PYTHON` | gaiacpp | - | Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane |
 | `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. Set to `off` or `0` to disable logging. |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Setting it alone leaves agent memory, the daemon and GAIA's own Lemonade Server in their usual locations. Set `GAIA_HOME` to move them too |
@@ -213,8 +213,8 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
 | `GAIA_COPY_TEXT` | gaiacpp | - | Internal to the clipboard writer on Linux and macOS. The agent sets it only for the approved copy command. Setting it in your shell has no effect |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
-| `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
-| `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` sets one. Takes precedence over the size saved in Settings |
+| `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset. Prints a warning |
+| `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `--ctx-size`, `GAIA_CONTEXT_SIZE`, `GAIA_CPP_CTX_SIZE` or settings file sets one. Takes precedence over the size saved in the GAIA app |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
 | `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |
@@ -579,15 +579,16 @@ auto chunks = gaia::splitTextIntoChunks(document, config);
 ```
 
 The splitter is sentence-aware: it cuts on section headers and paragraph breaks
-first, falls back to sentence boundaries for oversized paragraphs, and carries
+first, falls back to sentence boundaries for oversized paragraphs, cuts a single
+line longer than a chunk (a minified file) at spaces or punctuation, and carries
 `chunkOverlap` tokens of context into the next chunk so a fact spanning a
 boundary is still retrievable.
 
-**Chunk boundaries match the Python runtime.** The algorithm is a port of
-`RAGSDK._split_text_into_chunks` (`src/gaia/rag/sdk.py`), pinned by a parity
-test against chunks generated by the Python implementation
-(`tests/fixtures/chunking/parity_expected.json`). An index built by one runtime
-is directly comparable to one built by the other.
+**The two runtimes produce identical chunks on the shared test documents**
+(`tests/fixtures/chunking/parity_expected.json`). Other documents can split
+differently. C++ estimates one token per four Unicode code points. Python counts
+wide characters such as Chinese ideographs individually and recognizes more
+sentence endings. Use the same runtime when exact chunk boundaries matter.
 
 **`extractFile()` doesn't read PDF, DOCX, XLSX or PPTX** — it refuses them by
 name rather than returning empty text. `gaia::DocumentIndex` reads PDFs (through

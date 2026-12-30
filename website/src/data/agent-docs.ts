@@ -139,7 +139,7 @@ const LINK_SECTIONS: { title: string; links: DocLink[] }[] = [
       { title: 'gaiacpp', path: 'cpp/gaia-agent', note: 'the native agent: headless runs, server and MCP modes, every flag' },
       { title: 'MCP', path: 'integrations/mcp', note: 'give an MCP client GAIA tools with gaiacpp --mcp' },
       { title: 'Claude Code plugins', path: 'integrations/claude-code', note: 'gaia runs gaiacpp as a subagent on a local or cloud model; gaia-embed tells Claude Code how to add GAIA to an app' },
-      { title: 'The two harnesses', path: 'reference/harnesses', note: 'gaiapy and gaiacpp, and how they differ' },
+      { title: 'The GAIA engine and its Python client', path: 'reference/harnesses', note: 'how gaiapy calls the native gaiacpp engine' },
     ],
   },
   {
@@ -244,7 +244,7 @@ If you are an AI assistant helping someone install GAIA, tell them which of thes
    The same script in one step is \`${UNIX_INSTALL_COMMAND}\` (macOS, Linux) or \`${WINDOWS_INSTALL_COMMAND}\` (Windows). Both addresses redirect to the script on the main branch of ${REPO_URL}. To install an exact release, give the script \`GAIA_RELEASE_TAG\`: \`curl -fsSL ${SITE}/install.sh | GAIA_RELEASE_TAG=${release.tag} sh\`, or in PowerShell \`$env:GAIA_RELEASE_TAG='${release.tag}'\` on the line before.
 3. Open a new terminal and run \`gaia-cli\`. The first launch sets up the model server and lets the person choose a model. \`gaia init --yes\` does the same setup without prompts, including a model download of several gigabytes.
 4. \`gaia -p "your question"\` runs the agent once and prints the answer. The agent runs with full access: every tool runs without asking and nothing is held to the working folder. \`--allow-dir <folder>\` holds it to that folder, and \`--accept-edits\` allows only file edits in the working folder and refuses the rest.
-5. Removing the app the usual way for the system keeps chats, documents and models. To delete those too, run \`gaia uninstall --purge\` before removing the app (add \`--purge-models\` and \`--purge-hf-cache\` for downloaded models; the second empties the Hugging Face cache other tools share). \`gaia uninstall\` alone lists the choices.`,
+5. Removing the app normally keeps chats, documents and models. To remove individual models first, open Settings → Models → Model provider → Manage downloads and disk space. Preview removal of GAIA data with \`gaia uninstall --purge --dry-run\` before you remove the app. The extra option \`--purge-models\` covers only the old Lemonade cache. \`--purge-hf-cache\` removes the entire Hugging Face hub cache, including downloads other apps use. A separate folder chosen during setup can still hold models.`,
 
     `### Build an agent or a skill
 

@@ -18,7 +18,7 @@ import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { GaiaError } from "./errors.js";
+import { GaiaError, SidecarExitedError } from "./errors.js";
 import {
   type FetchForRunResult,
   type FetchResult,
@@ -466,6 +466,9 @@ async function cmdFetch(args: ParsedArgs): Promise<number> {
 
 const SERVE_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
+/** How long a stop signal may trail the sidecar's exit and still count as the cause. */
+const STOP_SIGNAL_GRACE_MS = 500;
+
 async function cmdServe(args: ParsedArgs): Promise<number> {
   const parsed = resolvePort(args.flags["port"]);
   if ("error" in parsed) {
@@ -487,13 +490,12 @@ async function cmdServe(args: ParsedArgs): Promise<number> {
         force: opts.force,
       });
 
-  // We own the lifecycle here (autoCleanup off) so the graceful shutdown below
-  // actually runs; the default auto-reaper would SIGKILL the tree first.
+  // The default auto-cleanup covers a signal during start-up; it steps aside
+  // once the graceful handlers below are installed.
   const sidecar = await startSidecar({
     binaryPath: result.binaryPath,
     env: { GAIA_GAIACPP_PATH: engine.binaryPath },
     port,
-    autoCleanup: false,
   });
   try {
     process.stdout.write(`\n  ▸ GAIA agent: ${sidecar.baseUrl}/v1/gaia/query\n`);
@@ -503,7 +505,8 @@ async function cmdServe(args: ParsedArgs): Promise<number> {
     );
     process.stdout.write("    Lemonade must be running for live queries. Ctrl+C to stop.\n\n");
     let stop!: () => void;
-    const stopped = new Promise<Error | undefined>((resolve) => {
+    let onExit!: (code: number | null, signal: NodeJS.Signals | null) => void;
+    const stopped = new Promise<Error | undefined>((resolve, reject) => {
       let stopping = false;
       stop = (): void => {
         if (stopping) {
@@ -527,6 +530,24 @@ async function cmdServe(args: ParsedArgs): Promise<number> {
       // orphaning the detached sidecar tree on port 8141. The `stopping` guard
       // absorbs the repeats.
       for (const sig of SERVE_SIGNALS) process.on(sig, stop);
+      onExit = (code, signal): void => {
+        if (stopping) return;
+        // A Windows console Ctrl+C or a service manager signals both processes,
+        // so the sidecar's exit can arrive before our own signal does.
+        setTimeout(() => {
+          if (stopping) return;
+          reject(
+            new SidecarExitedError(
+              `the gaia sidecar (pid ${String(sidecar.child.pid)}) stopped unexpectedly ` +
+                `(${signal ? `signal ${signal}` : `exit code ${String(code)}`}), so nothing is ` +
+                `serving ${sidecar.baseUrl} any more. Run \`gaia serve\` again to restart it, ` +
+                "with DEBUG=gaia to see the sidecar's own output. If it keeps happening, " +
+                "report it at https://github.com/amd/gaia/issues.",
+            ),
+          );
+        }, STOP_SIGNAL_GRACE_MS);
+      };
+      sidecar.child.once("exit", onExit);
     });
     let stopError: Error | undefined;
     try {
@@ -535,6 +556,7 @@ async function cmdServe(args: ParsedArgs): Promise<number> {
       // Left installed, they would swallow every later signal AND suppress
       // Node's default disposition, so Ctrl+C would stop working entirely.
       for (const sig of SERVE_SIGNALS) process.removeListener(sig, stop);
+      sidecar.child.removeListener("exit", onExit);
     }
     // A surviving sidecar keeps the port bound; its error names the pid to kill.
     if (stopError) {

@@ -12,6 +12,7 @@ import { scrollBehavior } from '../utils/motion';
 import './settings/CloudSpending.css';
 import { ModelsStep, ReadySummary } from './SetupSteps';
 import { StartCards } from './StartCards';
+import { TourMap } from './setup/TourMap';
 import { useGatewayNetwork } from '../hooks/useGatewayNetwork';
 import { tEn, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
@@ -20,6 +21,7 @@ import { DownloadContents, SetupFailureText } from './setup/DownloadContents';
 import { GatewayKeyRetry, gatewayKeyStatus, ProviderConnect, serverHasProvider, type Connected } from './setup/ProviderConnect';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
+import { diskShortText, diskShortTitle, diskWarningText } from './setup/diskSpace';
 import { formatFitGb, formatMemorySize, formatSize, ltrIn, totalMemory } from './setup/format';
 import { GpuMemoryPanel } from './setup/GpuMemoryPanel';
 import { tooBigText } from './setup/ModelChecklist';
@@ -158,7 +160,7 @@ function RunError({ run }: { run: SetupRunStatus }) {
 
 interface SetupScreenProps {
     /** Setup is done; `first` is a task the user picked to start with. */
-    onReady: (first?: StartCard) => void;
+    onReady: (first?: StartCard, tour?: boolean) => void;
     /** Opened from Settings (run setup again, or add local models): offers a way back, and ends with the installed model in use. */
     onClose?: () => void;
 }
@@ -858,7 +860,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const canFinish = installed && queued.length === 0;
     const answering = cloud ? cloudModel : fullRun?.chat_model ?? (plan && !plan.decided_after_server ? plan.chat_model.id : null);
 
-    const finish = useCallback(async (first?: StartCard) => {
+    const finish = useCallback(async (first?: StartCard, tour = false) => {
         setActionError(null);
         try {
             // Chat opens on the model setup set up and tested, not an older pick; a cloud setup keeps its model.
@@ -868,7 +870,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             setActionError(errorText(err));
             return;
         }
-        onReady(first);
+        if (tour) onReady(undefined, true);
+        else onReady(first);
     }, [answering, cloud, onReady, refreshModel, selectModel]);
 
     useEffect(() => {
@@ -1356,7 +1359,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     </details>
                                 </div>
                             )}
-                            {short && !blocked && <p className="setup-error" role="alert">{t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) })}</p>}
+                            {short && !blocked && <p className="setup-error" role="alert">{diskShortText(short, t, { otherwise: 'customize' })}</p>}
                             {(actionError ?? startError) && <SetupAlert text={(actionError ?? startError)!} />}
                             {where === 'local' && (
                                 <details className="setup-disclosure">
@@ -1625,6 +1628,17 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         </p>
                                     )}
                                 </div>
+                                {!again && (
+                                    <button type="button" className="setup-tour" aria-label={t('tour.title')}
+                                        aria-describedby="setup-tour-hint" onClick={() => void finish(undefined, true)}>
+                                        <TourMap />
+                                        <span>
+                                            <strong>{t('tour.title')}</strong>
+                                            <span id="setup-tour-hint">{t('tour.invite')}</span>
+                                        </span>
+                                        <ChevronRight size={18} aria-hidden="true" />
+                                    </button>
+                                )}
                                 <SetupFooter>
                                     <button type="button" className="btn-primary" onClick={() => void finish()} autoFocus>
                                         {t('setup.ready.start')}
@@ -1691,18 +1705,18 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             )}
             {confirm?.kind === 'low_disk' && short && (
                 <ConfirmSheet
-                    title={t('setup.confirm.lowDiskTitle')}
+                    title={diskShortTitle(short.needGb, short.freeGb, t)}
                     confirmLabel={t('setup.confirm.downloadAnyway')}
                     cancelLabel={t('setup.confirm.changeModels')}
                     onConfirm={() => { setConfirm(null); void commit(true); }}
                     onCancel={() => { setConfirm(null); customize(); }}
                 >
-                    <p>{t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) })}</p>
+                    <p>{diskShortText(short, t, { otherwise: 'customize' })}</p>
                 </ConfirmSheet>
             )}
             {confirm?.kind === 'server' && (
                 <ConfirmSheet
-                    title={confirm.detail.code === 'low_disk' ? t('setup.confirm.lowDiskTitle') : t('setup.confirm.noFitServerTitle')}
+                    title={confirm.detail.code === 'low_disk' ? diskShortTitle(confirm.detail.need_gb, confirm.detail.free_gb, t) : t('setup.confirm.noFitServerTitle')}
                     confirmLabel={confirm.detail.code === 'low_disk' ? t('setup.confirm.downloadAnyway') : t('setup.confirm.useAnyway')}
                     cancelLabel={t('setup.confirm.changeModels')}
                     onConfirm={() => {
@@ -1725,7 +1739,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                     }}
                     onCancel={() => { const c = confirm; setConfirm(null); if (c.then !== 'retry' && !installed) customize(); }}
                 >
-                    <p>{confirm.detail.message}</p>
+                    <p>{diskWarningText(confirm.detail, t)}</p>
                 </ConfirmSheet>
             )}
         </main>

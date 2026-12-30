@@ -44,6 +44,7 @@ const {
 
 /** @typedef {import("./contract").TabId} TabId */
 /** @typedef {import("./contract").ChatKey} ChatKey */
+/** @typedef {ChatKey | number} TabOwner Includes a held draft, never a view or an agent id. */
 /** @typedef {import("./contract").TabState} TabState */
 /** @typedef {import("./contract").PaneState} PaneState */
 /** @typedef {import("./contract").RecentPage} RecentPage */
@@ -99,6 +100,12 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
   }))()`;
 }
 const LOAD_TIMEOUT_MS = 30000;
+/** A load this slow checks that the page being left still answers. */
+const LEAVE_CHECK_MS = 3000;
+/** How long that page may stay silent before it counts as frozen and is ended. */
+const FROZEN_MS = 7000;
+/** How far each history step moves in the tab's list of pages. */
+const HISTORY_STEPS = { back: -1, forward: 1, reload: 0 };
 /** How long a read waits for a page that is still arriving, before it reads what is there. */
 const READY_TIMEOUT_MS = 10000;
 /** How long a read waits for a loaded page's own scripts to put something on it. */
@@ -275,6 +282,21 @@ function within(promise, ms) {
   promise.catch(() => {});
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
+
+/** What a read says of a page that never answered it, and the step that gets the page back. */
+function notRespondingMessage(tab) {
+  const what = "The page isn't responding, so it was not read. ";
+  if (tab.view.webContents.isDevToolsOpened()) return `${what}It may be paused in the developer tools the user has open; ask them to resume it.`;
+  if (tab.endedUrl === tab.view.webContents.mainFrame.url) {
+    return "The page still isn't responding after it was reloaded, so it was not read. Don't open it again or read it again: tell the user this page keeps freezing.";
+  }
+  return `${what}Don't read it again yet: call browser_open with ${tab.state.url}, which reloads it if it is frozen. Text typed in it is then lost.`;
+}
+
+const ENDED_FROZEN = "The page before had stopped responding, so GAIA ended it, and text typed in it is lost.";
+
+/** Where Chromium says it is when it could not load an address. */
+const LOAD_ERROR_URL = "chrome-error://chromewebdata/";
 
 const shotHiddenError = () =>
   new BridgeError(
@@ -561,15 +583,15 @@ class PaneHost {
     this.window = deps.window;
     this.presses = new PressGuard();
     /** Every chat's tabs; each record's `chat` says whose. */
-    /** @type {Map<TabId, { chat: ChatKey, state: TabState, view: Electron.WebContentsView | null }>} */
+    /** @type {Map<TabId, { chat: TabOwner, state: TabState, view: Electron.WebContentsView | null }>} */
     this.tabs = new Map();
     /** Each chat's own active tab. A chat with no tabs has no entry. */
-    /** @type {Map<ChatKey, TabId>} */
+    /** @type {Map<TabOwner, TabId>} */
     this.activeByChat = new Map();
     /** @type {ChatKey} The chat the window shows; the bridge's attach answers from it. */
     this.shown = null;
     /** Chats most recently shown first: whose pages to close first past LIVE_VIEW_CAP. */
-    /** @type {ChatKey[]} */
+    /** @type {TabOwner[]} */
     this.recency = [null];
     this.nextId = 1;
     this.visible = false;
@@ -577,7 +599,7 @@ class PaneHost {
     /** @type {Electron.Rectangle | null} */
     this.bounds = null;
     /** Each chat's recent pages, the chat visited last at the end. */
-    /** @type {Map<ChatKey, RecentPage[]>} */
+    /** @type {Map<TabOwner, RecentPage[]>} */
     this.recent = deps.recentStore.load();
     /** Recent pages seeded from imported history: shown, but never written to the plain-text recent file. */
     this.seededRecent = new WeakSet();
@@ -608,6 +630,7 @@ class PaneHost {
     this.gone = deps.goneChats;
     /** @type {{ tabId: TabId, session: PickerSession } | null} */
     this.picker = null;
+    this.pickingPaused = false;
     this.pickRuns = 0;
     this.nextPickRef = 1;
     this._cookieDebounceTimer = null;
@@ -661,8 +684,9 @@ class PaneHost {
    *
    * @param {ChatKey} chat
    * @param {boolean} visible
+   * @param {boolean} [pickingPaused] The first message already owns its selection.
    */
-  setView(chat, visible) {
+  setView(chat, visible, pickingPaused = false) {
     if (chat !== null) this.requireLiveChat(chat);
     const before = this.shown;
     if (chat !== before) {
@@ -673,7 +697,8 @@ class PaneHost {
       for (const tab of this.chatTabs(chat)) if (tab.saved) this.restoreView(tab);
     }
     this.visible = visible;
-    if (!visible) this.stopPicking();
+    this.pickingPaused = pickingPaused;
+    if (!visible || pickingPaused) this.stopPicking();
     if (visible && this.activeTabId === null) this.activeByChat.set(chat, this.addTab(chat));
     this.trimViews(chat);
     this.syncViews();
@@ -681,26 +706,52 @@ class PaneHost {
   }
 
   /**
-   * The new-chat screen's first message made `sessionId`: its tabs, and the
-   * screen itself if it still shows, become that chat's. Idempotent.
-   *
-   * @param {string} sessionId
+   * Transfer the draft in place. A numeric ticket is local to this window.
+   * Neither a real session id nor the next draft (null) can select its tabs.
+   * @param {import("./contract").DraftClaim} claim
    */
-  claimDraft(sessionId) {
-    this.requireLiveChat(sessionId);
-    const moved = this.chatTabs(null);
-    for (const tab of moved) tab.chat = sessionId;
-    const draftActive = this.activeByChat.get(null);
-    this.activeByChat.delete(null);
-    if (draftActive !== undefined && !this.activeByChat.has(sessionId)) this.activeByChat.set(sessionId, draftActive);
-    const draftPages = this.recent.get(null);
-    if (draftPages) {
-      this.recent.delete(null);
-      for (const page of [...draftPages].reverse()) this.remember(sessionId, page.url, page.title);
+  claimDraft(claim) {
+    const direct = typeof claim === "string";
+    const from = direct || claim.action === "hold" ? null : claim.ticket;
+    if (!direct && claim.action === "discard") {
+      for (const tab of this.chatTabs(claim.ticket)) this.dropTab(tab);
+      this.activeByChat.delete(claim.ticket);
+      this.recent.delete(claim.ticket);
+      return;
     }
-    if (this.shown === null) {
-      this.shown = sessionId;
-      this.recency = [sessionId, ...this.recency.filter((c) => c !== sessionId)];
+    const to = direct ? claim : claim.action === "hold" ? claim.ticket : claim.sessionId;
+    if (typeof to === "string") this.requireLiveChat(to);
+    if (typeof to === "number" && this.activeByChat.has(to)) return;
+    const moved = this.chatTabs(from);
+    for (const tab of moved) tab.chat = to;
+    const active = this.activeByChat.get(from);
+    this.activeByChat.delete(from);
+    if (active !== undefined && (to === null || !this.activeByChat.has(to))) {
+      if (to === this.shown) this.stopPicking();
+      this.activeByChat.set(to, active);
+    }
+    // A failed request can be restored into a pane that is already on
+    // screen. No chat switch will reload its pages after memory pressure.
+    if (to === this.shown && moved.length) {
+      for (const tab of moved) if (tab.saved) this.restoreView(tab);
+      this.trimViews(to);
+    }
+    const pages = this.recent.get(from);
+    if (pages) {
+      this.recent.delete(from);
+      const urls = new Set(pages.map((page) => page.url));
+      const rest = (this.recent.get(to) ?? []).filter((page) => !urls.has(page.url));
+      this.recent.set(to, [...pages, ...rest].slice(0, RECENT_LIMIT));
+      this.saveRecent();
+    }
+    if (from === null && this.shown === null) {
+      if (typeof to === "number") {
+        this.stopPicking();
+        this.visible = false;
+      } else {
+        this.shown = to;
+        this.recency = [to, ...this.recency.filter((c) => c !== to)];
+      }
     }
     this.syncViews();
     this.publish();
@@ -764,13 +815,13 @@ class PaneHost {
    * A new tab that becomes `chat`'s active tab, or with `behind` waits in the
    * tab strip. A popup opens in its opener's chat.
    *
-   * @param {ChatKey} chat
+   * @param {TabOwner} chat
    * @param {string | null} url
    * @param {{ behind?: boolean }} [options]
    * @returns {TabId}
    */
   openTabIn(chat, url, { behind = false } = {}) {
-    if (chat !== null) this.requireLiveChat(chat);
+    if (typeof chat === "string") this.requireLiveChat(chat);
     if (chat === this.shown && !behind) this.stopPicking();
     const id = this.addTab(chat);
     if (!behind) this.activeByChat.set(chat, id);
@@ -845,9 +896,85 @@ class PaneHost {
     tab.leaving = () => this.load(tab, url);
     tab.state.notice = null;
     tab.state.url = url;
-    const loading = view.webContents.loadURL(url);
+    const wc = view.webContents;
+    const loading = wc.isCrashed() ? this.loadAfterCrash(tab, url) : wc.loadURL(url);
     this.publish();
-    return loading;
+    return this.pastFrozenPage(tab, loading, () => this.loadAfterCrash(tab, url));
+  }
+
+  /** Load `url` where a page ended. Chromium then lists the same address twice, and Back would seem to do nothing. */
+  async loadAfterCrash(tab, url) {
+    const wc = tab.view.webContents;
+    const nav = wc.navigationHistory;
+    const before = nav.getActiveIndex();
+    await wc.loadURL(url);
+    const [ended, now] = [before, before + 1].map((index) => nav.getEntryAtIndex(index));
+    if (nav.getActiveIndex() !== before + 1 || !ended || !now || ended.url !== now.url) return;
+    nav.removeEntryAtIndex(before);
+    this.readNavigation(tab);
+    this.publish();
+  }
+
+  /**
+   * Chromium loads nothing until the page being left lets go, which a page
+   * stuck in a script never does. End such a page, and load `again`.
+   */
+  async pastFrozenPage(tab, loading, again) {
+    const wc = tab.view.webContents;
+    let onLeft;
+    const left = new Promise((resolve) => {
+      onLeft = () => resolve(true);
+      wc.once("did-navigate", onLeft);
+      loading.then(onLeft, onLeft);
+    });
+    try {
+      const current = this.leaveGuard(tab);
+      if (!(await this.isFrozen(tab, current, left)) || !current()) return await loading;
+      await this.endFrozenPage(tab);
+      if (!current()) throw new BridgeError("navigation_failed", "Navigation was stopped.");
+      return await again();
+    } finally {
+      wc.removeListener("did-navigate", onLeft);
+    }
+  }
+
+  /** Stop, a change of control or another navigation cancels this recovery, even across awaits. */
+  leaveGuard(tab) {
+    const wc = tab.view.webContents;
+    const current = () =>
+      tab.leaveCheck === current &&
+      this.tabs.get(tab.state.id) === tab &&
+      tab.view?.webContents === wc &&
+      !wc.isDestroyed() &&
+      tab.state.dialog === null &&
+      !wc.isDevToolsOpened();
+    tab.leaveCheck = current;
+    return current;
+  }
+
+  /**
+   * True once the page has kept GAIA waiting for about 10 s, gives no answer,
+   * and nothing explains its silence. With `left`, the page is asked only once
+   * leaving it takes a while.
+   *
+   * @param {Promise<unknown> | null} left Settles when the page has been left.
+   */
+  async isFrozen(tab, current, left = null) {
+    const wc = tab.view.webContents;
+    if (left && (await within(left, LEAVE_CHECK_MS))) return false;
+    if (!current() || wc.isCrashed()) return false;
+    const answer = wc.mainFrame.executeJavaScript("0", false).then(() => true, () => true);
+    const answered = left ? within(Promise.race([left, answer]), FROZEN_MS) : within(answer, LEAVE_CHECK_MS + FROZEN_MS);
+    return !(await answered) && current() && !wc.isCrashed();
+  }
+
+  async endFrozenPage(tab) {
+    const wc = tab.view.webContents;
+    tab.endedUrl = wc.mainFrame.url;
+    const gone = new Promise((resolve) => wc.once("render-process-gone", resolve));
+    wc.forcefullyCrashRenderer();
+    await gone;
+    if (tab.scope) tab.scope.endedFrozen = true;
   }
 
   /**
@@ -855,25 +982,36 @@ class PaneHost {
    * @param {HistoryAction} action
    */
   history(id, action) {
-    this.historyStep(this.userTab(id), action);
+    this.historyStep(this.userTab(id), action).catch((err) => {
+      console.warn(`[browser-pane] ${action} did not finish: ${err.message}`);
+    });
   }
 
+  /** Take a history step; resolves when its load finishes. */
   historyStep(tab, action) {
     if (!tab.view) throw new Error(`Tab ${tab.state.id} has no page to ${action}; open a page in it first.`);
     const wc = tab.view.webContents;
-    if (action !== "stop") tab.leaving = () => this.historyLoad(tab, action);
-    if (action === "back") wc.navigationHistory.goBack();
-    else if (action === "forward") wc.navigationHistory.goForward();
-    else if (action === "reload") wc.reload();
-    else if (action === "stop") wc.stop();
-    else throw new Error(`Unknown history action "${action}"; use back, forward, reload or stop.`);
-  }
-
-  /** Repeat a history step that "leave this page?" stopped, and wait for its load. */
-  historyLoad(tab, action) {
-    const done = this.nextLoad(tab.view.webContents);
-    this.historyStep(tab, action);
-    return done;
+    if (action === "stop") {
+      tab.leaveCheck = null;
+      wc.stop();
+      return Promise.resolve();
+    }
+    if (!Object.hasOwn(HISTORY_STEPS, action)) throw new Error(`Unknown history action "${action}"; use back, forward, reload or stop.`);
+    const nav = wc.navigationHistory;
+    if ((action === "back" && !nav.canGoBack()) || (action === "forward" && !nav.canGoForward())) return Promise.resolve();
+    const target = nav.getActiveIndex() + HISTORY_STEPS[action];
+    tab.leaving = () => this.historyStep(tab, action);
+    const done = this.nextLoad(wc);
+    if (action === "back") nav.goBack();
+    else if (action === "forward") nav.goForward();
+    else wc.reload();
+    return this.pastFrozenPage(tab, done, () => {
+      const again = this.nextLoad(wc);
+      // By place, not another step: a second "back" could skip a page.
+      if (action === "reload") wc.reload();
+      else nav.goToIndex(target);
+      return again;
+    });
   }
 
   /** @param {TabId} id */
@@ -895,6 +1033,7 @@ class PaneHost {
   setControl(id, control) {
     if (!CONTROLS.has(control)) throw new Error(`Unknown tab control "${control}"; use shared, user or private.`);
     const tab = this.userTab(id);
+    if (tab.state.control !== control) tab.leaveCheck = null;
     tab.state.control = control;
     tab.state.pauseReason = control === "user" ? "user" : null;
     tab.state.loginReason = null;
@@ -925,6 +1064,7 @@ class PaneHost {
     /** @type {Map<ChatKey, RecentPage[]>} */
     const kept = new Map();
     for (const [chat, list] of this.recent) {
+      if (typeof chat === "number") continue;
       const own = list.filter((page) => !this.seededRecent.has(page));
       if (own.length > 0) kept.set(chat, own);
     }
@@ -1208,6 +1348,7 @@ class PaneHost {
 
   /** Start picking elements on the tab the user is looking at, or end it if it runs. */
   async togglePicking() {
+    if (this.pickingPaused) return;
     if (this.picker) {
       this.stopPicking();
       return;
@@ -1223,7 +1364,9 @@ class PaneHost {
       wc,
       allocateRef: () => `p${this.nextPickRef++}`,
       encodeCrop,
-      onSelection: (elements) => this.deps.onPicked({ run, elements }),
+      onSelection: (elements) => {
+        if (this.picker?.session === session) this.deps.onPicked({ chat: this.shown, run, elements });
+      },
       onEnd: () => {
         if (this.picker && this.picker.session === session) {
           this.picker = null;
@@ -1236,12 +1379,13 @@ class PaneHost {
     try {
       await session.start();
     } catch (err) {
+      if (this.picker?.session !== session) return;
       this.picker = null;
       this.publish();
       throw new Error(`Could not start picking elements on ${tab.state.url}: ${err.message}`);
     }
-    // Arrow keys and Escape reach the picker only when the page has focus.
-    wc.focus();
+    // Switching chats can stop the picker while the page is getting ready.
+    if (this.picker?.session === session) wc.focus();
   }
 
   /** End picking, keeping the chips already made. */
@@ -1274,7 +1418,7 @@ class PaneHost {
     if (sessionId !== this.shown || this.gone.has(sessionId)) {
       throw new BridgeError(
         "not_in_desktop",
-        "The user switched GAIA desktop to another chat, so this chat can't use the browser pane now. Ask the user to switch back to this chat."
+        "This chat isn't the one open in the GAIA window, so it can't use the browser pane now. Ask the user to open this chat there."
       );
     }
   }
@@ -1428,6 +1572,10 @@ class PaneHost {
       if (tab.scope.refused) throw tab.scope.refused;
       if (tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       return result;
+    } catch (err) {
+      // Whatever went wrong next, the page and its text are gone.
+      if (!tab.scope?.endedFrozen || !(err instanceof BridgeError)) throw err;
+      throw new BridgeError(err.code, `${ENDED_FROZEN} ${err.message}`, err.data);
     } finally {
       tab.scope = null;
       tab.busy -= 1;
@@ -1515,6 +1663,7 @@ class PaneHost {
     this.setAwake(tab, false);
     tab.state.agentBusy = false;
     tab.state.agentActing = false;
+    tab.leaveCheck = null;
     tab.state.control = "user";
     tab.state.pauseReason = "login";
     const trimmedReason = typeof reason === "string" ? reason.trim() : "";
@@ -1541,8 +1690,10 @@ class PaneHost {
     this.requireAgentInput(tab);
     if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
       await this.yieldToUserInput(tab);
+      this.agentTab(sessionId, tab.state.id);
     }
     this.requireNoDialog(tab, allowedOrigins);
+    let endedFrozen = false;
     if (to === "back" || to === "forward" || to === "reload") {
       if (!tab.view) throw new BridgeError("no_page", "This tab has no page yet, so it has no history.");
       const wc = tab.view.webContents;
@@ -1551,39 +1702,91 @@ class PaneHost {
       if (to === "forward" && !nav.canGoForward()) throw new BridgeError("navigation_failed", "There is no later page in this tab.", { url: wc.getURL() });
       // History moves no will-navigate sees, so the page it lands on is checked before it moves.
       const entries = nav.getAllEntries();
-      const step = { back: -1, forward: 1, reload: 0 }[to];
-      const dest = (entries[nav.getActiveIndex() + step] || {}).url || "";
+      const dest = (entries[nav.getActiveIndex() + HISTORY_STEPS[to]] || {}).url || "";
       if (!inScope(dest, allowedOrigins)) throw this.offScopeError(dest, "open");
       const reply = await this.withAgent(tab, allowedOrigins, async () => {
-        const done = this.nextLoad(wc);
-        this.historyStep(tab, to);
+        const done = withTimeout(this.historyStep(tab, to), LOAD_TIMEOUT_MS, "The page");
         let went;
         try {
           went = await this.raceDialog(tab, done);
+          this.agentTab(sessionId, tab.state.id);
           if (went.dialog) {
             if (to !== "back") throw this.dialogError(went.dialog, allowedOrigins);
             return { ...this.actedReply(tab, wc, null), uncertain: true };
           }
           await this.settle(wc);
         } catch (err) {
+          this.agentTab(sessionId, tab.state.id);
           if (to !== "back") throw err;
           // A second browser_back would skip a page if the first one already moved.
           return { ...this.actedReply(tab, wc, err), uncertain: !went };
         }
+        this.agentTab(sessionId, tab.state.id);
         if (to === "back") return this.actedReply(tab, wc, null);
+        endedFrozen = Boolean(tab.scope.endedFrozen);
       });
       if (reply) return reply;
     } else {
       this.checkAgentUrl(to, allowedOrigins);
       const resolving = this.checkAgentAddress(to);
-      if (resolving) await resolving;
+      if (resolving) {
+        await resolving;
+        this.requireAgentInput(this.agentTab(sessionId, tab.state.id));
+      }
       this.deps.onShowRequest(sessionId);
-      await this.withAgent(tab, allowedOrigins, () => this.agentLoad(tab, to));
+      endedFrozen = await this.withAgent(tab, allowedOrigins, () => this.agentLoad(tab, to));
+      this.agentTab(sessionId, tab.state.id);
     }
     const wc = tab.view.webContents;
     // Where a page lands is the agent's to read only on an approved site.
-    if (!inScope(wc.getURL(), allowedOrigins)) throw this.offScopeError(wc.getURL(), "read");
-    return { tabId: tab.state.id, url: wc.getURL(), title: wc.getTitle() };
+    if (!inScope(wc.getURL(), allowedOrigins)) {
+      const err = this.offScopeError(wc.getURL(), "read");
+      if (endedFrozen) err.message = `${ENDED_FROZEN} ${err.message}`;
+      throw err;
+    }
+    return { tabId: tab.state.id, url: wc.getURL(), title: wc.getTitle(), ...(endedFrozen ? { endedFrozen } : {}) };
+  }
+
+  /**
+   * browser_open on the address the tab already shows. A page that answers is
+   * left as it is, so what was typed in it stays; one that froze or crashed is
+   * loaded again, and so is an address that never loaded.
+   *
+   * @param {string} sessionId
+   * @param {TabId | null} id
+   * @param {string[]} allowedOrigins
+   * @returns {Promise<{ reloaded: boolean }>} reloaded: a page was lost to a freeze or crash.
+   */
+  async agentReopen(sessionId, id, allowedOrigins) {
+    const tab = this.agentTab(sessionId, id);
+    this.requireAgentInput(tab);  // A declined request must not cancel the user's own reload.
+    const wc = this.requirePage(tab, allowedOrigins);
+    return this.withAgent(tab, allowedOrigins, async () => {
+      const current = this.leaveGuard(tab);
+      const crashed = wc.isCrashed();
+      const failed = !crashed && wc.mainFrame.url === LOAD_ERROR_URL;
+      if (!crashed && !failed) {
+        const checked = await this.raceDialog(tab, this.isFrozen(tab, current));
+        this.agentTab(sessionId, tab.state.id);
+        if (checked.dialog || !checked.value) return { reloaded: false };
+      }
+      this.requireAgentInput(tab);
+      const { url } = tab.state;
+      this.checkAgentUrl(url, allowedOrigins);
+      await this.checkAgentAddress(url);
+      this.requireAgentInput(this.agentTab(sessionId, tab.state.id));
+      if (!current() || tab.state.url !== url || wc.isCrashed() !== crashed) return { reloaded: false };
+      if (crashed) {
+        tab.endedUrl = url;
+        tab.scope.endedFrozen = true;
+      } else if (!failed) {
+        await this.endFrozenPage(tab);
+        this.requireAgentInput(this.agentTab(sessionId, tab.state.id));
+        if (!current()) throw new BridgeError("navigation_failed", "The reload was stopped.");
+      }
+      await this.agentLoad(tab, url);
+      return { reloaded: !failed };
+    });
   }
 
   /** A page or frame on a site this call was not approved for; names the site, never the address or title. */
@@ -1618,6 +1821,7 @@ class PaneHost {
     if (!inScope(url, allowedOrigins)) throw this.blockedError(url);
   }
 
+  /** Load `url` for the agent; true when the page before it was frozen and had to be ended. */
   async agentLoad(tab, url) {
     try {
       const loaded = await this.raceDialog(tab, withTimeout(this.load(tab, url), LOAD_TIMEOUT_MS, `Loading ${url}`));
@@ -1647,6 +1851,7 @@ class PaneHost {
     }
     await this.settle(tab.view.webContents);
     if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
+    return Boolean(tab.scope && tab.scope.endedFrozen);
   }
 
   /** Resolves when the next navigation in `wc` finishes, or rejects after LOAD_TIMEOUT_MS. */
@@ -1740,19 +1945,28 @@ class PaneHost {
       const results = [];
       for (const frame of targets) {
         const frameId = frame === main ? null : `${frame.processId}:${frame.routingId}`;
+        const origin = frameOriginOf(frame);
         // A frame from another site is read only once that site is approved, like a page on it.
         if (frame !== main && isUnapprovedFrame(frame, allowedOrigins)) {
-          const origin = frameOriginOf(frame);
-          results.push({ frameId, url: frame.url, ok: false, error: `Not read: a frame from ${origin || frame.url}, which was not approved.`, unapproved: origin });
+          results.push({ frameId, url: frame.url, origin, ok: false, error: `Not read: a frame from ${origin || frame.url}, which was not approved.`, unapproved: origin });
           continue;
         }
+        const moved = () => frame !== main && frameOriginOf(frame) !== origin;
         try {
           const read = await this.raceDialog(tab, withTimeout(frame.executeJavaScript(code, false), EVAL_TIMEOUT_MS, "Reading the page"));
           if (read.dialog) throw this.dialogError(read.dialog, allowedOrigins);
-          results.push({ frameId, url: frame.url, ok: true, value: read.value });
+          if (frame === main) tab.endedUrl = null;
+          if (moved()) throw new Error("Not read: the frame moved to another site while GAIA was reading it.");
+          results.push({ frameId, url: frame.url, origin, ok: true, value: read.value });
         } catch (err) {
           if (err instanceof BridgeError && err.code === "dialog_open") throw err;
-          results.push({ frameId, url: frame.url, ok: false, error: err.message });
+          if (frame === main && err.code === "timeout") {
+            // Its frames share the stuck page: asking each would only repeat the wait.
+            results.push({ frameId, url: frame.url, origin, ok: false, error: notRespondingMessage(tab) });
+            break;
+          }
+          // Moving can also make the read itself fail.
+          results.push({ frameId, url: frame.url, origin, ok: false, error: err.message, ...(moved() ? { moved: true } : {}) });
         }
       }
       this.requirePage(tab, allowedOrigins);
@@ -2068,11 +2282,12 @@ class PaneHost {
    * @param {Error | null} trouble
    */
   actedReply(tab, wc, trouble) {
-    const { allowed, opened, blocked, refused } = tab.scope;
+    const { allowed, opened, blocked, refused, endedFrozen } = tab.scope;
     tab.scope.blocked = null;
     tab.scope.refused = null;
     const site = (url) => originOf(url) || "a page that is not a web address";
     const after = [];
+    if (endedFrozen) after.push(ENDED_FROZEN);
     let stranger = null;
     for (const { id, url } of opened) {
       const popup = this.tabs.get(id);
@@ -2320,7 +2535,10 @@ class PaneHost {
       event.preventDefault();
       return;
     }
-    this.openDialog(tab, { type: "beforeunload", message: LEAVE_MESSAGE, defaultText: "", url: tab.view.webContents.getURL() }, { leave });
+    // getURL() already names the page it would go to.
+    const url = tab.view.webContents.mainFrame.url;
+    tab.state.url = url;
+    this.openDialog(tab, { type: "beforeunload", message: LEAVE_MESSAGE, defaultText: "", url }, { leave });
   }
 
   /**
@@ -2472,7 +2690,7 @@ class PaneHost {
   // ── Internals ─────────────────────────────────────────────────────────
 
   /**
-   * @param {ChatKey} chat
+   * @param {TabOwner} chat
    * @returns {TabId}
    */
   addTab(chat) {
@@ -2519,11 +2737,13 @@ class PaneHost {
       dialogWaiters: new Set(),
       leaving: null,
       leaveOnceUntil: 0,
+      // The page last ended because it froze, until a read works again.
+      endedUrl: null,
     });
     return id;
   }
 
-  /** @param {ChatKey} chat The chat's tabs, in the order they opened. */
+  /** @param {TabOwner} chat The chat's tabs, in the order they opened. */
   chatTabs(chat) {
     return [...this.tabs.values()].filter((t) => t.chat === chat);
   }
@@ -2564,7 +2784,7 @@ class PaneHost {
    * shown first. Never the shown chat's, `keep`'s, or a chat whose page is
    * busy with the agent or waiting on a box.
    *
-   * @param {ChatKey} keep
+   * @param {TabOwner} keep
    */
   trimViews(keep) {
     let live = [...this.tabs.values()].filter((t) => t.view).length;
@@ -2803,6 +3023,7 @@ class PaneHost {
       tab.frameGen += 1;
     });
     wc.on("did-navigate", update((_event, url) => {
+      tab.leaveCheck = null;
       tab.authNavInFlight = false;
       s.url = url;
       this.reconcileAuthCdp(tab, url);

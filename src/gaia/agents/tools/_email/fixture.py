@@ -13,8 +13,9 @@ developer running the eval on a machine with a real connected mailbox cannot
 leak it into a scorecard.
 
 :func:`set_attached` lets one scenario detach the fixture and see exactly the
-"no mailbox is connected" answer a new user gets. It is process-wide state,
-flipped only by the eval admin endpoint.
+"no mailbox is connected" answer a new user gets. The attach state is stored in
+the GAIA home so the Agent UI backend and the native mail helper process see the
+same value. It is flipped only by the eval admin endpoint.
 
 Drafts and sends land in memory: a sent message gets the ``SENT`` label and joins
 the mailbox, and nothing leaves the process.
@@ -93,7 +94,6 @@ _UNSUPPORTED_OPERATORS = frozenset(
 )
 
 _state_lock = threading.Lock()
-_attached = True
 
 
 class UnsupportedQuery(ValueError):
@@ -105,16 +105,86 @@ def fixture_path() -> Optional[str]:
     return os.environ.get(EVAL_MAILBOX_ENV) or None
 
 
+def _state_path() -> Optional[Path]:
+    if not fixture_path():
+        return None
+    # Both the backend and the mail helper resolve the same GAIA home.
+    from gaia.home import gaia_home
+
+    return gaia_home() / "eval" / "mailbox_fixture.state"
+
+
+def _read_attached() -> bool:
+    state = _state_path()
+    if state is None:
+        return True
+    try:
+        value = state.read_text(encoding="utf-8").strip().lower()
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        raise MailboxError(
+            f"Could not read the eval mailbox state at {state}: {exc}. "
+            "Delete the file, or restart the Agent UI backend."
+        ) from exc
+    if value in {"0", "false", "detached"}:
+        return False
+    if value in {"1", "true", "attached"}:
+        return True
+    raise MailboxError(
+        f"Eval mailbox state at {state} is invalid: {value!r}. "
+        "Delete the file, or restart the Agent UI backend."
+    )
+
+
+def _write_attached(attached: bool) -> None:
+    state = _state_path()
+    if state is None:
+        return
+    if attached:
+        # Attached is the default; removing the file avoids leaving eval state
+        # behind after the run.
+        try:
+            state.unlink()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise MailboxError(
+                f"Could not clear the eval mailbox state at {state}: {exc}. "
+                "Delete the file, or restart the Agent UI backend."
+            ) from exc
+        return
+    state.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state.with_suffix(state.suffix + ".tmp")
+    try:
+        tmp.write_text("detached\n", encoding="utf-8")
+        tmp.replace(state)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise MailboxError(
+            f"Could not write the eval mailbox state at {state}: {exc}. "
+            "Check the GAIA home directory is writable."
+        ) from exc
+
+
+def reset_attached() -> None:
+    """Clear persisted detach state so a fresh process starts attached."""
+    with _state_lock:
+        _write_attached(True)
+
+
 def is_attached() -> bool:
     with _state_lock:
-        return _attached
+        return _read_attached()
 
 
 def set_attached(attached: bool) -> None:
-    """Attach or detach the fixture for sessions whose mail tools start next."""
-    global _attached
+    """Attach or detach the fixture for running and future mail reads."""
     with _state_lock:
-        _attached = bool(attached)
+        _write_attached(bool(attached))
     logger.warning("eval fixture mailbox %s", "attached" if attached else "DETACHED")
 
 

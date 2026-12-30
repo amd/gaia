@@ -5,7 +5,11 @@
 
 import asyncio
 import json
-from threading import Event
+import os
+import subprocess
+import sys
+from threading import Event, Thread
+from threading import enumerate as enumerate_threads
 from unittest.mock import patch
 
 import pytest
@@ -322,29 +326,117 @@ def test_a_restart_uses_only_the_remaining_time(elapsed, monkeypatch, loads):
     loads.assert_not_called()  # The restarted engine is already resident.
 
 
-@responses.activate
-def test_stop_during_an_auto_check_prevents_the_resend(loads):
+def _review(stopped=lambda: False):
     from gaia.ui.auto_mode import AutoReviewer, model_asker
 
-    stopped = Event()
-    _health(100, 100, 200)
-
-    def stop(_request):
-        stopped.set()
-        return 500, {}, json.dumps(CRASH)
-
-    responses.add_callback(responses.POST, f"{BASE}/chat/completions", callback=stop)
-    responses.post(f"{BASE}/chat/completions", json=ANSWER)
     with patch(
         "gaia.llm.lemonade_manager.LemonadeManager.get_base_url", return_value=BASE
     ):
         reviewer = AutoReviewer(
             folders=[], user_messages=[], ask_model=model_asker(MODEL)
         )
-        verdict = reviewer.review(
-            "run_shell_command", {"command": "x"}, stopped=stopped.is_set
-        )
+        return reviewer.review("run_shell_command", {"command": "x"}, stopped=stopped)
+
+
+@pytest.fixture
+def held_request():
+    """A chat request Lemonade holds, as it does while it restarts an engine."""
+    sent, release = Event(), Event()
+
+    def hold(_request):
+        sent.set()
+        assert release.wait(timeout=20)
+        return 200, {}, json.dumps(ANSWER)
+
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        yield mock, hold, sent, release
+        release.set()
+        for thread in enumerate_threads():
+            if thread.name == "gaia-side-call":
+                thread.join(timeout=10)
+
+
+def _resident(mock, pid):
+    mock.get(
+        f"{BASE}/health",
+        json={"all_models_loaded": [{"model_name": MODEL, "pid": pid}]},
+    )
+
+
+def test_an_auto_check_asks_the_person_as_soon_as_the_engine_dies(held_request, loads):
+    mock, hold, sent, release = held_request
+    engine = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        _resident(mock, engine.pid)
+        mock.add_callback(responses.POST, f"{BASE}/chat/completions", callback=hold)
+        killer = Thread(target=lambda: (sent.wait(10), engine.kill(), engine.wait()))
+        killer.start()
+        verdict = _review()
+        killer.join()
+    finally:
+        engine.kill()
+        engine.wait()
+    assert not release.is_set()  # The verdict came while the request was still held.
     assert not verdict.allow
+    assert verdict.code == "check_failed"
+    assert "model server stopped" in verdict.reason
+    loads.assert_not_called()
+
+
+def test_an_auto_check_waits_for_a_slow_engine_it_cannot_see(held_request):
+    # No such process here: the engine runs in a container or on another PC.
+    mock, hold, sent, release = held_request
+    _resident(mock, 2**22 + 1)
+    mock.add_callback(responses.POST, f"{BASE}/chat/completions", callback=hold)
+    Thread(target=lambda: (sent.wait(10), Event().wait(1.2), release.set())).start()
+    assert _review().allow
+
+
+def test_stop_ends_an_auto_check_that_is_waiting(held_request):
+    mock, hold, sent, release = held_request
+    _resident(mock, os.getpid())
+    mock.add_callback(responses.POST, f"{BASE}/chat/completions", callback=hold)
+    verdict = _review(stopped=sent.is_set)
+    assert not release.is_set()
     assert "turn was stopped" in verdict.reason
+
+
+@responses.activate
+def test_an_auto_check_never_resends(loads):
+    _health(100, 100, 200)
+    responses.post(f"{BASE}/chat/completions", status=500, json=CRASH)
+    responses.post(f"{BASE}/chat/completions", json=ANSWER)
+    assert _review().code == "check_failed"
     assert len(_chats()) == 1
     loads.assert_not_called()
+
+
+def test_an_auto_check_is_not_sent_again_when_all_of_lemonade_stops():
+    with (
+        responses.RequestsMock(assert_all_requests_are_fired=False) as mock,
+        patch.object(
+            LemonadeClient, "_recover_stopped_gaia_lemonade", return_value=True
+        ) as reconnect,
+    ):
+        _resident(mock, os.getpid())
+        chat = f"{BASE}/chat/completions"
+        lost = mock.post(chat, body=requests.exceptions.ReadTimeout("gone"))
+        again = mock.post(chat, json=ANSWER)
+        verdict = _review()
+        assert (lost.call_count, again.call_count) == (1, 0)
+    assert not verdict.allow
+    assert verdict.code == "check_failed"
+    reconnect.assert_not_called()
+
+
+def test_stop_beats_an_allow_that_arrives_with_it():
+    from gaia.ui.side_call import _while_engine_runs
+
+    stop = Event()
+
+    def answer():
+        stop.set()
+        return ANSWER
+
+    with pytest.raises(InterruptedError):
+        _while_engine_runs(answer, None, stop.is_set)

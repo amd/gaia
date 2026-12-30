@@ -75,7 +75,7 @@ describe('EmailConnectCta connect request', () => {
     it('opens work account settings without starting personal sign-in for a work connector error', async () => {
         render(<EmailConnectCta content="NOT_CONNECTED: microsoft_work is not currently connected." />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Open Connectors in Settings' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Open Connectors' }));
         expect(useChatStore.getState().settingsConnector).toBe('microsoft_work');
         expect(mocked.listConnectors).not.toHaveBeenCalled();
         expect(mocked.authorizeConnector).not.toHaveBeenCalled();
@@ -88,6 +88,6 @@ describe('EmailConnectCta connect request', () => {
 
         await enabled('Connect Google');
         expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Connect Google', 'Connect Microsoft Personal']);
-        expect(screen.getByText(/work or school accounts in Settings/)).toBeInTheDocument();
+        expect(screen.getByText(/work or school accounts in Connectors/)).toBeInTheDocument();
     });
 });

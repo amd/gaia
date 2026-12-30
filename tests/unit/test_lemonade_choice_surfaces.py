@@ -409,6 +409,25 @@ class TestInit:
         # Setup installs GAIA's own, not the user's server it would check.
         assert cmd._lemonade_base_url is None
 
+    @pytest.mark.parametrize("source", ["blank", "embedded", "ignored"])
+    def test_gaia_lemonade_accepts_an_inactive_override(self, monkeypatch, source):
+        monkeypatch.setenv("LEMONADE_BASE_URL", USER_URL)
+        if source == "blank":
+            monkeypatch.setenv("LEMONADE_BASE_URL", "  ")
+        elif source == "embedded":
+            monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
+        else:
+            _save(lemonade_env_url_ignored="http://localhost:13305")
+        cmd = self._cmd(yes=True, gaia_lemonade=True)
+        assert cmd._choose_lemonade() is True
+        assert cmd._gaia_choice_pending and cmd._lemonade_base_url is None
+
+    def test_gaia_lemonade_refuses_a_new_env_address(self, monkeypatch):
+        _save(lemonade_env_url_ignored=USER_URL)
+        monkeypatch.setenv("LEMONADE_BASE_URL", "http://localhost:13405/api/v1")
+        with pytest.raises(ValueError, match="Unset LEMONADE_BASE_URL"):
+            self._cmd(yes=True, gaia_lemonade=True)
+
     def test_both_flags_conflict(self):
         from gaia.installer.init_command import InitCommand
 

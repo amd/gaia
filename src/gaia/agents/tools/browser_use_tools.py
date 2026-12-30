@@ -49,11 +49,13 @@ from gaia.agents.base.tool_grants import (
 from gaia.browser.errors import (
     BrowserError,
     PageDialogOpen,
+    PaneNoReply,
     PaneSignInByHand,
     StepOutcome,
 )
 from gaia.browser.snapshot import as_ref, is_pick_ref
 from gaia.browser.untrusted import fence, page_words, site_words
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 
 if TYPE_CHECKING:
@@ -93,6 +95,16 @@ _IRREVERSIBLE_PHRASES = (
     "place order",
     "order now",
     "confirm order",
+    "place your order",
+    "place my order",
+    "submit order",
+    "submit your order",
+    "complete order",
+    "complete your order",
+    "complete booking",
+    "complete your booking",
+    "place bid",
+    "buy it now",
     "checkout",
     "check out",
     "transfer",
@@ -107,7 +119,11 @@ _IRREVERSIBLE_PHRASES = (
     "terminate",
     "erase",
     "wipe",
+    "empty trash",
     "cancel subscription",
+    "cancel my subscription",
+    "cancel your subscription",
+    "cancel membership",
     "unsubscribe",
     # publishing / outbound
     "send email",
@@ -115,6 +131,14 @@ _IRREVERSIBLE_PHRASES = (
     "publish",
     "send invite",
     "create account",
+    "create an account",
+    "create your account",
+    "create my account",
+    "create new account",
+    "create a new account",
+    "create free account",
+    "create a free account",
+    "create your free account",
     # access and data
     "remove account",
     "revoke",
@@ -262,6 +286,8 @@ class BrowserUseToolsMixin:
     _dev_pending: Optional[Tuple[Tuple[Any, str, str], "DevServerSpec", bool]] = None
     #: A browser tool's answer was a failure; whoever reads it resets it.
     browser_call_failed: bool = False
+    #: That failure came before the page got anything.
+    browser_call_refused: bool = False
     #: This chat is the one open in GAIA desktop's window, as of startup.
     _browser_pane_attached: bool = False
     #: Tool name -> body for the browser-pane skill; empty without a pane.
@@ -1294,6 +1320,10 @@ class BrowserUseToolsMixin:
 
         def _fail(e: Exception) -> str:
             mixin.browser_call_failed = True
+            # A step the page got comes back as a result, so these mean it got nothing.
+            mixin.browser_call_refused = isinstance(
+                e, (_Refused, BrowserError)
+            ) and not isinstance(e, PaneNoReply)
             # BrowserError messages are already written for the model: what
             # failed, what to do, where to look. Anything else gets a prefix so
             # the model can tell a browser failure from a tool-arg mistake.
@@ -1453,8 +1483,11 @@ class BrowserUseToolsMixin:
                     raise BrowserError(
                         "Each upload path must be a non-empty file path."
                     )
-                p = Path(raw.strip()).expanduser().resolve()
-                if not p.is_file():
+                p = Path(raw.strip()).expanduser()
+                off_this_pc = is_off_this_pc(p)
+                if not off_this_pc:
+                    p = p.resolve()
+                if not off_this_pc and not p.is_file():
                     raise BrowserError(
                         f"Upload file does not exist or is not a regular file: {raw}"
                     )
@@ -1982,32 +2015,58 @@ class BrowserUseToolsMixin:
 
     def _dev_server_tools(self, fail, seen) -> Dict[str, Callable[..., Any]]:
         """The dev_server body: only GAIA desktop runs dev servers."""
+        from gaia.agents.base.person_approval import preapproved
+        from gaia.agents.base.tool_outcome import note_change
         from gaia.browser.dev_servers import describe, pick_running
         from gaia.browser.snapshot import render
 
         mixin = self
 
+        def _ensure(driver, spec: "DevServerSpec", *, reuse_only: bool) -> str:
+            if reuse_only:
+                # No launch was approved. Even after a fresh list, ensure could
+                # start the command if the server exits in between.
+                if any(_same_server(s, spec) for s in driver.dev_servers()):
+                    return "was already running"
+                raise _Refused(
+                    "Error: not started. The server was running and has just stopped. "
+                    "Call browser-pane/dev_server again to ask the user to start it."
+                )
+            try:
+                res = driver.dev_server_ensure(spec.key, spec.to_wire())
+                if not isinstance(res, dict) or not isinstance(res.get("reused"), bool):
+                    raise PaneNoReply("no report of whether the preview started")
+            except BrowserError as exc:
+                # The command may have written files before it exited, timed out
+                # or lost its reply. A busy port is refused before launch.
+                if isinstance(exc, PaneNoReply) or exc.bridge_code in (
+                    "dev_server_failed",
+                    "internal",
+                    "timeout",
+                ):
+                    note_change("the dev server", sure=False)
+                raise
+            if res["reused"]:
+                return "was already running"
+            # The server keeps running even if the page fails to load.
+            note_change("the dev server")
+            return f"started in {res['ms'] / 1000:.1f} s"
+
         def _start(driver, name: str, project: str) -> str:
             pending, mixin._dev_pending = mixin._dev_pending, None
-            shown = pending[1] if pending is not None else None
+            port = pending[1].port if pending is not None else 0
             # Resolved even when unapproved, so a config error is what the model reads.
-            spec = mixin._dev_spec(
-                name, project, lambda _key: shown.port if shown else 0
-            )
-            if shown is None or spec.digest != shown.digest:
+            spec = mixin._dev_spec(name, project, lambda _key: port)
+            if pending is None or spec.digest != pending[1].digest:
                 raise _Refused(
                     "Error: not started. The server's command changed after the user "
                     "approved it, or it was never approved. Call browser-pane/dev_server again and "
                     "GAIA will ask the user."
                 )
-            res = driver.dev_server_ensure(spec.key, spec.to_wire())
+            reuse_only = pending[2] and not preapproved(getattr(mixin, "console", None))
+            how = _ensure(driver, spec, reuse_only=reuse_only)
             snap = driver.goto(spec.url)
             seen(snap)
-            how = (
-                "was already running"
-                if res["reused"]
-                else f"started in {res['ms'] / 1000:.1f} s"
-            )
             return (
                 f'{driver.where}\nDev server "{spec.name}" (`{spec.command_line}`) {how} '
                 f"on port {spec.port}. The browser pane shows {spec.url}.\n\n{render(snap)}"

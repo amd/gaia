@@ -29,7 +29,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--no-web` | No web tools, and shell fetches are refused |
 | `--no-skills` | Leave out installed skills |
 | `--no-memory` | Don't remember or recall facts across sessions. `GAIA_MEMORY_DISABLED=1` does the same |
-| `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus those folders, with the shell guardrails back on (credential files, protected folders and paths outside are refused). A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
+| `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus each `DIR`, with the shell guardrails back on (credential files, protected folders and paths outside are refused). `GAIA_ALLOWED_PATHS` adds no folder: it closes every folder it does not cover, even the working folder. A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
 | `--max-steps`, `--max-turn-seconds` | Bound the run by steps or time |
 
 `-p`, `--stdio`, `acp`, `serve` and `--mcp` are different modes: pass one. `serve` and `acp` must be the first argument. The `--stdio` flags also apply to `acp` sessions, with three exceptions. Use `--dev`, `--filesystem-index-path` and `--scratchpad-db-path` outside ACP. The daemon mode starts when `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN` is set and no other mode is given; you don't start it by hand.
@@ -65,7 +65,12 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--feature-tier TIER` | `auto` (default), `full`, `compact` | All | `compact` offers fewer tools for a shorter prompt. Env `GAIA_FEATURE_TIER` |
 | `--ctx-size N` | Whole number above 0 ([the size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia), else 32768 or the model's own minimum; for a hosted model, such as a `fireworks.` or `amd.` one, the window its catalogue lists, else 131072, capped by `max_context_tokens`) | All | Context window. gaiacpp loads the model at this size only through Lemonade's `/api/v1`. A model already loaded with a larger window keeps it, and gaiacpp uses it up to `max_context_tokens`. On a server you name, one loaded with a smaller window [keeps it too](/cpp/gaia-agent#lemonade-integration) unless you give a larger size here. Env `GAIA_CONTEXT_SIZE` |
 | `--max-tokens N` | Whole number above 0 (sized from the window) | All | Most tokens in one reply. Unset, it is a quarter of the window, at least 8192 or half the window if that is smaller, at most 32768: 8192 at 32K, 16384 at 64K. A reply never gets more than half the window. Env `GAIA_MAX_TOKENS` |
-| `--temperature T` | 0 to 2 (the model card's sampling, else 0.2) | All | A temperature you give replaces the card's sampling |
+| `--temperature T` | 0 to 2 | Chat and `-p` | Override temperature alone. Other saved values and model card defaults still apply |
+| `--top-p P` | 0 to 1 | Chat and `-p` | Limit the cumulative probability of candidate tokens |
+| `--top-k K` | Integer from 0 to 2147483647 | Chat and `-p` | Limit the number of candidate tokens |
+| `--min-p P` | 0 to 1 | Chat and `-p` | Minimum probability relative to the most likely token |
+| `--repeat-penalty N` | Nonnegative number | Chat and `-p` | Values above 1 discourage repetition |
+| `--thinking MODE` | `on`, `off` or `auto` | Chat and `-p` | Override the saved thinking choice for this run. Use this or `--effort`, never both |
 | `--effort LEVEL` | One lower-case word: `low`, `medium`, `high`, … (the level saved in GAIA, else not sent) | All | Sent as `reasoning_effort` with every request. Also `--reasoning-effort`; env `GAIA_REASONING_EFFORT` |
 | `--reasoning-budget N` | Whole number, 0 for none (32768 with `-p`, else none) | All but daemon | Stops a reply whose reasoning passes about N tokens before any answer or tool call, and asks the model to act. Env `GAIA_REASONING_BUDGET` |
 | `--no-resend-reasoning` | | All but daemon | Doesn't send a reply's reasoning back with it for the rest of the turn. Only `-p` sends it by default, and only when the server returned it. Env `GAIA_RESEND_REASONING=0` |
@@ -247,7 +252,7 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `toolChoice` | `"auto"`, `"required"` | `"auto"` | `tool_choice` sent with native tool calls |
 | `responseMode` | `"conversational"`, `"planning"` | `"conversational"` (`"planning"`) | Reply shape asked for on the text tool protocol |
 | `featureTier` | `"auto"`, `"full"`, `"compact"` | `"auto"` | Tool tier |
-| `llmRetries` | integer ≥ 0 | 3; 6 for `-p` | Extra tries after a failed model call. A server that can't be reached gets 3 whatever this says |
+| `llmRetries` | integer ≥ 0 | 3 by default, 6 for `-p` | Extra tries after a failed model call. An unreachable server or a damaged stream before an answer begins gets at most 3 retries |
 | `maxToolResultChars` | integer ≥ 1000 | 16000 | Longer tool output is clipped; the model reads the rest with `read_tool_output` |
 | `maxHistoryMessages` | integer ≥ 0 | 0 (40) | Message cap between turns; 0 = none. History is fitted to the window either way |
 | `maxConsecutiveRepeats` | integer ≥ 2 | 4 | Repeats of one call, or a cycle of two or three (or of a whole batch of up to 16), before the loop guard trips |
@@ -256,7 +261,7 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `streaming` | boolean | `false`, or `GAIA_STREAMING=1` | Streams replies from the server |
 | `debug`, `showPrompts` | boolean | `false` | Verbose logging; print the prompts |
 | `silentMode`, `structuredEvents` | boolean | `false` | Output handling. `-p`, `--stdio`, `serve` and `--mcp` set `silentMode` themselves |
-| `cardSampling`, `headless` | boolean | `false` | Set by gaiacpp itself: the model card's sampling is used unless you give a temperature, and `-p` turns `headless` on. Leave them out of a gaiacpp settings file |
+| `cardSampling`, `headless` | boolean | `false` | Set by gaiacpp itself: chat starts from the model card's sampling and overrides each chosen field, and `-p` turns `headless` on. Leave them out of a gaiacpp settings file |
 | `skillSet`, `skillManifest`, `disallowedTools`, `allowedTools` | string, string, array, array | empty | See [Giving the agent a role](#giving-the-agent-a-role). In a library agent they do nothing until your code calls `loadSkillSet()`, `withholdTools()` and `allowOnlyTools()` |
 
 ## Giving the agent a role
@@ -297,7 +302,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, except installs, learned-skill changes and folders outside the allowed ones. A person in the Agent UI or terminal UI is no longer asked about shell commands, including ones GAIA can't check; `--mcp` still refuses those without `--full-access` |
 | `GAIA_BASE_URL` | library, gaiacpp | - | Endpoint, as `--base-url` and `AgentConfig::baseUrl` |
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
-| `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
+| `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`). A query's `browser_pane_file` overrides it for that turn |
 | `GAIA_BROWSER_PYTHON` | gaiacpp | - | Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane |
 | `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. Set to `off` or `0` to disable logging. |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Setting it alone leaves agent memory, the daemon and GAIA's own Lemonade Server in their usual locations. Set `GAIA_HOME` to move them too |
@@ -307,8 +312,8 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
 | `GAIA_COPY_TEXT` | gaiacpp | - | Internal to the clipboard writer on Linux and macOS. The agent sets it only for the approved copy command. Setting it in your shell has no effect |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
-| `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
-| `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` sets one. Takes precedence over the size saved in Settings |
+| `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset. Prints a warning |
+| `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `--ctx-size`, `GAIA_CONTEXT_SIZE`, `GAIA_CPP_CTX_SIZE` or settings file sets one. Takes precedence over the size saved in the GAIA app |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
 | `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |
@@ -419,10 +424,10 @@ A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_
 | `env` | object | Extra environment for a stdio server: strings, numbers or booleans |
 | `type` | `"stdio"`, `"http"` | Transport. A `url` alone means `http` (Streamable HTTP); an entry with both `command` and `url` must say which |
 | `url`, `headers` | string, object | An HTTP server and the headers sent to it. `${VAR}` in a header value is replaced; an unset variable is an error |
-| `timeout` | seconds, above 0, at most 600 (30) | How long one call may take. On a stdio server each progress report starts it again, up to ten times this in all, at most an hour |
+| `timeout` | seconds, above 0, at most 600 (30) | How long each request can wait, including the initial handshake and tool list. Required servers use this timeout at startup. On a stdio server each progress report starts the wait again, up to ten times this in all, at most an hour |
 | `alwaysAllow` | array of names or globs | That server's own tool names (`file_search`, not `mcp_files_file_search`) that run without asking. See [Pre-approving a server's tools](/cpp/security#pre-approving-tools-with-alwaysallow) |
 | `disabled` | boolean | `true` skips the entry |
-| `optional` | boolean | `true` starts the agent without this server when it can't connect, and says so on stderr. Otherwise a server that fails stops the agent |
+| `optional` | boolean | `true` lets the agent continue if this server fails. In a chat, optional servers can join on a later message after a shared three-second wait. A one-shot `-p` run waits for them to finish or time out. A required server that fails stops the agent |
 
 An `env` or `headers` value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`: the secret is read from the OS keyring and kept in memory only.
 
@@ -481,7 +486,7 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Command-line tools | `sign_in_cli` | Ask | Interactive desktop sessions with web access. Uses the sign-in command from `check_cli_setup` |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
-| Other | `call_tool` (runs a held-back tool `search_tools` found, by name, with its arguments; every check a direct call gets applies) | Free | Always |
+| Other | `call_tool` runs a tool named beside the request or found by `search_tools`. Pass its name and arguments. The same checks apply as for a direct call. | Free | Always |
 | Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | Other | `update_plan` (the step list the app shows over a multi-step task) | Free | In the Agent UI and the TUI (`--stdio`) |

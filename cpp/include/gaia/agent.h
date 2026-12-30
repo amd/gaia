@@ -45,6 +45,8 @@ namespace gaia {
 
 namespace detail {
 class VisibleFileReads;
+struct McpConnection;
+class McpStartup;
 }
 
 /// Base Agent class providing the core conversation loop and tool execution.
@@ -174,6 +176,19 @@ public:
     /// @throws MCPRegistryError when the registry's files can't be read at all.
     std::map<std::string, std::string> connectMcpServers(
         const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+
+    /// Start the configured servers together. Bad entries throw before any start.
+    /// Required servers and headless runs wait for each server's own timeout.
+    /// Others still starting after the shared wait can join on the next turn.
+    std::map<std::string, std::string> startMcpServers(
+        const std::map<std::string, json>& servers,
+        std::chrono::milliseconds wait = std::chrono::seconds(3),
+        const std::set<std::string>& required = {});
+    std::vector<std::string> pendingMcpServers() const;
+
+    /// Adopt completed starts on the agent thread before a tools-only request.
+    /// processQuery() already does this at the start of every turn.
+    void refreshMcpServers();
 
     /// Connect to an MCP server named by its configured id, resolving the
     /// launch config through MCPRegistry (`$GAIA_HOME`, else
@@ -438,6 +453,10 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// Throws the "add funds" refusal when cfg's provider says the account is out of credit. A stream
+    /// drops that reason, so it is asked once more with a one-word message.
+    void checkCloudCredit(const AgentConfig& cfg);
+
     /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
     /// dropping the connection, seen directly or through Lemonade, or the like for another network
     /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).
@@ -557,6 +576,12 @@ public:
     void setMaxTokens(int maxTokens);
     void setTemperature(double temperature);
     void setDebug(bool debug);
+
+    /// What a finished tool call did outside the chat.
+    enum class CallOutcome { DidNothing, MayHaveActed, Acted };
+    /// The one reading of a tool's result: "uncertain" and "acted" say it outright, else success or failure does.
+    /// brokeOff: the tool threw partway, so a failure doesn't prove it did nothing.
+    static CallOutcome callOutcome(const json& result, bool brokeOff = false);
 
 protected:
     /// Chat and tools that call the same model share a temporary window through the end of the turn.
@@ -694,10 +719,20 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Reapply launch-time decisions after a late server joins, before the next prompt.
+    virtual void onMcpServersReady() {}
+    /// Show the same advice for a late failure as for a server that failed at launch.
+    virtual void onMcpServersFailed(const std::map<std::string, std::string>& failed);
+    void updateMcpPrompt();
+
     /// Facts that change every turn (such as the clock), called once after
-    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// onTurnStart(). They go after the user's message, fenced off from it,
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
     virtual std::string turnContext() const { return ""; }
+
+    /// Restore any context omitted because it was in an earlier turn that
+    /// no longer fits. Only the current turn's note should change.
+    virtual void onHistoryTrimmed(std::vector<Message>& /*messages*/, size_t /*turnStart*/) const {}
 
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
@@ -732,6 +767,10 @@ protected:
     /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
     bool turnTokenBudgetSpent() const;
 
+    /// Tokens still available for tool results after reserving the next reply.
+    /// Empty before the model has answered or outside a turn.
+    std::optional<long> roomForToolResults() const { return toolRoom_; }
+
     /// One tool call made during the current query.
     struct ToolCallRecord {
         std::string name;
@@ -755,6 +794,7 @@ protected:
         std::string commandFailure;
         /// Absolute requested file, before resolving symlinks, captured in the tool runner's folder.
         std::filesystem::path readPath;
+        CallOutcome outcome = CallOutcome::Acted;
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };
@@ -762,6 +802,9 @@ protected:
     /// Plain notes, reminders and unsuccessful writes need no coding checklist.
     static bool needsFileCheck(const ToolCallRecord& call);
     static bool needsFileCheckForPath(const std::string& path);
+
+    /// Called when the turn takes in a message the user sent while it ran.
+    virtual void onFollowupTaken(const std::string& /*text*/) {}
 
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
@@ -847,11 +890,13 @@ private:
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     /// @param deadline  Optional cutoff for a tool's own model request.
     /// @param newFiles  When set, offer only creation of these files.
+    /// @param sampling  Per-turn choices for chat requests only. Internal calls omit them.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
                       std::optional<bool> thinkingOverride = std::nullopt,
                       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-                      const std::vector<std::string>& newFiles = {});
+                      const std::vector<std::string>& newFiles = {},
+                      const ChatSampling* sampling = nullptr);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
@@ -930,6 +975,8 @@ private:
 
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
+    /// The model's engine on this PC died, so GAIA may ask again: no other machine is billed or left running.
+    bool localEngineDied(const std::exception& e, const AgentConfig& cfg);
 
     /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or for a
     /// hosted model whose window nobody chose, its provider's (hostedContextWindow).
@@ -960,6 +1007,14 @@ private:
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
+    std::unique_ptr<detail::McpConnection> prepareMcpServer(const std::string& name, const json& config);
+    std::map<std::string, std::string> runMcpStartup(
+        std::unique_ptr<detail::McpStartup> batch, std::chrono::milliseconds wait,
+        const std::set<std::string>& required = {});
+    std::map<std::string, std::string> collectMcpServers(
+        detail::McpStartup& batch, std::vector<std::string>& pendingPrefixes);
+    bool registerMcpServer(detail::McpConnection& server, std::string& why);
+    std::string mcpContextAdvice() const;
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.
@@ -1080,6 +1135,7 @@ private:
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
+    std::optional<long> toolRoom_;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in
@@ -1106,9 +1162,12 @@ private:
             return phase == UseServerWindow && modelId == model;
         }
     } turnWindowRetry_;
+    std::string cpuNoticeModel_;  // the model last checked for running on the CPU, so a chat is told once
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
+    // Whether the latest streamed request, which failed, had begun its answer or a tool call: thinking doesn't count.
+    bool replyBegan_ = false;
     std::vector<Message> conversationHistory_;
     // Indexed only against the retained history. Keep the text out of history(), transcripts,
     // saved chats and exports. Cleared on any replacement of that history or model switch.
@@ -1175,6 +1234,13 @@ private:
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;
+
+    std::vector<std::unique_ptr<detail::McpStartup>> mcpStarts_;
+    std::vector<MCPWarning> mcpStartupWarnings_;
+    std::string mcpPendingNotice_;
+    std::map<std::string, std::string> mcpLateFailures_;
+    std::string mcpLargestServer_;
+    std::string mcpSizeWarned_;
 
     // MCP clients and their configs (configs stored for reconnect)
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;

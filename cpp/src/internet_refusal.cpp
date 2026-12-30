@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "long_option.h"
+#include "share_lookups.h"
+#include "shell_words.h"
 #include "text_util.h"
 
 #include <nlohmann/json.hpp>
@@ -29,6 +31,50 @@ namespace gaia {
 using json = nlohmann::json;
 using detail::lowerAscii;
 using detail::programName;
+
+namespace detail {
+// PowerShell takes -, -- or / before a switch (a typographic dash too), in any case, and any
+// prefix of its name: -e, -en and -enc all mean -EncodedCommand, while -ex and -ep are
+// -ExecutionPolicy.
+PowerShellSwitch powershellSwitch(const std::string& word) {
+    const std::string w = word.substr(0, 64);
+    const auto dashAt = [&w](size_t at) -> size_t {
+        if (at < w.size() && w[at] == '-') return 1;
+        // En dash, em dash and horizontal bar in UTF-8.
+        if (at + 2 < w.size() && w[at] == '\xE2' && w[at + 1] == '\x80' &&
+            (w[at + 2] == '\x93' || w[at + 2] == '\x94' || w[at + 2] == '\x95')) {
+            return 3;
+        }
+        return 0;
+    };
+    size_t skip = dashAt(0);
+    if (skip == 0 && !w.empty() && w[0] == '/') skip = 1;
+    if (skip == 0) return PowerShellSwitch::NotSwitch;
+    skip += dashAt(skip);
+    std::string name = lowerAscii(w.substr(skip));
+    // -ExecutionPolicy:Bypass carries its value, so the next word is not it.
+    const bool valueAttached = name.find(':') != std::string::npos;
+    name = name.substr(0, name.find(':'));
+    if (name.empty()) return PowerShellSwitch::Stdin;
+    const auto abbreviates = [&name](const char* full, size_t shortest) {
+        return name.size() >= shortest && std::string(full).rfind(name, 0) == 0;
+    };
+    if (name == "ec" || abbreviates("encodedcommand", 1)) return PowerShellSwitch::Encoded;
+    if (abbreviates("command", 1)) return PowerShellSwitch::Command;
+    if (abbreviates("file", 1)) return PowerShellSwitch::File;
+    if (name == "?" || abbreviates("help", 1)) return PowerShellSwitch::Exits;
+    // -Version only prints in pwsh; Windows PowerShell 5.1 takes a version and goes on to run.
+    static const std::vector<std::pair<const char*, size_t>> valued = {
+        {"executionpolicy", 2}, {"ep", 2}, {"windowstyle", 1}, {"outputformat", 1}, {"of", 2},
+        {"inputformat", 3}, {"if", 2}, {"workingdirectory", 2}, {"wd", 2}, {"configurationname", 3},
+        {"configurationfile", 3}, {"psconsolefile", 2}, {"settingsfile", 2}, {"custompipename", 2},
+        {"encodedarguments", 8}, {"ea", 2}, {"version", 1}};
+    for (const auto& [full, shortest] : valued) {
+        if (abbreviates(full, shortest)) return valueAttached ? PowerShellSwitch::Option : PowerShellSwitch::TakesValue;
+    }
+    return PowerShellSwitch::Option;
+}
+}  // namespace detail
 
 namespace {
 bool urlIsLocal(const std::string& url) {
@@ -712,6 +758,7 @@ bool codeGoesOnline(const std::string& language, const std::string& code, bool u
     std::string lower, squeezed;
     for (const char c : code) {
         if (c == '\'' || c == '"') continue;
+        if (c == '`' && language == "powershell") continue;  // its escape: c`url runs curl
         const char l = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         lower.push_back(l);
         if (l != ' ' && l != '\t' && l != '\r' && l != '\n') squeezed.push_back(l);
@@ -812,51 +859,6 @@ InterpreterWord interpreterWord(const std::string& language, const std::string& 
         if (word == "-c" || word == "-d" || word == "-z") return InterpreterWord::TakesValue;
     }
     return InterpreterWord::Option;
-}
-
-// How powershell.exe and pwsh read one of their own switches.
-enum class PowerShellSwitch { NotSwitch, Encoded, Command, File, Stdin, Exits, TakesValue, Option };
-
-// PowerShell takes -, -- or / before a switch (a typographic dash too), in any case, and any
-// prefix of its name: -e, -en and -enc all mean -EncodedCommand, while -ex and -ep are
-// -ExecutionPolicy.
-PowerShellSwitch powershellSwitch(const std::string& word) {
-    const std::string w = word.substr(0, 64);
-    const auto dashAt = [&w](size_t at) -> size_t {
-        if (at < w.size() && w[at] == '-') return 1;
-        // En dash, em dash and horizontal bar in UTF-8.
-        if (at + 2 < w.size() && w[at] == '\xE2' && w[at + 1] == '\x80' &&
-            (w[at + 2] == '\x93' || w[at + 2] == '\x94' || w[at + 2] == '\x95')) {
-            return 3;
-        }
-        return 0;
-    };
-    size_t skip = dashAt(0);
-    if (skip == 0 && !w.empty() && w[0] == '/') skip = 1;
-    if (skip == 0) return PowerShellSwitch::NotSwitch;
-    skip += dashAt(skip);
-    std::string name = lowerAscii(w.substr(skip));
-    // -ExecutionPolicy:Bypass carries its value, so the next word is not it.
-    const bool valueAttached = name.find(':') != std::string::npos;
-    name = name.substr(0, name.find(':'));
-    if (name.empty()) return PowerShellSwitch::Stdin;
-    const auto abbreviates = [&name](const char* full, size_t shortest) {
-        return name.size() >= shortest && std::string(full).rfind(name, 0) == 0;
-    };
-    if (name == "ec" || abbreviates("encodedcommand", 1)) return PowerShellSwitch::Encoded;
-    if (abbreviates("command", 1)) return PowerShellSwitch::Command;
-    if (abbreviates("file", 1)) return PowerShellSwitch::File;
-    if (name == "?" || abbreviates("help", 1)) return PowerShellSwitch::Exits;
-    // -Version only prints in pwsh; Windows PowerShell 5.1 takes a version and goes on to run.
-    static const std::vector<std::pair<const char*, size_t>> valued = {
-        {"executionpolicy", 2}, {"ep", 2}, {"windowstyle", 1}, {"outputformat", 1}, {"of", 2},
-        {"inputformat", 3}, {"if", 2}, {"workingdirectory", 2}, {"wd", 2}, {"configurationname", 3},
-        {"configurationfile", 3}, {"psconsolefile", 2}, {"settingsfile", 2}, {"custompipename", 2},
-        {"encodedarguments", 8}, {"ea", 2}, {"version", 1}};
-    for (const auto& [full, shortest] : valued) {
-        if (abbreviates(full, shortest)) return valueAttached ? PowerShellSwitch::Option : PowerShellSwitch::TakesValue;
-    }
-    return PowerShellSwitch::Option;
 }
 
 // What a command's redirects feed its stdin: heredoc lines and here-strings, or a file.
@@ -1067,30 +1069,30 @@ bool inlineCodeGoesOnline(const std::string& line, CodeScan& scan, int depth, bo
                 if (!t.separator && !urlNearby && mentionsRemoteUrl(t.text)) urlNearby = true;
                 if (done) continue;
                 if (!inCommand && !t.separator) {
-                    switch (powershellSwitch(t.text)) {
-                        case PowerShellSwitch::Encoded:
+                    switch (detail::powershellSwitch(t.text)) {
+                        case detail::PowerShellSwitch::Encoded:
                             return true;  // can't be read
-                        case PowerShellSwitch::File:
+                        case detail::PowerShellSwitch::File:
                             // -File - reads the script from stdin.
                             if (isWordToken(tokens, j + 1) && tokens[j + 1].text == "-") readsStdin = true;
                             done = true;
                             continue;
-                        case PowerShellSwitch::Exits:
+                        case detail::PowerShellSwitch::Exits:
                             done = true;
                             continue;
-                        case PowerShellSwitch::Command:
+                        case detail::PowerShellSwitch::Command:
                             inCommand = true;
                             continue;
-                        case PowerShellSwitch::Stdin:
+                        case detail::PowerShellSwitch::Stdin:
                             readsStdin = true;
                             done = true;
                             continue;
-                        case PowerShellSwitch::TakesValue:
+                        case detail::PowerShellSwitch::TakesValue:
                             if (isWordToken(tokens, j + 1)) ++j;
                             continue;
-                        case PowerShellSwitch::Option:
+                        case detail::PowerShellSwitch::Option:
                             continue;
-                        case PowerShellSwitch::NotSwitch:
+                        case detail::PowerShellSwitch::NotSwitch:
                             break;
                     }
                 }
@@ -1284,6 +1286,7 @@ bool spawnsNetworkProgram(const std::string& code) {
 
 // The text of a script a command runs, at most 256 KB of it. False when there is no such file to read.
 bool readScript(const std::string& path, std::string& text) {
+    if (const auto& watch = detail::beforeShellLookup()) watch(path);
     std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     if (!in) return false;
     text.assign(256 * 1024, '\0');
@@ -1296,9 +1299,9 @@ bool readScript(const std::string& path, std::string& text) {
 // reaches another computer, a fetch hidden in a wrapper, a script that connects, or a command whose
 // program is decided while it runs. "" when none was found.
 std::string guardedRouteOnline(const std::string& asked, const std::map<std::string, std::string>& env,
-                               const std::string& cwd, const std::function<bool(const std::string&)>& lineGoesOnline,
-                               int depth = 0) {
-    const ShellJudgement judged = judgeShellCommand(asked, cwd, env, nullptr);
+                               const std::string& cwd, const std::function<bool(const std::string&)>& outsideShare,
+                               const std::function<bool(const std::string&)>& lineGoesOnline, int depth = 0) {
+    const ShellJudgement judged = judgeShellCommand(asked, cwd, env, nullptr, outsideShare);
     if (!judged.network.empty()) return "which reaches another computer (" + judged.network + ")";
     for (const auto& line : judged.resolvedLines) {
         if (decodesAndRuns(line)) return "which decodes text and runs it, so GAIA can't tell whether it goes online";
@@ -1316,6 +1319,9 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
         if (std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end()) {
             return "which writes " + path + " and then runs it, so GAIA can't read what will run";
         }
+        if (detail::offLimitsShare(path, cwd, outsideShare)) {
+            return "which runs " + path + ", a script on another computer, so GAIA can't read what will run";
+        }
         std::string text;
         if (!readScript(path, text)) continue;
         if (text.find('\0') != std::string::npos) continue;  // a compiled program
@@ -1329,7 +1335,7 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
         bool online = decodesAndRuns(text) || spawnsNetworkProgram(text);
         if (kind == "sh") {
             online = online || !tooLongToCheck(text).empty() || lineGoesOnline(text) ||
-                     (depth < 2 && !guardedRouteOnline(text, env, cwd, lineGoesOnline, depth + 1).empty());
+                     (depth < 2 && !guardedRouteOnline(text, env, cwd, outsideShare, lineGoesOnline, depth + 1).empty());
         } else if (!kind.empty()) {
             online = online || codeGoesOnline(kind, text, false);
         }
@@ -1365,6 +1371,7 @@ bool offlineLineGoesOnline(const std::string& asked) {
         R"((?:install|reinstall|upgrade|update|download|search|add|fetch|tap|source|dist-upgrade|full-upgrade)\b)"
         R"(|pacman\s+-S|(?:install|update|find|save)-(?:module|package|script)\b|start-bitstransfer\b|bitsadmin\b)"
         R"(|certutil\b.*-urlcache|aria2c\b|(?:huggingface-cli|hf)\s+(?:download|upload|login)\b|ollama\s+(?:pull|push)\b)"
+        R"(|gaia(?:\.exe|\.cli)?['"]?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*feedback(?=$|[\s;&|)'"`<>]))"
         R"(|gh\s|ssh\b|scp\b|sftp\b|ftp\b|rsync\b|nc\b|ncat\b|telnet\b|socat\b)"
         R"(|nslookup\b|dig\b|ping\b|traceroute\b|tracert\b|/dev/(?:tcp|udp)/)"
         R"(|(?:https?|all|ftp)_proxy=)"
@@ -1395,7 +1402,8 @@ bool offlineLineGoesOnline(const std::string& asked) {
 }  // namespace
 
 std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
-                            const std::string& shellCwd) {
+                            const std::string& shellCwd,
+                            const std::function<bool(const std::string&)>& outsideShare) {
     if (tool.name == "web_search") {
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
@@ -1422,7 +1430,7 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return why + "`" + asked.substr(0, 80) + "`, which fetches from the web. Don't fetch it another way: "
                "answer from what is on this PC, or say what you could not read.";
     }
-    const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, [](const std::string& line) {
+    const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, outsideShare, [](const std::string& line) {
         CodeScan inner(line);
         return commandLineGoesOnline(line, inner, 1);
     });
@@ -1434,7 +1442,8 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
 }
 
 std::string internetRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
-                            const std::string& shellCwd) {
+                            const std::string& shellCwd,
+                            const std::function<bool(const std::string&)>& outsideShare) {
     const std::string& name = tool.name;
     const std::string why = "The internet is off for this chat, so GAIA didn't run ";
     if (tool.mcpServer) return why + "the " + *tool.mcpServer + " connector. Turn the internet on to use it.";
@@ -1454,7 +1463,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         const std::string unchecked = tooLongToCheck(asked);
         if (!unchecked.empty()) return why + unchecked;
         if (offlineLineGoesOnline(asked)) return why + "`" + asked.substr(0, 80) + "`, which goes online.";
-        const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, [](const std::string& line) {
+        const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, outsideShare, [](const std::string& line) {
             return !tooLongToCheck(line).empty() || offlineLineGoesOnline(line);
         });
         if (!route.empty()) return why + "`" + asked.substr(0, 80) + "`, " + route + ".";

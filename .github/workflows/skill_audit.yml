@@ -115,7 +115,13 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             # HEAD is the PR merge commit, so a two-dot diff against the base tip
             # is exactly the PR's changes.
-            files=$(git diff --name-only '${{ github.event.pull_request.base.sha }}' HEAD)
+            base='${{ github.event.pull_request.base.sha }}'
+            files=$(git diff --name-only "$base" HEAD)
+            # A removed or moved manifest no longer has a directory to audit.
+            manifests=$(git diff --name-only --no-renames "$base" HEAD -- 'hub/skills/*/SKILL.md')
+            if [ -n "$manifests" ]; then
+              echo "starter_versions=true" >> "$GITHUB_OUTPUT"
+            fi
           else
             # merge_group / workflow_dispatch have no PR diff — audit every skill.
             files=$(git ls-files)
@@ -149,13 +155,13 @@ jobs:
           echo "skills=$skills" >> "$GITHUB_OUTPUT"
 
       - name: Install uv
-        if: steps.detect.outputs.skills != '[]'
+        if: steps.detect.outputs.skills != '[]' || steps.detect.outputs.starter_versions == 'true'
         uses: ./.github/actions/setup-venv
         with:
           uv-only: 'true'
 
       - name: Install GAIA
-        if: steps.detect.outputs.skills != '[]'
+        if: steps.detect.outputs.skills != '[]' || steps.detect.outputs.starter_versions == 'true'
         run: |
           uv pip install --system -e .
 
@@ -376,6 +382,22 @@ jobs:
               });
               console.log('Posted skill-audit comment');
             }
+
+      - name: Check starter skill versions against the PR base
+        if: github.event_name == 'pull_request' && steps.detect.outputs.starter_versions == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base=$(mktemp -d)
+          git archive "$BASE_SHA" 'hub/skills/*/SKILL.md' | tar -x -C "$base"
+          python - "$base/hub/skills" <<'PY'
+          import sys
+          from pathlib import Path
+          from util.verify_published_skills import DEFAULT_SKILLS_DIR, check_starter_versions
+
+          check_starter_versions(DEFAULT_SKILLS_DIR, Path(sys.argv[1]))
+          PY
 
       # The gate itself. Kept last so the artifact, the SARIF hand-off, and the
       # PR comment all happen even when a skill is blocked.

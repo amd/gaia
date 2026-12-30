@@ -208,6 +208,14 @@ def test_a_failure_is_recognised_in_either_agents_shape(data, failed):
     assert tool_failed(data) is failed
 
 
+def test_only_a_plain_wrapped_tool_name_can_be_shown():
+    for name in (None, [], "nested\nname", "unformatted label", "x" * 257):
+        assert bridge.wrapped_tool_name("call_tool", {"name": name}) == ""
+    args = {"name": "Generate_Image"}
+    assert bridge.wrapped_tool_name("file_read", args) == ""
+    assert bridge.wrapped_tool_name("call_tool", args) == "generate_image"
+
+
 @pytest.mark.parametrize("tool", ["file_write", "file_edit"])
 def test_gaiacpps_file_tools_name_the_file_they_write(tool):
     assert (

@@ -171,8 +171,8 @@ _STEP_SUMMARIES = {
         "current refs, then retry."
     ),
     "not_in_desktop": (
-        "This chat can't use the browser pane now: the user switched GAIA desktop "
-        "to another chat. Ask the user to switch back to this chat."
+        "This chat can't use the browser pane now: it isn't the one open in the GAIA "
+        "window. Ask the user to open this chat there."
     ),
     "timeout": "The browser pane step took too long and was stopped.",
     "user_active": (
@@ -301,9 +301,10 @@ class PaneBridge:
         try:
             payload = json.loads(e.read().decode("utf-8"))
             err = payload["error"]
-            return _error_for(
-                str(err["code"]), str(err["message"]), err.get("data") or {}
-            )
+            code = str(err["code"])
+            error = _error_for(code, str(err["message"]), err.get("data") or {})
+            error.bridge_code = code
+            return error
         except (ValueError, KeyError, TypeError):
             return PaneUnreachable(
                 f"the bridge answered HTTP {e.code} with no error body"

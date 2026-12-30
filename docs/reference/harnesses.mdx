@@ -291,7 +291,9 @@ python hub/agents/gaia/python/packaging/capability_matrix.py --compare-native /p
 ```
 
 Names alone cannot verify parity. For example, native `file_search` handles
-both glob and content queries, and browser tools depend on a reachable pane.
+both glob and content queries. For interactive sign-in, the Agent UI pane
+uses `browser_wait_for_login`. The [standalone browser](#browser-sessions)
+uses `browser_login`.
 
 ### Moving existing workflows
 
@@ -503,20 +505,20 @@ and messaging integrations cannot use this helper.
 
 ### Managing skills
 
-Interactive chats can search the Hub with `search_skill_hub`. Ask to install
-a named Hub skill, save pasted SKILL.md text, capture a local folder, ZIP or
+Interactive chats can search published skills with `search_skill_hub`. Ask to
+install a named skill, save pasted SKILL.md text, capture a local folder, ZIP or
 URL, or remove a user-installed skill. Review each action carefully. Removal
 deletes the installed files. Unpin a session skill before removing it.
 
-The shared package service checks Hub downloads and audits captured skills.
+The shared package service verifies downloads and audits captured skills.
 Check the result for warnings. The native agent can use instructions on the
 next turn. A skill shipped with the agent takes precedence over an installed
 skill with the same name.
 
 The desktop core and Python launchers supply the service. For direct launches
 set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installed.
-Turning off web access disables Hub lookup, installation, URL capture and
-Python skill calls.
+Turning off web access disables searches for published skills, installation,
+URL capture and Python skill calls.
 
 ### Fast conversations
 
@@ -577,13 +579,18 @@ See [skill matching and thresholds](/spec/agent-skills#auto-load) and
 
 ### Python tools supplied by skills
 
-After `load_skill`, the native agent can call a declared tool with
-`run_skill_tool`. For example, with the calculators skill open, a call can
-use these arguments.
+After `load_skill`, the native agent can call the skill's declared tools by
+name, through `call_tool`. For example, with the calculators skill open, a call
+can use these arguments.
 
 ```json
-{"skill":"calculators","tool":"show_tip_calculator","arguments":{"bill":42,"people":2}}
+{"name":"calculators/show_tip_calculator","arguments":{"bill":42,"people":2}}
 ```
+
+GAIA runs every such call as `run_skill_tool`, which is the name approval cards
+and saved permissions use. Turning off a built-in tool also turns off a skill's
+tool of the same name. If a small model omits a built-in to save space, the
+skill's full name still works. A headless `-p` run can't use these tools.
 
 Each call runs the skill's own check first. For a skill that ships with GAIA,
 the approval card then shows what that check prepared, such as the whole email
@@ -606,7 +613,7 @@ For built-in skills the executable supplies the original bytes. For installed
 skills, GAIA checks the skill lock and imports a private copy whose contents
 match the recorded digest. Captured code needs `gaia skill promote` after
 review. GAIA refuses changed packages and imported project skills. Closing
-the skill removes access to its tools. An unattended run can call the tools
+the skill removes access to its tools. A scheduled desktop run can call tools
 that need no approval. The rest are refused by name. The browser-pane skill
 loads only in a GAIA desktop chat, which has the pane its tools drive.
 
@@ -683,7 +690,9 @@ agent. These scores do not measure native document search.
 ### Editing and upscaling local images
 
 Use `--enable-sd-edit-tools` or pass `enable_sd_edit_tools=True` to
-`gaiapy.GaiaAgent`. Keep media and image tools enabled. The agent checks
+`gaiapy.GaiaAgent`. If media is off in GAIA's settings, either form turns it
+on for the run; on the command line, passing `--no-media` or
+`--no-image-generation` still withholds the tools. The agent checks
 the source against its read permissions and asks for approval. It sends
 the image only to a local Lemonade server with the selected model already
 downloaded.
@@ -704,7 +713,9 @@ files it created for that request.
 
 Install a TRELLIS model in local Lemonade. Start the native agent with
 `--enable-3d-tools` or pass `enable_3d_tools=True` to `gaiapy.GaiaAgent`.
-Leave image generation and media enabled. Fast mode omits the tool.
+If media is off in GAIA's settings, either form turns it on for the run;
+on the command line, `--no-media` or `--no-image-generation` still
+withholds the tools. Fast mode omits the tool.
 
 Ask the agent to make a 3D model from an image in an allowed folder.
 `generate_3d_model` requests approval to read the image and save a new
@@ -872,9 +883,15 @@ For example, ask “In records.xlsx, total the Sales sheet by Region for 2025-Q1
 GAIA reports which sheet it read and lists the others. It uses saved cell
 values and does not recalculate formulas.
 
+Totals include only numeric values. If a group or spending period has no
+numbers, its total is unavailable (`null`). A recorded zero still counts.
+Groups with a missing total appear below groups with a known total.
+
 The native agent checks the working folder and passes a snapshot to a local
-Python service. Results can include sample rows and reach the selected chat
-model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
+Python service. A small table comes back whole. A larger one comes back as its
+first five rows with totals that cover every row, and the result says which it
+is. Name fewer columns or a shorter date range to see all of the rows left.
+Results reach the selected chat model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
 uncompressed workbook limit. Split tables over 100,000 rows or 1,000,000
 cells. Convert legacy XLS to XLSX first. The Python launcher supplies the
 interpreter and the desktop core supplies its bundled service. For a direct launch, set `GAIA_DATA_PYTHON` to an

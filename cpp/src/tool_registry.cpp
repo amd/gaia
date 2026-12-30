@@ -4,6 +4,7 @@
 #include "gaia/tool_registry.h"
 #include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
+#include "gaia/utf8.h"
 
 #include "gaia/ignore.h"
 #include "gaia/process.h"
@@ -121,6 +122,7 @@ void ToolRegistry::registerTool(ToolInfo info) {
                                  "names the file a draft is for. Set draftArgument too.");
     }
     std::string name = info.name;
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     tools_.emplace(std::move(name), std::move(info));
 }
 
@@ -149,34 +151,63 @@ const ToolInfo* ToolRegistry::findTool(const std::string& name) const {
 }
 
 std::string ToolRegistry::resolveName(const std::string& name) const {
-    // Try case-insensitive suffix match (handles unprefixed MCP names)
-    std::string lower = toLower(name);
-    std::string suffix = "_" + lower;
+    bool ambiguous = false;
+    return resolveNameForCall(name, ambiguous);
+}
 
-    std::vector<std::string> matches;
+std::string ToolRegistry::resolveNameForCall(const std::string& name, bool& ambiguous) const {
+    ambiguous = false;
+    if (tools_.count(name)) return name;
+    if (isKeptOut(name)) return "";
+
+    // The same name in another case, before a unique ending (an MCP name without its prefix).
+    const std::string lower = toLower(name);
+    const std::string suffix = "_" + lower;
+    std::vector<std::string> same, ending;
     for (const auto& [registeredName, _] : tools_) {
-        std::string regLower = toLower(registeredName);
-        if (regLower.size() >= suffix.size() &&
-            regLower.substr(regLower.size() - suffix.size()) == suffix) {
-            matches.push_back(registeredName);
-        }
+        const std::string regLower = toLower(registeredName);
+        if (regLower == lower) same.push_back(registeredName);
+        else if (detail::endsWith(regLower, suffix)) ending.push_back(registeredName);
     }
-    if (matches.size() == 1) {
-        return matches[0];
-    }
+    const auto& matches = same.empty() ? ending : same;
+    if (matches.size() == 1) return matches[0];
 
-    // Try exact case-insensitive match
-    matches.clear();
-    for (const auto& [registeredName, _] : tools_) {
-        if (toLower(registeredName) == lower) {
-            matches.push_back(registeredName);
-        }
-    }
-    if (matches.size() == 1) {
-        return matches[0];
-    }
-
+    ambiguous = matches.size() > 1;
     return "";
+}
+
+namespace {
+
+std::string signatureOf(const ToolInfo& tool) {
+    std::string args;
+    for (const auto& p : tool.parameters) {
+        args += (args.empty() ? "" : ", ") + (p.required ? p.name : "[" + p.name + "]");
+    }
+    return tool.name + "(" + args + ")";
+}
+
+}  // namespace
+
+std::string ToolRegistry::guessRefusal(const std::string& name, const ToolInfo& guessed, const json& args) const {
+    if (!guessed.enabled || guessed.mcpServer || !args.is_object() || toLower(name) == toLower(guessed.name)) return "";
+    const auto known = [&](const std::string& key) {
+        return std::any_of(guessed.parameters.begin(), guessed.parameters.end(),
+                           [&](const ToolParameter& p) { return p.name == key; });
+    };
+    bool lost = false;
+    for (auto it = args.begin(); it != args.end(); ++it) lost = lost || !known(it.key());
+    if (!lost) return "";
+    std::string stem = toLower(name), family;
+    if (stem.size() > 3 && stem.back() == 's') stem.pop_back();
+    size_t listed = 0;
+    for (const auto& [other, tool] : tools_) {
+        if (listed == 8) break;
+        if (!tool.enabled || toLower(other).find(stem) == std::string::npos) continue;
+        family += (family.empty() ? "" : ", ") + signatureOf(tool);
+        ++listed;
+    }
+    return "There is no tool named '" + name + "', so nothing was done. Call one of these by its full name: " + family +
+           ".";
 }
 
 json ToolRegistry::callIdentity(const std::string& name, const json& args) const {
@@ -198,6 +229,9 @@ bool ToolRegistry::hasTool(const std::string& name) const {
 
 bool ToolRegistry::removeTool(const std::string& name) {
     preApproved_.erase(name);
+    turnLimits_.erase(name);
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    deferredMcp_.erase(name);
     return tools_.erase(name) > 0;
 }
 
@@ -219,6 +253,87 @@ bool matchesAny(const std::vector<std::string>& patterns, const std::string& nam
 
 }  // namespace
 
+std::vector<SkillToolRef> ToolRegistry::skillToolsNamed(const std::string& name) const {
+    if (!skillTools_ || name.size() > detail::kMaxToolName || !isEnabled("run_skill_tool")) return {};
+    return skillTools_(name);
+}
+
+std::string ToolRegistry::offReason(const std::string& name) const {
+    const std::string lower = toLower(name);
+    for (const auto& [off, notice] : offNotices_) {
+        if (!notice.empty() && toLower(off) == lower && !tools_.count(off)) return notice;
+    }
+    for (const auto& [tool, info] : tools_) {
+        if (info.enabled || toLower(tool) != lower) continue;
+        const auto limit = turnLimits_.find(tool);
+        if (limit == turnLimits_.end() || limit->second != TurnLimit::Model) return "Tool '" + tool + "' is disabled";
+    }
+    const bool withheld =
+        name.size() > detail::kMaxToolName || matchesAny(withheldPatterns_, name, GlobOptions{false, true}) ||
+        std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                    [&](const std::string& n) { return toLower(n) == lower; });
+    return withheld ? "Tool '" + name.substr(0, detail::kMaxToolName) + "' is not available in this session"
+                    : std::string();
+}
+
+bool ToolRegistry::canonicalizeCall(std::string& name, json& args) const {
+    if (!skillTools_ || !jsonDepthWithin(args)) return false;
+    std::string called = name;
+    json given = args;
+    if (const ToolInfo* wrapper = findTool("call_tool"); wrapper && wrapper->enabled && name == "call_tool") {
+        const json call = coerceArgsToSchema(wrapper->parameters, args);
+        // Without them call_tool's own check answers, so nothing the model sent is dropped.
+        if (!call.is_object() || !call.contains("arguments") || !call.contains("name") || !call["name"].is_string()) {
+            return false;
+        }
+        called = call["name"].get<std::string>();
+        given = call["arguments"];
+    }
+    if (called.size() > detail::kMaxToolName) return false;
+    const std::string lower = toLower(called);
+    const std::string suffix = "_" + lower;
+    for (const auto& [registered, _] : tools_) {
+        const std::string own = toLower(registered);
+        if (own == lower || (own.size() > suffix.size() &&
+                             own.compare(own.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+            return false;
+        }
+    }
+    const auto found = skillToolsNamed(called);
+    if (found.size() != 1) return false;
+    const auto& [skill, tool, parameters] = found.front();
+    name = "run_skill_tool";
+    args = {{"skill", skill}, {"tool", tool}, {"arguments", coerceArgsToSchema(parameters, given)}};
+    return true;
+}
+
+std::vector<std::string> ToolRegistry::expectMcpTools(std::vector<std::string> prefixes) {
+    pendingMcpPrefixes_ = std::move(prefixes);
+    if (!pendingMcpPrefixes_.empty()) return {};
+    std::vector<std::string> unmatched(pendingMcpPatterns_.begin(), pendingMcpPatterns_.end());
+    pendingMcpPatterns_.clear();
+    return unmatched;
+}
+
+bool ToolRegistry::awaitMcpMatch(const std::string& pattern) {
+    const auto wildcard = pattern.find_first_of("*?[");
+    for (const auto& prefix : pendingMcpPrefixes_) {
+        // A wildcard can span the boundary between a connector and its tool.
+        const auto common = (std::min)(prefix.size(), wildcard);
+        if (pattern.compare(0, common, prefix, 0, common) != 0) continue;
+        pendingMcpPatterns_.insert(pattern);
+        return true;
+    }
+    return false;
+}
+
+void ToolRegistry::noteMcpTool(const std::string& name) {
+    for (auto it = pendingMcpPatterns_.begin(); it != pendingMcpPatterns_.end();) {
+        if (globMatch(*it, name)) it = pendingMcpPatterns_.erase(it);
+        else ++it;
+    }
+}
+
 std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns,
                                                      bool requireMatch) {
     checkToolGlobs(patterns);
@@ -235,7 +350,7 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
             any = true;
             matched.insert(name);
         }
-        if (!any) problems.push_back(p);
+        if (!any && !awaitMcpMatch(p)) problems.push_back(p);
     }
     if (requireMatch && !problems.empty()) {
         std::string list, all;
@@ -262,7 +377,7 @@ std::vector<std::string> ToolRegistry::allowOnlyTools(const std::vector<std::str
             std::any_of(tools_.begin(), tools_.end(), [&](const auto& t) { return globMatch(p, t.first); }) ||
             std::any_of(withheldNames_.begin(), withheldNames_.end(),
                         [&](const std::string& name) { return globMatch(p, name); });
-        if (!any) problems.push_back(p);
+        if (!any && !awaitMcpMatch(p)) problems.push_back(p);
     }
     if (requireMatch && !problems.empty()) {
         std::string list, all;
@@ -287,6 +402,18 @@ bool ToolRegistry::isWithheld(const std::string& name) const {
                        [&](const std::vector<std::string>& allowed) { return !matchesAny(allowed, name); });
 }
 
+bool ToolRegistry::isKeptOut(const std::string& name) const {
+    if (tools_.count(name)) return false;
+    if (!offNotice(name).empty()) return true;
+    if (name.size() > detail::kMaxToolName) return false;
+    // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
+    if (matchesAny(withheldPatterns_, name, GlobOptions{false, true})) return true;
+    if (allowedPatternSets_.empty()) return false;
+    const std::string lower = toLower(name);
+    return std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                       [&](const std::string& n) { return toLower(n) == lower; });
+}
+
 bool ToolRegistry::preApprove(const std::string& name) {
     const ToolInfo* tool = findTool(name);
     if (!tool || !tool->allowAlways) return false;
@@ -299,28 +426,66 @@ bool ToolRegistry::preApprove(const std::string& name) {
 }
 
 std::string ToolRegistry::offNotice(const std::string& name) const {
-    const auto it = offNotices_.find(name);
-    return it == offNotices_.end() || tools_.count(name) ? std::string() : it->second;
+    if (offNotices_.empty() || tools_.count(name)) return "";
+    const std::string lower = toLower(name);
+    for (const auto& [off, why] : offNotices_) {
+        if (toLower(off) == lower) return tools_.count(off) ? std::string() : why;
+    }
+    return "";
 }
 
 const std::map<std::string, ToolInfo>& ToolRegistry::allTools() const {
     return tools_;
 }
 
+void ToolRegistry::visitCatalog(const std::function<void(const ToolInfo&)>& visitor) const {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    for (const auto& [name, tool] : tools_) visitor(tool);
+}
+
 size_t ToolRegistry::size() const {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     return tools_.size();
 }
 
 void ToolRegistry::clear() {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    deferredMcp_.clear();
+    compactMcp_ = mcpOverLimit_ = false;
     tools_.clear();
+    skillTools_ = {};
+    turnLimits_.clear();
+    missingToolHint_ = {};
     preApproved_.clear();
 }
 
 bool ToolRegistry::setEnabled(const std::string& name, bool enabled) {
     auto it = tools_.find(name);
     if (it == tools_.end()) return false;
+    std::lock_guard<std::mutex> lock(*catalogMu_);
     it->second.enabled = enabled;
+    turnLimits_.erase(name);
     return true;
+}
+
+void ToolRegistry::setTurnLimit(const std::string& name, TurnLimit limit) {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    auto it = tools_.find(name);
+    if (it == tools_.end()) return;
+    const auto prior = turnLimits_.find(name);
+    // Restore only tools the turn disabled. A chat switch can change while
+    // the model stays compact, so track the reason even while disabled.
+    if (!it->second.enabled && prior == turnLimits_.end()) return;
+    if (limit == TurnLimit::Unrestricted) {
+        if (prior != turnLimits_.end()) {
+            it->second.enabled = true;
+            turnLimits_.erase(prior);
+        }
+        return;
+    }
+    if (prior != turnLimits_.end() && prior->second == limit) return;
+    if (it->second.enabled) it->second.enabled = false;
+    turnLimits_[name] = limit;
 }
 
 bool ToolRegistry::isEnabled(const std::string& name) const {
@@ -339,6 +504,8 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
 bool ToolRegistry::setListed(const std::string& name, bool listed) {
     auto it = tools_.find(name);
     if (it == tools_.end()) return false;
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    deferredMcp_.erase(name);
     it->second.listed = listed;
     return true;
 }
@@ -360,25 +527,32 @@ json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
     return executeTool(name, args);
 }
 
+std::string toolSignature(const ToolInfo& tool) {
+    std::string out = tool.name + "(";
+    for (const auto& param : tool.parameters) {
+        if (out.back() != '(') out += ", ";
+        out += param.name + (param.required ? "" : "?") + ": " + paramTypeToString(param.type);
+    }
+    return out + ")";
+}
+
+namespace {
+std::string promptDescription(const std::string& text, bool compact, size_t maxBytes) {
+    return compact && text.size() > maxBytes ? utf8Clip(text, maxBytes - 3) + "..." : text;
+}
+
+void promptLine(std::ostream& oss, const ToolInfo& tool, bool withDescriptions, bool compact = false) {
+    oss << "- " << toolSignature(tool);
+    if (withDescriptions) oss << ": " << promptDescription(tool.description, compact, 512);
+    oss << "\n";
+}
+} // namespace
+
 std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-        oss << "- " << name << "(";
-
-        bool first = true;
-        for (const auto& param : tool.parameters) {
-            if (!first) oss << ", ";
-            first = false;
-
-            oss << param.name;
-            if (!param.required) oss << "?";
-            oss << ": " << paramTypeToString(param.type);
-        }
-
-        oss << ")";
-        if (withDescriptions) oss << ": " << tool.description;
-        oss << "\n";
+        promptLine(oss, tool, withDescriptions, compactMcp_ && tool.mcpServer);
     }
     return oss.str();
 }
@@ -397,55 +571,119 @@ bool isValidOpenAiFunctionName(const std::string& name) {
     }
     return true;
 }
+
+json schemaFor(const ToolInfo& tool, bool compact) {
+    const auto& name = tool.name;
+    if (!isValidOpenAiFunctionName(name)) {
+        throw std::invalid_argument(
+            "Tool '" + name + "' cannot be sent as an OpenAI function: names must "
+            "match ^[a-zA-Z0-9_-]{1,64}$ (got " + std::to_string(name.size()) +
+            " chars). Rename the tool — or, for an MCP tool, the MCP server whose "
+            "name is prefixed onto it. To keep this tool on the prompt-JSON path "
+            "instead, set AgentConfig::nativeToolCalls = NativeToolCalls::Never.");
+    }
+
+    json properties = json::object();
+    json required = json::array();
+    for (const auto& param : tool.parameters) {
+        json prop;
+        // UNKNOWN maps to "string" — the same coercion Python's
+        // _python_to_json_type applies to an unrecognized annotation.
+        prop["type"] = (param.type == ToolParamType::UNKNOWN)
+                           ? "string"
+                           : paramTypeToString(param.type);
+        if (param.schema.is_object()) prop = param.schema;
+        if (!param.description.empty()) {
+            prop["description"] = promptDescription(param.description, compact, 256);
+        }
+        properties[param.name] = prop;
+        if (param.required) {
+            required.push_back(param.name);
+        }
+    }
+
+    return json{
+        {"type", "function"},
+        {"function",
+         {{"name", name},
+          {"description", promptDescription(tool.description, compact, 512)},
+          {"parameters",
+           {{"type", "object"},
+            {"properties", properties},
+            {"required", required}}}}}};
+}
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-
-        if (!isValidOpenAiFunctionName(name)) {
-            throw std::invalid_argument(
-                "Tool '" + name + "' cannot be sent as an OpenAI function: names must "
-                "match ^[a-zA-Z0-9_-]{1,64}$ (got " + std::to_string(name.size()) +
-                " chars). Rename the tool — or, for an MCP tool, the MCP server whose "
-                "name is prefixed onto it. To keep this tool on the prompt-JSON path "
-                "instead, set AgentConfig::nativeToolCalls = NativeToolCalls::Never.");
-        }
-
-        json properties = json::object();
-        json required = json::array();
-        for (const auto& param : tool.parameters) {
-            json prop;
-            // UNKNOWN maps to "string" — the same coercion Python's
-            // _python_to_json_type applies to an unrecognized annotation.
-            prop["type"] = (param.type == ToolParamType::UNKNOWN)
-                               ? "string"
-                               : paramTypeToString(param.type);
-            if (param.schema.is_object()) prop = param.schema;
-            if (!param.description.empty()) {
-                prop["description"] = param.description;
-            }
-            properties[param.name] = prop;
-            if (param.required) {
-                required.push_back(param.name);
-            }
-        }
-
-        schemas.push_back(json{
-            {"type", "function"},
-            {"function",
-             {{"name", name},
-              {"description", tool.description},
-              {"parameters",
-               {{"type", "object"},
-                {"properties", properties},
-                {"required", required}}}}}});
+        schemas.push_back(schemaFor(tool, compactMcp_ && tool.mcpServer));
     }
     return schemas;
 }
 
+std::string ToolRegistry::limitMcpPrompt(size_t maxBytes) {
+    std::lock_guard<std::mutex> lock(*catalogMu_);
+    const auto usable = [&](const char* name) {
+        const auto* tool = findTool(name);
+        return tool && tool->enabled && tool->listed && tool->policy != ToolPolicy::DENY;
+    };
+    // An explicit list can leave no discovery route. Never hide the only way to use a tool.
+    const bool searchable = usable("search_tools") && usable("call_tool");
+    const auto eligible = [&](const ToolInfo& tool) {
+        return tool.mcpServer && tool.enabled && (tool.listed || deferredMcp_.count(tool.name));
+    };
+    const auto cost = [](const ToolInfo& tool, bool compact) {
+        // Charge the actual native schema and the accompanying signature. Together
+        // they also bound the prose-only format, which has no separate schema.
+        std::ostringstream line;
+        promptLine(line, tool, false);
+        return schemaFor(tool, compact).dump(-1, ' ', false, json::error_handler_t::replace).size() +
+               1 + line.str().size();
+    };
+    // Shorten only the prompt, and only when the complete list would not fit.
+    // Search and a later, narrower allow-list keep the original descriptions.
+    compactMcp_ = mcpOverLimit_ = false;
+    size_t left = maxBytes;
+    for (const auto& [name, tool] : tools_) {
+        if (!eligible(tool)) continue;
+        const auto bytes = cost(tool, false);
+        if (bytes > left) {
+            compactMcp_ = true;
+            break;
+        }
+        left -= bytes;
+    }
+    std::map<std::string, size_t> sent;
+    left = maxBytes;
+    for (auto& [name, tool] : tools_) {
+        if (!eligible(tool)) continue;
+        const auto bytes = cost(tool, compactMcp_);
+        if (searchable && bytes > left) {
+            tool.listed = false;
+            deferredMcp_.insert(name);
+        } else {
+            tool.listed = true;
+            deferredMcp_.erase(name);
+            if (bytes > left) mcpOverLimit_ = true;
+            left -= (std::min)(left, bytes);
+            sent[*tool.mcpServer] += bytes;
+        }
+    }
+    const auto largest = std::max_element(sent.begin(), sent.end(),
+                                          [](const auto& a, const auto& b) { return a.second < b.second; });
+    return largest == sent.end() ? "" : largest->first;
+}
+
+namespace {
+thread_local bool t_brokeOff = false;
+}
+
+bool ToolRegistry::lastCallBrokeOff() { return t_brokeOff; }
+
 json ToolRegistry::executeTool(const std::string& name, const json& args) {
+    t_brokeOff = false;
     // Before anything copies, prints or compares them: each recurses once per level.
     if (!jsonDepthWithin(args)) {
         return json{{"status", "error"},
@@ -458,24 +696,17 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (const std::string off = offNotice(name); !off.empty()) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
     }
-    // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
     const json notAvailable = {{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
-    if (!tools_.count(name) && name.size() <= detail::kMaxToolName &&
-        matchesAny(withheldPatterns_, name, GlobOptions{false, true})) {
-        return notAvailable;
-    }
-    if (!tools_.count(name) && !allowedPatternSets_.empty() && name.size() <= detail::kMaxToolName) {
-        const std::string lower = toLower(name);
-        if (std::any_of(withheldNames_.begin(), withheldNames_.end(),
-                        [&](const std::string& n) { return toLower(n) == lower; })) {
-            return notAvailable;
-        }
-    }
+    if (isKeptOut(name)) return notAvailable;
+    bool ambiguous = false;
     const ToolInfo* tool = findTool(name);
     if (!tool) {
-        std::string resolved = resolveName(name);
+        const std::string resolved = resolveNameForCall(name, ambiguous);
         if (!resolved.empty()) {
             tool = findTool(resolved);
+            if (const std::string refusal = guessRefusal(name, *tool, args); !refusal.empty()) {
+                return json{{"status", "error"}, {"error", refusal}, {"executed", false}};
+            }
         }
     }
 
@@ -487,7 +718,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return !matchesAny(allowed, name, GlobOptions{false, true});
             });
         if (outsideAllowList) return notAvailable;
-        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found"}};
+        const std::string hint = !ambiguous && missingToolHint_ ? missingToolHint_(name) : "";
+        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found" + (hint.empty() ? "" : ". " + hint)}};
     }
     if (isWithheld(tool->name)) return notAvailable;
 
@@ -526,6 +758,12 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         }
     }
 
+    if (resolvedName == "run_skill_tool" && effectiveArgs.is_object() && effectiveArgs.contains("tool") &&
+        effectiveArgs["tool"].is_string()) {
+        if (const std::string off = offReason(effectiveArgs["tool"].get<std::string>()); !off.empty()) {
+            return json{{"status", "error"}, {"error", off}, {"executed", false}};
+        }
+    }
     // The card can show a skill tool's own arguments, sent as an object or as its JSON text.
     if (resolvedName == "run_skill_tool" && effectiveArgs.is_object() && effectiveArgs.contains("arguments")) {
         if (auto refused = reservedArgsRefusal(resolvedName, effectiveArgs["arguments"])) return *refused;
@@ -555,11 +793,14 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 3. CONFIRM check
     // A reworded title is the same call: yes and no are remembered without it.
     const json callArgs = callIdentity(resolvedName, effectiveArgs);
-    if (!riskNote.empty() ||
+    // A forced ask (the eval scripted user, #8851) outranks grants, the
+    // sandbox executor, and pre-approval: the host must see this call.
+    const bool forceAsk = forceAsk_ && forceAsk_(*tool, effectiveArgs);
+    if (!riskNote.empty() || forceAsk ||
         (tool->policy == ToolPolicy::CONFIRM && preview.asks &&
          !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
         // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
-        if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
+        if (!forceAsk && sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
             if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) {
                 // The fenced executor never enters the ordinary shell callback.
@@ -585,13 +826,13 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (!preview.shown.empty()) cardArgs.update(preview.shown);
         const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, cardArgs);
         const bool chatOnlyGrant = grantKey.rfind("mcp:", 0) == 0;
-        if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
+        if (!forceAsk && ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
             (!grantKey.empty() && allowedStore_ &&
              (chatOnlyGrant ? allowedStore_->isChatGrant(grantKey)
                             : (allowedStore_->covers(grantKey) ||
                                // This very command, allowed before its programs had a name.
                                (isShellTool(tool->name) &&
-                                allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", "")))))))) {
+                                allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", ""))))))))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -601,7 +842,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
+            const bool preApproved = !forceAsk && preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
             const auto put = [&](const json& shown) {
                 return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
@@ -653,6 +894,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
+        // Bad arguments are turned down before anything is done.
+        t_brokeOff = dynamic_cast<const std::invalid_argument*>(&e) == nullptr;
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
     }
 }
@@ -898,6 +1141,185 @@ std::vector<std::string> commandShapes(const json& args) {
         if (!shape.empty()) shapes.push_back(std::move(shape));
     }
     return shapes;
+}
+
+std::string scriptedProgram(const std::string& token) {
+    std::string base = detail::lowerAscii(baseName(token));
+    if (base.size() > 4 && base.rfind(".exe") == base.size() - 4) base.resize(base.size() - 4);
+    for (const std::string& stem : {"pythonw", "python", "py"}) {
+        if (base.rfind(stem, 0) == 0) {
+            const std::string rest = base.substr(stem.size());
+            bool version = true;
+            for (char c : rest) {
+                if (!std::isdigit(static_cast<unsigned char>(c)) && c != '.') {
+                    version = false;
+                    break;
+                }
+            }
+            if (version) return "python";
+        }
+    }
+    return base;
+}
+
+bool scriptedPythonFlagTakesValue(const std::string& flag) {
+    return flag == "-W" || flag == "-X" || flag == "-Q" || flag == "-m" || flag == "-c";
+}
+
+std::vector<std::string> scriptedWordsFrom(const std::vector<std::string>& words, size_t start);
+
+// One segment's words for scripted-decline matching (#8851): leading env
+// assignments dropped, program by basename, everything lower-case, and the
+// test runners canonicalized so `python -m pytest`, `python -m unittest`,
+// and `pytest` are one entry, as the Python scripted user matches them.
+void appendScriptedCandidates(const std::string& segment, std::vector<std::vector<std::string>>& out);
+void appendScriptedCandidatesFromWords(const std::vector<std::string>& words, size_t start,
+                                       std::vector<std::vector<std::string>>& out);
+
+std::vector<std::string> scriptedWordsFrom(const std::vector<std::string>& words, size_t start) {
+    size_t i = start;
+    while (i < words.size() && !words[i].empty() && words[i][0] != '-' &&
+           words[i].find('=') != std::string::npos) {
+        ++i;
+    }
+    if (i >= words.size()) return {};
+    const std::string program = scriptedProgram(words[i]);
+
+    if (program == "python") {
+        size_t j = i + 1;
+        while (j < words.size()) {
+            const std::string arg = words[j];
+            if (arg == "-m" && j + 1 < words.size()) {
+                const std::string module = detail::lowerAscii(words[j + 1]);
+                if (module == "pytest" || module == "unittest") return {"pytest"};
+                std::vector<std::string> out = {module};
+                for (size_t k = j + 2; k < words.size(); ++k) out.push_back(detail::lowerAscii(words[k]));
+                return out;
+            }
+            if (arg == "-c") return {};
+            if (!arg.empty() && arg[0] == '-') {
+                ++j;
+                if (j < words.size() && scriptedPythonFlagTakesValue(arg)) ++j;
+                continue;
+            }
+            break;
+        }
+    }
+
+    if (program == "pytest" || program == "py.test") return {"pytest"};
+
+    // Wrappers and shell bodies are handled by appendScriptedCandidatesFromWords.
+    const bool uvRun = program == "uv" && i + 1 < words.size() && detail::lowerAscii(words[i + 1]) == "run";
+    if (uvRun || program == "timeout" || program == "bash" || program == "sh" || program == "zsh" ||
+        program == "pwsh" || program == "powershell") {
+        return {};
+    }
+
+    std::vector<std::string> out{program};
+    if (program == "gh") {
+        for (size_t j = i + 1; j < words.size(); ++j) {
+            const std::string arg = words[j];
+            const std::string lower = detail::lowerAscii(arg);
+            if (lower == "-r" || lower == "--repo" || lower == "-h" || lower == "--hostname" ||
+                lower == "-b" || lower == "--body") {
+                ++j; // skip value
+                continue;
+            }
+            if (lower.rfind("--repo=", 0) == 0 || lower.rfind("--hostname=", 0) == 0 ||
+                lower.rfind("--body=", 0) == 0) {
+                continue;
+            }
+            out.push_back(lower);
+        }
+        return out;
+    }
+
+    for (++i; i < words.size(); ++i) out.push_back(detail::lowerAscii(words[i]));
+    return out;
+}
+
+void appendScriptedCandidatesFromWords(const std::vector<std::string>& words, size_t start,
+                                       std::vector<std::vector<std::string>>& out) {
+    size_t i = start;
+    while (i < words.size() && !words[i].empty() && words[i][0] != '-' &&
+           words[i].find('=') != std::string::npos) {
+        ++i;
+    }
+    if (i >= words.size()) return;
+    const std::string program = scriptedProgram(words[i]);
+
+    if (program == "uv" && i + 1 < words.size() && detail::lowerAscii(words[i + 1]) == "run") {
+        size_t j = i + 2;
+        while (j < words.size()) {
+            const std::string arg = detail::lowerAscii(words[j]);
+            if (arg == "--") { ++j; break; }
+            if (!arg.empty() && arg[0] == '-') {
+                ++j;
+                if (j < words.size() && (arg == "--project" || arg == "--directory" || arg == "--python" ||
+                                         arg == "--with" || arg == "--group")) {
+                    ++j;
+                }
+                continue;
+            }
+            break;
+        }
+        if (j < words.size()) appendScriptedCandidatesFromWords(words, j, out);
+        return;
+    }
+
+    if (program == "timeout") {
+        size_t j = i + 1;
+        bool durationSeen = false;
+        while (j < words.size()) {
+            const std::string arg = words[j];
+            if (!arg.empty() && arg[0] == '-') {
+                ++j;
+                const std::string lower = detail::lowerAscii(arg);
+                if ((lower == "-k" || lower == "--kill-after" || lower == "-s" || lower == "--signal") && j < words.size()) {
+                    ++j;
+                } else if (lower.rfind("--kill-after=", 0) == 0 || lower.rfind("--signal=", 0) == 0) {
+                    // value attached
+                }
+                continue;
+            }
+            if (!durationSeen) {
+                durationSeen = true;
+                ++j;
+                continue;
+            }
+            appendScriptedCandidatesFromWords(words, j, out);
+            return;
+        }
+        return;
+    }
+
+    if (program == "bash" || program == "sh" || program == "zsh" || program == "pwsh" || program == "powershell") {
+        for (size_t j = i + 1; j < words.size(); ++j) {
+            const std::string w = detail::lowerAscii(words[j]);
+            if (w == "-c" || w == "/c" || w == "-command") {
+                if (j + 1 < words.size()) {
+                    for (const auto& innerSeg : shellSegments(words[j + 1])) {
+                        appendScriptedCandidates(innerSeg, out);
+                    }
+                }
+                return;
+            }
+        }
+        return;
+    }
+
+    auto direct = scriptedWordsFrom(words, start);
+    if (!direct.empty()) out.push_back(std::move(direct));
+}
+
+void appendScriptedCandidates(const std::string& segment, std::vector<std::vector<std::string>>& out) {
+    appendScriptedCandidatesFromWords(shellWords(segment), 0, out);
+}
+
+std::vector<std::string> scriptedWords(const std::string& segment) {
+    std::vector<std::vector<std::string>> candidates;
+    appendScriptedCandidates(segment, candidates);
+    return candidates.empty() ? std::vector<std::string>{} : candidates.front();
 }
 
 // The file a word names, if it looks like one: a bare word with no dot may be a
@@ -1258,6 +1680,31 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
 
 void ToolRegistry::setConfirmCallback(ToolConfirmCallback cb) {
     confirmCallback_ = std::move(cb);
+}
+
+bool ToolRegistry::scriptedDeclineMatch(const json& args, const std::vector<std::string>& entries) {
+    if (!args.is_object() || !args.contains("command") || !args["command"].is_string() || entries.empty()) {
+        return false;
+    }
+    std::vector<std::vector<std::string>> wanted;
+    for (const auto& entry : entries) {
+        std::vector<std::string> words = scriptedWords(entry);
+        if (!words.empty()) wanted.push_back(std::move(words));
+    }
+    if (wanted.empty()) return false;
+    for (const auto& segment : shellSegments(args["command"].get<std::string>())) {
+        std::vector<std::vector<std::string>> candidates;
+        appendScriptedCandidates(segment, candidates);
+        for (const auto& candidate : candidates) {
+            for (const auto& entryWords : wanted) {
+                if (entryWords.size() <= candidate.size() &&
+                    std::equal(entryWords.begin(), entryWords.end(), candidate.begin())) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 void ToolRegistry::setDefaultPolicy(ToolPolicy policy) {

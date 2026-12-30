@@ -4,7 +4,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useChatStore } from '../../stores/chatStore';
-import { TryChips } from '../TryChips';
+import { moveStarter, TryChips } from '../TryChips';
 import type { StartCard } from '../../types';
 
 afterEach(() => {
@@ -20,6 +20,32 @@ const CARDS: StartCard[] = [
 const names = () => screen.getAllByRole('button').map((b) => b.textContent);
 
 describe('TryChips', () => {
+    it('uses the task to choose the print, leaving unknown tasks as text', () => {
+        const { rerender } = render(<TryChips cards={CARDS} onPick={vi.fn()} />);
+        const print = () => screen.getAllByRole('button')[0].querySelector('.try-print svg');
+        const docs = print()!.innerHTML;
+        rerender(<TryChips cards={[CARDS[1]]} onPick={vi.fn()} />);
+        expect(print()!.innerHTML).not.toBe(docs);
+        rerender(<TryChips cards={[{ ...CARDS[0], skill: 'future-task' }]} onPick={vi.fn()} />);
+        expect(print()).toBeNull();
+    });
+
+    it('inserts at the drop position and leaves neighboring cards in order', () => {
+        const original = [0, 1, 2];
+        expect(moveStarter(original, 2, 0)).toEqual([2, 0, 1]);
+        expect(moveStarter(original, 0, 2)).toEqual([1, 2, 0]);
+        expect(moveStarter(original, 1, 1)).toEqual(original);
+    });
+
+    it('keeps the prompt attached when moved by keyboard', () => {
+        const onPick = vi.fn();
+        render(<TryChips onPick={onPick} />);
+        fireEvent.keyDown(screen.getAllByRole('button')[1], { altKey: true, key: 'ArrowLeft' });
+        expect(names()).toEqual(['Checklist', 'Recipe', 'Split a bill']);
+        fireEvent.click(screen.getAllByRole('button')[0]);
+        expect(onPick).toHaveBeenCalledWith('Packing list for a beach weekend');
+    });
+
     it('fills the English prompt in English', () => {
         const onPick = vi.fn();
         render(<TryChips onPick={onPick} />);

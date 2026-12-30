@@ -37,14 +37,66 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   model reports 404, 403 or 429 inside its stream. Clients can mark the exact
   unavailable model while keeping the explanation in `answer`.
 - **A request that kills a local model server is sent once more.** `gaiacpp` sends
-  it again at a slightly different length, if nothing of the reply had arrived. It
-  used to end the turn with an error.
+  it again at a slightly different length, if no answer text or tool call had arrived.
+  If the server stops again, the turn ends with a plain sentence. It used to end with
+  the server's own error.
 
 ### Fixed
 
+- **A mistyped `GAIA_GAIACPP_PATH` is an error.** `gaia run`, `gaia fetch` and
+  `gaia serve` ignored it and used or downloaded another copy of the engine. They now
+  stop with a `BinaryNotFoundError` that names the path.
+- **A forgotten memory no longer comes back from an earlier chat.** `gaiacpp`'s
+  `search_past_conversations` returned the old messages that stated it. It now leaves
+  them out, along with replies that repeat it or only its value ("Saved: B7K2X9"),
+  until the user states the fact again or undoes the forget on the Memory page. The
+  result says when messages were left out. The Python agent now also leaves out earlier
+  messages that give only a code or number from it.
+  Private memories are covered too, but have no Undo.
+- **A new chat on a local model starts without reading the whole prompt again.**
+  `gaiacpp` added tools to its list to match the first request, so most new chats
+  waited while the model read about 15,000 tokens. The list now stays the same, and the
+  tools that fit are named beside the message and run through `call_tool`, with the
+  same approvals.
+- **The next message starts sooner in Light and Balanced.** With
+  `--no-full-model-server` the model server keeps one conversation in memory, and
+  `gaiacpp`'s own question about whether a job needs a list of stages pushed it out
+  before every message. It now asks that only before a chat's first reply.
+- **A long paste no longer delays the first reply twice.** That question about stages
+  read the whole message. It now gets the first and last 1,500 characters, in every mode.
+- **Ctrl+C while `gaia serve` is starting stops the agent too.** On Linux and macOS
+  the agent kept running and held its port, so the next `gaia serve` failed.
+- **`gaia serve` reports an agent that stopped on its own.** It ended silently with
+  exit code 0, so a supervisor set to restart on failure never did. It now prints the
+  agent's exit code or signal and exits 1.
+- **`gaiacpp` catches commands that would wait for a server.** In Ask and Auto,
+  GAIA refuses recognized servers such as `python -m http.server` and `npm run dev`
+  before asking for approval. Scripts that finish, such as `npm run dev:seed`,
+  still run. A background server open to the whole network, such as
+  `python -m http.server &`, is refused with a local-only command to use
+  instead. It suggests the browser pane's dev server when
+  available. Full access still runs the command. A timeout can point out a
+  possible server, and `wait_for_condition` stops polling in that case.
+- **GAIA suggests a command that finishes when asked to follow a log.**
+  In Ask and Auto modes, `tail -f app.log` gets a suggestion to read the
+  last 50 lines immediately. For `tail -5f app.log`, the suggestion uses five
+  lines. Project scripts named `watch` still go through the usual approval checks.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.
+- **`analyze_data_file` keeps columns that share a name.** Only the last one was read.
+  Repeats are now numbered, as in `Amount (2)`. Spreadsheet text goes through the same
+  check as other files.
+- **`install_skill` is checked before it asks.** `gaiacpp` showed the approval card
+  first and ran the install checks only after a yes, so an experimental, tampered or
+  already installed skill was refused after being approved. Such a skill is now refused
+  with its reason and no card. One that can be installed asks once, and the card names
+  the version that will be installed.
+- **The model can reach an open skill's tools.** A loaded skill told it to call
+  `run_skill_tool`, which isn't in its tool list, so calls ended in "not found" or a
+  script of its own. `slide-decks/build_deck`, called directly or through `call_tool`,
+  now makes that same `run_skill_tool` call, with the same confirmation and events,
+  and `search_tools` finds it.
 
 ## [0.3.15]
 

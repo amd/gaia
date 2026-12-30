@@ -25,10 +25,10 @@ endpoint shapes.
 Each of these cost a real debugging session. They are in the manuals too — this
 is the short list worth carrying in your head.
 
-1. **The agent subprocess outlives your edits.** `gaia-cli` spawns `gaia-agent`
-   once. Change Python under `src/gaia/` or `hub/agents/` and the running
-   session keeps executing the old code — a before/after measurement taken
-   without a restart is two measurements of the same build. Restart the TUI.
+1. **The agent subprocess outlives your edits.** `gaia-cli` runs
+   `gaiacpp --stdio` for GAIA. Rebuild the engine after changing its source,
+   set `GAIA_GAIACPP_PATH` to the new binary and restart the TUI before
+   comparing runs.
 
 2. **`keys` takes an array.** `{"keys": ["p"]}`. A bare string is rejected with
    `cannot unmarshal string into Go struct field keysRequest.keys of type
@@ -56,8 +56,8 @@ is the short list worth carrying in your head.
   "uninstall silently does nothing" — the status line is the second-to-last row.
 - Check `view` in `status` before sending keys; keys sent to the wrong screen do
   nothing and read as a broken binding.
-- Check the `TOOL_LOADER` lines in `~/.gaia/logs/gaia-agent.log` before
-  believing the agent when it says a capability "isn't available" — it may
-  simply not have been selected for that turn.
+- Check `/skills` for available skills and launch with `--trace=<path.jsonl>`
+  to see which tools the agent actually called. If `gaiacpp` exits mid-turn,
+  check `agent-exit.log` in the TUI log directory for its last stderr output.
 - Say which branch you built. Stacked branches are siblings; a leaf build shows
   behaviour already fixed elsewhere.

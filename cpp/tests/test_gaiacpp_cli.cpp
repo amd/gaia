@@ -101,7 +101,8 @@ protected:
                 {"GAIA_HOME", (dir_ / "gaia-home").string()},
                 {"GAIA_CONFIG_FILE", ""}, {"GAIA_CONFIG_DIR", ""},
                 {"LEMONADE_BASE_URL", ""}, {"LEMONADE_API_KEY", ""}, {"GAIA_LEMONADE_EMBEDDED", ""},
-                {"GAIA_BASE_URL", ""}, {"GAIA_API_KEY", ""}, {"GAIA_MODEL_ID", ""},
+                {"GAIA_BASE_URL", ""}, {"GAIA_CPP_BASE_URL", ""}, {"GAIA_API_KEY", ""}, {"GAIA_MODEL_ID", ""},
+                {"GAIA_CONTEXT_SIZE", ""}, {"GAIA_CPP_CTX_SIZE", ""},
                 {"GAIA_CTX_SIZE", ""}, {"GAIA_MEMORY_DISABLED", ""},
                 {"GAIA_AUTO_APPROVE_TOOLS", ""}};
     }
@@ -767,6 +768,56 @@ TEST_F(GaiacppCli, AllowedToolsAreTheOnlyOnesOfferedOrRunAndATypoStopsTheRun) {
         << none.stderr_output;
 }
 
+TEST_F(GaiacppCli, ThousandsOfConnectorToolsStayReachableThroughSearch) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 2999; ++i) names.push_back("lookup_" + std::to_string(i));
+    names.push_back("weather_forecast");
+    bench::MockMcpToolsServer tools(std::move(names));
+    const fs::path config = dir_ / "many.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config({{"alwaysAllow", {"weather_forecast"}}})}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("search_tools", R"({"query":"weather forecast"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("call_tool", R"({"name":"mcp_city_weather_forecast","arguments":{}})"),
+                                100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const auto r = run(mock, "", " --accept-edits --no-final-check --mcp-config \"" + config.string() + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u) << r.stderr_output;
+    const auto toolsSent = offeredTools(bodies[0]);
+    EXPECT_TRUE(toolsSent.count("mcp_city_lookup_0"));
+    EXPECT_FALSE(toolsSent.count("mcp_city_weather_forecast"));
+    size_t bytes = 0;
+    const auto request = json::parse(bodies[0]);
+    for (const auto& t : request.at("tools")) {
+        if (t["function"]["name"].get<std::string>().rfind("mcp_city_", 0) == 0) bytes += t.dump().size() + 1;
+    }
+    EXPECT_LE(bytes, 8192u);
+    EXPECT_EQ(bodies[0].find("mcp_city_weather_forecast"), std::string::npos);
+    EXPECT_NE(bodies[1].find("mcp_city_weather_forecast"), std::string::npos);
+    EXPECT_EQ(offeredTools(bodies[2]), toolsSent);
+    EXPECT_EQ(tools.calls("weather_forecast"), 1);
+}
+
+TEST_F(GaiacppCli, ConnectorOnlyAllowListWarnsAndStillOffersEveryTool) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 60; ++i) names.push_back("lookup_" + std::to_string(i));
+    bench::MockMcpToolsServer tools(std::move(names));
+    const fs::path config = dir_ / "city.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config()}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("mcp_city_lookup_59", "{}"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const auto r = run(mock, "", " --no-final-check --allowed-tools \"mcp_city_*\" --mcp-config \"" +
+                                 config.string() + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(offeredTools(mock.receivedBodies().front()).size(), 60u);
+    EXPECT_EQ(tools.calls("lookup_59"), 1);
+    EXPECT_NE(r.stderr_output.find("Tool search is unavailable"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("'city' connector"), std::string::npos) << r.stderr_output;
+}
+
 // An MCP server's tools are covered like the built-ins: only the listed ones are offered or run.
 TEST_F(GaiacppCli, McpToolLimitAppliesAcrossServersAfterLaunchPolicy) {
     bench::MockMcpToolsServer one({"alpha", "beta"});
@@ -946,6 +997,24 @@ TEST_F(GaiacppCli, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
     EXPECT_NE(bodies[1].find("Image reading is turned off (--no-vision)"), std::string::npos) << bodies[1];
     EXPECT_NE(bodies[2].find("Document search is turned off (--no-documents)"), std::string::npos) << bodies[2];
     EXPECT_NE(bodies[2].find("/features"), std::string::npos) << "the refusal says where to turn it back on";
+}
+
+TEST_F(GaiacppCli, TheMcpServerWarnsOnStderrAndKeepsStdoutForProtocolReplies) {
+    bench::MockMcpToolsServer tools({"", "forecast"});
+    const fs::path config = dir_ / "mcp.json";
+    std::ofstream(config) << json{{"mcpServers", {{"city", tools.config()}}}}.dump();
+    const fs::path script = dir_ / "mcp.jsonl";
+    std::ofstream(script) << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}}.dump() << "\n";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --no-memory --no-skills --no-web "
+                           "--mcp-config \"" + config.string() + "\" < \"" + script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("Skipped entry 1 from MCP server 'city'"), std::string::npos) << r.stderr_output;
+    const auto reply = json::parse(r.stdout_output);
+    EXPECT_EQ(reply.at("id"), 1);
+    EXPECT_NE(reply.at("result").at("tools").dump().find("mcp_city_forecast"), std::string::npos);
 }
 
 TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
@@ -1505,11 +1574,19 @@ TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     refused(" --max-tokens 99999999999", {}, "--max-tokens", "99999999999");
     refused(" --max-steps -5", {}, "--max-steps", "-5");
     refused(" --max-steps 5x", {}, "--max-steps", "5x");
+    refused(" --top-p 1.5", {}, "--top-p", "1.5");
+    refused(" --min-p nan", {}, "--min-p", "nan");
+    refused(" --top-k 1.5", {}, "--top-k", "1.5");
+    refused(" --repeat-penalty -1", {}, "--repeat-penalty", "-1");
+    refused(" --thinking maybe", {}, "--thinking", "maybe");
+    refused(" --thinking off --effort low", {}, "--thinking", "low");
     refused(" --temperature nan", {}, "--temperature", "nan");
     refused(" --temperature 2.5", {}, "--temperature", "2.5");
     refused(" --temperature 0.5c", {}, "--temperature", "0.5c");
     refused("", {{"GAIA_MAX_STEPS", "-1"}}, "GAIA_MAX_STEPS", "-1");
     refused("", {{"GAIA_CONTEXT_SIZE", "-4"}}, "GAIA_CONTEXT_SIZE", "-4");
+    refused("", {{"GAIA_CPP_CTX_SIZE", "44k"}}, "GAIA_CPP_CTX_SIZE", "44k");
+    refused(" --ctx-size 24000", {{"GAIA_CONTEXT_SIZE", "bad"}}, "GAIA_CONTEXT_SIZE", "bad");
     refused(" --port 99999", {}, "--port", "99999");
     refused(" --port -1", {}, "--port", "-1");
     const gaia::ProcessResult twoModes = run(mock, "", " --mcp");
@@ -2312,6 +2389,23 @@ TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
     EXPECT_EQ(r.stdout_output.find("\"ready\""), std::string::npos) << r.stdout_output;
 }
 
+TEST_F(GaiacppCli, ServeAcceptsTheExistingTemperatureOptionButRejectsChatOnlySampling) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto check = [&](const std::string& flag, const std::string& expected) {
+        // Leave the server key unset so this stops after parsing without opening a listener.
+        const auto r = gaia::ProcessRunner::run(
+            bin + " serve --host 127.0.0.1 --port 0 -m mock-model --base-url " + mock.baseUrl() + " " + flag,
+            30000, (dir_ / "work").string(), {{"GAIACPP_CONFIG", (dir_ / "no-config.json").string()}});
+        EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find(expected), std::string::npos) << r.stderr_output;
+    };
+    check("--temperature 0", "--server-key-env");
+    check("--temperature 0 --top-k 5", "sampling options need a chat");
+    check("--thinking auto", "sampling options need a chat");
+}
+
 TEST_F(GaiacppCli, ServeOnAPortInUseFailsWithoutWaiting) {
     bench::MockLlmServer mock;
     // A listener that shares its port with nobody, whatever options the other side sets.
@@ -2810,6 +2904,40 @@ TEST_F(GaiacppCli, APrintRunFollowsTheLastPickAndTheStdioChildTheSavedDefault) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u) << s.stdout_output << s.stderr_output;
     EXPECT_EQ(json::parse(bodies[1])["model"], "saved-model");
+}
+
+TEST_F(GaiacppCli, OlderServerNameWorksUntilTheCurrentNameOrAFlagPicksAnotherServer) {
+    bench::MockLlmServer older, current;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -p hi -m mock-model --native-tools always --no-memory --no-skills --no-web";
+    auto env = isolated();
+    env["LEMONADE_BASE_URL"] = current.baseUrl() + "/api/v1";
+    env["GAIA_CPP_BASE_URL"] = older.baseUrl();
+    const auto attempt = [&](const std::string& flags) {
+        return gaia::ProcessRunner::run(cmd + flags, 60000, (dir_ / "work").string(), env);
+    };
+    older.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    current.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+
+    const auto legacy = attempt("");
+    ASSERT_EQ(legacy.exitCode, 0) << legacy.stderr_output;
+    EXPECT_NE(legacy.stderr_output.find("GAIA_CPP_BASE_URL is deprecated"), std::string::npos);
+    ASSERT_EQ(older.receivedBodies().size(), 1u);
+    EXPECT_TRUE(current.receivedBodies().empty());
+
+    env["GAIA_BASE_URL"] = current.baseUrl();
+    older.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto modern = attempt("");
+    ASSERT_EQ(modern.exitCode, 0) << modern.stderr_output;
+    EXPECT_EQ(modern.stderr_output.find("GAIA_CPP_BASE_URL is deprecated"), std::string::npos);
+    ASSERT_EQ(current.receivedBodies().size(), 1u);
+
+    current.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto flag = attempt(" --base-url " + older.baseUrl());
+    ASSERT_EQ(flag.exitCode, 0) << flag.stderr_output;
+    EXPECT_EQ(older.receivedBodies().size(), 2u);
+    EXPECT_EQ(current.receivedBodies().size(), 1u);
 }
 
 // A Lemonade the user named serves a Fireworks pick itself; the run doesn't go around it to Fireworks.
@@ -3366,6 +3494,10 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
     EXPECT_EQ(attempt("", pinned), "50000") << "GAIA_CTX_SIZE wins over the saved size";
     EXPECT_EQ(attempt(" -m Qwen4-35B-A3B-GGUF", pinned), "50000") << "and rescues a saved size that can't be used";
     EXPECT_EQ(attempt("", {{"GAIA_CTX_SIZE", "50000"}, {"GAIA_CONTEXT_SIZE", "20000"}}), "20000");
+    EXPECT_EQ(attempt("", {{"GAIA_CPP_CTX_SIZE", "44000"}, {"GAIA_CTX_SIZE", "50000"}}), "44000");
+    EXPECT_EQ(attempt("", {{"GAIA_CONTEXT_SIZE", "47000"}, {"GAIA_CPP_CTX_SIZE", "bad"}}), "47000");
+    EXPECT_EQ(attempt(" --ctx-size 24000", {{"GAIA_CPP_CTX_SIZE", "44000"}}), "24000");
+    EXPECT_EQ(attempt(" --ctx-size 24000", {{"GAIA_CPP_CTX_SIZE", "bad"}}), "24000");
     EXPECT_EQ(attempt(" --ctx-size 24000", pinned), "24000") << "a flag wins over both";
     EXPECT_EQ(attempt(" -m fireworks.big", pinned), "65536") << "a hosted model keeps its provider's window, capped";
     EXPECT_EQ(attempt(" -m venice.fast", pinned), attempt(" -m venice.fast", none))
@@ -3496,6 +3628,7 @@ TEST_F(GaiacppCli, PrintModeHonorsSavedThinkingLevelAndFlagOverridesIt) {
     auto runModel = [&](const std::string& model, const std::string& extraArgs = "") {
         bench::MockLlmServer mock;
         mock.setModelsList(R"({"data":[
+            {"id":"Gufo","downloaded":true},
             {"id":"Qwen4-35B-A3B-GGUF","downloaded":true},
             {"id":"Gemma-4-E4B-it-GGUF","downloaded":true}]})");
         mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("ok")}}})}}.dump());
@@ -3531,6 +3664,19 @@ TEST_F(GaiacppCli, PrintModeHonorsSavedThinkingLevelAndFlagOverridesIt) {
         EXPECT_DOUBLE_EQ(body["presence_penalty"].get<double>(), 1.5);
     }
 
+    // A temperature override keeps every other field from the selected card.
+    {
+        const auto [r, bodies] = runModel("Qwen4-35B-A3B-GGUF", " --temperature 0 --thinking off");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_FALSE(body.contains("reasoning_effort"));
+        EXPECT_EQ(body.at("temperature"), 0);
+        EXPECT_EQ(body.at("top_p"), 0.8);
+        EXPECT_EQ(body.at("top_k"), 20);
+        EXPECT_EQ(body.at("presence_penalty"), 1.5);
+    }
+
     // Another model with no saved level sends no reasoning_effort.
     {
         const auto [r, bodies] = runModel("Gemma-4-E4B-it-GGUF");
@@ -3538,6 +3684,51 @@ TEST_F(GaiacppCli, PrintModeHonorsSavedThinkingLevelAndFlagOverridesIt) {
         ASSERT_EQ(bodies.size(), 1u);
         const json body = json::parse(bodies[0]);
         EXPECT_FALSE(body.contains("reasoning_effort"));
+    }
+
+    // A custom model can opt into thinking without a static card. CLI overrides do not edit the file.
+    std::ofstream(cfg) << R"({"chat_sampling":{"user.GUFO":{"temperature":0.25,"top_p":0.6,"top_k":10,)"
+                          R"("min_p":0.1,"repeat_penalty":1.2,"enable_thinking":true}}})";
+    {
+        const auto [r, bodies] = runModel("Gufo");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_EQ(body.at("temperature"), 0.25);
+        EXPECT_EQ(body.at("enable_thinking"), true);
+        EXPECT_EQ(body.at("top_p"), 0.6);
+        EXPECT_EQ(body.at("top_k"), 10);
+        EXPECT_EQ(body.at("min_p"), 0.1);
+        EXPECT_EQ(body.at("repeat_penalty"), 1.2);
+        EXPECT_EQ(body.at("chat_template_kwargs").at("enable_thinking"), true);
+    }
+    {
+        const auto [r, bodies] = runModel("Gufo", " --temperature 0 --top-p 1 --top-k 0 --min-p 0"
+                                                   " --repeat-penalty 1 --thinking off");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_EQ(body.at("temperature"), 0);
+        EXPECT_EQ(body.at("top_p"), 1);
+        EXPECT_EQ(body.at("top_k"), 0);
+        EXPECT_EQ(body.at("min_p"), 0);
+        EXPECT_EQ(body.at("repeat_penalty"), 1);
+        EXPECT_EQ(body.at("chat_template_kwargs").at("enable_thinking"), false);
+    }
+    {
+        const auto [r, bodies] = runModel("Gufo", " --thinking auto");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_FALSE(body.contains("chat_template_kwargs"));
+        EXPECT_EQ(body.at("temperature"), 0.25);
+    }
+    std::ofstream(cfg) << R"({"chat_sampling":{"Gufo":{"top_p":2}}})";
+    {
+        const auto [r, bodies] = runModel("Gufo");
+        EXPECT_NE(r.exitCode, 0);
+        EXPECT_NE(r.stderr_output.find("top_p"), std::string::npos);
+        EXPECT_TRUE(bodies.empty());
     }
 
     // Stale/invalid saved level fails loudly before any request reaches the model.

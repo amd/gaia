@@ -923,7 +923,8 @@ async def set_default_permission_mode(body: PermissionModeRequest):
     ``~/.gaia/config.json``.
 
     ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
-    has no Auto and starts in ask. Chats already open keep the mode they have.
+    has no Auto and starts in accept edits, or in ask with ``ask_mode``. Chats
+    already open keep the mode they have.
     A paired phone can't change it: it would apply to every future chat on the
     PC, the TUI's included.
     """
@@ -1217,6 +1218,8 @@ class ScriptedUserRequest(BaseModel):
     """Commands the eval's scripted user declines; empty turns it off."""
 
     decline_commands: List[str] = []
+    #: Cap on declines of each named command; unset declines every time.
+    decline_commands_times: Optional[int] = None
 
 
 @router.post(
@@ -1240,7 +1243,9 @@ async def set_scripted_user(request: ScriptedUserRequest):
             ),
         )
     try:
-        declined = scripted_user.set_declined_commands(request.decline_commands)
+        declined = scripted_user.set_declined_commands(
+            request.decline_commands, request.decline_commands_times
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"status": "ok", "decline_commands": declined}

@@ -201,6 +201,8 @@ class World:
             # The whole agent on every runner: automatic features would make a
             # small one run Light, on another model with other tools.
             GAIA_HARNESS_RAM_GB="64",
+            # Else the check for leftover daemons cannot see this world's.
+            GAIA_DAEMON_EXIT_WITH_PID=str(os.getpid()),
             # A temp folder of this world's own: the agents keep every shared
             # temp folder out of reach, and `outside` must not be inside one.
             TMPDIR=str(self.tmp),
@@ -581,10 +583,14 @@ def _kill_pid(pid: int) -> None:
     try:
         proc = psutil.Process(pid)
         for child in proc.children(recursive=True):
-            child.kill()
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                # This child has stopped. Its siblings and the server still need cleanup.
+                continue
         proc.kill()
     except psutil.NoSuchProcess:
-        pass
+        return  # The server itself has already stopped.
 
 
 def _kill(proc: subprocess.Popen) -> None:

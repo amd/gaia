@@ -11,6 +11,7 @@ POSIX-style and Windows-style paths.
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 import sys
@@ -107,6 +108,7 @@ def _no_inherited_gaia_env(monkeypatch):
     """Tests opt in to GAIA's home variables; the caller's must not leak."""
     monkeypatch.delenv("GAIA_HOME", raising=False)
     monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("GAIA_CONFIG_FILE", raising=False)
     monkeypatch.delenv("GAIA_DAEMON_HOME", raising=False)
 
 
@@ -133,6 +135,7 @@ def fake_home(fs, monkeypatch):
     # Keep every cache under the fake home; Windows would use the real AppData.
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
     # Auto-yes path: default to interactive-tty FALSE so prompts never block.
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     return home
@@ -430,7 +433,505 @@ class TestPurgeRemoval:
         assert "gaia lemonade embedded stop" in captured.text
 
 
+def _seed_hub_download(folder: Path) -> Path:
+    model = folder / "models--org--sample" / "snapshots" / "abc" / "model.gguf"
+    model.parent.mkdir(parents=True)
+    model.write_text("keep")
+    return model
+
+
 class TestPurgeModels:
+    @pytest.fixture(autouse=True)
+    def _isolate_services(self, monkeypatch):
+        monkeypatch.setattr(uc, "_stop_daemon", lambda **kw: True)
+        monkeypatch.setattr(
+            uc, "_refuse_running_embedded_purge", lambda *a, **kw: False
+        )
+        monkeypatch.setattr(uc, "_read_user_path", lambda: ("", 2))
+
+    @pytest.mark.parametrize(
+        "location", ["default", "HF_HOME", "HF_HUB_CACHE", "setup"]
+    )
+    def test_shared_downloads_stop_before_purge(self, fake_home, monkeypatch, location):
+        _seed_gaia_tree(fake_home)
+        folder = fake_home / ".cache" / "huggingface" / "hub"
+        if location == "HF_HOME":
+            folder = fake_home / "custom" / "hub"
+            monkeypatch.setenv("HF_HOME", str(folder.parent))
+        elif location == "HF_HUB_CACHE":
+            folder = fake_home / "hub-cache"
+            monkeypatch.setenv("HF_HOME", str(fake_home / "unused"))
+            monkeypatch.setenv("HF_HUB_CACHE", str(folder))
+        elif location == "setup":
+            folder = fake_home / "my downloads"
+            (fake_home / ".gaia" / "config.json").write_text(
+                json.dumps({"lemonade_models_dir": str(folder)})
+            )
+        download = folder / "models--org--example" / "sample.gguf"
+        download.parent.mkdir(parents=True)
+        download.write_text("also used by another app")
+        for dry_run in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_models=True, yes=True, dry_run=dry_run),
+                printer=captured,
+            )
+            assert code == (uc.EXIT_OK if dry_run else uc.EXIT_ABORTED)
+            assert str(folder) in captured.text
+            assert ("Would stop" if dry_run else "Stopped") in captured.text
+            assert "No files were modified." in captured.text
+            assert "Manage downloads and disk space" in captured.text
+            assert "without --purge-models" in captured.text
+            assert "(--purge-models)" not in captured.text
+            assert "gaia uninstall: done." not in captured.text
+            assert download.read_text() == "also used by another app"
+            assert (fake_home / ".gaia" / "chat" / "history.db").exists()
+
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_nested_legacy_model_counts_as_a_download(self, fake_home, shared):
+        _seed_gaia_tree(fake_home)
+        legacy = uc._lemonade_models_dir(fake_home)
+        weights = legacy / "Qwen3-GGUF" / "q.gguf"
+        weights.parent.mkdir(parents=True)
+        weights.write_text("old model")
+        if shared:
+            kept = _seed_hub_download(uc._huggingface_cache_dir(fake_home))
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_models=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == uc.EXIT_OK, captured.text
+            assert f"(--purge-models) {legacy}" in captured.text
+            assert "No download" not in captured.text
+            assert weights.exists() == dry
+            if shared:
+                assert kept.read_text() == "keep"
+                assert str(uc._huggingface_cache_dir(fake_home)) in captured.text
+
+    def test_hub_only_cleanup_reports_nested_legacy_model(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        legacy = uc._lemonade_models_dir(fake_home)
+        model = legacy / "old-model" / "onnx" / "file.onnx"
+        model.parent.mkdir(parents=True)
+        model.write_text("keep")
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_hf_cache=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == (uc.EXIT_OK if dry else uc.EXIT_ABORTED)
+            assert str(legacy) in captured.text
+            assert "No files were modified." in captured.text
+            assert model.read_text() == "keep"
+            assert (fake_home / ".gaia" / "chat" / "history.db").is_file()
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "datasets--org--corpus/snapshots/abc/rows.parquet",
+            "spaces--org--demo/snapshots/abc/app.py",
+            "datasets--org--corpus/blobs/" + "d" * 40,
+        ],
+    )
+    def test_explicit_hub_purge_counts_non_model_downloads(self, fake_home, relative):
+        _seed_gaia_tree(fake_home)
+        hub = uc._huggingface_cache_dir(fake_home)
+        download = hub / relative
+        download.parent.mkdir(parents=True)
+        download.write_text("download")
+        chosen = fake_home / "shared"
+        kept = _seed_hub_download(chosen)
+        (fake_home / ".gaia" / "config.json").write_text(
+            json.dumps({"lemonade_models_dir": str(chosen)})
+        )
+        # Other repository types matter only for an explicit whole-hub cleanup.
+        assert not uc._has_downloads(hub)
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_hf_cache=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == uc.EXIT_OK, captured.text
+            assert "No download" not in captured.text
+            assert f"(--purge-hf-cache) {hub}" in captured.text
+            assert str(chosen) in captured.text
+            assert kept.read_text() == "keep"
+            assert download.exists() == dry
+
+    def test_empty_legacy_folder_does_not_count_as_downloads(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        (fake_home / ".cache" / "lemonade" / "models").mkdir(parents=True)
+        hub = fake_home / ".cache" / "huggingface" / "hub"
+        model = _seed_hub_download(hub)
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_models=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert "No downloads in the legacy Lemonade cache" in captured.text
+        assert model.read_text() == "keep"
+
+    def test_legacy_and_shared_downloads(self, fake_home, monkeypatch):
+        _seed_gaia_tree(fake_home)
+        legacy = _seed_models_cache(fake_home)
+        hub = fake_home / ".cache" / "huggingface" / "hub"
+        chosen = fake_home / "reused"
+        config = fake_home / "choice.json"
+        config.write_text(json.dumps({"lemonade_models_dir": str(chosen)}))
+        monkeypatch.setenv("GAIA_CONFIG_FILE", str(config))
+        downloads = {folder: _seed_hub_download(folder) for folder in (hub, chosen)}
+        for dry_run in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_models=True, yes=True, dry_run=dry_run),
+                printer=captured,
+            )
+            assert code == uc.EXIT_OK, captured.text
+            assert f"(--purge-models) {legacy}" in captured.text
+            assert legacy.exists() == dry_run
+            for folder, model in downloads.items():
+                assert str(folder) in captured.text
+                assert model.read_text() == "keep"
+
+    @pytest.mark.parametrize(
+        "cache", ["missing", "empty", "locks", "empty_revision", "metadata", "refs"]
+    )
+    def test_hub_only_request_reports_custom_downloads(
+        self, fake_home, cache, cleared_credentials
+    ):
+        _seed_gaia_tree(fake_home)
+        hub = uc._huggingface_cache_dir(fake_home)
+        if cache != "missing":
+            hub.mkdir(parents=True)
+        if cache == "locks":
+            (hub / ".locks").mkdir()
+        if cache == "refs":
+            repo = hub / "datasets--org--old"
+            (repo / "refs").mkdir(parents=True)
+            (repo / "refs" / "main").write_text("old")
+            (repo / "snapshots" / "empty").mkdir(parents=True)
+        if cache in ("empty_revision", "metadata"):
+            revision = hub / "models--org--old" / "snapshots" / "abc"
+            revision.mkdir(parents=True)
+            if cache == "metadata":
+                (revision / ".download_manifest.json").write_text('{"files": []}')
+                (revision / "config.json").write_text("{}")
+        chosen = fake_home / "shared folder"
+        model = _seed_hub_download(chosen)
+        config = fake_home / ".gaia" / "config.json"
+        config.write_text(json.dumps({"lemonade_models_dir": str(chosen)}))
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_hf_cache=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == (uc.EXIT_OK if dry else uc.EXIT_ABORTED)
+            assert str(chosen) in captured.text
+            message = f"No downloads in the Hugging Face hub cache ({hub})"
+            assert message in captured.text
+            assert "legacy Lemonade cache" not in captured.text
+            assert "No files were modified." in captured.text
+            assert config.exists() and model.exists()
+            assert not cleared_credentials
+
+    @pytest.mark.parametrize("dry", [True, False])
+    def test_hub_only_request_reports_old_lemonade_models(
+        self, fake_home, dry, cleared_credentials
+    ):
+        _seed_gaia_tree(fake_home)
+        legacy = _seed_models_cache(fake_home)
+        captured = _Capture()
+        code = uc.run(
+            _ns(purge=True, purge_hf_cache=True, yes=True, dry_run=dry),
+            printer=captured,
+        )
+        assert code == (uc.EXIT_OK if dry else uc.EXIT_ABORTED)
+        assert str(legacy) in captured.text
+        assert "No downloads in the Hugging Face hub cache" in captured.text
+        assert "No files were modified." in captured.text
+        assert (legacy / "Qwen3-0.6B-GGUF.gguf").is_file()
+        assert (fake_home / ".gaia" / "chat" / "history.db").is_file()
+        assert not cleared_credentials
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "model.GGUF",
+            "models--org--sample/model.safetensors",
+            "models--org--sample/snapshots/abc/onnx/model.onnx",
+            "models--org--sample/snapshots/abc/test.gguf.partial",
+            "models--org--sample/blobs/" + "d" * 64,
+        ],
+    )
+    def test_model_files_are_reported(self, fake_home, relative):
+        path = uc._huggingface_cache_dir(fake_home) / relative
+        path.parent.mkdir(parents=True)
+        path.write_text("model data")
+        assert uc._has_downloads(uc._huggingface_cache_dir(fake_home))
+
+    def test_empty_shared_cache_with_metadata_does_not_block(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        hub = uc._huggingface_cache_dir(fake_home)
+        (hub / ".locks" / "models--example--gone").mkdir(parents=True)
+        (hub / "version.txt").write_text("1")
+        repo = hub / "models--example--gone"
+        (repo / "blobs").mkdir(parents=True)
+        (repo / "snapshots").mkdir()
+        (repo / "refs").mkdir()
+        (repo / "refs" / "main").write_text("old")
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_models=True, yes=True), printer=captured)
+        assert code == uc.EXIT_OK, captured.text
+        assert "No downloaded models found" in captured.text
+        assert "gaia uninstall: done." in captured.text
+        assert (repo / "refs" / "main").read_text() == "old"
+        assert not (fake_home / ".gaia" / "chat").exists()
+
+    def test_unreadable_hub_reports_the_folder(self, fake_home, monkeypatch):
+        _seed_gaia_tree(fake_home)
+        hub = uc._huggingface_cache_dir(fake_home)
+        check = uc._has_entries
+
+        def denied(path):
+            if path == hub:
+                raise PermissionError(13, "Access denied", str(hub))
+            return check(path)
+
+        monkeypatch.setattr(uc, "_has_entries", denied)
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert str(hub) in captured.text
+        assert "permissions" in captured.text
+        assert (fake_home / ".gaia" / "chat" / "history.db").exists()
+
+    @pytest.mark.parametrize("purge_models", [False, True])
+    def test_explicit_hub_cleanup_keeps_separate_setup_folder(
+        self, fake_home, purge_models
+    ):
+        _seed_gaia_tree(fake_home)
+        hub = fake_home / ".cache" / "huggingface" / "hub"
+        chosen = fake_home / "reused"
+        (fake_home / ".gaia" / "config.json").write_text(
+            json.dumps({"lemonade_models_dir": str(chosen)})
+        )
+        _seed_hub_download(hub)
+        model = _seed_hub_download(chosen)
+        captured = _Capture()
+        code = uc.run(
+            _ns(purge=True, purge_models=purge_models, purge_hf_cache=True, yes=True),
+            printer=captured,
+        )
+        assert code == uc.EXIT_OK, captured.text
+        assert not hub.exists()
+        assert str(chosen) in captured.text
+        assert model.read_text() == "keep"
+        assert "gaia uninstall: done." in captured.text
+
+    @pytest.mark.parametrize("parent", ["legacy", "gaia"])
+    def test_shared_folder_inside_a_purge_target_blocks_purge(self, fake_home, parent):
+        _seed_gaia_tree(fake_home)
+        legacy = _seed_models_cache(fake_home)
+        chosen = (
+            legacy if parent == "legacy" else fake_home / ".gaia" / "chat"
+        ) / "shared"
+        chosen.mkdir()
+        (chosen / "download").write_text("keep")
+        (fake_home / ".gaia" / "config.json").write_text(
+            json.dumps({"lemonade_models_dir": str(chosen)})
+        )
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_models=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert "overlaps" in captured.text
+        assert (chosen / "download").read_text() == "keep"
+
+    @pytest.mark.parametrize("location", ["setup", "HF_HUB_CACHE"])
+    def test_plain_purge_protects_shared_folders(
+        self, fake_home, monkeypatch, location, cleared_credentials
+    ):
+        _seed_gaia_tree(fake_home)
+        models = fake_home / ".gaia" / "models" / "shared"
+        models.mkdir(parents=True)
+        (models / "shared.gguf").write_text("keep")
+        if location == "setup":
+            (fake_home / ".gaia" / "config.json").write_text(
+                json.dumps({"lemonade_models_dir": str(models)})
+            )
+        else:
+            monkeypatch.setenv("HF_HUB_CACHE", str(models))
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(_ns(purge=True, dry_run=dry, yes=True), printer=captured)
+            assert code == (uc.EXIT_OK if dry else uc.EXIT_ABORTED)
+            assert str(models) in captured.text
+            assert "overlaps" in captured.text
+            assert "without --purge-models" not in captured.text
+            assert (models / "shared.gguf").read_text() == "keep"
+            assert not cleared_credentials
+
+    def test_plain_purge_can_keep_separate_shared_downloads(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        hub = fake_home / ".cache" / "huggingface" / "hub"
+        hub.mkdir(parents=True)
+        (hub / "shared.gguf").write_text("keep")
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, yes=True), printer=captured)
+        assert code == uc.EXIT_OK, captured.text
+        assert (hub / "shared.gguf").read_text() == "keep"
+        assert not (fake_home / ".gaia" / "chat").exists()
+
+    def test_missing_hub_is_not_offered_for_removal(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        captured = _Capture()
+        code = uc.run(
+            _ns(purge=True, purge_hf_cache=True, dry_run=True), printer=captured
+        )
+        assert code == uc.EXIT_OK
+        assert "(--purge-hf-cache)" not in captured.text
+
+    @pytest.mark.parametrize("folder", ["home", "parent", "root"])
+    def test_hub_purge_refuses_home_and_drive_root(
+        self, fake_home, monkeypatch, folder, cleared_credentials
+    ):
+        _seed_gaia_tree(fake_home)
+        target = {
+            "home": fake_home,
+            "parent": fake_home.parent,
+            "root": Path(fake_home.anchor),
+        }[folder]
+        monkeypatch.setenv("HF_HUB_CACHE", str(target))
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_hf_cache=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == (uc.EXIT_OK if dry else uc.EXIT_ABORTED)
+            expected = "root of a drive" if folder == "root" else "home directory"
+            assert expected in captured.text
+            assert "Point HF_HUB_CACHE at" in captured.text
+            assert "No files were modified." in captured.text
+            assert (fake_home / ".gaia" / "chat" / "history.db").exists()
+            assert not cleared_credentials
+
+    @pytest.mark.parametrize("variable", ["HF_HUB_CACHE", "HF_HOME"])
+    @pytest.mark.parametrize("has_model", [False, True])
+    def test_hub_purge_refuses_a_folder_with_other_files(
+        self, fake_home, monkeypatch, variable, has_model, cleared_credentials
+    ):
+        """Hugging Face puts models--* in any folder the variable names."""
+        _seed_gaia_tree(fake_home)
+        folder = fake_home / "work" / "hub"
+        (folder / "Taxes").mkdir(parents=True)
+        (folder / "report.docx").write_text("mine")
+        if has_model:
+            _seed_hub_download(folder)
+        monkeypatch.setenv(
+            variable, str(folder if variable == "HF_HUB_CACHE" else folder.parent)
+        )
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_hf_cache=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert "(Taxes, report.docx)" in captured.text
+        assert f"Point {variable} at" in captured.text
+        assert (folder / "report.docx").read_text() == "mine"
+        assert (fake_home / ".gaia" / "chat" / "history.db").exists()
+        assert not cleared_credentials
+
+    def test_hub_purge_refuses_a_file(self, fake_home, monkeypatch):
+        _seed_gaia_tree(fake_home)
+        target = fake_home / "notes.txt"
+        target.write_text("mine")
+        monkeypatch.setenv("HF_HUB_CACHE", str(target))
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_hf_cache=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert "Point HF_HUB_CACHE at" in captured.text
+        assert target.read_text() == "mine"
+
+    @pytest.mark.parametrize("variable", ["HF_HUB_CACHE", "HF_HOME"])
+    def test_hub_purge_removes_a_real_cache_in_a_custom_place(
+        self, fake_home, monkeypatch, variable
+    ):
+        _seed_gaia_tree(fake_home)
+        folder = fake_home / "big-disk" / "hub"
+        _seed_hub_download(folder)
+        for name in ("datasets--org--corpus", "spaces--org--demo", ".locks"):
+            (folder / name).mkdir()
+        for name in ("version.txt", "version_diffusers_cache.txt", "CACHEDIR.TAG"):
+            (folder / name).write_text("1")
+        monkeypatch.setenv(
+            variable, str(folder if variable == "HF_HUB_CACHE" else folder.parent)
+        )
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_hf_cache=True, yes=True), printer=captured)
+        assert code == uc.EXIT_OK, captured.text
+        assert not folder.exists()
+        assert folder.parent.exists()
+
+    def test_legacy_folder_inside_shared_downloads_blocks_purge(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        legacy = _seed_models_cache(fake_home)
+        config = fake_home / ".gaia" / "config.json"
+        config.write_text(json.dumps({"lemonade_models_dir": str(legacy.parent)}))
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_models=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert "overlaps" in captured.text
+        assert config.exists() and legacy.exists()
+
+    def test_linked_legacy_cache_stops_before_any_removal(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        other = fake_home / "shared"
+        other.mkdir()
+        (other / "download").write_text("keep")
+        legacy = uc._lemonade_models_dir(fake_home)
+        legacy.parent.mkdir(parents=True)
+        legacy.symlink_to(other, target_is_directory=True)
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_models=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert str(legacy) in captured.text
+        assert (other / "download").read_text() == "keep"
+        assert (fake_home / ".gaia" / "chat" / "history.db").exists()
+
+    def test_checking_a_custom_config_leaves_no_lock(self, fake_home, monkeypatch):
+        _seed_gaia_tree(fake_home)
+        settings = fake_home / "elsewhere"
+        settings.mkdir()
+        monkeypatch.setenv("GAIA_HOME", str(fake_home / ".gaia"))
+        monkeypatch.setenv("GAIA_CONFIG_DIR", str(settings))
+        chosen = fake_home / "reused"
+        _seed_hub_download(chosen)
+        config = settings / "config.json"
+        config.write_text(json.dumps({"lemonade_models_dir": str(chosen)}))
+        captured = _Capture()
+        code = uc.run(
+            _ns(purge=True, purge_models=True, dry_run=True), printer=captured
+        )
+        assert code == uc.EXIT_OK
+        assert "Would stop" in captured.text
+        assert str(chosen) in captured.text
+        assert list(settings.iterdir()) == [config]
+
+    @pytest.mark.parametrize("purge_models", [True, False])
+    def test_invalid_config_stops_before_purge(self, fake_home, purge_models):
+        _seed_gaia_tree(fake_home)
+        config = fake_home / ".gaia" / "config.json"
+        config.write_text("invalid")
+        captured = _Capture()
+        code = uc.run(
+            _ns(purge=True, purge_models=purge_models, yes=True), printer=captured
+        )
+        assert code == uc.EXIT_ABORTED
+        assert str(config) in captured.text
+        assert "gaia repair settings" in captured.text
+        assert config.exists()
+
     def test_removes_models_subdirectory_only(self, fake_home):
         _seed_gaia_tree(fake_home)
         models = _seed_models_cache(fake_home)
@@ -544,6 +1045,9 @@ class TestErrorHandling:
             printer=captured,
         )
         assert exit_code == uc.EXIT_OK, captured.text
+        assert "No downloaded models found" in captured.text
+        assert "(--purge-models)" not in captured.text
+        assert "gaia uninstall: done." in captured.text
 
 
 # ---------------------------------------------------------------------------
@@ -2208,7 +2712,7 @@ _USER_DATA_DIRS = (
 
 def _seed_user_data(gaia: Path) -> None:
     for name in _USER_DATA_FILES:
-        (gaia / name).write_text("data")
+        (gaia / name).write_text("{}" if name == "config.json" else "data")
     for name in _USER_DATA_DIRS:
         (gaia / name).mkdir(parents=True)
         (gaia / name / "f").write_text("data")

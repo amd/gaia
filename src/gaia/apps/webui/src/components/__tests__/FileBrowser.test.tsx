@@ -332,8 +332,8 @@ describe('FileBrowser Ask Agent', () => {
                 expect(useChatStore.getState().pendingPrompt).toEqual({ sessionId: currentSessionId, text });
                 expect(mockedApi.attachDocument).toHaveBeenCalledOnce();
             } else {
-                expect(onStartChat).toHaveBeenCalledWith(text);
-                expect(useChatStore.getState().draftDocumentIds).toEqual([DOC.id]);
+                expect(onStartChat).toHaveBeenCalledWith(text, [DOC.id]);
+                expect(useChatStore.getState().draftDocumentIds).toEqual([]);
             }
         });
 
@@ -434,13 +434,25 @@ describe('FileBrowser Ask Agent', () => {
         });
     });
 
+    it('does not replace the browser request waiting in the chat', async () => {
+        const first = { sessionId: 'session-1', text: 'Inspect this page', browser: true };
+        useChatStore.setState({ pendingPrompt: first });
+        render(<FileBrowser onStartChat={vi.fn()} />);
+        const row = (await screen.findByText('notes.txt')).closest('.fb-entry') as HTMLElement;
+        fireEvent.click(within(row).getByRole('checkbox'));
+        expect(screen.getByRole('button', { name: /Ask GAIA about these/i })).toBeDisabled();
+        expect(screen.getByText('Wait for the chat to open, then add your files.')).toBeVisible();
+        expect(useChatStore.getState().pendingPrompt).toBe(first);
+        expect(mockedApi.uploadDocumentByPath).not.toHaveBeenCalled();
+    });
+
     it('starts a new chat about the file from the new-chat screen (#5924)', async () => {
         useChatStore.setState({ currentSessionId: null });
         const onStartChat = await askAboutNotes();
-        expect(onStartChat).toHaveBeenCalledWith('Please analyze this document for me: notes.txt');
+        expect(onStartChat).toHaveBeenCalledWith('Please analyze this document for me: notes.txt', [DOC.id]);
         // Nothing is left waiting to fire into whichever chat opens next.
         expect(useChatStore.getState().pendingPrompt).toBeNull();
-        expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-1']);
+        expect(useChatStore.getState().draftDocumentIds).toEqual([]);
     });
 
     it('asks nothing when the file could not be attached, and says so', async () => {

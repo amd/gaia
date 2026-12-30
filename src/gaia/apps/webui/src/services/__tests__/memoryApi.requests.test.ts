@@ -36,6 +36,15 @@ describe('memoryApi requests', () => {
         });
     });
 
+    it('passes the caller’s cancellation signal to the unfiltered stats request', async () => {
+        const controller = new AbortController();
+        await memory.getMemoryStats(controller.signal);
+        expect(fetch).toHaveBeenCalledWith(
+            expect.stringMatching(/\/memory\/stats$/),
+            expect.objectContaining({ signal: controller.signal }),
+        );
+    });
+
     it('sends no query string when no filter is set', async () => {
         await memory.getKnowledge();
         await memory.listGoals();
@@ -97,6 +106,7 @@ describe('memoryApi requests', () => {
         ['an embedder choice', () => memory.setEmbedder('npu'), { method: 'PUT', path: '/memory/embedder', body: { device: 'npu' } }],
         ['the embedder default', () => memory.setEmbedder(null), { method: 'PUT', path: '/memory/embedder', body: { device: null } }],
         ['clear all', () => memory.clearAllMemory(), { method: 'DELETE', path: '/memory/all', body: undefined }],
+        ['clear history only', () => memory.clearAllMemory(0), { method: 'DELETE', path: '/memory/all?expected_count=0', body: undefined }],
         ['start over', () => memory.reinitializeMemory(), { method: 'POST', path: '/memory/reinitialize', body: undefined }],
         ['found facts', () => memory.commitDiscovery([{ content: 'c', category: 'fact', context: 'pc', confidence: 1 }]), {
             method: 'POST', path: '/memory/commit-discovery', body: { items: [{ content: 'c', category: 'fact', context: 'pc', confidence: 1 }] },

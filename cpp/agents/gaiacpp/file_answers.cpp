@@ -197,8 +197,10 @@ bool GaiaAgent::settlesOutsideFile(const ToolInfo& tool, const json& args) {
     // A folder grant only covers the destination. Exporting private passages needs its own card.
     if (writes && args.contains("from_document")) return false;
     if (tool.name == "file_search") {
-        const std::string folder =
-            workspace_->forReading()->judgePath(fileSearchScope(argOf(args, "path"), argOf(args, "pattern")).target).askPath;
+        const auto readable = workspace_->forReading();
+        const FileSearchScope scope = fileSearchScope(argOf(args, "path"), argOf(args, "pattern"),
+                                                      [&](const std::string& p) { return readable->outsideShare(p); });
+        const std::string folder = readable->judgePath(scope.target).askPath;
         const std::string target = folder.empty() ? "" : nativePath(folder);
         if (target.empty() || refusedThisTurn(target) || (fileCards_.covers && !fileCards_.covers(target))) return false;
         if (!holdsOnlyOurs(target)) return false;
@@ -242,6 +244,9 @@ bool GaiaAgent::settlesOutsideFile(const ToolInfo& tool, const json& args) {
     // The older answer, "changes to files in", already opens a new file without a card.
     const std::string changes = standingGrantKey(tool, {{"path", target}});
     if (isNew && !changes.empty() && allowedToolsStore() && allowedToolsStore()->isAlwaysAllowed(changes)) return false;
+    // No saved answer applies. Let the folder check suggest the chat's scratch path before showing
+    // a card for a throwaway file the user never asked to put here.
+    if (isNew && !out.instead.empty() && suggestScratchInstead()) return false;
     outsideFile_ = OutsideFile{target, false, isNew, false};
     return true;
 }

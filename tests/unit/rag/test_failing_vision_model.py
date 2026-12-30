@@ -247,3 +247,18 @@ class TestAPowerPoint:
 
         # The python-pptx fallback would ask the same broken model again.
         assert vlm.extract_from_page_images.call_count == VISION_FAILURE_LIMIT
+
+    @pytest.mark.parametrize("convert", [False, True], ids=["native", "converted"])
+    def test_a_slide_that_failed_is_counted(self, tmp_path, convert):
+        deck = _deck(tmp_path / "deck.pptx", 3)
+        converted = str(_scan(tmp_path / "converted.pdf", 3)) if convert else None
+        a, b = _patched(_vlm(True, False, True))
+        with (
+            a,
+            b,
+            patch("gaia.rag.pptx_utils.convert_pptx_to_pdf", return_value=converted),
+        ):
+            text, _pages, metadata = _sdk(tmp_path)._extract_text_from_pptx(str(deck))
+
+        assert metadata["failed_image_pages"] == 1
+        assert "read page 1" in text and "read page 3" in text

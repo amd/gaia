@@ -7,6 +7,7 @@
     "checkUrl",
     "tabs",
     "navigate",
+    "reopen",
     "evaluate",
     "origin",
     "screenshot",

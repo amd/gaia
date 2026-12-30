@@ -33,6 +33,8 @@
 #include "gaia/security.h"
 #include "gaia/types.h"
 #include "path_utils.h"
+#include "pdf_text.h"
+#include "sha256.h"
 #include "text_util.h"
 #include "speech_audio.h"
 #include "transcript_tools.h"
@@ -287,6 +289,8 @@ json audioModels(const MediaEndpoint& ep) {
 class MediaFile {
 public:
     explicit MediaFile(const fs::path& path) : path_(path) {
+        // The HTTP reader can run on a different thread from the tool.
+        if (FileChangeScope::current()) digest_.emplace();
 #ifdef _WIN32
         file_ = _wfopen(path.c_str(), L"wbx");
 #else
@@ -309,22 +313,49 @@ public:
             failed_ = true;
             return false;
         }
+        if (digest_) digest_->update(data, n);
         size_ += n;
         return true;
     }
     void writeSpeech(const std::string& bytes) {
         if (!write(bytes.data(), bytes.size())) throw std::runtime_error("Cannot save speech");
     }
+    void reserveSpeechHeader() {
+        writeSpeech(std::string(44, '\0'));
+        if (digest_) digest_->reset();  // Hash just the PCM. The final header is known only at the end.
+    }
     void finishSpeech(const fs::path& path, int rate) {
         if (rate) {
             if (size_ < 44 || size_ - 44 > UINT32_MAX - 36 || std::fseek(file_, 0, SEEK_SET) != 0)
                 throw std::runtime_error("Cannot finalize speech WAV");
-            header_.clear();
-            writeSpeech(speech::wavHeader(static_cast<uint32_t>(size_ - 44), rate));
+            speechHeader_ = speech::wavHeader(static_cast<uint32_t>(size_ - 44), rate);
+            if (std::fwrite(speechHeader_.data(), 1, speechHeader_.size(), file_) != speechHeader_.size())
+                throw std::runtime_error("Cannot save speech WAV header");
+            header_ = speechHeader_.substr(0, 12);
         }
         finish(path, rate == 0);
     }
     void commit() { complete_ = true; }
+    // Only record final names after successful exclusive publication. A
+    // failed batch, a .part file or a competing writer's file isn't ours.
+    void record(json& result, const std::string& tool, const fs::path& published = {}) {
+        auto* turn = FileChangeScope::current();
+        if (!turn) return;
+        try {
+            const auto& target = published.empty() ? path_ : published;
+            turn->notePublished(target.u8string(), tool, {size_, digest_.value().hex(), speechHeader_});
+        } catch (const std::exception& e) {
+            // Keep the completed output and notify both the caller and the
+            // Undo UI, even if the history store itself is unavailable.
+            const auto warning = "Undo may not cover the files saved by " + tool + ": " + e.what();
+            result["undo_warning"] = warning;
+            try {
+                turn->noteUntracked(tool, warning);
+            } catch (const std::exception& error) {
+                result["undo_warning"] = warning + ". Could not save the warning: " + error.what();
+            }
+        }
+    }
     void finishScript() {
         closeChecked();
         commit();
@@ -352,6 +383,8 @@ private:
     fs::path path_;
     std::FILE* file_ = nullptr;
     std::string header_;
+    std::optional<Sha256> digest_;
+    std::string speechHeader_;
     size_t size_ = 0;
     bool failed_ = false;
     bool complete_ = false;
@@ -545,6 +578,7 @@ json transformImage(const MediaToolsOptions& opts, const json& args, bool edit) 
     if (edit) result["prompt"] = prompt;
     ensureActive();
     for (const auto& file : files) file->commit();
+    for (const auto& file : files) file->record(result, edit ? "edit_image" : "upscale_image");
     return result;
 }
 
@@ -639,8 +673,10 @@ json generateMesh(const MediaToolsOptions& opts, const json& args) {
     file.closeChecked();
     ensureActive();
     file.publishNew(target);
-    return {{"status", "success"}, {"model_path", target.u8string()}, {"model", model},
-            {"format", "glb"}, {"bytes", reply.body.size()}};
+    json result = {{"status", "success"}, {"model_path", target.u8string()}, {"model", model},
+                   {"format", "glb"}, {"bytes", reply.body.size()}};
+    file.record(result, "generate_3d_model", target);
+    return result;
 }
 
 void registerMesh(ToolRegistry& registry, const std::shared_ptr<MediaToolsOptions>& opts) {
@@ -688,7 +724,7 @@ fs::path audioTarget(const MediaToolsOptions& opts, const json& args, const std:
 }
 
 void copyAudio(const MediaToolsOptions& opts, const json& args, const std::string& name,
-               const fs::path& path, json& result) {
+               const fs::path& path, json& result, const std::string& tool) {
     if (args.contains("save_to") && !args["save_to"].is_null()) {
         try {
             // Recheck after inference. Another process may have changed the folder.
@@ -702,6 +738,7 @@ void copyAudio(const MediaToolsOptions& opts, const json& args, const std::strin
             if (!input.eof() || input.bad()) throw std::runtime_error("Could not read generated audio");
             copy.finish({}, lowerExt(name) == ".mp3");
             result["saved_to"] = checked.u8string();
+            copy.record(result, tool);
         } catch (const std::exception& e) {
             result["copy_not_saved"] = std::string(e.what()) + ". Original saved at " + path.u8string();
         }
@@ -747,6 +784,9 @@ json generateAudio(const MediaToolsOptions& opts, const json& args, bool music) 
     const auto target = audioTarget(opts, args, name);
     makePrivateDir(cache.u8string());
     const auto path = fs::canonical(cache) / name;
+    const std::string tool = music ? "generate_music" : "generate_sound_effect";
+    json result = {{"status", "success"}, {"audio_path", path.u8string()}, {"model", model},
+                   {"type", kind}, {"format", "wav"}, {"duration_requested", body.contains("duration") ? body["duration"] : json(nullptr)}};
     {
         auto hold = opts.holdModel ? opts.holdModel(model) : nullptr;
         if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the audio model");
@@ -761,10 +801,9 @@ json generateAudio(const MediaToolsOptions& opts, const json& args, bool music) 
         if (detail::lowerAscii(reply.header("Content-Type")).find("json") != std::string::npos)
             throw std::runtime_error("Lemonade returned JSON instead of WAV audio");
         wav->finish(path);
+        wav->record(result, tool, path);
     }
-    json result = {{"status", "success"}, {"audio_path", path.u8string()}, {"model", model},
-                   {"type", kind}, {"format", "wav"}, {"duration_requested", body.contains("duration") ? body["duration"] : json(nullptr)}};
-    if (!target.empty()) copyAudio(opts, args, name, path, result);
+    if (!target.empty()) copyAudio(opts, args, name, path, result, tool);
     return result;
 }
 
@@ -843,7 +882,7 @@ json recordSpeech(const MediaToolsOptions& opts, const json& args, const std::st
     if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the speech model");
     fs::create_directories(cache);
     MediaFile file(cache / (name + ".part"));
-    if (!mp3) file.writeSpeech(std::string(44, '\0'));
+    if (!mp3) file.reserveSpeechHeader();
     int shape = 0;
     double duration = 0;
     auto http = clientFor(ep, 120);
@@ -885,7 +924,9 @@ json recordSpeech(const MediaToolsOptions& opts, const json& args, const std::st
     json result = {{"status", "success"}, {"audio_path", path.u8string()}, {"voice", voice},
                    {"duration_seconds", std::round(duration * 100) / 100}, {"format", ext.substr(1)},
                    {"model", kSpeechModel}, {"chunks", pieces.size()}};
-    copyAudio(opts, copy, name, path, result);
+    const std::string tool = prefix == "speech" ? "text_to_speech" : "dictate_document";
+    file.record(result, tool, path);
+    copyAudio(opts, copy, name, path, result, tool);
     if (result.contains("copy_not_saved")) {
         result["status"] = "error";
         result["error"] = result["copy_not_saved"];
@@ -911,7 +952,14 @@ std::string documentPassage(const fs::path& source, const std::string& pages, js
     std::string text;
     size_t chars = 0;
     int from = 0, to = 0;
-    for (const auto& [page, body] : DocumentIndex::extractPages(source.u8string())) {
+    std::vector<int> damaged, partlyRead;
+    const auto read =
+        DocumentIndex::extractPages(source.u8string(), nullptr, /*docxBodyOnly=*/true, &damaged, &partlyRead);
+    for (auto* list : {&damaged, &partlyRead}) {
+        list->erase(std::remove_if(list->begin(), list->end(), [&](int p) { return p < first || p > last; }),
+                    list->end());
+    }
+    for (const auto& [page, body] : read) {
         if (page < first || page > last || trim(body).empty()) continue;
         if (!text.empty()) text += "\n\n";
         for (unsigned char c : body) {
@@ -924,7 +972,13 @@ std::string documentPassage(const fs::path& source, const std::string& pages, js
             to = page;
         }
     }
+    if (text.empty() && !damaged.empty())
+        throw std::runtime_error("Nothing to read aloud: " + detail::damagedPagesText(damaged));
     if (text.empty()) throw std::runtime_error("No text in the selected document or pages");
+    if (!damaged.empty()) result["pages_left_out"] = "Not in the recording: " + detail::damagedPagesText(damaged);
+    if (!partlyRead.empty()) {
+        result["pages_partly_read"] = "Not fully in the recording: " + detail::damagedPagesText({}, partlyRead);
+    }
     if (from) result["pages"] = std::to_string(from) + "-" + std::to_string(to);
     return text;
 }
@@ -1028,10 +1082,11 @@ json dictateDocument(const MediaToolsOptions& opts, const json& args) {
     if (listening) {
         auto script = audio;
         script.replace_extension(".script.md");
-        auto save = [&text](const fs::path& target) {
+        auto save = [&text, &result](const fs::path& target) {
             MediaFile out(target);
             out.writeSpeech(text);
             out.finishScript();
+            out.record(result, "dictate_document");
         };
         try {
             save(script);
@@ -1288,16 +1343,20 @@ ToolInfo MediaTools::screenshotTool(std::function<std::string(const std::string&
 
 // Publish neither file on a failed write. MediaFile opens exclusively, and
 // rolls back its own new file unless both closes succeeded.
-void transcript::saveNew(const std::string& path, const std::string& body, const json& timings) {
+void transcript::saveNew(const std::string& path, const std::string& body, const json& timings,
+                         const std::string& tool, json& result) {
     MediaFile text(fs::u8path(path));
     text.writeSpeech(body);
     text.closeChecked();
+    std::optional<MediaFile> sidecar;
     if (!timings.is_null()) {
-        MediaFile sidecar(fs::u8path(path + ".timing.json"));
-        sidecar.writeSpeech(timings.dump());
-        sidecar.finishScript();
+        sidecar.emplace(fs::u8path(path + ".timing.json"));
+        sidecar->writeSpeech(timings.dump());
+        sidecar->finishScript();
     }
     text.commit();
+    text.record(result, tool);
+    if (sidecar) sidecar->record(result, tool);
 }
 
 void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) {

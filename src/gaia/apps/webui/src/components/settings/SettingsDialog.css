@@ -65,9 +65,24 @@
 }
 
 .settings-nav-item.is-active {
-    background: var(--bg-active);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
     color: var(--text-primary);
     font-weight: var(--fw-title);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .settings-dialog { animation: settings-open var(--duration) var(--ease); }
+    .settings-nav-item { transition: background-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease); }
+    .settings-nav-item.is-active .settings-nav-icon { animation: settings-seat var(--duration) var(--ease); }
+}
+
+@keyframes settings-open {
+    from { opacity: .3; translate: 0 9px; }
+    to { opacity: 1; translate: 0 0; }
+}
+@keyframes settings-seat {
+    45% { rotate: -8deg; scale: 1.1; }
 }
 
 .settings-nav-group {
@@ -317,10 +332,6 @@
 .settings-link-chevron {
     flex: none;
     color: var(--text-muted);
-}
-
-[dir='rtl'] .settings-link-chevron {
-    transform: scaleX(-1);
 }
 
 .settings-pane-lede {
@@ -755,6 +766,43 @@
     grid-template-columns: 120px minmax(0, 1fr);
     align-items: center;
     gap: 10px;
+    inline-size: 100%;
+}
+
+.model-sampling {
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    inline-size: 100%;
+    padding-block-start: 12px;
+    border-block-start: 1px solid var(--border-light);
+}
+
+.model-sampling-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(40%, 132px)), 1fr));
+    align-items: end;
+    gap: 10px;
+}
+
+@container (min-width: 520px) {
+    .model-sampling-grid {
+        grid-template-columns: 1.2fr repeat(3, minmax(0, 1fr)) 1.5fr;
+    }
+}
+
+@container (max-width: 519px) {
+    .model-sampling-grid .settings-field:last-child {
+        grid-column: 1 / -1;
+    }
+}
+
+.model-sampling-grid .settings-label {
+    overflow-wrap: anywhere;
+}
+
+.model-sampling-grid .settings-input {
     inline-size: 100%;
 }
 
@@ -1214,10 +1262,6 @@
 
 .settings-setup-row-value {
     display: block;
-}
-
-[dir='rtl'] .settings-setup-chevron {
-    transform: scaleX(-1);
 }
 
 /* ── Messaging ─────────────────────────────────────────────────── */

@@ -739,26 +739,26 @@ void FileIOTools::registerAll(ToolRegistry& registry) {
 // fileRead
 // ---------------------------------------------------------------------------
 
-ToolInfo FileIOTools::fileRead() {
+ToolInfo FileIOTools::fileRead() { return fileRead({}); }
+
+ToolInfo FileIOTools::fileRead(std::function<std::string(const std::string&)> otherReader) {
     ToolInfo info;
     info.name = "file_read";
     info.description =
-        "Read the contents of a file. Optionally specify a line range with "
-        "start_line and end_line (1-based, inclusive). The returned "
-        "content_hash anchors later edits: file_write and file_edit refuse to "
-        "touch the file if it changed after this read.";
+        "Read a file, or only some of its lines. file_write and file_edit refuse "
+        "to touch a file that changed after this read.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to read"},
+         "File to read"},
         {"start_line", ToolParamType::INTEGER, /*required=*/false,
-         "First line to read (1-based, inclusive). Omit to start from the beginning."},
+         "First line to read, counted from 1"},
         {"end_line", ToolParamType::INTEGER, /*required=*/false,
-         "Last line to read (1-based, inclusive). Omit to read to the end."},
+         "Last line to read, included"},
         {"metadata", ToolParamType::BOOLEAN, false,
-         "Instead of a full read, return size, timestamps, type, text preview and available table, log, image or PDF details."},
+         "Instead of the text, return size, dates, type, a preview and any table, log, image or PDF details"},
     };
-    info.callback = doFileRead;
+    info.callback = [otherReader = std::move(otherReader)](const json& args) { return doFileRead(args, otherReader); };
     return info;
 }
 
@@ -1055,7 +1055,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
     return out;
 }
 
-json FileIOTools::doFileRead(const json& args) {
+json FileIOTools::doFileRead(const json& args, const std::function<std::string(const std::string&)>& otherReader) {
     static constexpr size_t kMaxReadBytes = 32 * 1024;
     static constexpr size_t kChunkBytes = 64 * 1024;
 
@@ -1191,8 +1191,9 @@ json FileIOTools::doFileRead(const json& args) {
         const std::string hash = sha.hex();
         FileStateTracker::instance().recordHash(path, hash, totalBytes);
 
-        // Binary bytes shown as text are noise a small model can loop on.
-        const TextKind kind = textKind(head);
+        // A PDF can be entirely ASCII, even when its contents are compressed.
+        const bool pdf = metadata::hasPdfHeader(head);
+        const TextKind kind = pdf ? TextKind::Binary : textKind(head);
         bool decodedUtf16 = false;
         if (kind == TextKind::Utf16) {
             constexpr std::uint64_t kMaxDecoded = 256 * 1024;
@@ -1231,10 +1232,14 @@ json FileIOTools::doFileRead(const json& args) {
                         {"path", path}};
         }
         if (kind == TextKind::Binary) {
+            const auto ext = gaia::detail::lowerAscii(fs::u8path(path).extension().u8string());
+            const std::string reader = otherReader ? otherReader(pdf ? ".pdf" : ext) : "";
             return json{{"error", path + " is not a text file (" + std::to_string(totalBytes) +
-                                      " bytes of binary data). Don't guess what it says: inspect it with a program "
-                                      "suited to its format (a PDF, Office or image library, or `file`), or tell the "
-                                      "user it can't be read as text."},
+                                      " bytes of binary data). " +
+                                      (!reader.empty() ? reader
+                                                       : "Don't guess what it says: inspect it with a program "
+                                                         "suited to its format (a PDF, Office or image library, or "
+                                                         "`file`), or tell the user it can't be read as text.")},
                         {"path", path}};
         }
         if (auto* turn = FileChangeScope::current()) turn->noteRead(path, hash);
@@ -1562,18 +1567,21 @@ constexpr char kPathListSep = ';';
 #else
 constexpr char kPathListSep = ':';
 #endif
-}  // namespace
 
-std::string pathKey(const fs::path& p) {
-    std::error_code ec;
-    fs::path real = fs::weakly_canonical(p, ec);
-    if (ec) real = p.lexically_normal();
-    std::string key = real.generic_u8string();
+std::string keyAsWritten(const fs::path& p) {
+    std::string key = p.generic_u8string();
     while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
 #ifdef _WIN32
     key = gaia::detail::lowerAscii(key);
 #endif
     return key;
+}
+}  // namespace
+
+std::string pathKey(const fs::path& p) {
+    std::error_code ec;
+    const fs::path real = fs::weakly_canonical(p, ec);
+    return keyAsWritten(ec ? p.lexically_normal() : real);
 }
 
 std::vector<std::string> searchPathFolders(const std::string& pathList) {
@@ -1671,9 +1679,9 @@ std::vector<std::string> systemFolders() {
     return folders;
 }
 
-// pathKey, case-folded where the filesystem opens .SSH as .ssh.
-std::string foldedKey(const fs::path& p) {
-    std::string key = pathKey(p);
+// pathKey, case-folded where the filesystem opens .SSH as .ssh. `bySpelling` leaves the path untouched.
+std::string foldedKey(const fs::path& p, bool bySpelling = false) {
+    std::string key = bySpelling ? keyAsWritten(p.lexically_normal()) : pathKey(p);
 #ifdef __APPLE__
     key = gaia::detail::lowerAscii(key);
 #endif
@@ -1705,8 +1713,8 @@ std::vector<std::string> lowerParts(const fs::path& p) {
 }
 
 // The GAIA or system folder `p` lies in, "" for neither. `gaias` says which.
-std::string guardedFolderOf(const fs::path& p, bool& gaias) {
-    const std::string target = foldedKey(p);
+std::string guardedFolderOf(const fs::path& p, bool& gaias, bool bySpelling) {
+    const std::string target = foldedKey(p, bySpelling);
     bool same = false;
     for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome(),
                                     paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))}) {
@@ -1726,12 +1734,12 @@ std::string guardedFolderOf(const fs::path& p, bool& gaias) {
     return "";
 }
 
-std::string guardedFolder(const fs::path& p) {
+std::string guardedFolder(const fs::path& p, bool bySpelling) {
     bool gaias = false;
-    return guardedFolderOf(p, gaias);
+    return guardedFolderOf(p, gaias, bySpelling);
 }
 
-std::string writeBlockOf(const fs::path& p) {
+std::string writeBlockOf(const fs::path& p, bool bySpelling) {
 #ifdef _WIN32
     // Judged by the file Windows would open, which a name can spell in more than one way.
     for (const auto& part : p.relative_path()) {
@@ -1760,38 +1768,43 @@ std::string writeBlockOf(const fs::path& p) {
         }
     }
     bool gaias = false;
-    const std::string folder = guardedFolderOf(p, gaias);
+    const std::string folder = guardedFolderOf(p, gaias, bySpelling);
     if (gaias) {
         return "'" + p.u8string() + "' is inside GAIA's own folder '" + folder +
                "', which holds its settings, permissions, memory and sessions";
     }
     if (!folder.empty()) return "'" + p.u8string() + "' is inside protected directory '" + folder + "'";
     const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
-    if (!settings.empty() && foldedKey(fs::u8path(settings)) == foldedKey(p)) {
+    if (!settings.empty() && foldedKey(fs::u8path(settings)) == foldedKey(p, bySpelling)) {
         return "'" + p.u8string() + "' is gaiacpp's settings file";
     }
     return "";
 }
 
-// `judge` on the path as written, then on where its links lead.
-std::string judgedAsWrittenAndReal(const std::string& path, std::string (*judge)(const fs::path&)) {
+// `judge` on the path as written, then on where its links lead (unless `outsideShare` says not to look).
+std::string judgedAsWrittenAndReal(const std::string& path, std::string (*judge)(const fs::path&, bool),
+                                   const std::function<bool(const std::string&)>& outsideShare) {
     if (path.empty()) return "";
     std::error_code ec;
-    const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    const std::string named = paths::expandUser(path);
+    const fs::path given = fs::absolute(fs::u8path(named), ec).lexically_normal();
     if (ec) return "";
-    std::string found = judge(given);
-    if (found.empty()) {
+    const bool bySpelling = outsideShare && (outsideShare(named) || outsideShare(given.u8string()));
+    std::string found = judge(given, bySpelling);
+    if (found.empty() && !bySpelling) {
         const fs::path real = fs::weakly_canonical(given, ec);
-        if (!ec && real != given) found = judge(real);
+        if (!ec && real != given) found = judge(real, false);
     }
     return found;
 }
 }  // namespace
 
-std::string protectedFolderOf(const std::string& path) { return judgedAsWrittenAndReal(path, guardedFolder); }
+std::string protectedFolderOf(const std::string& path, const std::function<bool(const std::string&)>& outsideShare) {
+    return judgedAsWrittenAndReal(path, guardedFolder, outsideShare);
+}
 
-std::string protectedWriteReason(const std::string& path) {
-    const std::string why = judgedAsWrittenAndReal(path, writeBlockOf);
+std::string protectedWriteReason(const std::string& path, const std::function<bool(const std::string&)>& outsideShare) {
+    const std::string why = judgedAsWrittenAndReal(path, writeBlockOf, outsideShare);
     if (why.empty()) return "";
     return "Not written: " + why + ". A write there would make what the agent writes run, or change what GAIA may "
            "do, without anyone asking, so no approval allows it. Tell the user what to change, and they can edit it "
@@ -2192,19 +2205,17 @@ ToolInfo FileIOTools::fileEdit() {
     ToolInfo info;
     info.name = "file_edit";
     info.description =
-        "Perform surgical string replacement in a file. old_string must match "
-        "exactly one place — include enough surrounding lines to make it "
-        "unique. Rejected if it matches nowhere, if it matches more than once, "
-        "or if the file changed on disk after the last file_read — in every "
-        "case the file is left untouched.";
+        "Replace text in a file. old_string must match exactly one place: include "
+        "enough surrounding lines to make it unique. If it doesn't, or the file "
+        "changed after the last file_read, the file is left untouched.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to edit"},
+         "File to edit"},
         {"old_string", ToolParamType::STRING, /*required=*/true,
-         "The exact text to search for and replace"},
+         "The exact text to replace"},
         {"new_string", ToolParamType::STRING, /*required=*/true,
-         "The text to replace old_string with"},
+         "The text to put in its place"},
     };
     info.callback = doFileEdit;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
@@ -2389,28 +2400,22 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
-        "Search for files by name pattern and/or content. The pattern supports "
-        "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
-        "containing '/' is matched against the path relative to the search "
-        "root, otherwise against the file name. Files excluded by .gitignore, "
-        ".git/info/exclude, and the .git directory are skipped. Use recent_days for the latest files, "
-        "largest for what uses the disk space, "
-        "or content_pattern for a literal substring. The search ignores case only if it finds no exact match.";
+        "Search for files by name, content or age, or list what uses the disk space (largest). Skips .git and files "
+        "that git ignores. Ignores case only when nothing matches exactly.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
-         "Glob pattern to match file names or relative paths "
-         "(e.g. '*.cpp', 'test_*', 'src/**/*.h'), or a full path such as "
-         "'C:\\work\\notes.txt' or '/home/me/*.txt', which searches that folder"},
+         "Glob (*, ?, [abc], ** for folders) for the file name, or with '/' for the path under the search "
+         "folder, e.g. 'test_*' or 'src/**/*.h'. A full path searches that folder."},
         {"path", ToolParamType::STRING, /*required=*/false,
-         "Root directory to search in (default: current directory)"},
+         "Folder to search (default: current directory)"},
         {"content_pattern", ToolParamType::STRING, /*required=*/false,
-         "Substring to search for within matched files"},
+         "Literal text to find in the matched files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
-         "Maximum number of results to return (default: 50)"},
+         "Default: 50"},
         {"recent_days", ToolParamType::INTEGER, false,
-         "Return files modified in the last 1-36500 days, newest first, with size and age. "
-         "Use pattern '*' for all files. Cannot combine with content_pattern. Limit 200 results."},
+         "Only files modified in the last 1-36500 days, newest first, with size and age. Not with "
+         "content_pattern. Limit 200 results."},
         {"largest", ToolParamType::BOOLEAN, /*required=*/false,
          "List the biggest folders and files under path, with sizes and file counts, in at most 20 s. "
          "One call on the outermost folder covers every folder in it "
@@ -2420,7 +2425,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     return info;
 }
 
-FileSearchScope fileSearchScope(const std::string& path, std::string pattern) {
+FileSearchScope fileSearchScope(const std::string& path, std::string pattern,
+                                const std::function<bool(const std::string&)>& outsideShare) {
     FileSearchScope scope;
 #ifdef _WIN32
     // On Windows `\` separates folders; the glob escape it would be elsewhere has no use here.
@@ -2450,7 +2456,7 @@ FileSearchScope fileSearchScope(const std::string& path, std::string pattern) {
     }
     if (!wild) {
         std::error_code dirEc;
-        if (fs::is_directory(fs::u8path(dir), dirEc)) {
+        if (!(outsideShare && outsideShare(dir)) && fs::is_directory(fs::u8path(dir), dirEc)) {
             scope.target = dir;
             scope.error = "pattern " + pattern +
                           " names a folder. Pass it as path and a pattern such as * to list what is in it.";

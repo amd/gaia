@@ -46,7 +46,7 @@ class RAGConfig:
     chunk_overlap: int = 100
     max_chunks: int = 5
     embedding_model: str = "user.embeddinggemma-300m-GGUF"
-    cache_dir: str = field(default_factory=default_rag_cache_dir)  # ~/.gaia/cache/rag
+    cache_dir: str = field(default_factory=default_rag_cache_dir)  # GAIA config folder / cache / rag
     show_stats: bool = False
     use_local_llm: bool = True
     base_url: Optional[str] = None  # LEMONADE_BASE_URL, else GAIA's own Lemonade
@@ -144,6 +144,12 @@ class RAGSDK:
                 "vlm_pages": int (pages enhanced with VLM),
                 "total_images": int (images processed),
                 "image_pages_skipped": int (pages whose images were left unread),
+                "damaged_pages": List[int] (only when a PDF has pages whose text
+                    could not be read; the other pages are indexed),
+                "partly_read_pages": List[int] (only when a PDF has damaged
+                    pages that lost some of their text; the rest is indexed),
+                "damaged_pages_note": str (with either list: a sentence naming
+                    the pages),
                 "evicted": List[str] (only when the library hit max_indexed_files
                     or max_total_chunks; paths removed to make room, oldest first),
                 "error": str (if failed),
@@ -229,8 +235,10 @@ class RAGSDK:
         ...
 
     def clear_cache(self):
-        """Delete only files the cache wrote (hash-named *.json / *.json.sig
-        and *_extracted.md). Raises ValueError if cache_dir is $HOME or ~/.gaia."""
+        """Remove cached chunks, signatures, image retry markers, extracted
+        Markdown and embedding vectors (vectors_*.npy) from cache_dir.
+        Relative paths follow the current working directory. Refuse the user
+        home, GAIA home and config directories with ValueError."""
         ...
 
     def get_status(self) -> Dict[str, Any]:

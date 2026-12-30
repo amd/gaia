@@ -95,11 +95,17 @@ def test_relative_times(text, delta):
         ("9am", 9, 0, 1),  # already passed today: the next one
         ("tomorrow 9am", 9, 0, 1),
         ("at 12:15am", 0, 15, 1),
+        ("9am tomorrow", 9, 0, 1),
     ],
 )
 def test_clock_times_mean_their_next_occurrence(text, hour, minute, days):
     expected = NOW.replace(hour=hour, minute=minute) + timedelta(days=days)
     assert parse_when(text, NOW) == expected
+
+
+def test_an_offset_without_a_colon_is_read():
+    spelled = parse_when("2026-12-01T09:00:00-08:00", NOW)
+    assert parse_when("2026-12-01T09:00:00-0800", NOW) == spelled
 
 
 @pytest.mark.parametrize(
@@ -379,6 +385,27 @@ def test_a_weekday_summary_skips_the_weekend():
         t = store.load()[0].next_at
     assert {d for d, r in ran if r} == {"mon", "tue", "wed", "thu", "fri"}
     assert not any(r for d, r in ran if d in ("sat", "sun"))
+
+
+def _window_start(prompt):
+    stamp = re.search(r"since (\S+Z) UTC", prompt).group(1)
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def test_a_summary_starts_where_the_last_one_ran():
+    friday = datetime(2026, 11, 6, 8, 0).timestamp()
+    monday = datetime(2026, 11, 9, 8, 0).timestamp()
+    late_thursday = datetime(2026, 11, 12, 15, 0).timestamp()
+    item = _daily((2026, 11, 6, 8, 0), "mon,tue,wed,thu,fri")
+    store.add(item)
+    sink = Sink()
+    before = time.time()
+    for now in (friday, friday + 86400, friday + 2 * 86400, monday, late_thursday):
+        runner.run_due(sink, now)
+    first, weekend, late = [_window_start(t["prompt"]) for t in sink.turns]
+    assert first == pytest.approx(before - 86400, abs=60), "no last run: one interval"
+    assert weekend == friday, "Monday's covers Saturday and Sunday"
+    assert late == monday, "a late one covers the time the PC was off"
 
 
 def test_an_alert_speaks_again_when_a_fixed_problem_comes_back():
@@ -748,6 +775,7 @@ def test_run_now_makes_it_due_at_once():
     [
         ({"name": "x", "prompt": "p"}, "Say when"),
         ({"name": "x", "at": "10m"}, "--say or --prompt"),
+        ({"name": "x", "at": "10m", "say": "hi", "quiet": "22:00-07:00"}, "--quiet"),
         ({"name": "x", "every": "1h", "say": "hi"}, "one-time"),
         (
             {"name": "x", "every": "1h", "prompt": "p", "check": "rm -rf x"},
@@ -761,6 +789,19 @@ def test_bad_requests_are_refused_with_a_fix(kwargs, why):
     code, msg = _add(**kwargs)
     assert code == 2 and why in msg
     assert store.load() == []
+
+
+@pytest.mark.parametrize("field,value", [("quiet", "22:00-07:00"), ("days", "mon-fri")])
+def test_one_time_edit_refuses_repeat_settings_without_partial_changes(field, value):
+    assert _add(name="Stretch", at="10m", say="Get up")[0] == 0
+    before = store.load()
+    out = []
+    code = cli.run_edit(
+        ref="Stretch", at="1h", say="Walk", emit=out.append, **{field: value}
+    )
+    assert code == 2
+    assert f"--{field}" in out[0] and "--every" in out[0]
+    assert store.load() == before
 
 
 def test_names_are_unique():
@@ -1227,9 +1268,20 @@ def test_the_skill_prefers_the_tools_that_know_the_chat():
     tools = json.loads(fixture.read_text(encoding="utf-8"))["tools"]
     body = _skill()
 
-    assert "create_automation" in tools
-    assert "If you have a `create_automation` tool, use it" in body
-    assert body.index("`create_automation`") < body.index("`gaia automation")
+    guidance = body.split("`gaia automation", 1)[0]
+    for tool in (
+        "create_automation",
+        "list_automations",
+        "edit_automation",
+        "pause_automation",
+        "resume_automation",
+        "remove_automation",
+    ):
+        assert tool in tools
+        assert f"`{tool}`" in guidance
+    assert "If you have a `create_automation` tool, use it" in guidance
+    assert "call_tool" in guidance
+    assert "search_tools" in guidance
 
 
 def test_the_skills_repeating_reminder_works_the_first_time():

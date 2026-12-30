@@ -54,6 +54,29 @@ function rows() {
 }
 
 describe('OutputsSection', () => {
+    it('distinguishes a file seen during a command from one the chat created', async () => {
+        mocked.getOutputs.mockResolvedValue({
+            session_id: SID,
+            items: [
+                item({ name: 'other.md', observed_only: true }),
+                item({ name: 'chart.png', kind: 'image', observed_only: true }),
+                item({ name: 'report.md', change: 'created' }),
+            ],
+        });
+        render(<Section />);
+        const list = await screen.findByRole('list', { name: 'Chat outputs and files seen during commands' });
+        const [other, chart, report] = within(list).getAllByRole('listitem');
+        for (const row of [other, chart]) {
+            expect(row).toHaveTextContent('Another app may have saved this file.');
+            expect(row).toHaveTextContent('Undo leaves it in place.');
+            expect(within(row).queryByRole('button', { name: 'Open here' })).not.toBeInTheDocument();
+            expect(within(row).getByRole('button', { name: /Go to the turn when/ })).toBeInTheDocument();
+        }
+        expect(within(chart).getByRole('button', { name: 'Open' })).toBeInTheDocument();
+        expect(report).not.toHaveTextContent('Another app');
+        expect(within(report).getByRole('button', { name: 'Open here' })).toBeInTheDocument();
+    });
+
     it('lists each kind with its type and turn, in the order the server sent (newest first)', async () => {
         mocked.getOutputs.mockResolvedValue({
             session_id: SID,

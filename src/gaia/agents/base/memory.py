@@ -96,6 +96,7 @@ from gaia.agents.base.memory_store import (
     VALID_CATEGORIES,
     MemoryContentError,
     MemoryScrubError,
+    _as_datetime,
     content_stems,
     fact_words,
 )
@@ -4270,7 +4271,10 @@ class MemoryMixin(ProceduralMemoryMixin):
 
                     # Forgotten after the window began, so a forget later in
                     # the same chat counts; the model is told, to skip rewordings.
-                    window_start = turns[0]["timestamp"]
+                    window_start = min(
+                        (t.get("asked_at") or t["timestamp"] for t in turns),
+                        key=_as_datetime,
+                    )
                     forgotten = store.get_forgotten(said_before=window_start)
                     prompt = _CONSOLIDATION_PROMPT.format(
                         n_turns=len(turns),
@@ -5165,6 +5169,16 @@ class MemoryMixin(ProceduralMemoryMixin):
         if due.tzinfo is None:
             due = due.astimezone()
         return due.astimezone().date()
+
+    @classmethod
+    def _may_quote(cls, item: Dict) -> bool:
+        """Whether a tool result may quote *item*, a stored memory.
+
+        The stored entry decides, never the arguments of one call.
+        """
+        return not item.get("sensitive") and not cls._looks_like_credential(
+            str(item.get("content") or "")
+        )
 
     @classmethod
     def _redact_credentials(cls, items: List[Dict]) -> List[Dict]:
@@ -7151,7 +7165,11 @@ class MemoryMixin(ProceduralMemoryMixin):
                 for old in replaced:
                     mixin._vector_remove(old["id"])
 
-            msg = f"Remembered: {fact[:80]}"
+            # Saving a private memory's words again keeps it private, whatever
+            # this call said.
+            saved = mixin._memory_store.get_item(knowledge_id)
+            quote = saved is not None and mixin._may_quote(saved)
+            msg = f"Remembered: {fact[:80]}" if quote else "Saved a private memory."
             if ignored:
                 msg = f"{_saved_despite(ignored, knowledge_id)} {msg}"
             if was_truncated:
@@ -7162,6 +7180,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                 "knowledge_id": knowledge_id,
                 "message": msg,
             }
+            if not quote:
+                result["sensitive"] = True
             if ignored:
                 result["ignored"] = ignored
             if replaced:
@@ -7170,9 +7190,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 for old in replaced:
                     item: Dict[str, Any] = {"knowledge_id": old["id"]}
                     # A private entry's text stays out of the result and its logs.
-                    if old.get("sensitive") or MemoryMixin._looks_like_credential(
-                        old["content"]
-                    ):
+                    if not mixin._may_quote(old):
                         item["sensitive"] = True
                     else:
                         item["content"] = old["content"]
@@ -7567,6 +7585,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                 mixin._note_if_sensitive(knowledge_id)
 
                 result = {"status": "updated", "knowledge_id": knowledge_id}
+                changed = mixin._memory_store.get_item(knowledge_id)
+                if changed is None or not mixin._may_quote(changed):
+                    result["sensitive"] = True
                 if content_truncated:
                     result["note"] = "content was truncated to 2000 chars"
                 return result
@@ -7638,8 +7659,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                 if len(erased_ids) > 1:
                     result["knowledge_ids"] = erased_ids
                 # Say which memory went; a private or credential-like one's text stays out.
-                if any(outcome.sensitive for outcome in erased) or (
-                    MemoryMixin._looks_like_credential(erased[0].content)
+                if not all(
+                    mixin._may_quote({"sensitive": o.sensitive, "content": o.content})
+                    for o in erased
                 ):
                     result["sensitive"] = True
                 else:
@@ -7806,10 +7828,11 @@ class MemoryMixin(ProceduralMemoryMixin):
             # hand the forgotten memory straight back.
             store = mixin._memory_store
             kept = [
-                r
+                {key: value for key, value in r.items() if key != "asked_at"}
                 for r in results
                 if not store.mentions_forgotten(
-                    r.get("content", ""), said_before=r.get("timestamp") or None
+                    r.get("content", ""),
+                    said_before=r.get("asked_at") or r.get("timestamp") or None,
                 )
             ]
             hidden = len(results) - len(kept)

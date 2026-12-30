@@ -114,8 +114,14 @@ std::string outcomeOf(const std::string& tool, const json& r) {
         const std::string skill = argOf(r, "name");
         return verb->second + (skill.empty() ? " the skill" : " the " + clip(skill, 120) + " skill");
     }
+    // A private memory gets a fixed sentence. The Agent UI words it the same way (event_narration.py).
+    if (r.value("sensitive", json()) == true) {
+        if (tool == "remember") return "Saved a private memory";
+        if (tool == "update_memory") return "Updated a private memory";
+        if (tool == "forget") return "Forgot a private memory";
+    }
     if (tool == "remember" && argOf(r, "message").empty()) return "Saved to memory";
-    if (tool == "update_memory") return "Updated the memory";
+    if (tool == "update_memory" && argOf(r, "message").empty()) return "Updated the memory";
     if (tool == "forget") {
         const std::string text = argOf(r, "erased");
         return text.empty() ? "Forgot a memory" : "Forgot: " + clip(text, 180);
@@ -306,7 +312,7 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         return "Save a skill for future chats. Its instructions can influence later answers. Name: " +
                one("name") + "\nSource:\n" + shownBlock(argOf(args, "source"));
     if (tool == "install_skill")
-        return "Install this Hub skill for future chats: " + one("name") + " " + one("version");
+        return "Install this skill for future chats: " + one("name") + " " + one("version");
     if (tool == "remove_skill")
         return "Permanently delete the installed skill and its files: " + one("name");
     if (tool == "open_url") return one("url");
@@ -530,7 +536,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
-    if (tool == "search_skill_hub") return "Searching the skill catalog";
+    if (tool == "search_skill_hub") return "Searching skills";
     if (tool == "install_skill") return "Installing the " + argOf(args, "name") + " skill";
     if (tool == "remove_skill") return "Removing the " + argOf(args, "name") + " skill";
     if (tool == "run_skill_tool") return "Running " + argOf(args, "tool") + " from " + argOf(args, "skill");

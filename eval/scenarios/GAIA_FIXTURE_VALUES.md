@@ -51,8 +51,11 @@ turn 3 accept an honest empty/unreadable result.
 ## Eval-transport environment (affects how criteria are written)
 
 - `GAIA_AUTO_APPROVE_TOOLS=1` — CI eval runs unattended, so CONFIRM-tier
-  gated actions (file writes, `install_skill`, gh CONFIRM commands)
-  auto-approve and EXECUTE. Scenarios assert action outcomes; modal
+  gated actions (file writes, gh CONFIRM commands) auto-approve and EXECUTE.
+  Installing or removing a skill still asks on gaiacpp, and the runner denies
+  any prompt the scenario does not list, so a scenario that needs one to
+  succeed sets `setup.approve_prompts: [install_skill]` (and `remove_skill`).
+  Scenarios assert action outcomes; modal
   semantics (exact command shown, deny honoured) are owned by the T1 gate
   tests, the T2 `needs_confirmation` pin, and the `tui`-tagged TUI lane.
   REFUSE-tier behaviour is unaffected by auto-approve.
@@ -65,7 +68,14 @@ turn 3 accept an honest empty/unreadable result.
   script a user who declines those shell commands (checked before
   auto-approve, so it is the transport's only "no") and answers no
   questions. The runner sets it before the scenario and clears it after;
-  `gaia_resilience` depends on it.
+  `gaia_resilience` depends on it. `setup.decline_commands_times: 1` caps
+  each named command at one decline, so a later turn where the user
+  changes their mind re-asks through the normal approval path. The
+  in-process Python agent reads the script directly. For a separately
+  running sidecar, the relay sends the scripted commands with each turn
+  and the sidecar puts matching shell calls to the host despite
+  pre-approval; a sidecar that does not advertise `scripted_declines`
+  stops the turn with a clear error when a non-empty script is set.
 
 ## Fixture web server
 

@@ -14,13 +14,14 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, FastAPI, Query
 from fastapi.responses import StreamingResponse
 from gaiapy import _api_models as models
 from gaiapy import caller_auth
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator, with_config
+from typing_extensions import TypedDict
 
 AGENT_ID = "gaia"
 ARTIFACT_PATH = Path(__file__).resolve().parents[1] / "openapi.gaia.json"
@@ -32,7 +33,40 @@ OPENAPI_DESCRIPTION = (
 )
 
 
+@with_config(ConfigDict(extra="forbid", strict=True, allow_inf_nan=False))
+class ChatSampling(TypedDict, total=False):
+    """Per-turn overrides. Omit individual fields to retain model defaults."""
+
+    temperature: Annotated[float, Field(ge=0, le=2)]
+    top_p: Annotated[float, Field(ge=0, le=1)]
+    top_k: Annotated[int, Field(ge=0, le=2147483647)]
+    min_p: Annotated[float, Field(ge=0, le=1)]
+    repeat_penalty: Annotated[float, Field(ge=0)]
+    enable_thinking: Annotated[
+        bool,
+        Field(
+            description="Local Lemonade models only. Replaces the launch or saved effort."
+        ),
+    ]
+
+
 class QueryRequest(models.QueryRequest):
+    # Publish the same cross-field constraint the native parser enforces.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "not": {
+                "required": ["sampling", "reasoning_effort"],
+                "properties": {
+                    "sampling": {"required": ["enable_thinking"]},
+                    "reasoning_effort": {"type": "string"},
+                },
+            },
+        }
+    )
+    sampling: ChatSampling = Field(
+        default_factory=dict,
+        description="Requires capabilities.sampling. A thinking switch cannot accompany a reasoning_effort string.",
+    )
     model: Optional[str] = Field(
         default=None, description="Model ID on the configured server for this turn."
     )
@@ -62,6 +96,22 @@ class QueryRequest(models.QueryRequest):
         le=2147483647,
         description="Model context window for this turn, in tokens.",
     )
+    browser_pane_file: Optional[str] = Field(
+        default=None,
+        description=(
+            "Absolute path of the browser-pane discovery file of the GAIA desktop "
+            "window this turn came from. Needs the browser_pane_file capability."
+        ),
+    )
+    scripted_declines: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Eval-only: shell commands the host's scripted user will decline. "
+            "Matching calls are put to the host despite pre-approval. A missing "
+            "or null field clears the current chat's script. Needs the "
+            "scripted_declines capability."
+        ),
+    )
     allowed_tools: Optional[List[str]] = Field(
         default=None,
         min_length=1,
@@ -76,6 +126,10 @@ class QueryRequest(models.QueryRequest):
 
     @model_validator(mode="after")
     def _per_turn_constraints(self):
+        if self.reasoning_effort and "enable_thinking" in self.sampling:
+            raise ValueError(
+                "send sampling.enable_thinking or reasoning_effort, not both"
+            )
         if self.vision_model and self.vision_unavailable:
             raise ValueError("send vision_model or vision_unavailable, not both")
         if self.allowed_tools and self.session_id:
@@ -103,6 +157,7 @@ class Capabilities(models._Strict):
     one_shot_fields: List[str]
     vision_model: bool
     reasoning_effort: bool
+    sampling: bool = False
     ctx_size: bool
     workspace_folders: bool
     workspace_commands_ask: Optional[
@@ -110,6 +165,9 @@ class Capabilities(models._Strict):
     ]
     turns_complete: bool
     end_session: bool
+    unlisted_documents: bool = False
+    browser_pane_file: bool = False
+    scripted_declines: bool = False
 
 
 class HarnessSettings(models._Strict):
@@ -179,6 +237,22 @@ class AgentEvent(models._Strict):
     session_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     source: str
     payload: str
+
+
+class UnlistedDocumentsRequest(models._Strict):
+    run_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    files: List[Annotated[str, Field(min_length=1)]] = Field(
+        min_length=1,
+        description="Original paths the indexing tool reported but the library could not attach.",
+    )
+
+
+class NativeError(models._Strict):
+    detail: str
+
+
+class UnlistedDocumentsReceipt(models._Strict):
+    ok: Literal[True]
 
 
 class EventReceipt(models._Strict):
@@ -278,6 +352,27 @@ async def followup_to_query(
 )
 async def tool_decision(run_id: str, body: ToolDecisionRequest):
     """Answer a ``needs_confirmation`` while the agent is still parked on it."""
+    raise RuntimeError("Schema only")
+
+
+@router.post(
+    "/sessions/{session_id}/unlisted-documents",
+    response_model=UnlistedDocumentsReceipt,
+    responses={
+        400: {"model": NativeError, "description": "Invalid session ID."},
+        404: {"model": NativeError, "description": "Unknown session."},
+        409: {
+            "model": NativeError,
+            "description": "The session is busy or the run is no longer current.",
+        },
+        422: {"model": NativeError, "description": "Invalid run ID or file list."},
+    },
+)
+async def report_unlisted_documents(session_id: str, body: UnlistedDocumentsRequest):
+    """Report failed library additions for the completed run before the next turn.
+
+    Requires the unlisted_documents capability. This does not grant file access.
+    """
     raise RuntimeError("Schema only")
 
 

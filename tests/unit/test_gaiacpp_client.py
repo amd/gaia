@@ -8,6 +8,7 @@ The real binary: tests/integration/test_gaiacpp_client.py.
 import importlib.util
 import io
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -186,10 +187,39 @@ def test_run_reports_a_failed_run_without_raising(fake):
     assert result.answer == "The model server did not answer."
 
 
-def test_run_raises_on_a_rejected_command_line(fake):
-    with pytest.raises(GaiacppExitedError, match="unknown option --nope") as e:
+@pytest.mark.parametrize("supported", [False, True])
+def test_run_keeps_the_native_error_and_only_suggests_a_needed_update(
+    fake, monkeypatch, supported
+):
+    from gaia.daemon.sidecars import fetch
+
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_flags",
+        lambda binary: {"--deny-gated"} if supported else {"--model"},
+    )
+    with pytest.raises(GaiacppExitedError, match="unknown option --nope") as exc:
         run("hi", binary=fake, env={"FAKE_GAIACPP_MODE": "usage"})
-    assert e.value.returncode == 2
+    assert exc.value.returncode == 2
+    assert "unknown option --nope" in exc.value.stderr
+    assert ("gaia agent-program download" in str(exc.value)) is not supported
+    assert ("binary=" in str(exc.value)) is not supported
+    assert "gaia agent-program download" not in exc.value.stderr
+
+
+def test_run_preserves_the_native_error_if_the_help_probe_fails(fake, monkeypatch):
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import PlatformError
+
+    def unreadable(binary):
+        raise PlatformError("could not read flags")
+
+    monkeypatch.setattr(fetch, "native_flagship_flags", unreadable)
+    with pytest.raises(GaiacppExitedError, match="unknown option --nope") as exc:
+        run("hi", binary=fake, env={"FAKE_GAIACPP_MODE": "usage"})
+    assert exc.value.returncode == 2
+    assert "could not read flags" in str(exc.value)
+    assert "gaia agent-program download" not in str(exc.value)
 
 
 @pytest.mark.parametrize("mode", ["garbage", "two_lines"])
@@ -475,6 +505,23 @@ def test_registry_does_not_drop_unknown_options_or_path_limits(tmp_path):
         factory(allowed_paths=[])
     with pytest.raises(ValueError, match="GAIA_ALLOWED_PATHS"):
         factory(allowed_paths=[tmp_path], env={"GAIA_ALLOWED_PATHS": str(tmp_path)})
+
+
+def test_allowed_paths_reach_the_engine(tmp_path, monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
+    monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **kwargs: kwargs)
+    folders = [tmp_path / "one", tmp_path / "two"]
+    for folder in folders:
+        folder.mkdir()
+
+    launch = GaiaAgentConfig(allowed_paths=folders).session()
+
+    roots = [str(folder.resolve()) for folder in folders]
+    args = launch["args"]
+    assert launch["env"]["GAIA_ALLOWED_PATHS"] == os.pathsep.join(roots)
+    assert [args[i + 1] for i, a in enumerate(args) if a == "--allow-dir"] == roots
 
 
 @pytest.mark.parametrize("path", ["", "a\0b", b"bytes.txt"])

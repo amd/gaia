@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -93,12 +94,33 @@ public:
     void noteCreated(const std::vector<std::pair<std::string, std::vector<std::string>>>& created,
                      const std::string& tool);
 
+    /// Expected bytes of an exclusively published file. A header finalized
+    /// after streaming (e.g. WAV) is checked separately from the payload.
+    struct PublishedBytes {
+        std::uintmax_t size;
+        std::string payloadSha256, header;
+    };
+    void notePublished(const std::string& path, const std::string& tool, const PublishedBytes& expected);
+
     /// Work no copy was kept for: the turn is shown as "undo may be incomplete".
     /// Virtual so an agent that never records doesn't link the recorder.
-    virtual void noteUntracked(const std::string& kind, const std::string& detail);
+    virtual void noteUntracked(const std::string& kind, const std::string& detail, bool uncertain = false);
+
+    /// Compare names, write times and sizes before and after an untracked command. Never copy
+    /// the working folder for Undo: a script may have moved the person's only copy there.
+    using OutputStamps = std::map<std::string, std::pair<std::filesystem::file_time_type, std::uintmax_t>>;
+    static OutputStamps recentOutputs(const std::vector<std::string>& folders, std::filesystem::file_time_type start);
+    void noteUntrackedOutputs(const std::string& kind, const std::string& detail,
+                              const OutputStamps& before, const OutputStamps& after);
+
+    /// Hide working files in GAIA's temporary folder from the change count.
+    /// Keep published and named outputs, and the only copy of a result. Undo covers every file.
+    void setOwnFolder(const std::string& folder);
+    std::string ownFolder();
 
     /// Save the state the turn left each file in. A turn that changed nothing leaves no record.
-    void finish();
+    /// Without an answer, nothing says which temporary files matter, so none is marked.
+    void finish(const std::string& answer = "");
 
     /// The turn's folder: <root>/<session>/<turn>.
     const std::string& directory() const { return dir_; }
@@ -110,11 +132,15 @@ private:
     void saveOrThrow(const std::string& target);
     void save();
     void saveNote();
-    void saveResult(json& entry, const std::string& name);
+    void saveResult(json& entry, const std::string& name, const PublishedBytes* expected = nullptr);
     void dropUnchangedWatched();
+    void markTemporary(const std::string& answer);
     std::string remedy() const;
 
     std::string dir_;
+    std::set<std::string> published_;  // paths recorded by notePublished, even when the answer omits them
+    std::string ownFolder_;  // normalized, with a trailing separator; "" for none
+    std::string ownFolderPath_;  // as given
     std::mutex mutex_;
     json manifest_;
     std::map<std::string, std::size_t> known_;  // normalized path to manifest index until finish()
@@ -149,7 +175,7 @@ GAIA_API std::string recordedWrite(const std::string& path, const std::string& t
                                    const std::function<std::string()>& apply);
 
 /// Record work in the current turn that no copy was kept for.
-GAIA_API void noteUntrackedWork(const std::string& kind, const std::string& detail);
+GAIA_API void noteUntrackedWork(const std::string& kind, const std::string& detail, bool uncertain = false);
 
 /// The files a folder held before a command ran.
 struct FolderWatch {

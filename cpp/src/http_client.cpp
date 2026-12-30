@@ -37,7 +37,41 @@ std::size_t utf8SafeCut(const std::string& s, std::size_t limit) {
     return cut;
 }
 
+/// Whether an error body opens as HTML, as a proxy's error page does.
+bool isWebPage(const std::string& body) {
+    const size_t at = body.find_first_not_of(" \t\r\n", body.rfind("\xEF\xBB\xBF", 0) == 0 ? 3 : 0);
+    if (at == std::string::npos) return false;
+    const std::string opening = detail::lowerAscii(body.substr(at, 14));
+    return opening == "<!doctype html" || opening.rfind("<html", 0) == 0;
+}
+
+/// Names a web page for a message, by its title or first heading: `a web page ("502 Bad Gateway")`.
+std::string describeWebPage(const std::string& body) {
+    const std::string lower = detail::lowerAscii(body);
+    for (const std::string tag : {"title", "h1"}) {
+        const size_t open = lower.find("<" + tag);
+        const size_t from = open == std::string::npos ? open : lower.find('>', open);
+        const size_t to = from == std::string::npos ? from : lower.find("</" + tag, from);
+        if (to == std::string::npos) continue;
+        std::string name;
+        bool inTag = false, gap = false;
+        for (size_t i = from + 1; i < to; ++i) {
+            const char c = body[i];
+            if (c == '<' || c == '>') inTag = c == '<';
+            else if (static_cast<unsigned char>(c) <= ' ') gap = !name.empty();
+            else if (!inTag) {
+                if (gap) name += ' ';
+                gap = false;
+                name += c;
+            }
+        }
+        if (!name.empty() && name.size() <= 120) return "a web page (\"" + name + "\")";
+    }
+    return "a web page";
+}
+
 std::string truncateForError(const std::string& body) {
+    if (isWebPage(body)) return describeWebPage(body);
     if (body.size() <= kMaxErrorBodyChars) return body;
     return body.substr(0, utf8SafeCut(body, kMaxErrorBodyChars)) + "… (truncated)";
 }

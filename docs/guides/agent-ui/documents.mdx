@@ -31,6 +31,10 @@ Drag files into the chat, or attach them with **+** in the message box, and ask 
 | **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |
 | **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |
 
+GAIA searches the title and readable text of a saved HTML page, including table rows.
+If JavaScript fills in the page and GAIA finds no readable text, open it in a
+browser, print it to PDF and attach the PDF instead.
+
 In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide
 the values of settings whose names end in a word such as `password`, `secret`,
 `token` or `credential`, or in a key such as `api_key` or `private_key`, before it
@@ -44,10 +48,9 @@ the library.
 <Accordion title="The library, and which chat a document goes to">
 
 A chat searches only the documents attached to it, never the whole Document
-library, so one chat's files don't leak into another's answers. The library
-says where the documents you add go: the open chat, or your next new chat. A
-new chat lists the library's documents and offers to attach them; picking
-**Ask about your documents** attaches them all. Ask about a library document
+library, so one chat's files don't leak into another's answers. A new chat
+lists the library's documents and offers to attach them. Picking **Ask about
+your documents** attaches them all. Ask about a library document
 that isn't attached and GAIA says so and how to attach it, instead of looking
 for it on your disk.
 
@@ -70,9 +73,13 @@ message but aren't listed.
 
 <Accordion title="Adding documents in the Document library">
 
-Open **Documents** in the sidebar. Drop files on the dashed box, click it to
-pick files, or use **Browse files** inside it; hover over the box for the
-formats it takes. Pick where they go in **Add documents to** first.
+Open **Documents** in the sidebar. With a chat open, use **Add documents to**
+to choose this chat or the next new one. With no chat open, the library shows
+**For your next new chat**.
+
+Drop files on the dashed box, click it to pick files, or use **Browse files**.
+Hover over the box for supported formats. Screen readers can read the same
+list when you focus the box.
 
 To add by path, type or paste a file or folder into **Add a file or folder by
 path** and press **Add**. A folder adds only the files directly inside it unless
@@ -87,6 +94,10 @@ The list shows the open chat's documents first, under **In this chat**, then the
 rest under **Other documents**. Each row has the name, then its size, when it
 was added and which other chats use it. The buttons at the row's end open its
 folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.
+When names repeat, the folder appears below each name if GAIA knows it.
+With more than five files, filter by filename or folder across the whole library.
+Large groups start with 30 files and keep failed and pending files visible.
+Choose **Show 30 more** to continue browsing.
 
 </Accordion>
 
@@ -102,6 +113,14 @@ copy: add the file again and remove the old one.
 
 If a document was moved, renamed or deleted, or another program has it locked,
 GAIA says it can't read it instead of answering from its old text.
+
+If some pages of a PDF are damaged, GAIA reads the others and names the pages it
+couldn't read. When only part of a page can be read, GAIA keeps that part and
+says the page was only partly read, so check that page yourself before you rely
+on a number or a total from it. On a Mac, or a PC with `pdftotext` installed, a
+damaged page may be listed as having no text, or not be named at all. To get
+the missing text, save a new copy of the PDF from a viewer, or get it again from
+its source.
 
 If the PDF reader times out, split the file into smaller PDFs and try again.
 If it stops with an exit code, open the PDF in a viewer, save a new copy
@@ -370,8 +389,9 @@ but you can't take a folder away from it.
 Choose **+ → Internet off for this chat** before your first message or turn
 off **Internet** under **Environment** at any time. This filter blocks
 GAIA's web searches, remote pages in its browser, file downloads, mailbox
-and connector tools, and commands GAIA recognises as going online. Local
-work still follows your [permission mode](/guides/agent-ui/control#permissions).
+and connector tools, and commands GAIA recognises as going online. GAIA
+also blocks searches for published skills and attempts to download them.
+Local work still follows your [permission mode](/guides/agent-ui/control#permissions).
 
 The filter leaves your PC's network connection and firewall unchanged.
 Scripts and commands, including those a skill uses, can still reach the
@@ -390,7 +410,12 @@ your message. Choose **Turn on** above the message box to remove the filter.
 
 <Accordion title="Outputs">
 
-**Outputs** lists what the chat made, newest first. Each file has one row.
+**Outputs** lists results from the chat, newest first. Each file has one row.
+If a file changed in a folder while a command ran, GAIA may have seen the
+change without knowing which app saved it. A note on that row says another
+app may have saved the file. **Undo** leaves it in place. You can show it
+in its folder. GAIA does not add it to the chat editor on that evidence alone.
+
 **Go to turn** takes you to the last change still in effect. Undo the latest
 edit and the row returns to the earlier version. The line counts cover the
 whole chat, so a file GAIA created and then edited still says **Created**
@@ -414,7 +439,8 @@ apply only to that turn.
 
 - **Review changes** shows each file as one diff, from before the chat's
   first turn to after its last. For a file that also changed while GAIA was
-  working, it starts from the version GAIA read again.
+  working, it starts from the version GAIA read again. Type part of a filename
+  or folder to narrow the list. Filtering leaves the commit selection unchanged.
 - **Undo all** puts back the files GAIA edited, as they were before the
   chat, after you confirm. If a file also changed while GAIA was working, it
   names the file and keeps the version GAIA read again, unless you check
@@ -426,13 +452,17 @@ apply only to that turn.
   [Undo a turn](#undo-a-turn).
 - When the files are in a git repository, **Commit** and **Create PR** open
   a message drafted from your requests in this chat, which you can edit.
+  Expand the file count to check the paths in a large change.
   Nothing runs until you press the button in that dialog, whatever the
-  permission mode. Commit includes only the files this chat changed, and
-  leaves out any that git ignores (the dialog names them) or that sit in a
-  folder you removed.
-  Create PR pushes the current branch (never forced) and opens the pull
-  request with GitHub's `gh` tool; it isn't offered from the default branch
-  or while the chat's internet is off.
+  permission mode. **Commit** includes current edits to the files this chat
+  changed, even edits you made outside GAIA. It leaves out files Git
+  ignores (the dialog names them) and files in folders you removed.
+  **Create PR** shows the branch and remote. The list shows files touched
+  in this chat. **Push and open PR** pushes the branch's commits, including
+  commits made outside the chat. Uncommitted edits stay on your PC, so
+  commit them first if you want them included. GAIA uses GitHub's `gh`
+  tool and never force-pushes. You can't open a PR from the default
+  branch or while the chat's internet is off.
 
 </Accordion>
 
@@ -524,14 +554,23 @@ PC running GAIA, not over mobile access.
 </Accordion>
 </AccordionGroup>
 
+## Keep a file or folder unchanged
+
+Name the file or folder in your message, such as *"Don't change anything in tests/"* or *"Don't change anything in tests/ except conftest.py"*. GAIA refuses to write there for that request. *"Leave tests/ alone"* works too. A file you ask it to write by path still gets written: *"Save the result to data/clean.csv. Don't change data/"* saves that one file. If a script it runs changes one of those files anyway, the answer names the file. To lift it while GAIA is working, say so, such as *"You can change tests/ after all"*; only mentioning the folder keeps it. A rule with a condition, such as *"unless you have to"*, leaves the choice to GAIA. Name the path: GAIA doesn't enforce *"don't change the tests"* without one. *"Don't delete anything in src/"* doesn't block anything either, because GAIA may still need to edit those files; say *"don't change"* to keep them as they are. The rule covers one request, so repeat it in your next message if you still want it.
+
 ## Undo a turn
 
-Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.
+Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, in the same words as its steps, such as **Undo doesn't cover this: Ran 1 command** or **Saved a draft in your mailbox**; click it to see everything that stays. It also lists what changed in GAIA's memory and automations: a memory it erased, one you asked it to save, or a reminder it set, changed, paused or removed. Where you can still change it, the note says where.
 
 <AccordionGroup>
 <Accordion title="What Undo does, and when it refuses">
 
 - **Review changes** shows what the turn did to each file, as a diff.
+- GAIA leaves temporary working files out of the count. It still lists files its
+  answer names, media and transcripts it saves, and images or documents it
+  made in its temporary folder when there is no other output. If you want to
+  keep a file from that folder, save a copy elsewhere before you delete the
+  chat or close GAIA.
 - **Undo this turn** asks you to confirm. It restores edited or deleted files
   and removes new files, even after you restart GAIA.
 
@@ -551,10 +590,15 @@ Undo saves a copy of any version you or a script left that it doesn't put back,
 and names the folder. GAIA's own drafts are not saved unless you undo anyway. The
 copies stay for as long as the undo history is kept.
 
-GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares
-the current file with the bytes the agent wrote. Even an edit you made before
-the answer appeared can trigger a conflict. For shell commands, GAIA checks
-the state of the recorded files at the end of the turn.
+GAIA compares each file with the bytes it wrote. This covers direct writes,
+edits, downloads, images, audio, 3D models and transcripts. Undo also covers
+a separate copy you asked GAIA to save, a listening script and transcript
+timings. Even an edit you made before the answer appeared can trigger a
+conflict.
+
+If GAIA couldn't record a finished media file or transcript, it leaves the
+file in place and warns that Undo may be incomplete. For shell commands,
+GAIA checks the state of the recorded files at the end of the turn.
 
 On macOS, undoing a change in Documents, Desktop or Downloads can need its own
 permission, separate from the one the agent got for making the change. If macOS
@@ -574,12 +618,18 @@ requires Git Bash.
 
 If a command, script or connected tool may have changed files outside these
 backups, the answer lists what Undo cannot cover. Click the notice to see
-the actions and why they may need a separate check.
+the actions and why they may need a separate check. "Possibly" in front of an
+action means GAIA lost touch before it ended, so check whether it happened.
 
 When a script names a folder by its full path, GAIA can save that folder’s
 files within the same limits. For example, if a script sorts your inbox into
 subfolders, Undo can return the recorded files to their old locations. A
 folder above the limit or with a file GAIA can’t copy may be left out.
+
+A script can save a picture or document in its working folder without GAIA
+recording a copy for Undo. The file can still appear under **Outputs**.
+Undo leaves it in place. Check the file before removing it. A file another
+app saved in that folder while the command ran can appear here too.
 
 Review the list of actions outside Undo before restoring files. A script
 can also write elsewhere. Installations, changes to connected services and
@@ -609,14 +659,16 @@ much they use now.
 
 ## Your chats
 
-The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to search chats by title or by anything said in them.
+The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to find a chat by its title or by anything said in it.
 While the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.
 
 <AccordionGroup>
 <Accordion title="The sidebar">
 
-- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,
-  **Documents** and **Skills**, then your chats. Memory opens as a page;
+- **Draft** marks an unfinished message beside its chat or **New chat**. Only
+  the label appears in the sidebar. Select the chat to resume writing.
+- Leave **More tools** open to keep its shortcuts handy. GAIA remembers the choice on this device.
+  The collapsed sidebar still shows the tools as icons. Memory opens as a page.
   Scheduled and Documents open as dialogs over your chat; Connectors and
   Skills open their tabs in Settings.
   **Needs you** at the top holds chats waiting on a permission or a question, and a chat
@@ -652,10 +704,13 @@ mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS)
 <Accordion title="Chat icons">
 
 - When GAIA names a chat, it also gives it a small colored icon, such as a plane for
-  a trip or a bug for a code problem. No extra request is sent
-  for it: most models name it along with the title. If the model names no icon, or is too small to be
-  asked for one (Qwen3.5 2B), GAIA picks one from the words in the title. Older chats
-  get theirs that way too, and a chat with no clear topic keeps a plain speech bubble.
+  a trip or a bug for a code problem. Most models suggest an icon in the same
+  request as the title. If the model suggests none or is too small to be asked
+  (Qwen3.5 2B), GAIA picks one from the title's words. Older chats get theirs
+  that way too. A chat with no clear topic keeps a plain speech bubble.
+- When the [compact model server](/guides/features#compact-model-server) in **Light**
+  or **Balanced** has one slot, GAIA names the chat from your first message and picks
+  the icon from the title's words. A title you type stays as you wrote it.
 - While a chat works, waits for you or has failed, that status shows in the icon's place.
 - To change one, right-click the chat (on a phone, tap **⋯**) and choose **Change icon**,
   then pick an icon and a color. GAIA never replaces an icon you picked; **Let GAIA pick**
@@ -667,6 +722,12 @@ mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS)
 
 <Accordion title="Search chats">
 
+- Large groups show their total and start with 30 chats each, even in **Today** and **Pinned**. **Needs you** always shows every chat.
+  Up to 30 additional chats with unfinished drafts stay visible in each group.
+  Choose **Show 30 more** to keep browsing. Search covers the whole list even
+  when you haven't opened the rest. Large search results also appear in batches.
+  The arrow keys reveal the next matches as you go. Your current chat, unread chats and chats
+  still working or queued stay visible.
 - **Search chats** (`Ctrl+K`, `⌘K` on macOS): finds a chat by its title or by
   anything said in it, ignoring case and accents, so `resume` also finds `Résumé`. A chat that
   matched inside a message shows the line around the match. Use the arrow keys

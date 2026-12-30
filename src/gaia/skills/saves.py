@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from gaia.agents.base.call_risk import NEW_FILES_ARG
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -66,6 +67,9 @@ def _only_new(agent: Any, paths: Iterable[Any]) -> List[str]:
     from gaia.agents.base.console import edit_is_inside
     from gaia.agents.tools.search_scope import path_validator_of
 
+    paths = list(paths)
+    if any(is_off_this_pc(str(p)) for p in paths):
+        return []
     validator, roots = path_validator_of(agent), _roots(agent)
     keys = [file_key(p) for p in paths]
     for key in keys:

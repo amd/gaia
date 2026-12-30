@@ -169,8 +169,8 @@ icon: "bug"
   <Accordion title="Use GAIA's own says GAIA's server is not installed" icon="box-open">
     Switching back from your Lemonade needs GAIA's own server, and on this PC it was
     never installed (or only partly). The switch is refused and GAIA keeps using
-    yours. Run `gaia init --gaia-lemonade` to install GAIA's own and switch in one
-    step.
+    yours. If `LEMONADE_BASE_URL` selects a server in this terminal, unset it
+    first. Then run `gaia init --gaia-lemonade` to install GAIA's own and switch.
   </Accordion>
 
   <Accordion title="gaia init can't download or start Lemonade Server" icon="cloud-slash">
@@ -560,11 +560,11 @@ error. To run the chat model in the cloud instead, see
     gaia init --force-models
     ```
 
-    Or delete all models and re-download:
-    ```bash
-    gaia uninstall --purge --purge-models --yes
-    gaia init
-    ```
+    If one model still fails, open **Settings → Models → Model provider →
+    Manage downloads and disk space**. Choose **Remove** for that model,
+    confirm, then select it again and choose **Apply** to download it.
+    Other apps may use the same model. You can keep your chat history and
+    other downloads.
   </Accordion>
 
   <Accordion title="Model download stuck or failed" icon="cloud-arrow-down">
@@ -603,6 +603,23 @@ error. To run the chat model in the cloud instead, see
     ```
   </Accordion>
 
+  <Accordion title="Linux: GAIA says your account can't open the GPU" icon="lock">
+    Linux lists the GPU for every account, but only accounts that can open its
+    `/dev/dri/renderD*` device can run models on it. Until yours can, models run on the CPU
+    and replies are slow; both apps say so once in each chat. See which group owns the
+    device, add your account to it (usually `render`), then sign out and back in:
+    ```bash
+    ls -l /dev/dri/renderD*
+    sudo usermod -aG render $USER
+    ```
+    Then restart GAIA, because its background service can keep running through a sign-out
+    without the new group: run `gaia daemon restart`, or restart the PC. If your model server
+    runs under another account, that account is the one that needs access.
+
+    If the account can open the device and llama.cpp still finds no GPU, install the GPU's
+    Vulkan driver: `mesa-vulkan-drivers` on Ubuntu and Fedora, `vulkan-radeon` on Arch.
+  </Accordion>
+
   <Accordion title="A chat model fails with 'llama-server failed to start'" icon="triangle-exclamation">
     llama.cpp exited while loading the model. GAIA starts a llama.cpp chat model with three
     slots over one shared KV cache (`--parallel 3 --kv-unified --cache-ram 0
@@ -612,6 +629,7 @@ error. To run the chat model in the cloud instead, see
     server's memory. On the Vulkan backend GAIA also keeps a chat model's token-embedding tables
     in GPU memory (`--override-tensor token_embd=Vulkan0`) instead of system RAM. It does that only on its own server on this PC with one
     GPU: with two GPUs, or on your own server or one on another PC, llama.cpp places them.
+    It also leaves them to llama.cpp on Linux when your account can't open the GPU.
     Some models and llama.cpp builds can't start with
     those flags: Gemma 4 with an MTP draft model aborts on llama.cpp b12020, for example
     ([#6221](https://github.com/amd/gaia/issues/6221)).
@@ -623,8 +641,9 @@ error. To run the chat model in the cloud instead, see
     ```bash
     lemonade load <model> --llamacpp-args "<your args>" --save-options
     ```
-    With one slot (`-np 1`), side work evicts the conversation's cache, so the turn after a
-    title or memory update can be slower in a long chat.
+    With one slot (`-np 1`), side work evicts the conversation's cache, so the step after an
+    Auto mode check or a memory update can be slower in a long chat. GAIA doesn't ask the
+    model for a title there; the chat is named from your first message.
 
     GAIA retries the failed start 3 times, because the AMD Vulkan driver sometimes fails a
     start and then recovers. If it still fails, GAIA won't send that same load again for 2

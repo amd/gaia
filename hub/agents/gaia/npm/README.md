@@ -136,7 +136,8 @@ expanded. The terminal UI's cache stays under `~/.gaia`; move it with
 
 `gaiacpp` goes where `gaia init` and Settings put it, from the same GitHub release,
 with the same record, so they all see one install. The fetcher keeps newer
-versions and respects `GAIA_GAIACPP_PATH`. It also preserves unrecognized local
+versions and respects `GAIA_GAIACPP_PATH`, stopping with an error if that names
+no executable file. It also preserves unrecognized local
 builds unless their install record is invalid or disagrees with their hash.
 If `flagship_agent` names an agent this package doesn't ship, only the
 terminal UI is fetched, and the command says so.
@@ -176,7 +177,9 @@ curl http://127.0.0.1:8141/health
 ```
 
 It waits for `GET /health`, checks the contract version, and tears the whole
-process tree down on Ctrl+C. See [`SPEC.md`](./SPEC.md) for the endpoints.
+process tree down on Ctrl+C. If the agent stops on its own, `serve` says why and
+exits `1`, so a supervisor can restart it. See [`SPEC.md`](./SPEC.md) for the
+endpoints.
 
 The native sidecar reports `apiVersion: "2.27"`. Only `GET /health`,
 `GET /version` and `GET /v1/gaia/version` are public. Other routes require

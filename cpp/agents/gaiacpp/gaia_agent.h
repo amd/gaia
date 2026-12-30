@@ -33,6 +33,7 @@
 #include <gaia/workspace.h>
 
 #include "mail_tools.h"
+#include "task_checks.h"
 
 #include <atomic>
 #include <ctime>
@@ -47,6 +48,7 @@ class TurnMarker;
 class SkillSuggester;
 class ProjectContext;
 class ProjectIndex;
+enum class ServerPane;
 
 class GaiaAgent : public Agent {
 public:
@@ -138,6 +140,7 @@ public:
         // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
         std::string answerSchema;
         std::string sessionId;           // desktop chat session id for GAIA Browser pane
+        std::string browserPaneFile;     // discovery file of the chat's own window; empty = the default
         bool enableImageEditing = false;
         // A private fetch or an unchecked command can be refused before ordinary confirmation.
         std::function<void(const std::string& tool, const ShellRefusal&)> onShellApprovalRefused;
@@ -196,6 +199,13 @@ public:
     /// `active` returns false while something wider answers this agent's approvals (full
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
+
+    /// Calls the host must see even while pre-approval is on: while `ask`
+    /// returns true for a call, the registry puts it to the confirm callback
+    /// instead of running it unasked. The sidecar sets it from the eval
+    /// scripted user's commands (#8851); unset asks nothing extra.
+    void setForceAsk(
+        std::function<bool(const ToolInfo& tool, const json& args)> ask);
 
     /// Hosts can switch Full Access between turns independently of tool pre-approval.
     void setSkillFullAccess(std::function<bool()> active) { skillFullAccess_ = std::move(active); }
@@ -311,10 +321,17 @@ public:
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
+    /// Discovery file of the GAIA desktop window this chat's browser is in.
+    std::string browserPaneFile() const;
+
+    /// A memory save's or update's activity event with its text masked, or nullopt to send the original.
+    std::optional<json> maskedMemoryCall(const json& event) const;
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
-    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
+    /// `askedAt` is when the user sent `request`.
+    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer,
+                      std::chrono::system_clock::time_point askedAt);
 
     /// Session id stamped on tool_history rows written during turns; empty disables logging
     /// (e.g. for temporary one-shot runs).
@@ -430,9 +447,13 @@ protected:
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void prepareTurnHistory(std::vector<Message>& history) override;
     void onTurnStart() override;
+    void onFollowupTaken(const std::string& text) override;
+    void onMcpServersReady() override;
+    void onMcpServersFailed(const std::map<std::string, std::string>& failed) override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
@@ -555,8 +576,15 @@ public:
     /// Whether any of calls may have changed a file: a write or edit, a shell command that
     /// writes, moves, deletes or installs, or a tool that isn't a lookup.
     static bool mayChangeFiles(const std::vector<CallSeen>& calls);
+    /// The tool records its own writes or explicitly reports missing copies.
+    static bool recordsOwnFileChanges(const std::string& tool);
     /// Possible writes by tools without dedicated undo hooks.
-    std::set<std::string> untrackedFileTools() const;
+    /// Each with whether it is only possible that it happened.
+    std::set<std::pair<std::string, bool>> untrackedFileTools() const;
+    /// Whether what a native tool changed stays after an undo, with nothing else noting it.
+    static bool changesOutsideUndo(const std::string& tool, const json& args);
+    /// A memory GAIA saved on its own: a note for each would sit under most answers.
+    static bool savedUnasked(const std::string& tool, const std::string& request);
 
     /// The answer claims a shell command, script, or test ran, but no bash_execute call succeeded.
     static std::optional<std::string> unrunCommandNote(const std::string& request,
@@ -580,7 +608,7 @@ public:
                                                           const std::vector<CallSeen>& calls);
 
     /// The answer tells the user something was kept in memory ("I have remembered that…",
-    /// "Noted."), with no denial in the same sentence.
+    /// "Noted.") without saying elsewhere that nothing was saved.
     static bool claimsMemorySave(const std::string& answer);
     /// The answer tells the user memory was erased ("I have erased everything I remember about you").
     static bool claimsMemoryErase(const std::string& answer);
@@ -763,7 +791,9 @@ private:
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
+    bool hasToolDiscovery() const;
     bool canReachTool(const std::string& name) const;
+    ServerPane devServerPane() const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
@@ -813,13 +843,27 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    /// `name` as the prompt may give it: a tool the model isn't sent has to be found first.
+    std::string toolToUse(const std::string& name) const;
     std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     void enforceMcpToolLimit();
+    void snapshotMissingOutputs(const std::string& folder);
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;
+    /// Take the places the user ruled out, and record what they hold.
+    void noteOffLimits(const std::vector<task_checks::OffLimits>& named);
+    /// Which paths lie on a network share outside the chat's folders (with full access, outside
+    /// `from`): those are compared as written and never looked up.
+    std::function<bool(const std::string&)> outsideShares(const std::string& from) const;
+    /// The place the user ruled out that holds `path`, as they wrote it, or "".
+    std::string offLimitsPlace(const std::string& path) const;
+    /// Why a file tool or shell command may not run: it writes where the user said not to.
+    std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder);
+    /// Files that differ from before the turn, relative to the working folder where they can be.
+    std::vector<std::string> turnChangedFiles(bool offLimitsOnly) const;
     std::vector<std::string> namedTaskFiles() const;
     Options options_;
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
@@ -838,7 +882,23 @@ private:
         bool editBeforeLast = false;  // a later command can fail after an earlier edit succeeded
     };
     std::optional<ShellCheck> pendingShellCheck_;
+    // Explicit outputs absent before a command, and the versions it created this turn.
+    std::optional<std::vector<std::filesystem::path>> requestedDestinations_;
+    std::set<std::filesystem::path> pendingMissingOutputs_;
+    std::map<std::filesystem::path, std::filesystem::file_time_type> createdOutputs_;
     size_t lastShellChange_ = 0;  // one-based tool call number, including changes during review
+    // A place the user ruled out for this turn, resolved against the working folder.
+    struct OffLimitsPlace {
+        std::string named;                 // as the user wrote it
+        std::string root;                  // full path, or the tail to match when `anywhere`
+        bool anywhere = false;             // nothing is at that path, so any folder of that name counts
+        std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
+        void allow(const std::string& path, const std::string& here,
+                   const std::function<bool(const std::string&)>& outsideShare);
+        bool holds(const std::string& full, const std::string& here) const;
+    };
+    std::vector<OffLimitsPlace> turnOffLimits_;
+    std::map<std::string, std::string> turnFilesBefore_;  // full path -> fileState before the turn changed it
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
@@ -861,12 +921,12 @@ private:
     std::vector<GuardedRefusal> guardedRefusals_;
     std::vector<PendingGuardRemoval> pendingGuardRemovals_;  // locks to remove once their edit succeeds
     long turnCount_ = 0;
-    // Tools held back from the sent list for this run's starting set. Picked on
-    // the first turn from the request's words; setListed is restored when the
-    // run resets (registerTools). The per-turn tier gate reads this list so
-    // switching a held-back tool on never lists it mid-run.
+    // Tools held back from the sent list. The settings decide it, never a request.
+    // The per-turn tier gate reads this list so switching a held-back tool on
+    // never lists it mid-run.
     std::vector<std::string> heldBackTools_;
-    bool startingSetPicked_ = false;
+    std::string turnToolHints_;  // the held-back tools that fit this turn's request, for turnContext()
+    std::string toolHints(const std::vector<Message>& priorTurns) const;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;
@@ -923,6 +983,9 @@ private:
     std::string mcpNoticeKey_;  // the Agent UI's translation of mcpNotice_, and its fill-ins
     json mcpNoticeParams_;
     std::string mcpNoticeShown_;
+    std::map<std::string, std::string> mcpFailures_;
+    MCPWarning mcpLimitWarning_;
+    bool mcpLimitShown_ = false;
     std::vector<std::string> mcpSettingsPaths_;
     std::string mcpSettingsAtConnect_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
@@ -965,6 +1028,7 @@ private:
     std::string ownFilesReadNote(const std::string& command, const std::function<std::string()>& outsidePlace);
     /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
     bool holdsOnlyOurs(const std::string& folder) const;
+    bool suggestScratchInstead() const;
     bool folderAnswered(const char* family, const std::string& target) const;
     /// True when this call's file outside the folders is allowed, or will be asked about on its own card.
     bool settlesOutsideFile(const ToolInfo& tool, const json& args);
@@ -1001,6 +1065,7 @@ private:
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
         int llmRetries = 0, rateLimited = 0;
+        bool smallReadSentBack = false;  // once per request: asked again, it runs
         UsageStats usage;
         double wallSeconds = 0.0;
     };
