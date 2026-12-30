@@ -530,6 +530,9 @@ TEST(EndlessCommandTest, IsRefusedAtOnceWithAVersionThatEnds) {
         {"tail -f app.log", "Run `tail -n 50 app.log` instead"},
         {"tail -F my-job.log", "`tail -n 50 my-job.log`"},
         {"tail -n 20 -f logs/app.log", "`tail -n 20 logs/app.log`"},
+        {"tail -5f app.log", "`tail -n 5 app.log`"},
+        {"tail -5 -F app.log", "`tail -n 5 app.log`"},
+        {"tail -5f -n 7 app.log", "`tail -n 7 app.log`"},
         {"tail -fn20 app.log", "`tail -n 20 app.log`"},
         {"tail -n 0 --follow=name a.log b.log", "`tail -n 50 a.log b.log`"},
         {"tail -f 'my app.log'", "`tail -n 50 \"my app.log\"`"},
@@ -574,6 +577,7 @@ TEST(EndlessCommandTest, WhatEndsOrMightEndStillRuns) {
              "tail --help", "grep -f patterns.txt app.log", "echo tail -f app.log", "echo 'tail -f app.log'",
              "git commit -m \"stop using tail -f app.log\"", "echo hi # tail -f app.log", "cat watch", "./watch",
              "./watch src", "watch --version", "watch -g ls", "watch -n 1 --chgexit ls", "npm run watch-report",
+             "yarn watch src", "pnpm watch --filter web", "bun watch web", "yarn watch:css styles",
              "npm run watch", "git log --follow app.log", "ping -n 3 -c 3 example.com", "journalctl -u nginx -n 20",
              "journalctl -u f", "npx tsc", "npx tsc --watch false", "tsc --noEmit", "webpack --mode production",
              "docker logs app", "docker logs -f job", "kubectl logs -f job/build", "gh pr checks --watch",
@@ -603,6 +607,14 @@ TEST(EndlessCommandTest, ATimeoutCanNameWhatOnlyMightNotEnd) {
                                 "tail -f app.log &", "npm install"}) {
         EXPECT_FALSE(maybe(command)) << command;
     }
+    for (const char* command : {"yarn watch", "yarn watch src", "pnpm watch --filter web", "bun watch web", "yarn watch:css styles"}) {
+        const auto script = maybe(command);
+        EXPECT_TRUE(script.mayEnd) << command;
+        EXPECT_EQ(script.ends, "Run the script that does the work once.") << command;
+    }
+    EXPECT_EQ(maybe("yarn watch src").what, "`yarn watch`");
+    EXPECT_EQ(maybe("npm run watch").what, "`npm run watch`");
+    EXPECT_TRUE(serverInCommand("yarn exec watch echo hello", ""));
     // A server later on the line is still the one to name.
     EXPECT_TRUE(maybe("gh pr checks --watch && npm run dev").ends.empty());
 }

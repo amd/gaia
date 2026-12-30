@@ -65,6 +65,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   instead. It suggests the browser pane's dev server when
   available. Full access still runs the command. A timeout can point out a
   possible server, and `wait_for_condition` stops polling in that case.
+- **GAIA suggests a command that finishes when asked to follow a log.**
+  In Ask and Auto modes, `tail -f app.log` gets a suggestion to read the
+  last 50 lines immediately. For `tail -5f app.log`, the suggestion uses five
+  lines. Project scripts named `watch` still go through the usual approval checks.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.

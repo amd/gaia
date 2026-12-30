@@ -262,6 +262,13 @@ ServerMatch followingTail(const Words& args) {
         } else if (a[1] == '-') {
             if ((a == "--lines" || a == "--bytes" || a == "--sleep-interval") && ++i < args.size() && a == "--lines") count(args[i]);
         } else {
+            // The older -5 and -5f forms request the same five lines as -n 5.
+            const size_t end = a.find_first_not_of("0123456789", 1);
+            if (end == std::string::npos) {
+                count(a.substr(1));
+            } else if (end > 1 && end + 1 == a.size() && (a[end] == 'f' || a[end] == 'F')) {
+                count(a.substr(1, end - 1));
+            }
             for (size_t c = 1; c < a.size(); ++c) {
                 if (a[c] == 'f' || a[c] == 'F') follow = std::string("-") + a[c];
                 if (!std::strchr("ncsb", a[c])) continue;
@@ -516,14 +523,15 @@ ServerMatch inStep(const Words& given, const std::string& input, const std::stri
         const bool run = at < words.size() && (words[at] == "run" || words[at] == "run-script");
         if (run) at = pastOptions(words, at + 1, projectOptions);
         if (at < words.size() && isDevScript(words[at])) return {kPackageScript, folder, hostOption, asksForEveryInterface(words)};
+        // A project's watch script can finish, even when the runner omits "run".
+        if (at < words.size() && (words[at] == "watch" || words[at].rfind("watch:", 0) == 0)) {
+            auto script = endless(name + (run ? " run " : " ") + words[at], "Run the script that does the work once.");
+            script.mayEnd = true;
+            return script;
+        }
         // `yarn vite` runs the program when no script has its name.
         if (!run && name != "npm" && at < words.size()) return namedWait(from(words, at), folder);
-        ServerMatch script;
-        if (at < words.size() && (words[at] == "watch" || words[at].rfind("watch:", 0) == 0)) {
-            script = endless(name + " run " + words[at], "Run the script that does the work once.");
-            script.mayEnd = true;
-        }
-        return script ? script : endlessNamed(words);
+        return endlessNamed(words);
     }
     return namedWait(words, option(words, {"--directory"}));
 }
