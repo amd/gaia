@@ -4,6 +4,7 @@
 package lemonade
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -79,9 +80,16 @@ func readSampling(model string, display bool) (Sampling, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s: %w", path, err)
 	}
+	// top_k must be a JSON integer. Decoding 1.0 as a float and formatting
+	// it again would silently turn a value the other clients reject into 1.
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	if len(bytes.Trim(raw[decoder.InputOffset():], " \r\n\t")) != 0 {
+		return nil, fmt.Errorf("cannot read %s: unexpected text after config", path)
 	}
 	samples, id, err := SettingsFor(doc, SamplingKey, model)
 	if err != nil {
@@ -118,13 +126,15 @@ func readSampling(model string, display bool) (Sampling, error) {
 				return nil, fmt.Errorf("invalid thinking level for %s, use /sampling reset", model)
 			}
 		default:
-			n, ok := value.(float64)
+			n, ok := value.(json.Number)
 			if !ok {
 				return nil, fmt.Errorf("invalid %s value for %s, use /sampling reset", key, model)
 			}
-			if _, err := ParseSampling(key, strconv.FormatFloat(n, 'f', -1, 64), ThinkingOptions{}); err != nil {
+			parsed, err := ParseSampling(key, n.String(), ThinkingOptions{})
+			if err != nil {
 				return nil, fmt.Errorf("invalid %s value for %s, use /sampling reset", key, model)
 			}
+			values[key] = parsed
 		}
 	}
 	return values, nil
@@ -202,11 +212,23 @@ func (c *Client) ThinkingLevels(ctx context.Context, model string) (ThinkingOpti
 	err := c.get(ctx, "/health", &health)
 	if err == nil {
 		for _, loaded := range health.Loaded {
-			if !SameLocalID(loaded.ModelName, model) {
+			name := loaded.ModelName
+			if name == "" {
+				name = loaded.ID
+			}
+			if !SameLocalID(name, model) {
 				continue
 			}
+			// A different loaded model's metadata must not prevent this lookup.
+			var reported []any
+			if len(loaded.Efforts) > 0 {
+				if err = json.Unmarshal(loaded.Efforts, &reported); err != nil {
+					err = fmt.Errorf("invalid thinking levels for %s: %w", model, err)
+					break
+				}
+			}
 			var levels []string
-			for _, value := range loaded.Efforts {
+			for _, value := range reported {
 				level, ok := value.(string)
 				if ok && effortWord.MatchString(level) && level != "auto" && !slices.Contains(levels, level) {
 					levels = append(levels, level)

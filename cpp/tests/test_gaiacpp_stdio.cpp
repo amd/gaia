@@ -5475,6 +5475,31 @@ TEST_F(GaiacppStdio, AnEventPostedWhileIdleWaitsForProcessEvents) {
     EXPECT_EQ(countInbox(events(), "waiting"), 1u);
 }
 
+TEST_F(GaiacppStdio, EventTurnsReadTheCurrentSamplingSettingsBeforeDrainingTheInbox) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << R"({"chat_sampling":{"Gufo":{"temperature":0,"top_k":23}}})";
+    configGuard_.set(cfg.string());
+    Start s;
+    s.model = "Gufo";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (int i = 1; i <= 2; ++i) {
+        if (i == 2) std::ofstream(cfg) << "{}";
+        mock_.pushResponse(answer("ok"));
+        control(postEvent("job", "finished"));
+        ASSERT_TRUE(waitEvent([](const json& e) { return inboxIs(e, "waiting"); }, i).is_object());
+        control(kProcessEvents);
+        ++queries_;
+        ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    }
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto first = json::parse(bodies[0]);
+    EXPECT_EQ(first.at("temperature"), 0);
+    EXPECT_EQ(first.at("top_k"), 23);
+    EXPECT_FALSE(json::parse(bodies[1]).contains("top_k"));
+}
+
 TEST_F(GaiacppStdio, AnIdleEventGoesWithTheNextQuery) {
     start();
     control(postEvent("job", "finished"));

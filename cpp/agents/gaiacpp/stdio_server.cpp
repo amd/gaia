@@ -1066,9 +1066,13 @@ void StdioServer::runQuery(const std::string& query, bool events) {
     try {
         if (events) {
             declinedPaths_.clear();
-            const size_t before = agent_.history().size();
-            turn = agent_.processEvents();
-            if (turn && transcript_) recordTurn(before);
+            // Read settings before draining the inbox so an invalid edit leaves the events queued.
+            if (agent_.eventInbox()->hasPending()) {
+                if (AgentConfig cfg = agent_.config(); applyTurnChoices(cfg)) agent_.setConfig(cfg);
+                const size_t before = agent_.history().size();
+                turn = agent_.processEvents();
+                if (turn && transcript_) recordTurn(before);
+            }
             if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
         } else if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}, {"status", "cancelled"}};

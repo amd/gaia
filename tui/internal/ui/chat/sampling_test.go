@@ -186,6 +186,42 @@ func TestSamplingRestartUsesGateModelAndRespectsExplicitRelayTarget(t *testing.T
 	}
 }
 
+func TestSamplingEditsTheExplicitRelayTargetBeforeTheDisplayCatchesUp(t *testing.T) {
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+	c := &relayClient{turnModel: "D"}
+	m := NewChatModelForCatalogAgent(c, setupAgentID, "GAIA").WithExpectedModel("c")
+	m.width, m.height = 120, 30
+	next := samplingSubmit(m, "/sampling temperature 0")
+	if err := gateError(next); err != "" {
+		t.Fatal(err)
+	}
+	if values, err := lemonade.ReadSampling("D"); err != nil || values["temperature"] != 0.0 {
+		t.Fatalf("explicit model has %v, %v", values, err)
+	}
+	if values, err := lemonade.ReadSampling("c"); err != nil || len(values) != 0 {
+		t.Fatalf("changed the gate model: %v, %v", values, err)
+	}
+}
+
+func TestSamplingRequiresAJSONIntegerForTopK(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	for _, value := range []string{"1.0", "1e0", "2.1", "true", `"1"`} {
+		if err := os.WriteFile(path, []byte(`{"chat_sampling":{"Gufo":{"top_k":`+value+`}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lemonade.ReadSampling("Gufo"); err == nil {
+			t.Errorf("accepted top_k %s", value)
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"chat_sampling":{"Gufo":{"top_k":0,"temperature":1e-1}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if values, err := lemonade.ReadSampling("Gufo"); err != nil || values["top_k"] != int64(0) || values["temperature"] != 0.1 {
+		t.Fatalf("valid settings changed: %v, %v", values, err)
+	}
+}
+
 func TestSamplingValidatesThinkingBeforeSaving(t *testing.T) {
 	for _, tc := range []struct{ model, health, value, want string }{
 		{"Qwen4-35B-A3B-GGUF", `{}`, "medium", ""},
@@ -194,6 +230,7 @@ func TestSamplingValidatesThinkingBeforeSaving(t *testing.T) {
 		{"Qwen4-35B-A3B-GGUF", `{"all_models_loaded":[{"model_name":"Qwen4-35B-A3B-GGUF","reasoning_effort_levels":["medium","none"]}]}`, "medium", "reasoning_effort"},
 		{"Qwen4-35B-A3B-GGUF", `{"all_models_loaded":[{"model_name":"Qwen4-35B-A3B-GGUF","reasoning_effort_levels":["medium","none"]}]}`, "high", ""},
 		{"Gufo", `{"all_models_loaded":[{"model_name":"Other","reasoning_effort_levels":["medium"]}]}`, "medium", ""},
+		{"Gufo", `{"all_models_loaded":[{"model_name":"Other","reasoning_effort_levels":1},{"id":"user.Gufo","reasoning_effort_levels":["medium"]}]}`, "medium", "reasoning_effort"},
 		{"Gufo", "", "high", ""},
 		{"Gufo", `{"all_models_loaded":[{"model_name":"Gufo","reasoning_effort_levels":["off","low"]}]}`, "off", "reasoning_effort"},
 		{"Mystery", `{}`, "on", "enable_thinking"},

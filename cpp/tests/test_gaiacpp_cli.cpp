@@ -2389,6 +2389,23 @@ TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
     EXPECT_EQ(r.stdout_output.find("\"ready\""), std::string::npos) << r.stdout_output;
 }
 
+TEST_F(GaiacppCli, ServeAcceptsTheExistingTemperatureOptionButRejectsChatOnlySampling) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto check = [&](const std::string& flag, const std::string& expected) {
+        // Leave the server key unset so this stops after parsing without opening a listener.
+        const auto r = gaia::ProcessRunner::run(
+            bin + " serve --host 127.0.0.1 --port 0 -m mock-model --base-url " + mock.baseUrl() + " " + flag,
+            30000, (dir_ / "work").string(), {{"GAIACPP_CONFIG", (dir_ / "no-config.json").string()}});
+        EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find(expected), std::string::npos) << r.stderr_output;
+    };
+    check("--temperature 0", "--server-key-env");
+    check("--temperature 0 --top-k 5", "sampling options need a chat");
+    check("--thinking auto", "sampling options need a chat");
+}
+
 TEST_F(GaiacppCli, ServeOnAPortInUseFailsWithoutWaiting) {
     bench::MockLlmServer mock;
     // A listener that shares its port with nobody, whatever options the other side sets.

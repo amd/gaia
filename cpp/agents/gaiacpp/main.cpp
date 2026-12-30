@@ -900,8 +900,11 @@ Cli parseArgs(int argc, char** argv) {
     }
     const bool thinkingFlag = cli.chat.automaticThinking || cli.chat.sampling.contains("enable_thinking");
     if (thinkingFlag && !cli.effort.empty()) usageError("--thinking conflicts with --effort '" + cli.effort + "'");
-    if ((cli.mode == Cli::Mode::Serve || cli.mode == Cli::Mode::Mcp) &&
-        (thinkingFlag || !cli.chat.sampling.empty())) usageError("sampling options need a chat or -p");
+    // Serve already accepts a temperature at launch. Keep the new per-chat flags out of server modes.
+    if ((cli.mode == Cli::Mode::Serve && (thinkingFlag || cli.chat.sampling.size() > cli.chat.sampling.count("temperature"))) ||
+        (cli.mode == Cli::Mode::Mcp && (thinkingFlag || !cli.chat.sampling.empty()))) {
+        usageError("sampling options need a chat or -p");
+    }
     if (cli.apiRequest && (thinkingFlag || cli.chat.sampling.size() > cli.chat.sampling.count("temperature"))) {
         usageError("--api-request takes sampling options from the request");
     }

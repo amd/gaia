@@ -3885,7 +3885,11 @@ std::string Agent::askModelPlain(const std::vector<Message>& messages, const std
     // Streaming them would expose private document text as the user's chat answer.
     auto cfg = config();
     cfg.streaming = false;
-    if (cfg.reasoningEffortOptional) cfg.reasoningEffort.clear();
+    // This local call forces thinking off. A model can reject the switch alongside an effort.
+    if (!cfg.reasoningEffort.empty() && (cfg.reasoningEffortOptional ||
+        (!runsOnHostedProvider(cfg) && cloudServerName(cfg.baseUrl).empty() && resolveCloudProvider(cfg).empty()))) {
+        cfg.reasoningEffort.clear();
+    }
     // A fresh text request has no historical tool calls to validate. Leave
     // space for the source material instead of resending the tool catalog.
     if (messages.size() == 1 && messages.front().role == MessageRole::USER)

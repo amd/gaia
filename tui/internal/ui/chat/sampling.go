@@ -60,6 +60,13 @@ func (m ChatModel) samplingModel() string {
 	if m.relayedSwitching || m.awaitingModelSwitch || m.startup.pending || m.startup.inFlight {
 		return ""
 	}
+	// The relay can already have a target while the display still shows the
+	// readiness check's model. Read and write the same model Send will use.
+	if sw, ok := m.relayedSwitcher(); ok {
+		if id := sw.TurnModel(); id != "" {
+			return id
+		}
+	}
 	// Until the first model-state event, WithExpectedModel puts the
 	// readiness gate's local ID in modelDisplay only.
 	if m.modelID == "" && m.modelBackend == "lemonade" {
