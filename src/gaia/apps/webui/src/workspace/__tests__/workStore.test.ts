@@ -229,9 +229,24 @@ describe('edits shared by windows', () => {
         await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
         api.mockResolvedValueOnce({ ...desk, projects: [original], revision: 1 });
         expect(await getState().save(add('code'))).toBe(true);
+        api.mockResolvedValueOnce({ ...desk, projects: [original], revision: 1 });
         answer(desk);
         await reading;
         expect(getState()).toMatchObject({ problem: null, desk: { revision: 1 } });
+    });
+
+    it('reads the follows again when a failed save interrupted the first read', async () => {
+        setState({ desk: { ...blank(), watches: [watch] } });
+        let answer!: (d: unknown) => void;
+        api.mockReturnValueOnce(new Promise(done => { answer = done; }));
+        const reading = rereadFollows();
+        await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+        api.mockRejectedValueOnce(new Error('offline'));
+        expect(await getState().save(add('code'))).toBe(false);
+        api.mockResolvedValueOnce({ ...blank(), revision: 1 });
+        answer({ ...blank(), revision: 1 });
+        await reading;
+        expect(getState()).toMatchObject({ problem: 'save', desk: { revision: 1, watches: [] } });
     });
 
     it('leaves a conflict on an open page for the person to settle', async () => {

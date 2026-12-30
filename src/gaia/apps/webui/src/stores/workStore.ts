@@ -194,7 +194,7 @@ export const useWorkStore = create<WorkState>((set, get) => {
 });
 
 /** The server edits the follows when a private chat goes. Read that before the next save. */
-export async function rereadFollows() {
+export async function rereadFollows(): Promise<void> {
     await writes;
     const { loading, load } = useWorkStore.getState();
     // One already under way may have been answered before the chat went.
@@ -204,9 +204,11 @@ export async function rereadFollows() {
     if (!desk?.watches.length || (problem === 'conflict' && request)) return;
     const last = writes;
     await load();
-    // The change that wasn't saved still isn't, unless it was saved again meanwhile.
+    // A save cancels a read under way, and says for itself how it went.
+    if (writes !== last) return rereadFollows();
+    // The change that wasn't saved still isn't.
     const unsaved = problem && !['load', 'unreadable', 'conflict'].includes(problem);
-    if (unsaved && writes === last && !useWorkStore.getState().problem) useWorkStore.setState({ problem });
+    if (unsaved && !useWorkStore.getState().problem) useWorkStore.setState({ problem });
 }
 
 const LEAVE = 'gaia:leave-work';
