@@ -479,6 +479,20 @@ class TestDamagedPages:
         assert result["damaged_pages"] == {"q3.pdf": "2-3, 7"}
         assert "q3.pdf: 2-3, 7" in result["instruction"]
 
+    def test_a_partly_read_page_is_named_as_such(self, tmp_path):
+        path, rag = self._host(tmp_path)
+        rag.file_metadata = {path: {"partly_read_pages": [4]}}
+
+        indexed = _tool("index_document")(file_path=path)
+        found = _tool("query_specific_file")(file_path="q3.pdf", query="chunk")
+
+        assert indexed["partly_read_pages"] == "4"
+        assert "Page 4 is damaged and only partly read" in indexed["message"]
+        assert found["partly_read_pages"] == {"q3.pdf": "4"}
+        assert "only partly read" in found["instruction"]
+        assert "q3.pdf: 4" in found["instruction"]
+        assert "damaged_pages" not in indexed and "damaged_pages" not in found
+
     def test_a_search_of_undamaged_files_says_nothing(self, tmp_path):
         path, rag = self._host(tmp_path)
         rag.file_metadata = {path: {}}

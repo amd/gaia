@@ -3409,9 +3409,12 @@ private:
                 const size_t chunks = r.value("chunks", size_t{0});
                 totalChunks += chunks;
                 indexed.push_back({{"document", name}, {"file", d}, {"chunks", chunks}});
-                if (const auto pages = docs ? docs->damagedPages(d) : std::vector<int>(); !pages.empty()) {
-                    indexed.back()["pages_damaged"] = gaia::detail::pageRanges(pages);
-                    damaged += "\n- " + name + ": " + gaia::detail::damagedPagesText(pages);
+                const auto unread = docs ? docs->damagedPages(d) : std::vector<int>();
+                const auto partly = docs ? docs->partlyReadPages(d) : std::vector<int>();
+                if (!unread.empty()) indexed.back()["pages_damaged"] = gaia::detail::pageRanges(unread);
+                if (!partly.empty()) indexed.back()["pages_partly_read"] = gaia::detail::pageRanges(partly);
+                if (!unread.empty() || !partly.empty()) {
+                    damaged += "\n- " + name + ": " + gaia::detail::damagedPagesText(unread, partly);
                 }
                 continue;
             }

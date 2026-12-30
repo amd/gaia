@@ -1726,9 +1726,12 @@ constexpr SectionEntry kSections[] = {
          "GAIA says it can't read it instead of answering from its old text.\n"
          "\n"
          "If some pages of a PDF are damaged, GAIA reads the others and names the pages it\n"
-         "couldn't read. On a Mac, or a PC with `pdftotext` installed, such a page may be\n"
-         "listed as having no text instead. To get those pages too, save a new copy of\n"
-         "the PDF from a viewer, or get it again from its source.\n"
+         "couldn't read. When only part of a page can be read, GAIA keeps that part and\n"
+         "says the page was only partly read, so check that page yourself before you rely\n"
+         "on a number or a total from it. On a Mac, or a PC with `pdftotext` installed, a\n"
+         "damaged page may be listed as having no text, or not be named at all. To get\n"
+         "the missing text, save a new copy of the PDF from a viewer, or get it again from\n"
+         "its source.\n"
          "\n"
          "If the PDF reader times out, split the file into smaller PDFs and try again.\n"
          "If it stops with an exit code, open the PDF in a viewer, save a new copy\n"
@@ -4662,7 +4665,7 @@ constexpr SectionEntry kSections[] = {
      "settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Document indexing fails",
-     "- Check the reason under the document in the library. If only some pages are damaged, GAIA can still index the readable pages. Check which pages are missing before relying on a summary. If no text can be read, try a fresh copy, remove the password or use text recognition (OCR) on a scan.\n"
+     "- Check the reason under the document in the library. If only some pages are damaged, GAIA can still index the text it can read. Check which pages are missing or only partly read before relying on a summary. If no text can be read, try a fresh copy, remove the password or use text recognition (OCR) on a scan.\n"
          "- Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)\n"
          "- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**\n"
          "- Keep file size under 100MB\n"
