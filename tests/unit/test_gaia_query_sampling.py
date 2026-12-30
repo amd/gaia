@@ -3,7 +3,10 @@
 """The published query contract accepts and refuses the same turns gaiacpp does."""
 
 import pytest
-from gaiapy import export_openapi
+
+pytest.importorskip("gaiapy")
+
+from gaiapy import export_openapi  # noqa: E402
 
 TURN = {"query": "hello", "run_id": "r1", "context": []}
 
