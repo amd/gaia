@@ -1642,11 +1642,17 @@ private:
             const auto digits = static_cast<size_t>(std::count_if(w.begin(), w.end(), digit));
             if (digits == 0) continue;
             if (mostly && here.size() >= 3 && telling > 0) return true;  // "Saved: violet-otter-92."
-            if (plainStem(w)) continue;
             size_t switches = 0;  // between letters and digits: many in a code, one in "python3"
-            for (size_t i = 1; i < w.size(); ++i) {
-                if (digit(w[i]) != digit(w[i - 1])) ++switches;
+            // Two digits can identify A7BX3, but not a name with longer words like wav2vec2.
+            size_t letters = 0;
+            bool shortGroups = true;
+            for (size_t i = 0; i < w.size(); ++i) {
+                if (i && digit(w[i]) != digit(w[i - 1])) ++switches;
+                letters = digit(w[i]) ? 0 : letters + 1;
+                if (letters && (letters > 2 || w[i] < 'a' || w[i] > 'z')) shortGroups = false;
             }
+            if (digits == 2 && w.size() >= 4 && switches >= 2 && shortGroups) return true;
+            if (plainStem(w)) continue;
             if (digits == w.size() && mostly) return true;
             if (onlyValue(here, sentence) || (digits >= 3 && switches >= 2) || (digits >= 2 && telling >= 2)) return true;
         }
@@ -1662,7 +1668,7 @@ private:
             const Stems here = shared(fact, sentence);
             if (fact.plain && n <= 2) {
                 // Common words turn up everywhere; they state the fact only as much of one sentence.
-                if (here.size() == n && (n + 1) * n >= sentence.size()) return true;
+                if ((here.size() == n && (n + 1) * n >= sentence.size()) || givesValue(here, sentence)) return true;
                 continue;
             }
             const Stems two = joined(last, here);

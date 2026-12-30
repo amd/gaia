@@ -2630,6 +2630,30 @@ TEST(ForgottenTurns, StandaloneReferencesAreHiddenButOtherTopicsAreNot) {
     }
 }
 
+TEST(ForgottenTurns, TwoDigitsCanBePartOfAForgottenCodeWithoutHidingSoftwareNames) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.before("a", "user", "Can you text A7BX3 to Bob?");
+        c.before("b", "user", "Please send 7CX3 to the front desk.");
+        c.before("c", "user", "Can you forward AB2CD7EF to the team?");
+        c.before("d", "user", "Can I install x3def4 today?");
+        c.before("e", "user", "How does foo2b3 train?");
+        c.before("f", "user", "Please send 8DX5 to the front desk.");
+        c.forget("My garage code is A7BX3", sensitive);
+        c.forget("My door code is 7CX3", sensitive);
+        c.forget("My reference is AB2CD7EF", sensitive);
+        c.forget("My project uses x3def4", sensitive);
+        c.forget("My project uses foo2b3", sensitive);
+        c.forget("I use 8DX5", sensitive);
+        const auto found = c.all();
+        for (const auto* code : {"A7BX3", "7CX3", "AB2CD7EF", "8DX5"}) {
+            EXPECT_FALSE(has(found, code)) << found;
+            EXPECT_TRUE(c.find(code).empty()) << code;
+        }
+        for (const auto* name : {"x3def4", "foo2b3"}) EXPECT_TRUE(has(found, name)) << found;
+    }
+}
+
 TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
     const std::pair<const char*, const char*> exchanges[] = {
         {"Forget the word marigold.", "Done, it's erased."},

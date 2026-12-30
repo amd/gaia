@@ -800,10 +800,20 @@ def _gives_value(text: set, memory: set) -> bool:
             continue
         if mostly and len(shared) >= 3 and telling:
             return True
-        if _plain_stem(word):
-            continue
         # Between letters and digits: many in a code like B7K2X9, one in "python3".
         switches = sum(a.isdigit() != b.isdigit() for a, b in zip(word, word[1:]))
+        # Two digits can identify A7BX3 or 7CX3, unlike a name with longer words.
+        if (
+            digits == 2
+            and len(word) >= 4
+            and switches >= 2
+            and word.isascii()
+            and word.isalnum()
+            and not re.search(r"[a-z]{3}", word)
+        ):
+            return True
+        if _plain_stem(word):
+            continue
         if digits == len(word) and mostly:
             return True
         # "Saved: ABC123" gives only the value. "Install python311" is a different topic.
