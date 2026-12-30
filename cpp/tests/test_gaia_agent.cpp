@@ -7908,6 +7908,82 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesApplicationChangesFromAnInstructionTo
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleDistinguishesStopControlsAndRequestsToStopEditing) {
+    for (const auto* request : {
+             "Add a stop button to src/a.py.",
+             "Stop my app from crashing in src/a.py.",
+             "Stop our server from hanging in src/a.py.",
+             "Stop the client from timing out in src/a.py.",
+             "Stop the pending request timeout in src/a.py.",
+             "Stop the formatting error in src/a.py.",
+             "Implement the stop command in src/a.py.",
+             "Make the timer stop after 10 seconds in src/a.py.",
+             "Make the timer stop updating after it expires in src/a.py.",
+             "Stop the bug in src/a.py.",
+             "Stop warnings in src/a.py.",
+             "Stop infinite recursion in src/a.py.",
+             "Stop the page reload in src/a.py.",
+             "Stop the parsing error in src/a.py.",
+             "Stop the rendering crash in src/a.py.",
+             "Stop the loading timeout in src/a.py.",
+             "Stop the update loop in src/a.py.",
+             "Stop the server from hanging in src/a.py.",
+             "Stop swallowing exceptions in src/a.py.",
+             "Stop src/a.py from crashing.",
+             "Fix the bug in src/a.py when the database accepts changes.",
+             "Fix the bug in src/a.py when the dialog accepts changes.",
+             "Fix the bug in src/a.py when the editor accepts changes.",
+             "Fix the bug in src/a.py when the server accepts multiple changes.",
+             "Fix the bug in src/a.py after the server accepts changes.",
+             "Stop the UI from freezing in src/a.py.",
+             "Please stop src/a.py from freezing.",
+             "Stop src/a.py from leaking memory."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+
+    for (const auto* request : {
+             "Please stop changing src/a.py.",
+             "Stop our attempts to debug the crash in src/a.py.",
+             "Stop silently correcting timeouts in src/a.py.",
+             "Stop all debugging warnings in src/a.py.",
+             "Stop the removal of warnings in src/a.py.",
+             "Stop your attempts to debug the crash in src/a.py.",
+             "Stop the reformatting of the warnings in src/a.py.",
+             "Stop the renaming of variables in src/a.py.",
+             "Stop all reformatting in src/a.py.",
+             "Stop any further formatting in src/a.py.",
+             "Stop the formatting in src/a.py.",
+             "Stop the removal of comments in src/a.py.",
+             "I want you to stop editing src/a.py.",
+             "Could you stop the rewrite in src/a.py?",
+             "Stop your work in src/a.py.",
+             "Everyone must stop editing src/a.py.",
+             "Stop adding a stop button to src/a.py.",
+             "Stop renaming the stop command in src/a.py.",
+             "Stop quietly fixing the parsing error in src/a.py.",
+             "Stop correcting the bug in src/a.py.",
+             "Stop editing src/a.py from now on.",
+             "Stop work related to the loading timeout in src/a.py.",
+             "Fix the bug in src/a.py after the client accepts the changes.",
+             "Fix the bug in src/a.py when the editor accepts my changes.",
+             "Fix the bug in src/a.py if the editor accepts the proposed changes.",
+             "Fix the bug in src/a.py when the database owner accepts changes.",
+             "Fix the bug in src/a.py after the server accepts our changes.",
+             "Fix the bug in src/a.py only after the server accepts changes.",
+             "Stop the editing in src/a.py.",
+             "Stop updating the timer in src/a.py.",
+             "Stop src/a.py.",
+             "Make the timer stop after I approve changes in src/a.py.",
+             "Stop the changes you are making in src/a.py.",
+             "Stop your edits immediately in src/a.py.",
+             "Stop src/a.py from crashing, but only after I approve.",
+             "Stop src/a.py from being edited.",
+             "Stop src/a.py from being modified.",
+             "Stop src/a.py from changing."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleChecksWhosePermissionIsNeeded) {
     for (const auto* request : {
              "Fix the crash in src/a.py when you grant permission.",

@@ -1435,7 +1435,7 @@ std::string lastClauseBefore(const std::string& text, size_t at) {
 }
 
 // "Don't ever" does; "don't forget to" and "don't just" don't.
-bool forbids(const std::string& clause) {
+bool forbids(const std::string& clause, const std::string& after = {}) {
     static const std::regex no = detail::longTextRegex(
         R"(\b(?:not|never|ever|without|avoid|avoiding|cannot|nor|)"
         R"(dont|instead\s+of|rather\s+than|\w+n't|)"
@@ -1447,19 +1447,48 @@ bool forbids(const std::string& clause) {
     if (std::regex_search(clause, no)) return !std::regex_search(clause, yes);
     if (!std::regex_search(clause, m, stop) || std::regex_search(clause, yes)) return false;
 
-    // "Stop the memory leak in a.py" names a problem at a location.
-    // Keep "stop" as a ban for work on the file, including "stop fixing the leak in a.py".
-    static const std::regex located = detail::longTextRegex(
-        R"(^\s+((?:[\w-]+\s+){0,4})(?:crash(?:es|ing)?|hangs?|freezes?|errors?|failures?|exceptions?|)"
-        R"(leaks?|timeouts?|deadlocks?|loops?|race\s+conditions?|flicker(?:ing)?|duplicate\s+(?:[\w-]+\s+)?requests?)\s+)"
-        R"((?:in|inside|under|within)\b)", std::regex::icase);
-    // Only inspect the modifiers. "Flickering" can itself be the symptom,
-    // but "fixing" in "stop fixing the flickering" is an instruction to stop.
-    static const std::regex work = detail::longTextRegex(
-        R"(\b(?:[\w-]+ing|edits?|changes?|patch(?:es)?|updates?|fix(?:es)?|work|revisions?|modifications?|refactors?|rewrites?)\b)",
+    // A stop button is an object. "Make the timer stop" describes the
+    // program. In "stop adding a stop button" the first stop still wins.
+    static const std::regex object = detail::longTextRegex(
+        R"(\b(?:a|an|the|bus|emergency)\s+$|^\s*(?:please\s+)?make\s+(?:the|a|an)\s+[\w-]+\s+$)",
         std::regex::icase);
+    if (std::regex_search(m.prefix().first, m.prefix().second, object)) return false;
     const auto target = m.suffix().str();
-    return !std::regex_search(target, m, located) || std::regex_search(m[1].first, m[1].second, work);
+    // Only a complete fault description can follow a bare path. Keep
+    // "from being edited" and "from crashing, but only after I approve"
+    // blocked, even though both start with "from" and an -ing word.
+    static const std::regex behavior = detail::longTextRegex(
+        R"(\s+from\s+(?:crashing|freezing|hanging|flickering|timing\s+out|leaking\s+memory)\s*(?:$|[.!?](?:\s|$)))",
+        std::regex::icase);
+    if (target.find_first_not_of(" \t") == std::string::npos) return !matchesAtStart(after, m, behavior);
+
+    // Keep cancellation targets even with extra words, as in "stop all
+    // the changes you are making". A singular modifier in "update loop"
+    // names a problem. The word that follows needs to identify the fault.
+    static const std::regex work = detail::longTextRegex(
+        R"(\b(?:(?:edit|update|patch|change)(?!\s+(?:loops?|errors?|bugs?|warnings?|crash(?:es)?|failures?)\b)|)"
+        R"(edits|changes|patches|updates|fix(?:es)?|work|revisions?|modifications?|refactors?|rewrites?|)"
+        R"(editing|modifying|changing|fixing|updating|writing|refactoring|rewriting|testing)\b)",
+        std::regex::icase);
+    if (std::regex_search(target, work)) return true;
+    // A location alone cannot authorize an edit. "Stop the formatting in
+    // a.py" is a cancellation. "Stop the formatting error in a.py" is not.
+    static const std::regex located = detail::longTextRegex(
+        R"(\b(?:bugs?|warnings?|infinite\s+recursion|crash(?:es|ing)?|hangs?|hanging|freezes?|freezing|)"
+        R"(errors?|failures?|exceptions?|issues?|leaks?|timeouts?|deadlocks?|loops?|cycles?|race\s+conditions?|)"
+        R"(flicker(?:ing)?|reloads?|spinners?|timing\s+out|duplicate\s+(?:[\w-]+\s+)?[\w-]+|)"
+        R"((?:swallowing|dropping|ignoring|printing|refreshing)\s+(?:[\w-]+\s+){0,3}[\w-]+)\s+)"
+        R"((?:in|inside|under|within)\s+(?:(?:the|my|our)\s+)?$)", std::regex::icase);
+    if (!std::regex_search(target, m, located)) return true;
+    // Only short noun modifiers can precede the fault. "Your attempts
+    // to debug the crash" and "the removal of warnings" name work.
+    // A possessive can also identify a program, as in "my app from crashing".
+    static const std::regex modifiers = detail::longTextRegex(
+        R"(\s+(?:my|our)\s+(?:[\w-]+\s+){1,3}from\s+|)"
+        R"(\s+(?:(?:the|a|an)\s+|(?!(?:(?:\w+ly|all|any|further|just|still)\s+){0,4}[\w-]+ing\b)))"
+        R"((?:(?!(?:of|on|by|to|for|your|our|my|the|an?|from)\b))"
+        R"([\w-]+\s+){0,4}(?:from\s+)?)", std::regex::icase);
+    return !std::regex_match(m.prefix().first, m.prefix().second, modifiers);
 }
 
 // "The scripts run nightly" describes; "fix the package" and "I want you to fix it" ask.
@@ -1627,15 +1656,19 @@ bool requiresEditApproval(const std::string& condition, bool fault) {
     // A program accepting an incoming change describes its behavior. A person
     // accepting the work, or a reference to our proposed edit, still gates it.
     static const std::regex acceptsData = detail::longTextRegex(
-        R"((?:if|when)\s+(?:(?:a|an|the)\s+)?(?:(?:local|remote|web|mobile|desktop)\s+)?)"
-        R"((?:app(?:lication)?|form|server|service|(client)|socket|browser|API|endpoint|parser|handler|UI)\s+accepts?\s+)"
-        R"((?:(?:a|an|the|incoming)\s+)?(?:changes?|updates?)(?:\s+(?:without\s+\w+ing|)"
+        R"((?:if|when|(after))\s+(?:(?:a|an|the)\s+)?(?:(?:local|remote|web|mobile|desktop)\s+)?)"
+        R"((?:app(?:lication)?|form|server|service|(client|editor)|socket|browser|API|endpoint|parser|handler|UI|)"
+        R"(database|dialog|(?:text|code)\s+editor)\s+accepts?\s+)"
+        R"((?:(?:a|an|the|incoming|multiple)\s+)?(?:changes?|updates?)(?:\s+(?:without\s+\w+ing|)"
         R"(from\s+(?:(?:a|an|the)\s+)?(?:client|server|service|app|browser|API|socket|network)))?)",
         std::regex::icase);
-    // "Client" may mean the person who commissioned the work. Only treat it
-    // as software when the condition describes how to reproduce a fault.
+    // A client or editor can be a person. Do not infer a fault from
+    // "after the client accepts the changes" or a request to wait.
     std::smatch accepted;
-    if (std::regex_match(condition, accepted, acceptsData) && (!accepted[1].matched || fault)) return false;
+    if (std::regex_match(condition, accepted, acceptsData)) {
+        if (accepted[1].matched) return !fault || accepted[2].matched;
+        if (!accepted[2].matched || fault) return false;
+    }
     if (namesProposedEdit(condition, fault)) return true;
     // "You" can be the person using the app. When reporting a fault,
     // distinguish granting access in the app from receiving permission to edit.
@@ -1827,7 +1860,7 @@ bool grantsChange(const std::string& text, size_t at, const std::string& after, 
     const bool postponed = matchesAtStart(after, m, later);
     if (matchesAtStart(sentence, m, question) || approvalClause(after, command.empty() ? clause : command, postponed) ||
         awaitsApproval(actionWords(sentence))) return false;
-    if (forbids(clause)) return matchesAtStart(after, m, unlessNeeded);
+    if (forbids(clause, after)) return matchesAtStart(after, m, unlessNeeded);
     return !std::regex_search(clause, condition) && !matchesAtStart(clause, m, question) &&
            (!std::regex_search(clause, someoneElse) || std::regex_search(clause, toGaia));
 }
@@ -2108,6 +2141,13 @@ std::string implementationClause(std::string clause) {
                      static_cast<size_t>(m.length(1)));
         action = actionWords(clause);
     }
+    // In "make the timer stop after 10 seconds", the delay belongs
+    // to the timer. Do not remove a condition such as "after I approve".
+    static const std::regex duration = detail::longTextRegex(
+        R"((make\s+(?:the|a|an)\s+[\w-]+\s+stop(?:\s+[\w-]+ing)?)\s+after\s+)"
+        R"((?:\d+\s+(?:milliseconds?|seconds?|minutes?|hours?)|it\s+expires)\s+(in\s+(?:the\s+)?))",
+        std::regex::icase);
+    if (std::regex_match(action, m, duration)) return m.str(1) + " " + m.str(2);
     // The failure in "fix the crash when the input is empty in a.py"
     // is part of the request. A leading condition still gates the edit.
     static const std::regex failureState = detail::longTextRegex(
@@ -2552,7 +2592,7 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         std::smatch match;
         if (matchesAtStart(after, match, leftAlone())) continue;
         auto lead = implementationClause(lastClauseBefore(text, group.begin));
-        if (forbids(lead) || !grantsChange(text, group.begin, after, lead)) continue;
+        if (forbids(lead, after) || !grantsChange(text, group.begin, after, lead)) continue;
         // "Use b.py as a reference to improve a.py" starts a new action after the input.
         std::smatch action;
         if (std::regex_search(lead, action, nextAction) && !pathsNamedIn(action.prefix().str()).empty()) {
