@@ -107,18 +107,19 @@ describe('SpendingLimit', () => {
         expect(await screen.findByText(/Plus 3 turns on models with an unknown price/)).toBeInTheDocument();
     });
 
-    it('never counts a turn both in the priced total and in a "Plus" line', async () => {
+    it('counts complete, partially reported and unpriced turns separately', async () => {
         mockedApi.getSpending.mockResolvedValue({ ...REPORT, turns: 37, unpriced_turns: 4, unreported_turns: 5 });
         render(<SpendingLimit />);
         expect(await screen.findByText(/28 cloud chat turns, at list price/)).toBeInTheDocument();
         expect(screen.getByText(/Plus 4 turns on models with an unknown price/)).toBeInTheDocument();
-        expect(screen.getByText(/Plus 5 turns whose usage wasn’t reported/)).toBeInTheDocument();
+        expect(screen.getByText(/lacks full token counts for 5 turns/)).toBeInTheDocument();
+        expect(screen.getByText('≥ $1.25')).toBeInTheDocument();
     });
 
     it('counts stopped turns with no reported usage apart, not as an unknown price (#6541)', async () => {
         mockedApi.getSpending.mockResolvedValue({ ...REPORT, unreported_turns: 1 });
         render(<SpendingLimit />);
-        expect(await screen.findByText(/Plus 1 turn whose usage wasn’t reported, such as a stopped answer/)).toBeInTheDocument();
+        expect(await screen.findByText(/lacks full token counts for 1 turn/)).toBeInTheDocument();
         expect(screen.queryByText(/on models with an unknown price/)).not.toBeInTheDocument();
     });
 

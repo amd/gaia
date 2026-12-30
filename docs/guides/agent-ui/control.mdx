@@ -282,9 +282,9 @@ you set a monthly limit; once it is reached, goals wait instead of running. GAIA
 when you're close, and once you reach it, it stops before sending a chat to the
 cloud and tells you how to go on: raise the limit, allow more for this month,
 or use a model on this PC. The total is an estimate at list price, with cached
-input at its cached rate; it leaves out turns stopped before any reply, and
-turns that fail before any reply with no usage reported (an answer stopped
-partway still counts, since the provider may bill it), so your provider's bill
+input at its cached rate. Even if an answer fails, calls with complete usage
+counts still count toward the limit. Missing counts make the total a minimum.
+A request that never reached the model adds nothing. Your provider's bill
 is the final word. From a phone over mobile access you can only lower the
 limit; raising or removing it, and allowing more for the month, happen on the
 PC running GAIA.
@@ -302,7 +302,8 @@ already part of the input count and is priced at the model's cache rate.
 
 **Context** shows the initial prompt size and the space used by the latest
 prompt and its reply. That number can fall when GAIA shortens the history.
-The cost still covers all the calls made so far.
+The cost keeps growing with the calls GAIA can price. The model can also
+charge for work missing from its reports, including calls to shorten history.
 
 Once the reply ends, the composer returns to the chat total and what all
 your chats have cost today, such as "$0.04 · today $0.31".
@@ -311,12 +312,11 @@ and limit. The chat's amount adds up the cost each answer's details show, priced
 the same way as the monthly total. "Today"
 is your own calendar day and counts every cloud turn billed in it, as the
 monthly total does, including answers you later edited, retried or deleted;
-its count of chats covers only the chats you still have. A stopped answer
-sends no token count, so its cost is unknown: it shows "Not reported", the
-total it belongs to reads as a floor, such as "≥ $0.04", and the breakdown says
-how many were left out, since the provider may still bill them. A message that
-failed before any reply came is not one of these and is not counted, here or
-in the month's total. On a model on
+its count of chats covers only the chats you still have. A finished or
+interrupted reply can lack usage for some calls. GAIA shows a minimum
+such as "≥ $0.04" for the calls it could price and flags the gap in the
+chat, daily and monthly totals. With no usable counts for a reply, it shows
+"Not reported". The provider may still bill you. On a model on
 this PC, or a cloud model with no known price, nothing is shown.
 
 </Accordion>

@@ -9,7 +9,7 @@ import { useModelStore, selectChipModel } from '../stores/modelStore';
 import { dateLocale, useT } from '../i18n/useT';
 import { log } from '../utils/logger';
 import type { ChatSpending, ContextUsage } from '../types';
-import { formatTokens } from '../utils/format';
+import { formatTokens, minimumUsd } from '../utils/format';
 import './ContextMeter.css';
 import './SpendMeter.css';
 
@@ -89,9 +89,9 @@ export function SpendMeter({ sessionId, busy, live }: SpendMeterProps) {
     const chat = spend?.chat;
     const today = spend?.today;
     const digits = usdDigits(chat?.usd ?? 0, today?.usd ?? 0);
-    // A stopped answer sends no token count, so a total missing one is a floor.
+    // A completed answer can also contain a call whose usage never arrived.
     const floor = (s: { usd: number; unpriced_answers: number }) =>
-        `${s.unpriced_answers > 0 ? '≥ ' : ''}${formatUsd(s.usd, digits)}`;
+        s.unpriced_answers > 0 ? minimumUsd(s.usd, digits) : formatUsd(s.usd, digits);
     const excluded = chat && today && chat.unpriced_answers + today.unpriced_answers > 0;
     const savedLabel = chat && today ? t('spend.aria', { chat: floor(chat), today: floor(today) }) : undefined;
     const answers = chat ? [...chat.items].reverse() : [];
@@ -151,8 +151,8 @@ export function SpendMeter({ sessionId, busy, live }: SpendMeterProps) {
                                         <div key={a.message_id} className="context-meter-row">
                                             <dt><bdi dir="ltr">{at(a.created_at)}</bdi></dt>
                                             <dd>
-                                                {a.kind === 'estimate' && a.usd != null
-                                                    ? <bdi dir="ltr">{formatUsd(a.usd)}</bdi>
+                                                {(a.kind === 'estimate' || a.kind === 'partial') && a.usd != null
+                                                    ? <bdi dir="ltr">{a.kind === 'partial' ? minimumUsd(a.usd) : formatUsd(a.usd)}</bdi>
                                                     : <span className="spend-meter-unknown">{t(a.kind === 'unreported' ? 'ctx.costUnreported' : 'ctx.unknown')}</span>}
                                             </dd>
                                         </div>

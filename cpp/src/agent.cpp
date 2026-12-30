@@ -1665,7 +1665,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         UsageStats reported;
         if (const auto* stopped = dynamic_cast<const StoppedChatStream*>(&error)) reported = stopped->usage;
         if (const auto* broken = dynamic_cast<const IncompleteChatStream*>(&error)) reported = broken->usage;
-        reported.incomplete = true;
+        reported.markIncomplete();
         discardedUsage_ += reported;
         const auto spent = chargedTokens(reported);
         if (spent > 0) {
@@ -2535,7 +2535,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         const auto spent = chargedTokens(usage);
         budget_.addTokens(spent);
         if (paidBy_) paidBy_->addTokens(spent);
-        if (usage.promptTokens <= 0) discardedUsage_.estimated = true;
+        if (usage.promptTokens <= 0) discardedUsage_.markIncomplete();
         discardedUsage_ += usage;
     };
     bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
@@ -6873,7 +6873,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // turn.
             if (const auto* flood = dynamic_cast<const ToolCallFlood*>(&e)) {
                 // The stream was cut before its final usage event.
-                totalUsage.estimated = true;
+                totalUsage.markIncomplete();
                 if (++malformedStreak > 2) {
                     finalAnswer = "Unable to complete task: three replies in a row each began more than " +
                                   std::to_string(flood->limit) +
@@ -6980,7 +6980,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         totalUsage += llmResult.usage;
         // A missing provider count makes the running price incomplete even
         // if a later call supplies an accurate measurement of its own window.
-        if (llmResult.usage.promptTokens <= 0) totalUsage.estimated = true;
+        if (llmResult.usage.promptTokens <= 0) totalUsage.markIncomplete();
         totalUsage += std::exchange(discardedUsage_, {});
         if (evictor) measuredBytes = historyBytes(messages) + promptBytes(turnSystemPrompt);
         reportContext(llmResult.usage, totalUsage, messages, turnSystemPrompt, cfg);
@@ -7736,7 +7736,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, fileReads, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
-                if (closingResult.usage.promptTokens <= 0) totalUsage.estimated = true;
+                if (closingResult.usage.promptTokens <= 0) totalUsage.markIncomplete();
                 totalUsage += std::exchange(discardedUsage_, {});
                 reportContext(closingResult.usage, totalUsage, messages, closingPrompt, cfg);
                 logLlmCall(stepsTaken, closingStarted, closingResult,
@@ -8127,7 +8127,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                            {"tool_calls", std::move(toolCallLog)}};
     totalUsage += std::exchange(discardedUsage_, {});
     totalUsage += sideUsage();
-    if (totalUsage.totalTokens > 0) {
+    if (totalUsage.totalTokens > 0 || totalUsage.estimated || totalUsage.incomplete) {
         result["usage"] = totalUsage.toJson();
     }
     // Any other ending (cancelled, error, a stop) never answered the events this turn took.

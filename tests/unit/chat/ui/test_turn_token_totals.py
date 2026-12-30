@@ -363,9 +363,18 @@ class TestTurnInferenceStats:
         merged = _turn_inference_stats(None, {"input_tokens": 500})
         assert merged is None
 
-    def test_zero_or_non_int_counts_are_ignored(self):
-        assert _turn_inference_stats(None, {"tokens": 0, "input_tokens": 9}) is None
+    def test_zero_and_invalid_counts_without_billable_usage_are_ignored(self):
+        assert _turn_inference_stats(None, {"tokens": 0, "input_tokens": 0}) is None
+        assert _turn_inference_stats(None, {"tokens": False, "input_tokens": 9}) is None
         assert _turn_inference_stats(None, {"tokens": "12"}) is None
+
+    def test_an_explicit_zero_can_still_have_paid_input(self):
+        last = {"cached_tokens": 5, "reported": {"input_tokens": 1}, "estimated": True}
+        totals = {"input_tokens": 9, "output_tokens": 0}
+        event = {"tokens": 0, "input_tokens": 9}
+        assert _turn_inference_stats(last, event) == totals
+        assert _turn_inference_stats(last, None, totals) == totals
+        assert _turn_inference_stats(last, {"input_tokens": 9}) is None
 
     def test_totals_without_backend_stats(self):
         merged = _turn_inference_stats(None, {"tokens": 10, "input_tokens": 90})

@@ -228,6 +228,16 @@ def test_chat_totals_count_unpriced_turns_apart():
     assert turn_insights.chat_totals([])["wall_seconds"] is None
 
 
+def test_chat_totals_keep_a_partial_turns_charge_and_mark_the_total_incomplete():
+    turn = {
+        "time": {"wall_seconds": 4.0, "model_seconds": None, "gaia_seconds": None},
+        "cost": {"kind": "partial", "usd": 0.00959},
+    }
+    totals = turn_insights.chat_totals([turn])
+    assert totals["usd"] == 0.00959
+    assert totals["unpriced_turns"] == 1
+
+
 def test_turn_token_totals_that_overflow_are_not_measured(caplog):
     result = {
         "timing_summary": {"llm_seconds": 1.0, "tool_seconds": 0.0},

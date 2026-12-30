@@ -619,6 +619,14 @@ def _cost(
     # Lazy: the rate card lives with the benchmark's metering code.
     from gaia.eval.bench.metering import price, rate_card
 
+    if usage.get("estimated"):
+        from gaia.ui.spending import minimum_cost
+
+        usd = minimum_cost(location.model, dict(usage))
+        if usd is None:
+            return {"kind": "unreported" if rate_card(location.model) else "unknown"}
+        return {"kind": "partial", "usd": round(usd, 6)}
+
     input_tokens = usage.get("input_tokens")
     output_tokens = usage.get("tokens")
     if not isinstance(input_tokens, int) or not isinstance(output_tokens, int):

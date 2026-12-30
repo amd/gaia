@@ -6132,6 +6132,8 @@ TEST(AgentContextReport, ADeadlineMidStreamKeepsCountsButWithholdsThePrice) {
         EXPECT_TRUE(usage.value("estimated", false)) << usage;
         EXPECT_EQ(usage.at("prompt_tokens"), partial ? 370 : 250);
         EXPECT_EQ(usage.at("completion_tokens"), partial ? 19 : 16);
+        EXPECT_EQ(usage.at("reported").at("input_tokens"), partial ? 370 : 250);
+        EXPECT_EQ(usage.at("reported").at("output_tokens"), partial ? 19 : 16);
     }
 }
 
@@ -6156,6 +6158,8 @@ TEST(AgentContextReport, ARunBudgetTimeoutRetainsTheLastCountsFromAStalledStream
     EXPECT_TRUE(usage.value("estimated", false)) << usage;
     EXPECT_EQ(usage.at("prompt_tokens"), 220);
     EXPECT_EQ(usage.at("completion_tokens"), 10);
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 220);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 10);
 }
 
 TEST(AgentContextReport, ADeadlineBetweenCallsPreservesThePrice) {

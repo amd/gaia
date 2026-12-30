@@ -2708,8 +2708,8 @@ export const enMessages = {
     'spend.todayChats.other': 'Today, across {n} chats',
     'spend.perAnswer': 'Each answer in this chat',
     'spend.note': 'At the provider\'s list price.',
-    'spend.titleExcluded': 'At least this much: a stopped answer isn\'t counted, since its cost is unknown',
-    'spend.excluded': 'Not counted: {chat} stopped answer(s) here, {today} today. A stopped answer sends no token count, so its cost is unknown, but the provider may still bill it. The totals are a floor.',
+    'spend.titleExcluded': 'Some costs are missing. These totals are minimums.',
+    'spend.excluded': 'GAIA lacks complete costs for {chat} answer(s) here and {today} today. The totals include all known charges. The provider may bill more.',
     'spend.month': 'This month\'s total and limit',
 
     // Settings
@@ -4781,8 +4781,8 @@ export const enMessages = {
     'settings.spend.turns.other': '{n} cloud chat turns, at list price',
     'settings.spend.unpriced.one': 'Plus {n} turn on models with an unknown price, not included above.',
     'settings.spend.unpriced.other': 'Plus {n} turns on models with an unknown price, not included above.',
-    'settings.spend.unreported.one': 'Plus {n} turn whose usage wasn’t reported, such as a stopped answer, not included above.',
-    'settings.spend.unreported.other': 'Plus {n} turns whose usage wasn’t reported, such as stopped answers, not included above.',
+    'settings.spend.unreported.one': 'GAIA lacks full token counts for {n} turn. The total includes its known charges.',
+    'settings.spend.unreported.other': 'GAIA lacks full token counts for {n} turns. The total includes their known charges.',
     'settings.spend.near': 'Close to your limit. GAIA stops before a cloud chat once it’s reached.',
     'settings.spend.reached': 'You’ve reached your limit, so cloud chats are stopped until next month. Models on this PC still work.',
     'settings.spend.allow': 'Allow more this month',

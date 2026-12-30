@@ -584,9 +584,12 @@ describe('model stats', () => {
         expect(stats.local).toBe(false);
         expect(stats.reading).toBeNull();
         expect(stats.chatUsd).toBeCloseTo(0.0165, 6);
+        const partial = modelStats([turn(1, cloud(0.25)), turn(2, cloud(0.0123, 'partial'))])!;
+        expect(partial.chatUsd).toBeCloseTo(0.2623, 6);
+        expect(buildModelTiles(tEn, partial)[0].value).toBe('≥ $0.26');
         const tiles = buildModelTiles(tEn, stats);
         expect(tiles.map((t) => t.kind)).toEqual(['cost', 'speed', 'first']);
-        expect(tiles[0].value).toBe('≥ $0.02');
+        expect(tiles[0].value).toBe('≥ $0.01');
         expect(tiles[0].tip).toContain('Some answers have no known price or usage, so the total is at least this.');
     });
 

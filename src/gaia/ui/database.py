@@ -408,7 +408,8 @@ CREATE TABLE IF NOT EXISTS cloud_spend (
     provider      TEXT NOT NULL,
     input_tokens  INTEGER,
     output_tokens INTEGER,
-    usd           REAL
+    usd           REAL,
+    partial       INTEGER NOT NULL DEFAULT 0
 );
 
 -- One row per measured answer, for the Usage panel. Keyed by the answer, and
@@ -749,6 +750,7 @@ class ChatDatabase:
     def _migrate(self):
         """Apply incremental schema migrations for existing databases."""
         self._ensure_settings_table()
+        self._add_column("cloud_spend", "partial", "INTEGER NOT NULL DEFAULT 0")
         self._add_column("messages", "model_messages", "TEXT")
         self._add_column("messages", "agent_steps", "TEXT")
         self._add_column("messages", "inference_stats", "TEXT")
@@ -2964,13 +2966,23 @@ class ChatDatabase:
         input_tokens: Optional[int],
         output_tokens: Optional[int],
         usd: Optional[float],
+        *,
+        partial: bool = False,
     ) -> None:
-        """Record one cloud chat turn; *usd* None when its price is unknown."""
+        """A partial price is the minimum known cost of this one cloud turn."""
         with self._transaction():
             self._conn.execute(
                 "INSERT INTO cloud_spend (month, model, provider, input_tokens, "
-                "output_tokens, usd) VALUES (?, ?, ?, ?, ?, ?)",
-                (month, model, provider, input_tokens, output_tokens, usd),
+                "output_tokens, usd, partial) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    month,
+                    model,
+                    provider,
+                    input_tokens,
+                    output_tokens,
+                    usd,
+                    int(partial),
+                ),
             )
 
     def cloud_answer_providers(self) -> List[str]:
@@ -2987,7 +2999,7 @@ class ChatDatabase:
         bound = since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:
             rows = self._conn.execute(
-                "SELECT model, provider, input_tokens, output_tokens, usd "
+                "SELECT model, provider, input_tokens, output_tokens, usd, partial "
                 "FROM cloud_spend WHERE created_at >= ? ORDER BY id",
                 (bound,),
             ).fetchall()
@@ -2997,7 +3009,7 @@ class ChatDatabase:
         """Every cloud turn recorded in *month* (``YYYY-MM``)."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT model, provider, input_tokens, output_tokens, usd "
+                "SELECT model, provider, input_tokens, output_tokens, usd, partial "
                 "FROM cloud_spend WHERE month = ? ORDER BY id",
                 (month,),
             ).fetchall()

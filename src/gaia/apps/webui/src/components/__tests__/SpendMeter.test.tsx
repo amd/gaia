@@ -160,11 +160,22 @@ describe('SpendMeter', () => {
         }));
         render(<SpendMeter sessionId="s1" busy={false} />);
         const chip = await screen.findByRole('button', { name: /≥ \$0\.04 in this chat, ≥ \$0\.31 today/ });
-        expect(chip.title).toMatch(/stopped answer isn't counted/);
+        expect(chip.title).toMatch(/totals are minimums/);
         fireEvent.click(chip);
         const panel = await screen.findByRole('dialog', { name: 'Cloud spending' });
         expect(within(panel).getByRole('note').textContent)
-            .toMatch(/Not counted: 1 stopped answer\(s\) here, 2 today\..*may still bill it/);
+            .toMatch(/complete costs for 1 answer\(s\) here and 2 today.*provider may bill more/);
+    });
+
+    it('shows the minimum cost for an individual partial answer', async () => {
+        const bill = spending();
+        bill.chat.items[2] = { ...bill.chat.items[2], kind: 'partial', usd: 0.012 };
+        bill.chat.usd += 0.012;
+        mockedApi.getChatSpending.mockResolvedValue(bill);
+        render(<SpendMeter sessionId="s1" busy={false} />);
+        fireEvent.click(await screen.findByRole('button', { name: /≥ \$0\.05 in this chat/ }));
+        const panel = await screen.findByRole('dialog', { name: 'Cloud spending' });
+        expect(within(panel).getByText('≥ $0.01')).toBeInTheDocument();
     });
 
     it('opens Settings for the monthly total and limit', async () => {

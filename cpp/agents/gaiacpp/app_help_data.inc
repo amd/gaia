@@ -2670,9 +2670,9 @@ constexpr SectionEntry kSections[] = {
          "when you're close, and once you reach it, it stops before sending a chat to the\n"
          "cloud and tells you how to go on: raise the limit, allow more for this month,\n"
          "or use a model on this PC. The total is an estimate at list price, with cached\n"
-         "input at its cached rate; it leaves out turns stopped before any reply, and\n"
-         "turns that fail before any reply with no usage reported (an answer stopped\n"
-         "partway still counts, since the provider may bill it), so your provider's bill\n"
+         "input at its cached rate. Even if an answer fails, calls with complete usage\n"
+         "counts still count toward the limit. Missing counts make the total a minimum.\n"
+         "A request that never reached the model adds nothing. Your provider's bill\n"
          "is the final word. From a phone over mobile access you can only lower the\n"
          "limit; raising or removing it, and allowing more for the month, happen on the\n"
          "PC running GAIA.",
@@ -2689,7 +2689,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "**Context** shows the initial prompt size and the space used by the latest\n"
          "prompt and its reply. That number can fall when GAIA shortens the history.\n"
-         "The cost still covers all the calls made so far.",
+         "The cost keeps growing with the calls GAIA can price. The model can also\n"
+         "charge for work missing from its reports, including calls to shorten history.",
      "",
      ""},
     {"agent_ui",
@@ -2701,12 +2702,11 @@ constexpr SectionEntry kSections[] = {
          "the same way as the monthly total. \"Today\"\n"
          "is your own calendar day and counts every cloud turn billed in it, as the\n"
          "monthly total does, including answers you later edited, retried or deleted;\n"
-         "its count of chats covers only the chats you still have. A stopped answer\n"
-         "sends no token count, so its cost is unknown: it shows \"Not reported\", the\n"
-         "total it belongs to reads as a floor, such as \"\342\211\245 $0.04\", and the breakdown says\n"
-         "how many were left out, since the provider may still bill them. A message that\n"
-         "failed before any reply came is not one of these and is not counted, here or\n"
-         "in the month's total. On a model on\n"
+         "its count of chats covers only the chats you still have. A finished or\n"
+         "interrupted reply can lack usage for some calls. GAIA shows a minimum\n"
+         "such as \"\342\211\245 $0.04\" for the calls it could price and flags the gap in the\n"
+         "chat, daily and monthly totals. With no usable counts for a reply, it shows\n"
+         "\"Not reported\". The provider may still bill you. On a model on\n"
          "this PC, or a cloud model with no known price, nothing is shown.",
      "",
      ""},

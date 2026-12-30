@@ -758,7 +758,7 @@ def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_
     "measured_part",
     [{}, {"tokens": 10, "input_tokens": 1000, "cached_tokens": 120}],
 )
-def test_a_partially_counted_turn_keeps_steps_without_saving_a_partial_price(
+def test_an_estimate_never_treats_outer_counts_as_reported(
     measured_part,
 ):
     h = SSEOutputHandler()
@@ -772,7 +772,34 @@ def test_a_partially_counted_turn_keeps_steps_without_saving_a_partial_price(
         GAIA_PROFILE,
     )
     [answer] = _events(h)
-    assert helpers._turn_inference_stats(None, answer) == {"steps": 2}
+    assert helpers._turn_inference_stats(None, answer) == {
+        "steps": 2,
+        "estimated": True,
+    }
+
+
+@pytest.mark.parametrize("cached", [0, 120, -1, True, 1001, "0"])
+def test_only_valid_reported_counts_pass_through_an_incomplete_turn(cached):
+    reported = {"input_tokens": 1000, "output_tokens": 0, "cached_tokens": cached}
+    h = SSEOutputHandler()
+    relay._dispatch_one(
+        h,
+        {
+            "type": "final",
+            "answer": "Done.",
+            "usage": {"estimated": True, "reported": reported, "input_tokens": 9999},
+        },
+        GAIA_PROFILE,
+    )
+    [answer] = _events(h)
+    stats = helpers._turn_inference_stats(
+        None, answer, {"input_tokens": 10000, "output_tokens": 100}
+    )
+    valid = type(cached) is int and 0 <= cached <= 1000
+    assert stats == (
+        {"estimated": True, "reported": reported} if valid else {"estimated": True}
+    )
+    assert helpers._usage_from_stats(stats)["reported"] == (reported if valid else {})
 
 
 def test_a_live_report_from_gaiacpp_carries_the_panels_rows():

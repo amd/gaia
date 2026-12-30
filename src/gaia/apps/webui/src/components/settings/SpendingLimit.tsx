@@ -7,6 +7,7 @@ import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
 import { readLimitDraft } from '../../utils/spendingLimit.core';
 import { formatTotal } from './cloudPrice';
+import { minimumUsd } from '../../utils/format';
 import type { SpendingReport } from '../../types';
 
 /** This month's cloud spending at list price, and an optional monthly limit. */
@@ -49,7 +50,9 @@ export function SpendingLimit() {
         <section className="settings-field spending" aria-label={t('settings.spend.aria')}>
             <span className="settings-label">{t('settings.spend.title')}</span>
             <p className="spending-total">
-                <bdi dir="ltr"><strong>{formatTotal(report.total_usd)}</strong></bdi>
+                <bdi dir="ltr"><strong>{report.unreported_turns || report.unpriced_turns
+                    ? minimumUsd(report.total_usd)
+                    : formatTotal(report.total_usd)}</strong></bdi>
                 {limit != null && <> {t('settings.spend.ofLimit', { limit: formatTotal(limit) })}</>}
                 <span className="settings-hint"> · {t.plural('settings.spend.turns', report.turns - report.unpriced_turns - report.unreported_turns)}</span>
             </p>

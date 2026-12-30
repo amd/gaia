@@ -809,6 +809,28 @@ TEST(JsonEventStdio, ToolCallResultPreviewAndFinalFollowTheContract) {
                              {"tools_used", 1}}}}));
 }
 
+TEST(JsonEventStdio, APartialTurnOnlyReportsMeasuredUsageEvenWhenStopped) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json reported = {{"input_tokens", 150}, {"cached_tokens", 20}, {"output_tokens", 0}};
+    const json partial = {{"prompt_tokens", 1200}, {"completion_tokens", 290}, {"estimated", true}};
+    for (const std::string status : {"success", "cancelled"}) {
+        json counts = partial;
+        counts["reported"] = reported;
+        h.emitRunResult({{"status", status}, {"result", "ok"}, {"usage", counts}});
+    }
+    h.emitRunResult({{"status", "success"}, {"result", "ok"}, {"usage", partial}});
+    expectStdioContract(sink.lines());
+    const auto events = sink.events();
+    ASSERT_EQ(events.size(), 3u);
+    for (size_t i = 0; i < 2; ++i) {
+        EXPECT_EQ(events[i].at("usage"), (json{{"estimated", true}, {"input_tokens", 150},
+                                               {"cached_tokens", 20}, {"tokens", 0}, {"reported", reported}}));
+    }
+    EXPECT_EQ(events.back().at("usage"), (json{{"estimated", true}}));
+}
+
 TEST(JsonEventStdio, AKeyedWarningCarriesItsLevelKeyAndParams) {
     LineSink sink;
     std::ostream out(&sink);

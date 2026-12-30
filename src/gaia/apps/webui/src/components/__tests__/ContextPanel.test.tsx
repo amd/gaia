@@ -287,6 +287,16 @@ describe('ContextPanel', () => {
         expect(panel()).not.toHaveTextContent('On this PC');
     });
 
+    it('keeps a partial charge as a minimum for the whole chat', async () => {
+        const result = perf([{ ...TURN, cost: { kind: 'partial', usd: 0.00959 } }]);
+        result.totals = { ...result.totals, usd: 0.00959, unpriced_turns: 1 };
+        mockedApi.getChatPerformance.mockResolvedValue(result);
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Cost').nextSibling).toHaveTextContent('≥ $0.0095');
+    });
+
     it('shows an overflowed chat cost and tool-call count as unknown, without crashing', async () => {
         const overflowed = perf();
         overflowed.totals = { ...overflowed.totals, usd: null, tool_calls: null, unpriced_turns: 1 };

@@ -45,6 +45,12 @@ UsageStats helperUsage(const json& result) {
         usage.totalTokens = it->value("total_tokens", 0);
         usage.cachedTokens = it->value("cached_tokens", 0);
         usage.estimated = it->value("estimated", false);
+        const auto known = it->find("reported");
+        if (usage.estimated && known != it->end() && known->is_object()) {
+            usage.measuredPart = UsageStats::Reported{known->value("input_tokens", 0),
+                                                       known->value("output_tokens", 0),
+                                                       known->value("cached_tokens", 0)};
+        }
     }
     if (usage.promptTokens <= 0) usage.estimated = true;
     return usage;

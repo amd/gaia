@@ -6,7 +6,7 @@ import { SlidersHorizontal, X } from 'lucide-react';
 import { useResourceUsage } from '../hooks/useResourceUsage';
 import * as api from '../services/api';
 import { knownSpeedReason } from '../utils/liveStatus';
-import { formatUsd } from '../utils/format';
+import { formatUsd, minimumUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import { useT, type Translate } from '../i18n/useT';
 import { displayModelName } from '../stores/modelStore';
@@ -104,7 +104,7 @@ export function modelStats(turns: readonly TurnPerformance[]): ModelStats | null
     const cloud = turns.filter((p) => p.cost.kind !== 'local');
     let running = 0;
     const costHistory = cloud.map((p) => (running += p.cost.usd ?? 0)).slice(-ANSWER_SLOTS);
-    const priced = cloud.filter((p) => p.cost.kind === 'estimate' && p.cost.usd != null);
+    const priced = cloud.filter((p) => (p.cost.kind === 'estimate' || p.cost.kind === 'partial') && p.cost.usd != null);
     const tokensIn = perf.tokens_in;
     // The last answer's, or an earlier one's by the same model when it couldn't be timed.
     const newest = same.filter((p) => p.model === perf.model).reverse();
@@ -124,7 +124,7 @@ export function modelStats(turns: readonly TurnPerformance[]): ModelStats | null
         reusedPercent: tokensIn && perf.tokens_cached != null ? Math.round((perf.tokens_cached / tokensIn) * 100) : null,
         chatUsd: priced.length ? priced.reduce((sum, p) => sum + (p.cost.usd ?? 0), 0) : null,
         // A cloud answer whose price or usage is unknown makes the total a floor.
-        costFloor: cloud.some((p) => p.cost.kind === 'unknown' || p.cost.kind === 'unreported'),
+        costFloor: cloud.some((p) => p.cost.kind === 'unknown' || p.cost.kind === 'unreported' || p.cost.kind === 'partial'),
         split: perf.time ?? null,
         loadSeconds: loads > 0 ? loads : null,
         history: {
@@ -210,7 +210,7 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null, live: nu
             kind: 'cost',
             tone,
             label: t('resources.cost'),
-            value: `${stats.costFloor ? '≥ ' : ''}${formatUsd(stats.chatUsd)}`,
+            value: stats.costFloor ? minimumUsd(stats.chatUsd) : formatUsd(stats.chatUsd),
             tip: [t('resources.tip.cost', { model }), ...(stats.costFloor ? [t('resources.tip.costFloor')] : [])],
             history: stats.history.cost,
             max: Math.max(...stats.history.cost, 0.0001) * 1.15,

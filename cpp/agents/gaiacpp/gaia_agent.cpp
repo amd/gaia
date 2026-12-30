@@ -32,6 +32,7 @@
 #include <gaia/json_utils.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
+#include <gaia/sse_parser.h>
 #include <gaia/planted_instructions.h>
 #include <gaia/process.h>
 #include <gaia/secrets.h>
@@ -13108,6 +13109,10 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         try {
             rawResp = callWorkerLlm(cfg, req, timeoutSec);
         } catch (const std::exception& e) {
+            {
+                std::lock_guard<std::mutex> lock(helperMu_);
+                helperTotals_.usage.markIncomplete();
+            }
             return {
                 {"status", "error"},
                 {"done", false},
@@ -13121,27 +13126,21 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         }
 
         json resp = json::parse(rawResp, nullptr, false);
+        // A worker can return useful content without reporting the cost.
+        // Preserve priced calls on both sides of that gap.
+        detail::ReplyUsage counts;
+        if (const auto it = resp.find("usage"); it != resp.end()) counts.observe(*it);
+        const auto stepUsage = counts.counts();
+        stepPromptTokens = stepUsage.promptTokens;
+        stepCompletionTokens = stepUsage.completionTokens;
+        {
+            std::lock_guard<std::mutex> lock(helperMu_);
+            helperTotals_.usage += stepUsage;
+        }
         if (!resp.is_object()) {
             lastFeedback = "Malformed LLM response.";
             if (++parseFailures >= 2) break;
             continue;
-        }
-
-        // Account worker LLM usage into sideUsage().
-        if (resp.contains("usage") && resp["usage"].is_object()) {
-            const json& u = resp["usage"];
-            UsageStats stepUsage;
-            stepUsage.promptTokens = u.value("prompt_tokens", 0);
-            stepUsage.completionTokens = u.value("completion_tokens", 0);
-            stepPromptTokens = stepUsage.promptTokens;
-            stepCompletionTokens = stepUsage.completionTokens;
-            stepUsage.totalTokens = u.value("total_tokens", stepUsage.promptTokens + stepUsage.completionTokens);
-            if (u.contains("prompt_tokens_details") && u["prompt_tokens_details"].is_object()) {
-                stepUsage.cachedTokens = u["prompt_tokens_details"].value("cached_tokens", 0);
-            }
-            stepUsage.peakContextTokens = stepUsage.promptTokens + stepUsage.completionTokens;
-            std::lock_guard<std::mutex> lock(helperMu_);
-            helperTotals_.usage += stepUsage;
         }
 
         std::string content;

@@ -148,7 +148,7 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
 struct GAIA_API StoppedChatStream : HttpCancelledError {
     StoppedChatStream(const std::string& url, UsageStats reported)
         : HttpCancelledError("Stream stopped: the request was cancelled.", url), usage(reported) {
-        usage.incomplete = true;
+        usage.markIncomplete();
     }
     UsageStats usage;
 };

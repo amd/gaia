@@ -1097,6 +1097,12 @@ def _dispatch_one(
             # A measured correction may follow a reply with unknown usage.
             # Keep the steps without pricing that subset as the whole turn.
             if usage.get("estimated"):
+                from gaia.ui.spending import reported_counts
+
+                out["estimated"] = True
+                known = reported_counts(usage)
+                if known:
+                    out["reported"] = known
                 usage = {
                     k: v
                     for k, v in usage.items()

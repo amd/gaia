@@ -12,6 +12,7 @@ import { log } from '../utils/logger';
 import type { ChatPerformance, ContextUsage, TurnPerformance } from '../types';
 import { ref } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
+import { minimumUsd } from '../utils/format';
 import { formatWindow } from './modelMeta';
 import { exact, hitRate, latestTurn, MIN_TOKENS_TO_RATE, pct, pctLabel, placement, secondsShort, tokensShort } from '../utils/contextPanel.core';
 import './ContextPanel.css';
@@ -164,6 +165,7 @@ function Cost({ cost }: { cost: TurnPerformance['cost'] }) {
     if (cost.kind === 'local') return <span title={t('ctx.costLocalTitle')}>{t('ctx.costLocal')}</span>;
     if (cost.kind === 'no_reply') return <span>{t('rail.costNoReply')}</span>;
     if (cost.kind === 'unreported') return <span className="cp-unknown">{t('ctx.costUnreported')}</span>;
+    if (cost.kind === 'partial' && cost.usd != null) return <bdi dir="ltr">{minimumUsd(cost.usd)}</bdi>;
     if (cost.kind === 'estimate' && cost.usd != null) {
         return (
             <span title={t('ctx.listPriceTitle', { usd: cost.usd })}>
@@ -186,6 +188,7 @@ function ChatTotals({ perf }: { perf: ChatPerformance }) {
     const t = useT();
     const { totals } = perf;
     const local = allLocal(perf);
+    const partial = perf.turns.some(turn => turn.cost.kind === 'partial');
     const hit = hitRate(totals.tokens_cached, totals.tokens_in);
     const unknown = <span className="cp-unknown">{t('ctx.unknown')}</span>;
     return (
@@ -205,6 +208,8 @@ function ChatTotals({ perf }: { perf: ChatPerformance }) {
                     ? t('ctx.costLocal')
                     : totals.usd == null
                     ? unknown
+                    : partial
+                    ? <bdi dir="ltr" title={t('resources.tip.costFloor')}>{minimumUsd(totals.usd)}</bdi>
                     : totals.unpriced_turns > 0
                     ? <span title={t('ctx.unpricedTitle', { n: totals.unpriced_turns })}>{t('ctx.unpriced', { usd: totals.usd.toFixed(2), n: totals.unpriced_turns })}</span>
                     : totals.usd === 0 ? t('ctx.costZero') : t('ctx.about', { usd: totals.usd.toFixed(2) })}
