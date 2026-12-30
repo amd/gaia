@@ -1542,6 +1542,12 @@ public:
             fact.core.erase("name");
             fact.at = instantOf(s.columnText(2));
             if (!s.isNull(3)) fact.origin = s.columnText(3);
+            if (s.columnInt(1) && fact.stems.size() >= 2 &&
+                std::any_of(fact.stems.begin(), fact.stems.end(), [](const std::string& word) {
+                    return !word.empty() && word.front() == '\'';
+                })) {
+                quotedPrivate_.push_back(facts_.size());
+            }
             facts_.push_back(std::move(fact));
         }
     }
@@ -1563,7 +1569,7 @@ public:
             const Stems again = toldAgain(fact, {*said, turn.id});
             if (!std::includes(again.begin(), again.end(), own.begin(), own.end())) return true;
         }
-        return false;
+        return earlierPrivateReply(turn, said);
     }
 
 private:
@@ -1681,6 +1687,49 @@ private:
             }
             before = std::move(last);
             last = here;
+        }
+        return false;
+    }
+
+    // Older private facts kept the quote marks in the stored stems.
+    // Compare the reply's value using the same tokenizer, so "'blue sky'"
+    // yields "'blu" and "sky'", and even a value like 'Go' survives.
+    // Never use this comparison to restore a fact in a later conversation.
+    bool earlierPrivateReply(const ConversationTurn& turn, const std::optional<std::int64_t>& said) {
+        if (turn.role != "assistant" || quotedPrivate_.empty()) return false;
+        static const std::regex relation = detail::longTextRegex(
+            R"(\b(?:is|was|are|were|it's|that's)(?:\s+(?:named|called))?\s|[:=])", std::regex::icase);
+        for (const auto& line : sentences(turn.content)) {
+            const auto end = line.find_last_not_of(" \t\r\n.!?\"*`");
+            if (end == std::string::npos) continue;
+            const auto text = line.substr(0, end + 1);
+            std::smatch split;
+            const bool full = std::regex_search(text, split, relation);
+            const auto value = full ? split.suffix().str() : text;
+            const auto start = value.find_first_not_of(" \t\r\n\"*`");
+            if (start == std::string::npos) continue;
+            const Stems quoted = contentStems("'" + value.substr(start) + "'");
+            if (quoted.empty()) continue;
+            const Stems lead = full ? contentStems(split.prefix().str()) : Stems{};
+            for (const auto index : quotedPrivate_) {
+                const Fact& fact = facts_[index];
+                if (said && fact.at && *said > *fact.at) continue;
+                if (!std::includes(fact.stems.begin(), fact.stems.end(), quoted.begin(), quoted.end())) continue;
+                auto subject = shared(fact, lead);
+                // For "It is blue sky." require the rest of the fact in
+                // the preceding turn of the same chat.
+                if (subject.empty()) {
+                    if (!onlyValue({}, lead)) continue;
+                    const auto before = neighbour(turn, false);
+                    if (!before || before->sentences.empty()) continue;
+                    subject = shared(fact, before->sentences.back());
+                }
+                if (subject.empty()) continue;
+                // "Called" and "named" are interchangeable in the same
+                // way as in an ordinary answer to a name question.
+                const auto both = joined(quoted, subject);
+                if (std::includes(both.begin(), both.end(), fact.core.begin(), fact.core.end())) return true;
+            }
         }
         return false;
     }
@@ -1838,6 +1887,7 @@ private:
         return out;
     }
 
+    std::vector<size_t> quotedPrivate_;  // indices into facts_
     Database& db_;
     std::vector<Fact> facts_;
     std::unordered_map<std::int64_t, Text> texts_;

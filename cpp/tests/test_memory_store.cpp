@@ -2505,6 +2505,77 @@ TEST(ForgottenTurns, AForgottenFactIsNotReadBackFromEarlierChats) {
     }
 }
 
+TEST(ForgottenTurns, AnEarlierReplyCanDropTheQuotesAroundAPrivateValue) {
+    for (const std::string value : {"blue sky", "A7BX3 blue", "blue marigold", "blue summer marigold", "the sky", "Go"}) {
+        SCOPED_TRACE(value);
+        ForgetCase c;
+        c.before("full", "assistant", "Your marker is " + value + ".");
+        c.before("short", "user", "What is my marker?");
+        c.before("short", "assistant", "It is " + value + ".");
+        c.before("bare", "user", "What is my marker?");
+        c.before("bare", "assistant", value + ".");
+        c.forget("My marker is '" + value + "'", true);
+        for (const auto& found : {c.find(value), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker is")) << found;
+            EXPECT_FALSE(has(found, value + ".")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, APrivateNameCanBeStatedWithCalledOrNamed) {
+    for (const std::string verb : {"called", "named"}) {
+        SCOPED_TRACE(verb);
+        ForgetCase c;
+        c.before("direct", "assistant", "Your dog is named Blue Sky.");
+        c.before("also", "assistant", "Your dog is called Blue Sky.");
+        c.before("short", "user", "What is my dog called?");
+        c.before("short", "assistant", "Blue Sky.");
+        c.before("other", "assistant", "Your cat is named Blue Sky.");
+        c.forget("My dog is " + verb + " 'Blue Sky'", true);
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your dog")) << found;
+            EXPECT_FALSE(has("\n" + found, "\nBlue Sky.")) << found;
+            EXPECT_TRUE(has(found, "Your cat is named Blue Sky.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, QuotedPrivateRepliesRequireTheWholeFactAndTheRightChat) {
+    ForgetCase c;
+    c.before("marker", "user", "What is my marker?");
+    c.before("weather", "assistant", "Blue sky.");
+    c.before("topic", "user", "What is my marker?");
+    c.before("topic", "assistant", "Look at the blue sky outside.");
+    c.before("drawing", "assistant", "Use the blue marker to draw a sky.");
+    c.before("different", "user", "What is my marker?");
+    c.before("different", "assistant", "The weather is blue sky.");
+    c.before("unrelated", "assistant", "Your marker is blue paint.");
+    c.before("numeric", "assistant", "Your token is A7BX4 blue.");
+    c.forget("My marker is 'blue sky'", true);
+    c.forget("My token is 'A7BX3 blue'", true);
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_TRUE(has(found, "Blue sky.")) << found;
+        EXPECT_TRUE(has(found, "blue sky outside")) << found;
+        EXPECT_TRUE(has(found, "blue marker to draw")) << found;
+        EXPECT_TRUE(has(found, "weather is blue sky")) << found;
+        EXPECT_TRUE(has(found, "blue paint")) << found;
+        EXPECT_TRUE(has(found, "A7BX4")) << found;
+    }
+}
+
+TEST(ForgottenTurns, LaterTeachingNeverMakesAnEarlierUnquotedPrivateReplyVisible) {
+    ForgetCase c;
+    c.before("old", "assistant", "Earlier, your marker was blue sky.");
+    c.forget("My marker is 'blue sky'", true);
+    c.after("new", "user", "By the way, my marker is 'blue sky'.");
+    c.after("new", "assistant", "Your marker is 'blue sky'.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "Earlier")) << found;
+        EXPECT_TRUE(has(found, "By the way")) << found;
+        EXPECT_TRUE(has(found, "Your marker is 'blue sky'.")) << found;
+    }
+}
+
 TEST(ForgottenTurns, RewordingsAndShortAnswersAreLeftOut) {
     ForgetCase c;
     c.before("a", "user", "So the code word (for that locker) = VIOLET OTTER 92, ok?");
