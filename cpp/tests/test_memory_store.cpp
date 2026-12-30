@@ -2649,6 +2649,59 @@ TEST(ForgottenTurns, AShortAnswerCanTeachTheValueAgain) {
     }
 }
 
+TEST(ForgottenTurns, ADirectAnswerCanRepeatPartOfItsQuestion) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.before("old", "user", "My garage code is B7K2X9.");
+        c.forget("My garage code is B7K2X9", sensitive);
+        c.after("new", "assistant", "What is your garage code?");
+        c.after("new", "user", "My code is B7K2X9.");
+        c.after("new", "assistant", "Noted: your garage code is B7K2X9.");
+        const auto found = c.find("B7K2X9");
+        EXPECT_FALSE(has(found, "My garage"));
+        EXPECT_TRUE(has(found, "My code"));
+        EXPECT_TRUE(has(found, "Noted:"));
+    }
+}
+
+TEST(ForgottenTurns, ANameCanBeGivenAgainWithDifferentWording) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string answer : {"Ana Belmonte", "Her name is Ana Belmonte.", "She's called Ana Belmonte."}) {
+            ForgetCase c;
+            c.before("old", "user", "My sister is called Ana Belmonte.");
+            c.forget("User's sister is called Ana Belmonte", sensitive);
+            c.after("new", "assistant", "What is your sister's name?");
+            c.after("new", "user", answer);
+            c.after("new", "assistant", "Your sister is called Ana Belmonte.");
+            const auto found = c.find("Belmonte");
+            EXPECT_FALSE(has(found, "My sister"));
+            EXPECT_TRUE(has("\n" + found, "\n" + answer + "\n")) << found;
+            EXPECT_TRUE(has(found, "Your sister")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AQuestionCannotSupplyTheForgottenValue) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.forget("My garage code is B7K2X9", sensitive);
+        c.after("guess", "assistant", "Is it B7K2X9?");
+        c.after("guess", "user", "Garage code.");
+        c.after("guess", "assistant", "Your garage code is B7K2X9.");
+        EXPECT_FALSE(has(c.find("B7K2X9"), "Your garage"));
+        c.forget("My sister is named Ana Belmonte", sensitive);
+        c.after("name", "assistant", "Is your sister Ana Belmonte?");
+        c.after("name", "user", "Her name.");
+        c.after("name", "assistant", "Your sister is named Ana Belmonte.");
+        for (const std::string answer : {"My sister.", "Ana is my sister."}) {
+            c.after("relation", "assistant", "Who is Ana Belmonte?");
+            c.after("relation", "user", answer);
+            c.after("relation", "assistant", "Your sister is named Ana Belmonte.");
+        }
+        EXPECT_FALSE(has(c.find("Belmonte"), "Your sister"));
+    }
+}
+
 TEST(ForgottenTurns, AnAnswerAboutSomethingElseDoesNotRestoreTheForgottenFact) {
     for (const bool sensitive : {false, true}) {
         for (const std::string subject : {"locker number", "gym locker number"}) {

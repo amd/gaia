@@ -1691,16 +1691,28 @@ private:
         return false;
     }
 
-    // "What is your gym locker number?" can already match three quarters of the fact.
-    // Credit just the question's subject when the user supplies the missing value by itself.
+    // "My code is B7K2X9" can answer "What is your garage code?". Repeating "code"
+    // is fine, but the user must contribute the missing value, not a different subject.
     bool answered(const Fact& fact, const ConversationTurn& turn, const TurnText& text, Stems& given) {
-        if (given.size() >= fact.stems.size() || !onlyValue(given, text.all)) return false;
+        if (given.size() >= fact.stems.size()) return false;
         const auto asked = neighbour(turn, false);
         if (!asked || asked->question.empty()) return false;
         const auto subject = shared(fact, asked->question);
-        if (subject.empty() || given.size() + subject.size() != fact.stems.size()) return false;
-        // No part of the answer can come from a value suggested by the assistant.
-        if (joined(given, subject) != fact.stems) return false;
+        if (subject.empty() || givesValue(subject, asked->question)) return false;
+        Stems answer = given;
+        if (fact.core.size() != fact.stems.size()) {
+            // "Who is Ana Belmonte?" / "Ana is my sister" gives only the relationship.
+            const auto newDetail = [&](const std::string& w) { return !plainStem(w) && !subject.count(w); };
+            if (!fact.plain && std::none_of(given.begin(), given.end(), newDetail)) return false;
+            // "Her name is Ana" and "She's called Ana" answer the same question.
+            static const Stems naming = contentStems("name called she's he's they're");
+            answer.insert(naming.begin(), naming.end());
+        }
+        if (!onlyValue(answer, text.all)) return false;
+        const auto covers = [&](const Stems& words) {
+            return std::includes(words.begin(), words.end(), fact.core.begin(), fact.core.end());
+        };
+        if (covers(subject) || !covers(joined(given, subject))) return false;
         given = fact.stems;
         return true;
     }
