@@ -7861,6 +7861,51 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesAccessChecksFromApproval) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleDistinguishesFaultsFromApprovalOfTheWork) {
+    for (const auto* request : {
+             "Fix the crash in src/a.py when the user denies permission.",
+             "Fix the crash in src/a.py when clicking the confirm button.",
+             "Add a check to src/a.py before asking the user for confirmation.",
+             "Fix the crash in src/a.py when permission is granted.",
+             "Fix the crash in src/a.py when the app asks for permission to use the camera.",
+             "Fix the crash in src/a.py when I confirm my email.",
+             "Fix the crash in src/a.py when I confirm my work email.",
+             "Fix the crash in src/a.py when I confirm my access code.",
+             "Fix the freeze in src/a.py when tapping Confirm.",
+             "Fix the crash in src/a.py when I click the Confirm button.",
+             "Fix the crash in src/a.py when I confirm the booking.",
+             "Fix the crash in src/a.py when the app asks for permission."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Save the results to src/result.csv only after I review them.",
+             "Write the results to src/result.csv when I review them.",
+             "Update src/a.py once the design is approved.",
+             "Fix the crash in src/a.py when I approve the code.",
+             "Fix the crash in src/a.py when I approve the proposed code.",
+             "Fix the crash in src/a.py when I approve the new code.",
+             "Fix the crash in src/a.py when I confirm the proposed work.",
+             "Fix the crash in src/a.py when I approve the final version.",
+             "Fix the crash in src/a.py when the user approves your work.",
+             "Fix the crash in src/a.py when you request permission.",
+             "Update src/a.py once the PR is approved.",
+             "Update src/a.py after the user approves the diff.",
+             "Once the client approves the design, update src/a.py.",
+             "Update src/a.py once everything is approved.",
+             "Fix the crash in src/a.py when I approve.",
+             "Fix the error in src/a.py when the user approves the diff.",
+             "Fix the crash in src/a.py when I give permission.",
+             "Fix the crash in src/a.py only when permission is granted.",
+             "Fix the crash in src/a.py when permission to edit is granted.",
+             "Fix the bug in src/a.py when you have permission.",
+             "Fix the crash in src/a.py after the user clicks Approve.",
+             "Fix the crash in src/a.py when I review it.",
+             "Fix the crash in src/a.py when I confirm my email and approve the changes.",
+             "After the user approves the proposal, update src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleRequiresApprovalForTheEditItself) {
     for (const auto* request : {
              "Fix the crash in src/a.py when the user confirms their email.",
