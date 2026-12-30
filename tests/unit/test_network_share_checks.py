@@ -38,6 +38,9 @@ SHARES = [
     f"\\\\.\\UNC\\{HOST}\\share\\a.txt",
     f"\\??\\UNC\\{HOST}\\share\\a.txt",
     f"\\\\?\\C:\\..\\UNC\\{HOST}\\share\\a.txt",
+    f"\\\\?\\UNC\\localhost\\C$\\..\\..\\{HOST}\\share\\a.txt",
+    f"\\\\.\\UNC\\localhost\\C$\\..\\..\\{HOST}\\share\\a.txt",
+    f"\\??\\UNC\\localhost\\C$\\..\\..\\{HOST}\\share\\a.txt",
 ]
 SLASHED = SHARES[0]
 
@@ -143,6 +146,7 @@ def test_a_share_is_recognised_by_its_spelling(touched, path):
         "\\\\?\\C:\\w\\a.txt",
         "\\??\\C:\\w\\a.txt",
         "\\\\localhost\\C$\\w\\a.txt",
+        "\\\\?\\UNC\\localhost\\C$\\w\\..\\a.txt",
         "a//b.txt",
         "/tmp/x",
         "https://example.com/a//b",
@@ -168,6 +172,65 @@ def test_a_path_on_this_pc_is_not_a_share(touched, path):
 def test_both_checks_keep_a_drive_path_local(touched, path):
     assert not is_off_this_pc(path)
     assert not _is_network_path(path)
+
+
+#: Where a path leads by how it starts: (off this PC, a network path) while it stays
+#: below its start, then once ``..`` leads above it.
+_LOCAL, _OFF, _ADMIN = (False, False), (True, True), (False, True)
+_STARTS = {
+    # prefix kind: {place: (stays, climbs)}
+    "none": {"C:": (_LOCAL, _LOCAL)},
+    "share": {
+        "C:\\w": (_OFF, _OFF),
+        "localhost\\C$": (_ADMIN, _ADMIN),  # Windows stops ``..`` at the share here
+        f"{HOST}\\share": (_OFF, _OFF),
+    },
+    "device": {
+        "C:": (_LOCAL, _OFF),
+        "localhost\\C$": (_OFF, _OFF),
+        f"{HOST}\\share": (_OFF, _OFF),
+    },
+    "device share": {
+        "C:\\w": (_OFF, _OFF),
+        "localhost\\C$": (_ADMIN, _OFF),
+        f"{HOST}\\share": (_OFF, _OFF),
+    },
+}
+_PREFIXES = {
+    "none": [""],
+    "share": ["\\\\", "//", "/\\", "\\/"],
+    "device": ["\\\\?\\", "\\\\.\\", "\\??\\", "//?/", "//./", "/??/", "\\/?\\"],
+}
+_PREFIXES["device share"] = [
+    prefix + unc for prefix in _PREFIXES["device"] for unc in ("UNC\\", "unc/")
+]
+_STAYS = ["", "\\", "\\w\\a.txt", "\\w\\..\\a.txt", "\\w\\.\\v\\..\\..\\a.txt"]
+_CLIMBS = [
+    "\\..",
+    f"\\..\\..\\{HOST}\\share\\a.txt",
+    f"\\w\\..\\..\\UNC\\{HOST}\\share\\a.txt",
+    f"\\.\\..\\..\\..\\UNC\\{HOST}\\share\\a.txt",
+]
+
+
+@windows_only
+def test_every_way_a_path_starts_is_told_apart(touched):
+    wrong, seen = [], 0
+    for kind, places in _STARTS.items():
+        for prefix in _PREFIXES[kind]:
+            for place, answers in places.items():
+                for tails, expected in zip((_STAYS, _CLIMBS), answers):
+                    for tail in tails:
+                        for path in (
+                            prefix + place + tail,
+                            prefix + (place + tail).replace("\\", "/"),
+                        ):
+                            seen += 1
+                            got = (is_off_this_pc(path), _is_network_path(path))
+                            if got != expected:
+                                wrong.append((path, got, expected))
+    assert seen > 1000
+    assert wrong == []
 
 
 @posix_only

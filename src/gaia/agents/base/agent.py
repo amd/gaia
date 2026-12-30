@@ -260,7 +260,7 @@ from gaia.agents.base.verification import (
 from gaia.agents.base.write_safety import lists_mcp_servers, name_parts, run_by_grant
 
 # First-party imports
-from gaia.canonical_path import UncheckablePathError, canonical_path
+from gaia.canonical_path import UncheckablePathError, canonical_path, lexical_abspath
 from gaia.chat.sdk import AgentConfig, AgentSDK, LLMCallCancelled
 from gaia.credential_shapes import redact_file_content, redact_tool_output
 from gaia.daemon.broker_client import LeaseWaitCancelled, lease_cancel_scope
@@ -3768,7 +3768,7 @@ def _with_resolved_target(prompt_args: Any, preflight: Any) -> Any:
         return prompt_args
     try:
         # Relative to this process's cwd, as the tool body opens it at write time.
-        target = os.path.abspath(str(target_of(prompt_args)))
+        target = lexical_abspath(str(target_of(prompt_args)))
     except (KeyError, TypeError, ValueError, OSError) as e:
         # Malformed arguments: the tool body reports them; the prompt shows them as sent.
         logger.debug("could not resolve the prompt's file_path: %s", e)
@@ -3816,7 +3816,7 @@ def _record_refused_write(
     if validator is None or not callable(target_of):
         return
     try:
-        target = os.path.abspath(str(target_of(tool_args)))
+        target = lexical_abspath(str(target_of(tool_args)))
         real = _judged_path(target)
     except (KeyError, TypeError, ValueError, OSError) as e:
         logger.debug("could not resolve the refused write's target: %s", e)

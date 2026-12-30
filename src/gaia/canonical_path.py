@@ -110,19 +110,22 @@ def _component(part: str, for_comparison: bool, original: str) -> str:
     return trimmed
 
 
-def stays_on_drive(rest: str) -> bool:
-    r"""Whether *rest*, a device path after its prefix, names a place on one drive."""
-    rest = rest.replace("/", "\\")
-    if not _DRIVE_RE.match(rest):
-        return False
+def _climbs_out(rest: str) -> bool:
+    """Whether the ``..`` segments of *rest* lead above the place it starts at."""
     depth = 0
-    for part in rest[2:].split("\\"):
+    for part in rest.split("\\"):
         if part in ("", "."):
             continue
         depth += 1 if part.strip(". ") else -1
         if depth < 0:
-            return False
-    return True
+            return True
+    return False
+
+
+def stays_on_drive(rest: str) -> bool:
+    r"""Whether *rest*, a device path after its prefix, names a place on one drive."""
+    rest = rest.replace("/", "\\")
+    return bool(_DRIVE_RE.match(rest)) and not _climbs_out(rest[2:])
 
 
 def _windows_local_spelling(path: str, original: str, for_comparison: bool) -> str:
@@ -133,7 +136,10 @@ def _windows_local_spelling(path: str, original: str, for_comparison: bool) -> s
         if not lowered.startswith(prefix):
             continue
         rest = path[len(prefix) :]
-        if rest[:4].lower() == "unc\\":
+        share = _UNC_RE.match("\\\\" + rest[4:])
+        if rest[:4].lower() == "unc\\" and not (
+            share and _climbs_out(share.group(3) or "")
+        ):
             path = "\\\\" + rest[4:]
         elif stays_on_drive(rest):
             path = rest
