@@ -7810,6 +7810,22 @@ TEST(GaiaAgentTest, ASeparateTestOrReportDoesNotMoveAnEdit) {
           "src/", {"src/a.py", "docs/fixes.md"});
     check("Read docs/summary.md. Fix the typos. Write the updated summary of sales to docs/new.md.",
           "docs/", {"docs/new.md"});
+    check("Look at src/a.py and fix the bug. Write up the fix in notes.md.",
+          "src/", {"src/a.py", "notes.md"});
+    check("Read src/a.py. Fix the bug. Write up your fixes in src/notes.md.",
+          "src/", {"src/a.py", "src/notes.md"});
+    check("Read src/a.py. Fix the bug. Write up the edits in src/summary.md.",
+          "src/", {"src/a.py", "src/summary.md"});
+    check("Read src/a.py. Fix the bug. Write up the implementation in notes.md.",
+          "src/", {"src/a.py", "notes.md"});
+    check("Read docs/guide.md. Fix the typos. Write up the changes in notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Read src/a.py. Write up the results in notes.md.",
+          "src/", {"notes.md"});
+    check("Read src/a.py. Fix the bug. Write the corrected code to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Write the fix to src/b.py.",
+          "src/", {"src/b.py"});
     check("Look at src/a.py and fix the bug. Write a test case in tests/test_a.py.",
           "src/", {"src/a.py", "tests/test_a.py"});
     check("Look at src/a.py and fix the bug. Write some unit tests in tests/test_a.py.",

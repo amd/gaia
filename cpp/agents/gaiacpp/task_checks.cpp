@@ -1861,6 +1861,10 @@ FollowingFile followingFile(const std::string& text, size_t from, const FileGrou
     if (declaresOutput(tail) || (std::regex_match(tail, update) && matchesAtStart(after, m, withResult))) {
         return FollowingFile::Result;
     }
+    // "Write up the fix" explains a change. "Write the fix to b.py"
+    // puts the revised code in b.py.
+    static const std::regex writeUp(R"(write\s+up\s+\S)", std::regex::icase);
+    if (matchesAtStart(tail, m, writeUp)) return FollowingFile::Report;
     if (!matchesAtStart(tail, m, outputVerb())) return FollowingFile::Other;
     const auto object = m.suffix().str();
     if (std::regex_search(object, revisedSubject)) {
