@@ -374,6 +374,10 @@ TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     EXPECT_TRUE(GaiaAgent::claimedFiles("The report covers 2025.").empty());
     EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt.bak.").empty());
     EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt-old.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved audit.txt\u66F4\u65B0.").empty());
+    for (const std::string mark : {u8"\u2014done", u8"\u2026", u8"\u3002", u8"\uFF01"}) {
+        EXPECT_EQ(GaiaAgent::claimedFiles("I saved notes.md" + mark), std::vector<std::string>{"notes.md"});
+    }
     EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt(1).").empty());
     EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt&copy.").empty());
     EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt$old.").empty());
@@ -11256,6 +11260,10 @@ TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     EXPECT_EQ(GaiaAgent::requestedOutputs("make a file called plan.md with three steps"), V{"plan.md"});
     EXPECT_TRUE(GaiaAgent::requestedOutputs("Write the summary to audit.txt.bak.").empty());
     EXPECT_TRUE(GaiaAgent::requestedOutputs("Create audit.txt-old.").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Create audit.txt\u66F4\u65B0.").empty());
+    for (const std::string mark : {u8"\u2014keep it short", u8"\u2013thanks", u8"\u2026", u8"\u3002", u8"\uFF01"}) {
+        EXPECT_EQ(GaiaAgent::requestedOutputs("Write the summary to notes.md" + mark), V{"notes.md"});
+    }
     EXPECT_EQ(GaiaAgent::requestedOutputs("Create audit.txt.csv."), V{"audit.txt.csv"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("Create report.md with these sections:\n- Intro\n- Totals"), V{"report.md"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("Task:\nRead orders.csv and write the totals to totals.csv"), V{"totals.csv"});

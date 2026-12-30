@@ -8178,7 +8178,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                            {"tool_calls", std::move(toolCallLog)}};
     totalUsage += std::exchange(discardedUsage_, {});
     totalUsage += sideUsage();
-    if (totalUsage.totalTokens > 0) {
+    if (totalUsage.totalTokens > 0 || totalUsage.estimated || totalUsage.incomplete) {
         result["usage"] = totalUsage.toJson();
     }
     // Any other ending (cancelled, error, a stop) never answered the events this turn took.

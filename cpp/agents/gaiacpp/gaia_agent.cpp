@@ -5289,7 +5289,11 @@ const std::string kFileExts =
 // A word boundary can still be inside a filename. "audit.txt" is
 // neither the requested output nor a claimed edit in "audit.txt.bak".
 // Keep the full stop that ends a sentence separate from an extension.
-const std::string kFileEnd = R"(\b(?=\.*(?:$|[\s,;:!?`'"\])}*>])))";
+// Match sentence punctuation as complete UTF-8 sequences. A non-ASCII
+// letter just after the extension may still be part of the filename.
+const std::string kFileEnd =
+    R"(\b(?=\.*(?:$|[\s,;:!?`'"\])}*>]|)"
+    u8"\u2026|\u3001|\u3002|\uFF0C|\uFF01|\uFF1F|\uFF1A|\uFF1B|\u00A0))";
 
 // Node.js, Vue.js: a library with a file's ending, not a file the answer says it made.
 bool isLibraryName(const std::string& name) {
@@ -6615,7 +6619,7 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
         R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
         std::regex::icase);
     // A narrow closing save must not hide ordinary delivery checks on a longer brief.
-    const std::string text = plainPunctuation(request, "-");
+    const std::string text = plainPunctuation(request, " - ");
     static const std::regex directive(
         R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
         std::regex::icase);
@@ -6710,7 +6714,7 @@ bool GaiaAgent::canSuggestFileWrites() {
         std::regex::icase);
     const auto request = plainPunctuation(turnRequest(), "-");
     return request.size() <= 16384u && !std::regex_search(request, forbidden) &&
-           !outputNames(request, OutputUse::Reminder).empty();
+           !outputNames(turnRequest(), OutputUse::Reminder).empty();
 }
 
 std::vector<std::string> GaiaAgent::pendingOutputFiles() {

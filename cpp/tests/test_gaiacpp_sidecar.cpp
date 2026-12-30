@@ -2120,7 +2120,7 @@ TEST_F(GaiacppSidecar, ABadResendReasoningValueStopsTheSidecar) {
 
 // ---- 4. a tool turn ----
 
-TEST_F(GaiacppSidecar, MissingFirstCallKeepsTheFinalAndLiveCostUnreported) {
+TEST_F(GaiacppSidecar, MissingFirstCallPreservesTheMeasuredMinimumSeparately) {
     auto first = json::parse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
     first.erase("usage");
     mock().pushResponse(first.dump());
@@ -2134,15 +2134,13 @@ TEST_F(GaiacppSidecar, MissingFirstCallKeepsTheFinalAndLiveCostUnreported) {
     ASSERT_TRUE(t.waitDone()) << t.describe();
     auto events = t.events();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
-    const auto at = indexOf(events, "context_usage");
-    ASSERT_GE(at, 0) << t.describe();
-    EXPECT_FALSE(events[at].contains("turn_usage"));
     const auto& final = events.back();
     EXPECT_EQ(final.at("context").at("used"), 1010);
     const auto& usage = final.at("usage");
     EXPECT_TRUE(usage.value("estimated", false)) << final.dump();
-    EXPECT_FALSE(usage.contains("tokens"));
-    EXPECT_FALSE(usage.contains("input_tokens"));
+    EXPECT_EQ(usage.at("tokens"), 10);
+    EXPECT_EQ(usage.at("input_tokens"), 1000);
+    EXPECT_EQ(usage.at("reported"), (json{{"input_tokens", 1000}, {"output_tokens", 10}, {"cached_tokens", 0}}));
 }
 
 TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
