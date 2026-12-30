@@ -1,5 +1,5 @@
 {
- "about": "Page content that draws 'First 0', 23 rows and 'Last ...', stored through each filter and damaged in ways that lose some ('part'), all ('none') or none ('all') of its text. Read by cpp/tests/test_pdf_text.cpp and tests/unit/rag/test_damaged_pdf_page.py: both readers must agree.",
+ "about": "Page content that draws 'First 0', 23 rows and 'Last ...', stored through each filter and damaged in ways that lose some ('part'), all ('none') or none ('all') of its text. Read by cpp/tests/test_pdf_text.cpp and tests/unit/rag/test_damaged_pdf_page.py: both readers must agree. The short row cases use 'First row' to check cuts between words and drawing commands.",
  "cases": [
   {
    "name": "unfiltered",
@@ -294,6 +294,24 @@
    "filter": "/FlateDecode",
    "hex": "789c",
    "text": "none"
+  },
+  {
+   "name": "stored flate cut after the first row",
+   "filter": "/FlateDecode",
+   "hex": "7801012d00d2ff4254202f46312031322054662028466972737420726f772920546a20",
+   "text": "part"
+  },
+  {
+   "name": "stored flate cut inside the second row",
+   "filter": "/FlateDecode",
+   "hex": "7801012d00d2ff4254202f46312031322054662028466972737420726f772920546a20284c61737420",
+   "text": "part"
+  },
+  {
+   "name": "multiword row with a wrong checksum",
+   "filter": "/FlateDecode",
+   "hex": "789c730a51d0773354303452084953d070cb2c2a2e5128ca2fd75408c952700d5100007f5d0863",
+   "text": "part"
   }
  ]
 }

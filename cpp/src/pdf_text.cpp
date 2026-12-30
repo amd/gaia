@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <map>
 #include <memory>
 #include <set>
@@ -83,6 +84,10 @@ namespace {
 // ---------------------------------------------------------------------------
 // Deflate (RFC 1950/1951)
 
+// The PDF reader recovers damaged streams and objects on std::runtime_error.
+// Reaching a decoding limit is a reason to stop, even if the file is intact.
+struct DecodeLimitReached : std::exception {};
+
 struct Huffman {
     std::array<short, 16> count{};
     std::vector<short> symbol;
@@ -125,7 +130,7 @@ private:
     }
 
     void put(char c) {
-        if (out_.size() >= max_) throw std::runtime_error("decompressed data is too large");
+        if (out_.size() >= max_) throw DecodeLimitReached();
         out_.push_back(c);
     }
 
@@ -137,8 +142,11 @@ private:
         const unsigned nlen = in_[pos_ + 2] | (in_[pos_ + 3] << 8);
         pos_ += 4;
         if (len != (~nlen & 0xFFFFu)) throw std::runtime_error("bad stored deflate block");
-        if (pos_ + len > n_) throw std::runtime_error("deflate data ends early");
-        for (unsigned i = 0; i < len; ++i) put(static_cast<char>(in_[pos_++]));
+        // A cut stored block may already hold complete lines of text.
+        for (unsigned i = 0; i < len; ++i) {
+            if (pos_ == n_) throw std::runtime_error("deflate data ends early");
+            put(static_cast<char>(in_[pos_++]));
+        }
     }
 
     int decode(const Huffman& h) {
@@ -667,10 +675,7 @@ Decoded lzw(const std::string& in, bool early, size_t maxOut) {
             out.end = Ending::Damaged;
             break;
         }
-        if (out.data.size() + entry.size() > maxOut) {
-            out.end = Ending::Damaged;
-            break;
-        }
+        if (entry.size() > maxOut - out.data.size()) throw DecodeLimitReached();
         out.data += entry;
         if (!prev.empty() && table.size() < 4096) table.push_back(prev + entry[0]);
         prev = entry;
@@ -1970,27 +1975,33 @@ void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<Pag
     pages.push_back({node, resources, ""});
 }
 
+// The standalone inflate helpers report failure to their callers as runtime_error.
+std::string inflateAll(const unsigned char* data, size_t size, size_t maxBytes) {
+    std::string out;
+    try {
+        Inflater(data, size, maxBytes, out).run();
+    } catch (const DecodeLimitReached&) {
+        throw std::runtime_error("decompressed data is too large");
+    }
+    return out;
+}
+
 }  // namespace
 
 std::string inflate(const std::string& data, size_t maxBytes) {
     if (data.size() < 2) throw std::runtime_error("deflate data ends early");
     const auto* p = reinterpret_cast<const unsigned char*>(data.data());
     const bool zlib = (p[0] & 0x0F) == 8 && ((p[0] << 8) | p[1]) % 31 == 0;
-    std::string out;
-    Inflater inf(p + (zlib ? 2 : 0), data.size() - (zlib ? 2 : 0), maxBytes, out);
-    inf.run();
-    return out;
+    const size_t head = zlib ? 2 : 0;
+    return inflateAll(p + head, data.size() - head, maxBytes);
 }
 
 std::string inflateRaw(const std::string& data, size_t maxBytes) {
-    std::string out;
-    Inflater inf(reinterpret_cast<const unsigned char*>(data.data()), data.size(), maxBytes, out);
-    inf.run();
-    return out;
+    return inflateAll(reinterpret_cast<const unsigned char*>(data.data()), data.size(), maxBytes);
 }
 
 std::string pdfText(const std::string& bytes, size_t maxBytes, std::vector<int>* damaged,
-                    std::vector<int>* partlyRead) {
+                    std::vector<int>* partlyRead) try {
     Document doc(bytes, maxBytes);
     const Obj catalog = doc.resolve(*doc.trailerGet("Root"));
     const Obj root = doc.resolve(*catalog.get("Pages"));
@@ -2028,6 +2039,8 @@ std::string pdfText(const std::string& bytes, size_t maxBytes, std::vector<int>*
         throw std::runtime_error(unread == 1 ? firstDamage : "every page is damaged; " + firstDamage);
     }
     return out;
+} catch (const DecodeLimitReached&) {
+    throw std::runtime_error("a stream in the PDF is too large to decode. Split or simplify the PDF and try again");
 }
 
 std::string pageRanges(const std::vector<int>& pages) {

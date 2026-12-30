@@ -15,7 +15,7 @@ import hashlib
 import io
 import re
 import zlib
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from gaia.logger import get_logger
 from gaia.utils.parsing import PDFIUM_LOCK, password_protected_message
@@ -392,32 +392,28 @@ def _recover(stream) -> Tuple[bytes, bool]:
 
 
 def _whole_operators(data: bytes) -> bytes:
-    """*data* up to the last drawing operator before what pypdf can't parse."""
+    """Keep complete drawing commands, even if a final operand is cut short."""
     from pypdf.generic import (  # pylint: disable=import-outside-toplevel
         ContentStream,
     )
 
-    def parses(end: int) -> bool:
-        content = ContentStream(None, None)
-        content.set_data(data[:end])
-        try:
-            return content.operations is not None
-        except MemoryError:
-            raise
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            # pypdf raises many types on content that stops inside an operand.
-            logger.debug("Damaged page content past byte %d: %s", end, e)
-            return False
-
-    ends = [0] + [m.end() for m in re.finditer(rb"[A-Za-z*'\"](?=\s)", data)]
-    low, high = 0, len(ends)
-    while high - low > 1:
-        middle = (low + high) // 2
-        if parses(ends[middle]):
-            low = middle
-        else:
-            high = middle
-    return data[: ends[low]]
+    # A space can be inside a string. Trying successively shorter byte prefixes
+    # can therefore discard a complete text command after that space.
+    content = ContentStream(None, None)
+    content.set_data(data)
+    try:
+        complete = content.operations
+    except MemoryError:
+        raise
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        # pypdf appends each finished command before reading the next operand.
+        # A corrupt tail can even exceed the length limit for a single operator.
+        # Keep only what the parser already accepted, without retrying the tail.
+        logger.debug("Damaged page content ends inside a command: %s", exc)
+        complete = content._operations  # pylint: disable=protected-access
+    # Discard the unparsed tail, including operands without an operator.
+    content.operations = complete
+    return content.get_data()
 
 
 @functools.lru_cache(maxsize=None)
@@ -429,6 +425,8 @@ def _cut_stream_type():
 
     class CutStream(DecodedStreamObject):
         """What decoded of a damaged stream."""
+
+        limit_message: Optional[str] = None
 
     return CutStream
 
@@ -486,20 +484,29 @@ def _repair_resource(stream, *, is_content: bool) -> bool:
 
     One that can't be decoded at all reads as empty, and costs the page no other text.
     """
+    from pypdf.errors import (  # pylint: disable=import-outside-toplevel
+        LimitReachedError,
+    )
+
     try:
         return _repair_stream(stream, is_content=is_content)
     except MemoryError:
         raise
+    except LimitReachedError as exc:
+        # pypdf loads even unused fonts and catches exceptions inside forms.
+        # Save the limit with the resource until the page actually uses it.
+        cut = _cut_stream_type()()
+        cut.limit_message = str(exc)
     except Exception as e:  # pylint: disable=broad-exception-caught
         logger.debug("Undecodable page resource: %s", e)
         cut = _cut_stream_type()()
-        cut.set_data(b"")
-        stream.decoded_self = cut
-        return True
+    cut.set_data(b"")
+    stream.decoded_self = cut
+    return True
 
 
-def _damaged_fonts(resources) -> Set[str]:
-    """The names of the fonts in *resources* with a damaged character map."""
+def _damaged_fonts(resources) -> Dict[str, Optional[str]]:
+    """Unreadable font maps by name, with the limit message if one was exceeded."""
     from pypdf.generic import (  # pylint: disable=import-outside-toplevel
         StreamObject,
     )
@@ -508,7 +515,7 @@ def _damaged_fonts(resources) -> Set[str]:
     fonts = _entry(resources, "/Font")
     maps = {name: _entry(_entry(fonts, name), "/ToUnicode") for name in fonts or {}}
     return {
-        name
+        name: getattr(cmap.decoded_self, "limit_message", None)
         for name, cmap in maps.items()
         if isinstance(cmap, StreamObject) and _repair_resource(cmap, is_content=False)
     }
@@ -531,24 +538,46 @@ class PageDamage:
     def __init__(self, page, lost: Optional[str] = None):
         #: Why some text may be missing; None while nothing is.
         self.lost = lost
+        self._limit_message: Optional[str] = None
         # The resources in effect, and their damaged fonts: the page's, then each open form's.
         self._scopes: List[tuple] = [self._scope(page)]
 
     @staticmethod
     def _scope(owner) -> tuple:
         resources = None if owner is None else _entry(owner, "/Resources")
-        return resources, _damaged_fonts(resources) if resources is not None else set()
+        return resources, _damaged_fonts(resources) if resources is not None else {}
+
+    def _note(self, limit: Optional[str], damage: str) -> None:
+        if limit is not None:
+            self._limit_message = limit
+        else:
+            self.lost = self.lost or damage
 
     def before_operator(self, operator: bytes, operands) -> None:
         """Note what the page is about to use, and repair a form it draws."""
         resources, damaged_fonts = self._scopes[-1]
         if operator == b"Tf" and operands and str(operands[0]) in damaged_fonts:
-            self.lost = self.lost or "the character map of a font it uses is damaged"
+            self._note(
+                damaged_fonts[str(operands[0])],
+                "the character map of a font it uses is damaged",
+            )
         elif operator == b"Do":
             form = _form(resources, operands[0]) if resources and operands else None
             if form is not None and _repair_resource(form, is_content=True):
-                self.lost = self.lost or "some of its content can't be decoded"
+                self._note(
+                    getattr(form.decoded_self, "limit_message", None),
+                    "some of its content can't be decoded",
+                )
             self._scopes.append(self._scope(form))
+
+    def check_limits(self) -> None:
+        """Report limits outside the visitor, where a nested form cannot hide them."""
+        if self._limit_message is not None:
+            from pypdf.errors import (  # pylint: disable=import-outside-toplevel
+                LimitReachedError,
+            )
+
+            raise LimitReachedError(self._limit_message)
 
     def after_operator(self, operator: bytes) -> None:
         """Leave the form that :meth:`before_operator` entered."""

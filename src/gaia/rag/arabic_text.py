@@ -72,6 +72,8 @@ def extract_pdf_page_text(page, damage: Optional["PageDamage"] = None) -> str:
         )
         or ""
     )
+    if damage is not None:
+        damage.check_limits()
     return _repair_visual_order_lines(text, pieces) if pieces else text
 
 

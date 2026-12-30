@@ -100,7 +100,13 @@ TEST(InflateTest, CorruptOrOversizedDataFailsLoudly) {
         "\x70\xce\xcf\x2d\x28\x4a\x2d\x2e\x4e\x4d\x51\x28\x2e\x29\x4a\x4d\xcc\x55\x28\x49\xad\x28\xd1\x54\x08\xc9"
         "\x52\x70\x0d\x01\x00\x7a\xae\x0f\x80",
         63);
-    EXPECT_THROW(inflate(fixed, 10), std::runtime_error) << "a size cap stops a decompression bomb";
+    try {
+        inflate(fixed, 10);
+        FAIL() << "The decoder must stop at the size cap";
+    } catch (const std::runtime_error& e) {
+        EXPECT_STREQ(e.what(), "decompressed data is too large");
+    }
+    EXPECT_THROW(gaia::detail::inflateRaw(fixed.substr(2), 10), std::runtime_error);
 }
 
 TEST(PdfTextTest, ReaderTimeoutAndCancellationExplainWhyReadingStopped) {

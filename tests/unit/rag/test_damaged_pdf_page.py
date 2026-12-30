@@ -23,13 +23,15 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
-from pypdf import PdfReader
+from pypdf import PdfReader, apply_configuration
 from pypdf.errors import LimitReachedError, PdfStreamError
+from pypdf.generic import ContentStream
 
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.rag.pdf_utils import (
     PdfPageInspectionError,
     _inflate,
+    _whole_operators,
     count_images_in_page,
     damaged_pages_note,
     page_ranges,
@@ -660,15 +662,73 @@ def test_flate_data_cut_anywhere_keeps_the_text_before_the_cut(level, strategy):
         assert ending == "damaged" or not cut or kept == content, cut
 
 
+@pytest.mark.parametrize("where", ["listed", "page", "nested"])
+@pytest.mark.parametrize("resource", ["form", "font"])
+def test_only_using_an_oversized_resource_reports_a_limit(tmp_path, resource, where):
+    # Keep the document small by lowering the library's limit for this read.
+    page = PAGE.replace("/F1 3 0 R", "/F1 3 0 R /F2 22 0 R")
+    page = page.replace("/Font", "/XObject << /X1 21 0 R >> /Font", 1)
+    text = "BT /F1 12 Tf 72 700 Td (Good text) Tj ET"
+    draw = "/X1 Do" if resource == "form" else "BT /F2 12 Tf (More) Tj ET"
+    if where == "page":
+        text += " " + draw
+    if where == "nested":
+        page = page.replace("/X1 21 0 R", "/X1 21 0 R /Outer 24 0 R")
+        text += " /Outer Do"
+    drawing = b"q Q " * 50 if resource == "form" else b"q Q"
+    cmap = b"% font map\n" * 20 if resource == "font" else b"% map"
+    form = _stream(zlib.compress(drawing).decode("latin-1"), "/FlateDecode")
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        extra={
+            # The first page lists both resources without using them.
+            4: page.format(5),
+            6: page.format(20),
+            20: _stream(text),
+            21: form.replace("<<", "<< /Type /XObject /Subtype /Form", 1),
+            22: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 23 0 R >>",
+            23: _stream(zlib.compress(cmap).decode("latin-1"), "/FlateDecode"),
+            24: _stream(draw).replace(
+                "<<",
+                "<< /Type /XObject /Subtype /Form /Resources << "
+                "/Font << /F2 22 0 R >> /XObject << /X1 21 0 R >> >>",
+                1,
+            ),
+        },
+    )
+    with apply_configuration(zlib_maximum_output_length=128):
+        result, sdk = _index(tmp_path, pdf)
+
+    assert "damaged_pages" not in result
+    assert "partly_read_pages" not in result
+    if where != "listed":
+        assert not result["success"], result
+        assert "too complex" in result["error"]
+        assert "128 bytes" in result["error"]
+    else:
+        assert result["success"], result
+        assert "Good text" in sdk.file_metadata[str(pdf.absolute())]["full_text"]
+
+
+def test_a_damaged_tail_preserves_the_original_text_bytes():
+    # A custom font may assign an unrelated glyph to each character code.
+    raw = b"BT /F1 12 Tf <804120FE00> Tj (Next line is cut"
+    content = ContentStream(None, None)
+    content.set_data(_whole_operators(raw))
+    commands = content.operations
+    assert commands[-1][1] == b"Tj"
+    assert commands[-1][0][0].original_bytes == bytes.fromhex("804120FE00")
+
+
 @pytest.mark.parametrize("drawn", [False, True], ids=["listed", "drawn"])
 @pytest.mark.parametrize(
     "data, filters",
     [
-        (bytes(76_000_000), "/FlateDecode"),
         (b"\x09" + b"q Q " * 5, "/FlateDecode /DecodeParms << /Predictor 15 >>"),
         (b"q Q", "/FlateDecode /DecodeParms << /Predictor /X >>"),
     ],
-    ids=["too large", "bad predictor row", "bad parameters"],
+    ids=["bad predictor row", "bad parameters"],
 )
 def test_an_unreadable_form_costs_the_page_no_other_text(
     tmp_path, data, filters, drawn
