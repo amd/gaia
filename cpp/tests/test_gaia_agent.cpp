@@ -7497,7 +7497,16 @@ TEST(GaiaAgentTest, OutputAskedForInARuledOutFolderIsAllowed) {
                                 "Export the totals as data/clean.csv, but don't change anything in data/.",
                                 "Don't change data/. Convert data/sales.csv to CSV and write it into data/clean.csv.",
                                 "Don't change data/. The result goes in data/clean.csv.",
-                                "Don't change data/. Output: data/clean.csv"}) {
+                                "Don't change data/. Output: data/clean.csv",
+                                "Write the matching rows to data/clean.csv. Don't change data/.",
+                                "Save the same data to data/clean.csv. Don't change data/.",
+                                "Save the links to data/clean.csv. Don't change data/.",
+                                "Write the next steps to data/clean.csv. Don't change data/.",
+                                "Write the rows that match data/sales.csv to data/clean.csv. Don't change data/.",
+                                "Save the related points to data/clean.csv, but leave data/ alone.",
+                                "Write the results in data/clean.csv. Don't change data/.",
+                                "Save the rows in data/sales.csv to data/clean.csv. Don't change data/.",
+                                "Compare the two years and write the result to data/clean.csv. Don't change data/."}) {
         const auto places = task_checks::offLimitsPaths(request);
         ASSERT_EQ(places.size(), 1u) << request;
         const auto& allowed = places[0].allowed;
@@ -7509,7 +7518,9 @@ TEST(GaiaAgentTest, OutputAskedForInARuledOutFolderIsAllowed) {
                                 "Write the code according to data/clean.csv. Don't change data/.",
                                 "Write a table that conforms to data/clean.csv. Don't change data/.",
                                 "Create a table identical to data/clean.csv. Don't change data/.",
-                                "Write a table and compare it to data/clean.csv. Don't change data/."}) {
+                                "Write a table and compare it to data/clean.csv. Don't change data/.",
+                                "Write a table similar to data/clean.csv. Don't change data/.",
+                                "Write a table in the same format as data/clean.csv. Don't change data/."}) {
         const auto places = task_checks::offLimitsPaths(request);
         ASSERT_EQ(places.size(), 1u) << request;
         EXPECT_TRUE(places[0].allowed.empty()) << request;
@@ -7521,6 +7532,13 @@ TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
     for (const char* firm : {"Don't change tests/ even if they fail.", "Don't change tests/ even if you have to stop.",
                              "I don't want you to change tests/.", "Fix shop.py. You must not change tests/.",
                              "Make sure you don't change tests/.",
+                             "Make sure you don't change anything in tests/.", "Do not modify tests/ in any way.",
+                             "Make sure not to change tests/.", "You must not change tests/.",
+                             "Don't change tests/ under any circumstances.", "Don't change tests/ because they are correct.",
+                             "Don't change tests/ when fixing shop.py.",
+                             "Leave tests/ alone.", "Fix shop.py, but leave tests/ alone.", "Please leave the files in tests/ unchanged.",
+                             "You can change anything, but leave tests/ alone.",
+                             "Fix shop.py. Don't delete anything in tests/.",
                              "Don't change tests/ in any way.", "Don't change tests/ because I haven't reviewed them yet.",
                              "Don't change tests/ to make them pass.", "Don't change tests/ just to make them pass.",
                              "Don't add or change anything in tests/.", "Don't delete anything in tests/.",
@@ -7532,6 +7550,8 @@ TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
         EXPECT_EQ(std::count(places[0].allowed.begin(), places[0].allowed.end(), "tests/"), 0) << firm;
     }
     EXPECT_EQ(offLimitsNamed("Don't change tests/test_shop.py to make it pass."), Names{"tests/test_shop.py"});
+    EXPECT_EQ(offLimitsNamed("Fix shop.py, but leave docs/ and tests/ alone."), (Names{"docs/", "tests/"}));
+    EXPECT_EQ(offLimitsNamed("Write the code according to tests/test_shop.py. Don't change tests/."), Names{"tests/"});
     for (const char* none : {"The docs say you must not change tests/.", "So you can't change tests/?",
                              "You must not change tests/ unless needed.", "If you can't change tests/, tell me.",
                              "I don't want you to change tests/ yet.", "You should not need to change tests/.",
@@ -7541,7 +7561,12 @@ TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
                              "Don't change app.py just to fix the lint, fix the real bug.",
                              "Don't change app.py to make the test pass, fix the bug in it.",
                              // Keeping a file is not freezing it.
-                             "Don't delete config.json, update it.", "Don't move or rename config.json."}) {
+                             "Don't delete config.json, update it.", "Don't move or rename config.json.",
+                             "Don't delete anything in tests/. Add a test for discounts.",
+                             "Don't delete anything in tests/, just fix the failing tests.",
+                             "Leave tests/ for later.", "They fix the build and leave tests/ alone.", "Leave tests/ alone unless needed.",
+                             "Don't leave tests/ alone, fix it too.", "Don't change tests/ alone, fix shop.py too.",
+                             "I think you must not change tests/, is that right?"}) {
         EXPECT_TRUE(offLimitsNamed(none).empty()) << none;
     }
 }
@@ -7555,6 +7580,9 @@ TEST(GaiaAgentTest, ADirectOrderIsPermissionButKeepsItsExceptions) {
     EXPECT_TRUE(permits("The tests are wrong. Please fix them.", "tests"));
     EXPECT_TRUE(permits("tests/test_shop.py is out of date, update it.", "tests/test_shop.py"));
     EXPECT_TRUE(permits("Fix tests/test_shop.py.", "tests/test_shop.py"));
+    EXPECT_TRUE(permits("Write the matching rows to data/clean.csv.", "data/clean.csv"));
+    EXPECT_FALSE(permits("I'll save the rows to data/clean.csv.", "data/clean.csv"));
+    EXPECT_FALSE(permits("Write the code according to tests/test_shop.py.", "tests/test_shop.py"));
     EXPECT_FALSE(permits("The tests fail, fix them.", "tests"));
     EXPECT_FALSE(permits("Fix the failing tests.", "tests"));
     EXPECT_FALSE(permits("The tests are wrong, I'll update them.", "tests"));
@@ -7569,6 +7597,9 @@ TEST(GaiaAgentTest, ADirectOrderIsPermissionButKeepsItsExceptions) {
         EXPECT_TRUE(permitted.everything) << text;
         EXPECT_EQ(permitted.kept, Names{"tests/"}) << text;
     }
+    const auto both = task_checks::permittedChanges("You can change anything, but leave docs/ and tests/ alone.");
+    EXPECT_TRUE(both.everything);
+    EXPECT_EQ(both.kept, (Names{"docs/", "tests/"}));
     // In a request, "fix the tests in tests/" can mean the code they check.
     const auto places = task_checks::offLimitsPaths("Fix the tests in tests/. Don't change anything in tests/.");
     ASSERT_EQ(places.size(), 1u);
@@ -7681,6 +7712,9 @@ TEST(GaiaAgentTest, OnlyPermissionDuringTheTurnLiftsWhatWasRuledOut) {
         {"You can change anything except the tests.", false},
         {"You can change anything, but not in tests/.", false},
         {"You can change anything, but leave tests/ alone.", false},
+        {"You can change anything, but leave docs/ and tests/ alone.", false},
+        {"Write the matching rows to tests/test_shop.py.", true},
+        {"Write the code according to tests/test_shop.py.", false},
         {"You can change tests/, but not tests/test_shop.py.", false},
         {"Also check the docstrings.", false},
         {"Make sure the tests still pass.", false},
