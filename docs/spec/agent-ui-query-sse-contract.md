@@ -96,6 +96,7 @@ net-new agent instrumentation.
 | `reasoning_effort` | string (one word, e.g. `low`, `high`) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.reasoning_effort: true`. How hard the model thinks this turn, sent to the model server as `reasoning_effort` on every request the turn makes. The Agent UI sends the level saved for the turn's model (`thinking_levels`); the Python flagship's model client reads that setting itself. Omitted ⇒ as launched (`GAIA_REASONING_EFFORT`), else the level saved for the turn's model in `config.json` (`thinking_levels`), else a hosted model is sent `cloud_reasoning_effort` (dropped, with a warning, by one that refuses it) and a local model nothing; a saved level the model no longer takes ends the turn with an error naming the fix. One turn's level never carries into the next. An empty string, a non-string, or more than one word is a 422. |
 | `ctx_size` | integer (tokens, 1024 or more) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.ctx_size: true`. The context window the turn's model is loaded with. `gaiacpp` loads its own model and, sent none, reloads it at its launch window (`--ctx-size`, else 32768) after an idle unload or a crash. With no window from the request, `--ctx-size`, `GAIA_CONTEXT_SIZE` or `GAIA_CPP_CTX_SIZE`, a local model loads at the size chosen in GAIA (`GAIA_CTX_SIZE`, then `context_sizes`), else never below its own smallest window (`min_ctx_size`). The Agent UI sends the window this PC gives the turn's model (`resolve_ctx_size`: sized to memory, or the size chosen in Settings) for a local model, and none for a cloud model. A model already loaded with a larger window is kept. One turn's window does not carry into the next. |
 | `browser_pane_file` | string (absolute path) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.browser_pane_file: true`. The discovery file of the GAIA desktop window the message came from, so the turn's browser tools use that window's browser pane. Absent, `gaiacpp` uses its own default. A relative path is a `422`. |
+| `scripted_declines` | array of strings | no | **`gaiacpp` only**, listed on `/version` as `capabilities.scripted_declines: true`. Eval-only: shell commands the host's scripted user will decline. A matching `bash_execute` call is put to the host despite pre-approval, grants, and the sandbox executor, so the scripted decline reaches the permission path. Send the current list (or `[]` to clear) on each turn while a script is active; omit when no script is set. |
 
 ```jsonc
 // JSON Schema (draft 2020-12) — request body
@@ -154,7 +155,8 @@ net-new agent instrumentation.
     "vision_unavailable": { "type": "string", "minLength": 1 },  // gaiacpp only; not with vision_model
     "reasoning_effort": { "type": "string", "minLength": 1 },  // gaiacpp only
     "ctx_size": { "type": "integer", "minimum": 1024 },  // gaiacpp only
-    "browser_pane_file": { "type": "string" }  // gaiacpp only; absolute path
+    "browser_pane_file": { "type": "string" },  // gaiacpp only; absolute path
+    "scripted_declines": { "type": "array", "items": { "type": "string" } }  // gaiacpp only; eval scripted-user declines
   },
   "dependentRequired": {
     "changes_turn_id": ["session_id"]

@@ -120,6 +120,11 @@
             "title": "Reasoning Effort",
             "type": "boolean"
           },
+          "scripted_declines": {
+            "default": false,
+            "title": "Scripted Declines",
+            "type": "boolean"
+          },
           "turns_complete": {
             "title": "Turns Complete",
             "type": "boolean"
@@ -866,6 +871,21 @@
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
             "title": "Run Id",
             "type": "string"
+          },
+          "scripted_declines": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Eval-only: shell commands the host's scripted user will decline. Matching calls are put to the host despite pre-approval. Needs the scripted_declines capability.",
+            "title": "Scripted Declines"
           },
           "session_id": {
             "anyOf": [

@@ -3866,6 +3866,7 @@ export interface ScopeEntry {
  */
 export interface ScriptedUserRequest {
   decline_commands?: string[];
+  decline_commands_times?: number | null;
 }
 /**
  * Text around a search hit, split so the UI can highlight ``match``.

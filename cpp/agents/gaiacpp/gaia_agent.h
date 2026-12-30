@@ -200,6 +200,13 @@ public:
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
 
+    /// Calls the host must see even while pre-approval is on: while `ask`
+    /// returns true for a call, the registry puts it to the confirm callback
+    /// instead of running it unasked. The sidecar sets it from the eval
+    /// scripted user's commands (#8851); unset asks nothing extra.
+    void setForceAsk(
+        std::function<bool(const ToolInfo& tool, const json& args)> ask);
+
     /// Hosts can switch Full Access between turns independently of tool pre-approval.
     void setSkillFullAccess(std::function<bool()> active) { skillFullAccess_ = std::move(active); }
 
