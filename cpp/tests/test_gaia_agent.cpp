@@ -7700,6 +7700,172 @@ TEST(GaiaAgentTest, ASeparateTestOrReportDoesNotMoveAnEdit) {
         const auto& paths = places[0].allowed;
         EXPECT_EQ(std::set<std::string>(paths.begin(), paths.end()), expected) << request;
     };
+    check("Look at src/a.py and fix the bug. Write a test case in tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write some unit tests in tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write a few tests in tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write a test for the bug in tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Look at src/a.py and fix the bug. Save the diff to fix.patch.",
+          "src/", {"src/a.py", "fix.patch"});
+    check("Look at src/a.py and fix the bug. Write what you changed to notes.md.",
+          "src/", {"src/a.py", "notes.md"});
+    check("Look at src/a.py and fix the bug. Move the helper into src/b.py.",
+          "src/", {"src/a.py", "src/b.py"});
+    check("Look at src/a.py and fix the bug. Write failing regression tests in src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write a test for the bug in src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write a usage example to src/run.py.",
+          "src/", {"src/a.py", "src/run.py"});
+    check("Look at src/a.py and fix the bug. Save the test results in src/results.txt.",
+          "src/", {"src/a.py", "src/results.txt"});
+    check("Look at src/a.py and fix the bug. Write a log of the tests in src/log.txt.",
+          "src/", {"src/a.py", "src/log.txt"});
+    check("Look at src/a.py and fix the bug. Extract the helper into src/b.py.",
+          "src/", {"src/a.py", "src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the fixed code as src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save it as src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the changes to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Write the new implementation to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the output in src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read docs/report.md. Fix the typos. Save the report to docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/notes.md. Fix the typos. Save the notes as docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/final-report.md. Fix the typos. Save the final report as docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/annual-report.md. Fix the typos. Save the annual report to docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/meeting-notes.md. Fix the typos. Save the meeting notes as docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/guide.md and add a section on setup. Write a summary to notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Read docs/guide.md and shorten the intro. Write a summary to notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Read docs/guide.md and remove the outdated chapter. Write a summary to notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Read docs/guide.md and rephrase the opening. Write a summary to notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Read docs/guide.md and update the instructions. Write a summary to notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Read docs/guide.md and polish the wording. Write a summary to notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Read docs/guide.md and count the words. Write a summary to notes.md.",
+          "docs/", {"notes.md"});
+    check("Read docs/report.md. Fix the typos. Save the final report to docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/report.md. Fix the typos. Save a test report to docs/final.md.",
+          "docs/", {"docs/report.md", "docs/final.md"});
+    check("Write a test for the bug in src/a.py.",
+          "src/", {});
+    check("Write a summary of the tests in src/test_a.py.",
+          "src/", {});
+    check("Write a summary of the report in docs/report.md.",
+          "docs/", {});
+    check("Read data/input.csv. Remove duplicates. Write a summary to notes.md.",
+          "data/", {"notes.md"});
+    check("Review src/a.py. Fix the bug. Save the fixed test file to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save the test file to src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Read docs/annual_report.md. Correct the dates. Save the report as docs/updated.md.",
+          "docs/", {"docs/updated.md"});
+    check("Read docs/notes.md. Fix the typos in place. Save the notes as docs/final.md.",
+          "docs/", {"docs/notes.md", "docs/final.md"});
+    check("Review src/a.py. Fix the bug. Write the edited source code into src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read docs/guide.md. Correct the spelling. Save the report of the changes to docs/report.md.",
+          "docs/", {"docs/guide.md", "docs/report.md"});
+    check("Read data/input.csv and add up the totals. Write a report to data/summary.txt.",
+          "data/", {"data/summary.txt"});
+    check("Read src/a.py. Fix the bug. Write a demo to src/example.py.",
+          "src/", {"src/a.py", "src/example.py"});
+    check("Read src/a.py. Fix the bug. Save to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save the resulting program in src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read docs/report.md. Fix the typos. Write a summary of the changes to docs/final.md.",
+          "docs/", {"docs/report.md", "docs/final.md"});
+    check("Read src/a.py. Fix the bug. Save a copy of the fixed code as src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Write a version of the corrected code to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save the corrected contents to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save a copy with the fix as src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Put the version with the fix into src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save the revised text as src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read docs/report.md. Fix the typos. Write the report of the changes to docs/changes.md.",
+          "docs/", {"docs/report.md", "docs/changes.md"});
+    check("Read docs/notes.md. Fix the typos. Save the notes about your edits to docs/changes.md.",
+          "docs/", {"docs/notes.md", "docs/changes.md"});
+    check("Read docs/summary.md. Fix the typos. Write the summary of what you changed to docs/changes.md.",
+          "docs/", {"docs/summary.md", "docs/changes.md"});
+    check("Read src/test_a.py. Fix the bug. Save the corrected tests as src/test_b.py.",
+          "src/", {"src/test_b.py"});
+    check("Read tests/test_a.py. Fix the bug. Save the test file as tests/test_b.py.",
+          "tests/", {"tests/test_b.py"});
+    check("Read src/test_a.py. Fix the bug. Save these tests to src/test_b.py.",
+          "src/", {"src/test_b.py"});
+    check("Read src/test_a.py. Fix the bug. Write the corrected unit tests to src/test_b.py.",
+          "src/", {"src/test_b.py"});
+    check("Read src/test_a.py. Fix the bug. Store the revised test suite in src/test_b.py.",
+          "src/", {"src/test_b.py"});
+    check("Read src/test_a.py. Fix the bug. Save the fixed tests to src/test_b.py.",
+          "src/", {"src/test_b.py"});
+    check("Read src/test_a.py. Fix the bug. Write the modified test files to src/test_b.py.",
+          "src/", {"src/test_b.py"});
+    check("Read src/test_a.py. Fix the bug. Save this test as src/test_b.py.",
+          "src/", {"src/test_b.py"});
+    check("Read src/a.py. Fix the bug. Save the results of the unit tests to src/results.txt.",
+          "src/", {"src/a.py", "src/results.txt"});
+    check("Read src/a.py. Fix the bug. Write the output of the integration tests to src/results.txt.",
+          "src/", {"src/a.py", "src/results.txt"});
+    check("Read src/test_a.py. Fix the bug. Save the results of tests to src/results.txt.",
+          "src/", {"src/test_a.py", "src/results.txt"});
+    check("Read src/test_a.py. Fix the bug. Store the test output in src/results.txt.",
+          "src/", {"src/test_a.py", "src/results.txt"});
+    check("Read src/test_a.py. Fix the bug. Export the regression test results to src/results.txt.",
+          "src/", {"src/test_a.py", "src/results.txt"});
+    check("Read src/test_a.py. Fix the bug. Save the results of the automated integration tests to src/results.txt.",
+          "src/", {"src/test_a.py", "src/results.txt"});
+    check("Read src/test_a.py. Fix the bug. Write a new test in src/test_b.py.",
+          "src/", {"src/test_a.py", "src/test_b.py"});
+    check("Read src/test_a.py. Fix the bug. Create a new test file src/test_b.py.",
+          "src/", {"src/test_a.py", "src/test_b.py"});
+    check("Read src/test_a.py. Fix the bug. Write the new tests to src/test_b.py.",
+          "src/", {"src/test_a.py", "src/test_b.py"});
+    check("Read tests/login.spec.ts. Fix the bug. Save the test file as tests/new-login.spec.ts.",
+          "tests/", {"tests/new-login.spec.ts"});
+    check("Read tests/login.ts. Fix the bug. Save the test file as tests/new-login.ts.",
+          "tests/", {"tests/new-login.ts"});
+    check("Read src/login.spec.ts. Fix the bug. Save the test file as src/new-login.spec.ts.",
+          "src/", {"src/new-login.spec.ts"});
+    check("Read src/__tests__/login.js. Fix the bug. Save the test file as src/__tests__/new-login.js.",
+          "src/__tests__/", {"src/__tests__/new-login.js"});
+    check("Read data/test-results.csv. Correct the errors. Save the corrected test results to data/clean.csv.",
+          "data/", {"data/clean.csv"});
+    check("Read data/test-results.csv. Correct the errors. Save the filtered test output to data/clean.csv.",
+          "data/", {"data/clean.csv"});
+    check("Read data/test-results.csv. Correct the errors. Save the results of the unit tests to data/clean.csv.",
+          "data/", {"data/clean.csv"});
+    check("Read docs/guide.md. Fix the typos. Write a regression test in tests/test_a.py.",
+          "docs/", {"docs/guide.md", "tests/test_a.py"});
+    check("Read src/test-login.js. Fix the bug. Save the test file as src/test-new-login.js.",
+          "src/", {"src/test-new-login.js"});
+    check("Read docs/guide.md. Fix the typos. Write an integration test in tests/test_a.py.",
+          "docs/", {"docs/guide.md", "tests/test_a.py"});
     check("Read docs/report.md. Fix the typos. Save a corrected report as docs/final.md.",
           "docs/", {"docs/final.md"});
     check("Read docs/report.md. Fix the typos. Save a corrected report to docs/final.md.",
