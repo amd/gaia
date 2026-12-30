@@ -4041,15 +4041,21 @@ TEST(BrowserPaneFrozenPageTest, StoppedBatchCountsOnlyAnActualReloadAsAnAction) 
             if (!knowsReopen && !frozen) continue;  // older apps only read the page
             RefusalRig rig;
             rig.knowsReopen = knowsReopen;
+            // A batch can only revisit a site the user already approved.
+            const gaia::json page = {{"url", rig.tabUrl}};
+            const auto opened = rig.run("browser_open", page);
+            ASSERT_EQ(opened.value("status", ""), "ok") << opened.dump();
+
             rig.frozen = frozen;
             rig.staysFrozen = true;  // the read after the check always fails
-            const gaia::json step = {{"tool", "open"}, {"args", {{"url", rig.tabUrl}}}};
+            const gaia::json step = {{"tool", "open"}, {"args", page}};
             const auto batch = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
             const bool reloaded = knowsReopen && frozen;
             EXPECT_EQ(batch.value("stopped_at_step", 0), 1) << batch.dump();
+            const std::string reason = batch.value("stopped_reason", "");
+            ASSERT_NE(reason.find("The page isn't responding."), std::string::npos) << batch.dump();
             EXPECT_EQ(batch.value("acted", true), reloaded) << batch.dump();
-            EXPECT_EQ(batch.value("stopped_reason", "").find("Text typed") != std::string::npos,
-                      reloaded) << batch.dump();
+            EXPECT_EQ(reason.find("Text typed") != std::string::npos, reloaded) << batch.dump();
         }
     }
 }
