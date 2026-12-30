@@ -222,6 +222,8 @@ export interface GaiaWindowFrame {
   setColors: (colors: { color: string; symbolColor: string }) => Promise<boolean>;
   /** Missing in a desktop app older than this page. */
   quit?: () => Promise<void>;
+  /** Missing in a desktop app older than this page. */
+  draftsChanged?: () => void;
 }
 
 /** FAILURE_REASONS in services/backend-installer.cjs. */

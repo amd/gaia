@@ -7,13 +7,13 @@
  */
 
 const FLUSH_AFTER_MS = 1000;
-const EDITS = new Set(["keyDown", "rawKeyDown", "char", "mouseUp", "touchEnd"]);
+/** Sent by gaiaWindow.draftsChanged in preload.cjs. */
+const DRAFTS_CHANGED = "drafts:changed";
 
 /**
- * Write the window's storage to disk soon after each edit, at most once a second.
+ * Write the window's storage to disk soon after the page saves a draft, at most once a second.
  *
  * @param {Electron.BrowserWindow} win
- * @returns {() => void} Call it after an edit that sends the page no key or click.
  */
 function keepDrafts(win) {
   const contents = win.webContents;
@@ -24,7 +24,6 @@ function keepDrafts(win) {
     timer = null;
     if (contents.isDestroyed()) return;
     contents.session.flushStorageData();
-    // The page saves a moment after a key, which can be just after this write.
     if (again) schedule();
     again = false;
   };
@@ -32,16 +31,12 @@ function keepDrafts(win) {
     timer = setTimeout(flush, FLUSH_AFTER_MS);
   };
 
-  const edited = () => {
+  contents.on("ipc-message", (_event, channel) => {
+    if (channel !== DRAFTS_CHANGED) return;
     if (timer) again = true;
     else schedule();
-  };
-
-  contents.on("input-event", (_event, input) => {
-    if (EDITS.has(input.type)) edited();
   });
   win.on("closed", () => clearTimeout(timer));
-  return edited;
 }
 
-module.exports = { FLUSH_AFTER_MS, keepDrafts };
+module.exports = { DRAFTS_CHANGED, FLUSH_AFTER_MS, keepDrafts };

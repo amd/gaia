@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { editInterrupted, forgetInterrupted, interruptedDrafts, keepInterrupted, type Interrupted } from '../interruptedDrafts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { editInterrupted, forgetInterrupted, interruptedDrafts, keepInterrupted, updateEditing, type Interrupted } from '../interruptedDrafts';
 import {
     chatDraftKey, clearSavedDraft, draftKeys, hasUnsavedDrafts, keepDraft, moveNewChatDraft,
     NEW_CHAT_DRAFT_KEY, readDraft, takeNewChatDraft, updateDraftChoices, watchUnsavedDrafts,
@@ -21,6 +21,37 @@ afterEach(() => {
     clearSavedDraft(NEW_CHAT_DRAFT_KEY);
     clearSavedDraft(chatDraftKey('first'));
     localStorage.clear();
+});
+
+describe('telling the desktop app to write a draft to disk', () => {
+    const draftsChanged = vi.fn();
+    beforeEach(() => {
+        draftsChanged.mockClear();
+        window.gaiaWindow = { titleBar: 'native', setColors: async () => true, draftsChanged };
+    });
+    afterEach(() => { delete window.gaiaWindow; });
+
+    it('happens however the text was saved, and again when it is cleared', () => {
+        keepDraft(chatDraftKey('first'), 'put back after a failed send');
+        expect(draftsChanged).toHaveBeenCalledTimes(1);
+        clearSavedDraft(chatDraftKey('first'));
+        expect(draftsChanged).toHaveBeenCalledTimes(2);
+    });
+
+    it('covers a recovered message, its edits and its removal', () => {
+        const item = keepInterrupted(message);
+        expect(draftsChanged).toHaveBeenCalledTimes(1);
+        editInterrupted(item);
+        updateEditing('Read the notes twice');
+        expect(draftsChanged).toHaveBeenCalledTimes(2);
+        updateEditing('');
+        expect(draftsChanged).toHaveBeenCalledTimes(3);
+    });
+
+    it('never puts private text on disk', () => {
+        keepDraft(chatDraftKey('first'), 'private words', true);
+        expect(JSON.stringify({ ...localStorage })).not.toContain('private words');
+    });
 });
 
 describe('recovering a failed first message', () => {

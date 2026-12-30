@@ -975,9 +975,8 @@ function createWindow() {
     });
   }
   mainWindow.setMenuBarVisibility(false);
-  // Paste and spelling fixes from the menu send the page no key or click.
-  const onClose = keepDrafts(mainWindow);
-  installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale(), onClose });
+  keepDrafts(mainWindow);
+  installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale() });
 
   // Open external links in the default browser. The URL here is already
   // RESOLVED against the file:// document, so a scheme-less markdown link
