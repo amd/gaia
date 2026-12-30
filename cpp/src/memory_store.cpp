@@ -1943,16 +1943,18 @@ private:
         // In "I always forget it" the user describes forgetting. Check the
         // subject just before "forget" so "I'd like you to forget it" and
         // "please permanently delete it" still withdraw the previous sentence.
-        // "I'll forget it" describes the speaker.
+        // "I forget it" describes the speaker wherever it occurs.
+        // "In case you forget it" gives a reason, never an order.
         static const std::regex explanation(
-            R"((?:(?:^|\b(?:if|when|whenever|in\s+case|before|because|or|otherwise)\s+))"
-            R"((?:(?:I|we|they)(?:(?:'|’|‘)ll)?|(?:he|she|(?:my|our)\s+[\w-]+)\s+(?:might|may|will))|)"
-            R"((\b(?:if|when|whenever|in\s+case|before)\s+you))\s+)"
+            R"((?:\bI(?:(?:'|’|‘)ll)?|\bin\s+case\s+you|)"
+            R"((?:^|\b(?:if|when|whenever|in\s+case|before|because|or|otherwise)\s+))"
+            R"((?:(?:we|they)(?:(?:'|’|‘)ll)?|(?:he|she|(?:my|our)\s+[\w-]+)\s+(?:might|may|will))|)"
+            R"((\b(?:if|when|whenever|before)\s+you))\s+)"
             R"((?:(?:always|often|sometimes|usually|occasionally|might|may|will|probably|easily)\s+){0,2}$)",
             std::regex::icase);
         std::smatch why;
         if (!std::regex_search(match.prefix().first, match.prefix().second, why, explanation)) return true;
-        // "Write it down in case you forget it" asks to keep the fact.
+        // "Save this before you forget it" asks to keep the fact.
         // "Please confirm when you forget it" still asks to withdraw it.
         if (!why[1].matched || why.prefix().length() == 0) return false;
         return !MemoryStore::asksToStore(why.prefix().str());

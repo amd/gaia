@@ -3207,6 +3207,8 @@ TEST(ForgottenTurns, ExplainingWhyIRepeatAFactDoesNotWithdrawIt) {
                                               "Save it before I forget it.", "Write it down or I'll forget it.",
                                               "Write it down or I’ll forget it.", "I’ll forget it.",
                                               "Write it down in case you forget it.",
+                                              "Save it, I always forget it.", "I know I'll forget it.",
+                                              "Just in case you forget it.", "This is in case you forget it.",
                                               "In case you forget it.", "Save this before you forget it.",
                                               "Remind me if I forget it.", "My neighbor might forget it."}) {
             SCOPED_TRACE(explanation);
