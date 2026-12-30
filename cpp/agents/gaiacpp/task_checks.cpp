@@ -1682,26 +1682,75 @@ std::string implementationClause(std::string clause) {
     return clause;
 }
 
-enum class FollowingFile { None, Other, Result, Report };
+enum class FollowingFile { Other, Result, Report };
 
-bool namesReport(const std::string& clause) {
+const std::regex& reportNoun() {
     static const std::regex separateReport(
         R"(\b(?:report|summary|notes?|log|changelog|documentation|explanation|answer|response)\b)", std::regex::icase);
-    return std::regex_search(clause, separateReport);
+    return separateReport;
 }
 
-// Judge a whole transformation before looking at individual instructions.
-// "Read a.csv. Sort the rows. Save as b.csv." only grants a write to b.csv.
-FollowingFile followingFile(const std::string& text, size_t next, bool code) {
-    static const std::regex newFile(R"((?:create|write|generate)\s+(?:a\s+new\s+)?)", std::regex::icase);
-    if (next == text.size()) return FollowingFile::None;
-    const auto tail = actionWords(lastClauseBefore(text, next));
+// With a named destination, check what is being written. "Write a summary"
+// adds a separate task. "Save the corrected copy of the report" does not.
+bool separateReportRequested(const std::string& object) {
+    // "A corrected report" and "the corrected report" both name the
+    // transformed input. Look for a separate deliverable, not a revision.
+    static const std::regex reportLead(
+        R"(\s*(?:(?:a|an|the)\s+)?(?:(?:detailed|(?!(?:of|copy|version|from|[\w-]+ed)\b)[\w-]+)\s+){0,3})",
+        std::regex::icase);
+    std::smatch report;
+    return std::regex_search(object, report, reportNoun()) && std::regex_match(report.prefix().str(), reportLead);
+}
+
+// Use the destination and its surrounding words. A test or change log is
+// separate from a source edit. "Update clean.csv with the result" sends
+// the transformation to clean.csv, just like "save the result to clean.csv".
+struct FileGroup {
+    size_t begin, end, first;
+};
+
+bool declaresOutput(const std::string& words) {
+    static const std::regex resultGoes(
+        R"((?:the\s+)?(?:results?|output)\s+(?:go(?:es)?|belongs?)\s+(?:to|into|in)\s+(?:the\s+)?)",
+        std::regex::icase);
+    return std::regex_match(words, resultGoes);
+}
+
+bool createsFile(const std::string& words) {
+    static const std::regex newFile(
+        R"((?:create|write|generate)\s+(?:(?:a|the)\s+)?(?:new\s+)?(?:(?:(?:unit\s+)?test\s+)?file\s+)?)",
+        std::regex::icase);
+    return std::regex_match(words, newFile);
+}
+
+FollowingFile followingFile(const std::string& text, const FileGroup& next, const std::string& path, bool code) {
+    static const std::regex update(R"((?:update|overwrite|replace|fill)\s+(?:(?:the|existing|file)\s+){0,3})",
+                                   std::regex::icase);
+    static const std::regex withResult(
+        R"(\s+(?:with|using)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:results?|output|rows?|data|records?)\b)",
+        std::regex::icase);
+    // A test case or its output is separate work. "Save the corrected
+    // test file as b.py" still makes a copy, as does "save test data".
+    static const std::regex separateTest(
+        R"((?:(?:create|write|generate)\s+(?:(?:a|the|new|unit|regression|integration)\s+){0,4}tests?(?:\s+file)?|)"
+        R"((?:save|write|store|export)\s+(?:the\s+)?(?:test\s+(?:results?|output)|(?:results?|output)\s+of\s+(?:the\s+)?tests?)))"
+        R"(\s+(?:(?:in|to|into)\s+)?)", std::regex::icase);
+    static const std::regex recordChanges(
+        R"((?:write|save|append|add)\s+(?:the\s+)?changes\s+(?:in|to|into)\s+)", std::regex::icase);
+    static const std::regex changeLog(R"((?:^|[\\/])changelog(?:\.\w+)?$)", std::regex::icase);
+    const auto tail = actionWords(lastClauseBefore(text, next.begin));
     std::smatch m;
-    // "Fix it. Create README.md" names another task, not where the fixed code goes.
-    if (!matchesAtStart(tail, m, outputVerb()) || (code && std::regex_match(tail, newFile))) {
-        return FollowingFile::Other;
+    const auto after = text.substr(next.end, 100);
+    if (declaresOutput(tail) || (std::regex_match(tail, update) && matchesAtStart(after, m, withResult))) {
+        return FollowingFile::Result;
     }
-    return namesReport(tail) ? FollowingFile::Report : FollowingFile::Result;
+    if (!matchesAtStart(tail, m, outputVerb())) return FollowingFile::Other;
+    if (separateReportRequested(m.suffix().str()) || std::regex_match(tail, separateTest) ||
+        (std::regex_match(tail, recordChanges) && std::regex_search(path, changeLog))) {
+        return FollowingFile::Report;
+    }
+    if (code && createsFile(tail)) return FollowingFile::Other;
+    return FollowingFile::Result;
 }
 
 struct FileMention {
@@ -1726,7 +1775,10 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
         std::regex::icase);
     static const std::regex directQuestion(R"(\s*(?:can|could|would|will)\s+you\b)", std::regex::icase);
     static const std::regex pronoun(R"([a-z][a-z-]*\s+(?:it|them|both|each)\b)", std::regex::icase);
-    static const std::regex refersToFile(R"(\bit\b|\bin[- ]place\b)", std::regex::icase);
+    // "Fix the typos" edits the document even when a separate summary
+    // follows. "Group the rows and write a summary" only reads the table.
+    static const std::regex refersToFile(
+        R"(\bit\b|\bin[- ]place\b|^(?:fix|correct|repair|revise|edit|rewrite|proofread)\b)", std::regex::icase);
     static const std::regex singular(
         R"((?:^|\s)(?:it|its|one|the\s+(?:first|last|second|other))\b)", std::regex::icase);
     static const std::regex instruction(R"([a-z][a-z-]*\s+\S)", std::regex::icase);
@@ -1762,16 +1814,25 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
 
         const bool complete = last < span.size() || from + last == text.size();
         const auto parts = joinedClauses(clause);
+        bool hasAction = false;
         for (size_t i = 0; i < parts.size(); ++i) {
             if (!complete && i + 1 == parts.size()) break;
             const auto action = actionWords(parts[i]);
+            // "Then fix the bug" and "and then fix the bug" start with
+            // empty parts. The first real instruction is still "fix".
+            if (action.empty()) continue;
             // Keep noun lists ("report bugs and missing tests") together.
             // A pronoun can introduce a new request ("check and fix it").
-            if (i && !matchesAtStart(action, m, pronoun)) continue;
+            if (hasAction && !matchesAtStart(action, m, pronoun)) continue;
+            hasAction = true;
             if (!matchesAtStart(action, m, instruction) || matchesAtStart(action, m, observation) ||
                 describes(parts[i])) continue;
             if (namesAnInput(parts[i]) && !(file.code && matchesAtStart(action, m, use))) continue;
-            if (matchesAtStart(action, m, outputVerb()) && (!file.code || namesReport(action))) continue;
+            // A standalone summary describes the file. Any adjectives
+            // before the report noun ("a concise summary") are fine.
+            if (matchesAtStart(action, m, outputVerb()) && (!file.code || std::regex_search(action, reportNoun()))) {
+                continue;
+            }
             if (file.following == FollowingFile::Report && !file.code && !std::regex_search(action, refersToFile)) continue;
             if (!file.several || !std::regex_search(action, singular)) return true;
         }
@@ -1805,16 +1866,15 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         R"([.!?](?:\s|$)|[;\n]|\b(?:and|then|but)\s+\w+\s+)", std::regex::icase);
     static const std::regex implementation = detail::longTextRegex(
         R"((?:use|extract)\s+.+\s+(?:in|within|inside)\s+(?:the\s+)?$)", std::regex::icase);
+    static const std::regex subjectOfFile(
+        R"(\s+(?:for|from|using|based\s+on|about|covering)\s+)", std::regex::icase);
     static const std::regex referenceUse = detail::longTextRegex(
         R"(\s+(?:as|for|to|when|while|like|from|without)\b)", std::regex::icase);
     static const std::regex transfer = detail::longTextRegex(
         R"((?:(move)|extract)\s+.+\s+from\s+(?:the\s+)?$)", std::regex::icase);
     static const std::regex destination(R"(\s+(?:into|to)\s+(?:the\s+)?)", std::regex::icase);
     static const std::regex sourceFile(kSourceExtension + "$", std::regex::icase);
-    struct Group {
-        size_t begin, end, first;
-    };
-    std::vector<Group> groups;
+    std::vector<FileGroup> groups;
     OtherFiles out;
     for (std::sregex_iterator i(text.begin(), text.end(), token), end; i != end; ++i) {
         auto path = pathNamed((*i)[1].matched ? (*i)[1].str() : (*i)[2].str(), false);
@@ -1860,16 +1920,25 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
             out.writable.push_back(output);
             continue;
         }
+        if (declaresOutput(words)) {
+            for (size_t k = group.first; k < last; ++k) out.writable.push_back(out.mentioned[k]);
+            continue;
+        }
         if (matchesAtStart(words, match, outputVerb())) {
-            // Output clauses have their own destination parser. Only an edit
-            // inside a file ("rename foo to bar in a.py") is an exception.
-            if (!matchesAtStart(words, match, inPlace)) continue;
-            if (i + 1 < groups.size() && !std::regex_search(text.substr(group.end, next - group.end), newClause)) {
+            // A direct creation or an edit inside the file names its target
+            // here. Otherwise the output parser locates the destination.
+            const bool creating = createsFile(words);
+            if (!creating && !matchesAtStart(words, match, inPlace)) continue;
+            if (i + 1 < groups.size() && !(creating && matchesAtStart(after, match, subjectOfFile)) &&
+                !std::regex_search(text.substr(group.end, next - group.end), newClause)) {
                 continue;
             }
         }
         const bool code = std::regex_search(out.mentioned[group.first], sourceFile);
-        const FileMention file{last > group.first + 1, words.empty(), code, followingFile(text, next, code)};
+        const auto following = i + 1 < groups.size()
+                                   ? followingFile(text, groups[i + 1], out.mentioned[last], code)
+                                   : FollowingFile::Other;
+        const FileMention file{last > group.first + 1, words.empty(), code, following};
         // "Use pathlib in a.py" changes the code. "Use the helper in a.py
         // as a reference" only reads it.
         const bool implement = file.code && matchesAtStart(words, match, implementation) &&

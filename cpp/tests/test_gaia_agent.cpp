@@ -7545,6 +7545,12 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
              "Use logging instead of print in src/a.py. Don't change anything else in src/.",
              "Read src/a.py and modernize the type hints. Don't change anything else in src/.",
              "Inspect src/a.py. Then alphabetize the imports. Don't change anything else in src/.",
+             "Inspect src/a.py. Then, alphabetize the imports. Don't change anything else in src/.",
+             "Inspect src/a.py; then alphabetize the imports. Don't change anything else in src/.",
+             "Inspect src/a.py and then alphabetize the imports. Don't change anything else in src/.",
+             "Inspect src/a.py, then alphabetize the imports. Don't change anything else in src/.",
+             "Please inspect src/a.py, and then add a docstring. Don't change anything else in src/.",
+             "Inspect src/a.py.\nThen alphabetize the imports. Don't change anything else in src/.",
              "Check src/b.py and add a docstring to src/a.py. Don't change anything else in src/.",
              "Read src/b.py and use logging instead of print in src/a.py. Don't change anything else in src/.",
              "Read src/a.py and simplify the loop. Then read src/b.py. Don't change anything else in src/.",
@@ -7586,6 +7592,8 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
     }
     for (const char* request : {
              "Read src/a.py and src/b.py and fix the bugs. Don't change anything else in src/.",
+             "Read src/a.py and src/b.py. Then add docstrings. Don't change anything else in src/.",
+             "Read src/a.py and src/b.py, then fix the bugs. Don't change anything else in src/.",
              "Read src/a.py and src/b.py and fix the off-by-one mistakes. Don't change anything else in src/.",
              "Inspect src/a.py and src/b.py and add type hints. Don't change anything else in src/.",
              "Review src/a.py, src/b.py and correct the off-by-one errors. Don't change anything else in src/.",
@@ -7672,6 +7680,98 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
     }
 }
 
+TEST(GaiaAgentTest, ASeparateTestOrReportDoesNotMoveAnEdit) {
+    const auto check = [](const char* task, const char* folder, const std::set<std::string>& expected) {
+        const std::string request = std::string(task) + " Don't change anything else in " + folder + ".";
+        const auto places = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(places.size(), 1u) << request;
+        EXPECT_EQ(places[0].path, folder) << request;
+        const auto& paths = places[0].allowed;
+        EXPECT_EQ(std::set<std::string>(paths.begin(), paths.end()), expected) << request;
+    };
+    check("Read docs/report.md. Fix the typos. Save a corrected report as docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/report.md. Fix the typos. Save a corrected report to docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/report.md. Fix the typos. Save the updated report to docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/report.md. Fix the typos. Save the corrected report as docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/report.md. Fix the typos. Save a corrected copy of the report to docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read docs/guide.md. Fix the typos. Save a brief summary of the changes as docs/notes.md.",
+          "docs/", {"docs/guide.md", "docs/notes.md"});
+    check("Read docs/guide.md. Fix the typos. Save a brief summary of the changes to docs/notes.md.",
+          "docs/", {"docs/guide.md", "docs/notes.md"});
+    check("Read docs/report.md. Fix the typos. Save a brief summary of the changes to docs/notes.md.",
+          "docs/", {"docs/report.md", "docs/notes.md"});
+    check("Inspect src/a.py. Fix the bug. Write a concise summary to notes.md.",
+          "src/", {"src/a.py", "notes.md"});
+    check("Read docs/old.md. Fix the typos. Save the corrected copy to docs/CHANGELOG.md.",
+          "docs/", {"docs/CHANGELOG.md"});
+    check("Read data/input.csv. Correct the errors. Save the corrected test data to data/clean.csv.",
+          "data/", {"data/clean.csv"});
+    check("Read tests/test_a.py. Fix the bug. Save the corrected test file as tests/test_b.py.",
+          "tests/", {"tests/test_b.py"});
+    check("Create a test file tests/test_a.py for src/a.py.", "tests/", {"tests/test_a.py"});
+    check("Create a new test file src/test_a.py for src/a.py.", "src/", {"src/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write a test in tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Look at src/a.py and fix the bug. Save the test output to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Read src/a.py and fix the bug. Create a test file tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Read docs/guide.md and fix the typos. Write a summary to notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Look at src/a.py and fix the bug, then write the changes to CHANGELOG.md.",
+          "src/", {"src/a.py", "CHANGELOG.md"});
+    check("Inspect src/a.py, then add error handling. Create a new test file src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Read src/a.py and fix the bug. Write a unit test to tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Read src/a.py and fix the bug. Write regression tests in tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Read src/a.py and fix the bug. Save the output of the tests in results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Check src/a.py, then remove dead code. Save a log to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Read src/a.py and fix the bug. Save a summary of the changes to notes.md.",
+          "src/", {"src/a.py", "notes.md"});
+    check("Read src/a.py and fix the bug. Write the changes to docs/CHANGELOG.md.",
+          "src/", {"src/a.py", "docs/CHANGELOG.md"});
+    check("Review docs/guide.md, then fix the grammar and write a report to results.md.",
+          "docs/", {"docs/guide.md", "results.md"});
+    check("Read docs/guide.md, revise the introduction, then save a summary to notes.md.",
+          "docs/", {"docs/guide.md", "notes.md"});
+    check("Read docs/guide.md. Write a summary to notes.md.",
+          "docs/", {"notes.md"});
+    check("Read docs/guide.md and fix the typos. Save the corrected copy to docs/final.md.",
+          "docs/", {"docs/final.md"});
+    check("Read src/a.py. Add a docstring. Save the result to src/new.py.",
+          "src/", {"src/new.py"});
+    check("Read src/a.py. Fix the bug. Write the fixed version to src/new.py.",
+          "src/", {"src/new.py"});
+    check("Read src/a.py. Write a test in tests/test_a.py.",
+          "src/", {"tests/test_a.py"});
+    check("Read data/input.csv and sort it in place. Update data/clean.csv with the result.",
+          "data/", {"data/clean.csv", "data/input.csv"});
+    check("Read data/input.csv. Remove duplicates in place. Save the result to data/clean.csv.",
+          "data/", {"data/clean.csv", "data/input.csv"});
+    for (const char* task : {
+             "Load data/input.csv, remove duplicate rows, and update data/clean.csv with the result.",
+             "Read data/input.csv. Remove duplicate rows. The result goes in data/clean.csv.",
+             "Read data/input.csv. Sort the rows. The results go to data/clean.csv.",
+             "Load data/input.csv. Sort the rows. The output goes in data/clean.csv.",
+             "Read data/input.csv. Filter out blank rows. Update data/clean.csv with the filtered rows.",
+             "Load data/input.csv and sort the rows. Replace data/clean.csv with the output.",
+             "Read data/input.csv. Filter empty lines. Update data/clean.csv using the result.",
+             "Load data/input.csv. Remove duplicate rows. The result goes into data/clean.csv.",
+             "Read the rows in data/input.csv, group them and write a summary to data/clean.csv.",
+             "Read data/input.csv. Write the filtered rows to data/clean.csv."}) {
+        check(task, "data/", {"data/clean.csv"});
+    }
+}
+
 TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
     for (const char* rule : {"Don't change any other file in data/.", "Don't edit the other files in data/.",
                              "Leave all other files in data/ alone.", "Don't change anything else in data/."}) {
@@ -7750,6 +7850,12 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
     }
     for (const char* request : {
              "Read src/a.py and src/b.py and summarize the bugs. Don't change anything else in src/.",
+             "Inspect src/a.py. Then tell me which imports need sorting. Don't change anything else in src/.",
+             "Read src/a.py and then show the unused imports. Don't change anything else in src/.",
+             "Inspect src/a.py, then ask me before changing it. Don't change anything else in src/.",
+             "Review src/a.py, and then suggest a fix. Don't change anything else in src/.",
+             "Inspect src/a.py. Then fix it if I approve. Don't change anything else in src/.",
+             "Read src/a.py. Then read src/b.py. Don't change anything else in src/.",
              "Read src/a.py. Use it as a reference. Don't change anything else in src/.",
              "Review src/a.py and src/b.py. Correct the first one. Don't change anything else in src/.",
              "Read src/a.py and use it as an example. Don't change anything else in src/.",
@@ -7759,6 +7865,9 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
              "Can you look at src/a.py and tell me what it does? Don't change anything else in src/.",
              "Read src/a.py. Can this be simplified? Don't change anything else in src/.",
              "Read src/a.py and write a summary. Don't change anything else in src/.",
+             "Read src/a.py. Write a concise summary. Don't change anything else in src/.",
+             "Read src/a.py. Write a concise summary of it. Don't change anything else in src/.",
+             "Inspect src/a.py. Then write an executive summary of the functions. Don't change anything else in src/.",
              "Read src/a.py and list the classes. Don't edit it. Don't change anything else in src/.",
              "Read src/a.py and suggest how to change it. Don't change anything else in src/.",
              "Read src/a.py and write a docstring only after I approve. Don't change anything else in src/.",
