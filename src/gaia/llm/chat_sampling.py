@@ -34,12 +34,13 @@ def validate_sampling(values: Any, *, stored: bool = False) -> None:
             raise ValueError(f"Unknown or invalid chat setting: {key}.")
         limit = LIMITS[key]
         if (
-            type(value) not in (float, int)
+            isinstance(value, bool)
+            or not isinstance(value, (float, int))
             or value < 0
             or value > sys.float_info.max
             or not math.isfinite(value)
             or (limit is not None and value > limit)
-            or (key == "top_k" and type(value) is not int)
+            or (key == "top_k" and not isinstance(value, int))
         ):
             kind = "integer" if key == "top_k" else "number"
             bounds = f"from 0 to {limit}" if limit is not None else "of at least 0"

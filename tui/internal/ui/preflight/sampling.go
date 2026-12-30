@@ -11,12 +11,12 @@ import (
 
 // WriteSampling changes one override or resets only this model, under the
 // same read-modify-write lock as Agent UI. Other settings stay untouched.
-func WriteSampling(model, key, value string) error {
+func WriteSampling(model, key, value string, options lemonade.ThinkingOptions) error {
 	var setting any
 	reset := key == "reset" && value == ""
 	if !reset {
 		var err error
-		setting, err = lemonade.ParseSampling(key, value)
+		setting, err = lemonade.ParseSampling(key, value, options)
 		if err != nil {
 			return err
 		}
@@ -46,6 +46,9 @@ func WriteSampling(model, key, value string) error {
 			delete(vals, "enable_thinking")
 			if _, ok := setting.(bool); ok {
 				vals["enable_thinking"] = setting
+			} else if setting != nil && lemonade.RegisteredEffort(model, value) {
+				levels[model] = value
+				doc[lemonade.ThinkingLevelsKey] = levels
 			} else if setting != nil {
 				vals["reasoning_effort"] = setting
 			}

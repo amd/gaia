@@ -440,10 +440,11 @@ type ChatModel struct {
 	// defaulted or absent and would lie about what actually resolved. Empty
 	// until the first ping arrives, which is the first thing the agent writes
 	// after construction — see renderModelChip for the pre-ping fallback.
-	modelID      string
-	modelDisplay string
-	modelBackend string
-	modelRemote  bool
+	modelID          string
+	modelDisplay     string
+	modelBackend     string
+	modelRemote      bool
+	samplingRevision uint64 // a later choice or reset supersedes a pending level lookup
 	// plan is the running turn's plan checklist (plan.go).
 	plan livePlan
 	// stageCall is true while the legacy stream is inside an update_plan call.
@@ -2223,6 +2224,7 @@ func (m ChatModel) startTurn(query string) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(
 		m.spinner.Tick,
 		func() tea.Msg {
+			m.bindSavedSampling()
 			ch, err := c.Send(ctx, query)
 			if err != nil {
 				return errMsg{err: err, turnSeq: seq}

@@ -20,7 +20,8 @@ from fastapi import APIRouter, FastAPI, Query
 from fastapi.responses import StreamingResponse
 from gaiapy import _api_models as models
 from gaiapy import caller_auth
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator, with_config
+from typing_extensions import TypedDict
 
 AGENT_ID = "gaia"
 ARTIFACT_PATH = Path(__file__).resolve().parents[1] / "openapi.gaia.json"
@@ -32,7 +33,40 @@ OPENAPI_DESCRIPTION = (
 )
 
 
+@with_config(ConfigDict(extra="forbid", strict=True, allow_inf_nan=False))
+class ChatSampling(TypedDict, total=False):
+    """Per-turn overrides. Omit individual fields to retain model defaults."""
+
+    temperature: Annotated[float, Field(ge=0, le=2)]
+    top_p: Annotated[float, Field(ge=0, le=1)]
+    top_k: Annotated[int, Field(ge=0, le=2147483647)]
+    min_p: Annotated[float, Field(ge=0, le=1)]
+    repeat_penalty: Annotated[float, Field(ge=0)]
+    enable_thinking: Annotated[
+        bool,
+        Field(
+            description="Local Lemonade models only. Replaces the launch or saved effort."
+        ),
+    ]
+
+
 class QueryRequest(models.QueryRequest):
+    # Publish the same cross-field constraint the native parser enforces.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "not": {
+                "required": ["sampling", "reasoning_effort"],
+                "properties": {
+                    "sampling": {"required": ["enable_thinking"]},
+                    "reasoning_effort": {"type": "string"},
+                },
+            },
+        }
+    )
+    sampling: ChatSampling = Field(
+        default_factory=dict,
+        description="Requires capabilities.sampling. A thinking switch cannot accompany a reasoning_effort string.",
+    )
     model: Optional[str] = Field(
         default=None, description="Model ID on the configured server for this turn."
     )
@@ -83,6 +117,10 @@ class QueryRequest(models.QueryRequest):
 
     @model_validator(mode="after")
     def _per_turn_constraints(self):
+        if self.reasoning_effort and "enable_thinking" in self.sampling:
+            raise ValueError(
+                "send sampling.enable_thinking or reasoning_effort, not both"
+            )
         if self.vision_model and self.vision_unavailable:
             raise ValueError("send vision_model or vision_unavailable, not both")
         if self.allowed_tools and self.session_id:
@@ -110,6 +148,7 @@ class Capabilities(models._Strict):
     one_shot_fields: List[str]
     vision_model: bool
     reasoning_effort: bool
+    sampling: bool = False
     ctx_size: bool
     workspace_folders: bool
     workspace_commands_ask: Optional[

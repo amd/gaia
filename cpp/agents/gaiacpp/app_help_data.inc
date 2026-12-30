@@ -2531,17 +2531,19 @@ constexpr SectionEntry kSections[] = {
          "For a local model, **Thinking level** lists the levels Lemonade reports while\n"
          "the model is loaded. Without a list, GAIA shows the levels it knows for that\n"
          "model or an **On** and **Off** switch. Some model templates ignore the switch.\n"
-         "**Automatic** uses the model default.\n"
-         "\n"
-         "Under **Sampling**, a lower **Temperature** makes answers more predictable.\n"
-         "**Top-p**, **Top-k** and **Min-p** narrow the choice of the next token.\n"
-         "A **Repeat penalty** above 1 discourages repetition. Leave a field blank for\n"
-         "its default, then press **Save sampling**. A zero is an explicit choice.",
+         "On Qwen3.5 2B and 4B, GAIA offers only **Automatic** and **Off** because\n"
+         "those models repeated their reasoning in tests with thinking enabled.\n"
+         "**Automatic** uses the model default.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use \342\200\272 The model in use, in full",
-     "GAIA remembers these choices per model across restarts. They apply from the\n"
+     "Under **Sampling**, a lower **Temperature** makes answers more predictable.\n"
+         "**Top-p**, **Top-k** and **Min-p** narrow the choice of the next token.\n"
+         "A **Repeat penalty** above 1 discourages repetition. Leave a field blank for\n"
+         "its default, then press **Save sampling**. A zero is an explicit choice.\n"
+         "\n"
+         "GAIA remembers these choices per model across restarts. They apply from the\n"
          "next message in the Agent UI, the terminal UI and local `gaiacpp -p` runs.\n"
          "**Reset to defaults** clears both thinking and sampling for this model.\n"
          "It leaves the context size, context cap and other models alone.",

@@ -65,7 +65,12 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--feature-tier TIER` | `auto` (default), `full`, `compact` | All | `compact` offers fewer tools for a shorter prompt. Env `GAIA_FEATURE_TIER` |
 | `--ctx-size N` | Whole number above 0 ([the size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia), else 32768 or the model's own minimum; for a hosted model, such as a `fireworks.` or `amd.` one, the window its catalogue lists, else 131072, capped by `max_context_tokens`) | All | Context window. gaiacpp loads the model at this size only through Lemonade's `/api/v1`. A model already loaded with a larger window keeps it, and gaiacpp uses it up to `max_context_tokens`. On a server you name, one loaded with a smaller window [keeps it too](/cpp/gaia-agent#lemonade-integration) unless you give a larger size here. Env `GAIA_CONTEXT_SIZE` |
 | `--max-tokens N` | Whole number above 0 (sized from the window) | All | Most tokens in one reply. Unset, it is a quarter of the window, at least 8192 or half the window if that is smaller, at most 32768: 8192 at 32K, 16384 at 64K. A reply never gets more than half the window. Env `GAIA_MAX_TOKENS` |
-| `--temperature T` | 0 to 2 (the model card's sampling, else 0.2) | All | A temperature you give replaces the card's sampling |
+| `--temperature T` | 0 to 2 | Chat and `-p` | Override temperature alone. Other saved values and model card defaults still apply |
+| `--top-p P` | 0 to 1 | Chat and `-p` | Limit the cumulative probability of candidate tokens |
+| `--top-k K` | Integer from 0 to 2147483647 | Chat and `-p` | Limit the number of candidate tokens |
+| `--min-p P` | 0 to 1 | Chat and `-p` | Minimum probability relative to the most likely token |
+| `--repeat-penalty N` | Nonnegative number | Chat and `-p` | Values above 1 discourage repetition |
+| `--thinking MODE` | `on`, `off` or `auto` | Chat and `-p` | Override the saved thinking choice for this run. Use this or `--effort`, never both |
 | `--effort LEVEL` | One lower-case word: `low`, `medium`, `high`, … (the level saved in GAIA, else not sent) | All | Sent as `reasoning_effort` with every request. Also `--reasoning-effort`; env `GAIA_REASONING_EFFORT` |
 | `--reasoning-budget N` | Whole number, 0 for none (32768 with `-p`, else none) | All but daemon | Stops a reply whose reasoning passes about N tokens before any answer or tool call, and asks the model to act. Env `GAIA_REASONING_BUDGET` |
 | `--no-resend-reasoning` | | All but daemon | Doesn't send a reply's reasoning back with it for the rest of the turn. Only `-p` sends it by default, and only when the server returned it. Env `GAIA_RESEND_REASONING=0` |
@@ -256,7 +261,7 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `streaming` | boolean | `false`, or `GAIA_STREAMING=1` | Streams replies from the server |
 | `debug`, `showPrompts` | boolean | `false` | Verbose logging; print the prompts |
 | `silentMode`, `structuredEvents` | boolean | `false` | Output handling. `-p`, `--stdio`, `serve` and `--mcp` set `silentMode` themselves |
-| `cardSampling`, `headless` | boolean | `false` | Set by gaiacpp itself: the model card's sampling is used unless you give a temperature, and `-p` turns `headless` on. Leave them out of a gaiacpp settings file |
+| `cardSampling`, `headless` | boolean | `false` | Set by gaiacpp itself: chat starts from the model card's sampling and overrides each chosen field, and `-p` turns `headless` on. Leave them out of a gaiacpp settings file |
 | `skillSet`, `skillManifest`, `disallowedTools`, `allowedTools` | string, string, array, array | empty | See [Giving the agent a role](#giving-the-agent-a-role). In a library agent they do nothing until your code calls `loadSkillSet()`, `withholdTools()` and `allowOnlyTools()` |
 
 ## Giving the agent a role

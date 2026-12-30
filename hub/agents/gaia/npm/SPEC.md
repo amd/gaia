@@ -352,6 +352,7 @@ use 1–128 characters from `A–Z a–z 0–9 _ . : -`. A UUID works for either
 | `turns_complete` | Use only with `turns` and `session_id` when sending the complete transcript and the version advertises this capability. Allows history compaction. |
 | `model`, `provider` | Choose a model on Lemonade. Omit `provider` or send `lemonade` or `local`. Other providers return 400. |
 | `vision_model`, `reasoning_effort`, `ctx_size` | Check the corresponding capabilities. Effort is a single word. Context size is an integer of at least 1024 tokens. |
+| `sampling` | Requires `capabilities.sampling: true` on `gaiacpp`. Omit for `gaiapy` and older agents. Send only the fields to override on this turn. |
 | `max_steps` | Positive integer limiting agent steps. |
 | `can_answer_questions` | Set to `true` only when the client will handle interactive events. A session is required. |
 | `reasoning` | Request separate reasoning deltas. |
@@ -362,6 +363,14 @@ use 1–128 characters from `A–Z a–z 0–9 _ . : -`. A UUID works for either
 | `internet_off` | Set `true` to filter recognised online tools and commands. Scripts can still use the network. Set `false` to remove the filter. A retained session keeps the last value if omitted. Use the session route for a change during the turn. |
 | `workspace_folders` | Requires a session and `capabilities.workspace_folders`. Existing absolute project folders enable scoped changes. Send `[]` to revoke or omit to preserve the current grant. |
 | `changes_turn_id` | Request undo snapshots for tracked edits in a session. Use a fresh ID of 14 digits, a hyphen and eight lowercase hex digits. |
+
+For example, `"sampling": {"temperature": 0, "top_p": 0.9}` keeps all other
+model defaults. The object accepts `temperature` (0–2), `top_p` and `min_p`
+(0–1), `top_k` (integer 0–2147483647) and `repeat_penalty` (0 or higher).
+For local Lemonade models, `sampling.enable_thinking` accepts `true` or
+`false` and replaces any launch or saved effort. Sending this switch with
+a `reasoning_effort` string returns 422, as do unknown fields, nulls or
+invalid values inside `sampling`.
 
 Workspace access permits eligible edits. Commands still require confirmation
 when the workspace guard is unavailable. Check `capabilities.workspace_commands_ask`

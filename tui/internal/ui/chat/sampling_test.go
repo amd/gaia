@@ -13,8 +13,31 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/amd/gaia/tui/internal/lemonade"
 )
+
+func samplingServer(t *testing.T, body string) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/health") || body == "" {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL + "/api/v1"
+}
+
+func samplingSubmit(m ChatModel, line string) ChatModel {
+	updated, cmd := m.submit(line)
+	if cmd != nil {
+		updated, _ = updated.(ChatModel).Update(cmd())
+	}
+	return updated.(ChatModel)
+}
 
 func TestSamplingPersistsAndResetsOnlyTheCurrentModel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -24,12 +47,13 @@ func TestSamplingPersistsAndResetsOnlyTheCurrentModel(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	base := samplingServer(t, `{"all_models_loaded":[{"model_name":"qwen"}]}`)
 	submit := func(line, want string) {
 		t.Helper()
 		// Start fresh each time: the answer must come from the saved file.
 		m := nativeChat(t).WithExpectedModel("qwen")
-		updated, _ := m.submit(line)
-		next := updated.(ChatModel)
+		m.lemonadeBaseURL = base
+		next := samplingSubmit(m, line)
 		if sentToModel(next) || len(next.messages) == 0 || !strings.Contains(next.messages[len(next.messages)-1].Content, want) {
 			t.Fatalf("%s wanted %q, got %+v", line, want, next.messages)
 		}
@@ -43,12 +67,14 @@ func TestSamplingPersistsAndResetsOnlyTheCurrentModel(t *testing.T) {
 	submit("/sampling show", "temperature = 0 · top_p = 1 · top_k = 0 · min_p = 0.05 · repeat_penalty = 1.25")
 	submit("/sampling thinking off", "Saved")
 	submit("/sampling", "thinking = off")
+	base = samplingServer(t, `{"all_models_loaded":[{"model_name":"qwen","reasoning_effort_levels":["medium"]}]}`)
 	submit("/sampling thinking medium", "Saved")
 	submit("/sampling", "thinking = medium")
 	submit("/sampling thinking auto", "Saved")
 	submit("/sampling", "thinking = auto")
 	submit("/sampling top-k auto", "Saved")
 	submit("/sampling", "top_k = auto")
+	base = samplingServer(t, `{"all_models_loaded":[]}`)
 	submit("/sampling thinking on", "Saved")
 	submit("/sampling", "thinking = on")
 	submit("/sampling reset", "Restored")
@@ -77,9 +103,9 @@ func TestSamplingRejectsInvalidCommandsAndUnavailableModels(t *testing.T) {
 	t.Setenv("GAIA_CONFIG_FILE", path)
 	m := nativeChat(t)
 	m.modelID = "Qwen4-35B-A3B-Gufo"
+	m.lemonadeBaseURL = samplingServer(t, `{}`)
 	for _, arg := range []string{"invalid", "temperature -1", "temperature 2.1", "temperature NaN", "top_k 1.1", "top-k 2147483648", "top-p 1.1", "min-p -1", "repeat-penalty Inf", "thinking high!", "other auto", "reset now"} {
-		updated, _ := m.submit("/sampling " + arg)
-		if next := updated.(ChatModel); next.streaming || gateError(next) == "" {
+		if next := samplingSubmit(m, "/sampling "+arg); next.streaming || gateError(next) == "" {
 			t.Fatalf("accepted %q", arg)
 		}
 	}
@@ -157,5 +183,73 @@ func TestSamplingRestartUsesGateModelAndRespectsExplicitRelayTarget(t *testing.T
 		if c.TurnModel() != tc.want {
 			t.Errorf("gate %q explicit %q: got %q, want %q", tc.gate, tc.explicit, c.TurnModel(), tc.want)
 		}
+	}
+}
+
+func TestSamplingValidatesThinkingBeforeSaving(t *testing.T) {
+	for _, tc := range []struct{ model, health, value, want string }{
+		{"Qwen4-35B-A3B-GGUF", `{}`, "medium", ""},
+		{"user.Qwen4-35B-A3B-GGUF", `{}`, "hgih", ""},
+		{"Qwen4-35B-A3B-Loom", "", "high", "thinking_levels"},
+		{"Qwen4-35B-A3B-GGUF", `{"all_models_loaded":[{"model_name":"Qwen4-35B-A3B-GGUF","reasoning_effort_levels":["medium","none"]}]}`, "medium", "reasoning_effort"},
+		{"Qwen4-35B-A3B-GGUF", `{"all_models_loaded":[{"model_name":"Qwen4-35B-A3B-GGUF","reasoning_effort_levels":["medium","none"]}]}`, "high", ""},
+		{"Gufo", `{"all_models_loaded":[{"model_name":"Other","reasoning_effort_levels":["medium"]}]}`, "medium", ""},
+		{"Gufo", "", "high", ""},
+		{"Gufo", `{"all_models_loaded":[{"model_name":"Gufo","reasoning_effort_levels":["off","low"]}]}`, "off", "reasoning_effort"},
+		{"Mystery", `{}`, "on", "enable_thinking"},
+		{"Qwen3.5-2B-GGUF", `{"all_models_loaded":[{"model_name":"Qwen3.5-2B-GGUF","reasoning_effort_levels":["on","high"]}]}`, "on", ""},
+		{"user.Qwen3.5-4B-Text-GGUF", "", "high", ""},
+		{"Qwen3.5-4B-GGUF", "", "off", "enable_thinking"},
+	} {
+		t.Run(tc.model+"-"+tc.value, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			t.Setenv("GAIA_CONFIG_FILE", path)
+			m := nativeChat(t)
+			m.modelID = tc.model
+			m.lemonadeBaseURL = samplingServer(t, tc.health)
+			next := samplingSubmit(m, "/sampling thinking "+tc.value)
+			raw, err := os.ReadFile(path)
+			if tc.want == "" {
+				if !os.IsNotExist(err) || !strings.Contains(gateError(next), "Choose") {
+					t.Fatalf("rejected edit should give choices and no write: %q, %v, %s", gateError(next), err, raw)
+				}
+			} else if err != nil || !strings.Contains(string(raw), tc.want) || gateError(next) != "" {
+				t.Fatalf("expected %s, got %s, %v, %s", tc.want, raw, err, gateError(next))
+			}
+		})
+	}
+}
+
+func TestSamplingPendingChoiceCannotUndoReset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	m := nativeChat(t)
+	m.modelID = "Qwen4-35B-A3B-GGUF"
+	m.lemonadeBaseURL = samplingServer(t, `{}`)
+	pending, cmd := m.submit("/sampling thinking high")
+	reset := samplingSubmit(pending.(ChatModel), "/sampling reset")
+	reset.Update(cmd())
+	values, err := lemonade.DisplaySampling(m.modelID)
+	if err != nil || len(values) != 0 {
+		t.Fatalf("reset lost to late discovery: %+v %v", values, err)
+	}
+}
+
+func TestSamplingRelayPicksUpALaterDesktopSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	c := &relayClient{}
+	m := NewChatModelForCatalogAgent(c, setupAgentID, "GAIA").WithExpectedModel("Gufo")
+	m.width, m.height = 120, 30
+	if c.TurnModel() != "" {
+		t.Fatal("no overrides at launch")
+	}
+	if err := os.WriteFile(path, []byte(`{"last_model":"Wrong","chat_sampling":{"user.GUFO":{"temperature":0.3}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, cmd := m.sendQuery("hi")
+	findBatchedMsg(cmd, func(msg tea.Msg) bool { _, ok := msg.(channelReadyMsg); return ok })
+	if c.TurnModel() != "Gufo" {
+		t.Fatalf("first message after desktop save used %q", c.TurnModel())
 	}
 }

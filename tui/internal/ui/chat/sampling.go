@@ -19,21 +19,78 @@ const samplingCommand = "/sampling"
 const samplingUsage = "Use /sampling temperature 0.7 or /sampling thinking on, off, auto or a model level. /sampling levels lists available levels. Set any field to auto to clear it. /sampling reset restores this model’s defaults."
 
 type samplingLevelsMsg struct {
-	model  string
-	levels []string
-	err    error
+	model, value string
+	revision     uint64
+	options      lemonade.ThinkingOptions
+	err          error
+}
+
+func (m ChatModel) samplingError(text string) (tea.Model, tea.Cmd) {
+	m.messages = append(m.messages, Message{Role: RoleError, Content: text})
+	m.updateViewport()
+	return m, nil
 }
 
 func (m ChatModel) showSamplingLevels(msg samplingLevelsMsg) (tea.Model, tea.Cmd) {
+	note := ""
 	if msg.err != nil {
-		m.messages = append(m.messages, Message{Role: RoleError, Content: "Could not read thinking levels for " + msg.model + ". " + msg.err.Error()})
-		m.updateViewport()
-		return m, nil
+		note = " Lemonade could not report levels. Using GAIA’s built-in choices."
 	}
-	if len(msg.levels) == 0 {
-		return m.statusNote(msg.model + " reports no thinking levels. Use /sampling thinking auto, on or off. Some models ignore the switch."), nil
+	if msg.value != "" {
+		// Resolve on the UI loop so a slow /health response cannot overwrite
+		// a reset or change settings for a model the user has switched away from.
+		if msg.revision != m.samplingRevision {
+			return m, nil
+		}
+		if !m.supportsSampling() || m.samplingModel() != msg.model {
+			return m.samplingError("The model changed. Run /sampling again for the current model.")
+		}
+		return m.saveSampling(msg.model, "thinking", msg.value, msg.options, note)
 	}
-	return m.statusNote(msg.model + " · /sampling thinking " + strings.Join(msg.levels, ", ") + " or auto"), nil
+	if msg.options.Binary && len(msg.options.Levels) == 1 {
+		return m.statusNote(msg.model + " can spend the entire reply thinking. Use /sampling thinking off or auto."), nil
+	}
+	if msg.options.Binary && len(msg.options.Levels) == 2 {
+		return m.statusNote(msg.model + " reports no graded levels. Use /sampling thinking auto, on or off. Some models ignore the switch." + note), nil
+	}
+	return m.statusNote(msg.model + " · /sampling thinking " + strings.Join(msg.options.Levels, ", ") + " or auto" + note), nil
+}
+
+func (m ChatModel) samplingModel() string {
+	if m.relayedSwitching || m.awaitingModelSwitch || m.startup.pending || m.startup.inFlight {
+		return ""
+	}
+	// Until the first model-state event, WithExpectedModel puts the
+	// readiness gate's local ID in modelDisplay only.
+	if m.modelID == "" && m.modelBackend == "lemonade" {
+		return m.modelDisplay
+	}
+	return m.modelID
+}
+
+// An open Agent UI can save overrides after the readiness gate. Before
+// sending, bind an unbound relay to the model actually displayed, never a
+// guess from last_model. Send will surface a config read failure.
+func (m ChatModel) bindSavedSampling() {
+	sw, ok := m.relayedSwitcher()
+	if !ok || sw.TurnModel() != "" || !m.supportsSampling() {
+		return
+	}
+	id := m.samplingModel()
+	if id == "" || lemonade.IsCloudID(id) {
+		return
+	}
+	if values, err := lemonade.DisplaySampling(id); err != nil || len(values) > 0 {
+		sw.SetTurnModel(id)
+	}
+}
+
+func (m ChatModel) saveSampling(id, key, value string, options lemonade.ThinkingOptions, note string) (tea.Model, tea.Cmd) {
+	if err := preflight.WriteSampling(id, key, value, options); err != nil {
+		return m.samplingError(err.Error() + note)
+	}
+	m.bindSavedSampling()
+	return m.statusNote(fmt.Sprintf("Saved %s = %s for %s. Applies from the next message.", key, value, id) + note), nil
 }
 
 func (m ChatModel) supportsSampling() bool {
@@ -42,62 +99,51 @@ func (m ChatModel) supportsSampling() bool {
 }
 
 func (m ChatModel) runSamplingCommand(arg string) (tea.Model, tea.Cmd) {
-	fail := func(message string) (tea.Model, tea.Cmd) {
-		m.messages = append(m.messages, Message{Role: RoleError, Content: message})
-		m.updateViewport()
-		return m, nil
-	}
 	if !m.supportsSampling() {
-		return fail("/sampling needs a local model on GAIA’s gaiacpp agent.")
+		return m.samplingError("/sampling needs a local model on GAIA’s gaiacpp agent.")
 	}
-	id := m.modelID
-	// Before the first model-state event, WithExpectedModel puts the
-	// readiness gate's local id in modelDisplay only.
-	if id == "" && m.modelBackend == "lemonade" {
-		id = m.modelDisplay
-	}
-	if id == "" || m.relayedSwitching || m.awaitingModelSwitch || m.startup.pending || m.startup.inFlight {
-		return fail("Wait for GAIA to finish selecting a model, then use /sampling.")
+	id := m.samplingModel()
+	if id == "" {
+		return m.samplingError("Wait for GAIA to finish selecting a model, then use /sampling.")
 	}
 	if remote, err := lemonade.IsAddedCloudID(id); err != nil {
-		return fail(err.Error())
+		return m.samplingError(err.Error())
 	} else if remote || lemonade.IsCloudID(id) {
-		return fail("/sampling needs a local model.")
+		return m.samplingError("/sampling needs a local model.")
 	}
 	fields := strings.Fields(strings.ToLower(arg))
+	if (len(fields) == 2 && fields[0] == "thinking") || strings.EqualFold(arg, "reset") {
+		m.samplingRevision++
+	}
 	switch {
-	case strings.EqualFold(arg, "levels"):
+	case strings.EqualFold(arg, "levels"), len(fields) == 2 && fields[0] == "thinking" && fields[1] != "auto":
+		value := ""
+		if len(fields) == 2 {
+			value = fields[1]
+		}
 		base := m.lemonadeBaseURL
 		return m, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			levels, err := lemonade.New(base).ThinkingLevels(ctx, id)
-			return samplingLevelsMsg{model: id, levels: levels, err: err}
+			return samplingLevelsMsg{model: id, value: value, revision: m.samplingRevision, options: levels, err: err}
 		}
 	case arg == "" || strings.EqualFold(arg, "show"):
 		settings, err := lemonade.DisplaySampling(id)
 		if err != nil {
-			return fail(err.Error())
+			return m.samplingError(err.Error())
 		}
 		return m.statusNote(describeSampling(id, settings)), nil
 	case len(fields) == 1 && fields[0] == "reset":
-		if err := preflight.WriteSampling(id, "reset", ""); err != nil {
-			return fail(err.Error())
+		if err := preflight.WriteSampling(id, "reset", "", lemonade.ThinkingOptions{}); err != nil {
+			return m.samplingError(err.Error())
 		}
 		return m.statusNote("Restored the default thinking and sampling settings for " + id + "."), nil
 	case len(fields) == 2:
 		key := strings.ReplaceAll(fields[0], "-", "_")
-		if err := preflight.WriteSampling(id, key, fields[1]); err != nil {
-			return fail(err.Error())
-		}
-		// When the relay used its own default, bind this explicit choice
-		// to the model named in the save confirmation.
-		if sw, ok := m.relayedSwitcher(); ok && sw.TurnModel() == "" {
-			sw.SetTurnModel(id)
-		}
-		return m.statusNote(fmt.Sprintf("Saved %s = %s for %s. Applies from the next message.", key, fields[1], id)), nil
+		return m.saveSampling(id, key, fields[1], lemonade.ThinkingOptions{}, "")
 	default:
-		return fail(samplingUsage)
+		return m.samplingError(samplingUsage)
 	}
 }
 

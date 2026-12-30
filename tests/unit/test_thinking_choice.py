@@ -430,9 +430,28 @@ def test_automatic_shows_the_mode_gaia_actually_requests(client):
     model = lemonade_client.SMALL_DEFAULT_MODEL_NAME
     automatic = client.get(URL, params={"model": model}).json()["defaults"]
     assert automatic["temperature"] == 0.7 and automatic["top_p"] == 0.8
-    thinking = client.put(URL, json={"model": model, "level": "on"}).json()["defaults"]
-    assert thinking["temperature"] == 1 and thinking["top_p"] == 0.95
+    off = client.put(URL, json={"model": model, "level": "off"}).json()["defaults"]
+    assert off == automatic
     assert (
         client.put(URL, json={"model": model, "reset": True}).json()["defaults"]
         == automatic
     )
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        lemonade_client.SMALL_DEFAULT_MODEL_NAME,
+        lemonade_client.TINY_DEFAULT_MODEL_NAME,
+        lemonade_client.SMALL_TEXT_MODEL_NAME,
+        lemonade_client.TINY_TEXT_MODEL_NAME,
+    ],
+)
+def test_small_models_do_not_offer_looping_thinking_modes(client, model, monkeypatch):
+    monkeypatch.setattr(providers, "_reported_levels", lambda _: ["low", "high"])
+    assert client.get(URL, params={"model": model}).json()["options"] == ["off"]
+    for level in ("on", "high"):
+        assert client.put(URL, json={"model": model, "level": level}).status_code == 422
+    client.put(URL, json={"model": model, "level": "off"}).raise_for_status()
+    client.put(URL, json={"model": model, "reset": True}).raise_for_status()
+    assert "chat_sampling" not in _on_disk()

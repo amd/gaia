@@ -3453,12 +3453,18 @@ def _reported_levels(model_id: str) -> List[str]:
 
 
 def _thinking_options(model_id: str) -> Tuple[List[str], bool]:
+    from gaia.llm.lemonade_client import find_model_requirement
     from gaia.llm.thinking_choice import thinking_levels
 
     if not model_id:
         raise HTTPException(status_code=422, detail="No model given.")
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_THINKING_DETAIL)
+
+    # The small Qwen3.5 models looped in GAIA's benchmark with thinking on.
+    requirement = find_model_requirement(model_id)
+    if requirement is not None and requirement.thinking is False:
+        return ["off"], False
     native = _reported_levels(model_id)
     # Match Lemonade App's binary switch for ungraded models. Older servers
     # can still use the verified levels registered in GAIA.

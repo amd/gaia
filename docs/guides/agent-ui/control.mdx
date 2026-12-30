@@ -126,6 +126,8 @@ the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` remo
 For a local model, **Thinking level** lists the levels Lemonade reports while
 the model is loaded. Without a list, GAIA shows the levels it knows for that
 model or an **On** and **Off** switch. Some model templates ignore the switch.
+On Qwen3.5 2B and 4B, GAIA offers only **Automatic** and **Off** because
+those models repeated their reasoning in tests with thinking enabled.
 **Automatic** uses the model default.
 
 Under **Sampling**, a lower **Temperature** makes answers more predictable.

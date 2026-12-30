@@ -122,7 +122,7 @@ func readSampling(model string, display bool) (Sampling, error) {
 			if !ok {
 				return nil, fmt.Errorf("invalid %s value for %s, use /sampling reset", key, model)
 			}
-			if _, err := ParseSampling(key, strconv.FormatFloat(n, 'f', -1, 64)); err != nil || key == "thinking" {
+			if _, err := ParseSampling(key, strconv.FormatFloat(n, 'f', -1, 64), ThinkingOptions{}); err != nil {
 				return nil, fmt.Errorf("invalid %s value for %s, use /sampling reset", key, model)
 			}
 		}
@@ -131,17 +131,17 @@ func readSampling(model string, display bool) (Sampling, error) {
 }
 
 // ParseSampling validates one change. A nil result clears the setting.
-func ParseSampling(key, value string) (any, error) {
+func ParseSampling(key, value string, options ThinkingOptions) (any, error) {
 	switch key {
 	case "thinking":
-		switch value {
-		case "auto":
+		if value == "auto" {
 			return nil, nil
-		case "on", "off":
-			return value == "on", nil
 		}
-		if !effortWord.MatchString(value) {
-			return nil, fmt.Errorf("choose on, off, auto or a thinking level the model supports")
+		if !slices.Contains(options.Levels, value) {
+			return nil, fmt.Errorf("cannot save thinking %q. Choose %s or auto", value, strings.Join(options.Levels, ", "))
+		}
+		if options.Binary {
+			return value == "on", nil
 		}
 		return value, nil
 	case "temperature", "top_p", "top_k", "min_p", "repeat_penalty":
@@ -169,25 +169,57 @@ func ParseSampling(key, value string) (any, error) {
 	return n, nil
 }
 
-// ThinkingLevels reads only this loaded model's native choices, never those
-// of an unrelated model sharing the same Lemonade server.
-func (c *Client) ThinkingLevels(ctx context.Context, model string) ([]string, error) {
+// ThinkingOptions distinguishes a chat-template switch from a native effort
+// named "off". As in Agent UI, reported levels take precedence over built-ins.
+type ThinkingOptions struct {
+	Levels []string
+	Binary bool
+}
+
+// RegisteredEffort mirrors the verified thinking_levels in GAIA's MODELS.
+// Keep these in thinking_levels so all clients can validate the saved choice.
+func RegisteredEffort(model, level string) bool {
+	return slices.Contains(registeredEfforts(model), level)
+}
+
+func registeredEfforts(model string) []string {
+	if SameLocalID(model, "Qwen4-35B-A3B-GGUF") || SameLocalID(model, "Qwen4-35B-A3B-Loom") {
+		return []string{"low", "high", "xhigh"}
+	}
+	return nil
+}
+
+// ThinkingLevels limits discovery to the active model. A server without
+// metadata can still use verified choices or the binary thinking switch.
+func (c *Client) ThinkingLevels(ctx context.Context, model string) (ThinkingOptions, error) {
+	// These small Qwen3.5 builds can exhaust their entire reply reasoning.
+	for _, id := range []string{"Qwen3.5-2B-GGUF", "Qwen3.5-4B-GGUF", "Qwen3.5-2B-Text-GGUF", "Qwen3.5-4B-Text-GGUF"} {
+		if SameLocalID(id, model) {
+			return ThinkingOptions{Levels: []string{"off"}, Binary: true}, nil
+		}
+	}
 	var health healthReply
-	if err := c.get(ctx, "/health", &health); err != nil {
-		return nil, err
-	}
-	for _, loaded := range health.Loaded {
-		if !SameLocalID(loaded.ModelName, model) {
-			continue
-		}
-		var levels []string
-		for _, value := range loaded.Efforts {
-			level, ok := value.(string)
-			if ok && effortWord.MatchString(level) && level != "auto" && !slices.Contains(levels, level) {
-				levels = append(levels, level)
+	err := c.get(ctx, "/health", &health)
+	if err == nil {
+		for _, loaded := range health.Loaded {
+			if !SameLocalID(loaded.ModelName, model) {
+				continue
 			}
+			var levels []string
+			for _, value := range loaded.Efforts {
+				level, ok := value.(string)
+				if ok && effortWord.MatchString(level) && level != "auto" && !slices.Contains(levels, level) {
+					levels = append(levels, level)
+				}
+			}
+			if slices.ContainsFunc(levels, func(v string) bool { return v != "none" && v != "off" }) {
+				return ThinkingOptions{Levels: levels}, nil
+			}
+			break
 		}
-		return levels, nil
 	}
-	return nil, fmt.Errorf("%s is not loaded. Send a message first, then use /sampling levels", model)
+	if levels := registeredEfforts(model); len(levels) > 0 {
+		return ThinkingOptions{Levels: levels}, err
+	}
+	return ThinkingOptions{Levels: []string{"on", "off"}, Binary: true}, err
 }
