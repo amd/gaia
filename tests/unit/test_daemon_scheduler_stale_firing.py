@@ -269,7 +269,7 @@ def test_two_connections_adding_the_lease_columns_at_once_both_start(tmp_path):
     "bad_stale", [0, -1, float("nan"), float("inf"), float("-inf"), 1e12]
 )
 def test_bad_lease_settings_rejected(tmp_path, bad_stale):
-    with pytest.raises(ValueError, match="stale_firing_seconds"):
+    with pytest.raises(ValueError, match="^stale_firing_seconds"):
         DaemonClock(
             str(tmp_path / "c.db"), executors={}, stale_firing_seconds=bad_stale
         )

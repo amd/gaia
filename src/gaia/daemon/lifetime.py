@@ -304,7 +304,7 @@ class LifetimeWatch:
         self._stop.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=self._interval + 1)
+            thread.join(timeout=min(self._interval + 1, threading.TIMEOUT_MAX))
 
     @staticmethod
     def _probe(probe: Optional[Callable[[], Optional[float]]]) -> Optional[float]:

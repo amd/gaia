@@ -357,13 +357,14 @@ class DaemonClock:
         self._stop_event.set()
         if self._thread is None:
             return
-        self._thread.join(timeout=self._poll_seconds + 5)
+        join_timeout = min(self._poll_seconds + 5, threading.TIMEOUT_MAX)
+        self._thread.join(timeout=join_timeout)
         if self._thread.is_alive():
             log.error(
                 "daemon clock: polling thread did not stop within %.1fs of the "
                 "join timeout — a fire_due pass may be stuck. Leaving it "
                 "tracked as running rather than silently clearing state.",
-                self._poll_seconds + 5,
+                join_timeout,
             )
             return
         self._thread = None
