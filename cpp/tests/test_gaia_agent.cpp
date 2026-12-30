@@ -16812,19 +16812,17 @@ TEST(GaiaAgentPreApproval, AScriptedDeclineCommandReachesTheCallbackDespitePreAp
 // Matching follows the Python scripted user: the entry's words prefix a
 // command segment, test runners canonicalize, and non-shell args never match.
 TEST(GaiaAgentPreApproval, ScriptedDeclineMatching) {
-    const auto matches = [](const std::string& command, const std::vector<std::string>& entries) {
-        return ToolRegistry::scriptedDeclineMatch(json{{"command", command}}, entries);
-    };
-    EXPECT_TRUE(matches("gh issue comment 142 --body x", {"gh issue comment"}));
-    EXPECT_FALSE(matches("gh issue list", {"gh issue comment"}));
-    EXPECT_FALSE(matches("echo gh issue comment", {"gh issue comment"}));
-    EXPECT_TRUE(matches("cd sub && gh issue comment 1", {"gh issue comment"}));
-    EXPECT_TRUE(matches("FOO=1 gh issue comment 1", {"gh issue comment"}));
-    EXPECT_TRUE(matches("python -m pytest -q", {"pytest"}));
-    EXPECT_TRUE(matches("python3 -m unittest discover", {"pytest"}));
-    EXPECT_TRUE(matches("pytest -q", {"pytest"}));
-    EXPECT_FALSE(matches("python -m pip install pytest", {"pytest"}));
-    EXPECT_FALSE(matches("ls", {"pytest"}));
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "scripted_decline_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/scripted_decline_cases.json";
+    const json cases = json::parse(in);
+    ASSERT_TRUE(cases.is_array());
+    for (const auto& c : cases) {
+        const auto command = c.at("command").get<std::string>();
+        const auto entry = c.at("entry").get<std::string>();
+        const bool want = c.at("matches").get<bool>();
+        EXPECT_EQ(ToolRegistry::scriptedDeclineMatch(json{{"command", command}}, {entry}), want)
+            << "entry=" << entry << " command=" << command;
+    }
     EXPECT_FALSE(ToolRegistry::scriptedDeclineMatch(json{{"file_path", "x"}}, {"x"}));
     EXPECT_FALSE(ToolRegistry::scriptedDeclineMatch(json{{"command", "pytest"}}, {}));
 }

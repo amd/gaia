@@ -73,8 +73,9 @@ class QueryRequest(models.QueryRequest):
         default=None,
         description=(
             "Eval-only: shell commands the host's scripted user will decline. "
-            "Matching calls are put to the host despite pre-approval. Needs "
-            "the scripted_declines capability."
+            "Matching calls are put to the host despite pre-approval. A missing "
+            "or null field clears the current chat's script. Needs the "
+            "scripted_declines capability."
         ),
     )
     allowed_tools: Optional[List[str]] = Field(

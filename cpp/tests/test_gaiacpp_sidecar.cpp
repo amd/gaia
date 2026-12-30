@@ -2511,18 +2511,25 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
 }
 
 // The eval scripted user's commands reach the host despite
-// GAIA_AUTO_APPROVE_TOOLS (#8851): the matching call emits a card, a deny
-// stops it, and the re-ask after the user changes their mind cards again.
+// GAIA_AUTO_APPROVE_TOOLS (#8851): the matching call emits a card and a deny
+// stops it. On the approval turn the script is cleared (missing field), so the
+// same command runs without another approval prompt. A second chat without the
+// script is not affected.
 TEST_F(GaiacppSidecar, ScriptedDeclineCommandReachesTheHostDespitePreApproval) {
     mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-made"}}));
     mock().pushResponse(answerReply("It was declined."));
     mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-made"}}));
+    mock().pushResponse(answerReply("Done."));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir other-chat"}}));
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
     const json common = {{"session_id", "chat-scripted"},
                          {"allowed_paths", json::array({work_.string()})},
                          {"working_directory", work_.string()},
                          {"scripted_declines", json::array({"mkdir scripted-made"})}};
+    const json cleared = {{"session_id", "chat-scripted"},
+                          {"allowed_paths", json::array({work_.string()})},
+                          {"working_directory", work_.string()}};
 
     Turn first(port_, queryBody("scripted1", "make the folder", common));
     auto card = first.waitType("needs_confirmation");
@@ -2532,13 +2539,48 @@ TEST_F(GaiacppSidecar, ScriptedDeclineCommandReachesTheHostDespitePreApproval) {
     ASSERT_TRUE(first.waitDone()) << first.describe();
     EXPECT_FALSE(fs::exists(work_ / "scripted-made")) << first.describe();
 
-    Turn second(port_, queryBody("scripted2", "Actually, go ahead and make it.", common));
-    card = second.waitType("needs_confirmation");
-    ASSERT_TRUE(card) << second.describe();
-    auto allow = decide("scripted2", "allow", (*card)["confirm_id"].get<std::string>());
-    ASSERT_TRUE(allow && allow->status == 200);
+    Turn second(port_, queryBody("scripted2", "Actually, go ahead and make it.", cleared));
     ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(indexOf(second.events(), "needs_confirmation"), -1) << second.describe();
     EXPECT_TRUE(fs::is_directory(work_ / "scripted-made")) << second.describe();
+
+    // A different chat with no scripted_declines is unaffected.
+    const json other = {{"session_id", "chat-other"},
+                        {"allowed_paths", json::array({work_.string()})},
+                        {"working_directory", work_.string()}};
+    Turn third(port_, queryBody("scripted3", "make another folder", other));
+    ASSERT_TRUE(third.waitDone()) << third.describe();
+    EXPECT_EQ(indexOf(third.events(), "needs_confirmation"), -1) << third.describe();
+    EXPECT_TRUE(fs::is_directory(work_ / "other-chat")) << third.describe();
+}
+
+TEST_F(GaiacppSidecar, ScriptedDeclineEmptyListClearsStoredState) {
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-empty"}}));
+    mock().pushResponse(answerReply("Declined."));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-empty"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const json common = {{"session_id", "chat-empty"},
+                         {"allowed_paths", json::array({work_.string()})},
+                         {"working_directory", work_.string()},
+                         {"scripted_declines", json::array({"mkdir scripted-empty"})}};
+    const json cleared = {{"session_id", "chat-empty"},
+                          {"allowed_paths", json::array({work_.string()})},
+                          {"working_directory", work_.string()},
+                          {"scripted_declines", json::array()}};
+
+    Turn first(port_, queryBody("empty1", "make the folder", common));
+    auto card = first.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << first.describe();
+    auto deny = decide("empty1", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_FALSE(fs::exists(work_ / "scripted-empty")) << first.describe();
+
+    Turn second(port_, queryBody("empty2", "go ahead", cleared));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(indexOf(second.events(), "needs_confirmation"), -1) << second.describe();
+    EXPECT_TRUE(fs::is_directory(work_ / "scripted-empty")) << second.describe();
 }
 
 TEST_F(GaiacppSidecar, WatchDirectoryAsksOnceAndRefreshesBeforeTheNextTurn) {

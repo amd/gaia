@@ -2519,16 +2519,16 @@ private:
             maxSteps = m.get<int>();
         }
         // The eval scripted user's commands for this turn (#8851): matching
-        // shell calls go to the host despite pre-approval. Absent leaves the
-        // session's list; an empty list clears it, as the relay sends both.
-        std::optional<std::vector<std::string>> scriptedDeclines;
+        // shell calls go to the host despite pre-approval. A missing or null
+        // field clears this chat's script so a stale list never leaks into a
+        // later turn.
+        std::vector<std::string> scriptedDeclines;
         if (body.contains("scripted_declines") && !body["scripted_declines"].is_null()) {
             const json& list = body["scripted_declines"];
             if (!list.is_array()) throw BadRequest(422, "scripted_declines must be a list of commands");
-            scriptedDeclines = std::vector<std::string>{};
             for (const auto& entry : list) {
                 if (!entry.is_string()) throw BadRequest(422, "scripted_declines must be a list of commands");
-                scriptedDeclines->push_back(entry.get<std::string>());
+                scriptedDeclines.push_back(entry.get<std::string>());
             }
         }
 
@@ -2671,9 +2671,9 @@ private:
         if (body.contains("internet_off") && body["internet_off"].is_boolean()) {
             s->internetOff->store(body["internet_off"].get<bool>());
         }
-        if (scriptedDeclines) {
+        {
             std::lock_guard<std::mutex> lock(s->scriptedMu);
-            s->scriptedDeclines = std::move(*scriptedDeclines);
+            s->scriptedDeclines = std::move(scriptedDeclines);
         }
         {
             json folders = json::array();
