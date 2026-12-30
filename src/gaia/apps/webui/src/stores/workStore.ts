@@ -202,10 +202,11 @@ export async function rereadFollows() {
     const { desk, problem, request } = useWorkStore.getState();
     // An open page keeps its conflict until the person has dealt with it.
     if (!desk?.watches.length || (problem === 'conflict' && request)) return;
+    const last = writes;
     await load();
-    // The change that wasn't saved still isn't.
+    // The change that wasn't saved still isn't, unless it was saved again meanwhile.
     const unsaved = problem && !['load', 'unreadable', 'conflict'].includes(problem);
-    if (unsaved && !useWorkStore.getState().problem) useWorkStore.setState({ problem });
+    if (unsaved && writes === last && !useWorkStore.getState().problem) useWorkStore.setState({ problem });
 }
 
 const LEAVE = 'gaia:leave-work';

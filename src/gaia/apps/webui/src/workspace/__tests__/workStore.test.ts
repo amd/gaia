@@ -220,6 +220,20 @@ describe('edits shared by windows', () => {
         expect(getState().desk?.watches).toEqual([]);
     });
 
+    it('does not bring the message back when a retry was saved meanwhile', async () => {
+        const desk = { ...blank(), watches: [watch] };
+        setState({ desk, problem: 'save' });
+        let answer!: (d: unknown) => void;
+        api.mockReturnValueOnce(new Promise(done => { answer = done; }));
+        const reading = rereadFollows();
+        await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+        api.mockResolvedValueOnce({ ...desk, projects: [original], revision: 1 });
+        expect(await getState().save(add('code'))).toBe(true);
+        answer(desk);
+        await reading;
+        expect(getState()).toMatchObject({ problem: null, desk: { revision: 1 } });
+    });
+
     it('leaves a conflict on an open page for the person to settle', async () => {
         setState({ desk: { ...blank(), watches: [watch] }, problem: 'conflict', request: { tab: 'projects' } });
         await rereadFollows();
