@@ -88,10 +88,11 @@ async function profile(method: 'GET' | 'PUT', body?: WorkDesk) {
     }
 }
 
+let writes = Promise.resolve(true);
+
 /** Edits are functions of the latest acknowledged version. Serialize rapid
  * clicks here. A stale window has to reload before it can edit again. */
 export const useWorkStore = create<WorkState>((set, get) => {
-    let writes = Promise.resolve(true);
     let reads = 0;
     let reading: Promise<void> | undefined;
     let pendingWrites = 0;
@@ -194,11 +195,12 @@ export const useWorkStore = create<WorkState>((set, get) => {
 
 /** The server edits the follows when a private chat goes. Read that before the next save. */
 export async function rereadFollows() {
-    const { desk, loading, load, problem, request } = useWorkStore.getState();
-    // An open page keeps its conflict until the person has dealt with it.
-    if (!desk?.watches.length || (problem === 'conflict' && request)) return;
+    if (!useWorkStore.getState().desk?.watches.length) return;
+    await writes;
+    const { loading, load } = useWorkStore.getState();
     if (loading) await load();
-    await useWorkStore.getState().load();
+    // A load clears the message about a change that wasn't saved.
+    if (!useWorkStore.getState().problem) await useWorkStore.getState().load();
 }
 
 const LEAVE = 'gaia:leave-work';

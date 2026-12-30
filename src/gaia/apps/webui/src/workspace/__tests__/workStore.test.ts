@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from '../../services/api';
 import { ApiError } from '../../services/apiErrors';
-import { useWorkStore, creationPage, exchangePage, nextCreationResults } from '../../stores/workStore';
+import { rereadFollows, useWorkStore, creationPage, exchangePage, nextCreationResults } from '../../stores/workStore';
 import type { WorkDesk, WorkProject } from '../../types/api.gen';
 import { collectNewChat, takeDraftProject } from '../projectLink';
 
@@ -184,6 +184,27 @@ describe('edits shared by windows', () => {
         getState().close();
         expect(await saving).toBe(false);
         await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, desk: { revision: 2 } }));
+    });
+
+    const watch = { kind: 'chat' as const, id: 'c', note: '', seen: '', due: null, paused: false, shelved: false };
+    it('waits for a save before reading the follows again', async () => {
+        const desk = { ...blank(), watches: [watch] };
+        setState({ desk });
+        let land!: (d: unknown) => void;
+        api.mockReturnValueOnce(new Promise(done => { land = done; })).mockResolvedValueOnce({ ...desk, watches: [], revision: 2 });
+        const saving = getState().save(add('code'));
+        const reading = rereadFollows();
+        await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+        land({ ...desk, revision: 1 });
+        await Promise.all([saving, reading]);
+        expect(getState().desk).toMatchObject({ revision: 2, watches: [] });
+    });
+
+    it('keeps saying a change was not saved when a chat is deleted', async () => {
+        setState({ desk: { ...blank(), watches: [watch] }, problem: 'save' });
+        await rereadFollows();
+        expect(api).not.toHaveBeenCalled();
+        expect(getState().problem).toBe('save');
     });
 
     it('reads the newer copy when a card is used before a late conflict', async () => {

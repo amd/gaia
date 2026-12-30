@@ -672,11 +672,10 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
                 f"the details."
             ) from e
         uploads = db.session_upload_hashes(session_id)
-        documents = [d["id"] for d in db.get_session_documents(session_id)]
         if not db.delete_session(session_id):
             return False
         try:
-            forget_private_chat(db, session, documents)
+            forget_private_chat(db, session)
         except (HTTPException, sqlite3.Error) as e:
             # The chat is gone; My work can't be read, so it shows no notes either.
             logger.error("Could not update My work after %s: %s", session_id, e)

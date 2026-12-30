@@ -141,6 +141,8 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
     // Where the person was typing when asked about unsaved edits.
     const place = useRef<HTMLElement | null>(null);
     const field = useRef<HTMLElement | null>(null);
+    const kept = useRef(false);
+    const keep = () => { kept.current = true; setConfirm(null); };
     const ask = (go: () => void) => {
         if (!editing) return go();
         const at = document.activeElement as HTMLElement | null;
@@ -148,7 +150,9 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
         setConfirm({ go });
     };
     useLayoutEffect(() => {
-        if (confirm || !place.current || document.activeElement !== document.body) return;
+        const back = kept.current;
+        kept.current = false;
+        if (!back || document.activeElement !== document.body) return;
         const usable = [place.current, field.current].find(el => el?.isConnected && el.matches(':enabled'))
             ?? body.current?.querySelector<HTMLElement>(`form ${FIELD}:enabled`);
         usable?.focus({ preventScroll: true });
@@ -187,7 +191,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
             setTrail(trail.slice(0, -1));
         }
     };
-    const exit = () => confirm ? setConfirm(null) : guard(back);
+    const exit = () => confirm ? keep() : guard(back);
     useFocusTrap(dialog, true);
     // Completing the last follow-up removes the shortcut that opened us.
     // Leave the cursor in the draft if that control is no longer present.
@@ -332,7 +336,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
                 </div>}
                 {confirm && <div className="work-status" role="alert">
                     <span>{t('work.unsaved')}</span>
-                    <button type="button" className="work-secondary" onClick={() => setConfirm(null)}>{t('work.keepEditing')}</button>
+                    <button type="button" className="work-secondary" onClick={keep}>{t('work.keepEditing')}</button>
                     <button type="button" className="work-secondary" onClick={() => {
                         setEditing(false);
                         setConfirm(null);

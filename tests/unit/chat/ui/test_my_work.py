@@ -416,9 +416,7 @@ def no_memory(monkeypatch):
     monkeypatch.setattr(sessions.file_snapshots, "delete_session", MagicMock())
 
 
-def test_deleting_a_private_chat_takes_its_words_out_of_the_follows(
-    db, client, no_memory
-):
+def test_deleting_a_private_chat_drops_only_its_own_follow(db, client, no_memory):
     def follow(kind, target):
         return {
             "kind": kind,
@@ -458,7 +456,7 @@ def test_deleting_a_private_chat_takes_its_words_out_of_the_follows(
     after = client.get(ROOT).json()
     assert [(w["id"], w["note"]) for w in after["watches"]] == [
         (other["id"], "Call lawyer"),
-        (held["tax"], ""),
+        (held["tax"], "Call lawyer"),
         (held["shared"], "Call lawyer"),
     ]
     assert after["revision"] == 2

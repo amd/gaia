@@ -315,6 +315,21 @@ describe('task list inside My work', () => {
         expect(document.body.textContent).not.toContain('Call lawyer');
     });
 
+    it('puts the cursor in the form when no field was used before Keep editing', () => {
+        const linked = { ...project, links: [{ kind: 'chat' as const, id: 'c', message_id: null }] };
+        useChatStore.setState({ sessions: [{ id: 'c', title: 'Trip', private: false, document_ids: [] } as unknown as Session] });
+        setState({ desk: { ...fixture(), projects: [linked] }, request: { project: project.id } });
+        show();
+        click('Edit project');
+        fireEvent.click(document.querySelector('.work-picked')!);
+        (document.activeElement as HTMLElement).blur();
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+        const keep = screen.getByRole('button', { name: 'Keep editing' });
+        keep.focus();
+        fireEvent.click(keep);
+        expect(document.activeElement).toBe(document.querySelector('.work-body form :is(input, textarea)'));
+    });
+
     it('puts the cursor back in the note after a click on blank space', () => {
         setState({ request: { watch: { kind: 'project', id: project.id } } });
         const { container } = show();
