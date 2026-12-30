@@ -7861,6 +7861,63 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesAccessChecksFromApproval) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleRequiresApprovalForTheEditItself) {
+    for (const auto* request : {
+             "Fix the crash in src/a.py when the user confirms their email.",
+             "Fix the bug in src/a.py when authorization fails.",
+             "When an order is confirmed, update the status in src/a.py.",
+             "Fix the failure in src/a.py if a new customer confirms a delivery address.",
+             "When the user confirms their choice, update the preview in src/a.py.",
+             "Fix the bug in src/a.py before a transaction is authorized.",
+             "Fix the crash in src/a.py when the authorization token expires.",
+             "If authorization fails, return 403 in src/a.py.",
+             "When permissions expire, refresh the table in src/a.py.",
+             "Fix src/a.py when the permission prompt times out.",
+             "Fix the crash in src/a.py when the approval dropdown is empty.",
+             "When a customer authorizes a payment, update the balance in src/a.py.",
+             "When an order is confirmed by the customer, update the status in src/a.py.",
+             "When the transaction is authorized by the bank, refresh the balance in src/a.py.",
+             "Fix src/a.py when the approval status changes.",
+             "Fix the bug in src/a.py if the user has confirmed the booking.",
+             "When an order has been approved, update the status in src/a.py.",
+             "When a user approves a purchase, refresh the receipt in src/a.py.",
+             "Fix the crash in src/a.py when authorization changes.",
+             "When the approval status changes, update the display in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Update src/a.py after my approval.",
+             "If I approve, update src/a.py.",
+             "Update src/a.py after the reviewer confirms.",
+             "When this edit is approved, update src/a.py.",
+             "Edit src/a.py when the proposed change is confirmed.",
+             "When confirmed, fix src/a.py.",
+             "If your patch is authorized, edit src/a.py.",
+             "Update src/a.py after the user confirms that you can proceed.",
+             "Edit src/a.py if the user confirms the requested modifications.",
+             "Apply the change in src/a.py after the user signs off.",
+             "When the user confirms the email and I approve, update src/a.py.",
+             "Update src/a.py after the user confirms their email and I approve.",
+             "Once approved by the user, update src/a.py.",
+             "Update src/a.py after the user approves these changes.",
+             "Update src/a.py once approved by the user.",
+             "After getting permission to proceed, update src/a.py.",
+             "Update src/a.py when the user confirms it in writing.",
+             "When this is approved, edit src/a.py.",
+             "Update src/a.py when it is approved by the owner.",
+             "If the owner agrees to proceed, update src/a.py.",
+             "Update src/a.py once the user signs off on the work.",
+             "If the user asks for these modifications, edit src/a.py.",
+             "Update src/a.py after the user approves the requested changes.",
+             "After user approval is obtained, update src/a.py.",
+             "Update src/a.py once it has been approved.",
+             "When the user confirms the suggested code changes, update src/a.py.",
+             "After getting permission to make changes, update src/a.py.",
+             "When all pending changes have been authorized, update src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleReadsTheSameConditionBeforeAndAfterAPath) {
     for (const auto* request : {
              "Fix the crash in src/a.py when the user clicks the Approve button.",
