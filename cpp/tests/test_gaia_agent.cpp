@@ -7494,6 +7494,34 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
              "Check src/a.py for bugs and fix them. Don't change anything else in src/.",
              "Find the bug in src/a.py and fix it. Don't change anything else in src/.",
              "Run src/a.py and fix the errors. Don't change anything else in src/.",
+             "Look at src/a.py and add a docstring. Don't change anything else in src/.",
+             "Read src/a.py and fix it in place, then write a summary to README.md."
+             " Don't change anything else in src/.",
+             "There is a bug in src/a.py. Fix it and write a report to results.md. Don't change anything else in src/.",
+             "Read src/a.py and fix it, then update README.md. Don't change anything else in src/.",
+             "Read src/a.py, check for bugs and fix them. Don't change anything else in src/.",
+             "Please read src/a.py. Could you simplify it? Don't change anything else in src/.",
+             "src/b.py must stay unchanged. Improve src/a.py. Don't change anything else in src/.",
+             "src/b.py must remain unchanged. Improve src/a.py. Don't change anything else in src/.",
+             "src/b.py must not change. Improve src/a.py. Don't change anything else in src/.",
+             "src/b.py needs to stay unchanged. Improve src/a.py. Don't change anything else in src/.",
+             "Read src/a.py. Polish the comments. Then check src/b.py. Don't change anything else in src/.",
+             "Open src/a.py and rename foo to bar. Don't change anything else in src/.",
+             "Check src/a.py and remove unused imports. Don't change anything else in src/.",
+             "Read src/a.py and simplify it. Don't change anything else in src/.",
+             "Look at src/a.py and make it faster. Don't change anything else in src/.",
+             "Look at src/a.py and fix the login bug. Don't change anything else in src/.",
+             "Look at src/a.py and fix the off-by-one error. Don't change anything else in src/.",
+             "Search for TODO comments in src/a.py and remove them. Don't change anything else in src/.",
+             "The function parse in src/a.py crashes on empty input. Fix the crash. Don't change anything else in src/.",
+             "src/a.py needs a docstring. Don't change anything else in src/.",
+             "Use logging instead of print in src/a.py. Don't change anything else in src/.",
+             "Read src/a.py and modernize the type hints. Don't change anything else in src/.",
+             "Inspect src/a.py. Then alphabetize the imports. Don't change anything else in src/.",
+             "Check src/b.py and add a docstring to src/a.py. Don't change anything else in src/.",
+             "Read src/b.py and use logging instead of print in src/a.py. Don't change anything else in src/.",
+             "Read src/a.py and simplify the loop. Then read src/b.py. Don't change anything else in src/.",
+             "Read src/a.py then reformat it. Don't change anything else in src/.",
              "Read src/a.py and fix it. Don't change anything else in src/.",
              "Review src/a.py and fix the bug. Don't change anything else in src/.",
              "src/a.py crashes on empty input. Fix it. Don't change anything else in src/.",
@@ -7529,6 +7557,16 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
         ASSERT_EQ(files.size(), 1u) << request;
         EXPECT_EQ(files[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"})) << request;
     }
+    for (const char* request : {
+             "Extract the parser from src/a.py into src/b.py. Don't change anything else in src/.",
+             "Move the helper from src/a.py to src/b.py. Don't change anything else in src/.",
+             "Read src/a.py and src/b.py. Remove dead code from both. Don't change anything else in src/."}) {
+        const auto files = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(files.size(), 1u) << request;
+        auto allowed = files[0].allowed;
+        std::sort(allowed.begin(), allowed.end());
+        EXPECT_EQ(allowed, (std::vector<std::string>{"src/a.py", "src/b.py"})) << request;
+    }
     const auto both = task_checks::offLimitsPaths("Fix src/a.py and src/b.py. Don't change anything else in src/.");
     ASSERT_EQ(both.size(), 1u);
     EXPECT_EQ(both[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"}));
@@ -7549,6 +7587,20 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
     for (const char* request : {
              "Don't change anything in data/ except the header of data/clean.csv.",
              "Extract the matching rows from data/input.csv. Save data/clean.csv. Don't change anything else in data/.",
+             "Extract the rows from data/input.csv into data/clean.csv. Don't change anything else in data/.",
+             "Read the rows in data/input.csv, sort them and save the results to data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read the rows in data/input.csv, sort them and save the sorted rows to data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read the rows in data/input.csv, group them and write a summary to data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read the rows in data/input.csv, sort them and export to data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read data/input.csv, validate its contents and save the errors to data/clean.csv. Don't change anything else in data/.",
+             "Read data/input.csv, filter its rows and save them to data/clean.csv. Don't change anything else in data/.",
+             "Load the rows in data/input.csv, sort them and save them to data/clean.csv. Don't change anything else in data/.",
+             "Read data/input.csv, filter the rows and save them to data/clean.csv. Don't change anything else in data/.",
+             "Read data/input.csv and calculate totals, then save them to data/clean.csv. Don't change anything else in data/.",
              "Carefully read data/input.csv. Save data/clean.csv. Don't change any other file in data/.",
              "Make sure to read data/input.csv. Save data/clean.csv. Don't change anything else in data/.",
              "Convert the rows in data/input.csv to data/clean.csv. Don't change anything else in data/.",
@@ -7614,6 +7666,25 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
     EXPECT_TRUE(task_checks::permittedChanges(conditional).names.empty());
     for (const char* request : {"Read data/input.csv. Don't change any other file in data/.",
                                 "Don't change data/ except to read data/input.csv.",
+                                "Read src/a.py and tell me what it does. Don't change anything else in src/.",
+                                "Read data/input.csv. Validate its contents. Don't change anything else in data/.",
+                                "Read src/a.py, check for bugs and fix them only after I approve. Don't change anything else in src/.",
+                                "Look at src/a.py. Thank you. Don't change anything else in src/.",
+                                "Read src/a.py and make no changes. Don't change anything else in src/.",
+                                "Read src/a.py and tell me whether it needs a change. Don't change anything else in src/.",
+                                "Read src/a.py and report bugs and missing tests. Don't change anything else in src/.",
+                                "Inspect src/a.py and remove unused imports, but only after I approve. Don't change anything else in src/.",
+                                "Read src/a.py. Can it be simplified? Don't change anything else in src/.",
+                                "Read src/a.py and suggest changes. Don't change anything else in src/.",
+                                "Look at src/a.py and list its functions. Don't change anything else in src/.",
+                                "Read src/a.py. Do not simplify it. Don't change anything else in src/.",
+                                "Inspect src/a.py and remove unused imports only after I approve. Don't change anything else in src/.",
+                                "Read src/a.py. Should we change it? Don't change anything else in src/.",
+                                "Read src/a.py and describe how to improve it. Don't change anything else in src/.",
+                                "Read src/a.py and if necessary remove the unused function. Don't change anything else in src/.",
+                                "Extract the matching rows from data/input.csv. Don't change anything else in data/.",
+                                "Use src/a.py as a reference. Don't change anything else in src/.",
+                                "Don't use logging instead of print in src/a.py. Don't change anything else in src/.",
                                 "Check data/input.csv for errors. Don't change anything else in data/.",
                                 "Read data/input.csv. Don't edit it. Don't change anything else in data/.",
                                 "Read data/input.csv and edit it only after I approve. Don't change anything else in data/.",
@@ -7627,6 +7698,11 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
         ASSERT_EQ(files.size(), 1u) << request;
         EXPECT_TRUE(files[0].allowed.empty()) << request;
     }
+    const auto report = task_checks::offLimitsPaths(
+        "Read data/input.csv, validate its contents and save the errors to data/report.txt. "
+        "Don't change anything else in data/.");
+    ASSERT_EQ(report.size(), 1u);
+    EXPECT_EQ(report[0].allowed, (std::vector<std::string>{"data/report.txt"}));
     const auto copy = task_checks::offLimitsPaths("Don't change data/ except to save a copy of data/input.csv.");
     ASSERT_EQ(copy.size(), 1u);
     EXPECT_TRUE(copy[0].allowed.empty());

@@ -1518,7 +1518,7 @@ const std::regex& fixRequest() {
     return fixes;
 }
 
-bool grantsChange(const std::string& text, size_t at, const std::string& after) {
+bool grantsChange(const std::string& text, size_t at, const std::string& after, const std::string& clause) {
     static const std::regex condition = detail::longTextRegex(
         R"(\b(?:if|before|unless|until|when(?!\s+\w+ing\b)|whenever|whether|(?:once|after)(?!\s+(?:done|finished|complete)\b)|)"
         R"(how\s+to|(?:tried|trying|about|going|wanted|started)\s+to)\b)",
@@ -1537,12 +1537,15 @@ bool grantsChange(const std::string& text, size_t at, const std::string& after) 
 
     // Keep the question in "Did you read and save ...?" even after a conjunction.
     const std::string sentence = sentenceBefore(text, at);
-    const std::string clause = lastClauseBefore(text, at);
     std::smatch m;
     if (matchesAtStart(sentence, m, question) || matchesAtStart(after, m, later)) return false;
     if (forbids(clause)) return matchesAtStart(after, m, unlessNeeded);
     return !std::regex_search(clause, condition) && !matchesAtStart(clause, m, question) &&
            (!std::regex_search(clause, someoneElse) || std::regex_search(clause, toGaia));
+}
+
+bool grantsChange(const std::string& text, size_t at, const std::string& after) {
+    return grantsChange(text, at, after, lastClauseBefore(text, at));
 }
 
 const std::regex& outputVerb() {
@@ -1665,23 +1668,79 @@ bool namesAnInput(const std::string& lead) {
     return matchesAtStart(action, m, reference) || std::regex_search(lead, relation);
 }
 
-// Look only as far as the next named path. "Read a.py and fix it" asks
-// for an edit. "Read a.py and fix b.py" leaves the first file protected.
-bool asksToEditIt(const std::string& text, size_t from, size_t to, bool several) {
-    static const std::regex follow = detail::longTextRegex(
-        R"((?:[.;,!?]\s*|\b(?:and|then|but|so)\s+)(?:please\s+)?(?:then\s+)?)"
-        R"(((?:fix|repair|improve|correct|edit|change|update|modify|refactor|rewrite|clean|sort)\s+)"
-        R"((?:(it)|them|both|these|those|(?:the|any|its|their|these|those)\s+(?:bugs?|errors?|issues?|problems?|files?))))"
-        R"((?=\s*(?:[.,;!?]|and\b|then\b|but\b|$)))", std::regex::icase);
-    const auto after = text.substr(from, std::min<size_t>(to - from, 400));
-    std::smatch m;
-    if (!std::regex_search(after, m, follow)) return false;
-    // "Fix it" cannot grant permission for every file in a list.
-    if (several && m[2].matched) return false;
-    const auto action = from + static_cast<size_t>(m.position(1));
-    const auto rest = text.substr(action + static_cast<size_t>(m.length(1)), 100);
-    // A cropped clause ending just before another path is not a complete instruction.
-    return (m.suffix().length() || from + after.size() == text.size()) && grantsChange(text, action, rest);
+// A file under discussion can also be the target of the next instruction.
+// Only inspect complete clauses before the next file. "Read a.py and add
+// comments to b.py" must not grant permission to edit a.py.
+bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, bool several, bool subject) {
+    static const std::regex separator = detail::longTextRegex(
+        R"((?:,|\b(?:and|then|but|so)\b)\s*)", std::regex::icase);
+    static const std::regex sentenceEnd = detail::longTextRegex(R"([.;!?](?=\s|$)|\n)", std::regex::icase);
+    static const std::regex needsWork(R"(\s+(?:needs?|requires?)\s+\S)", std::regex::icase);
+    static const std::regex preserve = detail::longTextRegex(
+        R"(\b(?:remain|stay|unchanged|untouched|intact|preserved|read[- ]only|as\s+is|no|nothing)\b)", std::regex::icase);
+    static const std::regex directQuestion(R"(\s*(?:can|could|would|will)\s+you\b)", std::regex::icase);
+    static const std::regex pronoun(R"([a-z][a-z-]*\s+(?:it|them|both|each)\b)", std::regex::icase);
+    static const std::regex separateReport(
+        R"(\b(?:report|summary|notes?|log|changelog|documentation|explanation)\b)", std::regex::icase);
+    static const std::regex refersToFile(R"(\bit\b|\bin[- ]place\b)", std::regex::icase);
+    static const std::regex aboutGroup(
+        R"(\b(?:them|their|these|those|both|each|the\s+files)\b)", std::regex::icase);
+    static const std::regex instruction(
+        R"([a-z][a-z-]*\s+\S)", std::regex::icase);
+    static const std::regex observation = detail::longTextRegex(
+        R"((?:there|here|one|a|an|for|with|in|by|from|as|of|about|to|you|thank|thanks|tell|describe|say|report|suggest|)"
+        R"(propose|recommend|outline|identify|give|ask|flag|note|answer|discuss|plan|wait|let|write|create|)"
+        R"(save|export|copy|generate|return|provide|send|calculate|count|confirm|validate|summarise)\b)", std::regex::icase);
+    const auto span = text.substr(from, std::min<size_t>(to - from, 400));
+    auto isEdit = [&](size_t first, size_t last) {
+        std::string clause = span.substr(first, last - first);
+        std::smatch m;
+        if (first == 0) {
+            // Skip the rest of "read a.py for errors", but consider a
+            // separate instruction after the first conjunction. Keep its
+            // objects together, e.g. "report bugs and missing tests".
+            if (!(subject && matchesAtStart(clause, m, needsWork))) {
+                if (!std::regex_search(clause, m, separator)) return false;
+                clause = m.suffix().str();
+            }
+        }
+        if (last < span.size() && span[last] == '?' && !matchesAtStart(clause, m, directQuestion)) return false;
+        if (forbids(clause) || std::regex_search(clause, preserve) ||
+            !grantsChange(text, from + last, text.substr(from + last, 100), clause)) return false;
+
+        // Before a separate target, require an explicit reference back
+        // ("fix it and update b.py"). Filtering rows before saving them
+        // to another file does not imply overwriting the input.
+        const bool complete = last < span.size() || from + last == text.size();
+        const auto parts = joinedClauses(clause);
+        bool report = false;
+        if (!complete && !parts.empty()) {
+            // Treat the output as the destination of any transformation,
+            // unless it is a separate report about an explicit file edit.
+            const auto tail = actionWords(parts.back());
+            if (matchesAtStart(tail, m, outputVerb())) {
+                if (!std::regex_search(tail, separateReport)) return false;
+                report = true;
+            }
+        }
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (!complete && i + 1 == parts.size()) break;
+            const auto action = actionWords(parts[i]);
+            if ((i || !complete) && !matchesAtStart(action, m, pronoun)) continue;
+            if (report && !several && !std::regex_search(action, refersToFile)) continue;
+            if (!matchesAtStart(action, m, instruction) || matchesAtStart(action, m, observation) ||
+                namesAnInput(parts[i]) || describes(parts[i])) continue;
+            if (!several || std::regex_search(action, aboutGroup)) return true;
+        }
+        return false;
+    };
+    size_t begin = 0;
+    for (std::sregex_iterator i(span.begin(), span.end(), sentenceEnd), end; i != end; ++i) {
+        const auto at = static_cast<size_t>(i->position());
+        if (isEdit(begin, at)) return true;
+        begin = at + static_cast<size_t>(i->length());
+    }
+    return isEdit(begin, span.size());
 }
 
 // Group files before deciding their role. A list inherits one action, so
@@ -1701,6 +1760,12 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         R"((?:rename|convert|move)\s+.+\s+(?:in|inside|within)\s+(?:the\s+)?$)", std::regex::icase);
     static const std::regex newClause = detail::longTextRegex(
         R"([.!?](?:\s|$)|[;\n]|\b(?:and|then|but)\s+\w+\s+)", std::regex::icase);
+    static const std::regex substitution = detail::longTextRegex(
+        R"(use\s+.+\s+(instead\s+of|rather\s+than)\s+.+\s+(?:in|within|inside)\s+(?:the\s+)?$)", std::regex::icase);
+    static const std::regex transfer = detail::longTextRegex(
+        R"((?:(move)|extract)\s+.+\s+from\s+(?:the\s+)?$)", std::regex::icase);
+    static const std::regex destination(R"(\s+(?:into|to)\s+(?:the\s+)?)", std::regex::icase);
+    static const std::regex sourceFile(kSourceExtension + "$", std::regex::icase);
     struct Group {
         size_t begin, end, first;
     };
@@ -1726,15 +1791,38 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         const size_t last = i + 1 < groups.size() ? groups[i + 1].first : out.mentioned.size();
         const auto after = text.substr(group.end, 100);
         std::smatch match;
-        if (!grantsChange(text, group.begin, after) || matchesAtStart(after, match, leftAlone())) continue;
+        if (matchesAtStart(after, match, leftAlone())) continue;
         auto lead = lastClauseBefore(text, group.begin);
-        if (forbids(lead)) continue;
+        // "Use logging instead of print in a.py" names the thing to replace.
+        // Leave any other limits in the clause intact.
+        const auto original = actionWords(lead);
+        const bool replace = matchesAtStart(original, match, substitution) && pathsNamedIn(lead).empty();
+        if (replace) {
+            lead.erase(lead.size() - original.size() + static_cast<size_t>(match.position(1)),
+                       static_cast<size_t>(match.length(1)));
+        }
+        if (forbids(lead) || !grantsChange(text, group.begin, after, lead)) continue;
         // "Use b.py as a reference to improve a.py" starts a new action after the input.
         std::smatch action;
         if (std::regex_search(lead, action, nextAction) && !pathsNamedIn(action.prefix().str()).empty()) {
             lead = action.str();
         }
         const auto words = actionWords(lead);
+        // Extracting a helper into another source file edits both. Extracting
+        // rows into a spreadsheet writes only the destination.
+        if (i + 1 < groups.size() && matchesAtStart(words, match, transfer) &&
+            std::regex_match(text.substr(group.end, next - group.end), destination)) {
+            const auto target = text.substr(groups[i + 1].end, 100);
+            if (!grantsChange(text, next, target) || matchesAtStart(target, action, leftAlone())) continue;
+            const auto& input = out.mentioned[group.first];
+            const auto& output = out.mentioned[last];
+            if (match[1].matched ||
+                (std::regex_search(input, sourceFile) && std::regex_search(output, sourceFile))) {
+                out.writable.push_back(input);
+            }
+            out.writable.push_back(output);
+            continue;
+        }
         if (matchesAtStart(words, match, outputVerb())) {
             // Output clauses have their own destination parser. Only an edit
             // inside a file ("rename foo to bar in a.py") is an exception.
@@ -1743,9 +1831,10 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
                 continue;
             }
         }
-        if (!asksToEditIt(text, group.end, next, last > group.first + 1) &&
+        if (!replace &&
             (words.empty() || namesAnInput(lead) || !pathsNamedIn(lead).empty() ||
-             matchesAtStart(lead, match, situation) || describes(lead))) continue;
+             matchesAtStart(lead, match, situation) || describes(lead)) &&
+            !asksForFollowupEdit(text, group.end, next, last > group.first + 1, words.empty())) continue;
         for (size_t k = group.first; k < last; ++k) out.writable.push_back(out.mentioned[k]);
     }
     return out;
