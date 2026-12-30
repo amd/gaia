@@ -81,11 +81,15 @@ class DaemonClock:
         heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
         on_pass: Sequence[Callable[[], None]] = (),
     ) -> None:
-        if poll_seconds <= 0:
-            raise ValueError(f"poll_seconds must be > 0, got {poll_seconds}")
-        if stale_firing_seconds <= 0:
+        if not 0 < poll_seconds <= threading.TIMEOUT_MAX:
             raise ValueError(
-                f"stale_firing_seconds must be > 0, got {stale_firing_seconds}"
+                f"poll_seconds must be > 0 and <= {threading.TIMEOUT_MAX:g}, "
+                f"got {poll_seconds}"
+            )
+        if not 0 < stale_firing_seconds <= threading.TIMEOUT_MAX:
+            raise ValueError(
+                f"stale_firing_seconds must be > 0 and <= {threading.TIMEOUT_MAX:g}, "
+                f"got {stale_firing_seconds}"
             )
         if not 0 < heartbeat_seconds < stale_firing_seconds:
             raise ValueError(

@@ -274,8 +274,10 @@ class LifetimeWatch:
         apps_closed: Optional[Callable[[], Optional[float]]] = None,
         interval: float = CHECK_SECONDS,
     ) -> None:
-        if interval <= 0:
-            raise ValueError(f"interval must be > 0, got {interval}")
+        if not 0 < interval <= threading.TIMEOUT_MAX:
+            raise ValueError(
+                f"interval must be > 0 and <= {threading.TIMEOUT_MAX:g}, got {interval}"
+            )
         self._on_exit = on_exit
         self._exit_with_pid = exit_with_pid
         self._idle = idle
