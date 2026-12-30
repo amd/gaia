@@ -141,6 +141,7 @@ const {
   linkNoticeText,
 } = require("./services/link-policy.cjs");
 const { installWindowKeys } = require("./services/window-keys.cjs");
+const { keepDrafts } = require("./services/draft-flush.cjs");
 const { keepZoom } = require("./services/window-zoom.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
 const { keepSpellCheckLocal } = require("./services/spellcheck.cjs");
@@ -974,6 +975,7 @@ function createWindow() {
     });
   }
   mainWindow.setMenuBarVisibility(false);
+  keepDrafts(mainWindow);
   installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale() });
 
   // Open external links in the default browser. The URL here is already
