@@ -15,6 +15,19 @@ published upstream release linked below.
 - **Licence:** https://github.com/lemonade-sdk/lemonade/blob/main/LICENSE
 - **Source:** https://github.com/lemonade-sdk/lemonade/releases
 
+## Offline HTML preview
+
+The desktop core includes Playwright for Python under Apache License 2.0.
+Its driver carries Node.js and the corresponding notices in
+`playwright/driver/LICENSE`, `playwright/driver/package/LICENSE`,
+`playwright/driver/package/NOTICE` and
+`playwright/driver/package/ThirdPartyNotices.txt`. The preview uses an installed
+browser. It also includes greenlet under the MIT and PSF licences. Both
+packages include licence files in their distribution metadata.
+
+- [Playwright for Python source](https://github.com/microsoft/playwright-python)
+- [greenlet source](https://github.com/python-greenlet/greenlet)
+
 ## FFmpeg
 
 - **Ships in:** the GAIA desktop installers, inside Electron 45.0.0 (Chromium 156.0.8078.48).

@@ -106,6 +106,7 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     execute_python_file: Terminal,
     // Images
     analyze_image: ImageIcon,
+    verify_app: ImageIcon,
     answer_question_about_image: ImageIcon,
     generate_image: ImageIcon,
     edit_image: ImageIcon,

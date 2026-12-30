@@ -187,6 +187,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane",
     ),
+    "GAIA_PREVIEW_PYTHON": EnvVar(
+        "-",
+        "Host for offline app checks only. The desktop core supplies its executable. "
+        "Takes precedence over `GAIA_BROWSER_PYTHON` for this tool.",
+    ),
     "GAIA_MEDIA_PYTHON": EnvVar(
         "-",
         "Absolute Python interpreter with the installed GAIA audio decoder for long recordings and videos",

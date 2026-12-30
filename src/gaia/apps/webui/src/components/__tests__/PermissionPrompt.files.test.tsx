@@ -39,6 +39,26 @@ beforeEach(() => {
 });
 afterEach(() => useNotificationStore.setState({ notifications: [] }));
 
+it('explains offline execution and the vision transfer alongside the app path', () => {
+    show({
+        tool: 'verify_app', toolArgs: {
+            path: 'demo/index.html', focus: 'Check the toolbar', clicks: ['Open', 'Save'], mobile_open: 'Expand menu',
+        },
+        summary: 'untranslated server summary', alwaysScope: undefined, changesScope: undefined,
+    });
+    expect(screen.getByText(/demo\/index\.html/)).toBeInTheDocument();
+    expect(screen.getByText('Check the desktop and phone layouts?')).toBeInTheDocument();
+    const consent = screen.getByTestId('perm-preview-consent');
+    expect(consent).toHaveTextContent('run this HTML offline');
+    expect(consent).toHaveTextContent('desktop and phone screenshots');
+    expect(consent).toHaveTextContent('configured vision model');
+    expect(consent).toHaveTextContent('cloud');
+    expect(consent).toHaveTextContent('Check the toolbar');
+    expect(consent).toHaveTextContent('Expand menu');
+    expect(consent).toHaveTextContent('Open → Save');
+    expect(screen.queryByText('untranslated server summary')).toBeNull();
+});
+
 describe('one card for several new files', () => {
     it('says how many, where, and what saving covers', () => {
         show();

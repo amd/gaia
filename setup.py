@@ -215,7 +215,7 @@ setup(
         # user who never drives a browser should pay for. The mixin registers
         # nothing when it is absent.
         "browser": [
-            "playwright>=1.45.0",
+            "playwright>=1.48.0",
         ],
         "image": [
             "term-image>=0.7.0,<0.8",

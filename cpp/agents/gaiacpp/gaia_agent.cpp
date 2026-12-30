@@ -2397,7 +2397,7 @@ void GaiaAgent::registerTools() {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
             "search_tools", "call_tool", "list_skills", "load_skill",
             "update_plan", "delegate_task", "app_help",
-            "get_current_time", "web_search", "web_fetch", "analyze_image",
+            "get_current_time", "web_search", "web_fetch", "analyze_image", "verify_app",
             "index_document", "query_documents", "index_codebase", "search_code", "env_inspect",
             "git_status", "git_diff", "git_log", "git_show",
             "recall", "remember", "search_past_conversations",
@@ -2807,7 +2807,7 @@ std::string GaiaAgent::getSystemPrompt() const {
           "name or ask. "
         : "If the request names files or a folder, list and read them first. ";
     const std::string verifyStep = asks
-        ? R"(5. Verify, without asking the user for more than the job needs. In this chat each program you run, and each place outside your folders, is a question the user must answer. When you wrote or changed a program, run it or its tests and look at the output: that is part of the job, and so is any check the user asked for. Anything else you made (a document, picture, page, data or settings file, even one written as markup) is checked by reading it back with file_read or listing its folder with file_search, which ask nothing for files you wrote, and by nothing more: no command to parse, validate, render or open it, no search for a program that could, and no stage planned for that. In one short line say what you did not check, such as how it looks; claim a check, reading back included, only when a tool made it this turn.
+        ? R"(5. Verify, without asking the user for more than the job needs. In this chat each program you run, and each place outside your folders, is a question the user must answer. When you wrote or changed a program, run it or its tests and look at the output: that is part of the job, and so is any check the user asked for. An interactive app is a program. Exercise its main action, inspect the actual result, fix defects and run it again. Other work (a document, picture, static page, data or settings file, even one written as markup) is checked by reading it back with file_read or listing its folder with file_search, which ask nothing for files you wrote, and by nothing more: no command to parse, validate, render or open it, no search for a program that could, and no stage planned for that. In one short line say what you did not check, such as how it looks; claim a check, reading back included, only when a tool made it this turn.
 )"
         : R"(5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 )";
@@ -3527,6 +3527,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    if (name == "verify_app") notePreviewProgress(args, result);
     // The desktop has no gaia command. Give the model the remedy this chat actually offers.
     if (appSurface_ == "agent_ui" && name == "forget_everything" && result.is_object() &&
         result.value("status", "") == "cleared") {
@@ -4339,6 +4340,7 @@ std::string GaiaAgent::turnContext() const {
     context += capabilityNote();
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
+    context += appGuidance();
     if (turnRequest().size() <= 4096 && !asksForNoAction(turnRequest())) {
         context += task_checks::guidance(turnRequest(), suggestTestRun(), canCheckGitHub(),
                                          featureAvailable("file_read"));
@@ -4755,26 +4757,14 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
 
 void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
     visionClient_ = std::make_unique<LemonadeClient>();
-    ToolInfo info;
-    info.name = "analyze_image";
-    info.description =
-        "Look at an image file (PNG, JPEG, GIF, WebP, BMP) and answer a question about it: "
-        "read text, charts, tables, screenshots or photos. Needs a model that accepts images.";
-    info.parameters = {{"path", ToolParamType::STRING, true, "Image file."},
-                       {"question", ToolParamType::STRING, true, "What to find out from it."}};
-    info.policy = ToolPolicy::ALLOW;
-    info.callback = [this, ws](const json& args) -> json {
-        const std::string path = paths::expandUser(args.value("path", ""));
-        if (ws) {
-            const std::string why = ws->checkPath(path);
-            if (!why.empty()) return {{"status", "error"}, {"error", why}};
-        }
-        std::optional<Image> img;
-        try {
-            img = Image::fromFile(path).fitWithin();
-        } catch (const std::exception& e) {
-            return {{"status", "error"}, {"error", e.what()}};
-        }
+    const auto stopped = [this] {
+        const auto left = turnTimeLeft(/*reserveAnswer=*/true);
+        return isCancelled() || (left && *left <= std::chrono::steady_clock::duration::zero());
+    };
+    visionClient_->setAbortCheck(stopped);
+    // Keep rendered pixels in memory. Both entry points share vision settings, size limits
+    // and refusal handling, without exposing a second image upload interface to the model.
+    const auto describe = [this, stopped](const Image& img, const std::string& question, UsageStats* preview) -> json {
         if (!turnVisionUnavailable_.empty()) {
             return {{"status", "error"},
                     {"error", turnVisionUnavailable_ + " Tell the user this. Don't try to read the image another "
@@ -4802,12 +4792,12 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             }
             noThinking = visionNoThinking_;
         }
-        if (const std::string why = npuImageRefusal(model, img->mimeType()); !why.empty()) {
+        if (const std::string why = npuImageRefusal(model, img.mimeType()); !why.empty()) {
             return {{"status", "error"}, {"error", why}};
         }
         visionClient_->setBaseUrl(c.baseUrl);
         visionClient_->setApiKey(resolveApiKey(c), c.apiKeyHeader);
-        Message m = Message::fromUser(args.value("question", ""), {*img});
+        Message m = Message::fromUser(question, {img});
         // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
         // chess board. Room up to the agent's own reply limit, capped so one
         // look at an image can't take minutes.
@@ -4930,9 +4920,14 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
         };
         // A separate vision model would otherwise unload the model another chat is replying from.
+        const auto stoppedReply = [this]() -> json {
+            return {{"status", "error"}, {"error", isCancelled() ? "Cancelled" : "Time limit reached during image analysis."}};
+        };
+        if (stopped()) return stoppedReply();
         std::shared_ptr<void> modelHold;
         if (modelGate()) {
-            modelHold = modelGate()(model, [this] { return isCancelled(); });
+            modelHold = modelGate()(model, stopped);
+            if (stopped()) return stoppedReply();
             if (!modelHold) return {{"status", "error"}, {"error", "Cancelled while waiting for the model"}};
         }
         const auto canRetryWithoutThinking = [&](int attempt, bool reasoningCutOff) {
@@ -4954,20 +4949,46 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         };
         json out;
         for (int attempt = 0; attempt < 2; ++attempt) {
-            if (attempt > 0 && isCancelled()) {
-                out = {{"status", "error"}, {"error", "Cancelled"}};
+            if (model == c.modelId && turnTokenBudgetSpent()) {
+                out = {{"status", "error"}, {"error", "Turn token limit reached before image analysis."}};
+                break;
+            }
+            if (stopped()) {
+                out = stoppedReply();
                 break;
             }
             try {
-                const json resp = parseBoundedJson(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
+                int timeout = options_.visionTimeoutSec;
+                if (const auto left = turnTimeLeft(/*reserveAnswer=*/true)) {
+                    const auto seconds = std::chrono::ceil<std::chrono::seconds>(*left).count();
+                    if (seconds <= 0) {
+                        out = stoppedReply();
+                        break;
+                    }
+                    if (seconds < timeout) timeout = static_cast<int>(seconds);
+                }
+                const json resp = parseBoundedJson(visionClient_->chatCompletions(body, timeout));
+                // A user may also inspect a separately captured screenshot.
+                // Include every billed attempt exactly once, including a
+                // retry that follows a response truncated by the reader.
+                const auto measured = auxiliaryUsage(resp);
+                if (preview) {
+                    *preview += measured;  // verify_app logs its combined review below.
+                } else {
+                    logStep({{"kind", "image_review"}, {"model", model}, {"usage", measured.toJson()}});
+                }
+                if (model == c.modelId) recordAuxiliaryUsage(measured, nullptr);
+                if (stopped()) {
+                    out = stoppedReply();
+                    break;
+                }
                 const json& choice = resp.at("choices").at(0);
                 const json& msg = choice.at("message");
                 const std::string text = msg.contains("content") && msg["content"].is_string()
                                              ? stripReasoning(msg["content"].get<std::string>())
                                              : std::string();
+                const bool cutOff = choice.contains("finish_reason") && choice.at("finish_reason") == "length";
                 if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
-                    const bool cutOff = choice.contains("finish_reason") && choice["finish_reason"].is_string() &&
-                                        choice["finish_reason"].get<std::string>() == "length";
                     if (canRetryWithoutThinking(attempt, cutOff)) {
                         if (isCancelled()) {
                             out = {{"status", "error"}, {"error", "Cancelled"}};
@@ -4986,6 +5007,13 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                                  false);
                     break;
                 }
+                // Even a positive opening verdict can be followed by material
+                // qualifications. Never certify an incomplete description.
+                if (cutOff) {
+                    out = {{"status", "error"}, {"model", model},
+                           {"error", "Image analysis reached the reply limit before the description was complete."}};
+                    break;
+                }
                 {
                     std::lock_guard<std::mutex> lock(visionOffMu_);
                     if (visionStateModel_ == model) ++visionSuccesses_;
@@ -4994,6 +5022,10 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                 break;
             } catch (const std::exception& e) {
                 // An error body with HTTP 200 (Lemonade) arrives as a non-HttpError std::exception.
+                if (stopped()) {
+                    out = stoppedReply();
+                    break;
+                }
                 const auto* http = dynamic_cast<const HttpError*>(&e);
                 const int status = http ? http->status() : -1;
                 const std::string raw = http ? http->body() : std::string(e.what());
@@ -5009,9 +5041,40 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                 break;
             }
         }
+        // A truncated reply can still carry billed tokens. Keep the selected
+        // reader on failed checks as well so they can be priced correctly.
+        if (preview && preview->totalTokens > 0) out["model"] = model;
         return out;
     };
+    ToolInfo info;
+    info.name = "analyze_image";
+    info.description =
+        "Look at an image file (PNG, JPEG, GIF, WebP, BMP) and answer a question about it: "
+        "read text, charts, tables, screenshots or photos. Needs a model that accepts images.";
+    info.parameters = {{"path", ToolParamType::STRING, true, "Image file."},
+                       {"question", ToolParamType::STRING, true, "What to find out from it."}};
+    info.policy = ToolPolicy::ALLOW;
+    info.callback = [describe, ws](const json& args) -> json {
+        const std::string path = paths::expandUser(args.value("path", ""));
+        if (ws) {
+            const std::string why = ws->checkPath(path);
+            if (!why.empty()) return {{"status", "error"}, {"error", why}};
+        }
+        try {
+            return describe(Image::fromFile(path).fitWithin(), args.value("question", ""), nullptr);
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", e.what()}};
+        }
+    };
     toolRegistry().registerTool(std::move(info));
+    const auto previewHost = getEnvVar("GAIA_PREVIEW_PYTHON");
+    const auto python = previewHost.empty() ? getEnvVar("GAIA_BROWSER_PYTHON") : previewHost;
+    if (options_.appPreview && options_.fileTools && !options_.visionOff && !fastMode() &&
+        fs::u8path(python).is_absolute()) {
+        registerPreviewTool(python, [describe](const Image& img, const std::string& question, UsageStats& usage) {
+            return describe(img, question, &usage);
+        });
+    }
 }
 
 namespace {
@@ -5660,6 +5723,92 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
     return out;
 }
 
+// The former byte cutoffs dropped the same instruction when the user pasted
+// a long brief. Compact whitespace for the local intent checks only.
+std::string GaiaAgent::appBrief(const std::string& request) {
+    std::string text;
+    text.reserve(request.size());
+    for (unsigned char ch : request) {
+        if (!std::isspace(ch)) text.push_back(static_cast<char>(ch));
+        else if (!text.empty() && text.back() != ' ') text.push_back(' ');
+    }
+    for (size_t i = 0; (i = text.find(u8"\u2019", i)) != std::string::npos; ++i)
+        text.replace(i, 3, "'");
+    return text;
+}
+
+bool GaiaAgent::previewForbidden(const std::string& request) {
+    static const auto skip = detail::longTextRegex(
+        R"(\b(?:(?:don'?t|do not|never|without|no)\s+(?:(?:actually|a|any|the|it|this|ever|also)\s+){0,3})"
+        R"((?:run|running|tests?|testing|executing|execute|opening|open|preview|previewing|launch|launching|)"
+        R"(browser|render|rendering|screenshots?|visual checks?|verify_app)|)"
+        R"((?:source|code|analysis|explanation|plan) only)\b)", std::regex::icase);
+    return std::regex_search(request, skip);
+}
+
+// A user can ask to run a preview on an existing file while forbidding edits.
+bool GaiaAgent::appBuildForbidden(const std::string& request) {
+    static const auto noBuild = detail::longTextRegex(
+        R"(\b(?:no implementation|(?:write )?no code(?: changes)?|)"
+        R"((?:don'?t|do not|never) (?:actually )?(?:(?:write|generate|change|edit) (?:any )?code|)"
+        R"((?:build|implement|create) (?:it|anything|(?:this|the) (?:app|application)))))"
+        R"((?:$|[.,;:?!]| (?:yet|now|until|here|for now)\b))",
+        std::regex::icase);
+    return std::regex_search(request, noBuild);
+}
+
+// Require an instruction to build or change the app. "Review the app's
+// code" and "write a README for the app" leave the ordinary defaults alone.
+bool GaiaAgent::appRequest(const std::string& request) {
+    static const auto surface = detail::longTextRegex(
+        R"(\b(?:apps?|application|interactive|interface|front[ -]?end|web[ -]?(?:site|page|app)|dashboard|game|visuali[sz]ation|simulator|editor|explorer|widget|ui)\b)",
+        std::regex::icase);
+    static const auto action = detail::longTextRegex(
+        R"((?:^|[.?!;,:] | and | then | also )(?:then |now )?(?:(?:can|could|would|will) you |)"
+        R"(i (?:want|need) you to |let'?s )?(?:please )?)"
+        R"((?:build|implement|write|make|create|develop|code|fix|redesign|improve|design|update|add|generate|change)\b)",
+        std::regex::icase);
+    static const auto otherTask = detail::longTextRegex(
+        R"(\b(?:readme|docs?|documentation|tutorial|tests?|report|review|proposal|plan|essay|cover letter) )"
+        R"((?:for|about|of|on|describing|explaining|to)\b|\b(?:static|non[ -]?interactive)\b)", std::regex::icase);
+    static const auto document = detail::longTextRegex(
+        R"(^('s)? (?:readme|docs?|documentation|tutorial|tests?|report|review|proposal|plan)\b)",
+        std::regex::icase);
+    static const auto form = detail::longTextRegex(
+        R"(\b(?:job|loan|college|visa|grant|admission|rental) application\b)", std::regex::icase);
+    static const auto followUp = detail::longTextRegex(R"(^(?:it|this|that|the app)\b)", std::regex::icase);
+    if (appBuildForbidden(request) || !std::regex_search(request, surface)) return false;
+    const auto last = request.find_last_not_of(' ');
+    static const auto advice = detail::longTextRegex(R"(^(?:(?:please )?(?:explain |describe ))?how\b)",
+                                                     std::regex::icase);
+    if (last != std::string::npos && request[last] == '?' && std::regex_search(request, advice)) return false;
+    for (std::sregex_iterator it(request.begin(), request.end(), action), end; it != end; ++it) {
+        const auto start = static_cast<size_t>(it->position() + it->length());
+        // A dot inside a dependency, file name or version stays in the same sentence.
+        auto stop = start;
+        while (stop < request.size() && request[stop] != ';' && !endsSentence(request, stop)) ++stop;
+        const auto object = request.substr(start, stop - start);
+        std::smatch noun;
+        if (std::regex_search(object, noun, surface)) {
+            const auto lead = object.substr(0, static_cast<size_t>(noun.position()));
+            if (!std::regex_search(lead, otherTask) && !std::regex_search(lead + noun.str(), form) &&
+                !std::regex_search(noun.suffix().str(), document)) return true;
+        } else if (it->position() > 0 && last != std::string::npos && request[last] != '?' &&
+                   std::regex_search(detail::trimAllSpace(object), followUp)) {
+            // "Explain how to build an app, then implement it."
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GaiaAgent::appBuildRequested() const {
+    if ((options_.unattended && !options_.operatorApproved) ||
+        !featureAvailable("file_write") || !featureAvailable("bash_execute")) return false;
+    const auto request = appBrief(turnRequest());
+    return appRequest(request) && !previewForbidden(request) && !asksForNoAction(request);
+}
+
 bool GaiaAgent::asksForNoAction(const std::string& request) {
     static const std::regex::flag_type icase = std::regex::icase;
     static const std::string thenWork =
@@ -5784,7 +5933,7 @@ std::string strArg(const json& args, const char* key) {
 // Tools that open a file's contents, as opposed to listing names.
 bool readsContents(const std::string& tool) {
     static const std::set<std::string> readers = {"analyze_data_file", "file_read", "bash_execute", "query_documents", "summarize_document",
-                                                  "index_document", "analyze_image", "read_tool_output"};
+                                                  "index_document", "analyze_image", "verify_app", "read_tool_output"};
     return readers.count(tool) > 0;
 }
 
@@ -11470,7 +11619,19 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::st
                                                                    const std::vector<CallSeen>& calls) const {
     // With nothing run, "12 tests passed" reports the log the user piped in.
     if (hasTurnMaterial() && calls.empty()) return std::nullopt;
-    auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest(), scratchDir_);
+    auto report = dropReportedSpeech(plainPunctuation(answer, ";"));
+    // verify_app records an interaction independently of a shell test runner.
+    // Disambiguate only the scoped sentence. Any separate suite claim still
+    // requires actual runner evidence, even after a confirmed interaction.
+    static const std::regex interaction(
+        R"((^|[.!?\n]\s*)(?:the )?interaction tests? (?:ha(?:s|ve) )?pass(?:ed|es)?\b)",
+        std::regex::icase);
+    if (std::regex_search(report, interaction)) {
+        const auto review = appReview();
+        if (review.actionConfirmed && !review.stale && !review.actionMissing)
+            report = std::regex_replace(report, interaction, "$1interaction verified");
+    }
+    auto gap = unsupportedTestClaim(report, calls, turnRequest(), scratchDir_);
     if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
         !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
         return std::nullopt;
@@ -11884,6 +12045,7 @@ bool GaiaAgent::wantsCodeEdit() const {
 }
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
+    bool leadWithEvidence = false;
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) {
         // A redirected helper never started, so it cannot have run a command or changed a file.
@@ -11893,7 +12055,10 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     const std::string reviewed = reviewedPart(answer);
     std::vector<std::string> gaps;
     ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
-    if (const auto test = turnTestClaimGap(reviewed, seen)) {
+    const bool checkedApp = std::any_of(seen.begin(), seen.end(), [](const CallSeen& c) {
+        return c.name == "verify_app";
+    });
+    if (const auto test = checkedApp ? testReview(reviewed, seen).gap : turnTestClaimGap(reviewed, seen)) {
         gaps.push_back(test->reason);
         kind = test->kind;
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
@@ -11907,6 +12072,12 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
     }
     if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
+    const auto app = unconfirmedAppClaim(reviewed);
+    if (app) {
+        leadWithEvidence = true;
+        gaps.push_back(app->text);
+        if (kind != ClaimGap::Kind::Contradicted) kind = app->kind;
+    }
     std::string out;
     if (!turnPartialSummaries_.empty() && allowsSummaryDetail(turnRequest())) {
         static const std::regex partialLabel = detail::longTextRegex(
@@ -11945,13 +12116,13 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     if (gaps.empty() && out.empty()) return std::nullopt;
     if (!gaps.empty()) {
         if (!out.empty()) out += "\n\n";
-        out += "I couldn't confirm all of this:\n";
+        out += app ? "App verification is incomplete.\n" : "I couldn't confirm all of this:\n";
     }
     for (std::string why : gaps) {
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
     }
-    return ClaimGap{out, kind};
+    return ClaimGap{out, kind, leadWithEvidence};
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {
@@ -12185,24 +12356,29 @@ GaiaAgent::TestReview GaiaAgent::testReview(const std::string& answer, const std
 }
 
 std::optional<std::string> GaiaAgent::reviewCorrection(const std::string& answer, size_t firstNewCall) {
+    if (correctionWasDeclined()) return {};
+    const auto appNote = appReview().prompt;
     // The original answer may have claimed a fix before making the edit.
     // Apply the same evidence and scope rules to the correction, even when
     // the revised answer no longer mentions explicitly requested tests.
     const auto& calls = turnToolCalls();
     if (!suggestTestRun() || asksForNoAction(turnRequest()) ||
         !(task_checks::requiresPassingTests(turnRequest()) || task_checks::asksForTestRepair(turnRequest())) ||
-        correctionWasDeclined() || priorTests(calls) == PriorTests::Interrupted ||
-        (config().headless && verificationRefused())) return {};
+        priorTests(calls) == PriorTests::Interrupted ||
+        (config().headless && verificationRefused())) return appNote;
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    // A browser check cannot discharge a separate request to run the suite.
     if (firstNewCall >= seen.size() ||
-        std::none_of(seen.begin() + firstNewCall, seen.end(), changesCode)) return {};
+        std::none_of(seen.begin() + firstNewCall, seen.end(), [](const CallSeen& call) {
+            return changesCode(call) || call.name == "verify_app";
+        })) return appNote;
     if (const auto gap = testReview(reviewedPart(answer), seen).gap) {
         return "The correction still needs verification because " + gap->reason +
                ". Run the suite after the edit and check its result. If blocked, say the change "
-               "is unverified. Give the complete answer again.";
+               "is unverified. Give the complete answer again." + (appNote ? " " + *appNote : "");
     }
-    return {};
+    return appNote;
 }
 
 std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bool factsOnly) {
@@ -12440,6 +12616,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
     if (const auto note = task_checks::approvalReview(turnRequest(), answer)) notes.push_back(*note);
+    if (auto note = appReview().prompt) notes.push_back(*note);
     const auto [testClaim, requireRun, gap] = testReview(answer, seen);
     const auto [suiteTimedOut, pending] =
         task_checks::requestsSuiteRun(turnRequest()) ? pytestTimeout(seen) : PytestTimeout{};

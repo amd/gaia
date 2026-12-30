@@ -21,6 +21,8 @@ func TestToolNarration(t *testing.T) {
 	}{
 		{"sidecar narration wins", "load_skill", `{"name":"x"}`, "Reading issue #2924", "Reading issue #2924"},
 		{"curated phrase", "list_skills", `{}`, "", "Checking your installed skills"},
+		{"app preview", "verify_app", `{"path":"index.html"}`, "", "Checking desktop and phone layouts of index.html"},
+		{"app preview without path", "verify_app", `{}`, "", "Checking desktop and phone layouts"},
 		{"browse published skills", "search_skill_hub", `{}`, "", "Browsing skills"},
 		{"find a skill", "search_skill_hub", `{"query":"email"}`, "", "Searching skills for email"},
 		{"curated with argument", "load_skill", `{"name":"github-triage"}`, "", "Loading the github-triage skill"},

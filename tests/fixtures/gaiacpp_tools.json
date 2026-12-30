@@ -127,6 +127,7 @@
     "update_memory",
     "update_plan",
     "upscale_image",
+    "verify_app",
     "wait_for_condition",
     "web_fetch",
     "web_search",
@@ -195,6 +196,7 @@
     "undo_skill_changes",
     "update_memory",
     "upscale_image",
+    "verify_app",
     "wait_for_condition",
     "web_fetch",
     "write_clipboard"
@@ -264,6 +266,7 @@
     "summarize_document",
     "take_screenshot",
     "transcribe_audio",
+    "verify_app",
     "web_fetch",
     "web_search"
   ],

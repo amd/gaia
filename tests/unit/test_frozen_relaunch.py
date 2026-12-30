@@ -72,6 +72,7 @@ def test_a_module_exit_status_reaches_the_caller(monkeypatch):
         "gaia.media_service",
         "gaia.data_service",
         "gaia.mail_service",
+        "gaia.preview_service",
         "gaia.skill_service",
     ],
 )
@@ -86,6 +87,22 @@ def test_core_dispatches_only_supported_native_services(monkeypatch, module):
     assert frozen.dispatch(["-I", "-B", "-m", "os"]) == 2
     assert calls == [module]
     assert sys.argv == [module]
+
+
+def test_frozen_preview_does_not_advertise_online_browsing(monkeypatch):
+    from gaia.browser import driver
+    from gaia.daemon.sidecars.native_launch import helper_env
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(driver, "installed", lambda: True)
+    monkeypatch.setattr(frozen, "core_executable", None)
+    assert "GAIA_PREVIEW_PYTHON" not in helper_env(use_saved=False)
+    monkeypatch.setattr(frozen, "core_executable", sys.executable)
+    env = helper_env(use_saved=False)
+    assert env["GAIA_PREVIEW_PYTHON"] == sys.executable
+    assert "GAIA_BROWSER_PYTHON" not in env
+    monkeypatch.setattr(driver, "installed", lambda: False)
+    assert "GAIA_PREVIEW_PYTHON" not in helper_env(use_saved=False)
 
 
 def test_only_core_bundle_advertises_native_service_host(monkeypatch):

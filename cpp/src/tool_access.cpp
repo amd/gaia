@@ -9,7 +9,7 @@ namespace gaia {
 
 std::optional<ToolAccess> toolAccess(const std::string& tool, const json& args) {
     static const std::set<std::string> reads = {
-        "analyze_data_file", "analyze_image", "app_help", "browser_back", "browser_batch", "browser_find",
+        "analyze_data_file", "analyze_image", "app_help", "verify_app", "browser_back", "browser_batch", "browser_find",
         "browser_open", "browser_scroll", "browser_sessions", "browser_snapshot", "browser_tabs",
         "browser_wait_for_login", "check_cli_setup", "check_mailbox_access", "engineering_status", "env_inspect",
         "file_read", "file_search", "gaia_fix_status", "get_generation_history", "get_index_status",

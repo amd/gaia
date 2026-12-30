@@ -1099,8 +1099,10 @@ json GaiaAgent::delegateTasks(const json& args) {
 }
 
 UsageStats GaiaAgent::sideUsage() const {
+    auto usage = Agent::sideUsage();
     std::lock_guard<std::mutex> lock(helperMu_);
-    return helperTotals_.usage;
+    usage += helperTotals_.usage;
+    return usage;
 }
 
 }  // namespace gaia

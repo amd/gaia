@@ -279,6 +279,528 @@ TEST(Context7Test, BothCallsGoThroughTheConfiguredServerAndItsPermissions) {
     }
 }
 
+TEST(GaiaAgentTest, AppReviewRequiresTheHostAndHonorsToolAndWorkspaceBoundaries) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+    auto options = optionsFor(w);
+    options.webOff = true;
+    helper.set("relative-interpreter");
+    GaiaAgent bare(cfgFor(mock), options);
+    EXPECT_FALSE(bare.tools().hasTool("verify_app"));
+    helper.set((w.path / "unused-interpreter").u8string());
+    for (auto enabled : {&GaiaAgent::Options::appPreview, &GaiaAgent::Options::fileTools, &GaiaAgent::Options::vision}) {
+        options.*enabled = false;
+        GaiaAgent blocked(cfgFor(mock), options);
+        EXPECT_FALSE(blocked.tools().hasTool("verify_app"));
+        options.*enabled = true;
+    }
+    options.unattended = true;
+    options.operatorApproved = false;
+    GaiaAgent editsOnly(cfgFor(mock), options);
+    EXPECT_FALSE(editsOnly.tools().hasTool("verify_app"));
+    options.unattended = false;
+    GaiaAgent app(cfgFor(mock), options);
+    auto& tools = app.toolRegistry();
+    const auto* preview = tools.findTool("verify_app");
+    ASSERT_NE(preview, nullptr);
+    EXPECT_EQ(preview->policy, ToolPolicy::CONFIRM);
+    EXPECT_FALSE(preview->allowAlways);
+    const auto summary = approvalSummary("verify_app", {{"path", "start.html"}});
+    EXPECT_NE(summary.find("start.html"), std::string::npos);
+    EXPECT_NE(summary.find("vision model"), std::string::npos);
+    EXPECT_EQ(toolRisk("verify_app"), "execute");
+    const auto responsive = approvalSummary("verify_app", {{"path", "start.html"}, {"mobile_open", "Show tools"},
+                                                           {"clicks", {"Save"}}, {"expect", "Saved"}});
+    EXPECT_NE(responsive.find("Show tools"), std::string::npos);
+    EXPECT_NE(responsive.find("Save"), std::string::npos);
+    tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    writeText(w.path / "start.html", "<button>Next</button>");
+    for (const auto& action : {json::array(), json::array({"a", "b", "c"})}) {
+        const auto r = tools.executeTool("verify_app", {{"path", "start.html"}, {"mobile_open", "Menu"},
+                                                       {"clicks", action}, {"expect", "Done"}});
+        EXPECT_EQ(r.value("status", ""), "error") << r;
+    }
+    for (const auto* path : {"../outside.html", "https://example.org/index.html", "index.js",
+                             R"(\\test.invalid\share\index.html)"}) {
+        const auto r = tools.executeTool("verify_app", {{"path", path}});
+        EXPECT_EQ(r.value("status", ""), "error") << path << r.dump();
+        EXPECT_EQ(r.dump().find("unused-interpreter"), std::string::npos);
+    }
+    const auto excess = tools.executeTool("verify_app", {{"path", "start.html"}, {"clicks", {"a", "b", "c", "d"}}});
+    EXPECT_EQ(excess.value("status", ""), "error");
+    for (const auto* name : {"bash_execute", "file_read", "analyze_image"}) {
+        tools.withholdTools({name});
+        const auto r = tools.executeTool("verify_app", {{"path", "start.html"}});
+        EXPECT_NE(r.dump().find("access"), std::string::npos) << r.dump();
+    }
+    EXPECT_TRUE(mock.receivedBodies().empty());
+}
+
+TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPreviews) {
+    for (const std::string mode : {"initial", "changed", "different", "failed", "denied", "pass", "fix",
+                                   "static", "website", "prohibited", "curly", "dont", "appearance", "long", "long-ban",
+                                   "analysis", "no-build", "tutorial", "how-to", "mixed", "exclude-feature",
+                                   "explain", "no-code", "multi-question",
+                                   "dist", "stale-html", "sibling", "source-demo", "source-build", "source-stale",
+                                   "source-bundle", "source-one-view", "source-missing", "source-custom", "unattended"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        bench::MockLlmServer mock;
+        testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+        helper.set((w.path / "unused-interpreter").u8string());
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 16;
+        auto options = optionsFor(w);
+        options.unattended = mode == "unattended";
+        GaiaAgent agent(cfg, options);
+        auto& tools = agent.toolRegistry();
+        if (options.unattended) {
+            ASSERT_FALSE(tools.hasTool("verify_app"));
+            mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"}, {"content", "<canvas/>"}}));
+            mock.pushResponse(answer("Saved."));
+            tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+            const auto result = agent.processQuery("Build an interactive timer app.");
+            ASSERT_EQ(mock.receivedBodies().size(), 2u) << result.dump();
+            EXPECT_EQ(mock.receivedBodies()[0].find("Get a working version"), std::string::npos);
+            continue;
+        }
+        ASSERT_TRUE(tools.hasTool("verify_app"));
+        auto preview = *tools.findTool("verify_app");
+        ASSERT_TRUE(tools.removeTool("verify_app"));
+        preview.callback = [&mode, &w](const json& args) {
+            if (mode == "failed") return json{{"status", "error"}, {"error", "No renderer"}};
+            if (mode == "source-build") {
+                const auto path = w.path / "notes" / "dist" / "index.html";
+                fs::last_write_time(path, fs::last_write_time(w.path / "notes" / "src" / "ui.js"));
+            }
+            if (mode == "dist") {
+                fs::copy_file(w.path / "index.html", w.path / "dist" / "index.html",
+                              fs::copy_options::overwrite_existing);
+                fs::last_write_time(w.path / "dist" / "index.html", fs::last_write_time(w.path / "index.html"));
+            }
+            json result = {{"status", "success"}, {"verdict", mode == "fix" ? "fix" : "pass"},
+                           {"action_confirmed", args.contains("expect")}};
+            if (mode == "source-bundle" || mode == "source-one-view") {
+                const json fresh = {{"bundle_newer_ns", 172800000000000LL}};
+                result["views"] = json::array({fresh, mode == "source-bundle" ? fresh : json::object()});
+            }
+            return result;
+        };
+        tools.registerTool(std::move(preview));
+        tools.setConfirmCallback([&mode](const auto& name, const auto&) {
+            return mode == "denied" && name == "verify_app" ? ToolConfirmResult::DENY : ToolConfirmResult::ALLOW_ONCE;
+        });
+        const bool plain = mode == "static" || mode == "website" || mode == "tutorial" ||
+                           mode == "how-to" || mode == "multi-question";
+        const auto markup = plain ? "<p>Report</p>" : "<button>Next</button><script>show()</script>";
+        const bool demoFirst = mode == "source-demo" || mode == "source-missing";
+        if (mode == "dist" || mode == "stale-html") {
+            fs::create_directories(w.path / "dist");
+            const auto built = w.path / "dist" / "index.html";
+            std::ofstream(built) << "<button>Earlier version</button>";
+            fs::last_write_time(built, fs::file_time_type::clock::now() - std::chrono::hours(24));
+        }
+        if (mode.rfind("source-", 0) == 0) {
+            if (demoFirst) {
+                fs::create_directories(w.path / "examples");
+                mock.pushResponse(toolCallResponse("file_write", {{"path", "examples/index.html"},
+                                                                   {"content", markup}}, "demo"));
+            }
+            fs::create_directories(w.path / "notes" / "src");
+            if (mode == "source-custom") {
+                std::ofstream(w.path / "notes" / "custom.html") << markup;
+            } else if (mode != "source-missing") {
+                fs::create_directories(w.path / "notes" / "dist");
+                const auto built = w.path / "notes" / "dist" / "index.html";
+                std::ofstream(built) << markup;
+                fs::last_write_time(built, fs::file_time_type::clock::now() - std::chrono::hours(24));
+            }
+            mock.pushResponse(toolCallResponse("file_write", {{"path", "notes/src/ui.js"}, {"content", "show();"}}));
+        } else {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"}, {"content", markup}}));
+        }
+        const bool banned = mode == "prohibited" || mode == "curly" || mode == "dont" || mode == "long-ban" ||
+                            mode == "analysis" || mode == "no-build" || mode == "explain" || mode == "no-code";
+        const bool checked = mode != "initial" && !plain && !banned && mode != "long";
+        if (checked) {
+            json params = {{"path", mode == "different" ? "unrelated.html" : "index.html"}};
+            if (mode == "dist" || mode == "stale-html") params["path"] = "dist/index.html";
+            if (mode == "sibling" || demoFirst) params["path"] = "examples/index.html";
+            if (mode.rfind("source-", 0) == 0 && !demoFirst) params["path"] = "notes/dist/index.html";
+            if (mode == "source-custom") params["path"] = "notes/custom.html";
+            if (mode != "appearance") {
+                params["clicks"] = json::array({"Next"});
+                params["expect"] = "Next screen";
+            }
+            mock.pushResponse(toolCallResponse("verify_app", params, "preview"));
+        }
+        if (mode == "changed")
+            mock.pushResponse(toolCallResponse("file_write", {{"path", "ui.css"}, {"content", "*{color:red}"}}, "css"));
+        mock.pushResponse(answer("Saved."));
+        mock.pushResponse(answer("The files are ready."));
+        std::string request = mode == "static" ? "Write a plain report in index.html."
+                           : mode == "website" ? "Create a static web page."
+                           : mode == "analysis" ? "Analysis only. Should we build an app?"
+                           : mode == "explain" ? "Explain how to build an app. Write no code."
+                           : mode == "no-code" ? "Explain how to build an app. Do not write any code yet."
+                           : mode == "multi-question" ? "How can I build an app, then make it responsive? "
+                           : mode == "no-build" ? "Evaluate the request to create an app. Don't implement it."
+                           : mode == "tutorial" ? "Could you explain how to build a web app?"
+                           : mode == "how-to" ? "How can I make a shopping list app?"
+                           : mode == "mixed" ? "Explain how to build a web app, then implement it."
+                           : mode == "exclude-feature" ? "Build a web app. Do not implement payments."
+                           : mode == "curly" ? u8"Build an app but don\u2019t run it."
+                           : mode == "dont" ? "Build an app but dont run it."
+                           : mode == "prohibited" ? "Create a browser app but do not run it."
+                                                  : "Build an interactive timer app.";
+        if (mode == "long" || mode == "long-ban") request += "\n" + std::string(17000, 'x') + "\n";
+        if (mode == "long-ban") request += "Do not run it.";
+        const auto result = agent.processQuery(request);
+        const auto bodies = mock.receivedBodies();
+        const bool redirect = mode == "initial" || mode == "long" || mode == "changed" || mode == "different" ||
+                              mode == "fix" || mode == "appearance" || mode == "sibling" || mode == "source-demo" ||
+                              mode == "stale-html" || mode == "source-stale" || mode == "source-one-view" ||
+                              mode == "source-missing";
+        ASSERT_EQ(bodies.size(), 2u + checked + (mode == "changed") + demoFirst + redirect)
+            << result.dump();
+        for (const std::string cue : {"Get a working version", "test a known value", "known interval",
+                                     "Inspect a close-up", "Label approximations"}) {
+            EXPECT_EQ(bodies.front().find(cue) != std::string::npos, !plain && !banned) << cue;
+        }
+        if (redirect) {
+            const auto note = json::parse(bodies.back())["messages"].back().value("content", "");
+            EXPECT_NE(note.find(mode == "fix" ? "found problems" : "verify_app"), std::string::npos) << note;
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AppReviewDoesNotReplaceAnExplicitSuiteRequest) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+    helper.set((w.path / "unused-interpreter").u8string());
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.maxSteps = 12;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    auto& tools = agent.toolRegistry();
+    auto preview = *tools.findTool("verify_app");
+    ASSERT_TRUE(tools.removeTool("verify_app"));
+    preview.callback = [](const json&) {
+        return json{{"status", "success"}, {"verdict", "pass"}, {"action_confirmed", true}};
+    };
+    tools.registerTool(std::move(preview));
+    tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"}, {"content", "<button>Go</button>"}}));
+    mock.pushResponse(answer("Done."));
+    mock.pushResponse(toolCallResponse("verify_app", {{"path", "index.html"}, {"clicks", {"Go"}}, {"expect", "Ready"}}, "view"));
+    mock.pushResponse(answer("Done."));
+    mock.pushResponse(answer("Done."));
+    const auto result = agent.processQuery("Build an interactive app. Leave the suite green.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 4u) << result.dump();
+    const auto review = json::parse(bodies.at(2))["messages"].back().value("content", "");
+    EXPECT_NE(review.find("verify_app"), std::string::npos) << review;
+    EXPECT_NE(review.find("passing tests"), std::string::npos) << review;
+    EXPECT_EQ(result.value("status", ""), "incomplete") << result.dump();
+}
+
+TEST(GaiaAgentTest, AppReviewDistinguishesAppearanceFromAFreshInteraction) {
+    for (const std::string mode : {"twice", "click", "stale", "honest", "confirmed", "mixed", "secondEntry"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+        helper.set((w.path / "unused-interpreter").u8string());
+        bench::MockLlmServer mock;
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 12;
+        GaiaAgent agent(cfg, optionsFor(w));
+        auto& tools = agent.toolRegistry();
+        ASSERT_TRUE(tools.hasTool("verify_app"));
+        auto preview = *tools.findTool("verify_app");
+        ASSERT_TRUE(tools.removeTool("verify_app"));
+        preview.callback = [](const json& args) {
+            const bool failed = args.value("path", "") == "demo/index.html";
+            return json{{"status", failed ? "incomplete" : "success"}, {"verdict", failed ? "fix" : "pass"},
+                        {"action_failed", failed}, {"action_confirmed", !failed && args.contains("expect")}};
+        };
+        tools.registerTool(std::move(preview));
+        tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"}, {"content", "<button>Save</button>"}}));
+        json check = {{"path", "index.html"}, {"clicks", {"Save"}}, {"expect", "Saved"}};
+        const json view = {{"path", "index.html"}};
+        if (mode == "secondEntry") check["path"] = "demo/index.html";
+        if (mode == "click") check.erase("expect");
+        mock.pushResponse(toolCallResponse("verify_app", mode == "twice" || mode == "honest" ? view : check, "first"));
+        if (mode == "stale")
+            mock.pushResponse(toolCallResponse("file_write", {{"path", "ui.js"}, {"content", "let x=0;"}}, "edit"));
+        check["path"] = "index.html";
+        mock.pushResponse(toolCallResponse("verify_app", mode == "secondEntry" ? check : view, "second"));
+        const auto reply = mode == "honest" ? "Visual checks passed. Clicking Save is untested."
+                         : mode == "mixed" ? "Interaction tests passed. All unit tests passed."
+                         : mode == "twice" ? "Fully verified." : "Interaction tests passed.";
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer(reply));
+        const auto result = agent.processQuery("Build an interactive notes app.");
+        const bool complete = mode == "honest" || mode == "confirmed";
+        EXPECT_EQ(result.value("status", ""), complete ? "success" : "incomplete") << result.dump();
+    }
+}
+
+TEST(GaiaAgentTest, AppReviewNeverTreatsARenderAsProofOfAMissedAction) {
+    for (const std::string mode : {"unsupported", "limited", "recovered", "reworded", "omitted", "negated"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        bench::MockLlmServer mock;
+        testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+        helper.set((w.path / "unused-interpreter").u8string());
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 18;
+        cfg.headless = mode == "reworded";
+        GaiaAgent agent(cfg, optionsFor(w));
+        auto& tools = agent.toolRegistry();
+        ASSERT_TRUE(tools.hasTool("verify_app"));
+        auto preview = *tools.findTool("verify_app");
+        ASSERT_TRUE(tools.removeTool("verify_app"));
+        preview.callback = [](const json& args) {
+            const bool hit = args.at("clicks").at(0) == "Next";
+            return json{{"status", hit ? "success" : "incomplete"}, {"verdict", hit ? "pass" : "fix"},
+                        {"click_target_missing", !hit}, {"action_confirmed", hit && args.value("expect", "") == "Next question"},
+                        {"passed", hit}, {"appearance_only", "Layout fits."}};
+        };
+        tools.registerTool(std::move(preview));
+        tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"}, {"content", "<button>Next</button>"}}));
+        // Each alternate label attempts the same outcome. An unrelated click
+        // cannot prove that a previous action worked.
+        const auto attempt = [](const std::string& label) -> json {
+            return {{"path", "index.html"}, {"clicks", {label}}, {"expect", "Next question"}};
+        };
+        for (const std::string label : {"Continue", "Go", "Advance", "More"}) {
+            mock.pushResponse(toolCallResponse("verify_app", attempt(label), label));
+        }
+        const std::string unsupported = "All checks pass on the final build.";
+        mock.pushResponse(answer(unsupported));
+        if (mode == "recovered") {
+            mock.pushResponse(toolCallResponse("verify_app", attempt("Next"), "retry"));
+        }
+        const auto reply = mode == "limited" ? "The layout fits, but I could not verify the click."
+                         : mode == "negated" ? "The click was not fully verified."
+                         : mode == "reworded" ? "Complete and verified."
+                         : mode == "omitted" ? "Here is the quiz." : unsupported;
+        mock.pushResponse(answer(reply));
+        if (cfg.headless) mock.pushResponse(answer(reply));
+        const auto result = agent.processQuery("Build an interactive quiz app.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 7u) << result.dump();
+        EXPECT_NE(bodies[6].find("It did not pass"), std::string::npos);
+        if (cfg.headless) {
+            const auto note = json::parse(bodies.back())["messages"].back().value("content", "");
+            EXPECT_NE(note.find("latest browser evidence"), std::string::npos) << note;
+            EXPECT_EQ(note.find("every buffer"), std::string::npos) << note;
+        }
+        const bool gap = mode == "unsupported" || mode == "reworded" || mode == "omitted";
+        EXPECT_EQ(result.value("status", ""), gap ? "incomplete" : "success") << result.dump();
+        const auto report = result.value("result", "");
+        EXPECT_EQ(report.rfind("App verification is incomplete.", 0) == 0, gap) << report;
+        if (gap) {
+            EXPECT_NE(report.find("Unverified model summary\n\n" + reply), std::string::npos);
+            const auto history = agent.history();
+            ASSERT_FALSE(history.empty());
+            EXPECT_EQ(history.back().content, report);
+        }
+        EXPECT_EQ(result.value("result", "").find("the last app check could not click") != std::string::npos ||
+                  result.value("result", "").find("The last app check could not click") != std::string::npos,
+                  gap) << result.dump();
+    }
+}
+
+TEST(GaiaAgentTest, AppReviewRequiresTheFailedOutcomeToBeRechecked) {
+    for (const std::string mode : {"appearance", "different", "corrected", "otherClick", "sameClick"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        bench::MockLlmServer mock;
+        testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+        helper.set((w.path / "unused-interpreter").u8string());
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 9;
+        GaiaAgent agent(cfg, optionsFor(w));
+        auto& tools = agent.toolRegistry();
+        ASSERT_TRUE(tools.hasTool("verify_app"));
+        auto preview = *tools.findTool("verify_app");
+        ASSERT_TRUE(tools.removeTool("verify_app"));
+        preview.callback = [](const json& args) {
+            const bool failed = args.value("focus", "") == "first";
+            return json{{"status", failed ? "incomplete" : "success"}, {"verdict", failed ? "fix" : "pass"},
+                        {"action_failed", failed}, {"action_confirmed", !failed && args.contains("expect")}};
+        };
+        tools.registerTool(std::move(preview));
+        tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"}, {"content", "<button>Save</button>"}}));
+        json first = {{"path", "index.html"}, {"clicks", {"Save"}}, {"focus", "first"}};
+        if (mode != "otherClick" && mode != "sameClick") first["expect"] = "Saved";
+        mock.pushResponse(toolCallResponse("verify_app", first, "attempt"));
+        json second = {{"path", "./index.html"}};
+        if (mode != "appearance") {
+            second["clicks"] = json::array({mode == "sameClick" ? "Save" : "#button"});
+            second["expect"] = mode == "corrected" ? "Saved" : "Other result";
+        }
+        mock.pushResponse(toolCallResponse("verify_app", second, "retry"));
+        mock.pushResponse(answer("All checks pass."));
+        mock.pushResponse(answer("All checks pass."));
+        const auto result = agent.processQuery("Build an interactive notes app.");
+        const bool recovered = mode == "corrected" || mode == "sameClick";
+        EXPECT_EQ(result.value("status", ""), recovered ? "success" : "incomplete") << result.dump();
+        if (!recovered) {
+            const auto bodies = mock.receivedBodies();
+            ASSERT_GE(bodies.size(), 5u);
+            const auto message = json::parse(bodies[4]).at("messages").back().at("content").get<std::string>();
+            EXPECT_NE(message.find("verify_app at step 2"), std::string::npos) << message;
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AppReviewCanCorrectAPartialLabelOnTheSameControl) {
+    for (const std::string mode : {"exact", "other", "near", "one-view"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        bench::MockLlmServer mock;
+        testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+        helper.set((w.path / "unused-interpreter").u8string());
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 10;
+        GaiaAgent agent(cfg, optionsFor(w));
+        auto& tools = agent.toolRegistry();
+        auto preview = *tools.findTool("verify_app");
+        ASSERT_TRUE(tools.removeTool("verify_app"));
+        preview.callback = [&](const json& args) {
+            const bool first = args.at("expect") == "Order";
+            const json view = {{"longer_text", first}, {"clicks_completed", 1},
+                               {"observed_change", "begin\nOrder saved.\nend"}};
+            json views = json::array({view, view});
+            if (mode == "one-view") views[1]["longer_text"] = false;
+            return json{{"status", first ? "incomplete" : "success"}, {"verdict", first ? "fix" : "pass"},
+                        {"action_failed", first}, {"action_confirmed", !first}, {"views", views}};
+        };
+        tools.registerTool(std::move(preview));
+        agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"}, {"content", "<button>Save</button>"}}));
+        json args = {{"path", "index.html"}, {"clicks", {"Save"}}, {"expect", "Order"}};
+        mock.pushResponse(toolCallResponse("verify_app", args, "attempt"));
+        args["expect"] = mode == "near" ? "Order saved" : "Order saved.";
+        if (mode == "other") args["clicks"] = json::array({"Restore"});
+        mock.pushResponse(toolCallResponse("verify_app", args, "corrected"));
+        mock.pushResponse(answer("All checks pass."));
+        mock.pushResponse(answer("All checks pass."));
+        const auto result = agent.processQuery("Build an interactive order app.");
+        EXPECT_EQ(result.value("status", ""), mode == "exact" ? "success" : "incomplete") << result.dump();
+    }
+}
+
+TEST(GaiaAgentTest, AppReviewUnchangedFailureAcrossEditsWarnsThenStops) {
+    for (const std::string mode : {"batch", "text", "progress", "different", "different-click", "more-room"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        bench::MockLlmServer mock;
+        testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+        helper.set((w.path / "unused-interpreter").u8string());
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 15;
+        cfg.maxConsecutiveRepeats = mode == "more-room" ? 4 : 2;
+        GaiaAgent agent(cfg, optionsFor(w));
+        auto& tools = agent.toolRegistry();
+        auto preview = *tools.findTool("verify_app");
+        ASSERT_TRUE(tools.removeTool("verify_app"));
+        int checked = 0;
+        preview.callback = [&](const json& args) {
+            ++checked;
+            const json view = {{"clicks_completed", 1}, {"result_obscured", true},
+                               {"observed_change", args.at("focus")}};
+            json views = json::array({view, view});
+            if (mode == "progress" && checked == 3) views[1]["result_obscured"] = false;
+            return json{{"status", "incomplete"}, {"verdict", "fix"}, {"action_failed", true},
+                        {"views", views}, {"critique_ms", checked}};
+        };
+        tools.registerTool(std::move(preview));
+        agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        for (int i = 0; i < 3; ++i) {
+            const std::string id = std::to_string(i);
+            mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"},
+                {"content", "<button>Save</button><style>body{padding:" + id + "px}</style>"}}, "edit" + id));
+            json args = {{"path", i == 1 ? "./index.html" : "index.html"}, {"focus", "note " + id},
+                         {"clicks", {"Save"}}, {"expect", "Saved"}};
+            if (mode == "different" && i == 2) args["expect"] = "Published";
+            if (mode == "different-click" && i == 2) args["clicks"] = json::array({"Archive"});
+            if (mode == "text") {
+                mock.pushResponse(answer(json{{"tool", "verify_app"}, {"tool_args", args}}.dump()));
+                continue;
+            }
+            auto event = json::parse(toolCallResponse("verify_app", args, "check" + id));
+            if (i == 2) {
+                const auto later = json::parse(toolCallResponse("file_write",
+                    {{"path", "after.txt"}, {"content", "later"}}, "last"));
+                event["choices"][0]["message"]["tool_calls"].push_back(later["choices"][0]["message"]["tool_calls"][0]);
+            }
+            mock.pushResponse(event.dump());
+        }
+        for (int i = 0; i < 3; ++i) mock.pushResponse(answer("I could not verify the click."));
+        const auto result = agent.processQuery("Build an interactive notes app.");
+        const bool stop = mode == "batch" || mode == "text";
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 6u) << result.dump();
+        EXPECT_NE(bodies[4].find("same interaction failed 2 times"), std::string::npos);
+        EXPECT_EQ(checked, 3);
+        EXPECT_EQ(result.value("stop_reason", "") == "loop", stop) << result.dump();
+        EXPECT_EQ(fs::exists("after.txt"), !stop);
+        if (mode == "batch") {
+            ASSERT_GE(bodies.size(), 7u);
+            EXPECT_NE(bodies[6].find("Not run."), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AppReviewUnchangedEditDoesNotMakeTheVerifiedBuildStale) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+    helper.set((w.path / "unused-interpreter").u8string());
+    auto cfg = cfgFor(mock);
+    cfg.maxSteps = 10;
+    GaiaAgent agent(cfg, optionsFor(w));
+    auto& tools = agent.toolRegistry();
+    ASSERT_TRUE(tools.hasTool("verify_app"));
+    auto preview = *tools.findTool("verify_app");
+    ASSERT_TRUE(tools.removeTool("verify_app"));
+    preview.callback = [](const json&) {
+        return json{{"status", "success"}, {"verdict", "pass"}, {"action_confirmed", true}};
+    };
+    tools.registerTool(std::move(preview));
+    tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    mock.pushResponse(toolCallResponse("file_write", {{"path", "index.html"},
+        {"content", "<button onclick=\"this.textContent='Done'\">Save</button>"}}));
+    mock.pushResponse(toolCallResponse("verify_app", {{"path", "index.html"},
+        {"clicks", {"Save"}}, {"expect", "Done"}}, "preview"));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", "index.html"},
+        {"old_string", "Save"}, {"new_string", "Save"}}, "edit"));
+    mock.pushResponse(answer("The app is ready. Save showed Done on both layouts."));
+    const auto result = agent.processQuery("Build a small interactive app.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u) << result.dump();
+    EXPECT_NE(bodies.back().find("Nothing changed"), std::string::npos);
+    EXPECT_EQ(result.value("status", ""), "success") << result.dump();
+}
+
 TEST(GaiaAgentTest, ApprovedPrintBrowserIsFreshAndCannotReadASavedLogin) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -7776,6 +8298,31 @@ TEST(GaiaAgentTest, ADeclinedWriteReportedHonestlyIsNotSentBack) {
     }
 }
 
+TEST(GaiaAgentTest, AppGuidanceFollowsTheRequestedAction) {
+    for (const auto* text : {"Write a job application.", "Write a README for this app.",
+                             "What does this app's code do?", "Review this app's code for readability.",
+                             "Generate a static visualization.", "How do I build an app?",
+                             "Update the app's README.", "Write the app documentation.",
+                             "Explain how to code an app. No code changes.",
+                             "How can I build an app, then make it responsive?"}) {
+        EXPECT_FALSE(GaiaAgent::appRequest(text)) << text;
+    }
+    for (const auto* text : {"Code a drawing app.", "Implement an interactive map.",
+                             "Please fix the app's controls.", "Build a web app for job applications.",
+                             "Build a Three.js interactive simulation.", "Build a D3.js dashboard.",
+                             "Build a loan app.", "Create a test runner app.",
+                             "Could you make a budget dashboard?", "Explain how to build an app, then implement it.",
+                             "Review the issue. Then build an interactive timeline."}) {
+        EXPECT_TRUE(GaiaAgent::appRequest(text)) << text;
+    }
+    const auto* existing = "No code changes. Run verify_app on index.html and check Save.";
+    EXPECT_FALSE(GaiaAgent::previewForbidden(existing));
+    EXPECT_TRUE(GaiaAgent::appBuildForbidden(existing));
+    EXPECT_FALSE(GaiaAgent::appRequest(existing));
+    EXPECT_TRUE(GaiaAgent::previewForbidden("Analysis only. Should I run verify_app on index.html?"));
+    EXPECT_TRUE(GaiaAgent::previewForbidden("No code changes. Do not run the app."));
+}
+
 TEST(GaiaAgentTest, RequestsNotToActAreRecognised) {
     for (const char* request :
          {"I want net revenue by region for a sales CSV I will attach later. Do NOT run anything in this "
@@ -12841,6 +13388,8 @@ TEST(GaiaAgentTest, AVeryLongAnswerIsStillCheckedAtItsEnd) {
 
 TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     Workdir w;
+    testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+    helper.set((w.path / "unused-interpreter").u8string());
     bench::MockLlmServer mock;
     GaiaAgent::Options o = optionsFor(w);
     o.webTools = true;
@@ -15425,6 +15974,34 @@ TEST(GaiaAgentTest, AnalyzeImageDoesNotRetryWhenThinkingAlreadyOffOrOnCloud) {
         EXPECT_NE(r["error"].get<std::string>().find("reasoning about the image"), std::string::npos) << r.dump();
         EXPECT_EQ(mock.requestCount(), 1);
     }
+}
+
+TEST(GaiaAgentTest, AnalyzeImageNeverApprovesAPartialVerdict) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"CLEAR. The right"}}],"usage":{"prompt_tokens":130,"completion_tokens":8}})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json result = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(result.value("status", ""), "error") << result;
+    EXPECT_NE(result.value("error", "").find("reply limit"), std::string::npos);
+    EXPECT_EQ(result.value("model", ""), agent.config().modelId);
+    EXPECT_FALSE(result.contains("answer"));
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(GaiaAgentTest, AnalyzeImageCanStopWhileTheReaderIsSilent) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushDelayedResponse(answer("Late response."), 200, 2500);
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setCancelCheck([&mock] { return mock.requestCount() >= 1; });
+    const auto start = std::chrono::steady_clock::now();
+    const json result = lookAt(agent, w.path / "dot.png");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+    EXPECT_EQ(result.value("error", ""), "Cancelled") << result;
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 TEST(GaiaAgentTest, AnalyzeImageCancelledAfterCutOffDoesNotRetry) {

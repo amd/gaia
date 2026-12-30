@@ -794,6 +794,21 @@ class TestActivityLines:
             {"status": "success", "query": "zzznomatch", "results": []},
             "No results found",
         ),
+        ("verify_app", {"verdict": "fix"}, "The app check found issues to review"),
+        ("verify_app", {"verdict": "pass"}, "No issues found in the two views"),
+        ("verify_app", {"verdict": "inspect"}, "The visual review was inconclusive"),
+        (
+            "verify_app",
+            {
+                "verdict": "inspect",
+                "appearance_pending": True,
+                "action_confirmed": True,
+            },
+            "Action confirmed on both layouts. Visual concern remains",
+        ),
+        ("verify_app", {"verdict": "unverified", "error": "No browser"}, None),
+        ("verify_app", {}, None),
+        ("verify_app", {"verdict": ["pass"]}, None),
     ],
 )
 def test_a_finished_step_reads_in_plain_words(tool, data, summary):

@@ -107,6 +107,9 @@ struct ClaimGap {
     };
     std::string text;  // for the user: "I couldn't confirm all of this: ..."
     Kind kind = Kind::Unconfirmed;
+    // When the evidence undermines the whole handoff, show it ahead of the
+    // model's report and keep that ordering in conversation history.
+    bool leadWithEvidence = false;
 };
 
 class GAIA_API Agent {
@@ -690,6 +693,10 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// A task-specific checklist for the existing unattended final check.
+    /// Only used after mandatory suite checks and when no check was refused.
+    virtual std::optional<std::string> focusedFinalCheck() const { return std::nullopt; }
+
     /// A broader test run after focused checks passed may use at most the usual shell timeout.
     virtual bool optionalSuite(const std::string& /*command*/) const { return false; }
 
@@ -753,14 +760,22 @@ protected:
     /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
     virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
 
+    /// An agent can recognize unchanged outcomes even when edits between attempts differ.
+    virtual bool repeatedToolOutcome(const std::string& /*name*/, const json& /*result*/) const { return false; }
+
     /// The calls the model made in this step that come after the one running now, with their arguments.
     std::vector<std::pair<std::string, json>> stepCallsLeft() const;
 
     /// Changes with every model step that made calls, so an answer about one step is not used in another.
     unsigned long long stepSerial() const { return step_.serial; }
 
-    /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
-    virtual UsageStats sideUsage() const { return {}; }
+    /// Same-model work outside chat, e.g. image reviews. Overrides adding
+    /// helper totals must include Agent::sideUsage() exactly once.
+    virtual UsageStats sideUsage() const;
+    /// Counts for a secondary model call. Its window is independent of the conversation.
+    static UsageStats auxiliaryUsage(const json& response);
+    /// Charge a same-model request once. Image tools already log their own counts.
+    void recordAuxiliaryUsage(UsageStats usage, const char* purpose);
 
     /// For work a tool runs inside a turn (helpers): true once the turn's model calls, and
     /// those of agents that countTokensToward() this one, reach maxTurnTokens, which then
@@ -1062,6 +1077,8 @@ private:
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     UsageStats discardedUsage_;    // replies paid for and thrown away, until the turn's total takes them
+    UsageStats auxiliaryUsage_;    // paid calls outside the main conversation, including history folded before step 1
+    mutable std::mutex auxiliaryUsageMutex_;
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
         // A stopped turn's flag stays set until the next turn starts; between turns it must not

@@ -676,6 +676,61 @@ TEST(AgentTest, EachModelRequestTakesTheModelGateForItsModel) {
     for (const auto& model : asked) EXPECT_EQ(model, "mock-model");
 }
 
+TEST(AgentTest, AuxiliaryPlanningCountsEvenWhenTheResponseNeedsNoStages) {
+    bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
+    const auto reply = [](const std::string& text, int prompt) {
+        json response = json::parse(jsonAnswer(text));
+        response["usage"] = {{"prompt_tokens", prompt}, {"completion_tokens", 2}, {"total_tokens", prompt + 2}};
+        return response.dump();
+    };
+    mock.pushResponse(reply(R"({"stages":[]})", 97));
+    mock.pushResponse(reply("Done.", 21));
+    auto cfg = mockLoopConfig(mock);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+    agent.tools().registerTool("update_plan", "Update plan", [](const json&) { return json::object(); });
+    std::vector<json> extra;
+    agent.setStepLogger([&](const json& line) {
+        if (line.value("kind", "") == "auxiliary") extra.push_back(line);
+    });
+    const auto r = agent.processQuery("What is the capital of Canada?");
+    ASSERT_EQ(mock.requestCount(), 2);
+    ASSERT_EQ(extra.size(), 1u);
+    EXPECT_EQ(extra.front().at("purpose"), "plan");
+    EXPECT_EQ(extra.front().at("usage").at("total_tokens"), 99);
+    EXPECT_EQ(r.at("usage").at("total_tokens"), 122);
+    EXPECT_EQ(r.at("usage").at("peak_context_tokens"), 23);
+}
+
+TEST(AgentTest, AuxiliaryToolReplyCountsOnceWithoutChangingConversationSize) {
+    class PlainAgent : public MockAgent {
+    public:
+        using MockAgent::MockAgent;
+        using Agent::askModelPlain;
+    };
+    bench::MockLlmServer mock;
+    auto cfg = mockLoopConfig(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    PlainAgent agent(cfg);
+    agent.tools().registerTool("describe", "Describe an item", [&](const json&) -> json {
+        const std::string response = agent.askModelPlain({{MessageRole::USER, "Describe this."}}, "Keep it short.");
+        return {{"description", response}};
+    });
+    mock.pushResponse(R"({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"describe","arguments":"{}"}}]}}]})");
+    json tool = json::parse(jsonAnswer("Green."));
+    tool["usage"] = {{"prompt_tokens", 160}, {"completion_tokens", 2}, {"total_tokens", 162}};
+    mock.pushResponse(tool.dump());
+    json reply = json::parse(jsonAnswer("Done."));
+    reply["usage"] = {{"prompt_tokens", 37}, {"completion_tokens", 1}, {"total_tokens", 38}};
+    mock.pushResponse(reply.dump());
+    const auto r = agent.processQuery("Describe it.");
+    ASSERT_EQ(mock.requestCount(), 3) << r.dump();
+    EXPECT_EQ(r.at("usage").at("total_tokens"), 200);
+    EXPECT_EQ(r.at("usage").at("peak_context_tokens"), 38);
+}
+
 TEST(AgentTest, AutoStagesParsesThinkTagWrappedJson) {
     bench::MockLlmServer mock;
     mock.passStageGateToQueue(true);

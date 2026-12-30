@@ -63,8 +63,10 @@ def _installed_extras(text: str) -> tuple[str, ...]:
 
 
 def test_freeze_carries_the_extras_listed_commands_need():
-    for extra in ("ui", "mcp", "talk", "notify", "slack"):
+    for extra in ("ui", "mcp", "talk", "notify", "slack", "browser"):
         assert extra in freeze.FREEZE_EXTRAS
+    assert "playwright" in freeze.REQUIRED_MODULES
+    assert {"playwright", "greenlet"} <= set(freeze.COPY_METADATA)
     declared = _setup_extras()
     for extra in freeze.FREEZE_EXTRAS:
         assert extra in declared, f"setup.py declares no [{extra}] extra"

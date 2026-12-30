@@ -3,6 +3,7 @@
 
 #include <gaia/claude_compat.h>
 #include "gaia/agent.h"
+#include "gaia/sse_parser.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
 #include "gaia/file_changes.h"
@@ -1275,6 +1276,7 @@ bool hasReasoningText(const json& message) {
 
 StreamSummary summarizeStream(const std::string& raw) {
     StreamSummary summary;
+    detail::ReplyUsage counters;
     json serverContext;  // on the final choice event, ahead of the usage one
     for (size_t pos = 0; pos < raw.size();) {
         size_t end = raw.find('\n', pos);
@@ -1284,7 +1286,7 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (line.rfind("data:", 0) != 0) continue;
         const json event = parseBoundedJsonOrDiscarded(line.substr(5));
         if (!event.is_object()) continue;
-        if (event.contains("usage") && event["usage"].is_object()) summary.usage = extractUsage(event);
+        if (event.contains("usage")) counters.observe(event["usage"]);
         if (const auto context = event.find("x_lemonade_context"); context != event.end()) serverContext = *context;
         const auto choices = event.find("choices");
         if (choices == event.end() || !choices->is_array() || choices->empty()) continue;
@@ -1296,34 +1298,48 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (delta == choice.end() || !delta->is_object()) continue;
         if (hasReasoningText(*delta)) summary.reasoned = true;
     }
+    summary.usage = counters.counts();
     readServerContext(serverContext, summary.usage);
     return summary;
 }
 
 UsageStats extractUsage(const json& responseJson) {
-    UsageStats usage;
-    if (responseJson.contains("usage") && responseJson["usage"].is_object()) {
-        const auto& u = responseJson["usage"];
-        // Some servers send null for a count they don't keep.
-        const auto count = [](const json& from, const char* key) {
-            const auto it = from.find(key);
-            return it != from.end() && it->is_number() ? it->get<int>() : 0;
-        };
-        usage.promptTokens = count(u, "prompt_tokens");
-        usage.completionTokens = count(u, "completion_tokens");
-        usage.totalTokens = count(u, "total_tokens");
-        const auto details = u.find("prompt_tokens_details");
-        if (details != u.end() && details->is_object()) {
-            usage.cachedTokens = count(*details, "cached_tokens");
-        }
-        usage.peakContextTokens = usage.promptTokens + usage.completionTokens;
-    }
+    detail::ReplyUsage counters;
+    if (responseJson.contains("usage")) counters.observe(responseJson["usage"]);
+    auto usage = counters.counts();
     if (const auto context = responseJson.find("x_lemonade_context"); context != responseJson.end()) {
         readServerContext(*context, usage);
     }
     return usage;
 }
 } // namespace
+
+UsageStats Agent::auxiliaryUsage(const json& response) {
+    auto usage = extractUsage(response);
+    usage.serverPromptTokens = usage.serverWindow = usage.peakContextTokens = 0;
+    return usage;
+}
+
+UsageStats Agent::sideUsage() const {
+    std::lock_guard<std::mutex> lock(auxiliaryUsageMutex_);
+    return auxiliaryUsage_;
+}
+
+void Agent::recordAuxiliaryUsage(UsageStats usage, const char* purpose) {
+    // Discard the auxiliary window size, including for summaries and
+    // requests that ran out of room before producing a usable answer.
+    usage.serverPromptTokens = usage.serverWindow = usage.peakContextTokens = 0;
+    usage.totalTokens = (std::max)(usage.totalTokens, usage.promptAndCompletion());
+    const auto spent = chargedTokens(usage);
+    if (!spent && !usage.incomplete && !usage.estimated) return;
+    budget_.addTokens(spent);
+    if (paidBy_) paidBy_->addTokens(spent);
+    {
+        std::lock_guard<std::mutex> lock(auxiliaryUsageMutex_);
+        auxiliaryUsage_ += usage;
+    }
+    if (purpose) logStep({{"kind", "auxiliary"}, {"purpose", purpose}, {"usage", usage.toJson()}});
+}
 
 std::string errorKindOf(const std::exception& e) {
     if (dynamic_cast<const ModelNotListed*>(&e)) return "model_missing";
@@ -2917,6 +2933,8 @@ long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadByt
 
 Agent::LlmResult Agent::callSummarizer(const std::string& system, const std::string& prompt, const AgentConfig& cfg,
                                         int replyTokens) {
+    // A long history can require several summary calls in one step.
+    if (turnTokenBudgetSpent()) throw std::runtime_error("Turn token limit reached before summarization.");
     AgentConfig sc = cfg;
     sc.streaming = false;
     sc.nativeToolCalls = NativeToolCalls::Never;
@@ -2938,14 +2956,13 @@ Agent::LlmResult Agent::callSummarizer(const std::string& system, const std::str
     ask.role = MessageRole::USER;
     ask.content = prompt;
     LlmResult r = callLlm({ask}, system, sc, false);
-    const auto spent = chargedTokens(r.usage);
-    budget_.addTokens(spent);
-    if (paidBy_) paidBy_->addTokens(spent);
+    recordAuxiliaryUsage(r.usage, "summary");
     return r;
 }
 
 std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
     const LlmResult r = callSummarizer(hs::kSummarySystem, prompt, cfg, notesCap);
+    if (r.finishReason == "length") throw std::runtime_error("the model cut the conversation summary short");
     std::string notes = stripReasoning(r.content);
     while (!notes.empty() && std::isspace(static_cast<unsigned char>(notes.back()))) notes.pop_back();
     if (notes.empty()) throw std::runtime_error("the model returned an empty summary");
@@ -3869,7 +3886,9 @@ std::string Agent::askModelPlain(const std::vector<Message>& messages, const std
     // space for the source material instead of resending the tool catalog.
     if (messages.size() == 1 && messages.front().role == MessageRole::USER)
         cfg.nativeToolCalls = NativeToolCalls::Never;
+    if (turnTokenBudgetSpent()) throw std::runtime_error("Turn token limit reached before the tool's model call.");
     auto result = callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false, deadline);
+    recordAuxiliaryUsage(result.usage, "tool");
     if (result.finishReason == "length") throw std::runtime_error("The model response was cut short.");
     return std::move(result.content);
 }
@@ -5415,6 +5434,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // Each turn gets the whole run budget; none of it outlives the turn.
     RunBudget::Turn budgetTurn(budget_, cfg.maxTurnTokens, cfg.maxTurnSeconds);
+    {
+        std::lock_guard<std::mutex> lock(auxiliaryUsageMutex_);
+        auxiliaryUsage_ = {};
+    }
     const auto turnStarted = turnClock();
 
     // The server may serve a larger window than the configured one, so only what none can hold.
@@ -5874,6 +5897,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int loopCycleCap = kMaxLoopPeriod;  // grows to the largest batch of calls this turn
     UsageStats totalUsage;
     discardedUsage_ = {};
+    // SDK output handlers run before the result is assembled. Include the
+    // same side work in the snapshot without mutating the running count.
+    const auto answerUsage = [&] {
+        auto snapshot = totalUsage;
+        snapshot += discardedUsage_;
+        snapshot += sideUsage();
+        return snapshot;
+    };
     int budgetLevelSent = std::numeric_limits<int>::max();  // this level and every higher one was sent
     std::vector<std::string> budgetNotices;
     bool failed = false;
@@ -6098,7 +6129,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
-        countWords(userInput) >= 4 && stageCheckFits() && !stageCheckEvictsChat()) {
+        countWords(userInput) >= 4 && stageCheckFits() && !stageCheckEvictsChat() && !turnTokenBudgetSpent()) {
         try {
             if (!cfg.modelId.empty()) ensureTurnModelLoaded(cfg);
             // What is asked stands at one end of a paste; reading all of it would hold up the reply.
@@ -6158,6 +6189,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 requestTimeout_ ? std::clamp(requestTimeout_(), 1, 30) : 30;
             const std::string gateRaw = lemonade_.chatCompletions(gateReq, gateTimeout);
             const json gateJson = json::parse(gateRaw);
+            recordAuxiliaryUsage(auxiliaryUsage(gateJson), "plan");
             if (gateJson.contains("choices") && gateJson["choices"].is_array() && !gateJson["choices"].empty()) {
                 const auto& msg = gateJson["choices"][0]["message"];
                 if (msg.contains("content") && msg["content"].is_string()) {
@@ -6277,6 +6309,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         if (repeatedErrorStopped) {
             console_->printWarning("Detected repeated tool error from " + repeatedErrorTool + ". Breaking out.");
+            stopReason = "loop";
+            return true;
+        }
+        if (repeatedToolOutcome(rawName, toolResult)) {
+            console_->printWarning("The same check keeps failing. Stopping the repeated work.");
             stopReason = "loop";
             return true;
         }
@@ -6421,6 +6458,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         console_->printAnswerRetracted("Answer sent back once to be checked against the task");
         Message m;
         m.role = MessageRole::USER;
+        if (!refused) {
+            const auto focused = checked("focusedFinalCheck", [&] { return focusedFinalCheck(); });
+            if (focused && !focused->empty()) {
+                m.content = "[Check before finishing] " + *focused;
+                return m;
+            }
+        }
         m.content = refused ?
             "[Check before finishing] A test or build command was refused and cannot run here. "
             "Do not retry it or try another way to run it. Re-read the changed files once against "
@@ -6505,6 +6549,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
         // Streamed text is already on screen; otherwise the note prints with the answer.
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
+        if (unconfirmed && unconfirmed->leadWithEvidence) {
+            // Preserve the actual instructions and file paths without presenting
+            // an unsupported completion headline as the status of this turn.
+            const auto qualified = notes + "\n\nUnverified model summary\n\n" + answer;
+            if (!recheck && !messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
+                messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
+                messages.back().content = qualified;
+            }
+            return qualified;
+        }
         return answer + "\n\n" + notes;
     };
     auto keepCheckedAnswer = [&] {
@@ -6521,7 +6575,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         reply.content = finalAnswer;
         messages.push_back(std::move(reply));
         console_->printWarning("The final check did not finish. Keeping the last complete answer.");
-        if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, totalUsage);
+        if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, answerUsage());
     };
     // A run-budget stop ends the turn as a cancel does, under its own name; an answer is never relabelled.
     RunBudget::Stop budgetStop = RunBudget::Stop::None;  // the limit that ended the turn, fixed when it stopped
@@ -7432,7 +7486,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             finalAnswer = withUnresolved(parsed.answer.value());
             markCutOff(llmResult.finishReason);
-            if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, totalUsage);
+            if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, answerUsage());
             break;
         }
 
@@ -7550,7 +7604,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             finalAnswer = withUnresolved(response);
             markCutOff(llmResult.finishReason);
-            if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, totalUsage);
+            if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, answerUsage());
             break;
         }
     }
@@ -7734,7 +7788,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         messages.back().content = finalAnswer;
                     }
                     if (!closingCfg.streaming || cfg.structuredEvents) {
-                        console_->printFinalAnswer(finalAnswer, totalUsage);
+                        console_->printFinalAnswer(finalAnswer, answerUsage());
                     }
                 }
             } catch (const TimeLimitReached& e) {

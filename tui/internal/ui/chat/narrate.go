@@ -190,6 +190,7 @@ var toolPhrases = map[string]toolPhrase{
 	"list_sd_models":               {Without: "Listing image models"},
 	"analyze_data_file":            {With: "Analyzing %s", Without: "Analyzing data", Arg: "path"},
 	"analyze_image":                {With: "Looking at %s", Without: "Looking at an image", Arg: "path"},
+	"verify_app":                   {With: "Checking desktop and phone layouts of %s", Without: "Checking desktop and phone layouts", Arg: "path"},
 	"transcribe_media":             {Without: "Saving a timed transcript"},
 	"refine_transcript":            {Without: "Refining a transcript"},
 	"analyze_transcript":           {Without: "Analyzing a transcript"},

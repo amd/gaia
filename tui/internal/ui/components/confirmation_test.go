@@ -161,6 +161,7 @@ func TestClassifyActionRiskKnownActions(t *testing.T) {
 		"edit_image":                RiskWrite,
 		"upscale_image":             RiskWrite,
 		"generate_3d_model":         RiskWrite,
+		"verify_app":                RiskExecute,
 		"install_skill":             RiskWrite,
 		"share_engineering_context": RiskWrite,
 		"forget_everything":         RiskDestructive,

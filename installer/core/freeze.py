@@ -81,7 +81,7 @@ NOT_SHIPPED = ["gaiapy"]
 
 #: The amd-gaia extras the freeze environment installs. A frozen app has no pip,
 #: so a command whose extra is missing here can never run for an installer user.
-FREEZE_EXTRAS = ("ui", "mcp", "talk", "notify", "slack")
+FREEZE_EXTRAS = ("ui", "mcp", "talk", "notify", "slack", "browser")
 
 # reportlab: the pdf skills' scripts need it, and no gaia module imports it.
 COLLECT_SUBMODULES = ["uvicorn", "keyring", "pydantic", "reportlab"]
@@ -89,7 +89,8 @@ COLLECT_SUBMODULES = ["uvicorn", "keyring", "pydantic", "reportlab"]
 #: its optional typer is missing, which kills a plain --collect-submodules.
 FILTERED_SUBMODULES = {"mcp": ("mcp.cli",)}
 COLLECT_ALL: list[str] = []
-COPY_METADATA = ["amd-gaia", "keyring"]
+# Keep the licence files in the wheel metadata alongside the preview driver.
+COPY_METADATA = ["amd-gaia", "keyring", "playwright", "greenlet"]
 HIDDEN_IMPORTS = [tiktoken_bundle.PLUGIN_MODULE]
 if sys.platform == "win32":
     # plyer picks its platform module by name at runtime.
@@ -104,6 +105,9 @@ REQUIRED_MODULES = [
     "plyer",
     "mcp",
     "slack_sdk",
+    # The sync API's PyInstaller hook brings the driver. The preview service
+    # uses an installed browser, so no Chromium distribution is downloaded.
+    "playwright",
 ]
 
 

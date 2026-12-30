@@ -61,6 +61,7 @@ public:
         /// Documents, Desktop and the like, for tests. Empty: where the system says they are.
         std::vector<std::pair<std::string, std::filesystem::path>> userFolders;
         bool browser = true;
+        bool appPreview = true;  // Offline rendering is independent of web access.
         bool fileTools = true;
         bool scratchpad = true;
         // Host-selected databases. Tool arguments can never set these paths.
@@ -423,6 +424,7 @@ protected:
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
+    std::optional<std::string> focusedFinalCheck() const override;
     bool optionalSuite(const std::string& command) const override;
     std::optional<std::string> optionalSuiteFolder(const std::string& command, const std::string& cwd) const;
     void recordPytestRun(const json& args, json& result);
@@ -447,6 +449,7 @@ protected:
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
     void onToolResult(const std::string& name, const json& args, json& result) override;
+    bool repeatedToolOutcome(const std::string& name, const json& result) const override;
     /// Whether a file search or shell command looks in GAIA's own documents folder.
     bool looksInGaiaDocuments(const std::string& name, const json& args) const;
 
@@ -499,6 +502,11 @@ public:
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
+    static std::string appBrief(const std::string& request);
+    static bool previewForbidden(const std::string& request);
+    static bool appBuildForbidden(const std::string& request);
+    static bool appRequest(const std::string& request);
+    bool appBuildRequested() const;
     /// Linux under WSL, with Windows drives under /mnt: a Microsoft kernel alone is not enough, since
     /// a Docker Desktop container runs on one too, with no Windows drives in reach.
     /// The Environment section's Python line: the command when there is one; with none, an
@@ -1039,6 +1047,20 @@ private:
     HelperTotals helperTotals_;
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
+    void registerPreviewTool(const std::string& python,
+                             std::function<json(const Image&, const std::string&, UsageStats&)> critique);
+    bool canPreviewApp() const;
+    std::string appGuidance() const;
+    struct AppReview {
+        std::optional<std::string> prompt;
+        bool stale = false;
+        bool actionConfirmed = false;
+        bool actionMissing = false;
+    };
+    AppReview appReview() const;
+    void notePreviewProgress(const json& args, json& result) const;
+    std::optional<int> unresolvedPreviewStep() const;
+    std::optional<ClaimGap> unconfirmedAppClaim(const std::string& answer) const;
 
     // Held while a turn runs: another gaiacpp holds off its idle review meanwhile.
     std::shared_ptr<TurnMarker> turnMarker_;

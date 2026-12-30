@@ -615,7 +615,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"summarize_document", "rag"}, {"add_watch_directory", "rag"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
-        {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"},
+        {"analyze_image", "vlm"}, {"verify_app", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"},
         {"edit_image", "sd"}, {"upscale_image", "sd"},
         {"list_audio_generation_models", "audio"}, {"text_to_speech", "audio"}, {"dictate_document", "audio"},
         {"generate_music", "audio"}, {"generate_sound_effect", "audio"},
@@ -1172,6 +1172,7 @@ private:
         o.desktop = !s.temporary;
         o.vision = !opts_.noVision;
         o.browser = !opts_.noBrowser && !o.webOff;
+        o.appPreview = !opts_.noBrowser;
         o.fileTools = !opts_.noFileTools;
         o.scratchpad = !opts_.noScratchpad;
         o.audioGeneration = !opts_.noMedia && !opts_.noAudioGeneration;
@@ -1561,7 +1562,7 @@ private:
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : fileChange              ? fileText.first
                                     : pathAccess || standalone || isDesktopTool(tool) || tool == "download_file" ||
-                                          tool == "add_watch_directory"
+                                          tool == "add_watch_directory" || tool == "verify_app"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : tool == "run_skill_tool" ? approvalSummary(tool, args)
@@ -2726,7 +2727,10 @@ private:
                             withheld.insert(withheld.end(), {"index_codebase", "index_document", "list_indexed_documents",
                                                              "query_documents", "summarize_document", "search_code"});
                         }
-                        if (opts_.noVision) withheld.push_back("analyze_image");
+                        if (opts_.noVision) {
+                            withheld.push_back("analyze_image");
+                            withheld.push_back("verify_app");
+                        }
                         withheld.insert(withheld.end(), s->roleWithheld.begin(), s->roleWithheld.end());
                         if (!s->allowedTools.empty()) {
                             for (const auto& n : allowOnlyTools(*s->agent, s->allowedTools)) {
@@ -3009,7 +3013,11 @@ private:
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
                 json usage = {{"steps", r.value("steps_taken", 0)}, {"tools_used", s->console->toolsUsed()}};
-                if (r.contains("usage") && r["usage"].is_object()) {
+                if (r.contains("usage") && r["usage"].is_object() && r["usage"].value("estimated", false)) {
+                    // An earlier reply had no count. Preserve steps and the
+                    // measured window, but do not price a partial turn as complete.
+                    usage["estimated"] = true;
+                } else if (r.contains("usage") && r["usage"].is_object()) {
                     // "tokens" is what the model wrote: the UI prices it at the output rate.
                     usage["tokens"] = r["usage"].value("completion_tokens", 0);
                     usage["input_tokens"] = r["usage"].value("prompt_tokens", 0);

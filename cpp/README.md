@@ -261,6 +261,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_NO_DOTENV` | gaiacpp | - | Set internally to `1` for isolated Python helpers so they do not load a local .env file |
 | `GAIA_NO_LEARNED_SKILLS` | gaiacpp | - | `1`, `true`, `yes` or `on` keeps learned skills out of the prompt |
 | `GAIA_POLICY_FILE` | library | `$GAIA_HOME/policy.json` | The network policy file that holds Local only |
+| `GAIA_PREVIEW_PYTHON` | gaiacpp | - | Host for offline app checks only. The desktop core supplies its executable. Takes precedence over `GAIA_BROWSER_PYTHON` for this tool. |
 | `GAIA_PROJECT_CONTEXT` | gaiacpp | auto | Include trusted repository guidance for hosted Claude (`auto`), for any model (`full`), or for none (`off`). Folder trust and read access still apply. |
 | `GAIA_PROJECT_MAP_AUTO_INDEX` | gaiacpp | 0 | Set `1` to start a local code index on the first turn in a trusted repository. The default waits for `search_code`. |
 | `GAIA_PROJECT_ROOT` | library | - | Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder. |

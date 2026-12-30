@@ -60,6 +60,7 @@ export function pathAccessTitle(args: unknown, followUp = false, t: Translate = 
  */
 /** Calls asked about in the user's words, not as "Allow running python?". */
 const PLAIN_TITLES: Record<string, MessageKey> = {
+  verify_app: 'prompt.title.appPreview',
   run_python: 'prompt.title.python',
   execute_python_file: 'prompt.title.pythonFile',
   run_shell_command: 'prompt.title.command',

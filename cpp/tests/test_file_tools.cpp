@@ -948,6 +948,35 @@ TEST_F(FileToolsTest, FileEdit_BasicReplacement) {
     EXPECT_EQ(readFile(path), "qux bar baz");
 }
 
+TEST_F(FileToolsTest, FileEdit_UnchangedBytesAreNotAWrittenEdit) {
+    const std::string path = writeFile("same.txt", "alpha\r\nbeta\r\n");
+    const auto oldTime = fs::file_time_type::clock::now() - std::chrono::hours(24);
+    fs::last_write_time(path, oldTime);
+    const auto before = fs::last_write_time(path);
+    const auto edit = FileIOTools::fileEdit();
+    for (const auto& replacement : {"alpha\nbeta", "alpha\r\nbeta"}) {
+        const auto result = edit.callback(
+            {{"path", path}, {"old_string", "alpha\nbeta"}, {"new_string", replacement}});
+        ASSERT_TRUE(result.contains("error")) << result.dump();
+        EXPECT_EQ(result.at("unchanged"), true);
+        EXPECT_EQ(result.at("replacements"), 0);
+        EXPECT_EQ(fs::last_write_time(path), before);
+    }
+    const auto changed = edit.callback({{"path", path}, {"old_string", "beta"}, {"new_string", "gamma"}});
+    ASSERT_TRUE(changed.value("success", false)) << changed.dump();
+    std::ifstream file(path, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(file), {}), "alpha\r\ngamma\r\n");
+}
+
+TEST_F(FileToolsTest, FileEdit_StillAllowsAnActualChangeToMixedEndings) {
+    const std::string path = writeFile("mixed.txt", "one\r\ntwo\nthree\r\n");
+    const auto result = FileIOTools::fileEdit().callback(
+        {{"path", path}, {"old_string", "one\r\ntwo"}, {"new_string", "one\ntwo"}});
+    ASSERT_TRUE(result.value("success", false)) << result.dump();
+    std::ifstream file(path, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(file), {}), "one\ntwo\nthree\r\n");
+}
+
 TEST_F(FileToolsTest, FileEdit_AmbiguousOldStringIsRejected) {
     // Two matches: neither "edit the first" nor "edit both" is what the caller
     // asked for, and both report success. Refuse instead (#3377).

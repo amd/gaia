@@ -191,7 +191,13 @@ addresses that are not this chat's dev servers or an "always" site, and
    `python -m http.server`, `--host 127.0.0.1` for Vite, `--hostname 127.0.0.1`
    for Next.js) or in package.json's dev script. GAIA stops a server that
    listens on all network interfaces and says so.
-6. **Report what the result says.** If the user declines, do not do it another
+6. **When you build an app**, run the built version. Check the opening view
+   and try a main action. Verify the resulting state with a fresh snapshot.
+   Inspect desktop and narrow screenshots for missing content, overlap and
+   hard-to-use controls. Repair material issues, rebuild and repeat the
+   relevant checks. Restore the original viewport. State which checks
+   actually ran. A screenshot cannot prove an interaction worked.
+7. **Report what the result says.** If the user declines, do not do it another
    way.
 
 ## Notes
