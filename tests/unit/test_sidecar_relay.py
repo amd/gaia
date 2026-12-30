@@ -610,6 +610,24 @@ class TestCanonicalEventShapes:
         ]
         assert handler.done_calls == 0
 
+    @pytest.mark.parametrize(
+        "status, offered", [(401, False), (402, False), (500, True)]
+    )
+    def test_a_provider_refusal_does_not_offer_feedback(self, status, offered):
+        handler = _FakeHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "final",
+                    "answer": "The provider ended the turn.",
+                    "failed": True,
+                    "provider_error": {"status_code": status, "model": "fireworks.x"},
+                }
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        assert handler.events[-1]["unexpected"] is offered
+
     def test_known_failure_does_not_offer_feedback(self):
         handler = _FakeHandler()
         proxy = _ScriptedProxy(
