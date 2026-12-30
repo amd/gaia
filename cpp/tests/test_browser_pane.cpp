@@ -4035,6 +4035,25 @@ TEST(BrowserPaneFrozenPageTest, OpeningTheSameAddressGetsAFrozenPageBackAndSaysT
     EXPECT_NE(batch["steps"][0].value("message", "").find("is lost"), std::string::npos) << batch.dump();
 }
 
+TEST(BrowserPaneFrozenPageTest, StoppedBatchCountsOnlyAnActualReloadAsAnAction) {
+    for (const bool knowsReopen : {false, true}) {
+        for (const bool frozen : {false, true}) {
+            if (!knowsReopen && !frozen) continue;  // older apps only read the page
+            RefusalRig rig;
+            rig.knowsReopen = knowsReopen;
+            rig.frozen = frozen;
+            rig.staysFrozen = true;  // the read after the check always fails
+            const gaia::json step = {{"tool", "open"}, {"args", {{"url", rig.tabUrl}}}};
+            const auto batch = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+            const bool reloaded = knowsReopen && frozen;
+            EXPECT_EQ(batch.value("stopped_at_step", 0), 1) << batch.dump();
+            EXPECT_EQ(batch.value("acted", true), reloaded) << batch.dump();
+            EXPECT_EQ(batch.value("stopped_reason", "").find("Text typed") != std::string::npos,
+                      reloaded) << batch.dump();
+        }
+    }
+}
+
 TEST(BrowserPaneFrozenPageTest, LeavingAFrozenPageSaysItWasEnded) {
     RefusalRig rig;
     rig.frozen = true;

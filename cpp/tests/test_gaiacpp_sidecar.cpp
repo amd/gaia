@@ -9517,6 +9517,7 @@ public:
         on("checkUrl", [](const json&, int&) { return json{{"refusal", ""}}; });
         on("origin", [this](const json&, int&) { return json{{"tabId", "t1"}, {"origin", site.load()}}; });
         on("navigate", [](const json&, int&) { return json{{"tabId", "t1"}, {"url", kPage}}; });
+        on("reopen", [](const json&, int&) { return json{{"reloaded", false}}; });
         on("dialog", [](const json&, int&) { return json{{"released", true}}; });
         on("evaluate", [this, reads, frames](const json&, int&) {
             const json& elements = reads[(std::min)(static_cast<size_t>(evaluations++), reads.size() - 1)];

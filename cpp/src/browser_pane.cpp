@@ -1494,6 +1494,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
             const json reply = postBridge(
                 "reopen", {{"sessionId", sid}, {"tabId", activeId}, {"allowedOrigins", originsJson}}, kReopenTimeoutSec);
             if (reply.value("reloaded", false)) {
+                sent_ = Sent::All;  // A subsequent read can fail after the page was replaced.
                 note = "The page had stopped responding, so GAIA reloaded it. Text typed in it before is lost.";
             }
         } catch (const BridgeHttpError& e) {

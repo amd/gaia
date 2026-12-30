@@ -163,6 +163,113 @@ describe("a page that stopped answering", () => {
     expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
   });
 
+  function frozenHistory() {
+    const made = answering(silent);
+    const nav = made.wc.navigationHistory;
+    nav.canGoBack.mockReturnValue(true);
+    nav.canGoForward.mockReturnValue(true);
+    nav.getAllEntries.mockReturnValue([{ url: HERE + "?a" }, { url: HERE }, { url: HERE + "?b" }]);
+    nav.getActiveIndex.mockReturnValue(1);
+    return made;
+  }
+
+  test.each(["user", "private"])("switching control to %s during recovery keeps the page", async (control) => {
+    for (const step of ["reopen", "back"]) {
+      const { host, wc, reopen } = frozenHistory();
+      const done = step === "reopen" ? reopen() : host.agentNavigate("chat-1", null, step, APP);
+      const result = done.catch((err) => err);
+      await jest.advanceTimersByTimeAsync(4_000);
+      host.setControl(host.activeTabId, control);
+      await jest.advanceTimersByTimeAsync(8_000);
+      expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+      expect(wc.loadURL).not.toHaveBeenCalled();
+      expect(wc.navigationHistory.goToIndex).not.toHaveBeenCalled();
+      wc.emit("did-stop-loading");
+      await jest.advanceTimersByTimeAsync(31_000);
+      if (control === "private") expect(await result).toMatchObject({ code: "no_such_tab" });
+      else await result;
+    }
+  });
+
+  test.each(["resume", "login", "navigation"])("a %s cancels the previous check even at the same address", async (change) => {
+    const { host, wc, reopen } = answering(silent);
+    const done = reopen();
+    await jest.advanceTimersByTimeAsync(4_000);
+    if (change === "navigation") wc.emit("did-navigate", {}, HERE);
+    else if (change === "login") host.agentPauseForLogin("chat-1", null);
+    else {
+      host.setControl(host.activeTabId, "user");
+      host.setControl(host.activeTabId, "shared");
+    }
+    await jest.advanceTimersByTimeAsync(8_000);
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+    await expect(done).resolves.toEqual({ reloaded: false });
+  });
+
+  test("a stopped reopen cannot end the page after an address check", async () => {
+    const { host, wc, reopen } = answering(silent);
+    let finish;
+    host.checkAgentAddress = jest.fn(() => new Promise((resolve) => { finish = resolve; }));
+    const done = reopen();
+    await jest.advanceTimersByTimeAsync(11_000);
+    expect(host.checkAgentAddress).toHaveBeenCalledWith(HERE);
+    host.history(host.activeTabId, "stop");
+    finish();
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+    expect(wc.loadURL).not.toHaveBeenCalled();
+    await expect(done).resolves.toEqual({ reloaded: false });
+  });
+
+  test.each(["back", "reload"])("the user can still %s a frozen page while GAIA is paused", async (step) => {
+    const { host, wc } = frozenHistory();
+    host.setControl(host.activeTabId, "user");
+    host.history(host.activeTabId, step);
+    await jest.advanceTimersByTimeAsync(12_000);
+    expect(wc.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+    wc.emit("did-stop-loading");
+  });
+
+  test("a declined reopen cannot cancel the user's own recovery", async () => {
+    const { host, wc, reopen } = answering(silent);
+    host.setControl(host.activeTabId, "user");
+    host.history(host.activeTabId, "reload");
+    await jest.advanceTimersByTimeAsync(4_000);
+    const done = reopen();
+    await jest.advanceTimersByTimeAsync(12_000);
+    await expect(done).rejects.toMatchObject({ code: "user_active" });
+    expect(wc.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+    expect(wc.reload).toHaveBeenCalledTimes(2);
+    wc.emit("did-stop-loading");
+  });
+
+  test.each(["forward", "reload"])("Stop while ending the page prevents a second %s and reports the loss", async (step) => {
+    const { host, wc } = frozenHistory();
+    wc.forcefullyCrashRenderer.mockImplementation(() => {});
+    const done = host.agentNavigate("chat-1", null, step, APP);
+    done.catch(() => {});
+    await jest.advanceTimersByTimeAsync(11_000);
+    expect(wc.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+    host.history(host.activeTabId, "stop");
+    wc.emit("render-process-gone", {}, { reason: "killed" });
+    await jest.advanceTimersByTimeAsync(1_000);
+    await expect(done).rejects.toMatchObject({
+      code: "navigation_failed",
+      message: expect.stringMatching(/text typed in it is lost.*stopped/),
+    });
+    expect(wc.navigationHistory.goToIndex).not.toHaveBeenCalled();
+    expect(wc.reload).toHaveBeenCalledTimes(step === "reload" ? 1 : 0);
+  });
+
+  test.each(["forward", "reload"])("%s reports ending the frozen page", async (step) => {
+    const { host, wc } = frozenHistory();
+    const done = host.agentNavigate("chat-1", null, step, APP);
+    await jest.advanceTimersByTimeAsync(11_000);
+    wc.emit("did-stop-loading");
+    await jest.advanceTimersByTimeAsync(1_000);
+    await expect(done).resolves.toMatchObject({ endedFrozen: true });
+  });
+
   test("a read names the step that gets the page back, and doesn't wait again for each frame", async () => {
     const { host, wc } = answering(silent);
     const { leaf } = frameChain(wc);

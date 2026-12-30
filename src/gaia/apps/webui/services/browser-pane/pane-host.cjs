@@ -928,12 +928,28 @@ class PaneHost {
       loading.then(onLeft, onLeft);
     });
     try {
-      if (!(await this.isFrozen(tab, left))) return await loading;
+      const current = this.leaveGuard(tab);
+      if (!(await this.isFrozen(tab, current, left)) || !current()) return await loading;
       await this.endFrozenPage(tab);
+      if (!current()) throw new BridgeError("navigation_failed", "Navigation was stopped.");
       return await again();
     } finally {
       wc.removeListener("did-navigate", onLeft);
     }
+  }
+
+  /** Stop, a change of control or another navigation cancels this recovery, even across awaits. */
+  leaveGuard(tab) {
+    const wc = tab.view.webContents;
+    const current = () =>
+      tab.leaveCheck === current &&
+      this.tabs.get(tab.state.id) === tab &&
+      tab.view?.webContents === wc &&
+      !wc.isDestroyed() &&
+      tab.state.dialog === null &&
+      !wc.isDevToolsOpened();
+    tab.leaveCheck = current;
+    return current;
   }
 
   /**
@@ -943,17 +959,13 @@ class PaneHost {
    *
    * @param {Promise<unknown> | null} left Settles when the page has been left.
    */
-  async isFrozen(tab, left = null) {
+  async isFrozen(tab, current, left = null) {
     const wc = tab.view.webContents;
-    const check = {};
-    tab.leaveCheck = check;
-    // After Stop, or behind a box or the user's debugger, the page may still be wanted.
-    const held = () => tab.leaveCheck !== check || wc.isDestroyed() || wc.isCrashed() || tab.state.dialog !== null || wc.isDevToolsOpened();
     if (left && (await within(left, LEAVE_CHECK_MS))) return false;
-    if (held()) return false;
+    if (!current() || wc.isCrashed()) return false;
     const answer = wc.mainFrame.executeJavaScript("0", false).then(() => true, () => true);
     const answered = left ? within(Promise.race([left, answer]), FROZEN_MS) : within(answer, LEAVE_CHECK_MS + FROZEN_MS);
-    return !(await answered) && !held();
+    return !(await answered) && current() && !wc.isCrashed();
   }
 
   async endFrozenPage(tab) {
@@ -1021,6 +1033,7 @@ class PaneHost {
   setControl(id, control) {
     if (!CONTROLS.has(control)) throw new Error(`Unknown tab control "${control}"; use shared, user or private.`);
     const tab = this.userTab(id);
+    if (tab.state.control !== control) tab.leaveCheck = null;
     tab.state.control = control;
     tab.state.pauseReason = control === "user" ? "user" : null;
     tab.state.loginReason = null;
@@ -1650,6 +1663,7 @@ class PaneHost {
     this.setAwake(tab, false);
     tab.state.agentBusy = false;
     tab.state.agentActing = false;
+    tab.leaveCheck = null;
     tab.state.control = "user";
     tab.state.pauseReason = "login";
     const trimmedReason = typeof reason === "string" ? reason.trim() : "";
@@ -1676,6 +1690,7 @@ class PaneHost {
     this.requireAgentInput(tab);
     if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
       await this.yieldToUserInput(tab);
+      this.agentTab(sessionId, tab.state.id);
     }
     this.requireNoDialog(tab, allowedOrigins);
     let endedFrozen = false;
@@ -1694,25 +1709,33 @@ class PaneHost {
         let went;
         try {
           went = await this.raceDialog(tab, done);
+          this.agentTab(sessionId, tab.state.id);
           if (went.dialog) {
             if (to !== "back") throw this.dialogError(went.dialog, allowedOrigins);
             return { ...this.actedReply(tab, wc, null), uncertain: true };
           }
           await this.settle(wc);
         } catch (err) {
+          this.agentTab(sessionId, tab.state.id);
           if (to !== "back") throw err;
           // A second browser_back would skip a page if the first one already moved.
           return { ...this.actedReply(tab, wc, err), uncertain: !went };
         }
+        this.agentTab(sessionId, tab.state.id);
         if (to === "back") return this.actedReply(tab, wc, null);
+        endedFrozen = Boolean(tab.scope.endedFrozen);
       });
       if (reply) return reply;
     } else {
       this.checkAgentUrl(to, allowedOrigins);
       const resolving = this.checkAgentAddress(to);
-      if (resolving) await resolving;
+      if (resolving) {
+        await resolving;
+        this.requireAgentInput(this.agentTab(sessionId, tab.state.id));
+      }
       this.deps.onShowRequest(sessionId);
       endedFrozen = await this.withAgent(tab, allowedOrigins, () => this.agentLoad(tab, to));
+      this.agentTab(sessionId, tab.state.id);
     }
     const wc = tab.view.webContents;
     // Where a page lands is the agent's to read only on an approved site.
@@ -1736,22 +1759,31 @@ class PaneHost {
    */
   async agentReopen(sessionId, id, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
+    this.requireAgentInput(tab);  // A declined request must not cancel the user's own reload.
     const wc = this.requirePage(tab, allowedOrigins);
     return this.withAgent(tab, allowedOrigins, async () => {
+      const current = this.leaveGuard(tab);
       const crashed = wc.isCrashed();
       const failed = !crashed && wc.mainFrame.url === LOAD_ERROR_URL;
       if (!crashed && !failed) {
-        const checked = await this.raceDialog(tab, this.isFrozen(tab));
+        const checked = await this.raceDialog(tab, this.isFrozen(tab, current));
+        this.agentTab(sessionId, tab.state.id);
         if (checked.dialog || !checked.value) return { reloaded: false };
       }
       this.requireAgentInput(tab);
       const { url } = tab.state;
       this.checkAgentUrl(url, allowedOrigins);
       await this.checkAgentAddress(url);
+      this.requireAgentInput(this.agentTab(sessionId, tab.state.id));
+      if (!current() || tab.state.url !== url || wc.isCrashed() !== crashed) return { reloaded: false };
       if (crashed) {
         tab.endedUrl = url;
         tab.scope.endedFrozen = true;
-      } else if (!failed) await this.endFrozenPage(tab);
+      } else if (!failed) {
+        await this.endFrozenPage(tab);
+        this.requireAgentInput(this.agentTab(sessionId, tab.state.id));
+        if (!current()) throw new BridgeError("navigation_failed", "The reload was stopped.");
+      }
       await this.agentLoad(tab, url);
       return { reloaded: !failed };
     });
@@ -2991,6 +3023,7 @@ class PaneHost {
       tab.frameGen += 1;
     });
     wc.on("did-navigate", update((_event, url) => {
+      tab.leaveCheck = null;
       tab.authNavInFlight = false;
       s.url = url;
       this.reconcileAuthCdp(tab, url);
