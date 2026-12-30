@@ -3720,12 +3720,14 @@ function holdOnReading(): void {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (!url.includes('/api/chat/send')) return realFetch(input, init);
         const event = { type: 'status', status: 'working', phase: 'reading', message: 'Reading your request' };
+        let beat: ReturnType<typeof setInterval> | undefined;
         const body = new ReadableStream<Uint8Array>({
             start(controller) {
                 controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
                 // As the backend does. After 30 s of silence the app would reconnect.
-                setInterval(() => controller.enqueue(new TextEncoder().encode(': keepalive\n\n')), 5000);
+                beat = setInterval(() => controller.enqueue(new TextEncoder().encode(': keepalive\n\n')), 5000);
             },
+            cancel() { clearInterval(beat); },
         });
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };
