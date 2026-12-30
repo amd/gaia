@@ -1641,20 +1641,51 @@ std::vector<std::string> outputsNamed(const std::string& text,
     return out;
 }
 
-bool namesAnInput(const std::string& lead) {
-    static const std::regex reference = detail::longTextRegex(
-        R"(\b(?:read|review|inspect|examine|view|open|show|print|look|list|search|find|check|verify|summarize|)"
-        R"(compare|compared|comparing|consult|see|refer|use|load|extract|take|fetch|collect|gather|pull|derive|)"
-        R"(parse|analyze|study|scan|keep|leave|preserve|run|explain)\b|)"
-        R"(\b(?:reference|using|based|input|source|against|like|with)\s+(?:(?:the|this|file|in|from)\s+)*$)",
-        std::regex::icase);
-    return std::regex_search(lead, reference);
+// Identify the action, rather than treating every word in the request as a
+// command. "Implement search" edits a file. "Search for the bug" reads it.
+std::string actionWords(const std::string& clause) {
+    static const std::regex opener(
+        R"(\s*(?:(?:please|also|now|first|just|both|then|to|always|(?!apply\b|supply\b)\w+ly|)"
+        R"(make\s+sure\s+to|(?:can|could|would|will)\s+you|)"
+        R"((?:I|we)\s+(?:need|want)(?:\s+you)?\s+to|I'd\s+like\s+to)\s+){0,5})", std::regex::icase);
+    std::smatch start;
+    return matchesAtStart(clause, start, opener) ? start.suffix().str() : clause;
 }
 
-// "Anything else" refers to the files named in the request even when the user
-// describes part of a file or refers to it later with "it". Do not infer an
-// exception from an input, a question or a deferred action. Output clauses
-// already have a destination parser, so never infer a second path from them.
+bool namesAnInput(const std::string& lead) {
+    static const std::regex reference = detail::longTextRegex(
+        R"((?:read|review|inspect|examine|view|open|show|print|look|list|search|find|check|verify|summarize|)"
+        R"(compare|compared|comparing|consult|see|refer|use|load|extract|take|fetch|collect|gather|pull|derive|)"
+        R"(parse|analyze|study|scan|keep|leave|preserve|run|explain|test|audit)\b)", std::regex::icase);
+    static const std::regex relation = detail::longTextRegex(
+        R"(\b(?:using|based\s+on|according\s+to|referring\s+to|compared\s+(?:with|to)|against|like|with|)"
+        R"((?:input|source|reference)(?:\s+file)?)\s+(?:(?:the|this|file|in|from)\s+)*$)", std::regex::icase);
+    const auto action = actionWords(lead);
+    std::smatch m;
+    return matchesAtStart(action, m, reference) || std::regex_search(lead, relation);
+}
+
+// Look only as far as the next named path. "Read a.py and fix it" asks
+// for an edit. "Read a.py and fix b.py" leaves the first file protected.
+bool asksToEditIt(const std::string& text, size_t from, size_t to, bool several) {
+    static const std::regex follow = detail::longTextRegex(
+        R"((?:[.;,!?]\s*|\b(?:and|then|but|so)\s+)(?:please\s+)?(?:then\s+)?)"
+        R"(((?:fix|repair|improve|correct|edit|change|update|modify|refactor|rewrite|clean|sort)\s+)"
+        R"((?:(it)|them|both|these|those|(?:the|any|its|their|these|those)\s+(?:bugs?|errors?|issues?|problems?|files?))))"
+        R"((?=\s*(?:[.,;!?]|and\b|then\b|but\b|$)))", std::regex::icase);
+    const auto after = text.substr(from, std::min<size_t>(to - from, 400));
+    std::smatch m;
+    if (!std::regex_search(after, m, follow)) return false;
+    // "Fix it" cannot grant permission for every file in a list.
+    if (several && m[2].matched) return false;
+    const auto action = from + static_cast<size_t>(m.position(1));
+    const auto rest = text.substr(action + static_cast<size_t>(m.length(1)), 100);
+    // A cropped clause ending just before another path is not a complete instruction.
+    return (m.suffix().length() || from + after.size() == text.size()) && grantsChange(text, action, rest);
+}
+
+// Group files before deciding their role. A list inherits one action, so
+// "read a.py and b.py" and "add logging to a.py and b.py" stay consistent.
 struct OtherFiles {
     std::vector<std::string> mentioned;
     std::vector<std::string> writable;
@@ -1662,36 +1693,60 @@ struct OtherFiles {
 
 OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<size_t, size_t>>& bans) {
     static const std::regex token = detail::longTextRegex(kPathToken);
-    static const std::regex noAction(
-        R"(\s*(?:(?:also|the|another|this|that|my|our|your|file|files|both|either|or)\s+)*)", std::regex::icase);
+    static const std::regex list(
+        R"(\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)(?:also\s+)?(?:the\s+)?)", std::regex::icase);
     static const std::regex situation(R"(\s*(?:there|here)\b)", std::regex::icase);
-    static const std::regex asksForIt(
-        R"(\s*[.,;:]\s*(?:please\s+)?(?:fix|edit|change|update|correct|repair|improve)\s+it\b)", std::regex::icase);
     static const std::regex nextAction = detail::longTextRegex(R"(\b(?:in\s+order\s+)?to\s+\S+\s+$)", std::regex::icase);
+    static const std::regex inPlace = detail::longTextRegex(
+        R"((?:rename|convert|move)\s+.+\s+(?:in|inside|within)\s+(?:the\s+)?$)", std::regex::icase);
+    static const std::regex newClause = detail::longTextRegex(
+        R"([.!?](?:\s|$)|[;\n]|\b(?:and|then|but)\s+\w+\s+)", std::regex::icase);
+    struct Group {
+        size_t begin, end, first;
+    };
+    std::vector<Group> groups;
     OtherFiles out;
     for (std::sregex_iterator i(text.begin(), text.end(), token), end; i != end; ++i) {
         auto path = pathNamed((*i)[1].matched ? (*i)[1].str() : (*i)[2].str(), false);
         if (path.empty()) continue;
         const auto at = static_cast<size_t>(i->position());
         if (insideAny(bans, at)) continue;
-        out.mentioned.push_back(path);
-        // Keep sentence punctuation even when it was consumed by a bare path.
-        const auto after = text.substr(at + ((*i)[1].matched ? static_cast<size_t>(i->length()) : path.size()), 100);
+        // Keep the sentence punctuation consumed by a bare path.
+        const size_t stop = at + ((*i)[1].matched ? static_cast<size_t>(i->length()) : path.size());
+        if (!groups.empty() && std::regex_match(text.substr(groups.back().end, at - groups.back().end), list)) {
+            groups.back().end = stop;
+        } else {
+            groups.push_back({at, stop, out.mentioned.size()});
+        }
+        out.mentioned.push_back(std::move(path));
+    }
+    for (size_t i = 0; i < groups.size(); ++i) {
+        const auto& group = groups[i];
+        const size_t next = i + 1 < groups.size() ? groups[i + 1].begin : text.size();
+        const size_t last = i + 1 < groups.size() ? groups[i + 1].first : out.mentioned.size();
+        const auto after = text.substr(group.end, 100);
         std::smatch match;
-        if (!grantsChange(text, at, after) || matchesAtStart(after, match, leftAlone())) continue;
-        auto lead = lastClauseBefore(text, at);
-        if (forbids(lead) || std::regex_search(lead, outputVerb())) continue;
+        if (!grantsChange(text, group.begin, after) || matchesAtStart(after, match, leftAlone())) continue;
+        auto lead = lastClauseBefore(text, group.begin);
+        if (forbids(lead)) continue;
         // "Use b.py as a reference to improve a.py" starts a new action after the input.
         std::smatch action;
         if (std::regex_search(lead, action, nextAction) && !pathsNamedIn(action.prefix().str()).empty()) {
             lead = action.str();
         }
-        if (std::regex_match(lead, noAction) || namesAnInput(lead) || !pathsNamedIn(lead).empty()) continue;
-        // A description is not an edit, unless the next instruction asks to fix it.
-        if ((matchesAtStart(lead, match, situation) || describes(lead)) && !matchesAtStart(after, match, asksForIt)) {
-            continue;
+        const auto words = actionWords(lead);
+        if (matchesAtStart(words, match, outputVerb())) {
+            // Output clauses have their own destination parser. Only an edit
+            // inside a file ("rename foo to bar in a.py") is an exception.
+            if (!matchesAtStart(words, match, inPlace)) continue;
+            if (i + 1 < groups.size() && !std::regex_search(text.substr(group.end, next - group.end), newClause)) {
+                continue;
+            }
         }
-        out.writable.push_back(std::move(path));
+        if (!asksToEditIt(text, group.end, next, last > group.first + 1) &&
+            (words.empty() || namesAnInput(lead) || !pathsNamedIn(lead).empty() ||
+             matchesAtStart(lead, match, situation) || describes(lead))) continue;
+        for (size_t k = group.first; k < last; ++k) out.writable.push_back(out.mentioned[k]);
     }
     return out;
 }
@@ -1705,9 +1760,7 @@ std::vector<std::string> exceptionFiles(const std::string& clause) {
         const auto at = static_cast<size_t>(i->position());
         if (clause.find_first_of(",;!?\n") < at) break;
         const std::string lead = clause.substr(0, at);
-        // In "except to fix the search bug in a.py", search names
-        // the feature. It is not an instruction to search the file.
-        if (forbids(lead) || (namesAnInput(lead) && !std::regex_match(lead, fixRequest()))) break;
+        if (forbids(lead) || namesAnInput(lead)) break;
         std::string rest = clause.substr(at);
         return objectsNamed(rest);
     }
