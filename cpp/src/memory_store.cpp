@@ -1556,7 +1556,8 @@ public:
             const Stems own = shared(fact, text->all);
             if (own.empty()) continue;
             if (!says(fact, *text) && !saysWith(fact, *text, neighbour(turn, false).get()) &&
-                !saysWith(fact, *text, neighbour(turn, true).get()) && !ranForget(fact, turn, said)) {
+                !saysWith(fact, *text, neighbour(turn, true).get()) && !ranForget(fact, turn, said) &&
+                !oldForgetReply(fact, turn, *text)) {
                 continue;
             }
             if (!said || !fact.at || *said <= *fact.at) return true;
@@ -1583,8 +1584,36 @@ private:
         std::vector<Stems> sentences;
         Stems all;
         Stems question;  // only the final question in an assistant turn
+        bool asksToForget = false;
     };
     using Text = std::shared_ptr<const TurnText>;
+
+    // Older deletions have no chat id. "I've erased marigold from memory"
+    // can give a value back after "Forget my locker code word." The same
+    // word in another sentence about gardening is not a confirmation.
+    bool oldForgetReply(const Fact& fact, const ConversationTurn& turn, const TurnText& text) {
+        if (!fact.origin.empty() || turn.role != "assistant") return false;
+        static const Stems verbs = contentStems("erased removed deleted forgotten forgot");
+        static const Stems filler = contentStems("done okay yes I've we've now been memory saved memories");
+        const auto request = neighbour(turn, false);
+        if (!request || !request->asksToForget) return false;
+        const Stems subject = shared(fact, request->all);
+        if (subject.empty()) return false;
+        for (const auto& sentence : text.sentences) {
+            const Stems value = shared(fact, sentence);
+            if (value.empty()) continue;
+            const auto confirms = [&](const std::string& w) { return verbs.count(w) != 0; };
+            const auto expected = [&](const std::string& w) {
+                return confirms(w) || filler.count(w) || value.count(w);
+            };
+            if (!std::any_of(sentence.begin(), sentence.end(), confirms) ||
+                !std::all_of(sentence.begin(), sentence.end(), expected)) continue;
+            const Stems both = joined(subject, value);
+            if (both.size() > subject.size() && both.size() > value.size() &&
+                std::includes(both.begin(), both.end(), fact.core.begin(), fact.core.end())) return true;
+        }
+        return false;
+    }
 
     // Other chats may be answering at the same instant. Only the chat that actually
     // invoked forget can identify the request and reply by their shared interval.
@@ -1805,6 +1834,11 @@ private:
         auto text = std::make_shared<TurnText>();
         const auto parts = sentences(detail::trimAllSpace(turn.content));
         for (const auto& sentence : parts) add(*text, sentence);
+        if (turn.role == "user") {
+            static const Stems verbs = contentStems("forget erase delete remove");
+            const auto present = [&](const std::string& verb) { return text->all.count(verb) != 0; };
+            text->asksToForget = std::any_of(verbs.begin(), verbs.end(), present) && MemoryStore::asksToForget(turn.content);
+        }
         if (turn.role == "assistant" && !parts.empty() && questionMark(parts.back())) {
             text->question = comparedStems(parts.back());
         }

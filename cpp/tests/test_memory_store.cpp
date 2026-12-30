@@ -2654,6 +2654,57 @@ TEST(ForgottenTurns, TwoDigitsCanBePartOfAForgottenCodeWithoutHidingSoftwareName
     }
 }
 
+TEST(ForgottenTurns, OldChatsCanRepeatTheForgottenWordInTheDeletionReply) {
+    for (const bool sensitive : {false, true}) {
+        for (const char* reply : {"Done, I've erased marigold from memory.", "I've removed marigold from memory.",
+                                  "I deleted marigold.", "I have forgotten marigold.",
+                                  "Marigold has been removed from memory.", "Marigold was deleted.",
+                                  "All set. I've removed marigold from memory.",
+                                  "Done, I've erased marigold from memory. Is there anything else I can help with?"}) {
+            ForgetCase c;
+            c.before("garden", "assistant", "Plant marigold seeds in April.");
+            c.forget("My locker code word is marigold", sensitive);
+            // RC11 stored the request and reply separately after the tool
+            // finished, with no request time or chat id on the deletion.
+            const auto end = Clock::now() + std::chrono::seconds(1);
+            c.m->storeTurn("old", "user", "Forget my locker code word.", end);
+            c.m->storeTurn("old", "assistant", reply, end + std::chrono::milliseconds(2));
+            for (const auto& found : {c.all(), c.find("marigold", 1)}) {
+                EXPECT_FALSE(has(found, reply)) << found;
+                EXPECT_TRUE(has(found, "Plant marigold")) << found;
+            }
+            c.after("new", "user", "My locker code word is marigold.");
+            const auto taught = c.find("marigold");
+            EXPECT_TRUE(has(taught, "My locker code word is marigold.")) << taught;
+            EXPECT_FALSE(has(taught, reply)) << taught;
+            if (!sensitive) {
+                Database(c.db).execute("DELETE FROM forgotten");
+                EXPECT_TRUE(has(c.find("marigold"), reply));
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, OldDeletionRepliesNeedARequestAboutThatSubjectInTheSameChat) {
+    for (const auto* request : {"Don't forget my locker code word.", "Forget my garden note.",
+                                "Forget my locker.", "What is my locker code word?"}) {
+        ForgetCase c;
+        c.forget("My locker code word is marigold");
+        c.after("elsewhere", "user", "Forget my locker code word.");
+        c.after("garden", "user", request);
+        c.after("garden", "assistant", "I deleted marigold.");
+        EXPECT_TRUE(has(c.find("marigold"), "I deleted marigold.")) << request;
+    }
+    ForgetCase c;
+    c.forget("My locker code word is marigold");
+    c.after("old", "user", "Forget my locker code word.");
+    c.after("old", "assistant", "Forgotten. Plant marigold seeds in April.");
+    c.after("other", "user", "Forget my locker code word.");
+    c.after("other", "assistant", "Forgotten.");
+    EXPECT_TRUE(has(c.find("marigold"), "Plant marigold"));
+    EXPECT_TRUE(has(c.find("Forgotten"), "Forgotten.\n"));
+}
+
 TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
     const std::pair<const char*, const char*> exchanges[] = {
         {"Forget the word marigold.", "Done, it's erased."},
