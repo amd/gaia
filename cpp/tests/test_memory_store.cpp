@@ -2872,6 +2872,64 @@ TEST(ForgottenTurns, ExactPrivateTeachingKeepsAQuotedStopWord) {
     }
 }
 
+TEST(ForgottenTurns, ACompleteQuotedRepeatCanTeachAPrivateFactAgain) {
+    struct Example {
+        std::string fact, repeat, reply;
+    };
+    const Example examples[] = {
+        {"My marker is 'blue sky'", "My marker is 'blue sky', please remember it.", "Your marker is blue sky."},
+        {"I keep my key under the 'blue pot'", "I keep my key under the 'blue pot'.",
+         "You keep your key under the 'blue pot'."},
+    };
+    for (const auto& [fact, repeat, reply] : examples) {
+        SCOPED_TRACE(fact);
+        ForgetCase c;
+        c.before("original", "user", "Remember that " + fact + ".");
+        c.forget(fact, true);
+        c.after("early", "assistant", "Before you told me again: " + reply);
+        c.after("new", "user", repeat);
+        c.after("new", "assistant", reply);
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Remember that")) << found;
+            EXPECT_FALSE(has(found, "Before you told me again")) << found;
+            EXPECT_TRUE(has(found, repeat)) << found;
+            EXPECT_TRUE(has("\n" + found, "\n" + reply + "\n")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, SharingQuotedWordsIsNotACompleteRepeat) {
+    ForgetCase c;
+    c.forget("My marker is 'blue sky'", true);
+    c.after("draw", "user", "Draw a 'blue sky' with a marker.");
+    c.after("question", "user", "Is my marker 'blue sky'?");
+    c.after("partial", "user", "My marker is 'blue', please remember it.");
+    c.after("negated", "user", "My marker is not 'blue sky'.");
+    c.after("other", "user", "Their marker is 'blue sky'.");
+    c.after("friend", "user", "My friend's marker is 'blue sky'.");
+    c.after("mixed", "user", "My paint is 'blue sky' and my marker is red.");
+    c.after("guess", "assistant", "Is your marker 'blue sky'?");
+    c.after("guess", "user", "Maybe.");
+    c.after("later", "assistant", "Your marker is 'blue sky'.");
+    EXPECT_FALSE(has(c.find("blue"), "Your marker is 'blue sky'."));
+    EXPECT_FALSE(has(c.all(), "Your marker is 'blue sky'."));
+}
+
+TEST(ForgottenTurns, AThirdPartyCannotTeachTheUsersPrivateFactAgain) {
+    ForgetCase c;
+    c.forget("I keep my key under the 'blue pot'", true);
+    c.after("others", "user", "They keep their key under the 'blue pot'.");
+    c.after("mixed", "user", "I keep their key under the 'blue pot'.");
+    c.after("leak", "assistant", "You keep your key under the 'blue pot'.");
+    c.after("owner", "user", "I keep my key under the 'blue pot'.");
+    c.after("owner", "assistant", "Now you keep your key under the 'blue pot'.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "You keep your key")) << found;
+        EXPECT_TRUE(has(found, "I keep my key")) << found;
+        EXPECT_TRUE(has(found, "Now you keep your key")) << found;
+    }
+}
+
 TEST(ForgottenTurns, TeachingAnotherPrivateValueWithTheSamePrefixDoesNotReleaseAnOldOne) {
     for (const std::string changed : {"grey sky", "greenery sky"}) {
         SCOPED_TRACE(changed);

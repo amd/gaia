@@ -1923,11 +1923,31 @@ private:
 
     // Keep the originally quoted stems: unquoting 'the sky' drops "the" as a stop word.
     Stems quotedTeaching(const Fact& fact, const ConversationTurn& turn, const std::string& sentence) {
+        const auto original = comparedStems(sentence, true);
         Stems extra;
-        auto given = matchingTerms(fact, comparedStems(sentence, true), &extra);
+        auto given = matchingTerms(fact, original, &extra);
         if (given.empty() || negatedText(sentence)) return {};
         auto words = matchingWords(fact, contentStems(sentence, true));
-        if (given.size() == fact.stems.size() && statesFact(fact, sentence)) return words;
+        if (given.size() == fact.stems.size()) {
+            // Private stems drop pronouns. "They keep their key" and "I keep
+            // my key" can match exactly, so check ownership before the quotation.
+            static const std::regex self(R"(\b(?:i|my|mine)\b)", std::regex::icase);
+            static const std::regex other(
+                R"(\b(?:he|his|she|her|hers|they|their|theirs|your|yours|our|ours)\b|\w(?:'|\xE2\x80\x99)s\b)",
+                std::regex::icase);
+            const auto subject = sentence.substr(0, sentence.find(" '"));
+            if (!std::regex_search(subject, self) || std::regex_search(subject, other)) return {};
+            // A full quoted repeat need not use "is". Require the whole statement
+            // to match, apart from an explicit request such as ", please remember it".
+            if (original == fact.stems || statesFact(fact, sentence)) return words;
+            const auto end = sentence.rfind('\'');
+            if (end != std::string::npos && MemoryStore::asksToStore(sentence.substr(end + 1))) {
+                const auto statement = sentence.substr(0, end + 1);
+                if (comparedStems(statement, true) == fact.stems)
+                    return matchingWords(fact, contentStems(statement, true));
+            }
+            return {};
+        }
         Stems subject;
         if (!answered(fact, turn, joined(given, extra), given, &subject)) return {};
         return joined(words, subject);
