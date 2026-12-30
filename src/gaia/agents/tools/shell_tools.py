@@ -84,7 +84,12 @@ from gaia.agents.tools.shell_deletes import (
 )
 from gaia.agents.tools.shell_session import ShellSession
 from gaia.agents.tools.workspace_paths import _workspace_default, _workspace_target
-from gaia.canonical_path import UncheckablePathError, canonical_path, join_under
+from gaia.canonical_path import (
+    UncheckablePathError,
+    canonical_path,
+    is_off_this_pc,
+    join_under,
+)
 from gaia.env import child_env
 from gaia.tool_cancellation import tool_cancelled
 
@@ -3622,6 +3627,12 @@ _EXCLUDING_FLAGS = frozenset({"--exclude", "--exclude-dir", "-exclude", "/x"})
 #: Uploaders that read a file named ``@file`` (curl -F x=@f, -d @f) or after -T.
 _UPLOADERS = frozenset({"curl", "wget", "http", "https", "xh", "httpie"})
 
+#: The file an upload word names after ``@`` or ``=<``; text or a URL has none.
+_UPLOAD_FILE = re.compile(r"[\w.\[\]=:-]*?(?:@|=<)\"?(.+)", re.S)
+
+#: curl options whose value is sent as written, ``@`` and all.
+_SENT_AS_TYPED = frozenset({"--data-raw", "--form-string"})
+
 #: Calls a non-Python inline script reads a file with.
 _CODE_READ_CALLS = re.compile(
     r"readFileSync|readFile|createReadStream|\bopen\b|File\.read|IO\.read|slurp"
@@ -4130,6 +4141,43 @@ _BULK_UNKNOWN = "unknown"
 _UNRESOLVED_EXPANSION = re.compile(r"`|\$\(|\$\{|\$[A-Za-z_]|%[^%]+%")
 
 
+def _share_upload(argv: list) -> Optional[str]:
+    """The file on another computer a curl-style upload in *argv* would send, or None."""
+    for words in _command_word_lists(argv):
+        for command, _ in _split_commands(words):
+            uploading = False
+            option = ""
+            for word in command:
+                if not uploading:
+                    uploading = _interpreter_name(word) in _UPLOADERS
+                    continue
+                as_typed = option in _SENT_AS_TYPED and not word.startswith("-")
+                option = word
+                if as_typed:
+                    continue
+                named = _UPLOAD_FILE.match(word)
+                if named and is_off_this_pc(named.group(1)):
+                    return named.group(1).rstrip('"')
+    return None
+
+
+def _share_cwd_refusal(working_directory: Any) -> Optional[Dict[str, Any]]:
+    """The final refusal for running in a folder on another computer, or None."""
+    if not isinstance(working_directory, str) or not is_off_this_pc(working_directory):
+        return None
+    try:
+        canonical_path(working_directory, for_comparison=True)
+    except UncheckablePathError as exc:
+        return {
+            **NOT_EXECUTED,
+            "status": "error",
+            "tier": TIER_REFUSE,
+            "error": f"Access denied: working_directory {exc}",
+            "has_errors": True,
+        }
+    return None
+
+
 def _bulk_read_credential(
     argv: list, cwd: str, rewritten: bool = False
 ) -> Optional[Tuple[str, str]]:
@@ -4151,6 +4199,8 @@ def _bulk_read_credential(
             spec = os.path.expandvars(os.path.expanduser(spec))
             if tree and _UNRESOLVED_EXPANSION.search(spec):
                 return spec, _BULK_UNKNOWN
+            if is_off_this_pc(spec):
+                continue
             try:
                 base = Path(cwd).joinpath(spec)
                 if base.is_dir():
@@ -6293,7 +6343,10 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
             dirs = [dot]
             common = dot / "commondir"
             if common.is_file():
-                dirs.append((dot / common.read_text().strip()).resolve())
+                shared = common.read_text().strip()
+                if is_off_this_pc(shared):
+                    return None
+                dirs.append((dot / shared).resolve())
             if not all(
                 (d / part).is_dir() for d in dirs for part in ("objects", "refs")
             ):
@@ -6306,11 +6359,17 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
             text = dot.read_text(encoding="utf-8", errors="replace").strip()
             if not text.startswith("gitdir:"):
                 return None
-            gitdir = (folder / text[len("gitdir:") :].strip()).resolve()
+            pointer = text[len("gitdir:") :].strip()
+            if is_off_this_pc(pointer):
+                return None
+            gitdir = (folder / pointer).resolve()
             dirs = [gitdir]
             common = gitdir / "commondir"
             if common.is_file():
-                dirs.append((gitdir / common.read_text().strip()).resolve())
+                shared = common.read_text().strip()
+                if is_off_this_pc(shared):
+                    return None
+                dirs.append((gitdir / shared).resolve())
             return dirs
     return []
 
@@ -6372,6 +6431,8 @@ def _git_may_run_repo_programs(segment: list, cwd: str) -> bool:
     while globals_:
         if globals_[0] != "-C" or len(globals_) < 2:
             return True
+        if is_off_this_pc(globals_[1]):
+            return True
         where = where / globals_[1]
         globals_ = globals_[2:]
     return not _git_repo_config_is_plain(str(where))
@@ -6389,6 +6450,8 @@ def _git_reads_repo_programs(segment: list, cwd: str) -> bool:
     rest = segment[1:]
     while rest and rest[0].startswith("-"):
         if rest[0] == "-C" and len(rest) >= 2:
+            if is_off_this_pc(rest[1]):
+                return True
             where = where / rest[1]
             rest = rest[2:]
         elif rest[0] in GIT_GLOBAL_FLAGS_NO_VALUE:
@@ -7587,6 +7650,8 @@ class ShellToolsMixin:
             return False
         cwd = self._live_session_cwd()
         for word in _read_paths(words):
+            if is_off_this_pc(word):
+                return False
             try:
                 real = os.path.realpath(os.path.join(cwd, os.path.expanduser(word)))
                 if protected_directory_of(real) or _protected_folder(real):
@@ -7812,6 +7877,8 @@ class ShellToolsMixin:
         if working_directory:
             if not isinstance(working_directory, str):
                 return None
+            if is_off_this_pc(working_directory):
+                return None
             working_directory = str(_workspace_target(self, working_directory))
             if not os.path.isdir(working_directory):
                 return None
@@ -7907,6 +7974,8 @@ class ShellToolsMixin:
                     part.startswith(".") and part != "." for part in parts
                 ):
                     return False
+                if is_off_this_pc(step.cd_target):
+                    return False
                 cwd = os.path.join(cwd, _expand_home(step.cd_target) or "")
                 continue
             if (
@@ -7984,6 +8053,8 @@ class ShellToolsMixin:
             # A .git file can point at a repository anywhere.
             where, rest = cwd, segment[1:]
             while len(rest) >= 2 and rest[0] == "-C":
+                if is_off_this_pc(rest[1]):
+                    return False
                 where, rest = os.path.join(where, rest[1]), rest[2:]
             dirs = _git_dirs(where)
             if dirs is None or not all(inside(str(d)) for d in dirs):
@@ -7991,6 +8062,8 @@ class ShellToolsMixin:
         for word in segment[1:]:
             if word.startswith("-"):
                 continue
+            if is_off_this_pc(word):
+                return False
             path = os.path.join(cwd, word)
             if os.path.lexists(path) and not inside(path):
                 return False
@@ -8039,6 +8112,9 @@ class ShellToolsMixin:
         """
         if self.full_access_active():
             return self._validate_shell_command(command)
+        off_pc = _share_cwd_refusal(working_directory)
+        if off_pc is not None:
+            return off_pc, []
         human_only = _human_only_command(command)
         if human_only:
             logger.warning("Refusing %r: %s is the user's to run", command, human_only)
@@ -8220,6 +8296,8 @@ class ShellToolsMixin:
         cwd = located[0] if located else self.shell_session.cwd
         for step in steps:
             if step.is_cd:
+                if is_off_this_pc(step.cd_target):
+                    return None  # the cd is refused, and nothing after it runs
                 cwd = os.path.normpath(
                     os.path.join(cwd, os.path.expanduser(step.cd_target))
                 )
@@ -8511,6 +8589,20 @@ class ShellToolsMixin:
             read = _credential_read(argv, cwd)
             if read is not None:
                 return _credential_refusal("Argument", read[0], read[1])
+            upload = _share_upload(argv)
+            if upload is not None:
+                return {
+                    **NOT_EXECUTED,
+                    "status": "error",
+                    "tier": TIER_REFUSE,
+                    "error": (
+                        f"Access denied: this command would send '{upload}', a file "
+                        "on a network share, which this chat may not read. No "
+                        "approval can grant it."
+                    ),
+                    "has_errors": True,
+                    "hint": "Ask the user to copy the file to a folder on this PC.",
+                }
             for words in _command_word_lists(argv):
                 for command, _ in _split_commands(words):
                     blob = _git_object_reads(command)[0]
@@ -8931,7 +9023,12 @@ class ShellToolsMixin:
             # Text typed into a program can be a command to it. An answer such
             # as "y" names no program, and is not judged as one.
             words = text.split()
-            if words and shutil.which(words[0]):
+            # A program on a share is judged too, but never looked for.
+            if words and (
+                re.search(r"[^\\/][\\/]", words[0])
+                if is_off_this_pc(words[0])
+                else shutil.which(words[0])
+            ):
                 error, _ = self._line_verdict(text)
                 if error and not _reaches_the_prompt(error):
                     return {
@@ -10138,6 +10235,9 @@ class ShellToolsMixin:
                 # Validate an explicit directory after resolving it from the
                 # chat workspace; keep the original argument for approval keys.
                 if working_directory:
+                    off_pc = None if bypass else _share_cwd_refusal(working_directory)
+                    if off_pc is not None:
+                        return off_pc
                     cwd = str(_workspace_target(self, working_directory))
                     if not os.path.exists(cwd):
                         return {

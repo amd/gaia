@@ -793,11 +793,14 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 3. CONFIRM check
     // A reworded title is the same call: yes and no are remembered without it.
     const json callArgs = callIdentity(resolvedName, effectiveArgs);
-    if (!riskNote.empty() ||
+    // A forced ask (the eval scripted user, #8851) outranks grants, the
+    // sandbox executor, and pre-approval: the host must see this call.
+    const bool forceAsk = forceAsk_ && forceAsk_(*tool, effectiveArgs);
+    if (!riskNote.empty() || forceAsk ||
         (tool->policy == ToolPolicy::CONFIRM && preview.asks &&
          !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
         // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
-        if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
+        if (!forceAsk && sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
             if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) {
                 // The fenced executor never enters the ordinary shell callback.
@@ -823,13 +826,13 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (!preview.shown.empty()) cardArgs.update(preview.shown);
         const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, cardArgs);
         const bool chatOnlyGrant = grantKey.rfind("mcp:", 0) == 0;
-        if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
+        if (!forceAsk && ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
             (!grantKey.empty() && allowedStore_ &&
              (chatOnlyGrant ? allowedStore_->isChatGrant(grantKey)
                             : (allowedStore_->covers(grantKey) ||
                                // This very command, allowed before its programs had a name.
                                (isShellTool(tool->name) &&
-                                allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", "")))))))) {
+                                allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", ""))))))))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -839,7 +842,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
+            const bool preApproved = !forceAsk && preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
             const auto put = [&](const json& shown) {
                 return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
@@ -1138,6 +1141,29 @@ std::vector<std::string> commandShapes(const json& args) {
         if (!shape.empty()) shapes.push_back(std::move(shape));
     }
     return shapes;
+}
+
+// One segment's words for scripted-decline matching (#8851): leading env
+// assignments dropped, program by basename, everything lower-case, and the
+// test runners canonicalized so `python -m pytest`, `python -m unittest`,
+// and `pytest` are one entry, as the Python scripted user matches them.
+std::vector<std::string> scriptedWords(const std::string& segment) {
+    const auto words = shellWords(segment);
+    size_t i = 0;
+    while (i < words.size() && !words[i].empty() && words[i][0] != '-' &&
+           words[i].find('=') != std::string::npos) {
+        ++i;
+    }
+    if (i >= words.size()) return {};
+    const std::string program = detail::lowerAscii(baseName(words[i]));
+    if ((program == "python" || program == "python3" || program == "py") && i + 2 < words.size() &&
+        words[i + 1] == "-m" && (words[i + 2] == "pytest" || words[i + 2] == "unittest")) {
+        return {"pytest"};
+    }
+    if (program == "pytest" || program == "py.test") return {"pytest"};
+    std::vector<std::string> out{program};
+    for (++i; i < words.size(); ++i) out.push_back(detail::lowerAscii(words[i]));
+    return out;
 }
 
 // The file a word names, if it looks like one: a bare word with no dot may be a
@@ -1498,6 +1524,29 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
 
 void ToolRegistry::setConfirmCallback(ToolConfirmCallback cb) {
     confirmCallback_ = std::move(cb);
+}
+
+bool ToolRegistry::scriptedDeclineMatch(const json& args, const std::vector<std::string>& entries) {
+    if (!args.is_object() || !args.contains("command") || !args["command"].is_string() || entries.empty()) {
+        return false;
+    }
+    std::vector<std::vector<std::string>> wanted;
+    for (const auto& entry : entries) {
+        std::vector<std::string> words = scriptedWords(entry);
+        if (!words.empty()) wanted.push_back(std::move(words));
+    }
+    if (wanted.empty()) return false;
+    for (const auto& segment : shellSegments(args["command"].get<std::string>())) {
+        const std::vector<std::string> candidate = scriptedWords(segment);
+        if (candidate.empty()) continue;
+        for (const auto& entryWords : wanted) {
+            if (entryWords.size() <= candidate.size() &&
+                std::equal(entryWords.begin(), entryWords.end(), candidate.begin())) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void ToolRegistry::setDefaultPolicy(ToolPolicy policy) {

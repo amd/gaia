@@ -397,6 +397,8 @@ function installCleanupHandlers(): void {
     const handler = (): void => {
       if (!weOwnTheExit(sig)) return;
       reapAllSync();
+      // Dying by signal skips the "exit" event that normally removes these.
+      for (const dir of [...secretDirs]) removeSecretDir(dir);
       // Restore the default disposition and re-raise so we still terminate.
       process.removeListener(sig, handler);
       process.kill(process.pid, sig);

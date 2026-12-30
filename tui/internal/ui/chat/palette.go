@@ -46,6 +46,7 @@ var paletteCommands = []paletteCommand{
 	{"/discord", "Message GAIA from a Discord DM: set it up, or show its status"},
 	{"/automations", "List reminders, alerts and triggers; pause, resume or remove one"},
 	{"/mode", "Run chat on this PC or in the cloud: /mode local, /mode cloud; alone, shows both"},
+	{samplingCommand, "Show or set local thinking and sampling, e.g. /sampling temperature 0.7 or /sampling reset"},
 	{"/model", "Switch the model this session runs on (gaia flagship agent only)"},
 	{"/skills", "List skills, or add one or a library: /skills add <GitHub or skills.sh link>"},
 	{"/research", "Research a topic on the web for a cited report: /research <topic>; alone, switches research mode"},

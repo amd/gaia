@@ -2,9 +2,10 @@
 name: log-triage
 description: Find what actually went wrong in log files. Use when the user asks for a root cause, an incident summary, anomalies, errors, failures or "what happened" in system, application, server, cluster, device or audit logs. Its triage_logs tool reads every file over its full range, keeps steady baseline noise apart from anomalies, finds bursts with exact first and last timestamps, and lists the hosts and ids an incident hit.
 license: MIT
-version: 1.2.4
+version: 1.2.5
 metadata:
   gaia:
+    min_gaia_version: 0.28.3
     security_tier: community
     tools:
       - name: triage_logs

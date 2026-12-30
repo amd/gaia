@@ -250,3 +250,24 @@ func TestContextNamesTheOnlineProvider(t *testing.T) {
 		}
 	}
 }
+
+// A daemon agent sent the earlier turns reports while it works, before `final`.
+func TestAStreamedContextReportShowsDuringTheTurn(t *testing.T) {
+	m, now := frameChat(t, 120, 24)
+	startTurn(m, *now, "and the NDAs")
+	const report = `{"type":"context_usage","window":65536,"used":28000,` +
+		`"system":3000,"tools":5000,"tool_definitions":5000,"history":20000,"history_used":20000,` +
+		`"history_budget":24000,"turns_in_view":2,"turns_hidden":0,"at_risk":["Review the contracts"]}`
+	at(t, m, now, time.Second, event.ParseCanonicalEvent([]byte(report)))
+	if !m.streaming || !strings.Contains(screen(*m), "ctx 87% nearly full") {
+		t.Errorf("the meter is not up during the turn (streaming %v):\n%s", m.streaming, screen(*m))
+	}
+	if got := m.contextBreakdown(); !strings.Contains(got, "28.0k of 32.0k tokens (87%)") {
+		t.Errorf("/context during the turn: %q", got)
+	}
+	at(t, m, now, time.Second, event.ParseCanonicalEvent([]byte(`{"type":"final","answer":"Done.","context":`+report+`}`)))
+	last := m.messages[len(m.messages)-1]
+	if last.Role != RoleStatus || !strings.Contains(last.Content, `the oldest turn, from "Review the contracts"`) {
+		t.Errorf("want the at-risk warning under the answer, got %+v", last)
+	}
+}

@@ -264,6 +264,7 @@ class GaiaMetadata:
     loads_with: list[str] = field(default_factory=list)
     #: ``metadata.gaia`` keys GAIA does not model, preserved for round-trip.
     extra: dict[str, Any] = field(default_factory=dict)
+    min_gaia_version: Optional[str] = None
 
     def is_default(self) -> bool:
         """True when every field holds its omitted-default value."""
@@ -274,6 +275,8 @@ class GaiaMetadata:
         out: dict[str, Any] = {}
         if self.security_tier != DEFAULT_SECURITY_TIER:
             out["security_tier"] = self.security_tier
+        if self.min_gaia_version is not None:
+            out["min_gaia_version"] = self.min_gaia_version
         if self.permissions:
             out["permissions"] = list(self.permissions)
         if not self.requirements.is_empty():
@@ -308,6 +311,16 @@ class GaiaMetadata:
                 f"is not one of {', '.join(SECURITY_TIERS)}. Omit the field to take "
                 f"the safe default ('{DEFAULT_SECURITY_TIER}'). "
                 f"See {FORMAT_DOCS_URL}#security-tiers"
+            )
+
+        minimum = data.get("min_gaia_version")
+        if "min_gaia_version" in data and (
+            not isinstance(minimum, str) or not SEMVER_PATTERN.fullmatch(minimum)
+        ):
+            raise SkillValidationError(
+                f"Skill '{skill_name}': metadata.gaia.min_gaia_version must be a "
+                f"SemVer string such as '0.28.3', got {minimum!r}. "
+                f"See {FORMAT_DOCS_URL}#field-reference"
             )
 
         permissions = data.get("permissions") or []
@@ -360,6 +373,7 @@ class GaiaMetadata:
 
         known = {
             "security_tier",
+            "min_gaia_version",
             "permissions",
             "requirements",
             "tools",
@@ -369,6 +383,7 @@ class GaiaMetadata:
         }
         return cls(
             security_tier=tier,
+            min_gaia_version=minimum,
             permissions=[str(p) for p in permissions],
             requirements=SkillRequirements.from_dict(
                 data.get("requirements"), skill_name=skill_name

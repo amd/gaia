@@ -293,3 +293,17 @@ it('goes back to the running command once Auto has decided, twice in a row', () 
     }
     expect(store().agentSteps.map((s) => s.type)).toEqual(['tool', 'tool']);
 });
+
+it("says in the reader's language that the model runs on the CPU, and which group to join", () => {
+    useChatStore.setState({ locale: 'de' });
+    applyStatusEvent({
+        type: 'status', status: 'warning', key: 'chat.gpuBlocked.group',
+        params: { model: 'Qwen4-35B-A3B-GGUF', device: '/dev/dri/renderD128', group: 'render' },
+        message: 'Qwen4-35B-A3B-GGUF is running on the CPU, so replies are slow.',
+    }, { current: 0 });
+
+    render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
+    const shown = screen.getByText(/Qwen4-35B-A3B-GGUF läuft auf der CPU/);
+    expect(shown).toHaveTextContent('/dev/dri/renderD128');
+    expect(shown).toHaveTextContent('Gruppe render');
+});

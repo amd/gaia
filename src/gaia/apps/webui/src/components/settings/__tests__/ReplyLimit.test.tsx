@@ -25,7 +25,7 @@ describe('Reply limit in the active model card', () => {
 
     it('allows explicit off only on a supported cloud route and distinguishes it from automatic', async () => {
         const model = 'fireworks.deepseek-v4p1-flash-1214';
-        const choices = { model, display_name: 'Flash', options: ['none', 'low', 'high'], chosen: null, stale: null };
+        const choices = { model, display_name: 'Flash', options: ['none', 'low', 'high'], chosen: null, stale: null, sampling: {} };
         const t = vi.mocked(thinking);
         mocked.getContextCap.mockResolvedValue({ ...base, cloud_thinking: true });
         t.getThinkingChoice.mockResolvedValue(choices);
@@ -34,6 +34,7 @@ describe('Reply limit in the active model card', () => {
         const select = await screen.findByRole('combobox', { name: 'Thinking level' });
         expect(select).toHaveValue('auto');
         expect(screen.getByRole('option', { name: 'Off' })).toHaveValue('none');
+        expect(screen.queryByText('Sampling')).not.toBeInTheDocument();
         fireEvent.change(select, { target: { value: 'none' } });
         await waitFor(() => expect(select).toHaveValue('none'));
         expect(t.setThinkingChoice).toHaveBeenLastCalledWith(model, 'none');

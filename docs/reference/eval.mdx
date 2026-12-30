@@ -279,6 +279,15 @@ excludes gaiacpp's appended memory context and ignores images. Multiple requests
 can match one turn, and background calls or reformatted text may match none.
 This comparison alone cannot establish the cause of a bad answer.
 
+For a `PASS`, `FAIL` or `BLOCKED_BY_ARCHITECTURE` report, check
+`model_log.driver` before interpreting those positions.
+`scenario_id_matches` is false if the driver
+omitted the scenario ID or returned a different one. The runner still uses
+the assigned ID. Compare `expected_turns` with `reported_turns`.
+`first_turn_mismatch`, when present, is the first one-based position where
+the scenario or report has no turn or the wrong turn number. A short report
+may reflect an early failure. These checks leave scores unchanged.
+
 `server` records the sequence, severity and event type of Lemonade log
 entries since the scenario began. The trace flags unavailable streams and dropped
 records. The diagnostics contain no raw messages, message hashes, headers or server

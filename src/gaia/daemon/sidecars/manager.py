@@ -366,8 +366,13 @@ class AgentSidecarManager:
         try:
             binary = fetch.verified_native_flagship()
         except IntegrityError as e:
+            repair = (
+                ""
+                if fetch.own_build_problem()
+                else " Run `gaia init` to repair gaiacpp."
+            )
             raise SidecarSpawnError(
-                f"Cannot start the GAIA agent: {e} Run `gaia init` to repair gaiacpp. Sidecar logs: {self.log_dir}."
+                f"Cannot start the GAIA agent: {e}{repair} Sidecar logs: {self.log_dir}."
             ) from e
         if binary is None:
             looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())

@@ -101,7 +101,9 @@ whether it fits this PC. **Details** has where it runs, such as "GPU · Vulkan"
 or "NPU · FLM", and the speed measured here. You don't pick the device: each
 model is built for one. A loaded model shows the device Lemonade reports for
 it, and says so plainly if that isn't the expected one (a GPU model that fell
-back to the CPU runs slowly). **Context size** goes up to the
+back to the CPU runs slowly). On Linux, if your account can't open the GPU, the
+chat says the model is running on the CPU and how to fix it; see
+[Troubleshooting](/reference/troubleshooting). **Context size** goes up to the
 largest window that fits; **Automatic** is GAIA's choice, and a size you pick
 is kept for that model. For a model GAIA has no memory figures for, you can
 pick from 32K up to the window it was trained for. GAIA can't check those fit
@@ -133,9 +135,28 @@ models have a 4K reply ceiling. The provider can limit replies further.
 This setting leaves **Context cap** and separate image checks alone. If the
 control is locked, `GAIA_MAX_TOKENS` sets the limit.
 
-For supported models, **Thinking level** controls how much the model reasons
-before it answers. Choose **Automatic** to remove your preference. The setting
-applies to that model from your next message, including in the terminal UI.
+For a local model, **Thinking level** lists the levels Lemonade reports while
+the model is loaded. Without a list, GAIA shows the levels it knows for that
+model or an **On** and **Off** switch. Some model templates ignore the switch.
+On Qwen3.5 2B and 4B, GAIA offers only **Automatic** and **Off** because
+those models repeated their reasoning in tests with thinking enabled.
+**Automatic** removes your selected level.
+
+Under **Sampling**, a lower **Temperature** makes answers more predictable.
+**Top-p**, **Top-k** and **Min-p** narrow the choice of the next token.
+A **Repeat penalty** above 1 discourages repetition. Leave a field blank for
+its default, then press **Save sampling**. A zero is an explicit choice.
+
+GAIA remembers these choices per model across restarts. They apply from the
+next message in the Agent UI, the terminal UI and local `gaiacpp -p` runs.
+**Reset to defaults** clears both thinking and sampling for this model.
+It leaves the reply limit, context size, context cap and other models alone.
+
+The local `Qwen4-35B-A3B-UD-Q4_K_XL-Loom` model offers **Low**, **High**
+and **Extra high**. Setting one of these leaves the model name and its
+sampling settings unchanged. For this model, **Automatic** uses **High**
+when the native agent builds an interactive web app with tools. Ordinary
+chat keeps the server's default. Choosing a level yourself takes priority.
 
 On Fireworks DeepSeek V4.1 Flash 1214 (Standard and Ultra-fast), **Off**
 explicitly disables thinking for the main requests. **Low** still allows it.
@@ -147,12 +168,6 @@ For app work on these Fireworks models, **Automatic** can ask for a
 65,536-token reply with up to about 8,192 tokens for thinking. Choosing a
 thinking level replaces this automatic thinking budget. A shorter reply
 limit leaves less space for both thinking and the answer.
-
-The local `Qwen4-35B-A3B-UD-Q4_K_XL-Loom` model offers **Low**, **High**
-and **Extra high**. Setting one of these leaves the model name and its
-sampling settings unchanged. For this model, **Automatic** uses **High**
-when the native agent builds an interactive web app with tools. Ordinary
-chat keeps the server's default. Choosing a level yourself takes priority.
 
 </Accordion>
 

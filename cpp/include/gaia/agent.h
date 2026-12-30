@@ -813,6 +813,9 @@ protected:
     static bool needsFileCheck(const ToolCallRecord& call);
     static bool needsFileCheckForPath(const std::string& path);
 
+    /// Called when the turn takes in a message the user sent while it ran.
+    virtual void onFollowupTaken(const std::string& /*text*/) {}
+
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
 
@@ -897,12 +900,14 @@ private:
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     /// @param deadline  Optional cutoff for a tool's own model request.
     /// @param newFiles  When set, offer only creation of these files.
+    /// @param sampling  Per-turn choices for chat requests only. Internal calls omit them.
     /// @param autoEffortSent  Records an automatic effort on this attempt for targeted error handling.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
                       std::optional<bool> thinkingOverride = std::nullopt,
                       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-                      const std::vector<std::string>& newFiles = {}, bool* autoEffortSent = nullptr);
+                      const std::vector<std::string>& newFiles = {},
+                      const ChatSampling* sampling = nullptr, bool* autoEffortSent = nullptr);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
@@ -1170,6 +1175,7 @@ private:
             return phase == UseServerWindow && modelId == model;
         }
     } turnWindowRetry_;
+    std::string cpuNoticeModel_;  // the model last checked for running on the CPU, so a chat is told once
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;

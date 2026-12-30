@@ -9,9 +9,10 @@
 namespace gaia::test {
 
 // @p count pages reading "Marker<n>." Those in @p badContent hold broken ASCII85 data, those in
-// @p badEntry have an unreadable page object, and those in @p blank draw nothing.
+// @p badEntry have an unreadable page object, those in @p blank draw nothing, and those in
+// @p partly read "Marker<n>." too but lost what followed it.
 inline std::string pdfWithDamagedPages(int count, const std::set<int>& badContent, const std::set<int>& badEntry = {},
-                                       const std::set<int>& blank = {}) {
+                                       const std::set<int>& blank = {}, const std::set<int>& partly = {}) {
     std::string kids;
     for (int page = 1; page <= count; ++page) kids += std::to_string(2 + 2 * page) + " 0 R ";
     std::vector<std::string> objects = {
@@ -24,12 +25,22 @@ inline std::string pdfWithDamagedPages(int count, const std::set<int>& badConten
         objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> "
                           "/Contents " + std::to_string(3 + 2 * page) + " 0 R >>");
         const bool bad = badContent.count(page) != 0;
-        const std::string content = bad ? "9jqo^{BlbD-BleB1DJ+*~>"
-                                    : blank.count(page)
-                                        ? ""
-                                        : "BT /F1 12 Tf 72 700 Td (Marker" + std::to_string(page) + ".) Tj ET";
-        objects.push_back("<< /Length " + std::to_string(content.size()) + (bad ? " /Filter /ASCII85Decode" : "") +
-                          " >>\nstream\n" + content + "\nendstream");
+        std::string content = bad ? "9jqo^{BlbD-BleB1DJ+*~>"
+                              : blank.count(page)
+                                  ? ""
+                                  : "BT /F1 12 Tf 72 700 Td (Marker" + std::to_string(page) + ".) Tj ET";
+        const char* filter = bad ? " /Filter /ASCII85Decode" : "";
+        if (partly.count(page)) {
+            std::string hex;
+            for (unsigned char c : content) {
+                hex += "0123456789abcdef"[c >> 4];
+                hex += "0123456789abcdef"[c & 15];
+            }
+            content = hex + "20####";
+            filter = " /Filter /ASCIIHexDecode";
+        }
+        objects.push_back("<< /Length " + std::to_string(content.size()) + filter + " >>\nstream\n" + content +
+                          "\nendstream");
     }
     std::string pdf = "%PDF-1.4\n";
     std::vector<size_t> offsets;

@@ -1,13 +1,14 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 """
-Executes the guide's own example code blocks (not copies) from
-docs/guides/custom-agent.mdx to catch runtime-only defects that
-util/check_doc_code.py's syntax/import checks cannot see.
+Executes the guides' own example code blocks (not copies) from
+docs/guides/custom-agent.mdx and docs/guides/gaia.mdx to catch runtime-only
+defects that util/check_doc_code.py's syntax/import checks cannot see.
 """
 
 import importlib
 import inspect
+import os
 import sys
 import textwrap
 from pathlib import Path
@@ -25,16 +26,17 @@ from gaia.agents.registry import _accepted_init_params  # noqa: E402
 from gaia.security import PathValidator  # noqa: E402
 
 DOC_PATH = Path(__file__).resolve().parents[2] / "docs" / "guides" / "custom-agent.mdx"
+GAIA_DOC_PATH = DOC_PATH.with_name("gaia.mdx")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def _get_example_block(marker: str):
-    blocks = check_doc_code.extract_code_blocks(DOC_PATH, REPO_ROOT)
+def _get_example_block(marker: str, doc_path: Path = DOC_PATH):
+    blocks = check_doc_code.extract_code_blocks(doc_path, REPO_ROOT)
     found = [b for b in blocks if marker in b.source]
     assert len(found) == 1, (
         f"Expected exactly one code block containing {marker!r} in "
-        f"{DOC_PATH}, found {len(found)}. The custom-agent guide's "
-        "Examples section may have been renamed or removed."
+        f"{doc_path}, found {len(found)}. The guide's example may have been "
+        "renamed or removed."
     )
     return found[0]
 
@@ -207,6 +209,39 @@ def test_examples_stay_constructible_through_the_agent_registry(
         "**kwargs and forward them to super().__init__(**kwargs)."
     )
     assert extra_check(agent)
+
+
+def test_gaia_guide_file_scope_example_can_reach_its_working_folder(
+    monkeypatch, tmp_path
+):
+    from gaia import gaiacpp_client
+
+    for name in ("projects", "Documents"):
+        (tmp_path / name).mkdir()
+    launches = []
+
+    class SessionReached(Exception):
+        pass
+
+    def fake_session(**kwargs):
+        launches.append(kwargs)
+        raise SessionReached
+
+    monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
+    monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", fake_session)
+    monkeypatch.setitem(sys.modules, "gaiapy", gaiacpp_client)
+
+    block = _get_example_block("allowed_paths=", GAIA_DOC_PATH)
+    source = textwrap.dedent(block.source).replace("/home/me", tmp_path.as_posix())
+    with pytest.raises(SessionReached):
+        exec(compile(source, "<doc:gaia.mdx>", "exec"), {})  # pylint: disable=exec-used
+
+    (launch,) = launches
+    working = Path(launch["cwd"]).resolve()
+    limit = [Path(p) for p in launch["env"]["GAIA_ALLOWED_PATHS"].split(os.pathsep)]
+    assert any(
+        working.is_relative_to(p) for p in limit
+    ), f"the guide's example shuts GAIA out of its working folder: {limit}"
 
 
 if __name__ == "__main__":

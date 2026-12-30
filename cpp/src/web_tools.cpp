@@ -2380,12 +2380,12 @@ std::string pageText(const std::string& url, const std::string& type, const std:
                      std::string& error, std::string& unread) {
     if (body.compare(0, 5, "%PDF-") == 0) {
         try {
-            std::vector<int> damaged;
-            std::string text = detail::pdfText(body, 4 * kMaxBodyBytes, &damaged);
+            std::vector<int> damaged, partlyRead;
+            std::string text = detail::pdfText(body, 4 * kMaxBodyBytes, &damaged, &partlyRead);
             if (text.find_first_not_of(" \t\r\n\f") != std::string::npos) {
-                if (!damaged.empty()) {
-                    unread = "In this PDF, " + detail::damagedPagesText(damaged) +
-                             ". Their text is missing here, so tell the user when their question may depend on it.";
+                if (!damaged.empty() || !partlyRead.empty()) {
+                    unread = "In this PDF, " + detail::damagedPagesText(damaged, partlyRead) +
+                             ". That text is missing here, so tell the user when their question may depend on it.";
                 }
                 return text;
             }

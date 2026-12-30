@@ -506,6 +506,17 @@ GAIA_API int localMaxOutputTokens(int contextSize);
 /// Which words an endpoint accepts is its own business.
 GAIA_API bool validReasoningEffort(const std::string& effort);
 
+/// Per-turn chat choices, applied over the model card. Unset fields keep the
+/// model defaults. Summaries and other internal calls use their own settings.
+struct ChatSampling {
+    std::optional<double> temperature;
+    std::optional<double> topP;
+    std::optional<int> topK;
+    std::optional<double> minP;
+    std::optional<double> repeatPenalty;
+    std::optional<bool> enableThinking;
+};
+
 struct AgentConfig {
     std::string baseUrl = defaultBaseUrl();
     std::string modelId = "Qwen3-4B-GGUF";
@@ -587,8 +598,8 @@ struct AgentConfig {
     /// part-way is sent again like any failed request (no one saw the text that streamed).
     bool headless = false;
 
-    /// Send the model card's own sampling (knownSampling) in place of `temperature` when
-    /// the model has one. gaiacpp turns it on unless the user chose a temperature.
+    /// Start with the model card's sampling (knownSampling) when available.
+    /// Chat overrides replace individual fields after the card is selected.
     bool cardSampling = false;
 
     /// Sent as ``reasoning_effort`` on every chat completion request (low, high,
@@ -701,6 +712,9 @@ struct AgentConfig {
     /// something its user can do instead.
     std::string nativeToolsRemedy;
 
+    /// Applied to chat turns by the host, never serialized into the general agent settings.
+    ChatSampling chatSampling;
+
     /// The window tool output and history are sized to: the loaded one on the user's own
     /// server when known, else contextSize.
     GAIA_API int budgetWindow() const;
@@ -732,8 +746,8 @@ struct AgentConfig {
     /// Throws std::runtime_error on file/parse error, std::invalid_argument on invalid values.
     GAIA_API static AgentConfig fromJsonFile(const std::string& path);
 
-    /// Serialize all fields to JSON (round-trips through fromJson). Never
-    /// includes apiKey.
+    /// Serialize persistent settings to JSON (round-trips through fromJson).
+    /// Excludes apiKey and per-turn chat choices.
     GAIA_API json toJson() const;
 };
 

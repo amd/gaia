@@ -478,8 +478,8 @@ protected:
         so.memory = s.memory;
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
-        so.launchEffort = s.launchEffort;
-        so.routedPick = s.routedPick;
+        so.chat.effort = s.launchEffort;
+        so.chat.routedPick = s.routedPick;
         so.unsetWindow = s.unsetWindow;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
@@ -3211,6 +3211,33 @@ TEST_F(GaiacppStdio, ClearingOneConversationLeavesAnotherSessionsGrants) {
         << "the other session's grant is untouched";
 }
 
+TEST_F(GaiacppStdio, ALongChatKeepsBothMessagesAtTheAnswerTimeForDeletion) {
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    const auto asked = std::chrono::system_clock::now() - std::chrono::minutes(3);
+    agent_->rememberTurn("slow", "Find the astrolabe", "The astrolabe is here.", asked);
+
+    const auto path = (work_ / "memory.db").string();
+    Database raw(path);
+    auto rows = raw.prepare("SELECT role, timestamp, asked_at, (julianday(timestamp) - julianday(asked_at)) * 86400 "
+                            "FROM conversations WHERE session_id = 'slow' ORDER BY id");
+    std::string ended;
+    for (const char* role : {"user", "assistant"}) {
+        ASSERT_TRUE(rows.step());
+        EXPECT_EQ(rows.columnText(0), role);
+        if (ended.empty()) ended = rows.columnText(1);
+        EXPECT_EQ(rows.columnText(1), ended);
+        ASSERT_FALSE(rows.isNull(2));
+        EXPECT_GT(rows.columnDouble(3), 179.0);
+    }
+    ASSERT_FALSE(rows.step());
+    const auto found = MemoryStore(path).searchConversations("astrolabe", 0, 10, ended, ended);
+    ASSERT_EQ(found.size(), 2u);
+    for (const auto& turn : found) EXPECT_EQ(turn.timestamp, ended);
+}
+
 TEST_F(GaiacppStdio, MemoryDumpSentinelAnswersWithTheStoredMemories) {
     {
         MemoryStore store((work_ / "memory.db").string());
@@ -3583,6 +3610,38 @@ TEST_F(GaiacppStdio, ModelSwitchTakesTheContextSizeAndCloudEffortTheUserChoseInG
     ASSERT_EQ(waitTerminal(queries_)["type"], "final");
     EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).contains("reasoning_effort"));
     finish();
+}
+
+TEST_F(GaiacppStdio, SamplingFollowsModelSwitchesAndResetsOnTheNextTurn) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << R"({"chat_sampling":{"user.Gufo":{"temperature":0,"enable_thinking":true},)"
+                          R"("other":{"top_k":42,"reasoning_effort":"medium"}}})";
+    configGuard_.set(cfg.string());
+    mock_.setModelsList(R"({"data":[{"id":"Gufo","downloaded":true},{"id":"other","downloaded":true}]})");
+    for (int i = 0; i < 3; ++i) mock_.pushResponse(answer("ok"));
+    Start s;
+    s.model = "Gufo";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (const char* text : {"hello", "/model other", "hello again"}) {
+        ask(text);
+        ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    }
+    std::ofstream(cfg) << "{}";
+    ask("reset");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const auto first = json::parse(bodies[0]);
+    const auto second = json::parse(bodies[1]);
+    const auto last = json::parse(bodies[2]);
+    EXPECT_EQ(first.at("temperature"), 0);
+    EXPECT_EQ(first.at("chat_template_kwargs").at("enable_thinking"), true);
+    EXPECT_FALSE(second.contains("chat_template_kwargs"));
+    EXPECT_EQ(second.at("top_k"), 42);
+    EXPECT_EQ(second.at("reasoning_effort"), "medium");
+    EXPECT_FALSE(last.contains("top_k"));
+    EXPECT_FALSE(last.contains("reasoning_effort"));
 }
 
 TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {
@@ -5455,6 +5514,31 @@ TEST_F(GaiacppStdio, AnEventPostedWhileIdleWaitsForProcessEvents) {
     finish();
     EXPECT_EQ(mock_.requestCount(), 1) << "nothing waited the second time";
     EXPECT_EQ(countInbox(events(), "waiting"), 1u);
+}
+
+TEST_F(GaiacppStdio, EventTurnsReadTheCurrentSamplingSettingsBeforeDrainingTheInbox) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << R"({"chat_sampling":{"Gufo":{"temperature":0,"top_k":23}}})";
+    configGuard_.set(cfg.string());
+    Start s;
+    s.model = "Gufo";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (int i = 1; i <= 2; ++i) {
+        if (i == 2) std::ofstream(cfg) << "{}";
+        mock_.pushResponse(answer("ok"));
+        control(postEvent("job", "finished"));
+        ASSERT_TRUE(waitEvent([](const json& e) { return inboxIs(e, "waiting"); }, i).is_object());
+        control(kProcessEvents);
+        ++queries_;
+        ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    }
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto first = json::parse(bodies[0]);
+    EXPECT_EQ(first.at("temperature"), 0);
+    EXPECT_EQ(first.at("top_k"), 23);
+    EXPECT_FALSE(json::parse(bodies[1]).contains("top_k"));
 }
 
 TEST_F(GaiacppStdio, AnIdleEventGoesWithTheNextQuery) {

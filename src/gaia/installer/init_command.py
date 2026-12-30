@@ -4232,7 +4232,12 @@ class InitCommand:
             True if verification passes, False on failure
         """
         try:
-            from gaia.llm.lemonade_client import LemonadeClient, loaded_ctx_size
+            from gaia.llm import gpu_linux
+            from gaia.llm.lemonade_client import (
+                LemonadeClient,
+                _is_local_url,
+                loaded_ctx_size,
+            )
 
             client = LemonadeClient(verbose=self.verbose)
 
@@ -4256,6 +4261,13 @@ class InitCommand:
             profile_config = INIT_PROFILES[self.profile]
             min_ctx = profile_config.get("min_context_size")
             users_server = self._uses_saved_server()
+            if not users_server and _is_local_url(client.base_url):
+                gpu_problem = gpu_linux.access_problem()
+                if gpu_problem:
+                    self._print_warning(
+                        f"Models that need the GPU will run on the CPU, slowly. "
+                        f"{gpu_problem}"
+                    )
             # Testing Gemma can evict the chat model on a single-slot server.
             # Keep the owner's original load size even if it has to come back.
             original_models = health.get("all_models_loaded") if users_server else None
@@ -4749,6 +4761,12 @@ class InitCommand:
 
         self._native_problem = None
         self._no_agent_build_for_machine = False
+        own_problem = fetch.own_build_problem()
+        if own_problem:
+            self._agent_kept = False
+            self._agent_problem = self._native_problem = own_problem
+            self._print_error(own_problem)
+            return
         try:
             installed = fetch.verified_native_flagship()
             if installed is not None:

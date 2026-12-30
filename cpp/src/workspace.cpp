@@ -109,12 +109,13 @@ bool under(const std::string& path, const std::string& root) {
            (root.back() == '/' || path[root.size()] == '/');
 }
 
-// True for a \\host\share, //host/share, \\?\ or \\.\ path that lies under no root. Decided
-// on the spelling alone: resolving such a path makes Windows contact the host.
+// True for a network or device path that lies under no root. Decided on the spelling alone.
 bool outsideNetworkPath(const std::string& path, const std::vector<std::string>& roots) {
 #ifdef _WIN32
     const auto slash = [](char c) { return c == '\\' || c == '/'; };
-    if (path.size() < 2 || !slash(path[0]) || !slash(path[1])) return false;
+    if (path.size() < 2 || !slash(path[0])) return false;
+    const bool nt = path.size() > 3 && path[1] == '?' && path[2] == '?' && slash(path[3]);
+    if (!slash(path[1]) && !nt) return false;
     std::string s = fs::u8path(path).lexically_normal().generic_u8string();
     s = gaia::detail::lowerAscii(std::move(s));
     while (s.size() > 1 && s.back() == '/') s.pop_back();
@@ -1178,6 +1179,10 @@ bool Workspace::contains(const std::string& path) const {
                        [&](const std::string& r) { return under(abs, r); });
 }
 
+bool Workspace::outsideShare(const std::string& path) const {
+    return paths::namesShare(path) && outsideNetworkPath(path, roots());
+}
+
 std::string Workspace::noFolderRefusal() const {
     if (!roots().empty()) return "";
     std::string limits;
@@ -1514,6 +1519,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         }
         return sawProgram;
     };
+    std::optional<std::string> outsideWord;  // the first place outside that the shell guard finds in this line
     for (const auto& [tokenAt, tokenText] : pathWords) {
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
@@ -1586,11 +1592,32 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             if ((!redirected && detail::lowerAscii(programBefore(tokenAt)) == "echo") || (token == "\\" && !whole)) {
                 continue;
             }
-            expanded = cmdDrivePlace(token, cwd);
+            expanded = paths::namesShare(token) ? token : cmdDrivePlace(token, cwd);
             if (expanded.empty()) continue;
         }
 #endif
         if (contains(expanded)) continue;
+        // Unquoted after a file command, /* or /h*/me is expanded by the shell into real folders.
+        const bool unquoted = tokenAt == 0 || std::isspace(static_cast<unsigned char>(command[tokenAt - 1]));
+        const fs::path rel = fs::u8path(expanded).relative_path();
+        const bool globbedTop = unquoted && !rel.empty() &&
+                                rel.begin()->u8string().find_first_of("*?[{") != std::string::npos &&
+                                fsCommands.count(programBefore(tokenAt));
+        if (outsideNetworkPath(expanded, roots)) {
+            // Never looked up, so a regex such as '/\bfoo\b/' is told from a share by how the shell reads it.
+            if (posixShell && !globbedTop) {
+                if (!outsideWord) {
+                    const auto judged = judgeShellCommand(command, cwd, {}, this);
+                    outsideWord = judged.outsideMention ? std::string() : judged.outsideWord;
+                }
+                if (outsideWord->rfind(token, 0) != 0) continue;
+            } else if (!posixShell) {
+                // /\name alone names no share to open.
+                const size_t share = expanded.find_first_of("/\\", expanded.find_first_not_of("/\\"));
+                if (share == std::string::npos || expanded.find_first_not_of("/\\", share) == std::string::npos) continue;
+            }
+            return refused(refusal(token));
+        }
         // As with a relative cd below: the shell may step beside an attached file, and what runs there is judged then.
         const std::string program = programBefore(tokenAt);
         if ((program == "cd" || program == "chdir" || program == "pushd") && !attachedFileFolder(expanded).empty()) {
@@ -1600,12 +1627,6 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         const std::string venv = venvRootOf(expanded);
         if (!venv.empty() && contains(venv)) continue;
         const std::string abs = normalized(fs::u8path(expanded));
-        // Unquoted after a file command, /* or /h*/me is expanded by the shell into real folders.
-        const bool unquoted = tokenAt == 0 || std::isspace(static_cast<unsigned char>(command[tokenAt - 1]));
-        const fs::path rel = fs::u8path(expanded).relative_path();
-        const bool globbedTop = unquoted && !rel.empty() &&
-                                rel.begin()->u8string().find_first_of("*?[{") != std::string::npos &&
-                                fsCommands.count(programBefore(tokenAt));
         // D:x reads from a folder GAIA can only guess at, so a name missing there is no sign of a pattern.
         const bool driveRelative = cmdRelativeAt.count(tokenAt) && token[0] != '\\' && token[0] != '/';
         if (inSystemDir(abs) || (!globbedTop && !driveRelative && looksLikePattern(abs))) continue;
@@ -2100,7 +2121,8 @@ std::vector<std::string> grepIncludes(const std::vector<std::string>& words) {
 }  // namespace
 
 namespace detail {
-FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, const std::string& cwd) {
+FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, const std::string& cwd,
+                                        const std::function<bool(const std::string&)>& outsideShare) {
     // gaiapy's _CONTENT_READERS; test_shell_tier_fixture.py pins both lists.
     static const std::set<std::string> contentReaders = {
         "cat", "type", "more", "less", "head", "tail", "nl", "tac", "strings", "xxd", "od", "base64", "base32",
@@ -2171,8 +2193,10 @@ FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, c
         }
         const fs::path p = fs::u8path(expandHome(fromShellPath(w)));
         const fs::path at = p.has_root_directory() || p.has_root_name() ? p : base / p;
+        const bool share = outsideShare && outsideShare(at.u8string());
         std::error_code ec;
         if (!wildcard) {
+            if (share) continue;
             if (fs::is_directory(at, ec)) {
                 namedPlace = true;
                 if (searchesDown && searched(at)) return out;
@@ -2192,7 +2216,7 @@ FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, c
             }
             continue;
         }
-        if (!fs::is_directory(parent, ec)) continue;
+        if (share || !fs::is_directory(parent, ec)) continue;
         for (fs::directory_iterator it(parent, fs::directory_options::skip_permission_denied, ec), end;
              !ec && it != end; it.increment(ec)) {
             if (++scanned > kMaxCredentialTreeCheck) {
@@ -2215,7 +2239,8 @@ FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, c
 }
 }  // namespace detail
 
-std::string shellFolderWideCredentialRefusal(const std::string& command, const std::string& cwd) {
+std::string shellFolderWideCredentialRefusal(const std::string& command, const std::string& cwd,
+                                             const std::function<bool(const std::string&)>& outsideShare) {
     std::error_code ec;
     const fs::path base = cwd.empty() ? fs::current_path(ec) : fs::u8path(cwd);
     for (const auto& seg : detail::shellWords(command).segments) {
@@ -2224,7 +2249,7 @@ std::string shellFolderWideCredentialRefusal(const std::string& command, const s
         if (at >= seg.size()) continue;
         std::vector<std::string> words(seg.begin() + static_cast<std::ptrdiff_t>(at), seg.end());
         words[0] = detail::programName(seg[at]);
-        const detail::FolderWideRead found = detail::folderWideCredentialRead(words, base.u8string());
+        const detail::FolderWideRead found = detail::folderWideCredentialRead(words, base.u8string(), outsideShare);
         const std::string unchecked =
             found.unresolved
                 ? "which folder '" + found.folder + "' names is only known once the shell expands it, so it "
@@ -2321,6 +2346,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 for (const auto& folder : folders) {
                     const fs::path p = fs::u8path(homeInShell(words[i]));
                     const fs::path dir = p.is_absolute() ? p : fs::u8path(folder.path) / p;
+                    if (outsideNetworkPath(dir.u8string(), roots)) return false;
                     std::error_code ec;
                     if (!fs::is_directory(dir, ec)) continue;
                     named = true;

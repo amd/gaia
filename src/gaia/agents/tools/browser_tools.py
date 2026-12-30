@@ -26,6 +26,7 @@ from gaia.agents.base.file_snapshots import before_change
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.agents.base.write_safety import runs_on_its_own
 from gaia.agents.tools.workspace_paths import _workspace_target
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 from gaia.tool_cancellation import ToolCancelled, tool_cancelled
 
@@ -70,7 +71,7 @@ def _names_a_file(path: Path) -> bool:
     suffix = path.suffix[1:]
     if not suffix or not any(c.isalpha() for c in suffix):
         return False
-    return not path.is_dir()
+    return is_off_this_pc(path) or not path.is_dir()
 
 
 def _download_denied(validator, dest_path: Path) -> str:

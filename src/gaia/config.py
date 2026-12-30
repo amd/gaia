@@ -376,6 +376,8 @@ class GaiaConfig:
         thinking_levels: How hard a supported model thinks before it answers, as
             the user chose per model in the Agent UI (model id -> level). A
             model not listed thinks as it does by default.
+        chat_sampling: Per-model chat overrides shared by Agent UI, the TUI
+            and gaiacpp. Omitted controls retain their model defaults.
         undo_retention_days: Keep the copies that let a turn's file changes be
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
@@ -420,6 +422,9 @@ class GaiaConfig:
             from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
             (``on`` or ``off``) overrides it. See
             :mod:`gaia.agents.base.history_compaction`.
+        feedback_after_errors: After an unexpected error, the apps offer to send
+            feedback about it and ``gaia`` prints a line naming ``gaia feedback``.
+            Nothing is sent by itself either way.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
             served by Fireworks; see :mod:`gaia.developer_mode`.
@@ -492,6 +497,7 @@ class GaiaConfig:
     max_context_tokens: int = 0
     reply_token_limits: Dict[str, int] = field(default_factory=dict)
     thinking_levels: Dict[str, str] = field(default_factory=dict)
+    chat_sampling: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
     chat_retention_days: int = 0
@@ -506,6 +512,7 @@ class GaiaConfig:
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
     history_compaction: bool = True
+    feedback_after_errors: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None
@@ -1031,6 +1038,21 @@ class GaiaConfig:
                 cls._check_token_sizes(key, data[key], config_file)
         if "thinking_levels" in data:
             cls._check_thinking_levels(data["thinking_levels"], config_file)
+        if "chat_sampling" in data:
+            from gaia.llm.chat_sampling import validate_sampling
+
+            choices = data["chat_sampling"]
+            if not isinstance(choices, dict):
+                raise GaiaConfigError(
+                    f"GAIA config at {config_file}: chat_sampling must map model IDs to settings."
+                )
+            for model, values in choices.items():
+                try:
+                    validate_sampling(values, stored=True)
+                except ValueError as exc:
+                    raise GaiaConfigError(
+                        f"GAIA config at {config_file}: invalid chat_sampling for {model}: {exc}"
+                    ) from exc
         if "skipped_models" in data:
             skipped = data["skipped_models"]
             if not isinstance(skipped, list) or not all(
@@ -1379,6 +1401,10 @@ class GaiaConfig:
         if key == "reply_token_limits":
             raise GaiaConfigError(
                 "reply_token_limits is set per model. Choose Reply limit in Settings > Models > Agent."
+            )
+        if key == "chat_sampling":
+            raise GaiaConfigError(
+                "Set chat_sampling per model in Agent UI under Settings › Models."
             )
         if key == "thinking_levels":
             raise GaiaConfigError(

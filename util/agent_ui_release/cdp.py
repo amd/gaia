@@ -32,6 +32,19 @@ import urllib.request
 from pathlib import Path
 
 
+def app_page(targets: list[dict]) -> dict | None:
+    """The app's own window. It loads from disk; the browser pane never opens these schemes."""
+    return next(
+        (
+            t
+            for t in targets
+            if t.get("type") == "page"
+            and t.get("url", "").startswith(("file:", "data:"))
+        ),
+        None,
+    )
+
+
 class Page:
     """One WebSocket connection to the app's main page."""
 
@@ -40,21 +53,13 @@ class Page:
             with urllib.request.urlopen(
                 f"http://127.0.0.1:{port}/json/list", timeout=3
             ) as r:
-                pages = [
-                    p
-                    for p in json.loads(r.read().decode("utf-8"))
-                    if p.get("type") == "page"
-                ]
+                page = app_page(json.loads(r.read().decode("utf-8")))
         except OSError as e:
             sys.exit(
                 f"No DevTools on port {port} ({e}). Start the app with launch_isolated.py --cdp."
             )
-        page = next(
-            (p for p in pages if "index.html" in p.get("url", "")),
-            pages[0] if pages else None,
-        )
         if not page:
-            sys.exit(f"No page on DevTools port {port}.")
+            sys.exit(f"The app has no window yet on DevTools port {port}.")
         u = urllib.parse.urlparse(page["webSocketDebuggerUrl"])
         self.sock = socket.create_connection((u.hostname, u.port), timeout=60)
         key = base64.b64encode(os.urandom(16)).decode()

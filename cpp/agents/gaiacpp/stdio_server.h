@@ -33,6 +33,7 @@
 #include <gaia/types.h>
 #include <gaia/visible_text.h>
 
+#include "gaia_setup.h"
 #include "session_files.h"
 
 namespace gaia {
@@ -54,10 +55,8 @@ struct StdioOptions {
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
-    // Effort set explicitly at launch; empty means read config.json's per model (applySavedEffort).
-    std::string launchEffort;
-    // The original name in settings when a model is served directly by Fireworks.
-    std::string routedPick;
+    // Launch overrides survive rereading per-model settings on each chat turn.
+    ChatLaunch chat;
     // The window each model starts from when nobody set one; 0 = one was set at launch
     // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it. A local
     // model's own size (localWindowFor) replaces it.
@@ -152,7 +151,7 @@ private:
     /// the waiting events instead, or one status when none wait.
     void runQuery(const std::string& query, bool events = false);
     json runApiRequest(const std::string& line);
-    bool applyTurnEffort(AgentConfig& cfg) const;
+    bool applyTurnChoices(AgentConfig& cfg) const;
     bool documentControls() const;
     bool apiRequestSeen_ = false;
     /// post_event: hand the agent the event and write one status, queued or refused.

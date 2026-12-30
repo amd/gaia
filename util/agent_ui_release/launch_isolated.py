@@ -38,6 +38,9 @@ import time
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cdp as devtools  # noqa: E402
+
 REPO = "amd/gaia"
 REAL_HOME = Path(os.environ.get("USERPROFILE") or Path.home())
 # Files the person's own GAIA writes; a change during the run means a leak (it has happened).
@@ -297,16 +300,12 @@ def backend_port(cdp: int) -> int | None:
         with urllib.request.urlopen(
             f"http://127.0.0.1:{cdp}/json/list", timeout=2
         ) as r:
-            pages = json.loads(r.read().decode("utf-8"))
+            page = devtools.app_page(json.loads(r.read().decode("utf-8")))
     except OSError:
         return None
-    for page in pages:
-        m = re.search(r"[?&]api=([^&#]+)", page.get("url", ""))
-        if m:
-            port = re.search(r"(?:%3A|:)(\d+)", urllib.request.unquote(m.group(1)))
-            if port:
-                return int(port.group(1))
-    return None
+    m = re.search(r"[?&]api=([^&#]+)", page["url"]) if page else None
+    port = m and re.search(r"(?:%3A|:)(\d+)", urllib.request.unquote(m.group(1)))
+    return int(port.group(1)) if port else None
 
 
 def cmd_port(a) -> None:

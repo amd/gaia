@@ -78,6 +78,10 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.cap.label', section: 'agent', target: '#ctx-cap', also: ['settings.cap.hint'], words: 'settings.search.words.context' },
     { label: 'settings.reply.label', section: 'agent', target: '#reply-limit', also: ['settings.reply.hint'], words: 'settings.search.words.context' },
     { label: 'settings.think.label', section: 'agent', target: '#thinking-level', words: 'settings.search.words.thinking' },
+    { label: 'settings.sampling.temperature', section: 'agent', target: '#sampling-title', also: [
+        'settings.sampling.title', 'settings.sampling.top_p', 'settings.sampling.top_k',
+        'settings.sampling.min_p', 'settings.sampling.repeat_penalty',
+    ] },
     { label: 'runMode.settings.title', section: 'model', target: '.run-mode-settings', also: ['runMode.local', 'runMode.gateway', 'runMode.cloud'], words: 'settings.search.words.switchModel' },
     { label: 'settings.key.title', section: 'model', target: pick('cloud-key'), provider: 'fireworks', also: ['settings.setup.cloudKeys'], words: 'settings.search.words.apiKey' },
     { label: 'settings.providers.addTitle', section: 'model', target: ADD_PROVIDER_TARGET, provider: 'local', also: ['settings.providers.addHint', 'settings.providers.baseUrl'], words: 'settings.search.words.provider' },
@@ -118,6 +122,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.privacy.localOnlyTitle', section: 'privacy', target: pick('local-only'), also: ['settings.privacy.localOnlyHint'], words: 'settings.search.words.localOnly' },
     { label: 'settings.privacy.whereTitle', section: 'privacy', target: '#privacy-where-title', words: 'settings.search.words.data' },
     { label: 'settings.privacy.reportTitle', section: 'privacy', target: '#privacy-report-title', also: ['settings.privacy.reportNote'], words: 'settings.search.words.report' },
+    { label: 'settings.privacy.feedbackOffer', section: 'privacy', target: '#privacy-feedback-offer-title', also: ['settings.privacy.feedbackOfferHint'], words: 'settings.search.words.report' },
     { label: 'settings.privacy.undo', section: 'privacy', target: pick('undo-history'), also: ['settings.undo.days', 'settings.undo.mb'], words: 'settings.search.words.undo' },
     { label: 'settings.privacy.retention', section: 'privacy', target: pick('chat-retention'), also: ['settings.retention.enable', 'settings.retention.hint'], words: 'settings.search.words.retention' },
     { label: 'settings.privacy.deleteTitle', section: 'privacy', target: '#privacy-delete-title', also: ['settings.privacy.delete', 'settings.privacy.deleteWarning'], words: 'settings.search.words.deleteChats' },

@@ -51,6 +51,11 @@ using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& arg
 /// and keeps the answer from saving an "always" grant.
 using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json& args)>;
 
+/// True when this call must reach the confirm callback even though a grant or a
+/// pre-approval would otherwise run it unasked. The eval scripted user uses it
+/// so its matching shell commands are put to the host (#8851).
+using ToolForceAsk = std::function<bool(const ToolInfo& tool, const json& args)>;
+
 /// Runs just before a tool's callback, once every check and approval has passed. Throwing
 /// stops the call, and the message becomes the tool's error.
 using ToolRunObserver = std::function<void(const ToolInfo& tool, const json& args)>;
@@ -111,6 +116,17 @@ public:
 
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
+    /// Install (or clear, with {}) the force-ask check: a true answer puts the
+    /// call to the confirm callback past grants and pre-approval alike.
+    void setForceAsk(ToolForceAsk ask) { forceAsk_ = std::move(ask); }
+
+    /// Whether a shell call's command matches one of *entries* the way the
+    /// Python scripted eval user matches them: the entry's words are a prefix
+    /// of a command segment's words, with test runners canonicalized
+    /// (`python -m pytest` and `pytest` are one entry). Non-shell args never
+    /// match. Exposed for the sidecar, which holds the current entries.
+    static bool scriptedDeclineMatch(const json& args, const std::vector<std::string>& entries);
 
     /// An isolated executor may handle a gated command instead of allowing the normal callback.
     /// A result is final, including errors. nullopt leaves the approval policy unchanged.
@@ -384,6 +400,7 @@ private:
     SkillToolLookup skillTools_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
+    ToolForceAsk forceAsk_;
     std::map<std::string, std::string> toolChildEnv_;
     std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;

@@ -216,6 +216,194 @@ ServerMatch namedServer(const Words& words, const std::string& folder) {
     return found;
 }
 
+// Whether a word is short options holding one of `letters`, as -fn20 holds f. The rest of the word after a
+// letter in `valued` is its value.
+bool hasShort(const std::string& word, const std::string& letters, const std::string& valued = "") {
+    if (word.size() < 2 || word[0] != '-' || word[1] == '-') return false;
+    for (size_t i = 1; i < word.size(); ++i) {
+        if (letters.find(word[i]) != std::string::npos) return true;
+        if (valued.find(word[i]) != std::string::npos) return false;
+    }
+    return false;
+}
+
+// A file name as a command can hold it, or FILE when only the shell knows it.
+std::string shownFile(const std::string& word) {
+    const auto plain = [](unsigned char c) { return std::isalnum(c) || c >= 0x80 || std::strchr("_./:+-,@%=~*?", c); };
+    if (std::all_of(word.begin(), word.end(), plain)) return word;
+    if (std::all_of(word.begin(), word.end(), [&](unsigned char c) { return c == ' ' || plain(c); })) return "\"" + word + "\"";
+    return "FILE";
+}
+
+ServerMatch endless(const std::string& what, const std::string& ends) {
+    ServerMatch found{"`" + what + "`", ""};
+    found.ends = ends;
+    return found;
+}
+
+ServerMatch followingTail(const Words& args) {
+    std::string follow, files, lines = "50";
+    const auto count = [&](const std::string& value) {
+        const size_t digits = value.rfind('+', 0) == 0 ? 1 : 0;
+        if (value.size() > digits && value != "0" && value.find_first_not_of("0123456789", digits) == std::string::npos) lines = value;
+    };
+    bool options = true;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a == "-" || (options && (a.rfind("--pid", 0) == 0 || a == "--help" || a == "--version"))) return {};
+        if (!options || !isFlag(a)) {
+            files += " " + shownFile(a);
+        } else if (a == "--") {
+            options = false;
+        } else if (a.rfind("--follow", 0) == 0) {
+            follow = "--follow";
+        } else if (a.rfind("--lines=", 0) == 0) {
+            count(a.substr(8));
+        } else if (a[1] == '-') {
+            if ((a == "--lines" || a == "--bytes" || a == "--sleep-interval") && ++i < args.size() && a == "--lines") count(args[i]);
+        } else {
+            // The older -5 and -5f forms request the same five lines as -n 5.
+            const size_t end = a.find_first_not_of("0123456789", 1);
+            if (end == std::string::npos) {
+                count(a.substr(1));
+            } else if (end > 1 && end + 1 == a.size() && (a[end] == 'f' || a[end] == 'F')) {
+                count(a.substr(1, end - 1));
+            }
+            for (size_t c = 1; c < a.size(); ++c) {
+                if (a[c] == 'f' || a[c] == 'F') follow = std::string("-") + a[c];
+                if (!std::strchr("ncsb", a[c])) continue;
+                const std::string value = c + 1 < a.size() ? a.substr(c + 1) : ++i < args.size() ? args[i] : "";
+                if (a[c] == 'n') count(value);
+                break;
+            }
+        }
+    }
+    // With no file it reads its input, which ends.
+    if (follow.empty() || files.empty()) return {};
+    return endless("tail " + follow, "Run `tail -n " + lines + files + "` instead.");
+}
+
+ServerMatch repeatingPing(const Words& args) {
+    std::string host;
+#ifdef _WIN32
+    const std::string name = "ping -t", counted = "ping -n 4 ";
+    static const Names valued = {"i", "v", "r", "s", "j", "k", "w", "S", "c", "l"};
+    bool repeats = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        const std::string flag = a.substr((std::min)(a.find_first_not_of("-/"), a.size()));
+        if (flag == a) host = a;
+        else if (flag == "t" || flag == "T") repeats = true;
+        else if (flag == "n" || flag == "N" || flag == "?") return {};
+        else if (valued.count(flag)) ++i;
+    }
+    if (!repeats) return {};
+#else
+    const std::string name = "ping", counted = "ping -c 4 ";
+    static const Names valued = {"-i", "-s", "-I", "-W", "-M", "-Q", "-p", "-l", "-m", "-S", "-F"};
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        // A count, a deadline or a help option ends it, whichever ping this is.
+        if (a.rfind("--", 0) == 0 || hasShort(a, "cwothV")) return {};
+        if (valued.count(a)) ++i;
+        else if (!isFlag(a)) host = a;
+    }
+#endif
+    if (host.empty()) return {};
+    host = shownFile(host);
+    return endless(name, "Run `" + counted + (host == "FILE" ? "HOST" : host) + "` instead.");
+}
+
+// What `words` runs is, when it follows, watches or repeats until stopped. The list is short on
+// purpose: refusing a command that would have ended is worse than waiting for one that doesn't.
+ServerMatch endlessNamed(const Words& words) {
+    if (words.empty()) return {};
+    std::string name = detail::programName(words[0]);
+    if (const size_t version = name.find('@', 1); version != std::string::npos) name.resize(version);
+    const Words args = from(words, 1);
+    if (std::any_of(args.begin(), args.end(), [](const std::string& a) { return a.empty(); })) return {};
+    const auto has = [&](const Names& flags) {
+        const auto at = std::find_if(args.begin(), args.end(), [&](const std::string& a) { return flags.count(detail::lowerAscii(a)) > 0; });
+        // tsc takes `--watch false`.
+        return at == args.end() || (at + 1 != args.end() && detail::lowerAscii(*(at + 1)) == "false") ? std::string() : *at;
+    };
+    if (name == "tail") return followingTail(args);
+    if (name == "ping" || name == "ping6") return repeatingPing(args);
+    if (name == "journalctl") {
+        const bool follows = std::any_of(args.begin(), args.end(), [](const std::string& a) {
+            return a == "--follow" || hasShort(a, "f", "unptgSUDocMF");
+        });
+        if (follows) return endless("journalctl -f", "Run `journalctl -n 50 --no-pager` instead, with the same unit and filters.");
+    }
+    if (name == "get-content" || name == "gc") {
+        if (!has({"-wait"}).empty()) return endless("Get-Content -Wait", "Run `Get-Content FILE -Tail 50` instead.");
+    }
+    // A script of the project's own may be called watch.
+    if (name == "watch" && (words[0] == name || words[0] == "/usr/bin/watch")) {
+        const size_t command = pastOptions(args, 0, {"-n", "--interval", "-s", "--shotsdir", "-q", "--equexit"});
+        const bool ends = std::any_of(args.begin(), args.begin() + static_cast<std::ptrdiff_t>((std::min)(command, args.size())),
+                                      [](const std::string& a) {
+                                          return hasShort(a, "geqhv", "ns") || a.rfind("--chgexit", 0) == 0 || a.rfind("--errexit", 0) == 0 ||
+                                                 a.rfind("--equexit", 0) == 0 || a == "--help" || a == "--version";
+                                      });
+        if (command < args.size() && !ends) return endless("watch", "Run the watched command once, without `watch`.");
+        return {};
+    }
+    if (name == "tsc" || name == "vue-tsc" || name == "webpack") {
+        const std::string flag = has({"--watch", "-w"});
+        if (!flag.empty() && has({"--help", "-h", "--version", "-v", "--init", "--showconfig", "--listfilesonly"}).empty()) {
+            return endless(name + " " + flag, "Run the same command without `" + flag + "`.");
+        }
+    }
+    static const Names readers = {"echo", "printf", "git", "grep", "egrep", "rg"};
+    if (readers.count(name)) return {};
+    ServerMatch found;
+    if (name == "docker" || name == "podman" || name == "docker-compose" || name == "kubectl") {
+        // A job's log ends with the job.
+        const auto logs = std::find(args.begin(), args.end(), "logs");  // compose's own -f names a file
+        if (std::any_of(logs, args.end(), [](const std::string& a) { return a == "-f" || a.rfind("--follow", 0) == 0; })) {
+            found = endless(name + " logs -f", "Read what is there with `--tail 50` in place of `-f`.");
+        }
+    } else if (name == "nodemon" || (name == "cargo" && !args.empty() && args[0] == "watch")) {
+        found = endless(name == "cargo" ? "cargo watch" : name, "Run the command it repeats once, by itself.");
+    }
+    if (!found) {
+        const std::string flag = has({"--watch", "--watchall", "--watch=true", "--follow"});
+        if (!flag.empty()) found = endless(name + " " + flag, "Run the same command without `" + flag + "`.");
+    }
+    found.mayEnd = true;
+    return found;
+}
+
+// Whether the pipeline that starts by feeding `at` surely reads until its input ends: `head` or
+// `grep -m1` may stop early, which stops what feeds it.
+bool readsToTheEnd(const std::vector<ShellStep>& steps, size_t at) {
+    for (; at; at = steps[at].pipesTo) {
+        if (at >= steps.size()) return false;
+        const Words& words = steps[at].words;
+        const std::string name = detail::programName(words[0]);
+        if (name == "tee" || name == "tee-object" || name == "out-file") continue;
+        if (name == "cat" && words.size() == 1) continue;
+        if (name != "grep" && name != "egrep" && name != "fgrep" && name != "findstr" && name != "select-string") return false;
+        int patterns = 0;
+        for (size_t i = 1; i < words.size(); ++i) {
+            const std::string& w = words[i];
+            const bool lets = w == "--line-buffered" || w.rfind("--color", 0) == 0 ||
+                              (isFlag(w) && w[1] != '-' && w.find_first_not_of("invEFPowx", 1) == std::string::npos);
+            if (!isFlag(w) && !(name == "findstr" && w[0] == '/')) ++patterns;
+            else if (name != "findstr" && !lets) return false;
+        }
+        if (patterns != 1) return false;  // it reads a file, not what is piped in
+    }
+    return true;
+}
+
+// A server, else a command that never ends for another reason.
+ServerMatch namedWait(const Words& words, const std::string& folder) {
+    const ServerMatch server = namedServer(words, folder);
+    return server ? server : endlessNamed(words);
+}
+
 std::string option(const Words& words, const Names& names) {
     for (size_t i = 0; i + 1 < words.size(); ++i) {
         if (names.count(words[i])) return words[i + 1];
@@ -335,11 +523,17 @@ ServerMatch inStep(const Words& given, const std::string& input, const std::stri
         const bool run = at < words.size() && (words[at] == "run" || words[at] == "run-script");
         if (run) at = pastOptions(words, at + 1, projectOptions);
         if (at < words.size() && isDevScript(words[at])) return {kPackageScript, folder, hostOption, asksForEveryInterface(words)};
+        // A project's watch script can finish, even when the runner omits "run".
+        if (at < words.size() && (words[at] == "watch" || words[at].rfind("watch:", 0) == 0)) {
+            auto script = endless(name + (run ? " run " : " ") + words[at], "Run the script that does the work once.");
+            script.mayEnd = true;
+            return script;
+        }
         // `yarn vite` runs the program when no script has its name.
-        if (!run && name != "npm" && at < words.size()) return namedServer(from(words, at), folder);
-        return {};
+        if (!run && name != "npm" && at < words.size()) return namedWait(from(words, at), folder);
+        return endlessNamed(words);
     }
-    return namedServer(words, option(words, {"--directory"}));
+    return namedWait(words, option(words, {"--directory"}));
 }
 
 ServerMatch inLine(const std::string& command, const std::string& cwd, bool posix, int depth) {
@@ -353,6 +547,12 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
     };
     std::vector<Shell> shells{{cwd, {}, {}}};
     ServerMatch exposed;  // left running where the network can reach it
+    ServerMatch possible;
+    // A function's body or a script block may never run, or run as a job.
+    const std::string lower = detail::lowerAscii(line);
+    const bool defines = line.find("()") != std::string::npos || lower.find("start-job") != std::string::npos ||
+                         lower.find("start-threadjob") != std::string::npos;
+    bool killer = false;  // an earlier background step stops something
     const auto parsed = parseShellLine(line);
     for (const auto& step : parsed.steps) {
         // Opening parentheses number parents before children, even in ( (command) & ).
@@ -363,6 +563,8 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
         auto& [folder, behind, serverPids] = shells.at(step.shell);
         const std::string program = step.words[0];
         const bool waits = !step.background || !posix;
+        killer = killer || (step.background && posix &&
+                            (program == "kill" || program == "pkill" || program == "killall" || program == "taskkill"));
         if (posix && step.startsJob) shells.at(step.jobOwner).serverPids.erase("$!");
         if (program == "cd" || program == "pushd") {
             const size_t at = !posix && step.words.size() > 2 && detail::lowerAscii(step.words[1]) == "/d" ? 2 : 1;
@@ -393,6 +595,13 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
             if (!found) continue;
             found.folder = folderFrom(folder, found.folder);
         }
+        if (!found.ends.empty() && (found.mayEnd || defines || killer || !readsToTheEnd(parsed.steps, step.pipesTo))) {
+            if (waits && !possible) {
+                possible = found;
+                possible.mayEnd = true;
+            }
+            continue;
+        }
         if (found.background) {  // sh -c 'server &'
             if (!exposed) exposed = found;
             continue;
@@ -407,7 +616,7 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
         owner.behind = found;
         owner.serverPids.insert("$!");
     }
-    return exposed;
+    return exposed ? exposed : possible;
 }
 
 // Python source with its comments gone and its strings blanked, and where each string's text is.
@@ -519,14 +728,72 @@ std::string serverInPython(const std::string& source) {
             // [sys.executable, "-m", "http.server"]: the program isn't written as text.
             if (isFlag(argv[0])) argv.insert(argv.begin(), "python");
             const bool line = argv[0].find(' ') != std::string::npos;
-            found = (line ? inLine(argv[0], "", true, 1) : inStep(argv, "", "", true, 1)).what;
+            const ServerMatch started = line ? inLine(argv[0], "", true, 1) : inStep(argv, "", "", true, 1);
+            if (started.ends.empty()) found = started.what;
         }
     }
     return found;
 }
 
-ServerMatch serverInCommand(const std::string& command, const std::string& cwd, bool posix) {
-    return inLine(command, cwd, posix, 0);
+ServerMatch serverInCommand(const std::string& command, const std::string& cwd, bool posix, bool orMayEnd) {
+    ServerMatch found = inLine(command, cwd, posix, 0);
+    if (found.mayEnd && !orMayEnd) return {};
+    return found;
+}
+
+bool showsProgress(const std::string& output) {
+    struct Reading {
+        double at, total;
+    };
+    std::vector<Reading> percents, counts;
+    const size_t n = output.size();
+    const auto digit = [&](size_t i) { return i < n && std::isdigit(static_cast<unsigned char>(output[i])); };
+    const auto number = [&](size_t& i) {
+        double value = 0;
+        while (digit(i)) value = value * 10 + (output[i++] - '0');
+        return value;
+    };
+    for (size_t i = 0; i < n;) {
+        if (!digit(i)) {
+            ++i;
+            continue;
+        }
+        const size_t start = i;
+        const double value = number(i);
+        size_t before = start;
+        while (before > 0 && output[before - 1] == ' ') --before;
+        const char lead = before > 0 ? output[before - 1] : '\0';
+        size_t end = i;
+        if (end < n && output[end] == '.' && digit(end + 1)) {
+            while (digit(++end)) {}
+        }
+        if (end < n && output[end] == '%' && value <= 100 && (start == 0 || !std::strchr("%.-", output[start - 1]))) {
+            percents.push_back({value, 100});
+            i = end + 1;
+            continue;
+        }
+        // "[12/340]", "(3 of 9)", "Step 4/7", cargo's "[==> ] 12/340". A bare 3/4 may be a date or a path.
+        const bool step = before >= 4 && detail::lowerAscii(output.substr(before - 4, 4)) == "step";
+        size_t next = i;
+        if (next < n && output[next] == '/') ++next;
+        else if (output.compare(next, 4, " of ") == 0) next += 4;
+        else continue;
+        if (!digit(next) || !(step || lead == '[' || lead == '(' || lead == ']')) continue;
+        const double total = number(next);
+        counts.push_back({value, total});
+        i = next;
+    }
+    // Readings that only rise, and stop short of their total. A load or a hit rate goes both ways.
+    const auto rises = [](const std::vector<Reading>& all, size_t steps) {
+        if (all.empty() || all.back().at >= all.back().total) return false;
+        size_t rose = 0;
+        for (size_t i = all.size() - 1, seen = 0; i > 0 && seen < 8 && all[i - 1].total == all[i].total; --i, ++seen) {
+            if (all[i].at < all[i - 1].at) return false;
+            if (all[i].at > all[i - 1].at) ++rose;
+        }
+        return rose >= steps;
+    };
+    return rises(counts, 1) || rises(percents, 2);
 }
 
 bool announcesServer(const std::string& output) {
@@ -563,6 +830,14 @@ std::string backgroundServerHint(const ServerMatch& server, bool posix) {
 }
 
 std::string serverRefusal(const ServerMatch& server, ServerPane pane, bool posix) {
+    if (!server.ends.empty()) {
+        std::string refusal = "Not run: " + server.what + " keeps going until it is stopped, so this command would only "
+                              "reach its time limit. " + server.ends;
+#if !defined(__APPLE__)
+        if (posix) refusal += " To see what happens over a short time, put `timeout 10` in front of it.";
+#endif
+        return refusal;
+    }
     std::string out = "Not run: this starts " + server.what;
     if (server.background) {
         out = "Not run: this leaves " + server.what +

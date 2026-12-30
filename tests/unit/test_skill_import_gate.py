@@ -104,6 +104,25 @@ def run(manager, monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 
+def test_import_checks_the_minimum_before_replacing_a_local_copy(
+    tmp_path, manager, run
+):
+    directory = _skill_dir(tmp_path, tier="experimental")
+    assert run(str(directory))[0] == 0
+    installed = manager.user_root / "notes" / "SKILL.md"
+    before = installed.read_bytes()
+    source = directory / "SKILL.md"
+    source.write_text(
+        source.read_text("utf-8").replace(
+            "  gaia:", "  gaia:\n    min_gaia_version: 99.0.0"
+        ),
+        "utf-8",
+    )
+    rc, _, error = run(str(directory), "--force")
+    assert rc != 0 and "Update GAIA first" in error
+    assert installed.read_bytes() == before
+
+
 @pytest.mark.parametrize("url", ["http://example.com/s.zip", "HTTP://example.com/s"])
 def test_plain_http_url_is_refused_before_any_fetch(run, monkeypatch, url):
     import requests

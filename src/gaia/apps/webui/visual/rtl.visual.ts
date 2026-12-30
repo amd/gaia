@@ -97,6 +97,14 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
     await page.evaluate(() => document.fonts.ready);
 }
 
+/** Opens the sidebar where the window is too narrow to keep it open. */
+async function showSidebar(page: Page): Promise<void> {
+    // isVisible doesn't wait, so on a busy PC it could answer before the app was drawn.
+    await page.locator('.sb').waitFor({ state: 'attached' });
+    const opener = page.locator('.sidebar-toggle');
+    if (await opener.isVisible()) await opener.click();
+}
+
 for (const [locale, width] of [['en', 1366], ['ar', 1024], ['en', 390]] as const) {
     test(`a browser request waits in the right chat while a new draft stays editable (${locale}, ${width}px)`, async ({ page }) => {
         await page.setViewportSize({ width, height: width < 500 ? 680 : 768 });
@@ -433,7 +441,42 @@ for (const [width, height] of [[360, 510], [820, 424], [1024, 640]]) {
 const nextFrames = (page: Page) =>
     page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
+// At phone width the button stays above the chat header, and only an overlapping menu can cover it.
+async function expectMenuAboveSidebarButton(menu: Locator) {
+    await expect.poll(() => menu.evaluate((el) => {
+        const toggle = document.querySelector('.sidebar-toggle');
+        if (!toggle) return 'missing sidebar button';
+        const b = toggle.getBoundingClientRect();
+        const m = el.getBoundingClientRect();
+        const x = (b.left + b.right) / 2;
+        const y = (b.top + b.bottom) / 2;
+        if (x < m.left || x > m.right || y < m.top || y > m.bottom) {
+            if (!toggle.contains(document.elementFromPoint(x, y))) return 'sidebar button is hidden';
+        }
+        // Probe the overlap even when it only covers part of the button.
+        const left = Math.max(b.left, m.left);
+        const right = Math.min(b.right, m.right);
+        const top = Math.max(b.top, m.top);
+        const bottom = Math.min(b.bottom, m.bottom);
+        if (right - left > 12 && bottom - top > 12
+            && !el.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))) {
+            return 'sidebar button covers the menu';
+        }
+        return 'clear';
+    })).toBe('clear');
+}
+
+/** Gives a cut title's fade a second to appear: a busy browser starts it a few frames late. */
 const audit = async (page: Page): Promise<string[]> => {
+    let problems = await auditOnce(page);
+    for (let n = 0; n < 10 && problems.some((p) => p.startsWith('cut off with no fade')); n++) {
+        await page.waitForTimeout(100);
+        problems = await auditOnce(page);
+    }
+    return problems;
+};
+
+const auditOnce = async (page: Page): Promise<string[]> => {
     await nextFrames(page);
     // A state that just landed (a fetch resolving) is mid-transition, and an inherited
     // colour starts a second one on the child; audit where they all end.
@@ -490,6 +533,17 @@ const audit = async (page: Page): Promise<string[]> => {
             if (arabic.test(text) && /\([^)]*[A-Za-z]{3,}[^)]*\)/.test(text)) {
                 problems.push(`an <option> carries the English hint: "${text.trim().slice(0, 50)}"`);
             }
+        }
+
+        // Something that opens over the page has to be on top of it; only another such layer may cover it.
+        const floating = '.popover, .info-bubble, .modal, [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [role="tooltip"]';
+        for (const el of document.querySelectorAll<HTMLElement>(floating)) {
+            const style = getComputedStyle(el);
+            if (!shown(el) || !['absolute', 'fixed'].includes(style.position) || style.pointerEvents === 'none' || style.opacity === '0') continue;
+            const box = el.getBoundingClientRect();
+            const hidden = [box.left + 10, (box.left + box.right) / 2, box.right - 10].flatMap((x) => [box.top + 10, (box.top + box.bottom) / 2, box.bottom - 10].map((y) => document.elementFromPoint(x, y)))
+                .find((top) => top && !el.contains(top) && !top.contains(el) && !top.closest(floating));
+            if (hidden) problems.push(`opens behind ${label(hidden)}: ${label(el)}`);
         }
 
         for (const el of document.querySelectorAll('body *')) {
@@ -1149,6 +1203,8 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale);
         const box = page.locator('.new-chat textarea').first();
         await expect(box).toBeVisible();
+        // The line about library files loads after the box and moves it once.
+        await expect(page.locator('.new-chat-note')).toBeVisible();
         const before = (await box.boundingBox())!;
         await box.fill('h');
         await shot(page, `new-chat-typed-${locale}`);
@@ -1256,20 +1312,25 @@ for (const locale of ['en', 'ar']) {
         }, 'the list is clipped after a position change').toBe(true);
     });
 
-    for (const [width, height] of [[1280, 800], [390, 844], [1280, 420]]) {
+    for (const [width, height] of [[1280, 800], [390, 844], [390, 420], [1280, 420]]) {
         test(`a long skill list stays inside a ${width}x${height} window (${locale})`, async ({ page }) => {
             await page.setViewportSize({ width, height });
             const skills = Array.from({ length: 24 }, (_, i) => ({ ...SKILL_LIST[0], name: `skill-${String(i).padStart(2, '0')}` }));
-            await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/skills', (route) =>
+            // In a short existing chat the list opens above the composer, into the button's corner.
+            const inChat = width === 390 && height === 420;
+            await open(page, inChat ? `#${ANSWER_SESSION}` : '', locale, (p) => p.route((url) => url.pathname === '/api/skills', (route) =>
                 route.fulfill({ json: { skills, invalid: {} } })));
-            const box = page.locator('.new-chat textarea').first();
+            if (inChat) await expect(page.locator('.task-header')).toBeVisible();
+            const composer = page.locator('.main-content .composer');
+            const box = composer.locator('textarea').first();
             await box.fill('/');
             const menu = page.locator('.skill-menu');
             await expect(menu.getByRole('option')).toHaveCount(24);
             await nextFrames(page);
+            if (width === 390) await expectMenuAboveSidebarButton(menu);
             await shot(page, `skill-menu-long-${width}x${height}-${locale}`);
 
-            const [menuBox, composerBox] = [(await menu.boundingBox())!, (await page.locator('.new-chat .composer').boundingBox())!];
+            const [menuBox, composerBox] = [(await menu.boundingBox())!, (await composer.boundingBox())!];
             expect(menuBox.y, 'the list runs off the top of the window').toBeGreaterThanOrEqual(0);
             expect(menuBox.y + menuBox.height, 'the list runs off the bottom of the window').toBeLessThanOrEqual(height);
             const clear = menuBox.y + menuBox.height <= composerBox.y + 1 || menuBox.y >= composerBox.y + composerBox.height - 1;
@@ -1290,6 +1351,15 @@ for (const locale of ['en', 'ar']) {
             await expect.poll(() => inView('/skill-23'), { message: 'the selected skill is out of view', timeout: 20_000 }).toBe(true);
             // At phone width the closed sidebar sits off screen by design.
             if (width >= 1280) expect(await audit(page)).toEqual([]);
+            if (width === 390 && !inChat) {
+                // The strip next to the open drawer dismisses it, even with a selectable row underneath.
+                const row = (await menu.getByRole('option', { name: '/skill-23' }).boundingBox())!;
+                await page.locator('.sidebar-toggle').click();
+                const overlay = page.locator('.sidebar-overlay.visible');
+                await overlay.click({ position: { x: locale === 'ar' ? 55 : width - 55, y: row.y + row.height / 2 } });
+                await expect(overlay).toHaveCount(0);
+                await expect(box).toHaveValue('/');
+            }
         });
     }
 }
@@ -3700,10 +3770,14 @@ function holdOnReading(): void {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (!url.includes('/api/chat/send')) return realFetch(input, init);
         const event = { type: 'status', status: 'working', phase: 'reading', message: 'Reading your request' };
+        let beat: ReturnType<typeof setInterval> | undefined;
         const body = new ReadableStream<Uint8Array>({
             start(controller) {
                 controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+                // As the backend does. After 30 s of silence the app would reconnect.
+                beat = setInterval(() => controller.enqueue(new TextEncoder().encode(': keepalive\n\n')), 5000);
             },
+            cancel() { clearInterval(beat); },
         });
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };
@@ -6762,8 +6836,7 @@ async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, 
         await withModelPage(p, models, SETUP_PLAN, status, fireworks, localOnly);
         if (agent) await withAgentPrograms(p, agent);
     }, theme);
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), section);
     await expect(page.locator(section === 'agent' ? '.model-in-use-name' : '.run-mode-card').first()).toBeVisible();
@@ -6916,6 +6989,10 @@ for (const locale of ['ar', 'en']) {
             await expect(page.locator('#reply-limit')).toBeVisible();
             await expect(page.locator('#reply-limit')).toHaveValue('none');
             await expect(page.locator('#thinking-level')).toBeVisible();
+            await expect(page.locator('.model-sampling input')).toHaveCount(5);
+            await page.locator('#sampling-temperature').fill('0');
+            await expect(page.locator('.model-sampling .btn-primary')).toBeEnabled();
+            await scrollPane(page, 'top');
             const pane = await page.locator('.settings-scroll').boundingBox();
             const context = await page.locator('#ctx-size').boundingBox();
             expect(context!.y + context!.height).toBeLessThan(pane!.y + pane!.height);
@@ -7048,7 +7125,8 @@ for (const locale of ['ar', 'en']) {
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
         await openSection(dialog, 'privacy');
-        const toggle = page.getByRole('switch');
+        const toggle = page.locator('[data-settings-target="local-only"]');
+        await expect(toggle).toHaveRole('switch');
         await expect(toggle).not.toBeChecked();
         // Drawn as a slider like every other Settings switch, not the bare word "Off" (#7404).
         const track = page.locator('.toggle-switch', { has: toggle }).locator('.toggle-track');
@@ -7076,7 +7154,7 @@ for (const locale of ['ar', 'en']) {
         }));
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await openSection(page.getByRole('dialog'), 'privacy');
-        await page.locator('.toggle-switch .toggle-track').first().click();
+        await page.locator('[data-settings-target="local-only"] + .toggle-track').click();
         const notice = page.locator('.settings-error[role="alert"]');
         await expect(notice).toBeVisible();
         await expect(notice).not.toContainText('HTTPConnectionPool');
@@ -7099,7 +7177,7 @@ for (const locale of ['ar', 'en']) {
         }));
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await openSection(page.getByRole('dialog'), 'privacy');
-        await page.locator('.toggle-switch .toggle-track').first().click();
+        await page.locator('[data-settings-target="local-only"] + .toggle-track').click();
         const notice = page.locator('.settings-error[role="alert"]');
         await expect(notice).toBeVisible();
         await expect(notice).not.toContainText('not reachable');
@@ -7332,8 +7410,7 @@ for (const locale of ['ar', 'en']) {
 // Settings › Abilities: the mode cards, the part switches and their notes, in each state.
 async function openFeatures(page: Page, locale: string, view: Record<string, unknown>, put?: { status: number; json: unknown }): Promise<void> {
     await open(page, '', locale, (p) => withHarness(p, view, put));
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), 'features');
     await expect(page.locator('.features-mode').first()).toBeVisible();
@@ -7616,7 +7693,7 @@ test.describe('arrivals ease in (en)', () => {
         await expect(page.locator(PAGE_TITLE)).toBeVisible();
     };
 
-    // The section's height sampled every few ms for 300ms after its summary is
+    // The section's height sampled every few ms once its summary is
     // clicked. Wall-clock sampling, not rAF counting: a loaded runner drops
     // frames, and frame-counted samples then miss the heights in between
     // even though the section still grows instead of jumping.
@@ -7624,9 +7701,14 @@ test.describe('arrivals ease in (en)', () => {
         new Promise<number[]>((done) => {
             const heights: number[] = [];
             (el.querySelector('summary') as HTMLElement).click();
+            const start = performance.now();
+            let changed = start;
+            // Until it has opened and come to rest: a busy machine can start the growth late.
             const timer = setInterval(() => {
+                const now = performance.now();
                 heights.push(el.getBoundingClientRect().height);
-                if (heights.length >= 60) {
+                if (heights.length > 1 && heights[heights.length - 1] !== heights[heights.length - 2]) changed = now;
+                if ((changed > start && now - changed > 700) || now - start > 6000) {
                     clearInterval(timer);
                     done(heights);
                 }
@@ -7635,10 +7717,12 @@ test.describe('arrivals ease in (en)', () => {
 
     test('a section grows open over several frames instead of jumping', async ({ page }) => {
         await openSkills(page, 'no-preference');
+        // Slowed down, since a busy machine can drop half a second of frames.
+        await page.locator('.settings-pane').evaluate((el) => (el as HTMLElement).style.setProperty('--duration-slow', '2s'));
         const heights = await openFrames(page);
         const full = heights[heights.length - 1];
-        const between = heights.filter((h) => h > heights[0] + 1 && h < full - 1);
-        expect(between.length, `heights: ${heights.map(Math.round).join(' ')}`).toBeGreaterThanOrEqual(3);
+        const between = new Set(heights.filter((h) => h > heights[0] + 1 && h < full - 1));
+        expect(between.size, `heights: ${heights.map(Math.round).join(' ')}`).toBeGreaterThanOrEqual(3);
     });
 
     test('with reduced motion a section opens at once', async ({ page }) => {
@@ -8711,8 +8795,7 @@ for (const locale of ['ar', 'en']) {
         await expect(modeChip(page)).toContainText(locale === 'ar' ? 'سحابي' : 'Cloud');
         await expect(modeChip(page)).toHaveAttribute('title', /big-model.*opencode/);
         await shot(page, `chip-${locale}-cloud-from-lemonade-list`);
-        const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-        if (await sidebar.isVisible()) await sidebar.click();
+        await showSidebar(page);
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await openSection(page.getByRole('dialog'), 'model');
         await expect(page.locator('.run-mode-card').first()).toBeVisible();
@@ -9258,8 +9341,7 @@ for (const locale of ['ar', 'en']) {
     test(`model server log at phone width (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         await open(page, '', locale, (p) => withLogs(p, LOG_STATES[1][1]));
-        const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
-        if (await sidebar.isVisible()) await sidebar.click();
+        await showSidebar(page);
         await page.locator('.sb-location').click();
         await page.locator('.popover .model-status .btn-secondary').filter({ has: page.locator('svg.lucide-scroll-text') }).click();
         const dialog = page.locator('.log-viewer');
@@ -9622,6 +9704,8 @@ for (const locale of ['ar', 'en']) {
         const report = page.locator('.msg-report');
         await expect(report.getByRole('button')).toHaveText(locale === 'ar' ? /حفظ تقرير لاستكشاف الأخطاء/ : /Save a troubleshooting report/);
         await expect(report.locator('.msg-report-hint')).toContainText(locale === 'ar' ? 'لا يُرسَل شيء' : 'nothing is sent');
+        // The same failure offers to tell the team in one click.
+        await expect(page.getByRole('button', { name: locale === 'ar' ? /الإبلاغ عن هذا/ : 'Report this' })).toBeVisible();
         await report.scrollIntoViewIfNeeded();
         await shot(page, `failed-answer-report-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -12673,8 +12757,7 @@ const memoryLeftovers = (page: Page): Promise<string[]> =>
 
 async function openMemory(page: Page, locale: string, state: MemoryState = {}, theme: 'light' | 'dark' = 'light'): Promise<void> {
     await open(page, '', locale, (p) => withMemory(p, state), theme);
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.locator('.sb').getByRole('button', { name: /Memory/ }).first().click();
     await expect(page.locator('.memory-dashboard-page')).toBeVisible();
 }
@@ -14011,15 +14094,105 @@ for (const locale of ['en', 'de', 'ar'] as const) {
             const header = page.locator('.task-header');
             await expect(header.locator('.task-header-private')).toHaveCount(1);
             if (isPrivate) await expect(header.locator('.task-header-private[data-private="true"]')).toBeVisible();
-            await nextFrames(page);
-            const outside = await header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
+            // The document's own button joins the row late, and the row is fitted again after it.
+            await expect(header.locator('.task-header-right button:visible')).toHaveCount(6);
+            await expect.poll(() => header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
                 const r = el.getBoundingClientRect();
                 return r.left < 0 || r.right > innerWidth;
-            }).map((el) => el.getAttribute('aria-label')));
-            expect(outside).toEqual([]);
+            }).map((el) => el.getAttribute('aria-label')))).toEqual([]);
         });
     }
 }
+
+for (const locale of ['en', 'ar'] as const) {
+    for (const [width, pane] of [[390, false], [900, false], [1000, false], [1200, false], [900, true], [1000, true]] as const) {
+        test(`chat buttons with aria-haspopup open clear of the sidebar${pane ? ' and browser pane' : ''} (${locale}, ${width}px)`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 640 });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await RUN_MODE_STATES[0].before(p);
+                if (pane) await withBrowserPane(p, 1, 360);
+            });
+            if (pane) {
+                await expect(page.locator('.browser-pane')).toBeVisible();
+                await expect.poll(() => page.locator('.main-content').evaluate((el) => el.clientWidth)).toBeLessThan(440);
+            }
+            await expect(page.locator('.run-mode-chip-wrap')).toBeVisible();
+            const covered: string[] = [];
+            const buttons = page.locator('.main-content button[aria-haspopup]:visible');
+            const count = await buttons.count();
+            expect(count).toBeGreaterThanOrEqual(3);
+            for (let n = 0; n < count; n++) {
+                await buttons.nth(n).click();
+                const menu = page.locator('.popover').first();
+                await expect(menu).toBeVisible();
+                // The model menu is at its widest once its list is in.
+                const isModel = await menu.evaluate((el) => el.matches('.model-menu'));
+                if (isModel) {
+                    if (!await menu.locator('.run-mode-models').count()) await menu.locator('.run-mode-expand').first().click();
+                    await expect(menu.locator('.run-mode-models').first()).toBeVisible();
+                }
+                await menu.evaluate((el) => Promise.all(el.getAnimations().filter((a) => a.timeline === document.timeline).map((a) => a.finished)));
+                await nextFrames(page);
+                if (isModel && pane) {
+                    // Check the contents too. A translated support tag could cover the info button
+                    // and the ends of model names could disappear even when the menu itself fit.
+                    const rows = menu.locator('.run-mode-models .popover-item');
+                    await expect(rows.locator('.mc-chip').first()).toBeVisible();
+                    const spills = await rows.locator('.mc-chip, .popover-item-title.is-model').evaluateAll((els) =>
+                        els.filter((el) => {
+                            const button = el.closest('.popover-item')!.getBoundingClientRect();
+                            const r = el.getBoundingClientRect();
+                            return r.left < button.left - 1 || r.right > button.right + 1 || el.scrollWidth > el.clientWidth + 1;
+                        }).map((el) => el.textContent));
+                    expect(spills).toEqual([]);
+                }
+                if (width === 390) {
+                    await expectMenuAboveSidebarButton(menu);
+                    if (await menu.evaluate((el) => el.matches('.add-menu'))) {
+                        await shot(page, `add-menu-existing-chat-390-${locale}`);
+                    }
+                }
+                if (width === 1000 && isModel) {
+                    await shot(page, `model-menu-${locale}-${pane ? 'with-browser' : 'chat'}`);
+                }
+                covered.push(...await menu.evaluate((el) => {
+                    const r = el.getBoundingClientRect();
+                    const points = [r.left + 8, (r.left + r.right) / 2, r.right - 8].flatMap((x) => [r.top + 8, (r.top + r.bottom) / 2, r.bottom - 8].map((y) => [x, y]));
+                    return points.filter(([x, y]) => !el.contains(document.elementFromPoint(x, y)))
+                        .map(([x, y]) => `${el.getAttribute('aria-label')} is covered at ${Math.round(x)},${Math.round(y)}`);
+                }));
+                await page.keyboard.press('Escape');
+                await expect(menu).toHaveCount(0);
+            }
+            expect(covered).toEqual([]);
+        });
+    }
+}
+
+test('the Add menu and sidebar button share the corner of a new chat', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 640 });
+    await open(page, '', 'en');
+    await page.locator('.composer-add').click();
+    const menu = page.locator('.add-menu');
+    await expect(menu).toBeVisible();
+    await nextFrames(page);
+    await expectMenuAboveSidebarButton(menu);
+    await shot(page, 'add-menu-new-chat-390');
+});
+
+test('an open menu stays in the window when the message box grows', async ({ page }) => {
+    await page.setViewportSize({ width: 760, height: 560 });
+    await open(page, '', 'en');
+    await page.locator('.composer-add').click();
+    const menu = page.locator('.add-menu');
+    await expect(menu).toBeVisible();
+    await page.getByLabel('Message', { exact: true }).fill('A long line that wraps. '.repeat(24));
+    await expect(menu).toBeVisible();
+    await expect.poll(() => menu.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= window.innerHeight;
+    })).toBe(true);
+});
 
 for (const locale of ['en', 'ar'] as const) {
     test(`document tabs show no scrollbar, fade where more tabs wait, and move with the wheel (${locale})`, async ({ page }) => {
@@ -14342,6 +14515,188 @@ for (const locale of ['en', 'ar']) {
         if (locale === 'ar') await expect(notice).toContainText('config.json is not valid JSON');
         expect(await audit(page)).toEqual([]);
         await shot(page, `restore-config-error-${locale}`);
+    });
+}
+
+const FEEDBACK_DETAILS = { app_version: '0.28.2', os: 'Windows 11 (AMD64)', model: 'Qwen4-35B-A3B-GGUF', harness: 'gaiacpp', surface: 'desktop' };
+const FEEDBACK_CHAT = 'Chat: تقرير الربع الثالث\n\n--- user (2026-08-28 10:00:00)\nلخّص ~\\Documents\\report.pdf\n\n--- assistant (2026-08-28 10:00:05)\nThe report covers Q3 revenue.\n(tools used: read_file)';
+const FEEDBACK_SYSTEM = 'PC\n- OS: Windows 11 (10.0.26200), AMD64\n- Processor: AMD Ryzen AI Max+ 395, 32 logical cores\n- Memory: 64 GB\n- GPU: AMD Radeon 8060S, 48 GB\n- NPU: yes\n\nGAIA settings (config.json)\n{\n  "default_model": "Qwen4-35B-A3B-GGUF"\n}';
+
+async function withFeedback(page: Page, { status = 200, blocked = null as string | null } = {}): Promise<void> {
+    // Like the backend, the preview holds only what was asked for.
+    await page.route('**/api/feedback/preview', (route) => {
+        const asked = route.request().postDataJSON() as { error: string | null; message: string; leave_out: string[]; include_transcript: boolean; include_logs: boolean; include_system: boolean };
+        const payload: Record<string, unknown> = {
+            meta: Object.fromEntries(Object.entries(FEEDBACK_DETAILS).filter(([k]) => !asked.leave_out.includes(k))),
+        };
+        if (asked.message.trim()) payload.message = asked.message.trim();
+        if (asked.include_transcript) payload.transcript = FEEDBACK_CHAT;
+        if (asked.include_system) payload.system = FEEDBACK_SYSTEM;
+        if (asked.error && !asked.include_logs) payload.logs = `Error shown:\n${asked.error}`;
+        if (asked.include_logs) payload.logs = 'Error shown:\nModel ran out of context\n\n--- gaia log (gaia.log), last 1 lines\n[2026-08-28 10:00:05] | ERROR | gaia.agent | turn failed';
+        return route.fulfill({ json: { destination: 'https://amd-gaia.ai/api/feedback', payload, details: FEEDBACK_DETAILS, blocked, token: asked.message.trim() ? 'preview-token' : null } });
+    });
+    await page.route('**/api/feedback', (route) => status === 200
+        ? route.fulfill({ json: { id: 1234, duplicate: false } })
+        : route.fulfill({ status, json: { detail: 'x' } }));
+}
+
+for (const locale of ['ar', 'en']) {
+    const L = locale === 'ar'
+        ? { open: 'إرسال ملاحظات', chat: 'هذه المحادثة', specs: 'مواصفات الجهاز والإعدادات', thanks: 'شكرًا! وصلت ملاحظاتك إلى فريق GAIA.' }
+        : { open: 'Send feedback', chat: 'This chat', specs: 'PC specs and settings', thanks: 'Thanks! The GAIA team has your feedback.' };
+    const start = async (page: Page, options?: Parameters<typeof withFeedback>[1], theme: 'light' | 'dark' = 'light', before?: (p: Page) => Promise<void>) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withFeedback(p, options); await before?.(p); }, theme);
+        const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
+        if (await sidebar.isVisible()) await sidebar.click();
+        await page.getByRole('button', { name: L.open }).click();
+        const dialog = page.getByRole('dialog', { name: L.open });
+        await expect(dialog.getByText('GAIA 0.28.2')).toBeVisible();
+        return { dialog, text: dialog.locator('textarea'), send: dialog.locator('.feedback-actions .btn-primary') };
+    };
+
+    for (const theme of ['light', 'dark'] as const) {
+        test(`send feedback with the chat and PC specs shown first (${locale}, ${theme})`, async ({ page }) => {
+            const { dialog, text, send } = await start(page, {}, theme);
+            await expect(text).toBeFocused();
+            await shot(page, `feedback-${locale}-${theme}-empty`);
+            expect(await audit(page)).toEqual([]);
+            await text.fill(locale === 'ar' ? 'توقفت الإجابة في منتصفها بعد أن أرفقت report.pdf' : 'The answer stopped halfway after I attached report.pdf');
+            await dialog.getByRole('button', { name: L.chat }).click();
+            await dialog.getByRole('button', { name: L.specs }).click();
+            await expect(dialog.locator('.feedback-part')).toHaveCount(2);
+            await expect(dialog.locator('.feedback-part').last()).toContainText('AMD Ryzen AI Max+ 395');
+            await expect(send).toBeEnabled();
+            // Attachments scroll above it; Send never does.
+            await expect(send).toBeInViewport({ ratio: 1 });
+            await shot(page, `feedback-${locale}-${theme}-attached`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+            await send.click();
+            await expect(page.getByText(L.thanks)).toBeVisible();
+            await expect(page.getByText('#1234')).toBeVisible();
+            await shot(page, `feedback-${locale}-${theme}-sent`);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
+
+    for (const [name, options] of [['not-open', { status: 501 }], ['unreachable', { status: 502 }], ['local-only', { blocked: 'local_only' }]] as const) {
+        test(`feedback that can't be sent keeps the text and says why (${name}, ${locale})`, async ({ page }) => {
+            const { dialog, text, send } = await start(page, options);
+            await text.fill('It froze');
+            if ('blocked' in options) await expect(send).toBeDisabled();
+            else await send.click();
+            await expect(dialog.locator('.feedback-problem')).toBeVisible();
+            await expect(text).toHaveValue('It froze');
+            await shot(page, `feedback-${locale}-${name}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+        });
+    }
+
+    test(`a long message at phone width stays inside the screen (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const { dialog, text, send } = await start(page);
+        await text.fill(`${'word '.repeat(900)}${'x'.repeat(700)}`);
+        await dialog.getByRole('button', { name: L.chat }).click();
+        await expect(dialog.locator('.feedback-part')).toBeVisible();
+        await expect(send).toBeDisabled();
+        await shot(page, `feedback-${locale}-phone`);
+        // The closed sidebar drawer waits off screen on a phone; judge the dialog.
+        expect((await audit(page)).filter((p) => /feedback|placeholder|scrolls sideways/.test(p))).toEqual([]);
+        const box = (await dialog.boundingBox())!;
+        expect(box.x >= 0 && box.x + box.width <= 391 && box.y >= 0 && box.y + box.height <= 845, 'the dialog fits the phone').toBe(true);
+        expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    });
+
+    for (const theme of ['light', 'dark'] as const) {
+        test(`feedback with a screenshot and files (${locale}, ${theme})`, async ({ page }) => {
+            const { dialog, text, send } = await start(page, {}, theme, async (p) => {
+                await withDesktopBridges(p);
+                await p.addInitScript(() => {
+                    const bridge = window as unknown as { gaiaAPI: Record<string, unknown> };
+                    bridge.gaiaAPI.feedback = {
+                        captureWindow: async () => {
+                            const canvas = document.createElement('canvas');
+                            canvas.width = 1200;
+                            canvas.height = 750;
+                            const ctx = canvas.getContext('2d')!;
+                            ctx.fillStyle = '#f4f1ea';
+                            ctx.fillRect(0, 0, 1200, 750);
+                            ctx.fillStyle = '#c8492c';
+                            ctx.fillRect(0, 0, 260, 750);
+                            return canvas.toDataURL('image/jpeg', 0.8);
+                        },
+                    };
+                });
+            });
+            await text.fill('It looks wrong');
+            const shotBox = dialog.getByRole('checkbox');
+            await expect(shotBox).not.toBeChecked();
+            await expect(dialog.locator('.feedback-file')).toHaveCount(0);
+            await shotBox.check();
+            const picker = dialog.locator('input[type="file"]');
+            await picker.setInputFiles('src/assets/gaia-eyes.png');
+            await expect(dialog.getByText('gaia-eyes.jpg')).toBeVisible();
+            await picker.setInputFiles([
+                { name: 'a-very-long-name-for-the-quarterly-report-with-every-region.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7 x') },
+                { name: 'تقرير.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b') },
+                { name: 'fifth.txt', mimeType: 'text/plain', buffer: Buffer.from('x') },
+            ]);
+            await expect(dialog.locator('.feedback-file')).toHaveCount(4);
+            await expect(dialog.getByRole('alert')).toContainText('fifth.txt');
+            // File names follow their own script, even when the surrounding row reads the other way.
+            const names = dialog.locator('.feedback-file-name bdi');
+            await expect(names.first()).toHaveCSS('direction', 'ltr');
+            await expect(names.last()).toHaveCSS('direction', 'rtl');
+            await shot(page, `feedback-${locale}-${theme}-files`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+            await dialog.locator('.feedback-thumb').first().click();
+            await expect(dialog.locator('.feedback-large')).toBeVisible();
+            await shot(page, `feedback-${locale}-${theme}-enlarged`);
+            const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/feedback'));
+            await send.click();
+            const { files } = (await sent).postDataJSON() as { files: { name: string }[] };
+            expect(files.map((f) => f.name).slice(0, 2)).toEqual(['gaia-window.jpg', 'gaia-eyes.jpg']);
+        });
+    }
+
+    test(`an unexpected error offers feedback clear of the message box (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withFeedback(p);
+            await p.route('**/api/feedback/offer*', (route) => route.fulfill({ json: { enabled: true, blocked: null } }));
+        });
+        const composer = page.locator('textarea').first();
+        await expect(composer).toBeVisible();
+        const focused = await page.evaluate(() => document.activeElement?.tagName);
+        await page.evaluate(() => window.dispatchEvent(new ErrorEvent('error', { error: new TypeError('x is undefined') })));
+        const prompt = page.locator('.feedback-prompt');
+        await expect(prompt).toBeVisible();
+        expect(await page.evaluate(() => document.activeElement?.tagName)).toBe(focused);
+        const [a, b] = [(await prompt.boundingBox())!, (await composer.boundingBox())!];
+        expect(a.y + a.height, 'the prompt stays above the message box').toBeLessThanOrEqual(b.y);
+        await shot(page, `feedback-${locale}-offer`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.feedback-prompt')).toEqual([]);
+        await prompt.getByRole('button', { name: L.open }).click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.locator('.feedback-part')).toContainText('x is undefined');
+        await shot(page, `feedback-${locale}-offer-opened`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`Report this opens a bug report with nothing attached (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withFailureReport(p); await withFeedback(p); });
+        await page.getByRole('button', { name: locale === 'ar' ? /الإبلاغ عن هذا/ : 'Report this' }).click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(locale === 'ar' ? /الإبلاغ عن هذه المشكلة/ : 'Report this problem');
+        await expect(dialog.locator('.feedback-kind[aria-pressed="true"]')).toHaveCount(1);
+        await expect(dialog.locator('.feedback-part')).toHaveCount(0);
+        await expect(dialog.locator('textarea')).toHaveValue('');
+        await shot(page, `feedback-${locale}-report`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
     });
 }
 

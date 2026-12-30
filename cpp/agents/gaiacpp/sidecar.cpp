@@ -541,6 +541,13 @@ struct Session {
     std::mutex startMu;  // held to start a turn, and while an idle chat's MCP servers are stopped
     std::shared_ptr<Run> holder;  // the run that last took `busy`, under currentMu
     std::atomic<bool> bypass{false};
+    std::mutex scriptedMu;
+    std::vector<std::string> scriptedDeclines;  // the eval scripted user's commands, sent per turn (#8851)
+
+    bool scriptedMatch(const json& args) {
+        std::lock_guard<std::mutex> lock(scriptedMu);
+        return ToolRegistry::scriptedDeclineMatch(args, scriptedDeclines);
+    }
     std::mutex workspaceMu;
     std::vector<std::string> workspaceFolders;  // trusted edits and sandboxed commands, independent of readable roots
 
@@ -1303,6 +1310,9 @@ private:
                 return !(raw->current && raw->current->skipPermissions);
             });
         }
+        // The eval scripted user's commands still reach the host: the relay
+        // answers them, so pre-approval must not run them unasked (#8851).
+        agent->setForceAsk([raw](const ToolInfo&, const json& args) { return raw->scriptedMatch(args); });
         // Stop holds even when it lands before the run resets its own flag.
         agent->setCancelCheck([raw] {
             std::lock_guard<std::mutex> lock(raw->currentMu);
@@ -1446,7 +1456,10 @@ private:
         const std::string shownTool = visible(shownCall.tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
         const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
-        if (s.bypass.load() && !personal) {
+        // A scripted decline (#8851) is answered by the host relay, so neither
+        // full access nor this run's skip-permissions may answer it here.
+        const bool scripted = s.scriptedMatch(args);
+        if (s.bypass.load() && !personal && !scripted) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1470,7 +1483,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal && !scripted) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -2159,10 +2172,10 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
-                                         {"reasoning_effort", true}, {"ctx_size", true},
+                                         {"reasoning_effort", true}, {"sampling", true}, {"ctx_size", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
-                                         {"browser_pane_file", true},
+                                         {"browser_pane_file", true}, {"scripted_declines", true},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
@@ -2490,6 +2503,17 @@ private:
         if (!validReasoningEffort(effort)) {
             throw BadRequest(422, "reasoning_effort must be one word such as low or high");
         }
+        ChatSampling sampling;
+        if (body.contains("sampling")) {
+            try {
+                sampling = parseChatSampling(body.at("sampling"));
+            } catch (const std::invalid_argument& e) {
+                throw BadRequest(422, e.what());
+            }
+            if (sampling.enableThinking && !effort.empty()) {
+                throw BadRequest(422, "send sampling.enable_thinking or reasoning_effort, not both");
+            }
+        }
         // The window the model is loaded with for this turn; 0 = as launched.
         int ctxSize = 0;
         if (body.contains("ctx_size") && !body["ctx_size"].is_null()) {
@@ -2506,6 +2530,19 @@ private:
                 throw BadRequest(422, "max_steps must be a whole number, 1 or more");
             }
             maxSteps = m.get<int>();
+        }
+        // The eval scripted user's commands for this turn (#8851): matching
+        // shell calls go to the host despite pre-approval. Absent leaves the
+        // session's list; an empty list clears it, as the relay sends both.
+        std::optional<std::vector<std::string>> scriptedDeclines;
+        if (body.contains("scripted_declines") && !body["scripted_declines"].is_null()) {
+            const json& list = body["scripted_declines"];
+            if (!list.is_array()) throw BadRequest(422, "scripted_declines must be a list of commands");
+            scriptedDeclines = std::vector<std::string>{};
+            for (const auto& entry : list) {
+                if (!entry.is_string()) throw BadRequest(422, "scripted_declines must be a list of commands");
+                scriptedDeclines->push_back(entry.get<std::string>());
+            }
         }
 
         // The gaia -p flags: one run only, so a chat can never inherit them.
@@ -2647,6 +2684,10 @@ private:
         if (body.contains("internet_off") && body["internet_off"].is_boolean()) {
             s->internetOff->store(body["internet_off"].get<bool>());
         }
+        if (scriptedDeclines) {
+            std::lock_guard<std::mutex> lock(s->scriptedMu);
+            s->scriptedDeclines = std::move(*scriptedDeclines);
+        }
         {
             json folders = json::array();
             for (const auto& r : s->effectiveRoots()) folders.push_back(r);
@@ -2662,13 +2703,14 @@ private:
         try {
         std::vector<std::string> attachedFiles = documents;
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
-        std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
+        std::thread([this, s, run, history = std::move(history), text, model, effort, sampling, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
                      hasDocuments, attachedFiles, heldNote,
                      reasoning, hasTurns, turnsComplete, workdir, changes]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
+            const auto askedAt = std::chrono::system_clock::now();
             auto tally = std::make_shared<TurnTally>();
             json terminal;
             std::string failureLog;  // the log's wording of a failure, when it differs from the user's
@@ -2836,9 +2878,15 @@ private:
                 const auto hosted = [&] {
                     return isHostedModel(cfg.modelId, cfg.baseUrl) || !s->agent->resolveCloudProvider(cfg).empty();
                 };
-                cfg.reasoningEffort = !effort.empty() ? effort : s->launchEffort;
+                cfg.chatSampling = sampling;
                 cfg.reasoningEffortOptional = false;
-                if (cfg.reasoningEffort.empty()) applySavedEffort(cfg, hosted);
+                if (sampling.enableThinking.has_value()) {
+                    // An explicit template switch replaces the launch or saved effort, even when false.
+                    cfg.reasoningEffort.clear();
+                } else {
+                    cfg.reasoningEffort = !effort.empty() ? effort : s->launchEffort;
+                    if (cfg.reasoningEffort.empty()) applySavedEffort(cfg, hosted);
+                }
                 // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
                 cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
                 // With no window from the turn or the launch, a hosted model gets its provider's and
@@ -3067,7 +3115,7 @@ private:
                     }
                     if (!s->temporary && !terminal.value("failed", false)) {
                         try {
-                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));
+                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""), askedAt);
                         } catch (const std::exception& e) {
                             // The answer stands; only the past-chat search misses this turn.
                             std::cerr << "turn " << run->id << ": could not keep it for past-chat search: " << e.what()
@@ -3411,9 +3459,12 @@ private:
                 const size_t chunks = r.value("chunks", size_t{0});
                 totalChunks += chunks;
                 indexed.push_back({{"document", name}, {"file", d}, {"chunks", chunks}});
-                if (const auto pages = docs ? docs->damagedPages(d) : std::vector<int>(); !pages.empty()) {
-                    indexed.back()["pages_damaged"] = gaia::detail::pageRanges(pages);
-                    damaged += "\n- " + name + ": " + gaia::detail::damagedPagesText(pages);
+                const auto unread = docs ? docs->damagedPages(d) : std::vector<int>();
+                const auto partly = docs ? docs->partlyReadPages(d) : std::vector<int>();
+                if (!unread.empty()) indexed.back()["pages_damaged"] = gaia::detail::pageRanges(unread);
+                if (!partly.empty()) indexed.back()["pages_partly_read"] = gaia::detail::pageRanges(partly);
+                if (!unread.empty() || !partly.empty()) {
+                    damaged += "\n- " + name + ": " + gaia::detail::damagedPagesText(unread, partly);
                 }
                 continue;
             }
