@@ -19,6 +19,7 @@ import queue
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -282,6 +283,44 @@ def embedded_lemonade_log_path(base_url: Optional[str] = None) -> Optional[Path]
         return None
     state_path = _selected_embedded_state_path()
     return state_path.with_name("lemond.log") if state_path is not None else None
+
+
+def _server_log_size(base_url: str) -> Optional[int]:
+    """Bytes before this load, or None if we can't identify the new lines."""
+    try:
+        path = embedded_lemonade_log_path(base_url)
+        if path is None:
+            return None
+        # is_file() can hide an access error. Only a missing file is a new log.
+        try:
+            info = path.stat()
+        except FileNotFoundError as exc:
+            log.debug("No Lemonade log yet at load start: %s", exc)
+            return 0
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+    except OSError as exc:
+        log.warning("Could not check the Lemonade log before loading: %s", exc)
+        return None
+
+
+def _server_log_since(base_url: str, start: Optional[int]) -> str:
+    """What GAIA's own server logged after byte *start* (its last 256 KB)."""
+    if start is None:
+        return ""
+    try:
+        path = embedded_lemonade_log_path(base_url)
+        if path is None or not stat.S_ISREG(path.stat().st_mode):
+            return ""
+        with path.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            if size < start:  # rotated since
+                start = 0
+            length = min(size - start, 256 * 1024)
+            f.seek(size - length)
+            return f.read(length).decode("utf-8", errors="replace")
+    except OSError as exc:
+        log.warning("Could not read the Lemonade log after loading failed: %s", exc)
+        return ""
 
 
 def lemonade_log_hint(base_url: Optional[str] = None) -> str:
@@ -8254,7 +8293,45 @@ class LemonadeClient:
         if backend is None:
             llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
             backend = llamacpp.get("default_backend")
-        return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
+        if backend != "vulkan" or gpu_count(info.get("devices") or {}) != 1:
+            return False
+        blocked = self._gpu_access_problem()
+        if blocked:
+            self.log.warning(f"Chat models will run on the CPU, slowly. {blocked}")
+            return False
+        return True
+
+    def _gpu_access_problem(self) -> Optional[str]:
+        """Why this account can't open the GPU GAIA's own server here would use."""
+        from gaia.llm import gpu_linux
+
+        if self.is_users_server() or not _is_local_url(self.base_url):
+            return None
+        return gpu_linux.access_problem()
+
+    def _unusable_gpu_hint(
+        self, request_data: Dict[str, Any], error: Exception, log_start: Optional[int]
+    ) -> str:
+        """Says llama.cpp had no usable GPU for a failed load, or "" when it did.
+
+        Lemonade reports only "llama-server failed to start"; what llama-server
+        said is in the log GAIA's own server wrote after *log_start*.
+        """
+        if (request_data.get("llamacpp_backend") or "vulkan") != "vulkan":
+            return ""
+        blocked = self._gpu_access_problem()
+        if blocked:
+            return f" {blocked}"
+        if GPU_TOKEN_EMBD_ARGS not in (request_data.get("llamacpp_args") or ""):
+            return ""
+        said = f"{error}\n{_server_log_since(self.base_url, log_start)}"
+        if "unknown buffer type" not in said.lower():
+            return ""
+        return (
+            " llama.cpp found no GPU it can use, though Lemonade lists one. Install "
+            "or update the GPU's Vulkan driver (on Linux, mesa-vulkan-drivers on "
+            "Ubuntu and Fedora, vulkan-radeon on Arch), then restart the PC."
+        )
 
     def _post_embedder_load(
         self,
@@ -12351,6 +12428,7 @@ class LemonadeClient:
         noted = call_ledger.begin(
             "load", url=url, request=dict(request_data), timeout_s=timeout
         )
+        log_start = _server_log_size(self.base_url)
         try:
             if managed_embedder and request_data.get("llamacpp_backend") != "cpu":
                 response = self._post_embedder_load(
@@ -12493,6 +12571,12 @@ class LemonadeClient:
                         f"Failed to load {model_name}: {original_error}. "
                         f"{_embedder_on_cpu_remedy(model_name)}"
                     ) from e
+                gpu_hint = (
+                    self._unusable_gpu_hint(request_data, e, log_start)
+                    if self._is_cli_arg_load_error(e)
+                    or self._is_transient_load_error(e)
+                    else ""
+                )
                 if not isinstance(e, LemonadeAuthError) and self._is_cli_arg_load_error(
                     e
                 ):
@@ -12503,7 +12587,7 @@ class LemonadeClient:
                     message = (
                         f"Failed to load {model_name}: {original_error}."
                         f"{_load_args_hint(llamacpp_args, users_args)}"
-                        f"{_chosen_backend_hint(chosen_backend)}"
+                        f"{gpu_hint or _chosen_backend_hint(chosen_backend)}"
                         f"{engine_hint}"
                     )
                     _remember_crashed_load(
@@ -12516,12 +12600,14 @@ class LemonadeClient:
                     engine_hint = _untested_engine_hint(
                         recipe or self._known_recipe(model_name), model_name
                     )
-                    message = (
-                        f"Failed to load {model_name}: {original_error}. "
-                        f"{backend_crash_remedy(model_name)}"
+                    advice = gpu_hint or (
+                        f" {backend_crash_remedy(model_name)}"
                         f"{_load_args_hint(llamacpp_args, users_args)}"
                         f"{_chosen_backend_hint(chosen_backend)}"
-                        f"{engine_hint}"
+                    )
+                    message = (
+                        f"Failed to load {model_name}: {original_error}."
+                        f"{advice}{engine_hint}"
                     )
                     # Re-keyed: an embedder's CPU fallback changes the backend.
                     _remember_crashed_load(

@@ -478,7 +478,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › The app itself › Guided setup",
-        "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works.\n\nFirst-time setup",
+        "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works. Models can go in a folder on another drive, or you can reuse ones already on this PC.\n\nFirst-time setup · Choose the models folder",
     ),
     (
         "agent_ui",
@@ -1157,8 +1157,13 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Models, control and privacy › Watch your PC's resources › How to show CPU temperature or change its unit",
+        "If the resource strip is hidden, open **Settings › General** and turn on\n**Show resource usage in chats**. If **Temp** is missing, open **Choose stats**\nand select **Temp**. Under **Temperature**, choose **°C** for Celsius or **°F**\nfor Fahrenheit. A Mac shows a heat level instead of degrees. If GAIA can't\nfind a supported sensor, selecting **Temp** won't add a reading.\n\nIf **Show a stat when it becomes active** is on, **Temp** appears as soon\nas the PC reports slowing down to cool off. It also appears after two CPU\nreadings in a row at 20% usage or higher if the processor reports its own\ntemperature or a board sensor reports degrees without a slowdown signal.\nIf you hid **Temp**, turn it back on in **Choose stats**.",
+    ),
+    (
+        "agent_ui",
         "Models, control and privacy › Watch your PC's resources › Power and temperature, by operating system",
-        "**Power** and **Temp** appear only where the PC reports a real reading; nothing\nis estimated. **Temp** turns red and says **slowing** when the PC is slowing\ndown to cool off, which often explains a slow answer. Temperatures are in °C;\nswitch to °F where you choose stats.\n\n| | Windows | Linux | macOS |\n|---|---|---|---|\n| **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |\n| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n| **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |\n\nNone of these need admin rights. A tile GAIA can't read without them doesn't\nappear: on Linux that includes Intel GPUs, whose load only programs with admin\nrights can read, and NVIDIA GPUs on the open-source nouveau driver. A GPU that\nhas gone to sleep to save power shows as idle and isn't woken to be read.",
+        "**Power** and **Temp** appear only where the PC reports a real reading; nothing\nis estimated. **Temp** turns red and says **slowing** when the PC is slowing\ndown to cool off, which often explains a slow answer.\n\n| | Windows | Linux | macOS |\n|---|---|---|---|\n| **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |\n| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor, or a board sensor if that's all the system provides | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n| **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |\n\nNone of these need admin rights. A tile GAIA can't read without them doesn't\nappear: on Linux that includes Intel GPUs, whose load only programs with admin\nrights can read, and NVIDIA GPUs on the open-source nouveau driver. A GPU that\nhas gone to sleep to save power shows as idle and isn't woken to be read.",
     ),
     (
         "agent_ui",
@@ -1168,7 +1173,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Watch your PC's resources › When the strip appears › When the strip appears, in full",
-        "The strip is off on a new install. The first time a model on this PC answers,\nit opens once, holding only what that answer used. Close it and it doesn't open\nby itself again. The pulse button in the chat's header, or **Settings ›\nGeneral › Show resource usage in chats**, turns on the full strip. GAIA\nremembers the choice. While the strip is off or the window is hidden, GAIA\ndoesn't measure (it stops about 15 seconds after the strip closes).\n\nOnce the strip is on, a stat appears the first time it has activity, such as a\nGPU that gets busy or a first answer from a cloud model, and then stays. Point\nat a tile and press its **✕** to hide it until GAIA restarts; **Undo** brings it\nback and **Keep it hidden** turns it off for good. The sliders button at the\nstrip's end, or **Settings › General › Choose stats**, lists every stat, turns\neach on or off, sets the temperature unit, and turns off **Show a stat when it\nbecomes active**.",
+        "The strip is off on a new install. The first time a model on this PC answers,\nit opens once, holding only what that answer used. Close it and it doesn't open\nby itself again. The pulse button in the chat's header, or **Settings ›\nGeneral › Show resource usage in chats**, turns on the full strip. GAIA\nremembers the choice. While the strip is off or the window is hidden, GAIA\ndoesn't measure (it stops about 15 seconds after the strip closes).\n\nOnce the strip is on, a stat appears the first time it has activity, such as a\nGPU that gets busy or a first answer from a cloud model, and then stays.\n\nPoint at a tile and press its **✕** to hide it until GAIA restarts. **Undo** brings it\nback and **Keep it hidden** turns it off for good. The sliders button at the\nstrip's end, or **Settings › General › Choose stats**, lists every stat, turns\neach on or off, sets the temperature unit, and turns off **Show a stat when it\nbecomes active**.",
     ),
     (
         "agent_ui",
@@ -1643,22 +1648,22 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Uninstall",
-        "On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. Uninstalling covers every platform and what is kept.",
+        "If you want to free space, remove individual models **before** uninstalling.\nOpen **Settings → Models → Model provider → Manage downloads and disk space**.\nOther apps may use the same files. Removing the app or deleting `~/.gaia`\ncan leave models in the shared Hugging Face cache or a separate folder you\nchose in setup or Settings.\n\nTo remove GAIA data such as chats and settings, back up what you want to keep\nand close the app. Check what will be removed before confirming. The\ncleanup guide explains\nwhich files each option removes. For a desktop installer, follow the\nsteps for your platform. For npm, use the\npreview in the npm tab. If you installed the GAIA terminal, its preview\nlists the affected files without changing them.\n\n```bash\ngaia uninstall --purge --dry-run\n```\n\nOn Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. Uninstalling covers every platform and what is kept.",
     ),
     (
         "agent_ui",
         "The desktop app › Uninstall › Ubuntu, npm and Python CLI uninstall commands",
-        "On Ubuntu, `sudo apt remove gaia-desktop`.",
+        "Removing the Ubuntu package leaves your personal data in place.\n\n```bash\nsudo apt remove gaia-desktop\n```",
     ),
     (
         "agent_ui",
         "The desktop app › Uninstall › Ubuntu, npm and Python CLI uninstall commands › npm",
-        '```bash\nnpm uninstall -g @amd-gaia/agent-ui\n```\n\nTo also remove all GAIA data (sessions, config, downloaded models):\n\n```bash\n# macOS / Linux\nrm -rf ~/.gaia\n\n# Windows (PowerShell)\nRemove-Item -Recurse -Force "$env:USERPROFILE\\.gaia"\n```',
+        'After the first full launch of `gaia-ui`, use the installed copy to preview\ncleanup even if your terminal cannot find `gaia`.\n\n```powershell Windows (PowerShell)\n& "$HOME\\.gaia\\venv\\Scripts\\gaia.exe" uninstall --purge --dry-run\n```\n\n```bash macOS and Linux\n~/.gaia/venv/bin/gaia uninstall --purge --dry-run\n```\n\nRemoving just the npm package keeps your chats, settings and models.\n\n```bash\nnpm uninstall -g @amd-gaia/agent-ui\n```',
     ),
     (
         "agent_ui",
         "The desktop app › Uninstall › Ubuntu, npm and Python CLI uninstall commands › Python CLI",
-        '```bash\nuv pip uninstall amd-gaia\n```\n\nTo also remove all GAIA data:\n\n```bash\n# macOS / Linux\nrm -rf ~/.gaia\n\n# Windows (PowerShell)\nRemove-Item -Recurse -Force "$env:USERPROFILE\\.gaia"\n```',
+        "Uninstalling the Python package also keeps your personal data.\n\n```bash\nuv pip uninstall amd-gaia\n```",
     ),
     (
         "agent_ui",
@@ -1698,7 +1703,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Model provider",
-        "Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See Choose a model.\n\nBefore a model download that would leave less than 10 GB on the drive, GAIA shows how much space to free. Choose **Cancel** to keep the space or **Download anyway** to continue. When you choose **Resume all**, GAIA asks separately about each model that would leave too little space. If you close Settings, choose **Review download** to return to the waiting model.\n\nAt the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See Choose where GAIA runs and Switching models.",
+        "Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See Choose a model.\n\nBefore a model download that would leave less than 10 GB on the drive, GAIA shows how much space to free. Choose **Cancel** to keep the space or **Download anyway** to continue. When you choose **Resume all**, GAIA asks separately about each model that would leave too little space. If you close Settings, choose **Review download** to return to the waiting model.\n\nTo keep models on another drive, or reuse ones already on this PC, open **Manage downloads and disk space** and choose the folder there. See Use models already on this PC.\n\nAt the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See Choose where GAIA runs and Switching models.",
     ),
     (
         "agent_ui",

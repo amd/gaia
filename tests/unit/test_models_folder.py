@@ -4,6 +4,7 @@
 it, and keeping the choice across restarts."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -74,10 +75,98 @@ def test_an_unusable_folder_says_why(tmp_path, make, said):
         resolve_models_folder(str(make(tmp_path)))
 
 
-def test_a_folder_without_models_is_used_as_it_is(tmp_path):
+def test_the_cache_folder_above_huggingface_steps_into_it(tmp_path):
+    hub = _hub(tmp_path / ".cache" / "huggingface" / "hub")
+    _write(tmp_path / ".cache" / "other-app.db")
+    assert resolve_models_folder(str(tmp_path / ".cache")) == hub.resolve()
+
+
+def test_models_from_modelscope_count(tmp_path):
+    (tmp_path / "modelscope--models--Qwen--Qwen3-0.6B-GGUF").mkdir()
+    _write(tmp_path / "notes.txt")
     assert resolve_models_folder(str(tmp_path)) == tmp_path.resolve()
-    _write(tmp_path / "holiday.txt")
+
+
+def test_an_empty_folder_is_used_as_it_is(tmp_path):
     assert resolve_models_folder(str(tmp_path)) == tmp_path.resolve()
+
+
+@pytest.mark.parametrize(
+    "files, folders",
+    [
+        ([".DS_Store", "desktop.ini", "Thumbs.db"], []),
+        ([], ["System Volume Information", "$RECYCLE.BIN"]),
+        ([], ["lost+found"]),
+        ([".DS_Store"], [".Trashes", ".Spotlight-V100", ".fseventsd"]),
+        (["._.Trashes", "._.DS_Store"], [".Trashes"]),
+        ([], [".Trash-1000", "lost+found"]),
+        (["CACHEDIR.TAG", "version.txt"], [".locks"]),
+    ],
+)
+def test_a_new_drive_or_an_emptied_models_folder_counts_as_empty(
+    tmp_path, files, folders
+):
+    for name in files:
+        _write(tmp_path / name)
+    for name in folders:
+        (tmp_path / name).mkdir()
+    assert resolve_models_folder(str(tmp_path)) == tmp_path.resolve()
+
+
+@pytest.mark.parametrize("name", ["holiday.txt", ".hidden", "Projects"])
+def test_a_folder_with_other_files_is_refused(tmp_path, own_server, sent, name):
+    folder = tmp_path / "Documents"
+    (folder / name).mkdir(parents=True)
+    with pytest.raises(ModelsFolderError, match="Choose an empty folder") as refused:
+        use_models_folder(str(folder))
+    assert name in str(refused.value)
+    assert sent == []
+    assert GaiaConfig.load().lemonade_models_dir is None
+
+
+def test_a_folder_that_cant_be_opened_says_so(tmp_path, monkeypatch):
+    def refuse(self):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+    with pytest.raises(ModelsFolderError, match="can't open"):
+        resolve_models_folder(str(tmp_path))
+
+
+@pytest.fixture
+def locked(tmp_path):
+    """A folder GAIA can't look into, with a folder inside."""
+    folder = tmp_path / "locked"
+    (folder / "models").mkdir(parents=True)
+    folder.chmod(0)
+    if os.access(folder, os.X_OK):
+        folder.chmod(0o700)
+        pytest.skip("this system or user can open every folder")
+    yield folder
+    folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("name", ["aaa", "models--a--locked"])
+def test_models_are_found_beside_a_link_gaia_cant_follow(tmp_path, locked, name):
+    hub = _hub(tmp_path / "hub")
+    (hub / name).symlink_to(locked / "models")
+    assert resolve_models_folder(str(hub)) == hub.resolve()
+
+
+def test_a_folder_inside_a_locked_one_says_it_cant_be_opened(locked):
+    with pytest.raises(ModelsFolderError, match="can't open"):
+        resolve_models_folder(str(locked / "models"))
+
+
+def test_a_chosen_folder_can_be_chosen_again(tmp_path, own_server, sent, monkeypatch):
+    _free(monkeypatch, 500.0)
+    drive = tmp_path / "models"
+    drive.mkdir()
+    use_models_folder(str(drive))
+    (drive / ".locks").mkdir()
+    use_models_folder(None)
+    assert use_models_folder(str(drive)) == drive.resolve()
+    assert GaiaConfig.load().lemonade_models_dir == str(drive.resolve())
 
 
 def _write(path):

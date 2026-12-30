@@ -3359,7 +3359,7 @@ const messages: Messages = {
     'setup.offer.checkAgain': 'Revisar otra vez',
     'setup.offer.otherServer': "Usar un servidor de modelos en otra PC",
     'setup.modelsFolder.title': "Usar modelos que ya están en esta PC o guardarlos en otra unidad",
-    'setup.modelsFolder.note': "Elige la carpeta donde GAIA guarda sus modelos, por ejemplo una vacía en una unidad con más espacio. Si otro Lemonade en esta PC ya descargó modelos, elige su carpeta: GAIA usa esos modelos en lugar de descargarlos de nuevo.",
+    'setup.modelsFolder.note': "Elige la carpeta donde GAIA guarda sus modelos: una vacía, por ejemplo en una unidad con más espacio, o una que ya tenga modelos. Si otro Lemonade en esta PC ya descargó modelos, elige su carpeta: GAIA usa esos modelos en lugar de descargarlos de nuevo.",
     'setup.modelsFolder.stays': "Cambiar la carpeta no mueve ningún modelo. Los que ya se descargaron se quedan en la carpeta anterior, así que quizá tengas que descargar algunos de nuevo.",
     'setup.modelsFolder.example': "C:\\Users\\you\\.cache\\huggingface\\hub",
     'setup.modelsFolder.path': "Carpeta de modelos",

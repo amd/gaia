@@ -14,12 +14,25 @@ Only GAIA's own server: a Lemonade the user runs keeps its own setting.
 from __future__ import annotations
 
 import os
+import re
+import stat
 import uuid
 from pathlib import Path
 from typing import Optional
 
 #: Lemonade's own value for "the Hugging Face default".
 DEFAULT_MODELS_DIR = "auto"
+
+#: How Lemonade's model folders start, from Hugging Face and from ModelScope.
+_MODEL_PREFIXES = ("models--", "modelscope--models--")
+
+#: What the system keeps on an otherwise empty drive. macOS adds a ``._`` twin
+#: of a file on drives it can't store extra attributes on.
+_DRIVE_ENTRY = re.compile(
+    r"System Volume Information|\$RECYCLE\.BIN|lost\+found|\.Trash(?:es|-\d+)?"
+    r"|\.Spotlight-V100|\.fseventsd|\.TemporaryItems|\.DocumentRevisions-V100|\._.+",
+    re.IGNORECASE,
+)
 
 
 class ModelsFolderError(Exception):
@@ -28,18 +41,44 @@ class ModelsFolderError(Exception):
 
 def _has_models(folder: Path) -> bool:
     try:
+        # os.path.isdir: Path.is_dir() raises for a link GAIA can't follow.
         return any(
-            p.is_dir() and p.name.startswith("models--") for p in folder.iterdir()
+            p.name.startswith(_MODEL_PREFIXES) and os.path.isdir(p)
+            for p in folder.iterdir()
         )
     except OSError:
         return False
 
 
+def _cant_open(folder: Path, e: OSError) -> ModelsFolderError:
+    return ModelsFolderError(
+        f"GAIA can't open {folder} ({e.strerror or e}). Choose a folder you can "
+        "open and write to."
+    )
+
+
+def _other_file(folder: Path) -> Optional[str]:
+    """The first thing in *folder* that a models folder or empty drive wouldn't hold."""
+    from gaia.installer.uninstall_command import _HUB_FILE, _HUB_REPO
+
+    try:
+        names = sorted(p.name for p in folder.iterdir())
+    except OSError as e:
+        raise _cant_open(folder, e) from e
+    for name in names:
+        if name == ".locks" or _DRIVE_ENTRY.fullmatch(name):
+            continue
+        if not (_HUB_REPO.fullmatch(name) or _HUB_FILE.fullmatch(name)):
+            return name
+    return None
+
+
 def resolve_models_folder(raw: str) -> Path:
-    """The folder to use for *raw*: itself, or the ``hub`` folder of models in it.
+    """The folder to use for *raw*: the folder of models in it, or itself if empty.
 
     Raises:
-        ModelsFolderError: Not a full path, or not a folder.
+        ModelsFolderError: Not a full path, not a folder GAIA can open, or it
+            holds other files and no models.
     """
     text = (raw or "").strip().strip('"')
     if not text:
@@ -49,11 +88,24 @@ def resolve_models_folder(raw: str) -> Path:
         raise ModelsFolderError(
             f"{text} isn't a full path. Choose the folder, or paste its whole path."
         )
-    if not folder.is_dir():
+    try:
+        is_folder = stat.S_ISDIR(folder.stat().st_mode)
+    except PermissionError as e:
+        raise _cant_open(folder, e) from e
+    except OSError:
+        is_folder = False
+    if not is_folder:
         raise ModelsFolderError(f"{folder} isn't a folder on this PC.")
-    for candidate in (folder, folder / "hub"):
-        if candidate.is_dir() and _has_models(candidate):
+    for candidate in (folder, folder / "hub", folder / "huggingface" / "hub"):
+        if _has_models(candidate):
             return candidate.resolve()
+    other = _other_file(folder)
+    if other:
+        raise ModelsFolderError(
+            f"{folder} has other files in it, such as {other}, and no Lemonade "
+            "models. Choose an empty folder, or the folder that holds folders "
+            "named models--…."
+        )
     return folder.resolve()
 
 

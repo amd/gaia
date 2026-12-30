@@ -910,9 +910,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Guided setup",
-     "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works.\n"
+     "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works. Models can go in a folder on another drive, or you can reuse ones already on this PC.\n"
          "\n"
-         "First-time setup",
+         "First-time setup \302\267 Choose the models folder",
      "",
      ""},
     {"agent_ui",
@@ -2726,16 +2726,30 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Watch your PC's resources \342\200\272 How to show CPU temperature or change its unit",
+     "If the resource strip is hidden, open **Settings \342\200\272 General** and turn on\n"
+         "**Show resource usage in chats**. If **Temp** is missing, open **Choose stats**\n"
+         "and select **Temp**. Under **Temperature**, choose **\302\260C** for Celsius or **\302\260F**\n"
+         "for Fahrenheit. A Mac shows a heat level instead of degrees. If GAIA can't\n"
+         "find a supported sensor, selecting **Temp** won't add a reading.\n"
+         "\n"
+         "If **Show a stat when it becomes active** is on, **Temp** appears as soon\n"
+         "as the PC reports slowing down to cool off. It also appears after two CPU\n"
+         "readings in a row at 20% usage or higher if the processor reports its own\n"
+         "temperature or a board sensor reports degrees without a slowdown signal.\n"
+         "If you hid **Temp**, turn it back on in **Choose stats**.",
+     "",
+     "settings.general"},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Watch your PC's resources \342\200\272 Power and temperature, by operating system",
      "**Power** and **Temp** appear only where the PC reports a real reading; nothing\n"
          "is estimated. **Temp** turns red and says **slowing** when the PC is slowing\n"
-         "down to cool off, which often explains a slow answer. Temperatures are in \302\260C;\n"
-         "switch to \302\260F where you choose stats.\n"
+         "down to cool off, which often explains a slow answer.\n"
          "\n"
          "| | Windows | Linux | macOS |\n"
          "|---|---|---|---|\n"
          "| **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |\n"
-         "| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n"
+         "| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor, or a board sensor if that's all the system provides | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n"
          "| **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |\n"
          "\n"
          "None of these need admin rights. A tile GAIA can't read without them doesn't\n"
@@ -2759,8 +2773,9 @@ constexpr SectionEntry kSections[] = {
          "doesn't measure (it stops about 15 seconds after the strip closes).\n"
          "\n"
          "Once the strip is on, a stat appears the first time it has activity, such as a\n"
-         "GPU that gets busy or a first answer from a cloud model, and then stays. Point\n"
-         "at a tile and press its **\342\234\225** to hide it until GAIA restarts; **Undo** brings it\n"
+         "GPU that gets busy or a first answer from a cloud model, and then stays.\n"
+         "\n"
+         "Point at a tile and press its **\342\234\225** to hide it until GAIA restarts. **Undo** brings it\n"
          "back and **Keep it hidden** turns it off for good. The sliders button at the\n"
          "strip's end, or **Settings \342\200\272 General \342\200\272 Choose stats**, lists every stat, turns\n"
          "each on or off, sets the temperature unit, and turns off **Show a stat when it\n"
@@ -3969,45 +3984,62 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall",
-     "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
+     "If you want to free space, remove individual models **before** uninstalling.\n"
+         "Open **Settings \342\206\222 Models \342\206\222 Model provider \342\206\222 Manage downloads and disk space**.\n"
+         "Other apps may use the same files. Removing the app or deleting `~/.gaia`\n"
+         "can leave models in the shared Hugging Face cache or a separate folder you\n"
+         "chose in setup or Settings.\n"
+         "\n"
+         "To remove GAIA data such as chats and settings, back up what you want to keep\n"
+         "and close the app. Check what will be removed before confirming. The\n"
+         "cleanup guide explains\n"
+         "which files each option removes. For a desktop installer, follow the\n"
+         "steps for your platform. For npm, use the\n"
+         "preview in the npm tab. If you installed the GAIA terminal, its preview\n"
+         "lists the affected files without changing them.\n"
+         "\n"
+         "```bash\n"
+         "gaia uninstall --purge --dry-run\n"
+         "```\n"
+         "\n"
+         "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands",
-     "On Ubuntu, `sudo apt remove gaia-desktop`.",
+     "Removing the Ubuntu package leaves your personal data in place.\n"
+         "\n"
+         "```bash\n"
+         "sudo apt remove gaia-desktop\n"
+         "```",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 npm",
-     "```bash\n"
-         "npm uninstall -g @amd-gaia/agent-ui\n"
+     "After the first full launch of `gaia-ui`, use the installed copy to preview\n"
+         "cleanup even if your terminal cannot find `gaia`.\n"
+         "\n"
+         "```powershell Windows (PowerShell)\n"
+         "& \"$HOME\\.gaia\\venv\\Scripts\\gaia.exe\" uninstall --purge --dry-run\n"
          "```\n"
          "\n"
-         "To also remove all GAIA data (sessions, config, downloaded models):\n"
+         "```bash macOS and Linux\n"
+         "~/.gaia/venv/bin/gaia uninstall --purge --dry-run\n"
+         "```\n"
+         "\n"
+         "Removing just the npm package keeps your chats, settings and models.\n"
          "\n"
          "```bash\n"
-         "# macOS / Linux\n"
-         "rm -rf ~/.gaia\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Remove-Item -Recurse -Force \"$env:USERPROFILE\\.gaia\"\n"
+         "npm uninstall -g @amd-gaia/agent-ui\n"
          "```",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 Python CLI",
-     "```bash\n"
-         "uv pip uninstall amd-gaia\n"
-         "```\n"
-         "\n"
-         "To also remove all GAIA data:\n"
+     "Uninstalling the Python package also keeps your personal data.\n"
          "\n"
          "```bash\n"
-         "# macOS / Linux\n"
-         "rm -rf ~/.gaia\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Remove-Item -Recurse -Force \"$env:USERPROFILE\\.gaia\"\n"
+         "uv pip uninstall amd-gaia\n"
          "```",
      "",
      ""},
@@ -4105,6 +4137,8 @@ constexpr SectionEntry kSections[] = {
      "Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See Choose a model.\n"
          "\n"
          "Before a model download that would leave less than 10 GB on the drive, GAIA shows how much space to free. Choose **Cancel** to keep the space or **Download anyway** to continue. When you choose **Resume all**, GAIA asks separately about each model that would leave too little space. If you close Settings, choose **Review download** to return to the waiting model.\n"
+         "\n"
+         "To keep models on another drive, or reuse ones already on this PC, open **Manage downloads and disk space** and choose the folder there. See Use models already on this PC.\n"
          "\n"
          "At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See Choose where GAIA runs and Switching models.",
      "settings.model",

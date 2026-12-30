@@ -3407,7 +3407,7 @@ export const enMessages = {
     'setup.offer.checkAgain': 'Check again',
     'setup.offer.otherServer': "Use a model server on another PC",
     'setup.modelsFolder.title': "Use models already on this PC, or keep them on another drive",
-    'setup.modelsFolder.note': "Choose the folder GAIA keeps its models in, such as an empty one on a drive with more room. If another Lemonade on this PC already downloaded models, choose its folder: GAIA uses those models instead of downloading them again.",
+    'setup.modelsFolder.note': "Choose the folder GAIA keeps its models in: an empty one, such as on a drive with more room, or one that already has models. If another Lemonade on this PC already downloaded models, choose its folder: GAIA uses those models instead of downloading them again.",
     'setup.modelsFolder.stays': "Changing the folder doesn't move any models. The ones already downloaded stay in the old folder, so you may need to download some again.",
     'setup.modelsFolder.example': "C:\\Users\\you\\.cache\\huggingface\\hub",
     'setup.modelsFolder.path': "Models folder",

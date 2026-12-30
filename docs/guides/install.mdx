@@ -147,8 +147,10 @@ The app then opens on its setup screen, which asks where chat should run:
   large downloads. The pick follows the memory that is **free right now**, not
   just the memory the PC has, and it leaves room for your other apps:
   Qwen3.5-2B-GGUF (~2 GB) on a PC with 16 GB of RAM or less; Gemma-4-E4B-it-GGUF
-  (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) on a
-  64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. Where Lemonade runs AMD's Loom
+  (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) when a PC has
+  64 GB or more of memory and its integrated GPU can use about 42 GB for models, or when there is
+  a 48 GB discrete GPU, where enough memory is free. The choice depends on usable GPU memory,
+  not the chip name. Where Lemonade runs AMD's Loom
   runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose
   Qwen4-35B-A3B-Loom, the same model compiled for Loom and writing about 1.6 times as fast. It
   is tagged **Experimental** because it may crash mid-chat, so setup never picks it for you.
@@ -175,15 +177,18 @@ open **Use models already on this PC, or keep them on another drive** and choose
 - **An empty folder**, for example on a drive with more room. New models are
   downloaded there.
 - **The folder another Lemonade on this PC keeps its models in** (usually
-  `.cache\huggingface\hub` in your home folder; choosing the `huggingface` folder
-  above it works too). Models already there count as downloaded, so setup skips
+  `.cache\huggingface\hub` in your home folder; choosing the `huggingface` or
+  `.cache` folder above it works too). Models already there count as downloaded, so setup skips
   them, and new downloads go there too.
 
 GAIA's own Lemonade switches to the folder at once and keeps it across restarts;
 **Go back to the usual folder** undoes it. Changing the folder doesn't move any
 models: the ones already downloaded stay in the old folder. GAIA refuses a folder
-it can't save files in, and one without models on a drive with less than 10 GB
-free. You can't change the folder while setup or a model download is running.
+it can't save files in, one that holds other files and no models, and one without
+models on a drive with less than 10 GB free. The root of an empty drive counts as
+empty. You can't change the folder while setup is running or a model you chose in
+setup or Settings is downloading. The voice model, which downloads the first time
+GAIA reads aloud, doesn't block the change, so let it finish first.
 
 This applies to GAIA's own Lemonade only: a Lemonade you run keeps its own
 `models_dir`. The folder you choose here wins over the `HF_HUB_CACHE` and
@@ -464,7 +469,15 @@ To also remove your data, run this as your own user before you remove the packag
 ```
 
 ### Linux (AppImage)
-Delete the `.AppImage` file. Its app-grid entry hides itself once the file is gone; to remove it too, delete `~/.local/share/applications/gaia-desktop.desktop` and `~/.local/share/icons/hicolor/256x256/apps/gaia-desktop.png`. To also remove your data, delete `~/.gaia/`.
+If you want to remove your data too, close the app and use the copy of GAIA
+created on first launch. Look in `~/.gaia/app-core/` for the folder matching your
+version. Run `~/.gaia/app-core/<version>/gaia uninstall --purge --dry-run` with
+that folder name in place of `<version>`. Review the list and follow the cleanup
+instructions below before removing the app.
+
+Delete the `.AppImage` file. Its app-grid entry hides itself once the file is
+gone. To remove the entry too, delete `~/.local/share/applications/gaia-desktop.desktop`
+and `~/.local/share/icons/hicolor/256x256/apps/gaia-desktop.png`.
 
 ### Tiered cleanup with `gaia uninstall`
 
@@ -483,14 +496,22 @@ model and confirm. Check whether other apps also use that download.
 
 `--purge-models` covers only the old Lemonade cache. Recent versions store
 downloads in a shared Hugging Face folder or the folder chosen in setup or Settings.
-If GAIA says the old cache has no downloads and lists shared folders, omit
-both model cleanup options to keep those downloads. The separate
-`--purge-hf-cache` option removes the whole Hugging Face hub cache, including
-downloads used by other apps.
+The separate `--purge-hf-cache` option removes the entire Hugging Face hub
+cache, including datasets, Spaces and models used by other apps. Neither
+option selects a separate folder just because you chose it in setup or Settings.
+If `HF_HUB_CACHE` or `HF_HOME` points at a folder that holds anything besides a
+Hugging Face cache, GAIA names the variable and stops before removing anything.
+
+If the selected caches have no downloads but GAIA finds models elsewhere,
+it lists the folder and stops before removing anything. You can remove
+individual models first or omit both model cleanup options to keep the
+downloads. Leftover lock files alone do not count as downloads.
 
 Preview with `gaia uninstall --purge --dry-run`. If a shared folder overlaps
 data marked for removal, move the downloads you want to keep before trying
-again. GAIA also stops if it cannot read your model folder setting.
+again. GAIA also stops if it cannot read your model folder setting. Check the
+permissions on the file or folder it names. For a damaged settings file,
+`gaia repair settings` sets it aside and starts with default settings.
 
 ## Where things live
 

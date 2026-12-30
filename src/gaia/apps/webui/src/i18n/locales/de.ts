@@ -5804,7 +5804,7 @@ const messages: Messages = {
 
     // Setup: use models already on this PC
     'setup.modelsFolder.title': 'Vorhandene Modelle auf diesem PC nutzen oder auf einem anderen Laufwerk speichern',
-    'setup.modelsFolder.note': 'Wähle den Ordner, in dem GAIA seine Modelle speichert, zum Beispiel einen leeren auf einem Laufwerk mit mehr Platz. Wenn ein anderes Lemonade auf diesem PC bereits Modelle heruntergeladen hat, wähle dessen Ordner: GAIA nutzt diese Modelle, statt sie erneut herunterzuladen.',
+    'setup.modelsFolder.note': 'Wähle den Ordner, in dem GAIA seine Modelle speichert: einen leeren, zum Beispiel auf einem Laufwerk mit mehr Platz, oder einen, der bereits Modelle enthält. Wenn ein anderes Lemonade auf diesem PC bereits Modelle heruntergeladen hat, wähle dessen Ordner: GAIA nutzt diese Modelle, statt sie erneut herunterzuladen.',
     'setup.modelsFolder.stays': 'Beim Wechsel des Ordners werden keine Modelle verschoben. Bereits heruntergeladene bleiben im alten Ordner, daher musst du einige eventuell erneut herunterladen.',
     'setup.modelsFolder.example': 'C:\\Users\\you\\.cache\\huggingface\\hub',
     'setup.modelsFolder.path': 'Modellordner',

@@ -3610,15 +3610,16 @@ plan and make one set of choices.
   <Accordion title="POST /api/setup/models-folder">
     Choose the folder GAIA's own Lemonade keeps models in. Body:
     `{"path": "D:\\models"}` (an empty folder, one another Lemonade filled with
-    `models--…` folders, or the one above its `hub`), or `{"path": null}` to go
+    `models--…` folders, or one that has them in `hub` or `huggingface/hub`), or `{"path": null}` to go
     back to Lemonade's default. The running server switches at once and the folder
     is saved as `lemonade_models_dir`, which GAIA writes into its Lemonade's
     config on every start. Returns the new plan, whose `lemonade.models_folder`
     names the folder. Models in the old folder aren't moved. **422** with the
     reason when the folder isn't a full path, GAIA can't save files in it, it
-    holds no models and has less than 10 GB free, GAIA uses your own Lemonade, or
-    the server refuses. **409** while setup or a model download is running.
-    **403** from another device.
+    holds other files and no models, it holds no models and has less than 10 GB
+    free, GAIA uses your own Lemonade, or the server refuses. **409** while setup
+    is running or a model chosen in setup or Settings is downloading; a voice
+    model download doesn't count. **403** from another device.
   </Accordion>
 
   <Accordion title="GET /api/setup/needs/{job}">

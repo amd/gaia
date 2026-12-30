@@ -3295,16 +3295,14 @@ class TestHfHubCache:
 
         monkeypatch.setenv("HF_HUB_CACHE", "/x/hub-cache")
         monkeypatch.setenv("HF_HOME", "/y")
-        assert _hf_hub_cache() == "/x/hub-cache"
+        assert Path(_hf_hub_cache()) == Path("/x/hub-cache")
 
     def test_hf_home_is_honoured(self, monkeypatch):
-        import os
-
         from gaia.installer.init_command import _hf_hub_cache
 
         monkeypatch.delenv("HF_HUB_CACHE", raising=False)
         monkeypatch.setenv("HF_HOME", "/y")
-        assert _hf_hub_cache() == os.path.join("/y", "hub")
+        assert Path(_hf_hub_cache()) == Path("/y/hub")
 
 
 # Lemonade /system-info for a 128 GB Strix Halo (96 GB carve-out + shared GTT).
