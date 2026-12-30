@@ -1459,14 +1459,18 @@ std::string withoutAccents(const std::string& stem) {
 std::set<std::string> comparedStems(const std::string& text, bool keepQuotes = false) {
     std::string low = detail::lowerAscii(text);
     const auto letter = [&](size_t i) { return i < low.size() && std::isalnum(static_cast<unsigned char>(low[i])); };
-    // Keep internal apostrophes and words like 'Go' that would otherwise have no stem.
+    // Strip quotes around a whole phrase, preserving internal apostrophes and short values like 'Go'.
     for (size_t i = low.find('\''); !keepQuotes && i != std::string::npos; i = low.find('\'', i + 1)) {
         if ((i && letter(i - 1)) || !letter(i + 1)) continue;
         size_t end = i + 1;
-        while (letter(end) || (end < low.size() && low[end] == '\'' && letter(end + 1))) ++end;
-        if (end == low.size() || low[end] != '\'') continue;
-        const auto word = low.substr(i + 1, end - i - 1);
-        if (contentStems(word).empty()) continue;
+        while (end < low.size()) {
+            const char c = low[end];
+            if (!letter(end) && c != '-' && !std::isspace(static_cast<unsigned char>(c)) &&
+                !(c == '\'' && letter(end - 1) && letter(end + 1))) break;
+            ++end;
+        }
+        if (end == low.size() || low[end] != '\'' || !letter(end - 1)) continue;
+        if (contentStems(low.substr(i + 1, end - i - 1)).empty()) continue;
         low[i] = low[end] = ' ';
         i = end;
     }
@@ -1583,7 +1587,7 @@ public:
             if (own.empty() || (!ran && !says(fact, *text) &&
                                 !saysWith(fact, *text, neighbour(turn, false).get()) &&
                                 !saysWith(fact, *text, neighbour(turn, true).get()))) {
-                const auto repeated = oldForgetReply(fact, turn, *plain);
+                const auto repeated = oldForgetExchange(fact, turn, *plain);
                 if (repeated.empty()) continue;
                 own = joined(own, repeated);
             }
@@ -1611,6 +1615,7 @@ private:
     struct TurnText {
         std::vector<Stems> sentences;
         Stems all;
+        bool assistant = false;
         Stems question;  // only the final question in an assistant turn
         Stems explicitTargets;  // only subjects of a request to forget
     };
@@ -1618,7 +1623,8 @@ private:
 
     static bool completesDeletion(const Fact& fact, const Stems& subject, const Stems& value) {
         const Stems both = joined(subject, value);
-        return both.size() > subject.size() && both.size() > value.size() &&
+        // The request must identify the subject, but it may already name the value.
+        return both.size() > value.size() &&
                std::includes(both.begin(), both.end(), fact.core.begin(), fact.core.end());
     }
 
@@ -1632,6 +1638,11 @@ private:
                 found.insert(word);
             } else if (fact.quoted && fact.stems.count("'" + word + "'")) {
                 found.insert("'" + word + "'");
+            } else if (fact.quoted && fact.stems.count("'" + word)) {
+                // In a quoted phrase the two quotes belong to different stems.
+                found.insert("'" + word);
+            } else if (fact.quoted && fact.stems.count(word + "'")) {
+                found.insert(word + "'");
             } else if (fact.quoted && word.size() >= 3 && fact.stems.count("'" + word.substr(0, 3))) {
                 found.insert("'" + word.substr(0, 3));
             } else if (extra) {
@@ -1643,26 +1654,41 @@ private:
 
     // Older deletions have no chat id. Require a request about the
     // subject and a confirmation supplying its value in the same chat.
-    Stems oldForgetReply(const Fact& fact, const ConversationTurn& turn, const TurnText& text) {
-        if (!fact.origin.empty() || turn.role != "assistant") return {};
+    Stems oldForgetExchange(const Fact& fact, const ConversationTurn& turn, const TurnText& text) {
+        if (!fact.origin.empty()) return {};
         static const Stems verbs = contentStems("erased removed deleted forgotten forgot");
         static const Stems filler = contentStems("done got sure alright okay yes I've we've now been successfully "
                                                  "permanently memory saved memories");
         const auto confirms = [&](const std::string& w) { return verbs.count(w) != 0; };
-        if (!std::any_of(text.all.begin(), text.all.end(), confirms)) return {};
-        const auto request = neighbour(turn, false);
-        if (!request || request->explicitTargets.empty()) return {};
-        const auto& targets = request->explicitTargets;
+        Stems named;
+        if (text.assistant) {
+            if (std::none_of(text.all.begin(), text.all.end(), confirms)) return {};
+        } else {
+            // A request can spell a private 'blue sky' without quotes. Only match
+            // those shorter stored stems if it names the whole fact and GAIA confirms it.
+            if (!fact.quoted || text.explicitTargets.empty()) return {};
+            named = deletionTerms(fact, text.explicitTargets);
+            if (!std::includes(named.begin(), named.end(), fact.core.begin(), fact.core.end())) return {};
+        }
+        const auto beside = neighbour(turn, !text.assistant);
+        if (!beside) return {};
+        const auto& reply = text.assistant ? text : *beside;
+        const auto& targets = text.assistant ? beside->explicitTargets : text.explicitTargets;
+        if (!reply.assistant || targets.empty()) return {};
         const Stems subject = shared(fact, targets);
         if (subject.empty()) return {};
-        for (const auto& sentence : text.sentences) {
+        // "Erased it from memory" doesn't echo a value just because the request mentions "memory".
+        const auto namesValue = [&](const std::string& w) {
+            return !subject.count(w) || (!confirms(w) && !filler.count(w));
+        };
+        for (const auto& sentence : reply.sentences) {
             if (!std::any_of(sentence.begin(), sentence.end(), confirms)) continue;
             Stems extra;
             const Stems value = deletionTerms(fact, sentence, &extra);
-            if (value.empty() || !completesDeletion(fact, subject, value)) continue;
+            if (std::none_of(value.begin(), value.end(), namesValue) || !completesDeletion(fact, subject, value)) continue;
             for (const auto& w : verbs) extra.erase(w);
             for (const auto& w : filler) extra.erase(w);
-            if (extra.empty()) return value;
+            if (extra.empty()) return text.assistant ? value : named;
             // A second value needs its own forgotten fact and a distinct subject in this request.
             if (extra.size() != 1) continue;
             static const Stems directive = contentStems("please forget erase remove delete both");
@@ -1677,7 +1703,7 @@ private:
                     return subject.count(w) || second.count(w) || directive.count(w);
                 };
                 if (completesDeletion(other, second, secondValue) && std::all_of(targets.begin(), targets.end(), requested))
-                    return value;
+                    return text.assistant ? value : named;
             }
         }
         return {};
@@ -1851,8 +1877,15 @@ private:
                 const auto said = instantOf(s.columnText(5));
                 if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
                 TurnText text;
-                for (const auto& sentence : sentences(turn.content)) {
-                    if (!asks(sentence)) add(text, sentence, fact.quoted);
+                const auto parts = sentences(turn.content);
+                for (size_t i = 0; i < parts.size(); ++i) {
+                    if (asks(parts[i])) continue;
+                    // "My code is marigold. Forget it." does not teach the code again.
+                    if (i + 1 < parts.size()) {
+                        const auto next = forgetCommands(parts[i + 1]);
+                        if (std::any_of(next.begin(), next.end(), refersToPrevious)) continue;
+                    }
+                    add(text, parts[i], fact.quoted);
                 }
                 Stems given = shared(fact, text.all);
                 if (given.empty()) continue;
@@ -1884,6 +1917,28 @@ private:
         return (questionMark(sentence) && !MemoryStore::asksToStore(sentence)) || MemoryStore::asksToForget(sentence);
     }
 
+    // Match the same clauses when finding a deletion's subject and excluding it from later teaching.
+    // "Forget A and B" has two targets. "Forget A, not B" and "Forget A but keep B" have just one.
+    static std::vector<std::string> forgetCommands(const std::string& sentence) {
+        if (!MemoryStore::asksToForget(sentence)) return {};
+        static const std::regex boundary(
+            R"(;|\b(?:but|without)\b|(?:,|\band\b)\s*(?=(?:not|keep|preserve|never|do\s+not|don't)\b))", std::regex::icase);
+        std::vector<std::string> commands;
+        for (std::sregex_token_iterator it(sentence.begin(), sentence.end(), boundary, -1), end; it != end; ++it) {
+            auto command = it->str();
+            if (MemoryStore::asksToForget(command)) commands.push_back(std::move(command));
+        }
+        return commands;
+    }
+
+    static bool refersToPrevious(const std::string& command) {
+        static const std::regex previous(
+            R"(\b(?:forget|erase|delete|remove)\s+(?:it|that|this)(?:\s+from\s+(?:your\s+)?memory)?)"
+            R"((?:,?\s+(?:now|please)){0,2}(?:[.!?]|$))",
+            std::regex::icase);
+        return std::regex_search(detail::trimAllSpace(command), previous);
+    }
+
     // The turn before or after this one in its chat, null when there is none.
     Text neighbour(const ConversationTurn& turn, bool after) {
         auto& slot = beside_[after ? 1 : 0];
@@ -1900,27 +1955,18 @@ private:
     Text read(const ConversationTurn& turn) {
         if (const auto it = texts_.find(turn.id); it != texts_.end()) return it->second;
         auto text = std::make_shared<TurnText>();
+        text->assistant = turn.role == "assistant";
         const auto parts = sentences(detail::trimAllSpace(turn.content));
         for (const auto& sentence : parts) add(*text, sentence);
         if (turn.role == "user") {
             static const Stems verbs = contentStems("forget erase delete remove");
             const auto present = [&](const std::string& verb) { return text->all.count(verb) != 0; };
             if (std::any_of(verbs.begin(), verbs.end(), present)) {
-                static const std::regex previous(
-                    R"(\b(?:forget|erase|delete|remove)\s+(?:it|that|this)\b)", std::regex::icase);
-                // "Forget A and B" has two targets. "Forget A, not B"
-                // and "Forget A but keep B" have just one.
-                static const std::regex boundary(
-                    R"(;|\b(?:but|without)\b|(?:,|\band\b)\s*(?=(?:not|keep|preserve|never|do\s+not|don't)\b))", std::regex::icase);
                 for (size_t i = 0; i < parts.size(); ++i) {
-                    const auto& part = parts[i];
-                    if (!MemoryStore::asksToForget(part)) continue;
-                    for (std::sregex_token_iterator it(part.begin(), part.end(), boundary, -1), end; it != end; ++it) {
-                        const auto command = it->str();
-                        if (!MemoryStore::asksToForget(command)) continue;
+                    for (const auto& command : forgetCommands(parts[i])) {
                         auto targets = comparedStems(command);
                         // "My locker code word. Forget it." names the subject in the previous sentence.
-                        if (i && std::regex_search(command, previous) && !negatedText(parts[i - 1])) {
+                        if (i && refersToPrevious(command) && !negatedText(parts[i - 1])) {
                             targets = joined(targets, comparedStems(parts[i - 1]));
                         }
                         text->explicitTargets.insert(targets.begin(), targets.end());
@@ -1928,7 +1974,7 @@ private:
                 }
             }
         }
-        if (turn.role == "assistant" && !parts.empty() && questionMark(parts.back())) {
+        if (text->assistant && !parts.empty() && questionMark(parts.back())) {
             text->question = comparedStems(parts.back());
         }
         if (texts_.size() >= 512) texts_.clear();
