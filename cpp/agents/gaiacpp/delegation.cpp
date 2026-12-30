@@ -56,6 +56,21 @@ UsageStats helperUsage(const json& result) {
     return usage;
 }
 
+// The parent's budget still includes estimates. Only publish the
+// provider's subtotal as confirmed usage in helper records and logs.
+json helperCounts(const UsageStats& usage) {
+    const auto known = usage.reported();
+    json counts = {{"input_tokens", known.input}, {"cached_tokens", known.cached}, {"output_tokens", known.output}};
+    if (usage.estimated || usage.incomplete) {
+        if (known.input > 0) {
+            const json subtotal = counts;
+            counts["reported"] = subtotal;
+        }
+        counts["estimated"] = true;
+    }
+    return counts;
+}
+
 json refusal(const std::string& why) {
     return json{{"status", "error"}, {"error", why}, {"executed", false}};
 }
@@ -546,17 +561,16 @@ ToolInfo GaiaAgent::delegateTaskTool() {
 
 json GaiaAgent::helperStats() const {
     std::lock_guard<std::mutex> lock(helperMu_);
-    return json{{"runs", helperTotals_.runs},
-                {"ok", helperTotals_.ok},
-                {"partial", helperTotals_.partial},
-                {"failed", helperTotals_.failed},
-                {"width", helperTotals_.width},
-                {"llm_retries", helperTotals_.llmRetries},
-                {"rate_limited", helperTotals_.rateLimited},
-                {"input_tokens", helperTotals_.usage.promptTokens},
-                {"cached_tokens", helperTotals_.usage.cachedTokens},
-                {"output_tokens", helperTotals_.usage.completionTokens},
-                {"wall_s", rounded(helperTotals_.wallSeconds)}};
+    json stats = helperCounts(helperTotals_.usage);
+    stats.update({{"runs", helperTotals_.runs},
+                  {"ok", helperTotals_.ok},
+                  {"partial", helperTotals_.partial},
+                  {"failed", helperTotals_.failed},
+                  {"width", helperTotals_.width},
+                  {"llm_retries", helperTotals_.llmRetries},
+                  {"rate_limited", helperTotals_.rateLimited},
+                  {"wall_s", rounded(helperTotals_.wallSeconds)}});
+    return stats;
 }
 
 json GaiaAgent::delegateTasks(const json& args) {
@@ -943,9 +957,7 @@ json GaiaAgent::delegateTasks(const json& args) {
             fail("error", "The helper stopped on an error it did not describe.");
         }
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        rec["input_tokens"] = usages[i].promptTokens;
-        rec["cached_tokens"] = usages[i].cachedTokens;
-        rec["output_tokens"] = usages[i].completionTokens;
+        rec.update(helperCounts(usages[i]));
         rec["wall_s"] = rounded(wall);
         const std::string status = rec.value("status", "failed");
         records[i] = std::move(rec);
@@ -957,14 +969,12 @@ json GaiaAgent::delegateTasks(const json& args) {
                          {"reason", records[i].value("reason", "")},
                          {"steps", records[i].value("steps", 0)},
                          {"wall_s", records[i]["wall_s"]},
-                         {"input_tokens", usages[i].promptTokens},
-                         {"cached_tokens", usages[i].cachedTokens},
-                         {"output_tokens", usages[i].completionTokens},
                          {"llm_retries", records[i].value("llm_retries", 0)},
                          {"rate_limited", records[i].value("rate_limited", 0)},
                          {"task", utf8Clip(detail::trim(tasks[i].label()), 120)},
                          {"conclusion", utf8Clip(answers[i], 300)},
                          {"conclusion_chars", answers[i].size()}};
+            line.update(helperCounts(usages[i]));
             if (records[i].contains("evidence")) line["evidence"] = records[i]["evidence"];
             logStep(line);
             ++finished;
@@ -1062,10 +1072,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                 {"summary", summary},
                 {"width", atOnce},
                 {"width_source", width.source},
-                {"usage",
-                 {{"input_tokens", total.promptTokens},
-                  {"cached_tokens", total.cachedTokens},
-                  {"output_tokens", total.completionTokens}}}};
+                {"usage", helperCounts(total)}};
     if (!width.note.empty()) {
         out["width_note"] = width.source == "unknown" ? "Ran one helper at a time: " + width.note
                                                       : "Ran " + std::to_string(width.width) + " at once: " + width.note;

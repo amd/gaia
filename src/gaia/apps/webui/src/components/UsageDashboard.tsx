@@ -11,7 +11,7 @@ import * as api from '../services/api';
 import { readPref, useChatStore, writePref } from '../stores/chatStore';
 import { displayModelName } from '../stores/modelStore';
 import type { RateCard, UsageReport, UsageSpeedSeries, UsageTimeSplit, UsageTokens } from '../types';
-import { formatTokens, formatUsd } from '../utils/format';
+import { formatTokens, formatUsd, minimumUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import './UsageDashboard.css';
 
@@ -85,6 +85,16 @@ const PDI = '\u2069';
 
 const SERIES_TONES = ['cyan', 'green', 'blue', 'purple'] as const;
 
+/** Rounding 1999 up to 2K would overstate a confirmed minimum. */
+function tokenCount(t: Translate, value: number, missing: number): string {
+    if (!missing) return formatTokens(value);
+    return value ? `≥ ${value.toLocaleString(dateLocale(t))}` : '–';
+}
+
+function savingsAmount(tokens: UsageTokens, usd: number): string {
+    return tokens.uncounted || tokens.tokens_reuse_unknown ? minimumUsd(usd) : formatUsd(usd);
+}
+
 function TokensChart({ report, t }: { report: UsageReport; t: Translate }) {
     const W = 720, H = 210, L = 48, B = 24, T = 10, R = 8;
     const days = report.by_day;
@@ -111,7 +121,7 @@ function TokensChart({ report, t }: { report: UsageReport; t: Translate }) {
                 const x = L + i * slot + (slot - bar) / 2;
                 return (
                     <g key={d.date}>
-                        <title>{`${dayLabel(t, d.date)}: ${formatTokens(d.local)} · ${formatTokens(d.cloud)}`}</title>
+                        <title>{`${dayLabel(t, d.date)}: ${tokenCount(t, d.local, days[i].local.uncounted)} · ${tokenCount(t, d.cloud, days[i].cloud.uncounted)}`}</title>
                         {d.local > 0 && <rect className="usage-bar-local" x={x} y={y(d.local)} width={bar} height={H - B - y(d.local)} rx={1} />}
                         {d.cloud > 0 && <rect className="usage-bar-cloud" x={x} y={y(d.local + d.cloud)} width={bar} height={y(d.local) - y(d.local + d.cloud)} rx={1} />}
                     </g>
@@ -285,6 +295,7 @@ export function UsageDashboard() {
     const money = !!card || (!!totals && (totals.cloud.usd > 0 || totals.cloud.unpriced > 0));
     const localTokens = totals ? totals.local.tokens_in + totals.local.tokens_out : 0;
     const allTokens = totals ? localTokens + totals.cloud.tokens_in + totals.cloud.tokens_out : 0;
+    const missing = totals ? totals.local.uncounted + totals.cloud.uncounted : 0;
     const uncounted = totals && totals.local.uncounted > 0
         ? <p className="usage-note">{t.plural('usage.saved.uncounted', totals.local.uncounted)}</p>
         : null;
@@ -347,18 +358,18 @@ export function UsageDashboard() {
                                 <div className="usage-kpi">
                                     <span className="usage-kpi-label">{t('usage.kpi.tokens')}</span>
                                     <bdi dir="ltr" className="usage-kpi-value">
-                                        {formatTokens(totals!.local.tokens_in + totals!.local.tokens_out + totals!.cloud.tokens_in + totals!.cloud.tokens_out)}
+                                        {tokenCount(t, allTokens, missing)}
                                     </bdi>
                                     <span className="usage-kpi-sub">
                                         {t('usage.kpi.tokensSub', {
-                                            read: formatTokens(totals!.local.tokens_in + totals!.cloud.tokens_in),
-                                            written: formatTokens(totals!.local.tokens_out + totals!.cloud.tokens_out),
+                                            read: tokenCount(t, totals!.local.tokens_in + totals!.cloud.tokens_in, missing),
+                                            written: tokenCount(t, totals!.local.tokens_out + totals!.cloud.tokens_out, missing),
                                         })}
                                     </span>
                                 </div>
                                 {money && <div className="usage-kpi">
                                     <span className="usage-kpi-label">{t('usage.kpi.cloud')}</span>
-                                    <bdi dir="ltr" className="usage-kpi-value">{`${totals!.cloud.unpriced > 0 ? '≥ ' : ''}${formatUsd(totals!.cloud.usd)}`}</bdi>
+                                    <bdi dir="ltr" className="usage-kpi-value">{totals!.cloud.unpriced > 0 ? minimumUsd(totals!.cloud.usd) : formatUsd(totals!.cloud.usd)}</bdi>
                                     <span className="usage-kpi-sub">
                                         {t.plural('usage.kpi.cloudSub', totals!.cloud.answers)}
                                         {totals!.cloud.unpriced > 0 && ` · ${t.plural('usage.kpi.cloudUnpriced', totals!.cloud.unpriced)}`}
@@ -367,14 +378,14 @@ export function UsageDashboard() {
                                 {saved && card ? (
                                     <div className="usage-kpi is-saved">
                                         <span className="usage-kpi-label">{t('usage.kpi.saved')}</span>
-                                        <bdi dir="ltr" className="usage-kpi-value">{`${totals!.local.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(saved.usd)}`}</bdi>
+                                        <bdi dir="ltr" className="usage-kpi-value">{savingsAmount(totals!.local, saved.usd)}</bdi>
                                         <span className="usage-kpi-sub">{t('usage.kpi.savedSub', { model: card.model })}</span>
                                     </div>
                                 ) : (
                                     <div className="usage-kpi">
                                         <span className="usage-kpi-label">{t('usage.kpi.localTokens')}</span>
-                                        <bdi dir="ltr" className="usage-kpi-value">{formatTokens(localTokens)}</bdi>
-                                        <span className="usage-kpi-sub">{t('usage.kpi.localTokensSub', { pct: allTokens ? Math.round((localTokens / allTokens) * 100) : 0 })}</span>
+                                        <bdi dir="ltr" className="usage-kpi-value">{tokenCount(t, localTokens, totals!.local.uncounted)}</bdi>
+                                        {!missing && <span className="usage-kpi-sub">{t('usage.kpi.localTokensSub', { pct: allTokens ? Math.round((localTokens / allTokens) * 100) : 0 })}</span>}
                                     </div>
                                 )}
                             </div>
@@ -436,7 +447,7 @@ export function UsageDashboard() {
                                             ))}
                                             <div className="usage-math-total">
                                                 <dt>{t('usage.saved.total')}</dt>
-                                                <dd><bdi dir="ltr">{formatUsd(saved.usd)}</bdi></dd>
+                                                <dd><bdi dir="ltr">{savingsAmount(totals!.local, saved.usd)}</bdi></dd>
                                             </div>
                                         </dl>
                                     {totals!.local.tokens_reuse_unknown > 0 && <p className="usage-note">{t('usage.saved.reuseUnknown')}</p>}
@@ -464,16 +475,16 @@ export function UsageDashboard() {
                                                 <td><bdi>{modelLabel(m.model)}</bdi></td>
                                                 <td>{t(m.local ? 'usage.table.thisPc' : 'usage.table.cloud')}</td>
                                                 <td className="num"><bdi dir="ltr">{m.answers}</bdi></td>
-                                                <td className="num"><bdi dir="ltr">{formatTokens(m.tokens_in)}</bdi></td>
-                                                <td className="num"><bdi dir="ltr">{formatTokens(m.tokens_out)}</bdi></td>
+                                                <td className="num"><bdi dir="ltr">{tokenCount(t, m.tokens_in, m.uncounted)}</bdi></td>
+                                                <td className="num"><bdi dir="ltr">{tokenCount(t, m.tokens_out, m.uncounted)}</bdi></td>
                                                 <td className="num"><bdi dir="ltr">{m.tokens_per_second != null ? t('usage.rate', { n: m.tokens_per_second.toFixed(1) }) : '–'}</bdi></td>
                                                 <td className="num"><bdi dir="ltr">{m.first_token_seconds != null ? `${m.first_token_seconds.toFixed(1)} s` : '–'}</bdi></td>
                                                 {money && <td className="num">
                                                     {m.local
-                                                        ? card && t('usage.table.saved', { usd: `${m.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(localSavings(m, card).usd)}` })
-                                                        : m.unpriced === m.answers
+                                                        ? card && t('usage.table.saved', { usd: savingsAmount(m, localSavings(m, card).usd) })
+                                                        : m.unpriced === m.answers && !m.usd
                                                             ? null
-                                                            : <bdi dir="ltr">{`${m.unpriced > 0 ? '≥ ' : ''}${formatUsd(m.usd ?? 0)}`}</bdi>}
+                                                            : <bdi dir="ltr">{m.unpriced > 0 ? minimumUsd(m.usd ?? 0) : formatUsd(m.usd ?? 0)}</bdi>}
                                                 </td>}
                                             </tr>
                                         ))}

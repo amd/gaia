@@ -11,6 +11,7 @@ import pytest
 
 from gaia.llm.inference_location import InferenceLocation
 from gaia.ui import spending
+from gaia.ui.usage import usage_report
 
 from .test_spending_failed_turns import (  # noqa: F401  (fixture)
     FLASH,
@@ -66,6 +67,13 @@ async def test_partial_cloud_turn_counts_toward_all_totals_and_the_limit(
     spend, month = await _meter(db, FLASH, PartialAnswer(FLASH))
     amount = spending.turn_cost(FLASH, **known) if complete_call else 0
     assert _cost_kind(db) == ("partial" if complete_call else "unreported")
+    report = usage_report(db, 7)
+    for row in (report["totals"]["cloud"], report["models"][0]):
+        assert row["uncounted"] == row["unpriced"] == 1
+        assert row["tokens_in"] == (known["input_tokens"] if complete_call else 0)
+        assert row["tokens_cached"] == (known["cached_tokens"] if complete_call else 0)
+        assert row["tokens_out"] == (known["output_tokens"] if complete_call else 0)
+        assert row["usd"] == round(amount, 6)
     assert (month["turns"], month["unreported_turns"]) == (1, 1)
     assert month["total_usd"] == round(amount, 4)
     for period in ("chat", "today"):

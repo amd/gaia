@@ -1073,6 +1073,8 @@ class TestSchemaCurrentCheck:
             ("messages", "search_text"),
             ("messages", "stopped"),
             ("documents", "error_kind"),
+            ("cloud_spend", "partial"),
+            ("usage_turns", "partial_tokens"),
         ],
     )
     def test_a_database_missing_one_column_is_upgraded_on_reopen(
