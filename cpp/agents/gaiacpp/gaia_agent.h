@@ -322,7 +322,9 @@ public:
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
-    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
+    /// `askedAt` is when the user sent `request`.
+    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer,
+                      std::chrono::system_clock::time_point askedAt);
 
     /// Session id stamped on tool_history rows written during turns; empty disables logging
     /// (e.g. for temporary one-shot runs).

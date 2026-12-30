@@ -461,10 +461,12 @@ std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
     return masked;
 }
 
-void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
+void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer,
+                             std::chrono::system_clock::time_point askedAt) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
-    memory_->storeTurn(sessionId, "user", request);
-    memory_->storeTurn(sessionId, "assistant", answer);
+    const auto endedAt = std::chrono::system_clock::now();
+    memory_->storeTurn(sessionId, "user", request, endedAt, askedAt);
+    memory_->storeTurn(sessionId, "assistant", answer, endedAt, askedAt);
 }
 
 const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
@@ -1584,7 +1586,7 @@ void GaiaAgent::registerTools() {
                 for (const auto& m : toolMaterial_) all += m + "\n";
                 return all;
             },
-            [this] { return !memoryOff() && !memoryPrivate(); });
+            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; });
     }
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));

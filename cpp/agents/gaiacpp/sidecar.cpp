@@ -2667,6 +2667,7 @@ private:
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
+            const auto askedAt = std::chrono::system_clock::now();
             auto tally = std::make_shared<TurnTally>();
             json terminal;
             std::string failureLog;  // the log's wording of a failure, when it differs from the user's
@@ -3065,7 +3066,7 @@ private:
                     }
                     if (!s->temporary && !terminal.value("failed", false)) {
                         try {
-                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));
+                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""), askedAt);
                         } catch (const std::exception& e) {
                             // The answer stands; only the past-chat search misses this turn.
                             std::cerr << "turn " << run->id << ": could not keep it for past-chat search: " << e.what()

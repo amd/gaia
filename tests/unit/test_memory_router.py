@@ -533,11 +533,17 @@ class TestConversations:
 
     def test_conversation_search(self, client, test_store):
         test_store.store_turn("sess-search", "user", "Quantum physics is interesting")
+        with test_store._conn:
+            test_store._conn.execute(
+                "UPDATE conversations SET asked_at = ? WHERE session_id = ?",
+                ("2026-03-01T00:00:00+00:00", "sess-search"),
+            )
         resp = client.get("/api/memory/conversations/search?query=quantum+physics")
         assert resp.status_code == 200
         results = resp.json()
         assert isinstance(results, list)
         assert any("quantum" in r.get("content", "").lower() for r in results)
+        assert all("asked_at" not in r for r in results)
 
     def test_conversation_search_requires_query(self, client):
         resp = client.get("/api/memory/conversations/search")
