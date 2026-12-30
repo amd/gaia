@@ -7691,15 +7691,169 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
     }
 }
 
+namespace {
+void checkOtherFiles(const char* task, const char* folder, const std::set<std::string>& expected) {
+    const std::string request = std::string(task) + " Don't change anything else in " + folder + ".";
+    const auto places = task_checks::offLimitsPaths(request);
+    ASSERT_EQ(places.size(), 1u) << request;
+    EXPECT_EQ(places[0].path, folder) << request;
+    const auto& paths = places[0].allowed;
+    EXPECT_EQ(std::set<std::string>(paths.begin(), paths.end()), expected) << request;
+}
+}  // namespace
+
+TEST(GaiaAgentTest, OtherFilesRuleDistinguishesInputHandlingFromInputData) {
+    const auto check = checkOtherFiles;
+    check("Fix the crash on empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Handle empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Validate the input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Add support for empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Add a test for empty input in src/test_a.py.",
+          "src/", {"src/test_a.py"});
+    check("Fix the bug in src/a.py and add tests for empty input in src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Fix the error on invalid JSON input in src/helper.py.",
+          "src/", {"src/helper.py"});
+    check("Trim the input in src/helper.py.",
+          "src/", {"src/helper.py"});
+    check("Handle empty input in src/sample.json and src/helper.py.",
+          "src/", {"src/helper.py"});
+    check("Fix the crash on blank input in src/helper.py and src/external.csv.",
+          "src/", {"src/helper.py"});
+    check("Add a test for empty input in src/test_a.py and src/fixture.py.",
+          "src/", {"src/test_a.py"});
+    check("Add regression tests for invalid JSON input in src/example.csv and src/test_a.py.",
+          "src/", {"src/test_a.py"});
+    check("Include tests for blank input in src/test_a.py and src/fixture.py.",
+          "src/", {"src/test_a.py"});
+    check("Update the parser to match the input in src/fixture.py and src/reference.py.",
+          "src/", {});
+    check("Fix the parser according to the input in src/fixture.py.",
+          "src/", {});
+    check("Validate the result according to the input in src/helper.py.",
+          "src/", {});
+    check("Process values derived from the input in src/helper.py.",
+          "src/", {});
+    check("Validate the supplied input in src/fixture.py.",
+          "src/", {});
+    check("Add tests for sample input in src/test_file.py.",
+          "src/", {});
+    check("Trim the input in src/helper.py. Save the revised copy as src/clean.py.",
+          "src/", {"src/clean.py"});
+    check("Fix the crash on empty input in src/helper.py. Save the revised copy as src/clean.py.",
+          "src/", {"src/clean.py"});
+    check("Validate the input in src/fixture.py without changing it.",
+          "src/", {});
+    check("Validate the input in src/fixture.py without writing to it.",
+          "src/", {});
+    check("Validate the input in src/fixture.py but don't change it.",
+          "src/", {});
+    check("Validate the input in src/fixture.py as a reference.",
+          "src/", {});
+    check("Validate the input in src/fixture.py. Preserve the original.",
+          "src/", {});
+    check("Validate the input in src/fixture.py. Do not change it.",
+          "src/", {});
+    check("Filter the input in src/a.py. Save the matching lines to src/matches.txt.",
+          "src/", {"src/matches.txt"});
+    check("Filter the input in src/a.py. Save the valid entries to src/matches.txt.",
+          "src/", {"src/matches.txt"});
+    check("Handle empty input in src/helper.py without crashing.",
+          "src/", {"src/helper.py"});
+    check("Handle empty input in src/helper.py without changing anything else.",
+          "src/", {"src/helper.py"});
+    check("Write tests for Unicode input in src/test_a.py. Keep them focused.",
+          "src/", {"src/test_a.py"});
+    check("Write tests for Unicode input in src/test_a.py. Keep them simple.",
+          "src/", {"src/test_a.py"});
+    check("Write tests for Unicode input in src/test_a.py. Create README.md.",
+          "src/", {"src/test_a.py", "README.md"});
+    check("Validate the input in src/fixture.py. Keep it unchanged.",
+          "src/", {});
+    check("Validate the input in src/fixture.py. Leave it alone.",
+          "src/", {});
+    check("Validate the input in src/fixture.py. Leave it exactly as it is.",
+          "src/", {});
+    check("Check the input in src/test_a.py.",
+          "src/", {});
+    check("Fix the crash using the input in src/test_a.py.",
+          "src/", {});
+    check("Validate tests using input in src/test_a.py.",
+          "src/", {});
+    check("Validate the result against the input in src/test_a.py.",
+          "src/", {});
+    check("Add tests for the input in src/test_a.py.",
+          "src/", {});
+    check("Write a test for the parser from the input in src/test_a.py.",
+          "src/", {});
+    check("Validate the input in src/sample.json.",
+          "src/", {});
+    check("Handle empty input in src/data.csv.",
+          "src/", {});
+    check("Write tests for empty input in src/example.py.",
+          "src/", {});
+    check("Add tests for Unicode input in src/thing.py.",
+          "src/", {});
+    check("Add a test for bad input in src/input.csv.",
+          "src/", {});
+}
+
+TEST(GaiaAgentTest, OtherFilesRuleDistinguishesACopyFromASeparateDeliverable) {
+    const auto check = checkOtherFiles;
+    check("Read src/config.py. Fix the bug. Save the updated configuration as src/config_v2.py.",
+          "src/", {"src/config_v2.py"});
+    check("Read src/docs.py. Fix the bug. Save the updated documentation as src/new.py.",
+          "src/", {"src/new.py"});
+    check("Look at src/a.py and fix the bug. Save the updated schema to schema.json.",
+          "src/", {"src/a.py", "schema.json"});
+    check("Read src/config.py. Fix the bug. Save the updated configuration to src/config_v2.py.",
+          "src/", {"src/config_v2.py"});
+    check("Read src/docs.py. Fix the bug. Save the updated documentation as src/docs_v2.py.",
+          "src/", {"src/docs_v2.py"});
+    check("Read src/server.py. Fix the bug. Save the updated configuration as src/server_v2.py.",
+          "src/", {"src/server_v2.py"});
+    check("Read src/main.py. Fix the bug. Save the updated settings to src/main_v2.py.",
+          "src/", {"src/main_v2.py"});
+    check("Read src/example.py. Fix the bug. Save the updated usage example to src/example_v2.py.",
+          "src/", {"src/example_v2.py"});
+    check("Read src/test_class.py. Fix the bug. Save the updated tests to src/test_class_v2.py.",
+          "src/", {"src/test_class_v2.py"});
+    check("Look at src/a.py and fix the bug. Save the updated translations to locale.po.",
+          "src/", {"src/a.py", "locale.po"});
+    check("Look at src/a.py and fix the bug. Save the updated snapshot to tests/snap.txt.",
+          "src/", {"src/a.py", "tests/snap.txt"});
+    check("Look at src/a.py and fix the bug. Save the updated description to meta/desc.md.",
+          "src/", {"src/a.py", "meta/desc.md"});
+    check("Look at src/a.py and fix the bug. Save the updated JSON schema to validation.json.",
+          "src/", {"src/a.py", "validation.json"});
+    check("Look at src/a.py and fix the bug. Save the updated performance numbers to bench.csv.",
+          "src/", {"src/a.py", "bench.csv"});
+    check("Look at src/a.py and fix the bug. Save the updated configuration template to app.ini.",
+          "src/", {"src/a.py", "app.ini"});
+    check("Read src/a.py. Fix the bug. Save the updated code block to src/result.txt.",
+          "src/", {"src/result.txt"});
+    check("Read src/a.py. Fix the bug. Save the updated function definition to src/result.txt.",
+          "src/", {"src/result.txt"});
+    check("Read src/a.py. Fix the bug. Save the updated source listing to src/result.txt.",
+          "src/", {"src/result.txt"});
+    check("Read src/a.py. Fix the bug. Save the updated script version to src/result.txt.",
+          "src/", {"src/result.txt"});
+    check("Look at src/a.py and fix the bug. Save the updated validation function to result.txt.",
+          "src/", {"result.txt"});
+    check("Look at src/a.py and fix the bug. Save the updated copy of the program to result.txt.",
+          "src/", {"result.txt"});
+    check("Look at src/a.py and fix the bug. Save the updated version of the script to result.txt.",
+          "src/", {"result.txt"});
+    check("Look at src/a.py and fix the bug. Save the updated application to result.txt.",
+          "src/", {"result.txt"});
+}
+
 TEST(GaiaAgentTest, ASeparateTestOrReportDoesNotMoveAnEdit) {
-    const auto check = [](const char* task, const char* folder, const std::set<std::string>& expected) {
-        const std::string request = std::string(task) + " Don't change anything else in " + folder + ".";
-        const auto places = task_checks::offLimitsPaths(request);
-        ASSERT_EQ(places.size(), 1u) << request;
-        EXPECT_EQ(places[0].path, folder) << request;
-        const auto& paths = places[0].allowed;
-        EXPECT_EQ(std::set<std::string>(paths.begin(), paths.end()), expected) << request;
-    };
+    const auto check = checkOtherFiles;
     check("Read src/a.py. Fix the bug. Save the fixed function to src/b.py.",
           "src/", {"src/b.py"});
     check("Look at src/a.py and fix the bug. Save the fixed class to src/b.py.",
