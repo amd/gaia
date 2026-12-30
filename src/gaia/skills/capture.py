@@ -562,6 +562,7 @@ def capture_skill(
         content_digest,
         ignore_bytecode_caches,
     )
+    from gaia.skills.install import require_compatible_core
 
     kind = _classify_source(source)
     failed_verification = tuple(failed_verification)
@@ -605,6 +606,7 @@ def capture_skill(
             [skill.name, final_name], failed_verification=failed_verification
         )
 
+        require_compatible_core(skill)
         permissions = skill.parsed_permissions()
         refuse_unbridged_permissions(permissions, skill_name=final_name)
         enforce_tier_ceiling(permissions, tier=LOWEST_TIER, skill_name=final_name)

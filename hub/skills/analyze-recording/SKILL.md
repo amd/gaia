@@ -5,6 +5,7 @@ license: MIT
 version: 1.0.1
 metadata:
   gaia:
+    min_gaia_version: 0.28.2
     security_tier: community
     tools_required:
       - transcribe_media
