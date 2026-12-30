@@ -700,6 +700,28 @@ TEST(AgentStreaming, ANamelessCallCountsAgainstTheTurnBudgetBeforeAskingAgain) {
     EXPECT_EQ(r["llm_calls"], 1);
 }
 
+TEST(AgentStreaming, AnEarlyZeroBeforeAnUnfinishedReplyAndItsRetryIsAMinimum) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    const std::string initial =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":73,\"completion_tokens\":0}}\n\n";
+    mock.pushSseStream(initial + streamedDelta({{"reasoning_content", "Thinking past the first count"}}));
+    const std::string finalCount =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":3}}\n\n";
+    mock.pushSseStream(streamedDelta({{"content", "Done"}}, "stop") + finalCount + "data: [DONE]\n\n");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 2) << r.dump();
+    EXPECT_EQ(r.at("result"), "Done");
+    const auto& usage = r.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage;
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 103);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 3);
+}
+
 TEST(AgentStreaming, LostTerminatorCountsCachedTokensOnceAlongsideTheSuccessfulRetry) {
     bench::MockLlmServer mock;
     AgentConfig cfg = streamingCfgFor(mock);
