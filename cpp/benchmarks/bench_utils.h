@@ -70,6 +70,25 @@ private:
 
 class MemoryTracker {
 public:
+    static long readRssKb(std::istream& input, const std::string& field) {
+        std::string line;
+        while (std::getline(input, line)) {
+            if (line.rfind(field, 0) != 0) continue;
+            std::istringstream row(line.substr(field.size()));
+            long kb = 0;
+            std::string unit;
+            if ((row >> kb >> unit) && kb > 0 && unit == "kB") return kb;
+            break;
+        }
+        throw std::runtime_error("Cannot read a positive RSS in kB for " + field);
+    }
+
+    static long procRssKb(const std::string& path, const std::string& field) {
+        std::ifstream input(path);
+        if (!input) throw std::runtime_error("Cannot open " + path + ". Check procfs permissions and kernel support.");
+        return readRssKb(input, field);
+    }
+
     static long getCurrentRssKb() {
 #if defined(_WIN32)
         PROCESS_MEMORY_COUNTERS pmc;
@@ -86,19 +105,8 @@ public:
         }
         return 0;
 #else
-        // Linux: parse /proc/self/status for VmRSS
-        std::ifstream f("/proc/self/status");
-        std::string line;
-        while (std::getline(f, line)) {
-            if (line.rfind("VmRSS:", 0) == 0) {
-                std::istringstream iss(line);
-                std::string key;
-                long val = 0;
-                iss >> key >> val;
-                return val; // already in KB
-            }
-        }
-        return 0;
+        // Keep the same Linux source as the published baselines.
+        return procRssKb("/proc/self/status", "VmRSS:");
 #endif
     }
 };

@@ -725,10 +725,9 @@ def catalog(
             )
         )
 
-        # Named with f.npm for both flavors; a candidate's .deb/.rpm carry
-        # X.Y.Z~rc.N inside, which the build's own smoke test checks. A
-        # candidate needs all four (publish.yml's tui-installers-complete), so its
-        # Intel .pkg is required even though the Intel agent is best-effort.
+        # Both flavors use f.npm in filenames. The smoke test checks the
+        # X.Y.Z~rc.N version inside a candidate's .deb and .rpm.
+        # publish.yml attaches the Intel Mac package separately for both.
         for platform, label in (
             ("darwin-arm64", "macos"),
             ("darwin-x64", "macos"),
@@ -743,7 +742,7 @@ def catalog(
                         _find(art, f"{p}-tui-installers-{label}", n),
                         f.npm,
                         [_gh(f)],
-                        required=p == "rc" or platform in rc_assets.REQUIRED_PLATFORMS,
+                        required=platform in rc_assets.REQUIRED_PLATFORMS,
                     )
                 )
 

@@ -45,7 +45,7 @@ The gateway and Cloud move chat, and reading images when the selected hosted mod
 
 <Accordion title="Run mode settings and the terminal UI">
 
-The top of **Settings → Models → Model provider** (**Customize** beside the chip, or **Customize…** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.
+The top of **Settings → Models → Model provider** (**Advanced → Customize run modes** beside the chip, or **Customize…** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.
 
 The mode follows the model. If you pick a gateway or cloud model under **Settings → Models → Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see [the TUI guide](/guides/tui). [Local only](#privacy) blocks the gateway and Cloud entirely.
 
@@ -101,7 +101,9 @@ whether it fits this PC. **Details** has where it runs, such as "GPU · Vulkan"
 or "NPU · FLM", and the speed measured here. You don't pick the device: each
 model is built for one. A loaded model shows the device Lemonade reports for
 it, and says so plainly if that isn't the expected one (a GPU model that fell
-back to the CPU runs slowly). **Context size** goes up to the
+back to the CPU runs slowly). On Linux, if your account can't open the GPU, the
+chat says the model is running on the CPU and how to fix it; see
+[Troubleshooting](/reference/troubleshooting). **Context size** goes up to the
 largest window that fits; **Automatic** is GAIA's choice, and a size you pick
 is kept for that model. For a model GAIA has no memory figures for, you can
 pick from 32K up to the window it was trained for. GAIA can't check those fit
@@ -159,9 +161,8 @@ inside. While GAIA is answering, a mode or model you pick there applies to your
 next message. On most PCs, a local
 model you pick starts loading right away, and a banner counts the seconds; you
 can type meanwhile, and a message waits for the load. On a PC with under 24 GB
-of RAM, or when the GAIA agent runs as a Hub install, it loads with your first
-message instead. If the model can't load, for
-example because other apps hold the memory it needs, the banner says why and
+of RAM, it loads with your first message instead. If the model can't load,
+for example because other apps hold the memory it needs, the banner says why and
 offers **Try again**. A message you sent that couldn't go out goes back into
 the message box, so you can send it again once the model loads. The model pill
 at the bottom of the sidebar shows whether the model is loaded, warming up or
@@ -347,17 +348,32 @@ it means and the details behind it.
 
 </Accordion>
 
+<Accordion title="How to show CPU temperature or change its unit">
+
+If the resource strip is hidden, open **Settings › General** and turn on
+**Show resource usage in chats**. If **Temp** is missing, open **Choose stats**
+and select **Temp**. Under **Temperature**, choose **°C** for Celsius or **°F**
+for Fahrenheit. A Mac shows a heat level instead of degrees. If GAIA can't
+find a supported sensor, selecting **Temp** won't add a reading.
+
+If **Show a stat when it becomes active** is on, **Temp** appears as soon
+as the PC reports slowing down to cool off. It also appears after two CPU
+readings in a row at 20% usage or higher if the processor reports its own
+temperature or a board sensor reports degrees without a slowdown signal.
+If you hid **Temp**, turn it back on in **Choose stats**.
+
+</Accordion>
+
 <Accordion title="Power and temperature, by operating system">
 
 **Power** and **Temp** appear only where the PC reports a real reading; nothing
 is estimated. **Temp** turns red and says **slowing** when the PC is slowing
-down to cool off, which often explains a slow answer. Temperatures are in °C;
-switch to °F where you choose stats.
+down to cool off, which often explains a slow answer.
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |
-| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |
+| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor, or a board sensor if that's all the system provides | A heat level (Normal, Fair, Serious, Critical) rather than degrees |
 | **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |
 
 None of these need admin rights. A tile GAIA can't read without them doesn't
@@ -385,8 +401,9 @@ remembers the choice. While the strip is off or the window is hidden, GAIA
 doesn't measure (it stops about 15 seconds after the strip closes).
 
 Once the strip is on, a stat appears the first time it has activity, such as a
-GPU that gets busy or a first answer from a cloud model, and then stays. Point
-at a tile and press its **✕** to hide it until GAIA restarts; **Undo** brings it
+GPU that gets busy or a first answer from a cloud model, and then stays.
+
+Point at a tile and press its **✕** to hide it until GAIA restarts. **Undo** brings it
 back and **Keep it hidden** turns it off for good. The sliders button at the
 strip's end, or **Settings › General › Choose stats**, lists every stat, turns
 each on or off, sets the temperature unit, and turns off **Show a stat when it
@@ -408,13 +425,13 @@ it.
 
 ## See your usage over time
 
-**Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.
+**More tools → Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.
 
 <AccordionGroup>
 
 <Accordion title="What the Usage panel shows">
 
-**Usage** in the sidebar shows what the models on this PC and in the cloud
+**More tools → Usage** in the sidebar shows what the models on this PC and in the cloud
 have answered over the last 7, 30 or 90 days. It stays on this PC.
 
 - **Answers**, **Tokens** and the tokens **Run on this PC** at the top.
@@ -617,9 +634,8 @@ question then says why it stopped.
 - **Decks and workbooks.** A starter skill's new file in the chat's folder is
   saved like any other file. Changing a deck or workbook GAIA didn't make in
   this chat, or that changed since, still asks.
-- **Smaller models ask more.** On a small local model such as Qwen3.5-2B,
-  Auto asks about some routine commands too. It errs toward asking, never
-  toward running something risky.
+- **Smaller models ask more.** Qwen3.5-2B may ask about routine commands.
+  When the model gives no clear reason, you see **Auto mode flagged this action.**
 - **Always asked in Auto:** widening the chat's folders, trusting a project
   folder's instructions, installing or signing in to a tool's CLI, saving a
   skill, sharing with a coding app, erasing memory, anything GAIA's own checks
@@ -704,13 +720,13 @@ and restart the chat.
 
 ### Settings and saved choices
 
-**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.
+**Settings → Safety and privacy → Permissions** lists every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.
 
 <AccordionGroup>
 
 <Accordion title="Settings → Safety and privacy → Permissions in full">
 
-**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access
+**Settings → Safety and privacy → Permissions** lists every chat in Workspace or Full access, in Auto when new chats start in Ask,
 or with "always allow" answers, and lets you turn them off or revoke them; those end
 when GAIA restarts. Its **Allowed in every chat** list holds the answers kept
 for every chat, with **Remove** and **Remove all**. A removal applies to the
@@ -722,25 +738,26 @@ access. Workspace isn't offered there, since it covers one chat's folders.
 Full access asks you to confirm a plain warning first; the others take
 one click. Full access sets the same `full_access` option as the TUI's
 `/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto
-yet and starts in Ask. The next new chat follows the choice right away, unless
+yet: it starts in [accept edits](/guides/tui#permission-modes), or in Ask when
+`ask_mode` is set. The next new chat follows the choice right away, unless
 you already picked a mode on the message box's shield for that chat. Chats
 already open keep their mode. It can only be changed on the PC running GAIA,
 not from a phone over mobile access.
 
 </Accordion>
 
-<Accordion title="Hub-installed GAIA">
+<Accordion title="How the GAIA agent applies permissions">
 
-A Hub-installed GAIA, which runs as its own process, follows the chat's mode
-too, from agent contract 2.14. If the mode can't be passed on when a turn
+The GAIA agent runs in a separate process and follows the chat's mode
+from agent contract 2.14. If the mode can't be passed on when a turn
 starts, that turn stops with an error, so it never runs with full access you
 turned off.
 
 From agent contract 2.26 it offers **Always allow** as well. Its grants are
 listed and revoked with the chat's own, and one the chat doesn't list (say,
 from before the Agent UI restarted) is revoked before the next reply runs.
-An answer kept for every chat is held by the Agent UI, not the agent, so it
-applies to a Hub-installed GAIA too.
+The Agent UI keeps answers saved for every chat and applies them to the
+agent as well.
 
 </Accordion>
 
@@ -764,10 +781,12 @@ Banners only appear for a chat you aren't looking at, so use **Send a test banne
 
 <Accordion title="Sounds, sleep and scheduled tasks">
 
-Each event can also play a sound and flash the taskbar when GAIA isn't focused. Alerts fire whether or not the
-notification panel is open, and never for the chat you're looking at. In the
-desktop app it also keeps the PC from idle-sleeping while a chat is working; on
-battery it lets the PC sleep below the level you choose (20% by default).
+Each event can also play a sound. Alerts fire even with the notification panel
+closed and never for the chat you're looking at.
+
+In the desktop app you can flash the taskbar when GAIA isn't focused. Under
+**Keep awake**, choose whether to keep the PC awake while a chat is working.
+On battery, the PC can sleep below the level you choose (20% by default).
 
 When several automations came due while the app was closed, you get one banner for all of them. Turning
 them off only stops the alert: the message is still in its chat or in **Notifications**.

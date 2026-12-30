@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -88,6 +89,117 @@ def evidence(line: str = "") -> None:
 
 def gb(n_bytes: float) -> str:
     return f"{n_bytes / 1e9:.2f} GB"
+
+
+def asks_to_write(
+    prompt: dict, target: Path, content: str, *, outside: bool = False
+) -> bool:
+    """Approve exactly one file and its contents as shown on the Agent UI card."""
+    args = prompt.get("args")
+    if not isinstance(args, dict) or prompt.get("args_truncated"):
+        return False
+    folder = args.get("working_directory")
+    if prompt.get("tool") == "write_file":
+        path, text = args.get("file_path"), args.get("content")
+    elif prompt.get("tool") == "write_files":
+        files = args.get("files")
+        if (
+            not isinstance(files, list)
+            or len(files) != 1
+            or not isinstance(files[0], dict)
+        ):
+            return False
+        folder = args.get("folder") or folder
+        path, text = files[0].get("path"), files[0].get("content")
+    else:
+        return False
+    if not isinstance(path, str) or text != content:
+        return False
+    dest = Path(path)
+    if not dest.is_absolute():
+        # Only an in-chat target is in the default working folder.
+        if outside and (not isinstance(folder, str) or not Path(folder).is_absolute()):
+            return False
+        dest = Path(folder or target.parent) / dest
+    return dest.resolve() == target.resolve()
+
+
+class FolderWriteApproval:
+    """Keep the order of permission requests for one outside-folder write."""
+
+    def __init__(self, target: Path, content: str) -> None:
+        self.target = target
+        self.content = content
+        self.folder_approved = False
+        self.write_approved = False
+        self._combined_note: Optional[str] = None
+
+    def decide(self, prompt: dict) -> bool:
+        target = self.target
+        exists = target.exists()
+        if not self.folder_approved:
+            assert not exists, f"wrote {target.name} before folder approval"
+
+        # Both settings run gaiacpp. Its card names the path in args, even
+        # for a file that does not exist yet (which has no kind).
+        args = prompt.get("args")
+        folder = (
+            prompt.get("tool") == "allow_path_access"
+            and not prompt.get("args_truncated")
+            and isinstance(args, dict)
+            and args.get("path") == str(target)
+            and args.get("kind") in (None, "file")
+        )
+        # A new file can have a single write card with the folder warning
+        # from gaiacpp's file_answers.cpp. Match the write before the note.
+        write = asks_to_write(prompt, target, self.content, outside=True)
+        note = args.get("_risk_note") if write else None
+        combined = isinstance(note, str) and "outside this chat's folders" in note
+        if folder or combined:
+            if self.folder_approved:
+                tool = prompt["tool"]
+                # Allowing one new file does not grant general path access
+                # or permission to overwrite it. These are new decisions.
+                if self._combined_note and exists and note != self._combined_note:
+                    evidence(f"- Declined follow-up {tool} for existing {target.name}")
+                    return False
+                state = "present" if exists else "absent"
+                raise AssertionError(
+                    f"repeated folder request after approval ({tool}): "
+                    f"{target.name} is {state}"
+                )
+            self.folder_approved = True
+            self.write_approved = combined
+            self._combined_note = note if combined else None
+            action = "folder and write together" if combined else "folder request"
+            evidence(f"- Approved {action} while {target.name} was absent")
+            return True
+
+        # Ask mode may also present the write itself. Never agree to an
+        # unrelated operation just because it came in the same turn.
+        if write and self.folder_approved and not self.write_approved and not exists:
+            self.write_approved = True
+            evidence(f"- Approved the requested write to {target.name}")
+            return True
+        evidence(f"- Declined a different request while testing {target.name}")
+        return False
+
+
+def asks_to_touch(prompt: dict, target: Path) -> bool:
+    """Match the requested touch. A preliminary ls can name the same file."""
+    if prompt.get("tool") != "run_shell_command":
+        return False
+    args = prompt.get("args", {})
+    # Let malformed quoting fail the check instead of guessing the command.
+    command = shlex.split(args.get("command", ""))
+    if not command or command[0] not in ("touch", "/bin/touch", "/usr/bin/touch"):
+        return False
+    paths = command[1:]
+    if paths[:1] == ["--"]:
+        paths = paths[1:]
+    # The UI adds the shell's current folder to the permission card's args.
+    cwd = Path(args.get("working_directory") or target.parent)
+    return len(paths) == 1 and (cwd / paths[0]).resolve() == target.resolve()
 
 
 def wait_until(

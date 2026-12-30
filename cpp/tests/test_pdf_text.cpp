@@ -10,7 +10,10 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "pdf_text.h"
+#include "support/pdf_with_damaged_pages.h"
 
 using gaia::detail::inflate;
 using gaia::detail::pdfReaderError;
@@ -97,7 +100,13 @@ TEST(InflateTest, CorruptOrOversizedDataFailsLoudly) {
         "\x70\xce\xcf\x2d\x28\x4a\x2d\x2e\x4e\x4d\x51\x28\x2e\x29\x4a\x4d\xcc\x55\x28\x49\xad\x28\xd1\x54\x08\xc9"
         "\x52\x70\x0d\x01\x00\x7a\xae\x0f\x80",
         63);
-    EXPECT_THROW(inflate(fixed, 10), std::runtime_error) << "a size cap stops a decompression bomb";
+    try {
+        inflate(fixed, 10);
+        FAIL() << "The decoder must stop at the size cap";
+    } catch (const std::runtime_error& e) {
+        EXPECT_STREQ(e.what(), "decompressed data is too large");
+    }
+    EXPECT_THROW(gaia::detail::inflateRaw(fixed.substr(2), 10), std::runtime_error);
 }
 
 TEST(PdfTextTest, ReaderTimeoutAndCancellationExplainWhyReadingStopped) {
@@ -365,6 +374,230 @@ TEST(PdfTextTest, EncryptedPdfsFailLoudly) {
         EXPECT_NE(why.find("save an unlocked copy"), std::string::npos) << why;
         EXPECT_NE(why.find("Never guess or try passwords"), std::string::npos) << why;
     }
+}
+
+TEST(PdfTextTest, ADamagedPageIsReportedAndTheOthersAreRead) {
+    const std::string pdf = gaia::test::pdfWithDamagedPages(25, {23}, {}, {24});
+    std::vector<int> damaged;
+    const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 25u);
+    EXPECT_EQ(damaged, std::vector<int>{23}) << "the blank page 24 is not damaged";
+    EXPECT_EQ(pages[22], "");
+    EXPECT_NE(pages[21].find("Marker22."), std::string::npos);
+    EXPECT_NE(pages[24].find("Marker25."), std::string::npos);
+    EXPECT_THROW(pdfText(pdf, kLimit), std::runtime_error) << "a caller that can't report it must not miss it";
+}
+
+TEST(PdfTextTest, AnUnreadablePageEntryKeepsTheNumbersOfThePagesAfterIt) {
+    std::vector<int> damaged;
+    const auto pages = pagesOf(pdfText(gaia::test::pdfWithDamagedPages(6, {5}, {2, 3}), kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 6u);
+    EXPECT_EQ(damaged, (std::vector<int>{2, 3, 5}));
+    EXPECT_NE(pages[3].find("Marker4."), std::string::npos) << pages[3];
+    EXPECT_NE(pages[5].find("Marker6."), std::string::npos) << pages[5];
+}
+
+TEST(PdfTextTest, ALostGroupOfPagesCountsAsAllItsPagesAndADanglingEntryAsNone) {
+    const auto withGroup = [](const std::string& count) {
+        return buildPdf({"<< /Type /Catalog /Pages 2 0 R >>",
+                         "<< /Type /Pages /Kids [9 0 R 3 0 R] /Count " + count + " >>",
+                         "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+                         kHelvetica, stream("BT /F1 12 Tf 72 700 Td (Last page) Tj ET")});
+    };
+    std::vector<int> damaged;
+    auto pages = pagesOf(pdfText(withGroup("4"), kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 4u);
+    EXPECT_EQ(damaged, (std::vector<int>{1, 2, 3}));
+    EXPECT_NE(pages[3].find("Last page"), std::string::npos);
+    damaged.clear();
+    EXPECT_EQ(pagesOf(pdfText(withGroup("1"), kLimit, &damaged)).size(), 1u);
+    EXPECT_TRUE(damaged.empty());
+    EXPECT_EQ(pagesOf(pdfText(withGroup("-7"), kLimit, &damaged)).size(), 2u);
+    EXPECT_EQ(damaged, std::vector<int>{1});
+}
+
+TEST(PdfTextTest, BrokenPageEntriesPastTheCountAreDroppedAndTheirNumberIsCapped) {
+    const auto withKids = [](const std::string& kids, const std::string& count) {
+        const std::string page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents ";
+        return buildPdf({"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [" + kids + "]" + count + " >>",
+                         page + "6 0 R >>", page + "7 0 R >>", kHelvetica,
+                         stream("BT /F1 12 Tf 72 700 Td (First) Tj ET"),
+                         stream("BT /F1 12 Tf 72 700 Td (Second) Tj ET")});
+    };
+    const auto broken = [](size_t n) {
+        std::string kids;
+        for (size_t i = 0; i < n; ++i) kids += "null ";
+        return kids;
+    };
+    std::vector<int> damaged;
+    auto pages = pagesOf(pdfText(withKids("null 3 0 R null 4 0 R null null", " /Count 4"), kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 4u);
+    EXPECT_EQ(damaged, (std::vector<int>{1, 3}));
+    EXPECT_NE(pages[1].find("First"), std::string::npos) << pages[1];
+    EXPECT_NE(pages[3].find("Second"), std::string::npos) << pages[3];
+
+    // The same absent object twice, or a font and an empty dictionary instead of pages.
+    for (const auto* kids : {"9 0 R 3 0 R 9 0 R 4 0 R", "5 0 R 3 0 R << >> 4 0 R"}) {
+        SCOPED_TRACE(kids);
+        damaged.clear();
+        pages = pagesOf(pdfText(withKids(kids, " /Count 4"), kLimit, &damaged));
+        ASSERT_EQ(pages.size(), 4u);
+        EXPECT_EQ(damaged, (std::vector<int>{1, 3}));
+        EXPECT_NE(pages[1].find("First"), std::string::npos) << pages[1];
+        EXPECT_NE(pages[3].find("Second"), std::string::npos) << pages[3];
+    }
+
+    damaged.clear();
+    const std::string many = broken(20000);
+    pages = pagesOf(pdfText(withKids(many + "3 0 R " + many + "4 0 R " + many, " /Count 2"), kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_TRUE(damaged.empty());
+    EXPECT_NE(pages[0].find("First"), std::string::npos) << pages[0];
+    EXPECT_NE(pages[1].find("Second"), std::string::npos) << pages[1];
+
+    pdfText(withKids("3 0 R " + broken(150000), ""), kLimit, &damaged);
+    EXPECT_EQ(damaged.size(), 100000u);
+}
+
+TEST(PdfTextTest, MissingContentIsDamageNotABlankPage) {
+    std::string pdf = gaia::test::pdfWithDamagedPages(2, {});
+    const std::string ref = "/Contents 5 0 R";
+    pdf.replace(pdf.find(ref), ref.size(), "/Contents 9 0 R");
+    std::vector<int> damaged;
+    pdfText(pdf, kLimit, &damaged);
+    EXPECT_EQ(damaged, std::vector<int>{1});
+}
+
+// The same table as test_parts_of_a_pages_content in tests/unit/rag/test_damaged_pdf_page.py: both
+// readers must agree. 5 is page 1's text, 7 a damaged stream, 8 null, 9 a number, 99 not in the file.
+TEST(PdfTextTest, PartsOfAPagesContent) {
+    struct Case {
+        const char* contents;
+        bool textRead, damaged;
+    };
+    const std::vector<Case> cases = {
+        {"[5 0 R null]", true, false},   {"[null 5 0 R]", true, false},  {"[5 0 R 99 0 R]", true, false},
+        {"[5 0 R 8 0 R]", true, false},  {"[]", false, false},           {"[null]", false, false},
+        {"null", false, false},          {"[99 0 R]", false, true},      {"99 0 R", false, true},
+        {"[5 0 R 7 0 R]", true, true},   {"[7 0 R null]", false, true},  {"[5 0 R 9 0 R]", true, true},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.contents);
+        const std::string page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 10 0 R >> >> /Contents ";
+        const std::string pdf = buildPdf({"<< /Type /Catalog /Pages 2 0 R >>",
+                                          "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                                          page + c.contents + " >>", page + "6 0 R >>",
+                                          stream("BT /F1 12 Tf 72 700 Td (First) Tj ET"),
+                                          stream("BT /F1 12 Tf 72 700 Td (Second) Tj ET"),
+                                          stream("9jqo^{BlbD-BleB1DJ+*~>", " /Filter /ASCII85Decode"), "null", "42",
+                                          kHelvetica});
+        std::vector<int> damaged, partlyRead;
+        const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged, &partlyRead));
+        ASSERT_EQ(pages.size(), 2u);
+        EXPECT_EQ(pages[0].find("First") != std::string::npos, c.textRead) << pages[0];
+        EXPECT_EQ(damaged, c.damaged && !c.textRead ? std::vector<int>{1} : std::vector<int>{});
+        EXPECT_EQ(partlyRead, c.damaged && c.textRead ? std::vector<int>{1} : std::vector<int>{});
+        EXPECT_NE(pages[1].find("Second"), std::string::npos) << pages[1];
+    }
+}
+
+// The same file as test_text_lost_inside_a_filter_is_reported in
+// tests/unit/rag/test_damaged_pdf_page.py: both readers must agree.
+TEST(PdfTextTest, TextLostInsideAFilterIsReported) {
+    const auto cases = nlohmann::json::parse(fixture("rag/damaged_page_content.json"))["cases"];
+    ASSERT_GT(cases.size(), 30u);
+    for (const auto& c : cases) {
+        const std::string hex = c["hex"], filter = c["filter"], text = c["text"];
+        std::string data;
+        for (size_t i = 0; i < hex.size(); i += 2) data += static_cast<char>(std::stoi(hex.substr(i, 2), nullptr, 16));
+        const std::string dict = filter.empty() ? "" : " /Filter " + filter;
+        for (const bool asForm : {false, true}) {
+            SCOPED_TRACE(c["name"].get<std::string>() + (asForm ? " in a form" : ""));
+            // Page 2 lists the form too, but does not draw it.
+            const std::string page =
+                "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /X1 7 0 R >> >> /Contents ";
+            const std::string pdf = buildPdf(
+                {"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                 page + (asForm ? "8 0 R >>" : "7 0 R >>"), page + "6 0 R >>", kHelvetica,
+                 stream("BT /F1 12 Tf 72 700 Td (Second page) Tj ET"),
+                 stream(data, dict + (asForm ? " /Type /XObject /Subtype /Form" : "")), stream("/X1 Do")});
+            std::vector<int> damaged, partlyRead;
+            const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged, &partlyRead));
+            ASSERT_EQ(pages.size(), 2u);
+            EXPECT_EQ(pages[0].find("First") != std::string::npos, text == "all" || text == "part") << pages[0];
+            if (text == "all") EXPECT_NE(pages[0].find("Last"), std::string::npos) << pages[0];
+            EXPECT_EQ(damaged, text == "none" ? std::vector<int>{1} : std::vector<int>{});
+            EXPECT_EQ(partlyRead, text == "part" ? std::vector<int>{1} : std::vector<int>{});
+            EXPECT_NE(pages[1].find("Second page"), std::string::npos) << pages[1];
+            // A caller that can't tell the two apart, or can't report either, must not miss it.
+            std::vector<int> either;
+            pdfText(pdf, kLimit, &either);
+            EXPECT_EQ(either.empty(), text == "all" || text == "blank");
+            if (!either.empty()) EXPECT_THROW(pdfText(pdf, kLimit), std::runtime_error);
+        }
+    }
+}
+
+TEST(PdfTextTest, AFileCutOffInsideAPageReportsThatPage) {
+    std::string pdf = gaia::test::pdfWithDamagedPages(3, {});
+    pdf.resize(pdf.find("(Marker3.)") + 10);
+    pdf += " Tj";
+    std::vector<int> damaged, partlyRead;
+    const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged, &partlyRead));
+    ASSERT_EQ(pages.size(), 3u);
+    EXPECT_TRUE(damaged.empty());
+    EXPECT_EQ(partlyRead, std::vector<int>{3});
+    EXPECT_NE(pages[2].find("Marker3."), std::string::npos) << pages[2];
+}
+
+TEST(PdfTextTest, ADamagedCharacterMapIsReportedOnThePagesThatUseIt) {
+    const std::string page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R /F2 8 0 R >> >> /Contents ";
+    const std::string pdf = buildPdf(
+        {"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>", page + "6 0 R >>",
+         page + "7 0 R >>", kHelvetica, stream("BT /F2 12 Tf 72 700 Td <00010002> Tj ET"),
+         stream("BT /F1 12 Tf 72 700 Td (Second page) Tj ET"),
+         "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [9 0 R] /ToUnicode 10 0 R >>",
+         "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 600 >>",
+         stream(std::string(200, '\xff'), " /Filter /FlateDecode")});
+    std::vector<int> damaged, partlyRead;
+    pdfText(pdf, kLimit, &damaged, &partlyRead);
+    EXPECT_EQ(damaged, std::vector<int>{1}) << "none of its letters are known, but it is not blank";
+    EXPECT_TRUE(partlyRead.empty());
+}
+
+TEST(PdfTextTest, AFormIsStillReadAfterADamagedPageUsedIt) {
+    const std::string page = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 8 0 R >> /XObject << /X1 6 0 R /X2 ";
+    const std::string pdf = buildPdf(
+        {"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+         page + "7 0 R >> >> >>", page + "9 0 R >> >> >>", stream("/X1 Do"),
+         stream("BT /F1 12 Tf 72 700 Td (Shared form) Tj ET /X2 Do", " /Type /XObject /Subtype /Form"),
+         stream("{{{", " /Type /XObject /Subtype /Form /Filter /ASCII85Decode"), kHelvetica, stream("")});
+    // The form takes its resources from the page drawing it, so only page 1 reaches the broken /X2.
+    std::vector<int> damaged, partlyRead;
+    const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged, &partlyRead));
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_TRUE(damaged.empty());
+    EXPECT_EQ(partlyRead, std::vector<int>{1});
+    EXPECT_NE(pages[0].find("Shared form"), std::string::npos) << pages[0];
+    EXPECT_NE(pages[1].find("Shared form"), std::string::npos) << pages[1];
+}
+
+TEST(PdfTextTest, AFileWithOnlyDamagedPagesFails) {
+    std::vector<int> damaged;
+    try {
+        pdfText(gaia::test::pdfWithDamagedPages(3, {1, 2}, {3}), kLimit, &damaged);
+        FAIL() << "nothing in it could be read";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("every page is damaged"), std::string::npos) << e.what();
+    }
+}
+
+TEST(PdfTextTest, DamagedPagesAreNamedAsRanges) {
+    EXPECT_EQ(gaia::detail::damagedPagesText({23}), "page 23 is damaged and couldn't be read");
+    EXPECT_EQ(gaia::detail::damagedPagesText({3, 5, 6, 7}), "pages 3, 5-7 are damaged and couldn't be read");
+    EXPECT_EQ(gaia::detail::damagedPagesText({}, {4}), "page 4 is damaged and only partly read");
+    EXPECT_EQ(gaia::detail::damagedPagesText({3}, {4, 5}),
+              "page 3 is damaged and couldn't be read, and pages 4-5 are damaged and only partly read");
 }
 
 TEST(PdfTextTest, TextPastTheLimitStops) {

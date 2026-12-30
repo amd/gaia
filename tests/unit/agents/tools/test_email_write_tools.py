@@ -920,7 +920,20 @@ def test_graph_reply_that_cannot_be_filled_in_is_not_sent(outlook, agent_for):
         )
     )
     assert out["sent"] is False and "DR" in out["error"]
+    assert out["draft_created"] is True
     assert not any(c[1].endswith("/send") for c in graph.calls)
+
+
+def test_graph_reply_draft_can_exist_despite_a_refused_patch(outlook, agent_for):
+    graph = _Graph(patch_status=403)
+    out = json.loads(
+        agent_for(_Asked(), graph, OutlookWriteBackend)._execute_tool(
+            "create_draft", {"reply_to_message_id": "AA/1=", "body": "Yes."}
+        )
+    )
+    assert out["success"] is False and "DR" in out["error"]
+    assert out["draft_created"] is True and out.get("acted") is not False
+    assert [call[0] for call in graph.calls] == ["POST", "PATCH"]
 
 
 def test_graph_forward_turns_html_into_the_text_shown(outlook, agent_for):
@@ -1022,7 +1035,7 @@ def test_read_only_connection_still_reads_but_write_says_reconnect(mailbox, agen
 
     result = agent._execute_tool("send_now", SEND_NOW)
 
-    assert "Settings -> Connectors" in result["error"]
+    assert "Settings > Connectors" in result["error"]
     assert "Reconnect Google" in result["error"]
     assert f"lacks {SCOPE_GMAIL_COMPOSE}," in result["error"]
     assert f"{SCOPE_GMAIL_COMPOSE} {SCOPE_GMAIL_READONLY}`" in result["error"]

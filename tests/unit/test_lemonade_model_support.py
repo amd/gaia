@@ -21,7 +21,8 @@ pytestmark = pytest.mark.allow_network  # a server on 127.0.0.1
 
 GGUF_REPO = b"""{
   "siblings": [{"rfilename": "Tiny-Q4_K_M.gguf", "size": 1000000000}],
-  "gguf": {"architecture": "%s", "chat_template": "{%% if tools %%}{%% endif %%}"}
+  "gguf": {"architecture": "%s", "context_length": 40960,
+           "chat_template": "{%% if tools %%}{%% endif %%}"}
 }"""
 NPU_REPO = b'{"siblings": [{"rfilename": "model.q4nx"}]}'
 

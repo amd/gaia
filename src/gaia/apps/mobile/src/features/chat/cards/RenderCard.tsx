@@ -6,6 +6,7 @@ import type { ComponentType } from 'react';
 import type { RenderCardData } from '@webui/types';
 
 import { APP_HELP_RENDER } from '@webui/utils/appHelp';
+import { CONNECT_ACCOUNT_RENDER } from '@webui/utils/connectAccountCard.core';
 
 import { Stack } from '@/ui';
 
@@ -43,8 +44,8 @@ export function RenderCard({ render, data }: RenderCardData) {
 
 /** The cards of an answer, drawn above its text. */
 export function AnswerCards({ cards }: { cards: readonly RenderCardData[] | undefined }) {
-    // App-help cards are controls for the desktop app; the answer's text says the rest.
-    const shown = cards?.filter((card) => card.render !== APP_HELP_RENDER) ?? [];
+    // App-help and Connect cards are controls for the desktop app; the answer's text says the rest.
+    const shown = cards?.filter((card) => card.render !== APP_HELP_RENDER && card.render !== CONNECT_ACCOUNT_RENDER) ?? [];
     if (shown.length === 0) return null;
     return (
         <Stack gap="sm" paddingY="xs" testID="answer-cards">

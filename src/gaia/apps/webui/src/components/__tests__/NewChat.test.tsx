@@ -40,6 +40,50 @@ const libraryDoc = (id: string, filename: string): Document => ({
     indexed_at: '', last_accessed_at: null, sessions_using: 0, indexing_status: 'complete',
 });
 
+describe('quick tour', () => {
+    it('starts with the setup handoff and closes only on a later New chat request', () => {
+        const onSend = vi.fn();
+        const { rerender } = render(<NewChat onSend={onSend} tourRequest={vi.fn()} focusRequest={3} />);
+        rerender(<NewChat onSend={onSend} focusRequest={3} />);
+        expect(screen.getByRole('region', { name: 'Quick tour' })).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        expect(screen.getByRole('button', { name: 'Next' })).toHaveFocus();
+        rerender(<NewChat onSend={onSend} focusRequest={4} />);
+        expect(screen.queryByRole('region', { name: 'Quick tour' })).toBeNull();
+    });
+
+    it('can be replayed, keeps a draft and never sends it', async () => {
+        const onSend = vi.fn();
+        const request = vi.fn();
+        render(<NewChat onSend={onSend} tourRequest={request} />);
+        const input = screen.getByLabelText('Message');
+        expect(request).toHaveBeenCalledOnce();
+        fireEvent.click(await screen.findByRole('button', { name: 'Try an example' }));
+        const example = (input as HTMLTextAreaElement).value;
+        expect(example).toContain('packing checklist');
+        expect(screen.getByText('Bring a file')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        expect(screen.queryByRole('button', { name: 'Try an example' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Close tour' }));
+        expect(input).toHaveFocus();
+        fireEvent.click(screen.getByRole('button', { name: 'Quick tour' }));
+        for (let i = 0; i < 3; ++i) fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+        expect(input).toHaveValue(example);
+        expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('leaves an existing message untouched on Escape', () => {
+        render(<NewChat onSend={vi.fn()} initialText="My own idea" />);
+        fireEvent.click(screen.getByRole('button', { name: 'Quick tour' }));
+        expect(screen.queryByRole('button', { name: 'Try an example' })).toBeNull();
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Next' }), { key: 'Escape' });
+        expect(screen.queryByRole('region', { name: 'Quick tour' })).toBeNull();
+        expect(screen.getByLabelText('Message')).toHaveValue('My own idea');
+    });
+});
+
 describe('NewChat and the document library', () => {
     const docs = [libraryDoc('d1', 'report.pdf'), libraryDoc('d2', 'notes.md')];
 
@@ -135,7 +179,7 @@ describe('NewChat while GAIA is starting', () => {
         expect(box).toHaveAttribute('placeholder', 'Type your message. It sends when GAIA is ready.');
         fireEvent.change(box, { target: { value: 'hello' } });
         fireEvent.keyDown(box, { key: 'Enter' });
-        expect(onSend).toHaveBeenCalledExactlyOnceWith('hello');
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('hello', expect.objectContaining({ active: true }));
     });
 
     it('keeps the plus menu off, with the reason', () => {
@@ -163,7 +207,7 @@ describe('NewChat while GAIA is starting', () => {
         const box = screen.getByLabelText('Message');
         fireEvent.change(box, { target: { value: 'hello' } });
         fireEvent.keyDown(box, { key: 'Enter' });
-        expect(onSend).toHaveBeenCalledWith('hello');
+        expect(onSend).toHaveBeenCalledWith('hello', expect.objectContaining({ active: true }));
     });
 });
 
@@ -292,7 +336,7 @@ describe('NewChat starters', () => {
 
 describe('NewChat while the chat is being created (#5712)', () => {
     beforeEach(() => {
-        useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus, messageQueues: {}, currentSessionId: null });
+        useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus, messageQueues: {}, currentSessionId: null, unsentDrafts: [] });
     });
 
     function sendTwo(onSend: (text: string) => Promise<boolean | void>) {
@@ -307,6 +351,72 @@ describe('NewChat while the chat is being created (#5712)', () => {
         fireEvent.keyDown(box, { key: 'Enter' });
         return box;
     }
+
+    async function sendFile(onSend: (text: string) => Promise<boolean | void>) {
+        vi.mocked(api.uploadFile).mockResolvedValue({ url: '/api/files/uploads/data.csv' } as Awaited<ReturnType<typeof api.uploadFile>>);
+        const view = render(<NewChat onSend={onSend} />);
+        fireEvent.change(view.container.querySelector('input[type="file"]')!, {
+            target: { files: [new File(['a,b'], 'data.csv', { type: 'text/csv' })] },
+        });
+        const button = screen.getByRole('button', { name: 'Send' });
+        await waitFor(() => expect(button).toBeEnabled());
+        fireEvent.click(button);
+        return view;
+    }
+
+    it.each(['retry', 'remove'])('keeps a file-only message as a removable chip on cancellation (%s)', async (action) => {
+        let cancel!: () => void;
+        const onSend = vi.fn((_: string) => new Promise<boolean>((resolve) => { cancel = () => resolve(false); }));
+        const view = await sendFile(onSend);
+        const box = screen.getByLabelText('Message');
+        const remove = screen.getByRole('button', { name: 'Remove data.csv' });
+        expect(remove).toBeDisabled();
+        fireEvent.keyDown(box, { key: 'Enter' });
+        fireEvent.drop(view.container.querySelector('.composer')!, { dataTransfer: { files: [new File(['b'], 'late.txt')] } });
+        expect(screen.getByText('Wait for the chat to open, then add your files.')).toBeVisible();
+        await act(async () => cancel());
+        expect(box).toHaveValue('');
+        expect(remove).toBeEnabled();
+        if (action === 'remove') {
+            fireEvent.click(remove);
+            expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+            fireEvent.change(box, { target: { value: 'Just a question' } });
+        }
+        fireEvent.keyDown(box, { key: 'Enter' });
+        expect(onSend.mock.calls.map(([text]) => text)).toEqual([
+            '[data.csv](/api/files/uploads/data.csv)',
+            action === 'remove' ? 'Just a question' : '[data.csv](/api/files/uploads/data.csv)',
+        ]);
+        expect(api.uploadFile).toHaveBeenCalledOnce();
+        await act(async () => cancel());
+    });
+
+    it('recovers file chips after leaving without keeping the original File or sending twice', async () => {
+        let cancel!: () => void;
+        const view = await sendFile(() => new Promise<boolean>((resolve) => { cancel = () => resolve(false); }));
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'Sort by date' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Queue message' }));
+        view.unmount();
+        await act(async () => cancel());
+        const [item] = useChatStore.getState().unsentDrafts;
+        expect(item.text).toBe('Sort by date');
+        expect(item.files[0]).not.toHaveProperty('file');
+        expect(item.files[0]).not.toHaveProperty('url');
+        const onSend = vi.fn().mockResolvedValue(true);
+        render(<NewChat onSend={onSend} />);
+        expect(screen.queryByText('data.csv')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        expect(screen.getByText('data.csv')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('Sort by date');
+        expect(screen.getByRole('button', { name: 'Remove data.csv' })).toBeEnabled();
+        expect(onSend).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+        expect(onSend.mock.calls[0][0]).toBe('Sort by date\n\n[data.csv](/api/files/uploads/data.csv)');
+        expect(api.uploadFile).toHaveBeenCalledOnce();
+    });
 
     it('queues a message sent before the chat exists instead of dropping it', async () => {
         let created!: () => void;
@@ -346,6 +456,14 @@ describe('NewChat while the chat is being created (#5712)', () => {
         expect(box).toHaveValue('first\n\nsecond');
         expect(screen.getByText('no backend')).toBeInTheDocument();
     });
+
+    it('keeps an unfinished follow-up after the earlier sends fail', async () => {
+        let fail!: () => void;
+        const box = sendTwo(() => new Promise<void>((_, reject) => { fail = () => reject(new Error('no backend')); }));
+        fireEvent.change(box, { target: { value: 'still writing' } });
+        await act(async () => fail());
+        expect(box).toHaveValue('first\n\nsecond\n\nstill writing');
+    });
 });
 
 describe('NewChat while the first prompt is being primed', () => {
@@ -361,7 +479,7 @@ describe('NewChat while the first prompt is being primed', () => {
         expect(box).toBeEnabled();
         fireEvent.change(box, { target: { value: 'hello' } });
         fireEvent.keyDown(box, { key: 'Enter' });
-        expect(onSend).toHaveBeenCalledWith('hello');
+        expect(onSend).toHaveBeenCalledWith('hello', expect.objectContaining({ active: true }));
     });
 
     it('clears the wait once the prompt is ready', async () => {
@@ -732,7 +850,7 @@ describe('NewChat research mode', () => {
         expect(box).toHaveAttribute('placeholder', 'What should GAIA research?');
         fireEvent.change(box, { target: { value: 'the history of RISC-V' } });
         fireEvent.keyDown(box, { key: 'Enter' });
-        await waitFor(() => expect(onSend).toHaveBeenCalledWith('/research the history of RISC-V'));
+        await waitFor(() => expect(onSend).toHaveBeenCalledWith('/research the history of RISC-V', expect.objectContaining({ active: true })));
     });
 
     it('sends the message as typed while Research is off', async () => {
@@ -741,7 +859,7 @@ describe('NewChat research mode', () => {
         const box = await screen.findByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: 'hello' } });
         fireEvent.keyDown(box, { key: 'Enter' });
-        await waitFor(() => expect(onSend).toHaveBeenCalledWith('hello'));
+        await waitFor(() => expect(onSend).toHaveBeenCalledWith('hello', expect.objectContaining({ active: true })));
     });
 
     const skillList = (...names: string[]) => ({ skills: names.map((name) => ({ name })), invalid: {} }) as Awaited<ReturnType<typeof api.listSkills>>;
@@ -760,8 +878,24 @@ describe('NewChat research mode', () => {
         await act(async () => {});
         expect(onSend).not.toHaveBeenCalled();
         loaded(skillList('docx'));
-        await waitFor(() => expect(onSend).toHaveBeenCalledWith('/docx draft a memo'));
+        await waitFor(() => expect(onSend).toHaveBeenCalledWith('/docx draft a memo', expect.objectContaining({ active: true })));
         expect(onSend).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start a request from a departed composer after looking up a skill', async () => {
+        forgetInstalledSkills();
+        let loaded!: (value: Awaited<ReturnType<typeof api.listSkills>>) => void;
+        vi.mocked(api.listSkills).mockReturnValue(new Promise((resolve) => { loaded = resolve; }));
+        const onSend = vi.fn();
+        const view = render(<NewChat onSend={onSend} />);
+        await pickFromAddMenu('Research');
+        const box = screen.getByRole('textbox', { name: 'Message' });
+        fireEvent.change(box, { target: { value: '/docx draft a memo' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(api.listSkills).toHaveBeenCalled());
+        view.unmount();
+        await act(async () => loaded(skillList('docx')));
+        expect(onSend).not.toHaveBeenCalled();
     });
 
     it('keeps text typed while the skill list loads and sends nothing over it', async () => {
@@ -782,7 +916,7 @@ describe('NewChat research mode', () => {
         expect(onSend).not.toHaveBeenCalled();
 
         fireEvent.keyDown(box, { key: 'Enter' });
-        await waitFor(() => expect(onSend).toHaveBeenCalledWith('/docx draft a memo to the team'));
+        await waitFor(() => expect(onSend).toHaveBeenCalledWith('/docx draft a memo to the team', expect.objectContaining({ active: true })));
     });
 
     it('keeps a /name message and says why when the skill list cannot be read', async () => {
@@ -800,7 +934,7 @@ describe('NewChat research mode', () => {
 
         vi.mocked(api.listSkills).mockResolvedValue(skillList('docx'));
         fireEvent.keyDown(box, { key: 'Enter' });
-        await waitFor(() => expect(onSend).toHaveBeenCalledWith('/docx draft a memo'));
+        await waitFor(() => expect(onSend).toHaveBeenCalledWith('/docx draft a memo', expect.objectContaining({ active: true })));
     });
 });
 
@@ -1000,6 +1134,9 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         await act(async () => fail());
         render(<NewChat onSend={vi.fn()} />);
 
+        expect(screen.getByLabelText('Message')).toHaveValue('');
+        fireEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
         expect(screen.getByLabelText('Message')).toHaveValue('summarize my notes');
         clearSavedDraft(NEW_CHAT_DRAFT_KEY);
     });

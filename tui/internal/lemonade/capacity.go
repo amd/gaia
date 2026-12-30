@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/textutil"
 )
 
 // Capacity is what this machine can hold, read from Lemonade's /system-info so
@@ -396,6 +398,17 @@ func RuntimeExtraGB(recipe string, sizeGB float64) float64 {
 		return sizeGB * fitRule.LoomRuntimeFraction
 	}
 	return 0
+}
+
+// LowDiskNote says how little a download of sizeGB would leave on the model
+// drive, or "" when it leaves the reserve, or a size is unknown.
+func (c Capacity) LowDiskNote(sizeGB float64) string {
+	left := c.DiskFreeGB - sizeGB
+	if sizeGB <= 0 || c.DiskFreeGB < 0 || left >= fitRule.DiskReserveGB {
+		return ""
+	}
+	return fmt.Sprintf("Downloading it leaves only %s free on the model drive. Free %s to keep %.0f GB spare.",
+		textutil.FormatGB(left), textutil.FormatGB(fitRule.DiskReserveGB-left), fitRule.DiskReserveGB)
 }
 
 // Fit reports whether a local model of sizeGB fits, and if not why — in the

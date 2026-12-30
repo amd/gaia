@@ -174,6 +174,13 @@ def test_every_launch_uses_saved_settings_and_a_private_key(
     assert "LEMONADE_API_KEY" not in os.environ
 
 
+@pytest.mark.parametrize("name", ["GAIA_BASE_URL", "GAIA_CPP_BASE_URL"])
+def test_external_launch_checks_the_named_server(monkeypatch, saved, name):
+    monkeypatch.setenv(name, "https://other.example/v1")
+    assert native_launch.external_key_env() == {}
+    assert not saved
+
+
 def test_api_listener_does_not_authorize_an_unrelated_model_server(monkeypatch, saved):
     from gaia.api.native_agent import NativeApiAgent
 
@@ -468,6 +475,11 @@ def test_explicit_document_or_media_choice_overrides_saved_off_switch(monkeypatc
 
     for option in ("--image-model", "--transcribe-model"):
         argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio", option, "x"])
+        assert "--no-media" not in argv
+        assert "--no-documents" in argv
+
+    for option in ("--enable-3d-tools", "--enable-sd-edit-tools"):
+        argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio", option])
         assert "--no-media" not in argv
         assert "--no-documents" in argv
 

@@ -192,6 +192,10 @@ def library(monkeypatch, tmp_path):
         "skills/pdf-tools/SKILL.md": _skill_md("pdf"),
         "skills/noticed/SKILL.md": _skill_md("noticed"),
         "skills/noticed/NOTICE.md": "# its own notice\n",
+        "skills/future/SKILL.md": (
+            "---\nname: future\ndescription: Needs a newer GAIA\nmetadata:\n"
+            "  gaia:\n    min_gaia_version: 99.0.0\n---\n\nSummarize a note.\n"
+        ),
         "skills/disk/SKILL.md": (
             "---\nname: disk\ndescription: disk does a job\nmetadata:\n  gaia:\n"
             "    permissions:\n      - filesystem:read:/tmp\n---\n\nRead files.\n"
@@ -379,6 +383,22 @@ def test_preview_flags_a_skill_the_permission_gate_will_refuse(library):
     assert disk.error and "filesystem" in disk.error
 
 
+def test_preview_and_add_refuse_the_same_incompatible_skill(library):
+    preview = preview_link("acme/skills", manager=library)
+    skills = {entry.name: entry for entry in preview.skills}
+    reason = skills["future"].error
+    assert reason and "requires GAIA 99.0.0" in reason and "Update GAIA" in reason
+    assert not skills["deslop"].error
+    assert not library.user_root.exists()
+
+    result = add_from_link(
+        "acme/skills", ["future", "deslop"], pin=preview.pin, manager=library
+    )
+    assert result.failed == {"future": reason}
+    assert [entry["name"] for entry in result.added] == ["deslop"]
+    assert not (library.user_root / "future").exists()
+
+
 @pytest.mark.parametrize("link", ["https://github.com/../..", "../.."])
 def test_dot_segments_are_not_a_repository(link):
     with pytest.raises(SkillLinkError):
@@ -534,6 +554,28 @@ def test_preview_lists_each_skills_permissions_in_plain_words(library):
     assert by_name["disk"].permissions == [
         {"grant": "filesystem:read:/tmp", "text": "Read your files under /tmp"}
     ]
+
+
+def test_link_preview_explains_how_to_get_a_skill_above_the_ceiling(
+    library, monkeypatch
+):
+    payload = _library_zip(
+        {
+            "README.md": "# Skill library",
+            "skills/gh-triage/SKILL.md": (
+                "---\nname: gh-triage\ndescription: Triage issues\nmetadata:\n  gaia:\n"
+                "    permissions:\n      - shell:execute:gh\n---\n\nTriage issues.\n"
+            ),
+        }
+    )
+    monkeypatch.setattr(
+        skill_link, "_download", lambda url, dest: (dest.write_bytes(payload), dest)[1]
+    )
+
+    (skill,) = preview_link("acme/skills", manager=library).skills
+    assert "shell:execute:gh" in skill.error
+    assert "Install a published copy signed at 'community' or higher" in skill.error
+    assert "hub" not in skill.error.lower()
 
 
 def test_preview_survives_a_skill_with_malformed_permissions(monkeypatch, tmp_path):

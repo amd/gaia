@@ -296,7 +296,7 @@ class TestInitCommand(unittest.TestCase):
         index.agents = [{"id": agent_id}]
 
         with (
-            patch.object(cmd, "_is_hub_agent_available", return_value=False),
+            patch.object(hub_installer, "read_sentinel", return_value=None),
             patch.object(hub_catalog, "load_index", return_value=index),
             patch.object(hub_installer, "install") as mock_install,
         ):

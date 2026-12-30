@@ -6,6 +6,7 @@ import asyncio
 import os
 import re
 import sys
+from itertools import zip_longest
 
 import aiohttp
 import requests
@@ -134,6 +135,37 @@ def begin(tags=()):
     return cursor
 
 
+def record_driver(cursor, scenario, result):
+    """Compare the original report before the runner sets its own scenario id."""
+    if cursor is None or result.get("status") not in (
+        "PASS",
+        "FAIL",
+        "BLOCKED_BY_ARCHITECTURE",
+    ):
+        return
+    planned = scenario.get("turns", [])
+    reported = result.get("turns", [])
+    if not isinstance(planned, list) or not isinstance(reported, list):
+        return
+    check = {
+        "scenario_id_matches": result.get("scenario_id") == scenario["id"],
+        "expected_turns": len(planned),
+        "reported_turns": len(reported),
+    }
+    # matching_turns refers to list positions. Never copy a driver's arbitrary
+    # turn label, scenario id or text into the diagnostic.
+    for position, pair in enumerate(zip_longest(planned, reported), 1):
+        if any(
+            not isinstance(turn, dict)
+            or not _is_integer(turn.get("turn"))
+            or turn["turn"] != position
+            for turn in pair
+        ):
+            check["first_turn_mismatch"] = position
+            break
+    cursor["driver"] = check
+
+
 def finish(cursor, result):
     """Keep partial evidence and report missing data without altering scores."""
     result.pop("model_log", None)  # The driver cannot supply this evidence.
@@ -141,6 +173,8 @@ def finish(cursor, result):
         return
     url = cursor["url"]
     log = result["model_log"] = {}
+    if "driver" in cursor:
+        log["driver"] = cursor["driver"]
     try:
         seq = cursor["request_seq"]
         state = _get(url + CONTROL_PREFIX + "/state")

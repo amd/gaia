@@ -66,6 +66,24 @@ function px(decls: string, prop: string): number {
 const indexCss = CSS_SOURCES['/src/styles/index.css'];
 
 describe('sidebar toggle clearance at narrow widths', () => {
+    it('keeps menus above the floating button and below an open sidebar overlay', () => {
+        const layer = (css: string, selector: string) => {
+            const value = topLevelDecls(css, selector).match(/z-index:\s*(\d+)/);
+            if (!value) throw new Error('Missing z-index on ' + selector);
+            return Number(value[1]);
+        };
+        const toggle = layer(indexCss, '.sidebar-toggle');
+        expect(toggle).toBeGreaterThan(0);
+        const overlay = layer(indexCss, '.sidebar-overlay');
+        for (const menu of [
+            layer(CSS_SOURCES['/src/components/Popover.css'], '.popover'),
+            layer(CSS_SOURCES['/src/components/Composer.css'], '.skill-menu'),
+        ]) {
+            expect(menu).toBeGreaterThan(toggle);
+            expect(menu).toBeLessThan(overlay);
+        }
+    });
+
     it('reserves at least the floating button footprint', () => {
         const toggle = topLevelDecls(indexCss, '.sidebar-toggle');
         const footprint = px(toggle, 'inset-inline-start') + px(toggle, 'width');

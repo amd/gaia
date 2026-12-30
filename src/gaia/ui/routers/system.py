@@ -1627,6 +1627,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         dynamic_tools_locked,
     )
     model_status = await _check_model_status(custom_model) if custom_model else None
+    from gaia.config import GaiaConfig
     from gaia.llm.local_only import cloud_blocked
 
     flagship_agent, gaiacpp_available = _flagship_agent_setting()
@@ -1637,6 +1638,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
         **_history_compaction_fields(),
+        feedback_after_errors=GaiaConfig.load().feedback_after_errors,
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -1846,6 +1848,17 @@ async def update_settings(
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
     if (
+        "feedback_after_errors" in request.model_fields_set
+        and request.feedback_after_errors is not None
+    ):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key("feedback_after_errors", request.feedback_after_errors)
+        logger.info(
+            "Feedback-after-errors setting saved: %s", request.feedback_after_errors
+        )
+
+    if (
         "history_compaction" in request.model_fields_set
         and request.history_compaction is not None
     ):
@@ -1914,6 +1927,7 @@ async def update_settings(
     agent_mode = resolve_agent_mode(db)
     dynamic_tools, dynamic_tools_locked = _resolve_dynamic_tools_setting()
     model_status = await _check_model_status(custom_model) if custom_model else None
+    from gaia.config import GaiaConfig
     from gaia.llm.local_only import cloud_blocked
 
     flagship_agent, gaiacpp_available = _flagship_agent_setting()
@@ -1924,6 +1938,7 @@ async def update_settings(
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
         **_history_compaction_fields(),
+        feedback_after_errors=GaiaConfig.load().feedback_after_errors,
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -2329,6 +2344,7 @@ class DownloadModelRequest(BaseModel):
     model_name: str
     force: bool = False
     load_after: bool = False
+    acknowledge_low_disk: bool = False
 
 
 def _dismiss_download_failure(model_name: str) -> int:
@@ -2388,8 +2404,11 @@ async def download_model_endpoint(body: DownloadModelRequest):
     maintain.
 
     Set ``force=True`` to re-download even if the file already exists
-    (repairs corrupted or incomplete downloads).
+    (repairs corrupted or incomplete downloads). A 409 with ``low_disk``
+    asks for ``acknowledge_low_disk`` before starting this model.
     """
+    from gaia.ui import setup_plan
+
     model_name = body.model_name.strip()
     if not model_name:
         raise HTTPException(status_code=400, detail="model_name must not be empty")
@@ -2397,6 +2416,16 @@ async def download_model_endpoint(body: DownloadModelRequest):
         await _pull_body(model_name)
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not body.acknowledge_low_disk:
+        try:
+            warning = await asyncio.to_thread(
+                setup_plan.provider_download_warning, model_name, body.force
+            )
+        except setup_plan.SetupPlanError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if warning:
+            raise HTTPException(status_code=409, detail=warning)
 
     task = asyncio.create_task(
         _stream_lemonade_pull(model_name, body.force, body.load_after)

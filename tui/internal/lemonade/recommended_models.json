@@ -5,7 +5,8 @@
     "windows_igpu_shared_ram_fraction": 0.5,
     "app_reserve_min_gb": 10.0,
     "app_reserve_fraction": 0.25,
-    "loom_runtime_fraction": 0.2
+    "loom_runtime_fraction": 0.2,
+    "disk_reserve_gb": 10.0
   },
   "models": [
     {

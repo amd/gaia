@@ -10,6 +10,7 @@ import { stripIsolates } from '../../i18n/registry';
 import { useChatStore } from '../../stores/chatStore';
 import type { StreamEvent } from '../../types';
 import { applyStatusEvent, selectToolStatus } from '../statusEvents';
+import { toolRowText } from '../../components/AgentActivity';
 import { statusText } from '../streamSteps';
 
 vi.mock('../../services/api');
@@ -271,4 +272,38 @@ it('shows a device code only on the live line', () => {
     const state = useChatStore.getState();
     expect(selectToolStatus(state)).toBe(message);
     expect(state.agentSteps).toHaveLength(0);
+});
+
+it('goes back to the running command once Auto has decided, twice in a row', () => {
+    const ids = { current: 0 };
+    const store = () => useChatStore.getState();
+    const checking = 'Checking whether this needs your OK…';
+    for (const narration of ['Checking folder sizes', 'Listing files in Downloads']) {
+        store().addAgentStep({ id: ++ids.current, type: 'tool', label: 'Using tool', tool: 'bash_execute', narration, active: true, timestamp: 1 });
+        applyStatusEvent({ type: 'status', status: 'working', phase: 'auto_check', message: checking }, ids);
+        expect(store().liveStatus).toBe(checking);
+        applyStatusEvent({ type: 'status', status: 'working', phase: 'auto_checked', message: narration }, ids);
+
+        const call = store().agentSteps[store().agentSteps.length - 1];
+        expect(call).toMatchObject({ type: 'tool', narration, active: true });
+        expect(store().liveStatus).toBe(toolRowText(call));
+        expect(store().liveStatus).toContain(narration);
+        expect(selectToolStatus(store())).toBeNull();
+        store().updateLastToolStep({ active: false, success: true });
+    }
+    expect(store().agentSteps.map((s) => s.type)).toEqual(['tool', 'tool']);
+});
+
+it("says in the reader's language that the model runs on the CPU, and which group to join", () => {
+    useChatStore.setState({ locale: 'de' });
+    applyStatusEvent({
+        type: 'status', status: 'warning', key: 'chat.gpuBlocked.group',
+        params: { model: 'Qwen4-35B-A3B-GGUF', device: '/dev/dri/renderD128', group: 'render' },
+        message: 'Qwen4-35B-A3B-GGUF is running on the CPU, so replies are slow.',
+    }, { current: 0 });
+
+    render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
+    const shown = screen.getByText(/Qwen4-35B-A3B-GGUF läuft auf der CPU/);
+    expect(shown).toHaveTextContent('/dev/dri/renderD128');
+    expect(shown).toHaveTextContent('Gruppe render');
 });

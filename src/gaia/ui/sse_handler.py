@@ -21,7 +21,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
@@ -37,7 +37,7 @@ from gaia.agents.base.console import (
 )
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
-from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
+from gaia.agents.base.tool_outcome import FAILED_STATUSES
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
 from gaia.agents.base.tools import (
     REASONING_LINE,
@@ -55,8 +55,7 @@ from gaia.agents.tools.app_help import (
 )
 from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
-    CONNECT_CARD_SUMMARY,
-    connect_card_in,
+    chat_connect_card,
 )
 from gaia.agents.tools.plan_tools import PLAN_TOOL, check_stages
 from gaia.llm.providers.lemonade import (
@@ -83,6 +82,7 @@ from gaia.ui.event_narration import (
     unasked_notice,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
+from gaia.ui.run_activity import AUTO_CHECK_PHASE, AUTO_CHECKED_PHASE
 from gaia.ui.sidecar.native_tools import changes_label
 from gaia.ui.turn_summary import TurnLedger, search_hits
 from gaia.upload_names import display_file_name, upload_original_name
@@ -911,6 +911,7 @@ class SSEOutputHandler(OutputHandler):
         self._step_count = 0
         self._tool_count = 0
         self._last_tool_name: Optional[str] = None
+        self._ran_tool_name: Optional[str] = None
         self._last_tool_label = ""
         self._stream_buffer = ""  # Buffer to detect and filter tool-call JSON
         self._in_thinking = False  # True while inside a <think>...</think> block
@@ -1042,6 +1043,8 @@ class SSEOutputHandler(OutputHandler):
         self.delivered_answer: str = ""
         # What this turn's tools used, wrote and contacted, for the side rail.
         self.turn_ledger = TurnLedger()
+        # The relay finishes before library registration. Keep only this turn's callback.
+        self.report_unlisted_documents: Optional[Callable[[List[str]], None]] = None
         # The diff print_diff drew for the call in flight; its result carries it.
         self._pending_diff_card: Optional[Dict[str, Any]] = None
         # Live line for a draft answer a check is replacing; the draft is taken
@@ -1310,6 +1313,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_usage(self, tool_name: str):
         self.record_tool_started(tool_name)
+        self._ran_tool_name = None
         self._last_tool_sensitive = False
         self._pending_diff_card = None
         # Prefer an explicit display label from the tool registry; fall back
@@ -1324,6 +1328,9 @@ class SSEOutputHandler(OutputHandler):
         }
         event.update(_mcp_identity(tool_name))
         self._emit(event)
+
+    def note_tool_ran(self, tool_name: str):
+        self._ran_tool_name = tool_name
 
     def print_skill_use(self, name: str, loaded: List[str], how: str):
         self._emit({"type": "skill_use", "skill": name, "how": how, "loaded": loaded})
@@ -1548,18 +1555,10 @@ class SSEOutputHandler(OutputHandler):
                     "chunks": structured_chunks,
                 }
 
-        connect = connect_card_in(data)
+        connect = chat_connect_card(self._ran_tool_name, data, success)
         if connect is not None:
-            fault = str((tool_result_dict(data) or {}).get("error") or "")
-            said = fault.splitlines()[0][:200] if fault else CONNECT_CARD_SUMMARY
-            event["summary"] = said
             # A relaying host reads the outcome and the summary off this payload.
-            connect = {
-                **connect,
-                "success": success,
-                "status": "ok" if success else "error",
-                "display_message": said,
-            }
+            event["summary"] = connect["display_message"]
             event["result_data"] = connect
             event["render"] = CONNECT_CARD_KIND
             event["data"] = connect
@@ -3220,16 +3219,27 @@ class SSEOutputHandler(OutputHandler):
             return Verdict(
                 False, "Auto mode can't check actions in this run.", code="no_model"
             )
-        verdict = reviewer.review(
-            tool_name,
-            tool_args if isinstance(tool_args, dict) else {},
-            risk,
-            truncated=truncated,
-            on_check=lambda: self.report_phase(
-                "auto_check", "Checking whether this needs your OK…"
-            ),
-            stopped=self.cancelled.is_set,
-        )
+        args = tool_args if isinstance(tool_args, dict) else {}
+        checking = False
+
+        def on_check() -> None:
+            nonlocal checking
+            checking = True
+            self.report_phase(AUTO_CHECK_PHASE, "Checking whether this needs your OK…")
+
+        try:
+            verdict = reviewer.review(
+                tool_name,
+                args,
+                risk,
+                truncated=truncated,
+                on_check=on_check,
+                stopped=self.cancelled.is_set,
+            )
+        finally:
+            if checking:
+                # Whatever was decided, the live line goes back to the step itself.
+                self.report_phase(AUTO_CHECKED_PHASE, derive_narration(tool_name, args))
         # The check takes seconds; a switch to a mode that asks counts at once.
         return verdict if self.auto_mode or self.full_access else None
 
@@ -3900,19 +3910,23 @@ def _count_summary(data: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def mcp_server_label(server: str) -> str:
+    """The name people know a connector by."""
+    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.connectors.registry import REGISTRY
+
+    # A server added by hand to mcp_servers.json has no catalog entry; its
+    # config name is the only name it has.
+    return REGISTRY.get(server).display_name if server in REGISTRY else server
+
+
 def _mcp_identity(tool_name: Optional[str]) -> Dict[str, str]:
     """The connector an MCP tool belongs to, as tool-row fields; {} for other tools."""
     meta = get_tool_metadata(tool_name) if tool_name else None
     server = (meta or {}).get("_mcp_server")
     if not server:
         return {}
-    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
-    from gaia.connectors.registry import REGISTRY
-
-    # A server added by hand to mcp_servers.json has no catalog entry; its
-    # config name is the only name it has.
-    label = REGISTRY.get(server).display_name if server in REGISTRY else server
-    identity = {"mcp_server": server, "mcp_server_label": label}
+    identity = {"mcp_server": server, "mcp_server_label": mcp_server_label(server)}
     if meta.get("_mcp_tool"):
         identity["mcp_tool"] = meta["_mcp_tool"]
     return identity

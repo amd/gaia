@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/amd/gaia/tui/internal/filelock"
 )
 
 // EnvHome overrides the directory holding control.json. Tests set it so a run
@@ -70,39 +72,8 @@ func WriteInfo(info Info) error {
 		return fmt.Errorf("cannot encode the control discovery record: %w", err)
 	}
 
-	tmp := filepath.Join(dir, fmt.Sprintf(".control.json.%d.tmp", os.Getpid()))
-	// Clear a leftover temp from a prior crashed writer with the same pid, so
-	// the O_EXCL create below always makes a fresh file at 0600 rather than
-	// failing (or, without O_EXCL, inheriting the old file's permissions).
-	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("cannot clear the stale temp file %s: %w", tmp, err)
-	}
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("cannot create %s: %w", tmp, err)
-	}
-	if _, err := f.Write(payload); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return fmt.Errorf("cannot write %s: %w", tmp, err)
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return fmt.Errorf("cannot flush %s: %w", tmp, err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("cannot close %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("cannot install %s: %w", path, err)
-	}
-	// Rename preserves the temp's mode on POSIX; re-assert for platforms where
-	// it is not carried across.
-	if err := os.Chmod(path, 0o600); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("cannot restrict permissions on %s: %w", path, err)
+	if err := filelock.WriteAtomic(path, payload, 0o600); err != nil {
+		return fmt.Errorf("cannot write %s: %w", path, err)
 	}
 	return nil
 }

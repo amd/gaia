@@ -51,6 +51,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND, chat_connect_card
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
@@ -78,6 +79,8 @@ from gaia.ui.sidecar.native_tools import (
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
+    skill_tool_call,
+    skill_tool_result,
     unwrap_call_tool,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
@@ -90,6 +93,7 @@ from gaia.ui.sse_handler import (
 )
 from gaia.ui.sse_translation import MCP_TOOL_FIELDS, SUMMARY_VIEW_KEYS
 from gaia.ui.turn_insights import turn_record_problem
+from gaia.unexpected import is_unexplained_reply
 
 logger = get_logger(__name__)
 
@@ -400,6 +404,22 @@ def _user_wait(
                 return None
         return confirm_id
     return None
+
+
+#: ``failure`` codes a sidecar names; each has its own remedy in the UI.
+_FAILURE_CODE_RE = re.compile(r"[a-z]+(?:_[a-z]+)+")
+
+
+def _is_refusal(status: Any) -> bool:
+    """Whether *status* says the request was refused, such as a wrong key or no credit."""
+    return isinstance(status, int) and 400 <= status < 500
+
+
+def _unexplained(failure: Optional[str], text: str) -> bool:
+    """Whether a relayed failure has no cause GAIA can name."""
+    if failure and _FAILURE_CODE_RE.fullmatch(failure):
+        return False
+    return is_unexplained_reply(RuntimeError(failure or text))
 
 
 def _with_relayed_failure_record(
@@ -784,6 +804,7 @@ def _dispatch_one(
         sent_tool = str(event.get("tool") or "unknown")
         ran_tool, args = unwrap_call_tool(sent_tool, event.get("args") or {})
         tool, args = as_flagship_call(ran_tool, args)
+        tool, args = skill_tool_call(tool, args)
         # The result carries no arguments, so it is named as its call was.
         handler.relay_shown_tool = (sent_tool, ran_tool, tool)
         handler.relay_command = args.get("command") if isinstance(args, dict) else None
@@ -821,6 +842,10 @@ def _dispatch_one(
         elif tool == "run_shell_command":
             # gaiacpp narrates the raw command; GAIA titles it in plain words.
             narration = derived
+        elif ran_tool == "run_skill_tool" and tool != ran_tool:
+            # The tool's name only: the UI swaps this wording for its own label.
+            words = re.split(r"[_\-.\s]+", tool)
+            narration = f"Running {' '.join(filter(None, words)).lower()}"
         else:
             native_label = NATIVE_TOOL_LABELS.get(tool)
             if raw_narration:
@@ -849,7 +874,7 @@ def _dispatch_one(
             start["model_title"] = args_event["model_title"] = True
         handler._emit(start)
         handler._emit(args_event)
-        if tool in profile.mutating_tools or ran_tool in NATIVE_MUTATING_TOOLS:
+        if {tool, ran_tool} & (profile.mutating_tools | NATIVE_MUTATING_TOOLS):
             handler._emit(
                 {
                     "type": "status",
@@ -907,7 +932,16 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
-        # gaiacpp sends app_help's card inside its raw result, as the tool returned it.
+        # gaiacpp sends a card inside its raw result, and the registered name
+        # of the tool in ``ran``: the call may spell it another way.
+        elif (
+            connect := chat_connect_card(
+                event.get("ran"), skill_tool_result(event.get("ran"), data), success
+            )
+        ) is not None:
+            out["summary"] = connect["display_message"]
+            out["render"] = CONNECT_CARD_KIND
+            out["data"] = connect
         elif tool == APP_HELP_TOOL and (app_card := app_card_in(data)):
             app_card = {
                 **app_card,
@@ -1006,6 +1040,11 @@ def _dispatch_one(
                     out["retryable"] = status == 429
                     model_id = model  # the model that answered, also for the report
                     out["provider_model"] = model_id
+            if not failure_detail and out.get("failure") == failure_text:
+                refused = isinstance(refusal, dict) and _is_refusal(
+                    refusal.get("status_code")
+                )
+                out["unexpected"] = not refused and _unexplained(failure_text, cleaned)
             # A native sidecar writes no GF-* fault record of its own.
             out["content"] = _with_relayed_failure_record(
                 cleaned,
@@ -1088,17 +1127,22 @@ def _dispatch_one(
             )
             content = profile.stream_ended_text()
             failure = AGENT_FAILED
+            unexpected = True
         else:
             detail = (
                 event.get("detail")
                 or f"Unknown error from the {profile.display_name} agent."
             )
             content = _augment_error_detail(str(detail), profile)
+            unexpected = not _is_refusal(event.get("status")) and _unexplained(
+                None, str(detail)
+            )
         error = {
             "type": "agent_error",
             "content": content,
             # Ends the turn, unlike an in-process tool's agent_error.
             "fatal": True,
+            "unexpected": unexpected,
         }
         if failure:
             error["failure"] = failure
@@ -1255,6 +1299,7 @@ def relay_query(
     vision_unavailable: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
+    browser_pane_file: Optional[str] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
@@ -1266,6 +1311,9 @@ def relay_query(
     *allowed_paths* — the chat's file scope, for a sidecar the caller has
     established takes it (``profiles.scope_supported``); ``None`` leaves the
     sidecar on its own default.
+
+    *browser_pane_file* — where this window's browser pane says how to reach it,
+    for a sidecar that lists ``capabilities.browser_pane_file``.
 
     *working_directory* — the chat workspace for relative file paths; sent only
     when the sidecar contract advertises support.
@@ -1400,6 +1448,8 @@ def relay_query(
         body["changes_turn_id"] = changes_turn_id
     if surface is not None:
         body["surface"] = surface
+    if browser_pane_file:
+        body["browser_pane_file"] = browser_pane_file
     if turns is not None:
         body["turns"] = turns
         body["context"] = []
@@ -1619,6 +1669,7 @@ def relay_query(
                 "content": crash_message,
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": True,
             }
         )
 

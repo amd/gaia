@@ -984,6 +984,10 @@ def _default_run_pip(args: List[str]) -> None:
     package-cache lock -- that is not handed to the next frontend, which
     would wait on the same lock.
     """
+    from gaia.agents.install_hints import FROZEN_NO_INSTALL
+
+    if is_frozen():
+        raise InstallError(FROZEN_NO_INSTALL)
     timeout = _pip_timeout()
     attempts: List[str] = []
     for frontend in _pip_frontends():
@@ -1118,7 +1122,20 @@ def _install_binary_artifact(
     try:
         with os.fdopen(tmp_fd, "wb") as f:
             f.write(artifact_bytes)
+        if os.name != "nt":
+            try:
+                mode = tmp_path.stat().st_mode
+                tmp_path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            except OSError as exc:
+                raise InstallError(
+                    f"Could not make {target.name} executable in {install_dir}: "
+                    f"{exc}. Check that you own that folder and that its drive "
+                    "supports file permissions, then install again."
+                ) from exc
         _replace_binary(tmp_path, target)
+    except InstallError:
+        tmp_path.unlink(missing_ok=True)
+        raise
     except PermissionError as exc:
         tmp_path.unlink(missing_ok=True)
         raise InstallError(
@@ -1128,9 +1145,6 @@ def _install_binary_artifact(
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
-    if os.name != "nt":
-        mode = target.stat().st_mode
-        target.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return target
 
 

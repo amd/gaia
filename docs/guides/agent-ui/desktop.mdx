@@ -97,7 +97,7 @@ that list shows Flatpak apps only.
 
 ## Close, quit and restart
 
-Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry. To quit, press `Ctrl+Q` or choose **Quit GAIA** at the foot of Settings (on macOS, `⌘Q` or the GAIA menu); GAIA asks first if a reply would be lost. In the terminal, `Ctrl+Q` goes to the program you are running; in a browser pane page it does nothing, so click the GAIA window first.
+Chats, documents and schedules are saved on disk as you go. So is a message you haven't sent, a second or two after you type it, unless the chat is private. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry. To quit, press `Ctrl+Q` or choose **Quit GAIA** at the foot of Settings (on macOS, `⌘Q` or the GAIA menu); GAIA asks first if a reply would be lost. In the terminal, `Ctrl+Q` goes to the program you are running; in a browser pane page it does nothing, so click the GAIA window first.
 
 <Accordion title="What happens to work in progress, by case">
 
@@ -133,6 +133,11 @@ The shortcut works while you're typing in a page in the pane too.
   starts with the pane closed and no tabs. Tabs you open on the new-chat
   screen move to the chat your first message starts. Sign-ins are shared by
   every chat.
+- **Switched chats before your first request went out?** If you were using
+  the browser, choose **Open chat** to return to the page. Review the message
+  and any follow-ups in the box, then press **Send**. If the chat couldn't
+  be created, open **An earlier message was not sent** in New chat and choose
+  **Restore draft**.
 - **Other chats' pages keep running** in the background, so going back to a
   chat doesn't reload them. Past 12 open pages across all chats, the pages of
   the chat you looked at longest ago close. Its tabs keep their address and
@@ -147,6 +152,12 @@ The shortcut works while you're typing in a page in the pane too.
   over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC
   open over http, so local dev servers work as typed.
 - **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.
+- **A frozen page doesn't hold you up.** If a page stops answering, press
+  **Reload**, go **Back** or **Forward**, or open an address, the same one or
+  another. The frozen page is ended after about 10 seconds and the page you asked
+  for loads. GAIA does the same when it opens an address, and says so. Anything
+  typed into the frozen page is lost. A page that still answers is never reloaded
+  by GAIA opening its address again, so text typed in it stays.
 - **Developer tools** opens Chromium's DevTools docked at the bottom of the
   page, inspecting that page rather than GAIA.
 - **Responsive** shows the page at a phone, tablet or laptop size, at a width
@@ -182,6 +193,10 @@ page shows as a still picture and comes back live when you close it.
 ### Send page elements to the chat
 
 Point at part of a page and ask about it. Click **Select element** in the pane's toolbar (or press **Cmd+Shift+S** on macOS, **Ctrl+Shift+S** on Windows and Linux), then click an element in the page. A chip such as `button.primary "Save"` appears above the message box, and you ask your question.
+
+Selected elements stay with their chat while the window is open. Wait for
+the chat to open before selecting more. Switching chats won't attach them
+to your next conversation.
 
 <Accordion title="Picking several elements, and what gets sent">
 
@@ -251,8 +266,10 @@ browser tool result says which browser answered.
   prompt, even on a page on this PC. Pressing Enter or Space, or typing and
   pressing Enter, asks the same way on a page that shows such a button.
 - **The prompt names what GAIA will press.** It reads like *Click the button
-  "Open the gate" on http://localhost:5173*. The words in quotes are the page's
-  own name for the button, so check the site after them. If GAIA can't tell
+  "Open the gate" on http://localhost:5173*. When several buttons share a name,
+  it adds the words beside the one GAIA picked, like *Click the button "Add to
+  cart" in "Desk lamp $20"*. The words in quotes come from the page, so check
+  the site after them. If GAIA can't tell
   what it would press, or the page has changed since it looked, the prompt says so.
 - **GAIA doesn't send the same thing twice.** After a press that sent
   something, such as an order, it won't press the same button again while the
@@ -275,12 +292,17 @@ browser tool result says which browser answered.
   GAIA is told only where it went.
 - **Frames from another site ask for that site.** GAIA can read, click and
   type inside frames, including ones from another site, but a frame doesn't
-  inherit the page's approval: before reading or acting in a frame from a
-  site other than the page's own or the chat's dev servers, GAIA asks for that
-  site, with the same **Allow once**, **Always allow** and **Deny**. Until
-  you approve it, the frame is left out of what GAIA reads, and GAIA takes no
-  picture of a page that shows it. A sandboxed or `data:` frame has no site
-  to approve, so GAIA never reads or acts in one.
+  inherit the page's approval. In Fast and light, a click or typing in a frame
+  from another site asks each time, dev servers included, with no
+  **Always allow**, unless you already chose it for that site. The Python agent
+  offers **Always allow** there and doesn't ask for the chat's dev servers.
+  Until a frame's site is approved, the frame is left out of what GAIA reads,
+  and GAIA takes no picture of a page that shows it; a dev server's frame needs
+  no approval for that. In Fast and light, GAIA is told which sites were left
+  out and can ask for the one it needs. That card is about reading, so it offers
+  **Allow once** and no **Always allow**. Your answer lasts for the chat, and GAIA
+  still asks before it clicks or types on that site. A sandboxed or `data:` frame has no
+  site to approve, so GAIA never reads or acts in one.
 
 </Accordion>
 
@@ -296,7 +318,9 @@ browser tool result says which browser answered.
 - **Boxes a page opens show above the page.** When a page shows an `alert` or
   `confirm`, or asks before you leave it, a bar above the page shows the
   message with **OK** and **Cancel** (**Leave** and **Stay**). The page waits
-  until someone answers. A page's `prompt()` box can't open in the desktop app:
+  until someone answers. When a step of GAIA's own makes a page ask before
+  leaving, GAIA stays on it, keeps what you typed, and opens the next address in
+  a new tab. A page's `prompt()` box can't open in the desktop app:
   Electron refuses it, and the page gets an error instead. GAIA can answer too; it
   asks you first before pressing OK on another site's box or on one like
   "Delete account?". If GAIA opened the box and its turn ends without an
@@ -322,11 +346,14 @@ it, and it serves the folder on `127.0.0.1` and `::1`, so nothing else on your
 network can reach it. The server answers only requests addressed to
 `127.0.0.1`, `[::1]` or `localhost` on its port, lists no folders, and serves no dotfiles (`.env`,
 `.git`) and nothing a link leads to outside the folder. Its port is picked at
-random; the folder keeps it until GAIA desktop restarts, so **Always allow**
-keeps covering it until then.
+random. If you restart the server, GAIA reuses the port when it's still
+available. If the folder has no HTML page yet, GAIA tells you what's missing
+without asking to start a server.
 
 An app with its own dev command defines its servers in `.gaia/launch.json` at
-the top of the project. When that file exists, GAIA uses it:
+the top of the project. Check this file before starting a server. If it lists
+several configurations, tell GAIA which one to start by name, such as `web`
+in this example.
 
 ```json
 {
@@ -370,14 +397,14 @@ the top of the project. When that file exists, GAIA uses it:
   when the command has none, and refuses one bound elsewhere; the approval
   shows the command with it. Servers also get `HOST=127.0.0.1`, and `env`
   may set `HOST` or `HOSTNAME` only to a loopback address.
-- **Starting asks first** and shows the exact command, folder and port.
-  **Always allow** covers that exact command for this chat; if the command,
-  folder, port or `env` changes, GAIA asks again. Writing or editing the file
-  approves nothing. Asking for a server that is already running exactly as
-  written reuses it without asking.
-- **One at a time per name.** Asking again for a running server returns it; a
-  changed configuration restarts it. If the server exits before its port
-  answers, GAIA shows its last 30 log lines.
+- **Each new start needs your approval**, even with Full access. Check the
+  command, folder and port on the card. If the server stops or crashes,
+  GAIA asks again before restarting it.
+- **Reopening a running preview** in the same chat needs no new approval
+  if the command, folder, port and `env` still match. If any of them changes,
+  GAIA asks before starting the new configuration.
+- **One server runs at a time per name.** If the server exits before its
+  port answers, GAIA shows its last 30 log lines.
 - **Logs.** Each server's output goes to one log file of at most 1 MB in the
   app's data folder. Ask "any errors in the dev server?" and GAIA reads the
   error lines, or lines holding some text.
@@ -386,12 +413,23 @@ the top of the project. When that file exists, GAIA uses it:
 
 <Accordion title="For developers: who owns a server, and what stops it">
 
-- **Servers start only this way.** A shell command or Python script that
-  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)
-  is refused, because those tools wait for the command to finish and would
-  hang the turn. GAIA is told to use the dev server instead, or, outside the
-  desktop app, to ask you to run it in your own terminal. The browser does not
-  open `file://` pages; GAIA serves the file's folder instead.
+- **Previewing a page.** In Ask and Auto, GAIA refuses a shell command it
+  recognizes as waiting for a server, such as `python -m http.server` or
+  `npm run dev`. It suggests the browser pane's dev server if available.
+  For a short test outside the pane, bind the server to `127.0.0.1`, start
+  it in the background, stop it after the check and keep the check's exit
+  status. To keep it running, use your own terminal. A background
+  server that other computers on your network could reach is refused too.
+  Full access runs the command as requested. Scripts such as `npm run dev:seed` still run.
+  If `npm start` ends by itself, you can run it in your own terminal. On Linux with GNU
+  `timeout`, you can also ask GAIA to run `timeout 120 npm start`.
+  If a shell command times out, GAIA can flag a
+  possible server. Check which step was running before giving it more time.
+  A timed-out check that may have started a server stops polling. The browser
+  serves a page from its folder instead of opening a `file://` link.
+- **Commands that never end.** In Ask and Auto, GAIA also refuses commands that
+  only stop when someone stops them, such as `tail -f app.log`, and uses one that
+  ends, such as `tail -n 50 app.log`.
 - **Servers belong to the app, not one chat.** Any chat's GAIA can use a
   running server. **Dev servers** names the chat that started each one, and
   deleting a chat stops the servers no other chat has asked for. GAIA in one
@@ -400,6 +438,101 @@ the top of the project. When that file exists, GAIA uses it:
 - **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch
   stops the servers it left running, checking each process is still the one
   it started.
+
+</Accordion>
+
+</AccordionGroup>
+
+## Send feedback
+
+Select **Send feedback**, the speech-bubble button at the top of the sidebar
+or near **Settings** when the sidebar is collapsed. Describe the problem or
+your idea, review what you’re sharing and select **Send**.
+Your feedback goes to the GAIA team without an account or installation ID.
+
+<AccordionGroup>
+
+<Accordion title="What is sent, what GAIA masks and what you can leave out">
+
+- **Your message goes with five details:** the GAIA version, your system, the
+  model, the agent program, and whether you use the desktop app or a browser.
+  They are listed under **Sent with your message**. Select one to leave it
+  out; select it again to add it back. A model you added yourself is sent as
+  "custom model".
+- **You choose what to attach.** You can add **This chat**, **Recent logs**
+  and **PC specs and settings**. After **Report this**, choose **The error**
+  to include it. Long errors and logs can be shortened. Read each attachment in
+  the preview before sending.
+- **GAIA masks sensitive text on your PC.** In chats, logs, error reports and
+  system details, it removes keys it recognizes, email addresses and your home
+  folder. In the settings, web addresses, accounts, file paths and cloud
+  providers you added show only as "(set)". Chats and logs can still name
+  files or people. GAIA also removes recognized keys and your home folder
+  from your message. If the text changes, GAIA shows you the result and waits
+  for you to press **Send** again.
+- **Want a reply?** Add your email.
+- **How long it is kept.** Your email and everything you attach (chat, logs,
+  error, PC specs, files) are deleted after 90 days. Your message and the app
+  details stay until someone deletes them, and the team may turn a message into
+  a public GitHub issue. To have a report deleted, email
+  [gaia@amd.com](mailto:gaia@amd.com) with the reference number shown after
+  you send.
+- **Your internet address isn't kept with the report.** Like any website, the
+  server sees it. To limit abuse it keeps a one-way code made from it, apart
+  from the reports, and deletes it within two days.
+
+</Accordion>
+
+<Accordion title="Add a screenshot, images or documents">
+
+- **Include a screenshot of GAIA** adds a picture of GAIA's own window, taken
+  just before the feedback window opened. It is off until you tick it, and shows
+  as a small picture you can select to enlarge. Clear the checkbox to leave it
+  out of the report. You can add it back while the feedback window is open.
+  The picture excludes pages in the browser pane. Only the desktop app offers it.
+- **Add image or document** takes PNG, JPEG and WebP images, and PDF, Word,
+  PowerPoint, Excel, text, Markdown, log and CSV files. You can also drag files
+  in, or paste an image.
+- **Limits:** 4 files, 1.5 MB each and 3 MB together, the screenshot included.
+  GAIA makes images smaller and saves them as JPEG, which also drops where a
+  photo was taken.
+- **Check files and screenshots before sending.** GAIA can't remove names,
+  keys or private details from them. A document also keeps its own details, such
+  as the author's name. GAIA keeps the files you add in memory while you work on
+  the report.
+
+</Accordion>
+
+<Accordion title="How to report a failed answer or an unexpected error">
+
+- **Report this** under a failed answer opens the feedback window as a bug
+  report. You can include a screenshot, images and documents.
+- **GAIA can also offer to open the window** after a crash or an answer that
+  failed for no known reason. The offer appears once per error until GAIA
+  restarts. Problems with their own fix, such as no model, no credit or
+  Internet off, don't trigger an offer.
+- **Nothing is sent by itself.** **Send feedback** opens the window with the
+  error in it, where you can read it or take it out.
+- **To turn it off,** select **Don't show this on errors**. To turn it back on,
+  use **Offer to send feedback after an error** in **Settings → Safety and privacy → Privacy**. The
+  command line follows the same setting.
+
+</Accordion>
+
+<Accordion title="If it can't be sent">
+
+- **Your text stays** in the window until it is sent, even after you close
+  GAIA. Attachments and files are not kept, so you choose them again.
+- **Local only, Offline, or Internet off for the chat:** GAIA sends nothing and
+  says which one is on.
+- **The inbox can't take files right now.** Remove them and send the message
+  alone, or try again the next day.
+- **The team's inbox isn't open or is paused, or a company network refuses the
+  connection.** Select **Copy text**
+  to copy the message as shown in the preview, with GAIA's masking applied.
+  Review the text before using **Report on GitHub**. GitHub issues are public.
+- **From another device:** you can send feedback only on the PC running GAIA.
+- **From a terminal:** use [`gaia feedback`](/reference/cli#feedback-command).
 
 </Accordion>
 
@@ -577,42 +710,61 @@ The version list only shows releases that have an installer for your current pla
 
 ## Uninstall
 
+If you want to free space, remove individual models **before** uninstalling.
+Open **Settings → Models → Model provider → Manage downloads and disk space**.
+Other apps may use the same files. Removing the app or deleting `~/.gaia`
+can leave models in the shared Hugging Face cache or a separate folder you
+chose during setup.
+
+To remove GAIA data such as chats and settings, back up what you want to keep
+and close the app. Check what will be removed before confirming. The
+[cleanup guide](/guides/install#tiered-cleanup-with-gaia-uninstall) explains
+which files each option removes. For a desktop installer, follow the
+[steps for your platform](/guides/install#uninstalling). For npm, use the
+preview in the npm tab. If you installed the GAIA terminal, its preview
+lists the affected files without changing them.
+
+```bash
+gaia uninstall --purge --dry-run
+```
+
 On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. [Uninstalling](/guides/install#uninstalling) covers every platform and what is kept.
 
 <Accordion title="Ubuntu, npm and Python CLI uninstall commands">
 
-On Ubuntu, `sudo apt remove gaia-desktop`.
+Removing the Ubuntu package leaves your personal data in place.
+
+```bash
+sudo apt remove gaia-desktop
+```
 
 <Tabs>
   <Tab title="npm">
-    ```bash
-    npm uninstall -g @amd-gaia/agent-ui
+    After the first full launch of `gaia-ui`, use the installed copy to preview
+    cleanup even if your terminal cannot find `gaia`.
+
+    <CodeGroup>
+    ```powershell Windows (PowerShell)
+    & "$HOME\.gaia\venv\Scripts\gaia.exe" uninstall --purge --dry-run
     ```
 
-    To also remove all GAIA data (sessions, config, downloaded models):
+    ```bash macOS and Linux
+    ~/.gaia/venv/bin/gaia uninstall --purge --dry-run
+    ```
+    </CodeGroup>
+
+    Removing just the npm package keeps your chats, settings and models.
 
     ```bash
-    # macOS / Linux
-    rm -rf ~/.gaia
-
-    # Windows (PowerShell)
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.gaia"
+    npm uninstall -g @amd-gaia/agent-ui
     ```
   </Tab>
 
   <Tab title="Python CLI">
+    Uninstalling the Python package also keeps your personal data.
+
     ```bash
     uv pip uninstall amd-gaia
-    ```
-
-    To also remove all GAIA data:
-
-    ```bash
-    # macOS / Linux
-    rm -rf ~/.gaia
-
-    # Windows (PowerShell)
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.gaia"
     ```
   </Tab>
 </Tabs>

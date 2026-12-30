@@ -96,6 +96,11 @@
       "Capabilities": {
         "additionalProperties": true,
         "properties": {
+          "browser_pane_file": {
+            "default": false,
+            "title": "Browser Pane File",
+            "type": "boolean"
+          },
           "ctx_size": {
             "title": "Ctx Size",
             "type": "boolean"
@@ -117,6 +122,11 @@
           },
           "turns_complete": {
             "title": "Turns Complete",
+            "type": "boolean"
+          },
+          "unlisted_documents": {
+            "default": false,
+            "title": "Unlisted Documents",
             "type": "boolean"
           },
           "vision_model": {
@@ -462,6 +472,20 @@
         "title": "MemoryEdit",
         "type": "object"
       },
+      "NativeError": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "NativeError",
+        "type": "object"
+      },
       "NewMemory": {
         "additionalProperties": false,
         "properties": {
@@ -634,6 +658,18 @@
             ],
             "description": "Only offer tools matching these globs for this one-shot request. Normal permission checks still apply.",
             "title": "Allowed Tools"
+          },
+          "browser_pane_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absolute path of the browser-pane discovery file of the GAIA desktop window this turn came from. Needs the browser_pane_file capability.",
+            "title": "Browser Pane File"
           },
           "can_answer_questions": {
             "anyOf": [
@@ -1167,6 +1203,47 @@
           "tools"
         ],
         "title": "ToolsResponse",
+        "type": "object"
+      },
+      "UnlistedDocumentsReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "UnlistedDocumentsReceipt",
+        "type": "object"
+      },
+      "UnlistedDocumentsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "description": "Original paths the indexing tool reported but the library could not attach.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          },
+          "run_id": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "files"
+        ],
+        "title": "UnlistedDocumentsRequest",
         "type": "object"
       },
       "ValidationError": {
@@ -2163,6 +2240,91 @@
           }
         ],
         "summary": "List Tools"
+      }
+    },
+    "/v1/gaia/sessions/{session_id}/unlisted-documents": {
+      "post": {
+        "description": "Report failed library additions for the completed run before the next turn.\n\nRequires the unlisted_documents capability. This does not grant file access.",
+        "operationId": "report_unlisted_documents_v1_gaia_sessions__session_id__unlisted_documents_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlistedDocumentsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnlistedDocumentsReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "Invalid session ID."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "Unknown session."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "The session is busy or the run is no longer current."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "Invalid run ID or file list."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Report Unlisted Documents"
       }
     },
     "/v1/gaia/sessions/{session_id}/workspace": {

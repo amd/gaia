@@ -3,6 +3,7 @@
 """Tests for ``gaia -p --attempts``: private workspaces, drafts, and cleanup."""
 
 import _thread
+import itertools
 import os
 import shutil
 import subprocess
@@ -658,7 +659,7 @@ else:  # "pipe" / "exit": holds this process's stdout
     code = "import time; time.sleep(60)"
     out = None
 grandchild = subprocess.Popen([sys.executable, "-c", code], stdout=out, **kw)
-with open(os.path.join(pids, f"{os.getpid()}.txt"), "w") as f:
+with open(os.path.join(pids, sys.argv[-1]), "w") as f:
     f.write(f"{os.getpid()} {grandchild.pid}")
 if mode != "exit":
     time.sleep(60)
@@ -694,6 +695,27 @@ def stub(tmp_path, monkeypatch):
 
     def started():
         return [int(p) for f in pids.glob("*.txt") for p in f.read_text().split()]
+
+    launches = itertools.count()
+
+    class RunningPopen(subprocess.Popen):
+        """Returns once the stub runs, so an attempt's time limit counts from there."""
+
+        def __init__(self, args, *rest, **kwargs):
+            if str(script) not in args:
+                super().__init__(args, *rest, **kwargs)
+                return
+            # Its own file: another attempt's start must not count as this one's.
+            own = pids / f"{next(launches)}.txt"
+            super().__init__([*args, own.name], *rest, **kwargs)
+            deadline = time.monotonic() + 30
+            while not (own.exists() and own.read_text()) and self.poll() is None:
+                if time.monotonic() >= deadline:
+                    self.kill()
+                    raise TimeoutError("the stub did not start within 30 seconds")
+                time.sleep(0.05)
+
+    monkeypatch.setattr(subprocess, "Popen", RunningPopen)
 
     started.mode = mode
     started.dir = pids
@@ -742,9 +764,33 @@ def test_a_grandchild_holding_the_output_cannot_stall_the_timeout(
     monkeypatch.setattr(attempts, "ATTEMPT_TIMEOUT_S", 3)
     started = time.monotonic()
     record = attempts._run_attempt("t", tmp_path, [])
-    assert time.monotonic() - started < 20  # the grandchild sleeps 60 s
+    assert time.monotonic() - started < 45  # the grandchild sleeps 60 s
     assert record["is_error"] and "stopped after" in record["error"]
     assert not any(_alive(p) for p in stub())
+
+
+def test_attempt_explains_an_older_engine(monkeypatch, native_engine, tmp_path):
+    from gaia.daemon.sidecars import fetch
+
+    # A smaller hardware profile probes the engine separately at launch.
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "64")
+    checked = []
+
+    def flags(binary):
+        checked.append(binary)
+        return {"--model"}
+
+    def rejected(argv, **kwargs):
+        assert "--deny-gated" in argv
+        return attempts._Done(2, "", "unknown option --deny-gated")
+
+    monkeypatch.setattr(fetch, "native_flagship_flags", flags)
+    monkeypatch.setattr(attempts, "_run", rejected)
+    record = attempts._run_attempt("hello", tmp_path, ["--deny-gated"])
+    assert record["is_error"] and "exit 2" in record["error"]
+    assert "unknown option --deny-gated" in record["error"]
+    assert "gaia agent-program download" in record["error"]
+    assert checked == [native_engine]
 
 
 def test_an_attempt_that_exits_returns_though_its_grandchild_holds_the_output(
@@ -754,7 +800,7 @@ def test_an_attempt_that_exits_returns_though_its_grandchild_holds_the_output(
     monkeypatch.setattr(attempts, "_REMOVE_WAIT_S", 0)
     started = time.monotonic()
     record = attempts._run_attempt("t", tmp_path, [])
-    assert time.monotonic() - started < 20  # the grandchild sleeps 60 s
+    assert time.monotonic() - started < 45  # the grandchild sleeps 60 s
     assert record["is_error"] and "printed no result" in record["error"]
 
 
@@ -767,7 +813,7 @@ def test_ctrl_c_during_attempts_kills_every_tree_and_leaves_nothing(
     started = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         attempts.run_attempts("t", 2, [], root=folder)
-    assert time.monotonic() - started < 30
+    assert time.monotonic() - started < 45  # the grandchildren sleep 60 s
     pids = stub()
     assert len(pids) == 4
     assert not any(_alive(p) for p in pids)
@@ -807,7 +853,7 @@ pids = sys.argv[1]
 held = "import time; f = open('held.txt', 'w'); time.sleep(60)"
 kw = {} if os.name == "nt" else {"start_new_session": True}
 grandchild = subprocess.Popen([sys.executable, "-c", held], **kw)
-with open(os.path.join(pids, f"{os.getpid()}.txt"), "w") as f:
+with open(os.path.join(pids, sys.argv[-1]), "w") as f:
     f.write(f"{os.getpid()} {grandchild.pid}")
 sampled = os.path.join(pids, f"{grandchild.pid}.seen")
 deadline = time.monotonic() + 30

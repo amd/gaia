@@ -34,6 +34,7 @@ from gaia.skills.capture import (
     promote_skill,
 )
 from gaia.skills.errors import SkillNotFoundError, SkillValidationError
+from gaia.skills.install import SkillInstallError
 from gaia.skills.lock import SOURCE_CAPTURED, SkillLock
 from tests.unit.skills_helpers import isolated_manager
 
@@ -101,6 +102,23 @@ def manager(tmp_path):
 
 
 class TestCaptureFromText:
+    def test_minimum_version_blocks_new_and_forced_capture(self, manager):
+        newer = _markdown(tier="experimental").replace(
+            "  gaia:\n", "  gaia:\n    min_gaia_version: 99.0.0\n"
+        )
+        folder = manager.user_root / "meeting-notes"
+        lock = manager.user_root / "skill-lock.json"
+        with pytest.raises(SkillInstallError, match="Update GAIA first"):
+            capture_skill(newer, manager=manager)
+        assert not folder.exists() and not lock.exists()
+
+        capture_skill(_markdown(), manager=manager)
+        manifest = folder / "SKILL.md"
+        before = manifest.read_bytes(), lock.read_bytes()
+        with pytest.raises(SkillInstallError, match="Update GAIA first"):
+            capture_skill(newer, manager=manager, force=True)
+        assert (manifest.read_bytes(), lock.read_bytes()) == before
+
     def test_lands_at_experimental_and_is_loadable(self, manager):
         result = capture_skill(_markdown(tier="verified"), manager=manager)
 

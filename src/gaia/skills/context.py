@@ -65,6 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Sequence
 
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 from gaia.skills.errors import SkillError, SkillPermissionError
 from gaia.skills.preferences import (
@@ -313,6 +314,12 @@ def path_argument_refusal(agent: Any, tool_args: Dict[str, Any]) -> Optional[dic
     return None
 
 
+def _resolved(path: str | os.PathLike) -> Path:
+    """*path* with links followed; a share stays as written, for the access check."""
+    given = Path(os.path.expanduser(str(path)))
+    return given if is_off_this_pc(given) else given.resolve()
+
+
 def check_read(path: str | os.PathLike) -> Path:
     """*path*, resolved, if the agent may read it.
 
@@ -322,7 +329,7 @@ def check_read(path: str | os.PathLike) -> Path:
     from gaia.agents.tools.path_access import read_access_error
 
     call = current()
-    resolved = Path(os.path.expanduser(str(path))).resolve()
+    resolved = _resolved(path)
     refusal = read_access_error(call.agent, str(resolved))
     if refusal is not None:
         raise SkillPermissionError(refusal["error"])
@@ -340,10 +347,11 @@ def check_write(path: str | os.PathLike, *, content_size: int = 0) -> Path:
         SkillPermissionError: outside the agent's allowed folders, a protected
             location, or the user declined.
     """
+    from gaia.agents.base.tool_outcome import note_change
     from gaia.agents.tools.path_access import write_access_error
 
     call = current()
-    resolved = Path(os.path.expanduser(str(path))).resolve()
+    resolved = _resolved(path)
     refusal = write_access_error(call.agent, str(resolved), content_size=content_size)
     if refusal is not None:
         raise SkillPermissionError(refusal["error"])
@@ -352,6 +360,7 @@ def check_write(path: str | os.PathLike, *, content_size: int = 0) -> Path:
     evidence = getattr(call.agent, "_completion_evidence", None)
     if evidence is not None:
         evidence.expect_skill_write(str(resolved))
+    note_change(str(resolved))
     return resolved
 
 

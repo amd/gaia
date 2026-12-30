@@ -17,16 +17,26 @@ from gaia.agents.base.call_risk import (
     RISK_NOTE_ARG,
 )
 from gaia.agents.base.surfaces import in_app
-from gaia.agents.base.tool_grants import SITE_ARG, grant_scope
+from gaia.agents.base.tool_grants import (
+    BROWSER_PANE_SKILL,
+    DEV_SERVER_TOOL,
+    SITE_ARG,
+    grant_scope,
+)
 from gaia.agents.base.tool_outcome import (
     FAILED_STATUSES,
     tool_result_dict,
     tool_result_error_fields,
     tool_result_failed,
+    watch_changes,
 )
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.agents.tools.email_tools import EmailToolsMixin
-from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
+from gaia.agents.tools.skill_library_tools import (
+    SkillLibraryToolsMixin,
+    hub_install,
+)
+from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
 from gaia.native_service import json_value, run_service, serve_requests
@@ -36,6 +46,7 @@ from gaia.skills.saves import saves_unasked
 
 _OPERATIONS = {
     "search_skill_hub": {"query"},
+    "check_skill_install": {"name", "version"},
     "install_skill": {"name", "version"},
     "capture_skill": {"source", "name"},
     "remove_skill": {"name"},
@@ -163,6 +174,8 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         self.console = _NativeConsole(
             params.get("attended", True), params.get("sites", ())
         )
+        # Sites the chat may read inside a page, but not act on.
+        self._read_sites = frozenset(params.get("read_sites", ()))
         self.path_validator = PathValidator(
             allowed_paths=params["roots"], interactive_check=lambda: False
         )
@@ -170,6 +183,14 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         self._skill_files_made = dict(params.get("made", {}))
         self._tool_overrides = {}
         self.tools = {}
+
+    def _granted_frames(self, tool_name):
+        granted = super()._granted_frames(tool_name)
+        if tool_name != "browser_screenshot" or not self._read_sites:
+            return granted
+        return lambda origin: origin in self._read_sites or bool(
+            granted and granted(origin)
+        )
 
     def confirmation_hooks(self):
         return self.CONFIRMATION_HOOKS
@@ -263,6 +284,7 @@ class _SkillCall:
         self._call = None
         self._bound = None
         self._entry = None
+        self._changes = False
         self._imports = None
 
     def close(self):
@@ -301,6 +323,9 @@ class _SkillCall:
         permissions = self._skill.parsed_permissions()
         _check_connectors(permissions, self._name)
         resolve_binary_policies(permissions, skill_name=self._name)
+        if self._params.get("pane_file"):
+            # The chat's own window: another GAIA may share this agent program.
+            os.environ[DISCOVERY_ENV] = self._params["pane_file"]
         self._host = _SkillHost(self._params)
         os.chdir(self._params["cwd"])
         refusal = path_argument_refusal(self._host, self._kwargs)
@@ -312,7 +337,7 @@ class _SkillCall:
         refused, shown, asks = self._check()
         if refused is not None:
             return {"refused": refused}
-        reply = {"asks": asks, "shown": shown}
+        reply = {"asks": asks, "changes": self._changes, "shown": shown}
         # Whether "always" may answer this tool's later calls in this chat.
         if getattr(self._entry.get("preflight"), "chat_grant", False):
             reply["chat_grant"] = True
@@ -335,7 +360,9 @@ class _SkillCall:
         if check is not None:
             refusal = check(self._kwargs)
             if refusal is not None:
-                return self._reply(refusal, failed=True), None, None
+                reply = self._reply(refusal, failed=True)
+                reply["acted"] = False  # Refused before the tool ran.
+                return reply, None, None
         shown = dict(host.confirmation_args_for_call(qualified, self._kwargs))
         shown.pop(NEW_FILES_ARG, None)  # GAIA's own finding, never the model's
         prompt_args_of = getattr(check, "prompt_args_of", None)
@@ -351,6 +378,8 @@ class _SkillCall:
         one_time = any(
             shown.get(key) for key in (RISK_NOTE_ARG, NEEDS_PERSON_ARG, EXACT_TEXT_ARG)
         )
+        # An unattended save or a chat grant can remove the question, not the change.
+        self._changes = asks or one_time or bool(shown.get(NEW_FILES_ARG))
         if one_time:
             shown.pop(NEW_FILES_ARG, None)  # nothing but this card may answer
         asks = asks and not host.console.call_is_granted(qualified, shown)
@@ -367,15 +396,45 @@ class _SkillCall:
                     "Only the skills that ship with GAIA can do that here, so nothing ran."
                 )
         self._host.browser_call_failed = False
-        result = self._call.wrap(self._entry["function"])(**self._kwargs)
+        self._host.browser_call_refused = False
+        with watch_changes() as changed:
+            result = self._call.wrap(self._entry["function"])(**self._kwargs)
         # Judge the result the caller will see. The tool has already run.
         result = json_value(result)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
-        return self._reply(result, failed=failed)
+        return self._reply(result, failed=failed, changed=changed)
 
-    def _reply(self, result, *, failed):
+    def _write_outcome(self, parsed, changed, *, failed):
+        """What a changing call did, when it wasn't plainly what it was asked for."""
+        # An installed tool can return any fields and change things GAIA can't see.
+        if "starter" not in self._params:
+            return {"may_have_acted": True} if failed else {}
+        # A preview can reuse another chat's server after approval. Only
+        # starting the command counts, regardless of how the page load ends.
+        if not changed and (self._name, self._tool) == (
+            BROWSER_PANE_SKILL,
+            DEV_SERVER_TOOL,
+        ):
+            return {"acted": False}
+        parsed = parsed or {}
+        if not failed:
+            if parsed.get("acted") is False:
+                return {"acted": False}
+            unsure = changed and not any(sure for _, sure in changed)
+            return {"may_have_acted": True} if unsure else {}
+        # A reply may have left a draft without sending anything.
+        draft = parsed.get("draft_created")
+        if draft is True or draft == "unknown":
+            return {"draft_created": draft}
+        host = self._host
+        in_browser = host.browser_call_failed and not host.browser_call_refused
+        if parsed.get("sent") is False or not (changed or in_browser):
+            return {"acted": False}
+        return {"may_have_acted": True}
+
+    def _reply(self, result, *, failed, changed=None):
         parsed = tool_result_dict(result)
         result = result if parsed is None else parsed
         reply = {
@@ -385,6 +444,8 @@ class _SkillCall:
             "uncertain": sorted(self._host._email_uncertain_sends),
             "made": self._host._skill_files_made,
         }
+        if changed is not None and self._changes:
+            reply.update(self._write_outcome(parsed, changed, failed=failed))
         if failed:
             fields = tool_result_error_fields(result)
             reply["error"] = str(
@@ -447,13 +508,20 @@ class SkillService(SkillLibraryToolsMixin):
         if "name" in args and args["name"] != args["name"].strip():
             raise ValueError("Skill names must not contain surrounding whitespace")
         if not params["online"] and (
-            method in {"search_skill_hub", "install_skill"}
+            method in {"search_skill_hub", "check_skill_install", "install_skill"}
             or args.get("source", "").strip().startswith(("http://", "https://"))
         ):
             raise PermissionError("Internet access is off")
         # The native client supplies the surface per request. An older caller
         # that omits it must not inherit the previous chat's app wording.
         self.config.surface = params.get("surface", "cli")
+        if method == "check_skill_install":
+            # Asked before the approval card. Nothing is written, and the
+            # install after a yes runs every check again.
+            result, refusal = hub_install(self, **args, check_only=True)
+            if refusal is not None:
+                return {"refused": refusal}
+            return {"version": result.version}
         if method == "remove_skill":
             from gaia.skills.errors import SkillError
             from gaia.skills.install import remove_skill

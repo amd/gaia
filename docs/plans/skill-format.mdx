@@ -112,6 +112,7 @@ valid instruction-only skill (see [Off-states](#off-states-safe-floors)).
 ```yaml
 metadata:
   gaia:
+    min_gaia_version: 0.28.2       # oldest compatible GAIA release
     security_tier: verified        # verified | community | experimental (default: experimental)
     permissions:                   # <domain>:<level>[:scope] — see Permission model
       - network:read:*.brave.com
@@ -159,6 +160,7 @@ The field name **`tools_required` is locked** as the cross-spec contract with
 | `license` | string | no | `MIT` for the skills in this repository. |
 | `version` | string | no (recommended) | SemVer. Top-level GAIA superset, recommended for publishing; `0.0.0` (unversioned) blocks publishing. |
 | `metadata.gaia.security_tier` | string | no | `verified` \| `community` \| `experimental`. Default `experimental`. |
+| `metadata.gaia.min_gaia_version` | string | no | Minimum GAIA version (SemVer). From v0.28.3, install, import and capture refuse a higher minimum before replacing any files. Required for new versions published by the starter pack release workflow. |
 | `metadata.gaia.permissions` | list | no | `<domain>:<level>[:scope]` grants. Default: none. |
 | `metadata.gaia.requirements` | object | no | Model / context / deps / env / hardware constraints. Default: none. |
 | `metadata.gaia.tools` | list | no | Provided `@tool` declarations. Default: none (instruction-only). |

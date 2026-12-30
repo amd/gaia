@@ -1151,17 +1151,38 @@ int StdioServer::run() {
         wire.includeRunStatus = true;
         wire.confirmTimeout = options_.confirmTimeout;
         wire.reasoningDeltas = options_.reasoningDeltas;
-        wire.sink = [this](const json& event) {
-            // Mark the envelope only. Never interpret a tool's own data as permission to attach a file.
-            if (auto masked = agent_.maskedMemoryCall(event)) {
-                write(*masked);
-            } else if (event.value("type", "") == "tool_result" && agent_.sendsAttachment(event.value("tool", ""))) {
-                json marked = event;
-                marked["chat_attachment"] = true;
-                write(marked);
-            } else {
-                write(event);
+        wire.sink = [this, wrappedMedia = false](const json& event) mutable {
+            // The stdio handler serializes these events. Only the call has
+            // arguments, and another call must never inherit its attachment.
+            const auto type = event.value("type", "");
+            if (type == "tool_call") {
+                wrappedMedia = false;
+                if (event.value("tool", "") == "call_tool" && agent_.appSurface() == "messaging") {
+                    const auto& args = event.at("args");
+                    if (args.contains("name") && args["name"].is_string()) {
+                        const auto name = agent_.tools().resolveName(args["name"].get<std::string>());
+                        wrappedMedia = agent_.sendsAttachment(name);
+                        if (wrappedMedia && args["name"] != name) {
+                            // The chat bridge uses this name to pick the media output field.
+                            json resolved = event;
+                            resolved["args"]["name"] = name;
+                            return write(resolved);
+                        }
+                    }
+                }
             }
+            if (auto masked = agent_.maskedMemoryCall(event)) return write(*masked);
+            if (type == "tool_result") {
+                const bool wrapped = std::exchange(wrappedMedia, false);
+                const auto tool = event.value("tool", "");
+                if (agent_.sendsAttachment(tool) || (tool == "call_tool" && wrapped)) {
+                    // Only the envelope can mark media. A tool's own result cannot opt in.
+                    json marked = event;
+                    marked["chat_attachment"] = true;
+                    return write(marked);
+                }
+            }
+            write(event);
         };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
         wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
@@ -1275,6 +1296,7 @@ int StdioServer::run() {
                 continue;
             }
             if (item.kind == Item::ListTools) {
+                agent_.refreshMcpServers();
                 // Read on the turn thread so skill and MCP changes are visible in queue order.
                 json catalog = json::object();
                 for (const auto& [name, info] : agent_.tools().allTools()) {

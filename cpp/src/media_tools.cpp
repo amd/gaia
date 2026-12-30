@@ -33,6 +33,7 @@
 #include "gaia/security.h"
 #include "gaia/types.h"
 #include "path_utils.h"
+#include "pdf_text.h"
 #include "sha256.h"
 #include "text_util.h"
 #include "speech_audio.h"
@@ -951,7 +952,14 @@ std::string documentPassage(const fs::path& source, const std::string& pages, js
     std::string text;
     size_t chars = 0;
     int from = 0, to = 0;
-    for (const auto& [page, body] : DocumentIndex::extractPages(source.u8string())) {
+    std::vector<int> damaged, partlyRead;
+    const auto read =
+        DocumentIndex::extractPages(source.u8string(), nullptr, /*docxBodyOnly=*/true, &damaged, &partlyRead);
+    for (auto* list : {&damaged, &partlyRead}) {
+        list->erase(std::remove_if(list->begin(), list->end(), [&](int p) { return p < first || p > last; }),
+                    list->end());
+    }
+    for (const auto& [page, body] : read) {
         if (page < first || page > last || trim(body).empty()) continue;
         if (!text.empty()) text += "\n\n";
         for (unsigned char c : body) {
@@ -964,7 +972,13 @@ std::string documentPassage(const fs::path& source, const std::string& pages, js
             to = page;
         }
     }
+    if (text.empty() && !damaged.empty())
+        throw std::runtime_error("Nothing to read aloud: " + detail::damagedPagesText(damaged));
     if (text.empty()) throw std::runtime_error("No text in the selected document or pages");
+    if (!damaged.empty()) result["pages_left_out"] = "Not in the recording: " + detail::damagedPagesText(damaged);
+    if (!partlyRead.empty()) {
+        result["pages_partly_read"] = "Not fully in the recording: " + detail::damagedPagesText({}, partlyRead);
+    }
     if (from) result["pages"] = std::to_string(from) + "-" + std::to_string(to);
     return text;
 }

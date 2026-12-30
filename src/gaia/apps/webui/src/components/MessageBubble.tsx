@@ -3,7 +3,7 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Brain, Image as ImageIcon } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Bug, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Brain, Image as ImageIcon } from 'lucide-react';
 import { useTerminalStore } from '../stores/terminalStore';
 import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
@@ -30,7 +30,7 @@ import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
 import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
-import { hasConnectCard } from '../utils/connectAccountCard.core';
+import { CONNECT_ACCOUNT_RENDER, hasConnectCard } from '../utils/connectAccountCard.core';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
@@ -59,6 +59,8 @@ import { dateLocale, useT, type Translate } from '../i18n/useT';
 import type { MessageKey, MessageRef } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
+import { useFeedbackStore } from '../stores/feedbackStore';
+import { canSendFeedback } from '../services/feedbackApi';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { AutomationNote } from './AutomationNote';
@@ -74,6 +76,7 @@ import {
     type CitationIndex, type CitedDoc, type FoundPage,
 } from '../utils/citations';
 import { WIN_PATH_ONLY_RE, findFilePaths } from '../utils/windowsPaths';
+import { isolateFilenames } from './render/filenameDirection';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
 import './MessageBubble.css';
@@ -608,9 +611,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         </div>
                     )}
                     {/* Structured cards (#2108) — finalized message.cards wins;
-                        the prop is the live-streaming path. Always above the
-                        markdown content. */}
-                    {(message.cards ?? cards)?.map((card, i) => (
+                        the prop is the live-streaming path. Above the markdown
+                        content, except the Connect card: the answer points down to it. */}
+                    {(message.cards ?? cards)?.map((card, i) => card.render !== CONNECT_ACCOUNT_RENDER && (
                         <RenderCard key={i} render={card.render} data={card.data} />
                     ))}
                     {message.page_elements && message.page_elements.length > 0 && (
@@ -666,6 +669,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
                         <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
+                    {!isStreaming && (message.cards ?? cards)?.map((card, i) => card.render === CONNECT_ACCOUNT_RENDER && (
+                        <RenderCard key={i} render={card.render} data={card.data} />
+                    ))}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} message={message.id} latest={latest} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
@@ -739,7 +745,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {canClearCustomModel && failedTurn?.kind === 'modelUnavailable' && message.stats?.model && (
                         <ClearCustomModel key={message.stats.model} model={message.stats.model} />
                     )}
-                    {failedTurn?.sections.filter((section) => !refusal || section !== 'model').map((section) => (
+                    {failedTurn?.sections.filter((section) =>
+                        (!refusal || section !== 'model') && (section !== 'browser' || browserPaneApi()),
+                    ).map((section) => (
                         <button
                             key={section}
                             type="button"
@@ -765,6 +773,15 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.serverLog')}
+                        </button>
+                    )}
+                    {/* Not for a full disk or a damaged memory file: the answer already says how to fix those. */}
+                    {message.role === 'assistant' && !isStreaming && !message.stalled && canSendFeedback()
+                        && message.failure !== DISK_FULL && !diskFullRef(message.content) && failedTurn?.kind !== 'memoryDamaged'
+                        && (isError || endedBy || isModelFailure(message.content) || namesFailureRecord(message.content) || namesFailureRecord(message.failureText ?? '')) && (
+                        <button type="button" className="msg-try-again" onClick={() => useFeedbackStore.getState().report((message.failureText || endedBy || message.content).slice(0, 4000))}>
+                            <Bug size={12} aria-hidden="true" />
+                            {t('feedback.report')}
                         </button>
                     )}
                     {message.role === 'assistant' && !isStreaming && (namesFailureRecord(message.content) || namesFailureRecord(message.failureText ?? '')) && (
@@ -972,7 +989,6 @@ function linkifyFilePaths(text: string): React.ReactNode {
         lastIndex = start + path.length;
     }
 
-    // No paths found — return original text
     if (parts.length === 0) return text;
 
     // Add remaining text
@@ -1103,7 +1119,12 @@ function Linkified({ children }: { children?: React.ReactNode }) {
         }
         return child;
     });
-    return <>{out}</>;
+    // The writing cursor follows the text and stays a direct child of the paragraph.
+    const last = out[out.length - 1];
+    if (React.isValidElement<{ className?: string }>(last) && last.type === 'span' && last.props.className === 'cursor') {
+        return <>{isolateFilenames(out.slice(0, -1))}{last}</>;
+    }
+    return <>{isolateFilenames(out)}</>;
 }
 
 /**

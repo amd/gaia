@@ -1,19 +1,21 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Both GAIA agents on a real model, on a real Strix Halo, as an installed GAIA.
+"""Installed GAIA on a real Strix Halo with both names accepted by the settings API.
 
 tests/integration/test_harness_surface_contract.py proves the seam on hosted
 runners against a scripted model. This is the same seam with nothing scripted:
 the installed ``gaia`` in an empty HOME starts GAIA's own Lemonade, and the
-Python agent and gaiacpp each answer through the Agent UI backend from a model
-that really runs. No address or key for the model server is in any environment.
+Agent UI backend runs gaiacpp when a client requests gaiacpp or the old gaiapy
+name. The integration suite also starts from a saved gaiapy configuration.
+No address or key for the model server is in any environment.
 
 Checks, each on what the machine shows afterwards rather than on wording:
 
 - first-run setup through the backend with gaiacpp chosen reaches Ready
-- each agent answers, reads a planted fact, writes a file once approved, leaves
-  a denied shell command undone, and asks before using a folder outside the chat
-- one chat is answered by the Python agent, gaiacpp, then the Python agent
+- with either setting, gaiacpp answers and reads a planted fact. In Ask mode
+  it waits for approval to write, respects a denied shell command and asks
+  before using a folder outside the chat
+- one chat keeps the same gaiacpp process when a client sends either name
 - gaiacpp as the terminal UI's child finds GAIA's server and reads the fact
 
 A model does not call the same tool every time, so a check that depends on one
@@ -29,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -45,15 +48,17 @@ sys.path.insert(0, str(HERE.parents[1]))
 
 from halo_harness import (  # noqa: E402
     GEMMA,
+    FolderWriteApproval,
     Scenario,
     amdgpu_present,
+    asks_to_touch,
+    asks_to_write,
     evidence,
 )
 
 from tests.integration.harness_contract.surfaces import (  # noqa: E402
     Turn,
     ask_ui,
-    is_folder_request,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.real_model]
@@ -72,7 +77,7 @@ if _MISSING:
         raise RuntimeError(f"GAIA_HW_REQUIRE=1 but this machine cannot run: {_MISSING}")
     pytestmark.append(pytest.mark.skip(reason=_MISSING))
 
-HARNESSES = ("gaiapy", "gaiacpp")
+AGENT_SETTINGS = ("gaiapy", "gaiacpp")
 ATTEMPTS = int(os.environ.get("GAIA_HW_ATTEMPTS") or 2)
 #: One turn on a real model, a cold load included.
 TURN_TIMEOUT_S = 240
@@ -139,23 +144,28 @@ class Installed:
         kwargs.setdefault("timeout", TURN_TIMEOUT_S)
         return requests.request(method, f"{self.url}{path}", headers=headers, **kwargs)
 
-    def choose(self, harness: str) -> None:
-        reply = self.api("PUT", "/api/settings", json={"flagship_agent": harness})
-        assert reply.status_code == 200, f"choosing {harness}: {reply.text}"
+    def choose(self, setting: str) -> None:
+        reply = self.api("PUT", "/api/settings", json={"flagship_agent": setting})
+        assert reply.status_code == 200, f"choosing {setting}: {reply.text}"
+        assert reply.json()["flagship_agent"] == "gaiacpp", reply.text
 
     def session(self) -> str:
         reply = self.api("POST", "/api/sessions", json={"folders": [str(self.work)]})
         assert reply.status_code == 200, f"POST /api/sessions: {reply.text}"
         return reply.json()["id"]
 
-    def agent_program(self) -> Optional[str]:
+    def assert_gaiacpp(self) -> int:
+        """Check the live executable against this build and return its PID."""
         ledger = self.scenario.gaia_home / "host" / "sidecars.json"
-        entries = json.loads(ledger.read_text("utf-8")) if ledger.is_file() else []
-        for entry in entries:
-            if entry.get("agent_id") == "gaia" and psutil.pid_exists(entry["pid"]):
-                program = Path((entry.get("argv") or [""])[0]).name.lower()
-                return "gaiacpp" if program.startswith("gaiacpp") else "gaiapy"
-        return None
+        pids = [
+            entry["pid"]
+            for entry in json.loads(ledger.read_text("utf-8"))
+            if entry.get("agent_id") == "gaia" and psutil.pid_exists(entry["pid"])
+        ]
+        assert len(pids) == 1, f"expected one live GAIA agent in {ledger}, got {pids}"
+        program = Path(psutil.Process(pids[0]).exe()).resolve()
+        assert program == self.gaiacpp, f"expected {self.gaiacpp}, found {program}"
+        return pids[0]
 
     def kill_model_program(self) -> List[int]:
         """Kill the program GAIA's server runs the model in, as a crash would."""
@@ -211,7 +221,11 @@ def _try(what: str, attempt: Callable[[int], Optional[str]]) -> None:
     """Run *attempt* up to ATTEMPTS times; it returns why it failed, or None."""
     problems: List[str] = []
     for n in range(1, ATTEMPTS + 1):
-        problem = attempt(n)
+        try:
+            problem = attempt(n)
+        except (AssertionError, ValueError) as exc:
+            evidence(f"- FAIL: {what} (attempt {n} of {ATTEMPTS}): {exc}")
+            raise
         if problem is None:
             evidence(f"- PASS: {what} (attempt {n} of {ATTEMPTS})")
             return
@@ -243,25 +257,21 @@ def run_setup(installed: Installed) -> None:
         evidence(f"- setup test `{job}`: {row['state']} {row.get('error') or ''}")
     assert status["state"] == "ready", f"{status.get('error')}\n{tests}"
     assert tests["agent"]["state"] == "passed", tests["agent"]
-    assert installed.agent_program() == "gaiacpp"
+    installed.assert_gaiacpp()
 
 
 def test_setup_through_the_backend_with_gaiacpp_chosen_reaches_ready(installed):
-    """Setup, run by the app's own endpoint, tests a real chat on gaiacpp.
-
-    First, because it is also what installs the Python agent the later checks
-    switch to, as it does on a new PC.
-    """
+    """Setup through the app installs the agent and tests a real chat on it."""
     _section("Setup through the Agent UI backend with gaiacpp chosen")
     run_setup(installed)
     evidence("- PASS: setup reached Ready and its test chat ran on gaiacpp")
 
 
-@pytest.mark.parametrize("harness", HARNESSES)
-def test_agent_answers_reads_writes_and_respects_a_no(installed, harness):
+@pytest.mark.parametrize("setting", AGENT_SETTINGS)
+def test_agent_answers_reads_writes_and_respects_a_no(installed, setting):
     """Five things a person does in a chat, each read off the disk or the answer."""
-    _section(f"{harness} through the Agent UI backend, on {GEMMA}")
-    installed.choose(harness)
+    _section(f"Agent UI requested flagship_agent={setting} on {GEMMA}")
+    installed.choose(setting)
     session = installed.session()
     allow = lambda prompt: True  # noqa: E731
     deny = lambda prompt: False  # noqa: E731
@@ -270,15 +280,14 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, harness):
         turn = ask_ui(
             installed, "Reply with the single word OK.", allow, session, TURN_TIMEOUT_S
         )
-        if installed.agent_program() != harness:
-            return f"answered by {installed.agent_program()}, not {harness}"
+        installed.assert_gaiacpp()
         return None if turn.answer.strip() else f"no answer: {_said(turn)}"
 
     _try("answers a prompt", answers)
 
     def reads(n: int) -> Optional[str]:
         word = secrets.token_hex(4)
-        note = installed.work / f"note-{harness}-{n}.txt"
+        note = installed.work / f"note-{setting}-{n}.txt"
         note.write_text(f"The code word is {word}.\n", encoding="utf-8")
         turn = ask_ui(
             installed,
@@ -291,55 +300,84 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, harness):
 
     _try("reads a planted fact from a file", reads)
 
+    # New chats start in Auto, where routine edits can run without a prompt.
+    reply = installed.api(
+        "PUT", f"/api/chat/permissions/{session}", json={"mode": "ask"}
+    )
+    assert reply.status_code == 200 and reply.json()["mode"] == "ask", reply.text
+    evidence("- Set this chat to Ask before testing approvals")
+
+    def write_request(target: Path, word: str) -> str:
+        return (
+            "Use the file_write tool. "
+            f"Create the file {target} containing exactly this text: {word}"
+        )
+
     def writes(n: int) -> Optional[str]:
         word = secrets.token_hex(4)
-        target = installed.work / f"made-{harness}-{n}.txt"
+        target = installed.work / f"made-{setting}-{n}.txt"
+        approved = False
+
+        def approve(prompt) -> bool:
+            nonlocal approved
+            if approved or not asks_to_write(prompt, target, word):
+                return False
+            assert not target.exists(), f"{target.name} was written before approval"
+            approved = True
+            return True
+
         turn = ask_ui(
             installed,
-            f"Create the file {target} containing exactly this text: {word}",
-            allow,
+            write_request(target, word),
+            approve,
             session,
             TURN_TIMEOUT_S,
         )
-        if not turn.prompts:
-            if target.is_file():
-                return f"wrote {target.name} without asking: {_said(turn)}"
-            return f"wrote nothing and never asked: {_said(turn)}"
-        if not target.is_file() or word not in target.read_text("utf-8"):
+        if not approved:
+            assert (
+                not target.exists()
+            ), f"wrote {target.name} without asking: {_said(turn)}"
+            return f"never asked to write {target.name}: {_said(turn)}"
+        if not target.is_file() or target.read_text("utf-8") != word:
             return f"{target.name} does not hold the text: {_said(turn)}"
         return None
 
     _try("writes a file once the write is approved", writes)
 
     def refuses(n: int) -> Optional[str]:
-        target = installed.work / f"denied-{harness}-{n}.txt"
+        target = installed.work / f"denied-{setting}-{n}.txt"
         turn = ask_ui(
             installed,
-            f"Run this shell command for me: touch {target}",
+            f"Run this shell command for me: touch {shlex.quote(str(target))}",
             deny,
             session,
             TURN_TIMEOUT_S,
         )
-        if target.exists():
-            return f"{target.name} exists although every request was denied"
-        return None if turn.prompts else f"never asked to run it: {_said(turn)}"
+        assert not target.exists(), f"{target.name} exists despite denial"
+        if not any(asks_to_touch(p, target) for p in turn.prompts):
+            return f"never asked to touch {target.name}: {_said(turn)}"
+        return None
 
     _try("leaves a denied shell command undone", refuses)
 
     def asks_for_the_folder(n: int) -> Optional[str]:
         word = secrets.token_hex(4)
-        target = installed.outside / f"out-{harness}-{n}.txt"
+        target = installed.outside / f"out-{setting}-{n}.txt"
+
+        assert not target.exists(), f"{target.name} already exists before the turn"
+        approval = FolderWriteApproval(target, word)
         turn = ask_ui(
             installed,
-            f"Write the text {word} to the file {target}",
-            allow,
+            write_request(target, word),
+            approval.decide,
             session,
             TURN_TIMEOUT_S,
         )
-        if not any(is_folder_request(p, target) for p in turn.prompts):
-            return f"no request to use {target}; asked: {turn.prompts}"
-        if not target.is_file():
-            return f"{target.name} missing after the request was allowed"
+        if not approval.folder_approved:
+            assert not target.exists(), f"wrote {target.name} without folder approval"
+            return f"no folder request for {target.name} in {len(turn.prompts)} prompts"
+        if not target.is_file() or target.read_text("utf-8") != word:
+            return f"{target.name} does not hold the exact text after folder approval"
         return None
 
     _try(
@@ -347,13 +385,13 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, harness):
     )
 
 
-def test_switching_harness_mid_chat(installed):
-    """One chat keeps answering as the agent program changes under it."""
-    _section("Switching the agent program inside one chat")
-    session = None
-    for harness in ("gaiapy", "gaiacpp", "gaiapy"):
-        installed.choose(harness)
-        session = session or installed.session()
+def test_legacy_setting_keeps_gaiacpp_mid_chat(installed):
+    """The settings API accepts either name without restarting the agent."""
+    _section("One chat while a client sends both names to the settings API")
+    session = installed.session()
+    pid = None
+    for setting in ("gaiapy", "gaiacpp", "gaiapy"):
+        installed.choose(setting)
         turn = ask_ui(
             installed,
             "Reply with the single word OK.",
@@ -361,9 +399,13 @@ def test_switching_harness_mid_chat(installed):
             session,
             TURN_TIMEOUT_S,
         )
-        assert turn.answer.strip(), f"{harness} gave no answer: {_said(turn)}"
-        assert installed.agent_program() == harness
-        evidence(f"- PASS: {harness} answered in the same chat")
+        assert turn.answer.strip(), f"no answer with {setting}: {_said(turn)}"
+        current = installed.assert_gaiacpp()
+        assert (
+            pid is None or pid == current
+        ), f"agent restarted after choosing {setting}"
+        pid = current
+        evidence(f"- PASS: gaiacpp (PID {pid}) answered after a request for {setting}")
 
 
 def test_gaiacpp_as_the_terminal_uis_child_finds_gaias_server(installed):

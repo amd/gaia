@@ -311,7 +311,7 @@ class GaiaConfig:
             asks. Off by default, so new chats start in Auto, where GAIA
             decides which gated calls need asking (``gaia.ui.auto_mode``);
             ``full_access`` wins when both are set. The terminal UI has no
-            Auto yet and starts in ask either way.
+            Auto yet: it starts in accept edits, or in ask when this is on.
         last_provider: Provider of the model last chosen in the TUI
             (``local``, ``fireworks``, ``amd``, ``claude``, ...). Saved with
             ``last_model`` after every switch the agent confirms.
@@ -419,6 +419,9 @@ class GaiaConfig:
             from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
             (``on`` or ``off``) overrides it. See
             :mod:`gaia.agents.base.history_compaction`.
+        feedback_after_errors: After an unexpected error, the apps offer to send
+            feedback about it and ``gaia`` prints a line naming ``gaia feedback``.
+            Nothing is sent by itself either way.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
             served by Fireworks; see :mod:`gaia.developer_mode`.
@@ -504,6 +507,7 @@ class GaiaConfig:
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
     history_compaction: bool = True
+    feedback_after_errors: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None

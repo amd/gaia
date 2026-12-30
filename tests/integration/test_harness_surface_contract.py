@@ -154,6 +154,39 @@ def test_required_binary_never_uses_a_stale_local_build(tmp_path, monkeypatch):
     assert gaiacpp_binary() == selected.resolve()
 
 
+def test_cleanup_finishes_when_a_child_exits_before_it_can_be_stopped(monkeypatch):
+    from unittest.mock import Mock
+
+    from tests.integration.harness_contract import world as contract
+
+    # The backend can outlive an agent that exits between enumeration and kill.
+    parent, exited, sibling = Mock(), Mock(), Mock()
+    parent.children.return_value = [exited, sibling]
+    exited.kill.side_effect = contract.psutil.NoSuchProcess(pid=42)
+    monkeypatch.setattr(contract.psutil, "Process", lambda pid: parent)
+
+    contract._kill_pid(41)
+
+    parent.children.assert_called_once_with(recursive=True)
+    exited.kill.assert_called_once_with()
+    sibling.kill.assert_called_once_with()
+    parent.kill.assert_called_once_with()
+
+
+def test_cleanup_reports_a_child_it_cannot_stop(monkeypatch):
+    from unittest.mock import Mock
+
+    from tests.integration.harness_contract import world as contract
+
+    parent, child = Mock(), Mock()
+    parent.children.return_value = [child]
+    child.kill.side_effect = contract.psutil.AccessDenied(pid=42)
+    monkeypatch.setattr(contract.psutil, "Process", lambda pid: parent)
+
+    with pytest.raises(contract.psutil.AccessDenied):
+        contract._kill_pid(41)
+
+
 def test_every_expected_difference_is_documented():
     undocumented = [
         f"{d.scenario}/{d.surface}/{d.harness}: {d.doc} no longer says {d.quote!r}"

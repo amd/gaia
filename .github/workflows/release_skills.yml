@@ -4,8 +4,8 @@
 # Publish the first-party skills under hub/skills/ to the Agent Hub's skills lane
 # on every final release, signed with the AMD key GAIA trusts out of the box
 # (BUILTIN_TRUSTED_KEYS in src/gaia/skills/signing.py). util/publish_skills.py
-# skips versions already on the hub and fails on a skill that changed without a
-# version bump, so a re-run is safe.
+# checks the last working downloads for older GAIA clients and fails on changes
+# to an already published version.
 #
 # Dispatch by hand to publish between releases; dry_run (the default) runs every
 # gate and uploads nothing. After a real publish, the verify job installs every
@@ -106,8 +106,7 @@ jobs:
             python util/publish_skills.py --hub-url "${GAIA_HUB_PUBLISH_URL}"
           fi
 
-  # Reads the live hub back: every repo skill listed at its version, and each
-  # one installs through the user installer with a valid AMD signature.
+  # Verify the intended version for every skill, including retained versions.
   verify:
     name: Verify published skills
     needs: publish
@@ -140,11 +139,10 @@ jobs:
   # The website's /hub page reads the catalog at build time.
   redeploy-website:
     name: Redeploy website
-    needs: publish
+    needs: verify
     if: |
       !cancelled()
-      && needs.publish.result == 'success'
-      && needs.publish.outputs.dry_run == 'false'
+      && needs.verify.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: write

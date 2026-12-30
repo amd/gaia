@@ -206,6 +206,32 @@ def test_chart_tool_never_writes_the_source(tools, data):
     assert out["status"] == "error"
 
 
+def test_chart_keeps_a_gap_when_a_formula_has_no_saved_result(tools, data):
+    from openpyxl import load_workbook
+
+    src = _book(data / "book.xlsx")
+    wb = load_workbook(src)
+    wb.active["C2"] = "=B2+1"
+    wb.save(src)
+    before = src.read_bytes()
+    result = tools["series_from_workbook"](str(src), ["Revenue"])
+    assert result["series"][0]["values"] == [1.5, None, 3.5]
+    dest = data / "chart.xlsx"
+    chart = tools["chart_into_workbook"](str(dest), str(src), ["Revenue"])
+    assert chart["status"] == "success"
+    assert "Sheet!C2" in " ".join(chart["notes"])
+    sheet = load_workbook(dest).active
+    assert sheet["A3"].value == "2026Q1" and sheet["B3"].value is None
+    assert "no saved result" in sheet["A6"].value
+    empty = data / "empty.xlsx"
+    missing = tools["chart_into_workbook"](
+        str(empty), str(src), ["Revenue"], periods="2026Q1"
+    )
+    assert missing["status"] == "error" and "Sheet!C2" in missing["error"]
+    assert not empty.exists()
+    assert src.read_bytes() == before
+
+
 def test_chart_tool_round_trip_cites_the_source(tools, data):
     src = _book(data / "book.xlsx")
     out = tools["chart_into_workbook"](
@@ -317,6 +343,97 @@ def test_series_tool_reports_how_many_periods_exist(tools, data):
     assert out["periods"] == ["2026Q1", "2026Q2"]
     assert out["periods_available"]["count"] == 3
     assert set(out["chart_input"]) == {"categories", "series", "source"}
+
+
+@pytest.mark.parametrize("quarter_columns", [True, False])
+def test_years_align_across_wide_and_long_sheets(tools, data, quarter_columns):
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wide = wb.active
+    long = wb.create_sheet("Costs")
+    long.append(["Period", "Expenses"])
+    labels, values = ["Item"], ["Revenue"]
+    for factor, year in enumerate(["2024", "2025"], start=1):
+        for q in range(1, 5):
+            period = f"{year}Q{q}"
+            if quarter_columns:
+                labels.append(period)
+                values.append(10 * factor * q)
+            long.append([period, factor * q])
+        labels.append(year)
+        values.append(100 * factor)
+        long.append([year, 10 * factor])
+    wide.append(labels)
+    wide.append(values)
+    src = str(data / "annual.xlsx")
+    wb.save(src)
+    names = ["Revenue", "Expenses"]
+    result = tools["series_from_workbook"](src, names, periods="2025")
+    assert result["periods"] == ["2025"]
+    assert result["chart_input"]["series"] == {"Revenue": [200], "Expenses": [20]}
+    assert result["series"][1]["cells"] == ["B11"]
+    chart = tools["chart_into_workbook"](
+        str(data / "chart.xlsx"), src, names, periods="2024:2025"
+    )
+    assert chart["status"] == "success" and chart["verified"]
+    assert chart["read_back"] == {"Revenue": [100, 200], "Expenses": [10, 20]}
+
+
+def test_mixed_period_list_returns_the_totals_without_combining_chart_axes(tools, data):
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.active.append(["Item", "2025Q1", "2025Q2", "2025Q3", "2025Q4", "2025"])
+    wb.active.append(["Revenue", 10, 20, 30, 40, 100])
+    rows = wb.create_sheet("Costs")
+    rows.append(["Period", "Expenses"])
+    for i in range(1, 5):
+        rows.append([f"2025Q{i}", i])
+    rows.append(["2025", 10])
+    src = str(data / "mixed.xlsx")
+    wb.save(src)
+    names = ["Revenue", "Expenses"]
+    periods = "2025Q1, 2025"
+    result = tools["series_from_workbook"](src, names, periods=periods)
+    assert result["periods"] == ["2025Q1", "2025"]
+    revenue, expenses = result["series"]
+    assert revenue["values"] == [10, 100] and revenue["cells"] == ["B2", "F2"]
+    assert expenses["values"] == [1, 10] and expenses["cells"] == ["B2", "B6"]
+    assert result["frequency"] == "mixed" and "chart_input" not in result
+    dest = data / "chart.xlsx"
+    chart = tools["chart_into_workbook"](str(dest), src, names, periods=periods)
+    assert chart["status"] == "error" and "separate charts" in chart["error"]
+    assert not dest.exists()
+
+
+def test_year_range_never_charts_quarters_as_annual_totals(tools, data):
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    quarters = [f"2024Q{i}" for i in range(1, 5)]
+    wb.active.append(["Item", *quarters, "2024"])
+    wb.active.append(["Revenue", 10, 20, 30, 40, 100])
+    rows = wb.create_sheet("Costs")
+    rows.append(["Period", "Expenses"])
+    for i, quarter in enumerate(quarters, start=1):
+        rows.append([quarter, i])
+    src = str(data / "annual.xlsx")
+    wb.save(src)
+    names = ["Revenue", "Expenses"]
+    read = tools["series_from_workbook"]
+    result = read(src, names, periods="2024:2024")
+    assert result["periods"] == ["2024"]
+    assert result["chart_input"]["series"] == {"Revenue": [100], "Expenses": [None]}
+    dest = data / "chart.xlsx"
+    chart = tools["chart_into_workbook"](str(dest), src, names, periods="2024:2024")
+    assert chart["status"] == "error" and not dest.exists()
+    assert "Expenses" in chart["error"]
+    assert read(src, names, periods="all")["periods"] == quarters
+    assert read(src, ["Expenses"], periods="2024")["periods"] == quarters
+    mixed = read(src, ["Expenses"], periods="2024Q1, 2024")
+    assert mixed["periods"] == ["2024Q1"]
+    assert "not in the file: 2024" in mixed["notes"]
 
 
 def test_scenario_columns_come_back_ambiguous_through_the_tools(tools, data):

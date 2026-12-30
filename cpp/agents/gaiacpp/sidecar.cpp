@@ -51,6 +51,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "connect_card.h"
 #include "daemon_watch.h"
 #include "delegation.h"
 #include "embedded_skills.h"
@@ -59,6 +60,7 @@
 #include "gaia_setup.h"
 #include "model_turns.h"
 #include "path_utils.h"
+#include "pdf_text.h"
 #include "stdio_server.h"
 #include "workspace_command.h"
 #include "question.h"
@@ -270,9 +272,10 @@ class SidecarConsole : public OutputHandler {
 public:
     explicit SidecarConsole(const GaiaAgent& agent) : agent_(agent) {}
 
-    void attach(std::shared_ptr<Run> run, bool reasoning) {
+    void attach(std::shared_ptr<Run> run, bool reasoning, std::set<std::string>* libraryFiles) {
         std::lock_guard<std::mutex> lock(mu_);
         run_ = std::move(run);
+        libraryFiles_ = libraryFiles;
         reasoning_ = reasoning;
         tools_ = 0;
         measure_ = false;
@@ -281,6 +284,7 @@ public:
     void detach() {
         std::lock_guard<std::mutex> lock(mu_);
         run_.reset();
+        libraryFiles_ = nullptr;
         resetStreamLocked();
     }
     // Like the Python Lemonade provider, count streamed deltas only for
@@ -338,6 +342,16 @@ public:
                 ranTool_ = data["name"].get<std::string>();
             }
             ranTool = ranTool_;
+            // Record only the files the tool actually indexed, including partial folder results.
+            // Its reply contains absolute paths, unlike the request's possibly relative path.
+            if (libraryFiles_ && title == "Tool Result" && ranTool == "index_document" &&
+                data.contains("status") && data["status"] == "success" &&
+                data.contains("indexed") && data["indexed"].is_array()) {
+                for (const auto& item : data["indexed"]) {
+                    if (item.contains("file") && item["file"].is_string())
+                        libraryFiles_->insert(item["file"].get<std::string>());
+                }
+            }
         }
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
@@ -347,8 +361,10 @@ public:
             const auto masked = agent_.maskedMemoryCall(call);
             emit(masked ? *masked : call);
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},
-                  {"preview", toolResultPreview(ranTool, data)}});
+            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
+                          {"preview", toolResultPreview(ranTool, data)}};
+            nameConnectCardTool(event, agent_.tools(), ranTool);
+            emit(event);
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -476,6 +492,7 @@ private:
     static constexpr const char* kPlanTool = "update_plan";
     std::mutex mu_;
     std::shared_ptr<Run> run_;
+    std::set<std::string>* libraryFiles_ = nullptr;  // owned by the session while attached, under mu_
     std::string tool_, ranTool_;
     bool reasoning_ = false;
     bool inThink_ = false;
@@ -541,6 +558,7 @@ struct Session {
     std::set<std::string> detached;     // files once attached to this chat and since removed
     bool questions = false;
     std::set<std::string> builtWith;    // combined roots the agent was built with
+    std::string browserPaneFile;        // discovery file of the window this turn came from; empty = the default
     std::string launchEffort;           // the thinking level a turn gets when its request names none
     int launchCtx = 0;                  // the context window a turn gets when its request names none
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
@@ -548,6 +566,8 @@ struct Session {
     std::string declinedRun;
     document_history::Replay documentReplay;
     std::set<std::string> indexed;      // attached documents already indexed
+    std::set<std::string> libraryFiles; // tool results awaiting the app's next attachment list
+    std::string libraryRun;             // only this completed turn may report failed additions
     std::map<std::string, FileStamp> readAt;  // each document as it was when last read; outlives the agent
     std::set<std::string> skillsUsed;   // skills this chat was given, for the idle review
     bool scoped = false;                // ever given a folder or file: never falls back to home
@@ -1081,7 +1101,10 @@ private:
         const std::set<std::string> roots = s.effectiveRoots();
         const int requestedWindow = turnWindow > 0 ? turnWindow : opts_.ctxSize;
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
+        const std::string paneFile = s.browserPaneFile.empty() ? browserPaneDiscoveryPath() : s.browserPaneFile;
+        // Sites approved in one window's browser are not approved in another's, so moving needs a new agent too.
         if (s.agent && s.questions == questions && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
+            s.agent->browserPaneFile() == paneFile &&
             (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
             (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
@@ -1172,6 +1195,7 @@ private:
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
         o.sessionId = s.temporary ? "" : s.id;
+        o.browserPaneFile = s.browserPaneFile;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
         // applyLaunchConfig loads the configured skill set before the first turn.
@@ -1234,7 +1258,7 @@ private:
                      "check the name.");
             }
         }
-        if (agent->toolRegistry().size() == 0 &&
+        if (agent->toolRegistry().size() == 0 && agent->pendingMcpServers().empty() &&
             (!opts_.allowedTools.empty() || !opts_.disallowedTools.empty())) {
             std::lock_guard<std::mutex> lock(unmatchedMu_);
             if (unmatchedSaid_.insert(std::string(1, '\0')).second) {
@@ -1486,6 +1510,16 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
+            if (const std::string site = args.value("frame_site", ""); !site.empty()) {
+                std::string embedded;
+                try {
+                    embedded = browserOriginOf(normalizeBrowserUrl(site));
+                } catch (const std::exception&) {
+                    // The tool refuses an address it can't parse without asking.
+                }
+                browserSummary = "Read content from " + visible(embedded.empty() ? "an unknown site" : embedded, Shown::Line) +
+                                 " embedded in " + (origin.empty() ? "the page" : origin);
+            }
         } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
             browserSummary = s.agent->browserPane()->actSummary(tool, args);
         } else if (tool == "browser_upload") {
@@ -1909,6 +1943,27 @@ private:
             sendJson(res, 200,
                      {{"session_id", sid}, {"queued", true}, {"delivery", running ? "running" : "next_turn"}});
         });
+        // A failed library addition never became an attachment. Exclude only paths
+        // this run reported. This route never opens a file or grants access to one.
+        server_.Post(R"(/v1/gaia/sessions/([^/]+)/unlisted-documents)", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            auto s = sessionFor(req.matches[1], res);
+            if (!s) return;
+            const json body = parseBoundedJsonOrDiscarded(req.body);
+            if (!body.contains("run_id") || !body["run_id"].is_string() || !validSessionId(body["run_id"].get<std::string>()) ||
+                !body.contains("files") || !body["files"].is_array() || body["files"].empty()) {
+                return sendDetail(res, 422, "Supply the run_id and a list of unlisted files.");
+            }
+            for (const auto& file : body["files"]) {
+                if (!file.is_string() || file.get_ref<const std::string&>().empty())
+                    return sendDetail(res, 422, "Each unlisted file needs a path.");
+            }
+            std::lock_guard<std::mutex> starting(s->startMu);
+            if (s->busy.load() || s->libraryRun.empty() || body["run_id"] != s->libraryRun)
+                return sendDetail(res, 409, "This run is no longer awaiting library updates.");
+            for (const auto& file : body["files"]) s->libraryFiles.erase(file.get_ref<const std::string&>());
+            sendJson(res, 200, {{"ok", true}});
+        });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/workspace)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string sid = req.matches[1];
@@ -2003,9 +2058,9 @@ private:
             {
                 std::lock_guard<std::mutex> lock(s->agentMu);
                 if (!s->agent) return sendDetail(res, 404, "Session " + sid + " has no agent yet");
-                for (const auto& [name, info] : s->agent->tools().allTools()) {
-                    tools.push_back({{"name", name}, {"description", info.description}, {"category", toolCategory(info)}});
-                }
+                s->agent->tools().visitCatalog([&](const ToolInfo& info) {
+                    tools.push_back({{"name", info.name}, {"description", info.description}, {"category", toolCategory(info)}});
+                });
             }
             sendJson(res, 200, {{"session_id", sid}, {"tools", tools}});
         });
@@ -2104,7 +2159,9 @@ private:
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
-                                         {"document_status", true}, {"turns_complete", true}, {"end_session", true}}; }
+                                         {"document_status", true}, {"unlisted_documents", true},
+                                         {"browser_pane_file", true},
+                                         {"turns_complete", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -2383,6 +2440,13 @@ private:
                 throw BadRequest(422, "working_directory is not a directory: " + workdir);
             }
         }
+        std::string paneFile;
+        if (body.contains("browser_pane_file") && !body["browser_pane_file"].is_null()) {
+            if (body["browser_pane_file"].is_string()) paneFile = body["browser_pane_file"].get<std::string>();
+            if (!fs::u8path(paneFile).is_absolute()) {
+                throw BadRequest(422, "browser_pane_file must be an absolute path");
+            }
+        }
         const std::string memory = body.contains("memory") && body["memory"].is_string() ? body["memory"].get<std::string>() : "";
         if (!memory.empty() && memory != "on" && memory != "private" && memory != "off") {
             throw BadRequest(422, "memory must be on, private or off");
@@ -2537,6 +2601,7 @@ private:
             s->workspaceFolders = std::move(*workspace);
         }
         s->temporary = sid.empty();
+        s->browserPaneFile = paneFile;
         if (s->temporary) {
             s->noWeb = noWeb;
             s->noSkills = noSkills;
@@ -2602,6 +2667,7 @@ private:
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
+            const auto askedAt = std::chrono::system_clock::now();
             auto tally = std::make_shared<TurnTally>();
             json terminal;
             std::string failureLog;  // the log's wording of a failure, when it differs from the user's
@@ -2684,7 +2750,13 @@ private:
                     std::lock_guard<std::mutex> lock(s->currentMu);
                     s->current = run;
                 }
-                s->console->attach(run, reasoning);
+                // The app can attach a copy, or remove an indexed file before we ever see
+                // it on the attachment list. A tool result changes no file or folder grants.
+                const bool syncLibrary = hasDocuments && run->surface == "agent_ui";
+                // Close the prior run before sync can remove any text. On interruption
+                // the next sync retries the paths, but late feedback cannot restore them.
+                if (syncLibrary) s->libraryRun.clear();
+                s->console->attach(run, reasoning, syncLibrary ? &s->libraryFiles : nullptr);
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 // As the turn begins: memory erased while it runs must not be refilled from it.
                 std::optional<std::int64_t> eraseAtStart;
@@ -2715,6 +2787,27 @@ private:
                 {
                     // Attachments are read before the agent installs its command cancellation scope.
                     const CommandCancelScope stopReaders([run] { return run->cancelled.load(); });
+                    // A turn can stop before reading its attachments. Keep the reported paths
+                    // until sync finishes, and never count a tool result as a stamped attachment.
+                    if (syncLibrary && !s->libraryFiles.empty()) {
+                        if (auto* docs = s->agent->documents()) {
+                            // Match DocumentIndex::FileLess, including case on Windows. A
+                            // symlink and its target can have separate entries in the index.
+                            const auto key = [](const std::string& path) {
+                                const auto name = fs::u8path(path).lexically_normal().u8string();
+#ifdef _WIN32
+                                return detail::lowerAscii(name);
+#else
+                                return name;
+#endif
+                            };
+                            std::set<std::string> attached;
+                            for (const auto& file : s->docRoots) attached.insert(key(file));
+                            for (const auto& file : s->libraryFiles) {
+                                if (!attached.count(key(file))) docs->removeFile(file);
+                            }
+                        }
+                    }
                     const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history,
                                                                   lostDocuments, refreshedDocuments);
                     if (run->cancelled) {
@@ -2723,6 +2816,10 @@ private:
                         throw std::runtime_error("cancelled");
                     }
                     if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
+                    if (syncLibrary) {
+                        s->libraryFiles.clear();
+                        s->libraryRun = run->id;
+                    }
                 }
                 AgentConfig cfg = s->agent->config();
                 const bool requestedHybrid =
@@ -2902,11 +2999,12 @@ private:
                     }
                 } clearFollowupHook{*run, liveAgent};
                 liveAgent->toolRegistry().setChangeRecorder(changes);
+                if (changes) changes->setOwnFolder(liveAgent->scratchDir());
                 liveAgent->setHeldDocumentNote(heldNote);
                 json r = s->agent->processQuery(text, maxSteps);
                 if (changes) {
-                    for (const auto& name : s->agent->untrackedFileTools()) {
-                        changes->noteUntracked(name, "Changes made by " + name + " are outside file undo.");
+                    for (const auto& [name, uncertain] : s->agent->untrackedFileTools()) {
+                        changes->noteUntracked(name, "", uncertain);
                     }
                 }
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
@@ -2968,7 +3066,7 @@ private:
                     }
                     if (!s->temporary && !terminal.value("failed", false)) {
                         try {
-                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));
+                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""), askedAt);
                         } catch (const std::exception& e) {
                             // The answer stands; only the past-chat search misses this turn.
                             std::cerr << "turn " << run->id << ": could not keep it for past-chat search: " << e.what()
@@ -3021,7 +3119,7 @@ private:
             if (changes) {
                 if (s->agent) s->agent->toolRegistry().setChangeRecorder(nullptr);
                 try {
-                    changes->finish();
+                    changes->finish(answerForFileChanges(terminal));
                 } catch (const std::exception& e) {
                     // The work is done and answered; only undoing it is lost.
                     std::cerr << "turn " << run->id << ": could not finish undo history: " << e.what() << std::endl;
@@ -3274,6 +3372,7 @@ private:
         bool announced = false;
         json indexed = json::array();
         json failed = json::array();
+        std::string damaged;
         size_t totalChunks = 0;
         DocumentIndex* docs = s.agent->documents();
         for (const auto& d : pending) {
@@ -3311,6 +3410,13 @@ private:
                 const size_t chunks = r.value("chunks", size_t{0});
                 totalChunks += chunks;
                 indexed.push_back({{"document", name}, {"file", d}, {"chunks", chunks}});
+                const auto unread = docs ? docs->damagedPages(d) : std::vector<int>();
+                const auto partly = docs ? docs->partlyReadPages(d) : std::vector<int>();
+                if (!unread.empty()) indexed.back()["pages_damaged"] = gaia::detail::pageRanges(unread);
+                if (!partly.empty()) indexed.back()["pages_partly_read"] = gaia::detail::pageRanges(partly);
+                if (!unread.empty() || !partly.empty()) {
+                    damaged += "\n- " + name + ": " + gaia::detail::damagedPagesText(unread, partly);
+                }
                 continue;
             }
             std::string err = r.value("error", "");
@@ -3345,7 +3451,7 @@ private:
             // A read stopped by the user says nothing about the file; the next turn reads it again.
             if (!now[d].exists || !CommandCancelScope::requested()) {
                 // A restored chat may contain only file_read results and no previous index.
-                if (docs && (read != s.readAt.end() || !seen.empty())) docs->removeFile(d);
+                if (docs && (read != s.readAt.end() || !seen.empty() || !before.empty())) docs->removeFile(d);
                 s.indexed.erase(d);
                 s.readAt[d] = FileStamp{};
                 lost.insert(file);
@@ -3386,6 +3492,7 @@ private:
                        (failed.size() == 1 ? " document:" : " documents:");
             for (const auto& f : failed) summary += bulletDetail(f);
         }
+        summary += damaged;
         json data = {{"status", status}, {"indexed", indexed}, {"failed", failed},
                      {"summary", summary}, {"display_message", summary}};
         data["search_mode"] = docs && docs->usesEmbeddings() ? "hybrid" : "keyword";

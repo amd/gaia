@@ -104,6 +104,18 @@ def print_inputs(argv: Sequence[str], prompt: str, piped: bytes):
         yield [*argv, "--prompt-file", str(path)], piped
 
 
+def usage_error_message(argv: Sequence[str], diagnostic: str) -> str:
+    """Keep the native diagnostic and add a remedy for an outdated engine."""
+    from gaia.daemon.sidecars.errors import PlatformError
+    from gaia.daemon.sidecars.native_launch import print_update_hint
+
+    try:
+        hint = print_update_hint(argv)
+    except PlatformError as exc:
+        hint = str(exc)
+    return f"{diagnostic}\n{hint}" if hint else diagnostic
+
+
 def run_record(argv, *, prompt=None, env=None, timeout=None, on_step=None) -> RunResult:
     """Read a native result. Forward stream-json steps as they arrive if requested."""
     data = prompt.encode("utf-8") if isinstance(prompt, str) else prompt
@@ -137,7 +149,9 @@ def run_record(argv, *, prompt=None, env=None, timeout=None, on_step=None) -> Ru
     stderr = err.decode("utf-8", errors="replace")
     if proc.returncode == USAGE_EXIT_CODE:
         raise GaiacppExitedError(
-            f"gaiacpp rejected its command line: {stderr.strip()[-2000:]}",
+            usage_error_message(
+                argv, f"gaiacpp rejected its command line: {stderr.strip()[-2000:]}"
+            ),
             returncode=proc.returncode,
             stderr=stderr,
         )

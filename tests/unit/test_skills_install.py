@@ -55,6 +55,7 @@ def _write_source(
     *,
     name="web-research",
     version="1.0.0",
+    minimum=None,
     tier="community",
     permissions=("network:read:*.brave.com",),
     description="Search the web for current information and summarize it.",
@@ -72,6 +73,8 @@ def _write_source(
         "  gaia:",
         f"    security_tier: {tier}",
     ]
+    if minimum:
+        lines.append(f"    min_gaia_version: {minimum}")
     if permissions:
         lines.append("    permissions:")
         lines.extend(f"      - {p}" for p in permissions)
@@ -479,6 +482,46 @@ def test_a_downgraded_install_keeps_the_signed_bundles_instructions(
     assert "Do something else." not in installed
 
 
+@pytest.mark.parametrize("core", ["0.28.2", "0.28.3rc1"])
+def test_newer_core_required_before_install_or_forced_update(
+    marketplace, tmp_path, monkeypatch, core
+):
+    monkeypatch.setattr("gaia.version.__version__", core)
+    marketplace.trust(marketplace.keygen())
+    marketplace.publish(_write_source(tmp_path / "old"))
+    marketplace.publish(_write_source(tmp_path, version="1.1.0", minimum="0.28.3"))
+
+    for check_only in (True, False):
+        with pytest.raises(SkillInstallError, match="Update GAIA first") as failure:
+            marketplace.install("web-research", check_only=check_only)
+        assert core in str(failure.value) and "0.28.3" in str(failure.value)
+        assert "Update GAIA first" in failure.value.app_message
+        assert not (marketplace.skills_root / "web-research").exists()
+
+    old = marketplace.install("web-research@1.0.0")
+    paths = [old.path / "SKILL.md", marketplace.skills_root / "skill-lock.json"]
+    before = [path.read_bytes() for path in paths]
+    with pytest.raises(SkillInstallError, match="Update GAIA first"):
+        marketplace.install("web-research@1.1.0", force=True, assume_yes=True)
+    assert [path.read_bytes() for path in paths] == before
+
+    monkeypatch.setattr("gaia.version.__version__", "0.28.3")
+    assert marketplace.install("web-research", force=True).version == "1.1.0"
+    assert marketplace.manager.load("web-research").gaia.min_gaia_version == "0.28.3"
+
+
+def test_install_refuses_a_minimum_missing_from_the_served_copy(marketplace, tmp_path):
+    marketplace.trust(marketplace.keygen())
+    source = _write_source(tmp_path, minimum="99.0.0")
+    marketplace.publish(source)
+    served = (source / "SKILL.md").read_text("utf-8")
+    marketplace.hub.put_skill_doc(
+        "web-research", "1.0.0", served.replace("    min_gaia_version: 99.0.0\n", "")
+    )
+    with pytest.raises(SkillValidationError, match="min_gaia_version"):
+        marketplace.install("web-research")
+
+
 def test_install_resolves_the_highest_version_satisfying_the_pin(marketplace, tmp_path):
     key = marketplace.keygen()
     marketplace.trust(key)
@@ -860,8 +903,10 @@ def test_install_refuses_a_bundle_whose_skill_md_disagrees_with_the_hub_object(
     )
     marketplace.hub.put_skill_doc("web-research", "1.0.0", doctored)
 
-    with pytest.raises(SkillValidationError, match="disagrees with"):
+    with pytest.raises(SkillValidationError, match="disagrees with") as failure:
         marketplace.install("web-research")
+    assert "the hub" not in str(failure.value).lower()
+    assert "refusing to install either" in str(failure.value)
 
 
 def test_nothing_is_written_when_a_gate_refuses(marketplace, tmp_path):
@@ -877,6 +922,35 @@ def test_nothing_is_written_when_a_gate_refuses(marketplace, tmp_path):
     assert not (marketplace.skills_root / "web-research").exists()
     assert SkillLock.load(marketplace.skills_root).entries == {}
     assert marketplace.manager.reload() == {}
+
+
+def test_a_check_reports_the_install_and_writes_nothing(marketplace, tmp_path):
+    marketplace.trust(marketplace.keygen())
+    marketplace.publish(_write_source(tmp_path), publisher="acme")
+    marketplace.publish(_write_source(tmp_path / "next", version="1.1.0"))
+    before = sorted(marketplace.skills_root.rglob("*"))
+
+    checked = marketplace.install("web-research@^1.0", check_only=True)
+
+    assert checked.version == "1.1.0"
+    assert checked.path == marketplace.skills_root / "web-research"
+    assert checked.installed_tier == "community"
+    assert sorted(marketplace.skills_root.rglob("*")) == before
+    assert marketplace.manager.reload() == {}
+
+    # The checked version installs, and a second check then sees that copy.
+    assert marketplace.install(f"web-research@{checked.version}").version == "1.1.0"
+    with pytest.raises(SkillInstallError, match="already installed"):
+        marketplace.install("web-research", check_only=True)
+
+
+def test_a_check_refuses_what_the_install_would(marketplace, tmp_path):
+    source = _write_source(tmp_path, tier="experimental", permissions=("network:read",))
+    marketplace.publish(source, unsigned=True)
+
+    with pytest.raises(SkillInstallError, match="--allow-experimental"):
+        marketplace.install("web-research", check_only=True)
+    assert SkillLock.load(marketplace.skills_root).entries == {}
 
 
 # ---------------------------------------------------------------------------

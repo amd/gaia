@@ -43,8 +43,11 @@ from gaia.agents.base.history_compaction import (
     with_summary,
 )
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND
+from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
+from gaia.daemon.sidecars.errors import KIND_START_FAILED
 from gaia.disk_full import (
     DISK_FULL,
     DiskFullError,
@@ -108,6 +111,7 @@ from gaia.ui.sidecar.profiles import (
     working_directory_supported,
 )
 from gaia.ui.turn_changes import TurnRecording
+from gaia.unexpected import is_unexpected
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
 from gaia.utils.file_lock import replace_retrying
@@ -2314,13 +2318,23 @@ def _index_rag_with_progress(
                 else:
                     size_str = f"{file_size_bytes} B"
                 from_cache = result.get("from_cache", False)
+                damaged = result.get("damaged_pages_note")
                 doc_stats.append(
                     (
                         fpath,
                         f"  {doc_name} — {n_chunks} chunks, {size_str}"
-                        + (" (cached)" if from_cache else ""),
+                        + (" (cached)" if from_cache else "")
+                        + (f". {damaged}" if damaged else ""),
                     )
                 )
+                if damaged:
+                    sse_handler._emit(
+                        {
+                            "type": "status",
+                            "status": "warning",
+                            "message": f"{doc_name}: {damaged}",
+                        }
+                    )
                 if rebuild_per_doc:
                     agent.rebuild_system_prompt()
         except Exception as idx_err:
@@ -2401,7 +2415,7 @@ def evict_all_session_agents() -> int:
 
 
 def _append_index_failures(answer: str, failures: list[str]) -> str:
-    """Tell the user when an attached document could not be indexed."""
+    """Tell the user when an attached document could not be read, or only in part."""
     if not failures:
         return answer
     notice = "\n".join(failures)
@@ -3903,6 +3917,7 @@ def _dispatch_sidecar_query(
                 # Ends the turn, so the saved reply carries the cause and its buttons.
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": exc.kind in _UNNAMED_AGENT_FAULTS,
             }
         )
         return
@@ -4023,6 +4038,7 @@ def _dispatch_sidecar_query(
                 "content": plain_error(exc),
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": exc.kind in _UNNAMED_AGENT_FAULTS,
             }
         )
         return
@@ -4041,6 +4057,7 @@ def _dispatch_sidecar_query(
                 # Fatal ends the turn, so the saved reply keeps the cause.
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": True,
             }
         )
         return
@@ -4287,6 +4304,26 @@ def _dispatch_sidecar_query(
             )
             document_status = None
 
+    # One agent program serves every GAIA window, so each turn names its own browser.
+    browser_pane_file = os.environ.get(DISCOVERY_ENV, "").strip() or None
+    if browser_pane_file:
+        try:
+            if proxy.capabilities().get("browser_pane_file") is not True:
+                browser_pane_file = None
+        except SidecarError as exc:
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": (
+                        f"Couldn't ask the {profile.display_name} agent whether it "
+                        "can use this window's browser, so this turn was stopped: "
+                        f"{plain_error(exc)}. Send the message again; if it keeps "
+                        "failing, restart the agent from its card."
+                    ),
+                }
+            )
+            return
+
     from gaia.ui.sidecar.profiles import workspace_supported
 
     # A native peer advertises just this feature without claiming every
@@ -4347,6 +4384,14 @@ def _dispatch_sidecar_query(
                     )
                     return
                 sse_handler.relay_ignores_internet = True
+        if (
+            session_id
+            and relayed_documents is not None
+            and profile.agent_id == FLAGSHIP_AGENT_ID
+        ):
+            sse_handler.report_unlisted_documents = (
+                lambda files: proxy.report_unlisted_documents(session_id, run_id, files)
+            )
         relay_query(
             sse_handler,
             proxy,
@@ -4399,6 +4444,7 @@ def _dispatch_sidecar_query(
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
             ctx_size=ctx_size,
+            browser_pane_file=browser_pane_file,
             max_steps=max_steps,
             turns=relayed_turns,
             turns_complete=turns_complete,
@@ -4689,7 +4735,7 @@ _EMPTY_MODEL_ANSWER_MSG = (
 #: Card kinds that record what a tool did, or point somewhere, rather than
 #: answer the user, so a turn that shows only these and no text still ends as
 #: "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help", CONNECT_CARD_KIND})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "
@@ -5070,6 +5116,10 @@ def _turn_failure_kind(answer_event: Optional[dict], result: Any) -> Optional[st
     return None
 
 
+#: Agent start failures with no next step of their own; the rest name one.
+_UNNAMED_AGENT_FAULTS = ("", KIND_START_FAILED)
+
+
 #: Typed failures that mean the model is not there, so asking again with the
 #: same model cannot succeed (#7981). Every other typed ``retryable = False``
 #: only says GAIA must not resend automatically: those failures name a fix
@@ -5192,6 +5242,7 @@ def _done_event(
     library_notices: Optional[list[str]] = None,
     agent_program: Optional[str] = None,
     retryable: Optional[bool] = None,
+    unexpected: bool = False,
 ) -> dict:
     """Build the closing ``done`` SSE payload for a persisted turn.
 
@@ -5201,7 +5252,8 @@ def _done_event(
     ``failed`` marks a turn a model failure ended; its content explains why,
     and ``failure`` names a cause the UI offers a fix for. ``agent_program``
     is ``gaiacpp`` when a failed turn ran on it. ``retryable`` is set only
-    when the failure was classified either way.
+    when the failure was classified either way. ``unexpected`` marks a failure
+    that shouldn't happen, for which the UI offers Send feedback.
     ``documents_added`` are the library documents the turn attached to the chat.
     """
     event: dict = {"type": "done", "message_id": msg_id, "content": content}
@@ -5215,6 +5267,8 @@ def _done_event(
             event["agent_program"] = agent_program
         if retryable is not None:
             event["retryable"] = bool(retryable)
+        if unexpected:
+            event["unexpected"] = True
     if stats:
         event["stats"] = stats
     if turn_summary:
@@ -5279,6 +5333,20 @@ async def _add_indexed_documents_to_library(
         added = await asyncio.to_thread(add_indexed_documents, db, session_id, indexed)
         rows += added.documents
         notices = added.notices
+        report = getattr(sse_handler, "report_unlisted_documents", None)
+        if added.unlisted and report is not None:
+            from gaia.daemon.sidecars.errors import SidecarError
+
+            try:
+                await asyncio.to_thread(report, added.unlisted)
+            except SidecarError as exc:
+                logger.warning(
+                    "Could not report unlisted documents to the agent: %s", exc
+                )
+                notices.append(
+                    "GAIA couldn't keep the unlisted files in this chat. "
+                    "You may need to ask it to index them again."
+                )
     unique = {doc["id"]: doc for doc in rows if doc}
     return (
         [doc_to_response(doc).model_dump(mode="json") for doc in unique.values()],
@@ -5902,6 +5970,9 @@ async def _get_chat_response(
                             )
                             agent.indexed_files.add(fpath)
                             agent.rebuild_system_prompt()
+                            damaged = result_idx.get("damaged_pages_note")
+                            if damaged:
+                                index_failures.append(f"{doc_name}: {damaged}")
                         else:
                             error = result_idx.get("error", "Unknown error")
                             logger.warning("Failed to index %s: %s", fpath, error)
@@ -6712,6 +6783,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 )
             except Exception as e:
                 logger.error("Agent error: %s", e, exc_info=True)
+                result_holder["unexpected"] = is_unexpected(e)
                 # Prefer the typed Lemonade error's user_message over the
                 # raw exception string. ``_classify_chat_exception`` walks
                 # the exception chain so we catch errors raised inside
@@ -6758,6 +6830,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         fatal_error = None
         # The cause a refusal named before the agent ran (MODEL_UNAVAILABLE).
         refusal_failure = None
+        turn_unexpected = False
         captured_steps = []  # Collect agent steps for DB persistence
         run.steps = captured_steps
         persisted_policy_block_msg_id = None
@@ -6922,6 +6995,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     event.get("failure"), str
                 ):
                     refusal_failure = event["failure"]
+                if event_type in ("agent_error", "answer") and event.get("unexpected"):
+                    turn_unexpected = True
 
                 # Capture agent steps for persistence
                 if (
@@ -7617,6 +7692,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 failed=turn_failed,
                 failure=failure_kind,
                 retryable=turn_retryable,
+                unexpected=turn_unexpected or bool(result_holder.get("unexpected")),
                 documents_added=documents_added,
                 library_notices=library_notices,
                 agent_program=(
@@ -7776,6 +7852,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     failed=failed,
                     failure=refusal_failure if failed else None,
                     retryable=turn_retryable,
+                    unexpected=turn_unexpected or bool(result_holder.get("unexpected")),
                     documents_added=documents_added,
                     library_notices=library_notices,
                     agent_program=(
@@ -7831,8 +7908,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             logger.error("Could not persist chat error: %s", exc)
         if link_warning:
             yield _undo_link_warning_event(link_warning)
-        error_data = json.dumps({"type": "error", "content": error_msg})
-        yield f"data: {error_data}\n\n"
+        error_event = {"type": "error", "content": error_msg}
+        if is_unexpected(e):
+            error_event["unexpected"] = True
+        yield _sse(error_event)
     finally:
         await _cleanup_stream()
 
@@ -8116,7 +8195,7 @@ def _index_timeout_from_env() -> float:
     stopped.
 
     Raises:
-        ValueError: the variable is set to something other than a positive number.
+        ValueError: the variable is set to something other than a finite positive number.
     """
     raw = os.environ.get(_INDEX_TIMEOUT_ENV, "").strip()
     if not raw:
@@ -8131,8 +8210,10 @@ def _index_timeout_from_env() -> float:
         raise ValueError(
             f"{_INDEX_TIMEOUT_ENV}={raw!r} is not a number. {remedy}"
         ) from e
-    if value <= 0:
-        raise ValueError(f"{_INDEX_TIMEOUT_ENV}={raw!r} must be positive. {remedy}")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(
+            f"{_INDEX_TIMEOUT_ENV}={raw!r} must be a finite positive number. {remedy}"
+        )
     return value
 
 

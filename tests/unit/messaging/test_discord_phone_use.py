@@ -633,11 +633,15 @@ def test_a_file_the_user_asked_for_goes_with_no_prompt(tmp_path, question):
     "tool,key",
     [
         ("take_screenshot", "path"),
+        ("generate_image", "image_path"),
+        ("generate_music", "audio_path"),
+        ("generate_sound_effect", "audio_path"),
         ("dictate_document", "saved_to"),
         ("text_to_speech", "audio_path"),
     ],
 )
-def test_native_media_needs_matching_approved_result(tmp_path, tool, key):
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_native_media_needs_matching_approved_result(tmp_path, tool, key, wrapped):
     made = tmp_path / ("screen.png" if key == "path" else "voice.wav")
     made.write_bytes(b"result")
     source = tmp_path / "source.md"
@@ -645,17 +649,23 @@ def test_native_media_needs_matching_approved_result(tmp_path, tool, key):
     ad, clock = make(upload_roots=[str(tmp_path)])
     ad.on_ready()
     turn = _turn(ad, clock)
-    call = {"type": "tool_call", "tool": tool, "args": {"file_path": str(source)}}
+    args = {"file_path": str(source)}
+    if wrapped:
+        args = {"name": tool, "arguments": args}
+    wire = "call_tool" if wrapped else tool
+    call = {"type": "tool_call", "tool": wire, "args": args}
     data = {"status": "success", key: str(made), "file_path": str(source)}
     result = {
         "type": "tool_result",
-        "tool": tool,
+        "tool": wire,
         "data": data,
         "chat_attachment": True,
     }
     for change in [
         {"tool": "file_read"},
+        {"tool": tool if wrapped else "call_tool"},
         {"chat_attachment": False},
+        {"data": dict(data, status="error")},
         {"data": dict(data, truncated=True)},
         {"data": dict(data, copy_not_saved="denied")},
     ]:
@@ -665,3 +675,4 @@ def test_native_media_needs_matching_approved_result(tmp_path, tool, key):
     ad._on_agent_event(call, turn)
     ad._on_agent_event(result, turn)
     assert _files(ad) == [made.resolve()]
+    assert turn.context.tools == [tool]

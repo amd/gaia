@@ -47,7 +47,7 @@ func coldPlan() setupapi.Plan {
 		ChatModel:        setupapi.ChatModel{ID: qwen},
 		RecommendedModel: &rec,
 		CapacityGB:       f.Float(96),
-		Disk:             setupapi.Disk{Path: &path, FreeGB: f.Float(412), Source: &src},
+		Disk:             setupapi.Disk{Path: &path, FreeGB: f.Float(412), ReserveGB: 10, Source: &src},
 		Catalog: []setupapi.CatalogEntry{
 			f.Entry(qwen, chat, 23.3, false, true, true, f.Bool(true), 27.1, 96),
 			f.Entry(gemma, vision, 5.97, false, true, true, f.Bool(true), 8.4, 96),
