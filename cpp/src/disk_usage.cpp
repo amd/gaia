@@ -4,6 +4,7 @@
 #include "disk_usage.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -44,7 +45,7 @@ std::string shown(const fs::path& path) {
 #endif
 }
 
-enum class Kind { File, Folder, Drive };  // Drive: a folder that another drive opens at
+enum class Kind { File, Folder, Drive, Unknown };  // Unknown: the entry's metadata could not be read
 
 // Calls `each(name, kind, bytes, id)` for what is in `dir` until it returns false. Links are left out, and so is a
 // folder only the cloud holds; a cloud file not stored here is 0 bytes. `id` is not 0 for a file that may have a second
@@ -54,7 +55,6 @@ bool listFolder(const fs::path& dir, const Each& each) {
     bool more = true;
 #ifdef _WIN32
     constexpr DWORD kRecall = 0x00440000;  // FILE_ATTRIBUTE_RECALL_ON_OPEN and _ON_DATA_ACCESS
-    constexpr Size kLinkMatters = 64 * 1024;  // the link count isn't listed, so ids are kept only for files that add up
     const HANDLE open = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                     nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (open == INVALID_HANDLE_VALUE) return false;
@@ -73,7 +73,7 @@ bool listFolder(const fs::path& dir, const Each& each) {
             const bool link = (is & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(entry.EaSize);
             if (link || name == L"." || name == L".." || (folder && (is & kRecall))) continue;
             const Size size = is & (kRecall | FILE_ATTRIBUTE_OFFLINE) ? 0 : static_cast<Size>(entry.EndOfFile.QuadPart);
-            const Size id = size >= kLinkMatters && entry.FileId.QuadPart != -1 ? static_cast<Size>(entry.FileId.QuadPart) : 0;
+            const Size id = entry.FileId.QuadPart != -1 ? static_cast<Size>(entry.FileId.QuadPart) : 0;
             more = each(name, folder ? Kind::Folder : Kind::File, size, id);
         }
     }
@@ -84,7 +84,11 @@ bool listFolder(const fs::path& dir, const Each& each) {
     if (lstat(dir.c_str(), &here) != 0) return false;
     for (fs::directory_iterator it(dir, ec), end; more && !ec && it != end; it.increment(ec)) {
         const fs::path& path = it->path();
-        if (lstat(path.c_str(), &is) != 0 || !(S_ISDIR(is.st_mode) || S_ISREG(is.st_mode))) continue;
+        if (lstat(path.c_str(), &is) != 0) {
+            more = each(path.filename().native(), Kind::Unknown, 0, 0);
+            continue;
+        }
+        if (!(S_ISDIR(is.st_mode) || S_ISREG(is.st_mode))) continue;
 #ifdef __APPLE__
         // "/" opens onto the Data volume, a drive of its own that is also mounted below here.
         if (path == "/System/Volumes" || path == "/Volumes") continue;
@@ -140,7 +144,7 @@ std::string sizeText(Size bytes) {
 // The largest few: size, path, whether part of it was not read, and how many files a folder holds.
 struct Largest : std::set<std::tuple<Size, std::string, bool, Size>> {
     bool wants(size_t most, Size bytes) const {
-        return bytes > 0 && (size() < most || bytes > std::get<0>(*begin()));
+        return most > 0 && bytes > 0 && (size() < most || bytes > std::get<0>(*begin()));
     }
     void offer(size_t most, Size bytes, const fs::path& dir, const Name& name, bool partial, Size files = 0) {
         if (!wants(most, bytes)) return;
@@ -180,13 +184,19 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
     Folder top;
     size_t waiting = 1, reading = 0;
     Largest folders, files;
-    Size total = 0, fileCount = 0, refused = 0, seen = 0;
+    Size total = 0, fileCount = 0, refused = 0, missingMetadata = 0, seen = 0;
+    bool rootCut = false, outOfRoom = false;
     std::set<std::string> refusedNames;
     std::vector<fs::path> drives;
     std::vector<std::pair<Size, std::string>> cut;  // the parts of `root` not fully read, and what was counted of each
     std::exception_ptr failed;
-    std::mutex idLock;
-    std::unordered_set<Size> ids;  // files that may have another name, so that one is counted once
+    // Windows lists file IDs but no link counts. Spread them across locks so four
+    // readers can check every size without waiting on a single set.
+    struct FileIds {
+        std::mutex mutex;
+        std::unordered_set<Size> seen;
+    };
+    std::array<FileIds, 32> ids;
     std::atomic<bool> stopped{false}, late{false};
     const auto caller = std::this_thread::get_id();
     const auto ended = [&] {
@@ -253,7 +263,7 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
             if (ended()) {
                 --reading;
                 folder->listed = folder->partial = true;
-                if (!folder->up) cut.push_back({0, shown(root)});
+                if (!folder->up) rootCut = true;
                 close(folder);
                 continue;
             }
@@ -263,19 +273,22 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
             std::vector<Name> inside;
             std::vector<fs::path> mounted;
             Largest big;
-            Size bytes = 0, count = 0, entries = 0;
+            Size bytes = 0, count = 0, entries = 0, unknown = 0;
             const bool read = listFolder(from, [&](const Name& name, Kind kind, Size size, Size id) {
                 if (++entries % 512 == 0 && ended()) return false;
                 if (kind == Kind::Folder && otherDrive && otherDrive(named / name)) kind = Kind::Drive;
-                if (kind == Kind::Drive) {
+                if (kind == Kind::Unknown) {
+                    ++unknown;
+                } else if (kind == Kind::Drive) {
                     if (holdsFiles(named / name)) mounted.push_back(named / name);
                 } else if (kind == Kind::Folder) {
                     inside.push_back(name);
                 } else if (pattern == "*" || globMatch(pattern, shown(name), {/*pathMode=*/false, /*caseInsensitive=*/true})) {
                     ++count;
-                    if (id != 0) {
-                        const std::lock_guard<std::mutex> own(idLock);
-                        if (!ids.insert(id).second) size = 0;
+                    if (size && id) {
+                        auto& group = ids[id % ids.size()];
+                        const std::lock_guard<std::mutex> own(group.mutex);
+                        if (!group.seen.insert(id).second) size = 0;
                     }
                     bytes += size;
                     big.offer(rows, size, named, name, false);
@@ -287,6 +300,7 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
             --reading;
             seen += entries;
             fileCount += count;
+            missingMetadata += unknown;
             folder->bytes += bytes;
             folder->files += count;
             folder->listed = true;
@@ -303,8 +317,9 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
             }
             waiting += added;
             for (Folder* f = folder; f; f = f->up) f->ready += added;
-            folder->partial = folder->partial || added < inside.size() || stopped || late;
-            if (folder->partial && !folder->up) cut.push_back({folder->bytes, shown(root)});
+            if (added < inside.size()) outOfRoom = true;
+            folder->partial = !read || unknown || added < inside.size() || stopped || late;
+            if (folder->partial && !folder->up) rootCut = true;
             close(folder);
             changed.notify_all();
         }
@@ -330,13 +345,17 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
         for (auto& helper : helpers) helper.join();
     }
     if (failed) std::rethrow_exception(failed);
+    if (rootCut) cut.push_back({total, shown(root)});
 
     const auto joined = [](const std::set<std::string>& names) {
         std::string text;
         for (const auto& name : names) text += (text.empty() ? "" : ", ") + name;
         return text;
     };
-    std::string note = "Largest first. A folder's size and files include its subfolders. Hidden files are counted. Links, other drives and cloud files not stored here are not counted, and a file with several names is counted once.";
+    std::string note = "Largest first. A folder's size and files include its subfolders. Hidden files are counted. "
+                       "Symbolic links, junctions and other drives are skipped. On Windows, offline files count "
+                       "toward the file total but add no bytes. Each hard link counts as a file. When file IDs are "
+                       "available, the size of a hard-linked file is counted once.";
     json result = {{"folder", shown(root)}, {"size", sizeText(total)}, {"files", fileCount}};
     std::error_code ec;
     const fs::space_info drive = fs::space(root, ec);
@@ -352,7 +371,8 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
             if (unread.size() < kUnread) unread.push_back({{"path", path}, {"counted", sizeText(bytes)}});
         }
         if (cut.size() > kUnread) note += " " + std::to_string(cut.size() - kUnread) + " more were not fully read.";
-        note += std::string(" PARTIAL: the scan ") + (stopped ? "was stopped" : "ran out of time or room") +
+        const char* reason = stopped ? "was stopped" : late || outOfRoom ? "ran out of time or room" : "could not read all entries";
+        note += std::string(" PARTIAL: the scan ") + reason +
                 ", so sizes marked at_least are only what was counted, and any folder in not_fully_read may be the "
                 "largest, whatever the order here. Tell the user that, how much was counted, and those folders' names. "
                 "Call the first ones the largest found so far, never the largest. Scan one by itself to see more.";
@@ -366,7 +386,14 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
         note += " Folders on other drives, to scan by themselves: " + joined(names) +
                 (unnamed > 0 ? ", and " + std::to_string(unnamed) + " more." : ".");
     }
-    if (refused > 0) note += " " + std::to_string(refused) + " folder(s) could not be opened: " + joined(refusedNames) + ".";
+    if (refused > 0) {
+        result["unreadable_folders"] = refused;
+        note += " " + std::to_string(refused) + " folder(s) could not be opened: " + joined(refusedNames) + ".";
+    }
+    if (missingMetadata > 0) {
+        result["metadata_unavailable"] = missingMetadata;
+        note += " Could not inspect " + std::to_string(missingMetadata) + " entries.";
+    }
     result["note"] = note;
     result["largest_folders"] = folders.listed();
     result["largest_files"] = files.listed();

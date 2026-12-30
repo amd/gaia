@@ -2400,8 +2400,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
-        "Search for files by name, content or age, or list what uses the disk space (largest). Skips .git and files "
-        "that git ignores. Ignores case only when nothing matches exactly.";
+        "Search by name, content or age, skipping .git and ignored files, or measure disk use (largest). "
+        "Ordinary searches ignore case only when nothing matches exactly.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
@@ -2417,9 +2417,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
          "Only files modified in the last 1-36500 days, newest first, with size and age. Not with "
          "content_pattern. Limit 200 results."},
         {"largest", ToolParamType::BOOLEAN, /*required=*/false,
-         "List the biggest folders and files under path, with sizes and file counts, in at most 20 s. "
-         "One call on the outermost folder covers every folder in it "
-         "(pattern '*' for all files; path 'C:\\' or '/' for the whole PC)"},
+         "List the biggest folders and files under path with sizes and counts in about 20 s. Includes ignored files. "
+         "Use a case-insensitive name pattern like '*' or '*.mp4', without content_pattern or recent_days."},
     };
     info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
@@ -2501,6 +2500,14 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         pattern = scope.pattern;
         std::string contentPattern = args.value("content_pattern", "");
         const bool recent = args.contains("recent_days");
+        const bool largest = args.value("largest", false);
+        if (largest) {
+            if (pattern.rfind("**/", 0) == 0) pattern.erase(0, 3);
+            if (scope.singleFile || pattern.find('/') != std::string::npos || !contentPattern.empty() || recent) {
+                return json{{"error", "largest takes a file name pattern such as * or *.mp4, a folder in path, and "
+                                      "neither content_pattern nor recent_days."}};
+            }
+        }
         if (recent) {
             const auto& days = args.at("recent_days");
             if (!days.is_number_integer() || days < 1 || days > 36500)
@@ -2687,26 +2694,18 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             return (searchDir / entry.lexically_relative(walkDir)).generic_u8string();
         };
 
-        // Rules governing the root are resolved up front; each subdirectory's
-        // own .gitignore is folded in as the walk reaches it. Rules are scoped
-        // to their own directory, so a nested file cannot affect a sibling.
-        GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
-
         std::error_code rootEc;
         const fs::path root = fs::canonical(walkDir, rootEc);
         if (rootEc) {
             return json{{"error", "Cannot resolve search path " + searchPath + ": " + rootEc.message()}};
         }
-        if (args.value("largest", false)) {
-            const std::string name = pattern.rfind("**/", 0) == 0 ? pattern.substr(3) : pattern;
-            if (name.find('/') != std::string::npos || !contentPattern.empty() || recent) {
-                return json{{"error", "largest takes a file name pattern such as * or *.mp4, a folder in path, and "
-                                      "neither content_pattern nor recent_days."}};
-            }
+        if (largest) {
             WorkingFolderHandoff::release();
-            return diskUsage(root, name == "**" || name == "*.*" ? "*" : name, (std::min)(timeLimit, kDiskUsageTimeLimit),
+            return diskUsage(root, pattern == "**" || pattern == "*.*" ? "*" : pattern, (std::min)(timeLimit, kDiskUsageTimeLimit),
                              static_cast<size_t>((std::min)(maxResults, 15)));
         }
+        // Opening a cloud-only .gitignore can download it. Only ordinary searches need its rules.
+        GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
         // By resolved path, not by is_symlink: a Windows junction is not a symlink.
         const auto resolvesInsideRoot = [&root](const fs::path& entry) {
             std::error_code linkEc;

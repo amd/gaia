@@ -86,7 +86,7 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "rather than %i. A command gets " +
         std::to_string(detail::kShellTimeoutMs / 1000) +
         " seconds unless timeout_ms asks for more, for example for a long build. "
-        "For folder sizes or file counts use file_search with largest: true, not du or find. "
+        "If file_search is available, use it with largest: true for folder sizes or file counts. "
         "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
@@ -120,8 +120,8 @@ constexpr char kNoProgress[] =
     " Its output doesn't show it getting nearer to an end, so don't just repeat it with a longer wait. If it follows, "
     "watches, repeats or waits for input, use a form that ends by itself. If it is a build, install or other work you "
     "know will finish, do less at once or allow more time with timeout_ms.";
-constexpr char kFolderSizes[] = " If it was adding up folder sizes, use file_search with largest: true instead: it answers "
-                                "within 20 s with what it has counted.";
+constexpr char kFolderSizes[] = " For folder sizes, if file_search is available, use it with largest: true. "
+                                "It reports what it counted in about 20 seconds.";
 
 std::string durationText(int ms) {
     if (ms % 60000 == 0) return std::to_string(ms / 60000) + (ms == 60000 ? " minute" : " minutes");

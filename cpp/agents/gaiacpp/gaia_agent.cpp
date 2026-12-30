@@ -2816,8 +2816,9 @@ std::string GaiaAgent::getSystemPrompt() const {
     const std::string fileToolsOverShell =
         hasFileAndShell
             ? (options_.documentsOff
-                   ? " Read, list, search, count and measure files with file_read and file_search — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`, `du`); keep bash_execute for running programs."
-                   : " Read, list, search, count and measure files with file_read, file_search and the document tools — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`, `du`); keep bash_execute for running programs.")
+                   ? " Read, list, search and count files with file_read and file_search — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs."
+                   : " Read, list, search and count files with file_read, file_search and the document tools — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs.")
+              + std::string(" For folder sizes use file_search with largest: true instead of `du`.")
             : std::string();
     // Where every program is a question for the user, checking uses what asks nothing.
     const bool asks = hasFileAndShell && cardsShown();

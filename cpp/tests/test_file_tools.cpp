@@ -2495,6 +2495,19 @@ TEST_F(FileToolsTest, Largest_AddsUpEveryFolderIgnoredOnesIncluded) {
                     .contains("error")) << "recent_days would be ignored silently";
 }
 
+TEST_F(FileToolsTest, Largest_RejectsASingleFileBeforeSearchingItsContents) {
+    const std::string file = writeFile("notes.txt", "line that should not be read");
+    const auto search = FileIOTools::fileSearch().callback;
+    for (const auto& pattern : {file, std::string("*")}) {
+        const auto found = search({{"pattern", pattern}, {"path", tempDir_.u8string()}, {"largest", true},
+                                   {"content_pattern", "line"}});
+        EXPECT_TRUE(found.contains("error")) << found;
+        EXPECT_FALSE(found.contains("matches")) << found;
+    }
+    EXPECT_TRUE(search({{"pattern", file}, {"largest", true}}).contains("error"));
+    EXPECT_EQ(search({{"pattern", file}, {"content_pattern", "line"}}).at("total"), 1);
+}
+
 TEST_F(FileToolsTest, Largest_NeverFollowsAFolderLinkOutOrBackIn) {
     const fs::path outside = fs::temp_directory_path() / testsupport::perProcess("gaia_file_tools_far");
     std::error_code ec;
@@ -2514,6 +2527,7 @@ TEST_F(FileToolsTest, Largest_NeverFollowsAFolderLinkOutOrBackIn) {
     const json found = largestIn(tempDir_);
     EXPECT_EQ(found["files"], 1) << found.dump();
     EXPECT_EQ(rowNames(found["largest_files"]), std::vector<std::string>{"inside.bin"}) << found.dump();
+    EXPECT_NE(found.value("note", "").find("Symbolic links, junctions and other drives are skipped"), std::string::npos);
     EXPECT_FALSE(found.contains("incomplete")) << found.dump();
     fs::remove(out, ec);
     fs::remove(back, ec);
@@ -2540,9 +2554,9 @@ TEST_F(FileToolsTest, Largest_ReadsFoldersPastTheUsualPathLength) {
 }
 
 TEST_F(FileToolsTest, Largest_AFolderItCannotOpenIsNamedNotSkippedSilently) {
-    writeFile("open.txt", "x");
-    writeFile("locked/hidden.txt", "x");
-    const fs::path locked = tempDir_ / "locked";
+    writeFile("project/open.txt", std::string(32768, 'x'));
+    writeFile("project/locked/hidden.txt", "x");
+    const fs::path locked = tempDir_ / "project" / "locked";
 #ifdef _WIN32
     const std::string acl = "icacls \"" + locked.string() + "\" ";
     ASSERT_EQ(std::system((acl + "/deny *S-1-1-0:(RD) >nul").c_str()), 0);
@@ -2557,9 +2571,31 @@ TEST_F(FileToolsTest, Largest_AFolderItCannotOpenIsNamedNotSkippedSilently) {
     fs::permissions(locked, fs::perms::owner_all);
 #endif
     EXPECT_EQ(found["files"], 1) << found.dump();
+    EXPECT_TRUE(found.value("incomplete", false)) << found;
+    EXPECT_EQ(found.value("unreadable_folders", 0), 1) << found;
+    EXPECT_EQ(rowNames(found["not_fully_read"]), std::vector<std::string>{"project"}) << found;
+    ASSERT_EQ(found["largest_folders"].size(), 1u) << found;
+    EXPECT_TRUE(found["largest_folders"][0].value("at_least", false)) << found;
+    EXPECT_EQ(found.value("note", "").find("ran out of time"), std::string::npos) << found;
+    EXPECT_NE(toolResultPreview("file_search", found).find("so far"), std::string::npos);
     EXPECT_NE(found["note"].get<std::string>().find("1 folder(s) could not be opened: "), std::string::npos) << found.dump();
     EXPECT_NE(found["note"].get<std::string>().find("locked"), std::string::npos) << found.dump();
 }
+
+#ifndef _WIN32
+TEST_F(FileToolsTest, Largest_ReadingNamesWithoutTheirSizesIsIncomplete) {
+    if (geteuid() == 0) GTEST_SKIP() << "root can inspect files without directory search permission";
+    writeFile("names/hidden.txt", "x");
+    const fs::path names = tempDir_ / "names";
+    fs::permissions(names, fs::perms::owner_read);
+    const json found = largestIn(tempDir_);
+    fs::permissions(names, fs::perms::owner_all);
+    EXPECT_TRUE(found.value("incomplete", false)) << found;
+    EXPECT_EQ(found.value("metadata_unavailable", 0), 1) << found;
+    EXPECT_EQ(rowNames(found["not_fully_read"]), std::vector<std::string>{"names"}) << found;
+    EXPECT_EQ(found.value("note", "").find("ran out of time"), std::string::npos) << found;
+}
+#endif
 
 TEST_F(FileToolsTest, Largest_StoppedOrOutOfTimeSaysWhatItDidNotReach) {
     for (int i = 0; i < 3000; ++i) writeFile("flat/f" + std::to_string(i), "xxxxxxxxxx");
@@ -2661,6 +2697,30 @@ TEST_F(FileToolsTest, Largest_AFileWithTwoNamesIsCountedOnce) {
     EXPECT_EQ(found["size"], "2.00 MB") << found.dump();
     EXPECT_EQ(found["files"], 3) << found.dump();
     EXPECT_EQ(found["largest_files"].size(), 2u) << found.dump();
+    EXPECT_NE(found.value("note", "").find("Each hard link counts as a file"), std::string::npos);
+    EXPECT_NE(found.value("note", "").find("the size of a hard-linked file is counted once"), std::string::npos);
+}
+
+TEST_F(FileToolsTest, Largest_HardLinksBelowAndAt64KiBAreAlsoCountedOnce) {
+    for (const auto bytes : {32768, 65535, 65536}) {
+        SCOPED_TRACE(bytes);
+        const auto dir = tempDir_ / std::to_string(bytes);
+        fs::create_directories(dir);
+        std::ofstream(dir / "a.bin", std::ios::binary) << std::string(bytes, 'x');
+        fs::create_hard_link(dir / "a.bin", dir / "b.bin");
+        const auto found = largestIn(dir);
+        EXPECT_EQ(found["size"], bytes == 32768 ? "0.03 MB" : "0.06 MB") << found;
+        EXPECT_EQ(found["files"], 2) << found;
+        EXPECT_EQ(found["largest_files"].size(), 1u) << found;
+    }
+}
+
+TEST_F(FileToolsTest, Largest_ZeroRowsStillReturnsTheTotal) {
+    writeFile("sample.bin", std::string(32768, 'x'));
+    const auto total = gaia::diskUsage(fs::canonical(tempDir_), "*", FileIOTools::kDiskUsageTimeLimit, 0);
+    EXPECT_EQ(total["size"], "0.03 MB") << total;
+    EXPECT_TRUE(total["largest_files"].empty()) << total;
+    EXPECT_TRUE(total["largest_folders"].empty()) << total;
 }
 
 // Past a few thousand entries several readers share the work: nothing is missed or counted twice.
@@ -2700,9 +2760,12 @@ TEST_F(FileToolsTest, Largest_ManyReadersCountEveryFileOnce) {
 // What OneDrive leaves in place of a file it keeps only in the cloud.
 TEST_F(FileToolsTest, Largest_AFileOnlyTheCloudHoldsTakesNoSpaceHere) {
     const std::string cloud = writeFile("cloud.mp4", std::string(700000, 'x'));
-    writeFile("local.bin", std::string(1000, 'x'));
+    writeFile("local.bin", std::string(32768, 'x'));
     ASSERT_TRUE(SetFileAttributesA(cloud.c_str(), FILE_ATTRIBUTE_OFFLINE));
     const json found = largestIn(tempDir_);
+    EXPECT_EQ(found["files"], 2) << found;
+    EXPECT_EQ(found["size"], "0.03 MB") << found;
+    EXPECT_NE(found.value("note", "").find("offline files count toward the file total but add no bytes"), std::string::npos);
     EXPECT_EQ(rowNames(found["largest_files"]), std::vector<std::string>{"local.bin"}) << found.dump();
 }
 #endif
