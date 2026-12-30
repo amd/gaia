@@ -1562,26 +1562,32 @@ bool applicationAccessCheck(const std::string& condition) {
 }
 
 // A reviewer may approve the work directly or approve the design or diff.
-bool namesProposedEdit(const std::string& condition) {
+bool namesProposedEdit(const std::string& condition, bool fault = false) {
     static const std::regex editTarget = detail::longTextRegex(
-        R"(\b(?:edits?|fix(?:es)?|plans?|patch(?:es)?|modifications?|revisions?|commits?|)"
-        R"(designs?|diffs?|PRs?|pull\s+requests?|proposals?|refactors?|rewrites?|migrations?|approach(?:es)?|)"
-        R"(implementations?|solutions?|everything|(?:code|work)\s+(?:is|has|was|gets)|)"
-        R"((?:approv(?:e[sd]?|ing)|confirm(?:s|ed|ing)?|authori[sz](?:e[sd]?|ing)|of|for)\s+)"
+        R"(\b(?:edits?|fix(?:es)?|patch(?:es)?|diffs?|refactors?|rewrites?|proposed|everything|(?:code|work)\s+(?:is|has|was|gets)|)"
+        R"((?:approv(?:e[sd]?|ing)|confirm(?:s|ed|ing)?|authori[sz](?:e[sd]?|ing)|of|for|permission\s+to)\s+)"
         R"((?:(?:the|your|our|this)\s+(?:[\w-]+\s+){0,4}(?:code|work)|(?:[\w-]+\s+){0,8}(?:changes?|updates?))|)"
         R"((?:changes?|updates?)\s+(?:is|are|was|were|has|have|get|gets)|)"
         R"((?:may|can|to)\s+(?:proceed|go\s+ahead))\b)",
         std::regex::icase);
-    return std::regex_search(condition, editTarget);
+    if (std::regex_search(condition, editTarget)) return true;
+
+    // In a fault report, a customer can approve a design in the app.
+    // "Our team approves your design" explicitly links it to the work.
+    static const std::regex project = detail::longTextRegex(
+        R"(\b(?:plans?|modifications?|revisions?|commits?|designs?|PRs?|pull\s+requests?|proposals?|)"
+        R"(migrations?|approach(?:es)?|implementations?|solutions?)\b)", std::regex::icase);
+    static const std::regex participant(R"(\b(?:team|this|our|your|my)\b)", std::regex::icase);
+    return std::regex_search(condition, project) && (!fault || std::regex_search(condition, participant));
 }
 
 // "The user confirms" waits for the user. "The user confirms their email"
 // already has an object in the application.
-bool requiresEditApproval(const std::string& condition) {
+bool requiresEditApproval(const std::string& condition, bool fault) {
     static const std::regex approver = detail::longTextRegex(
-        R"(\b(?:only|I|we|you|GAIA|reviewers?|maintainers?|(?:my|our|your|their)\s+)"
+        R"(\b(?:only|I|we|(?:my|our|your|their)\s+)"
         R"((?:consent|approval|permission|confirmation|authori[sz]ation|go[- ]ahead))\b)", std::regex::icase);
-    if (namesProposedEdit(condition) || std::regex_search(condition, approver)) return true;
+    if (namesProposedEdit(condition, fault) || std::regex_search(condition, approver)) return true;
 
     // "Once approved" has an implied subject. "Once an order is approved" does not.
     static const std::regex impliedEdit = detail::longTextRegex(
@@ -1593,39 +1599,46 @@ bool requiresEditApproval(const std::string& condition) {
         R"((?:approved|confirmed|authori[sz]ed)\b|)"
         R"(\b(?:has|have)\s+(?:approved|confirmed|authori[sz]ed)(?:\s+(?:it|this|that|them))?$|)"
         R"(\b(?:users?|owners?|editors?|they|he|she)\s+(?:is|are|has\s+been)\s+authori[sz]ed\b)", std::regex::icase);
+    if (std::regex_search(condition, impliedEdit)) return true;
+
+    // "Fix X in file when Y" normally describes the fault. A permission
+    // can belong to the app. Keep the same approval and consent rules on
+    // both paths, including "approval has been granted".
     static const std::regex grant = detail::longTextRegex(
-        R"(\b(?:consent|approval|permission|confirmation|authori[sz]ation)(?:\s+(?:from|by|to|for|of)\b|)"
+        R"(\b(?:(permission)|consent|approval|confirmation|authori[sz]ation)(?:\s+(?:from|by|to|for|of)\b|)"
         R"(\s+(?:(?:is|has\s+been)\s+)?(?:given|granted|received|obtained|secured)\b|$))", std::regex::icase);
-    return std::regex_search(condition, impliedEdit) || std::regex_search(condition, grant);
+    static const std::regex forEdit = detail::longTextRegex(
+        R"(\b(?:permission\s+(?:from|by|of|to\s+(?:modify|update|change|write\s+to|save\s+the))|)"
+        R"(approved\s+by\s+(?:me|us))\b)", std::regex::icase);
+    if (fault && std::regex_search(condition, forEdit)) return true;
+    for (std::sregex_iterator it(condition.begin(), condition.end(), grant), end; it != end; ++it) {
+        if (!fault || !(*it)[1].matched) return true;
+    }
+    return false;
 }
 
 // A click can grant approval or describe how to reproduce a fault.
-bool describesInteraction(const std::string& condition, const std::string& rest, const std::string& edit) {
+bool describesInteraction(const std::string& condition, const std::string& rest, bool fault) {
     static const std::regex click = detail::longTextRegex(
-        R"(when\s+(?:(?:(?:I|we|he|she|(?:(?:the|a)\s+)?users?)\s+(?:click|press|tap|select)s?|)"
+        R"((?:when|if|after)\s+(?:(?:(?:(?:a|an|the|our)\s+)?[\w-]+\s+(?:click|press|tap|select)s?|)"
         R"(clicking|pressing|tapping|selecting)\s+)"
         R"((?:the\s+)?(?:(?:confirm|approve)(?:\s+button)?|(?:confirmation|approval)\s+button)|)"
         R"((?:the\s+)?(?:confirmation|approval|confirm|approve)\s+button\s+is\s+(?:clicked|pressed|tapped)))",
         std::regex::icase);
-    static const std::regex defect(R"(\b(?:bug|crash|failure|error|hang|freeze)\b)", std::regex::icase);
     static const std::regex response = detail::longTextRegex(
         R"(,\s*(?:enable|disable|show|hide)\s+(?:the\s+)?(?:button|dialog|message|window|form)\b)", std::regex::icase);
     std::smatch m;
-    if (std::regex_match(condition, click) &&
-        (std::regex_search(edit, defect) || matchesAtStart(rest, m, response))) return true;
+    if (std::regex_match(condition, click) && !namesProposedEdit(condition) &&
+        (fault || matchesAtStart(rest, m, response))) return true;
 
-    // A failure can happen as the app requests access or as a user makes
-    // a choice. "Only when", "once" and approval of the edit still wait.
+    // Even the requester can be the actor in a reproduction step, e.g.
+    // "when I confirm my email". Keep "when I confirm the patch" gated.
     static const std::regex approvalSubject(
         R"(\b(?:(?:change|edit|fix|plan|patch|request)s?|and|then|once|when|if|after|before|until|unless)\b)", std::regex::icase);
-    static const std::regex trigger = detail::longTextRegex(
-        R"(when\s+(?:(?:access\s+)?permissions?\s+(?:is|are|(?:has|have)\s+been)\s+(?:granted|denied|revoked)|)"
-        R"((?!(?:we|I|you|GAIA|(?:the\s+)?(?:agent|assistant))\b)(?:[\w-]+\s+){1,4}(?:(?:deny|denies)\s+(?:[\w-]+\s+)?permissions?|)"
-        R"((?:requests?|asks?\s+(?:(?:a|the)\s+user\s+)?for)\s+permissions?(?:\s+to\s+[\w-]+(?:\s+[\w-]+){0,5})?)|)"
-        R"((?:I|we|they)\s+(?:confirm\s+(?:my|our|their|an?|the)|approve\s+an?)\s+)"
-        R"(([\w-]+(?:\s+[\w-]+){0,2})))",
-        std::regex::icase);
-    if (std::regex_search(edit, defect) && std::regex_match(condition, m, trigger) && !namesProposedEdit(condition) &&
+    static const std::regex personalAction = detail::longTextRegex(
+        R"((?:when|if)\s+(?:I|we|they)\s+(?:confirm\s+(?:my|our|their|an?|the)|approve\s+an?)\s+)"
+        R"(([\w-]+(?:\s+[\w-]+){0,2}))", std::regex::icase);
+    if (fault && std::regex_match(condition, m, personalAction) && !namesProposedEdit(condition) &&
         !std::regex_search(m[1].first, m[1].second, approvalWords()) &&
         !std::regex_search(m[1].first, m[1].second, approvalSubject)) return true;
 
@@ -1661,9 +1674,15 @@ bool approvalClause(const std::string& text, const std::string& edit = {}, bool 
     const auto condition = detail::trim(m.str(1));
     static const std::regex separateAction = detail::longTextRegex(
         R"(before\s+(?:(?:asking|requesting)(?:\s+(?:(?:the|a)\s+)?users?)?(?:\s+for)?\s+)"
-        R"(confirmation(?:\s+from\s+(?:(?:the|a)\s+)?users?)?|committing\s+ask\s+me))", std::regex::icase);
+        R"((?:confirmation|permission)(?:\s+from\s+(?:(?:the|a)\s+)?users?)?|committing\s+ask\s+me))", std::regex::icase);
     const auto rest = m.suffix().str();
-    if (std::regex_match(condition, separateAction) || describesInteraction(condition, rest, edit)) return false;
+    static const std::regex repair = detail::longTextRegex(
+        R"(\b(?:fix(?:\s+up)?|correct|repair)\s+(?:[\w-]+\s+){1,4}(?:in|inside|under|within)\b)", std::regex::icase);
+    static const std::regex scenario(R"((?:when|if|after\s+(?:clicking|pressing|tapping|selecting))\b)", std::regex::icase);
+    const bool fault = std::regex_search(edit, repair) && matchesAtStart(condition, m, scenario);
+    static const std::regex reviewer(R"(\b(?:you|GAIA|reviewers?|maintainers?)\b)", std::regex::icase);
+    if (std::regex_search(condition, reviewer)) return true;
+    if (std::regex_match(condition, separateAction) || describesInteraction(condition, rest, fault)) return false;
     if (postponed) return true;
     if (applicationAccessCheck(condition)) return false;
 
@@ -1675,7 +1694,8 @@ bool approvalClause(const std::string& text, const std::string& edit = {}, bool 
     static const std::regex grantsEdit = detail::longTextRegex(
         R"(,\s*(?:the|our|my|your|this)\s+(?:patch|edit|change|fix)\s+(?:is|becomes|has\s+been)\s+)"
         R"((?:approved|authori[sz]ed|confirmed)\b)", std::regex::icase);
-    return requiresEditApproval(condition) || std::regex_search(condition, decision) || matchesAtStart(rest, m, grantsEdit);
+    return requiresEditApproval(condition, fault) || (!fault && std::regex_search(condition, decision)) ||
+           matchesAtStart(rest, m, grantsEdit);
 }
 
 // "After I approve, edit ..." withholds permission across the comma.

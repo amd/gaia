@@ -7861,6 +7861,68 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesAccessChecksFromApproval) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleRecognizesConditionsDescribingARepair) {
+    for (const auto* request : {
+             "Fix the issue in src/a.py when the user denies permission.",
+             "Fix the problem in src/a.py when the user denies permission.",
+             "Fix the exception in src/a.py when the user denies permission.",
+             "Fix the crash in src/a.py when the user grants permission.",
+             "Fix the crash in src/a.py when camera permission is granted.",
+             "Fix the crash in src/a.py when a user declines permission.",
+             "Fix the crash in src/a.py if the user denies permission.",
+             "Fix the crash in src/a.py when requesting permission.",
+             "Fix the crash in src/a.py after clicking the confirm button.",
+             "Fix the crash in src/a.py when clicking the confirm button twice.",
+             "Add a prompt to src/a.py before asking for permission.",
+             "Fix the crash in src/a.py when a manager approves a pull request.",
+             "Fix the bug in src/a.py when a customer approves the design.",
+             "Fix the issue in src/a.py when the user gives permission.",
+             "Fix the issue in src/a.py when camera permission is denied.",
+             "Fix the issue in src/a.py when the app asks for permission to read a photo.",
+             "Fix the issue in src/a.py when the user changes the permission setting.",
+             "Repair the startup error in src/a.py when a user approves the design.",
+             "Repair the startup error in src/a.py when the app requests permission for the camera.",
+             "Repair the startup error in src/a.py after tapping the approval button.",
+             "Fix the issue in src/a.py when the app requests permission to write logs."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Fix the issue in src/a.py when a reviewer approves a pull request.",
+             "Fix the issue in src/a.py when the team approves a proposal.",
+             "Fix the issue in src/a.py when the user approves your design.",
+             "Fix the issue in src/a.py when this is approved.",
+             "Fix the issue in src/a.py only if the user grants permission.",
+             "Fix the issue in src/a.py when a manager approves your pull request.",
+             "Fix the issue in src/a.py when the user grants permission to fix it.",
+             "Fix the issue in src/a.py when the user gives permission to edit the file.",
+             "Fix the issue in src/a.py when the manager signs off.",
+             "Fix the issue in src/a.py when the proposed design is approved.",
+             "Fix the issue in src/a.py when the user agrees.",
+             "Fix the issue in src/a.py when I approve the implementation.",
+             "Fix the issue in src/a.py if the team approves the PR.",
+             "Repair the startup error in src/a.py after receiving permission.",
+             "Repair the startup error in src/a.py if I agree and press Confirm.",
+             "Repair the startup error in src/a.py when I approve then click Confirm.",
+             "Repair the startup error in src/a.py when a manager approves our proposal.",
+             "Repair the startup error in src/a.py when the changes are approved.",
+             "Fix the issue in src/a.py if approval is received.",
+             "Fix the issue in src/a.py when the user grants permission to make changes.",
+             "Fix the issue in src/a.py when the user grants permission to make the changes.",
+             "Fix the issue in src/a.py when the user grants permission to make a change.",
+             "Fix the issue in src/a.py when the user grants permission to make this specific change.",
+             "Fix the issue in src/a.py when the user grants permission to make my requested update.",
+             "Fix the issue in src/a.py when approval has been granted.",
+             "Fix the issue in src/a.py when the reviewer clicks Approve.",
+             "Fix the issue in src/a.py when the maintainer presses Confirm.",
+             "Fix the issue in src/a.py if consent is obtained.",
+             "Fix the issue in src/a.py when approval is secured.",
+             "Fix the issue in src/a.py if confirmation has been received.",
+             "Fix the issue in src/a.py if permission is granted and approval has been given.",
+             "Fix the issue in src/a.py after approval."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleDistinguishesFaultsFromApprovalOfTheWork) {
     for (const auto* request : {
              "Fix the crash in src/a.py when the user denies permission.",
