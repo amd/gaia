@@ -5,6 +5,7 @@ license: MIT
 version: 0.2.3
 metadata:
   gaia:
+    min_gaia_version: 0.28.2
     security_tier: community
     tools_required:
       - check_mailbox_access

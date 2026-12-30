@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "long_option.h"
+#include "share_lookups.h"
 #include "shell_words.h"
 #include "text_util.h"
 
@@ -1285,6 +1286,7 @@ bool spawnsNetworkProgram(const std::string& code) {
 
 // The text of a script a command runs, at most 256 KB of it. False when there is no such file to read.
 bool readScript(const std::string& path, std::string& text) {
+    if (const auto& watch = detail::beforeShellLookup()) watch(path);
     std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     if (!in) return false;
     text.assign(256 * 1024, '\0');
@@ -1297,9 +1299,9 @@ bool readScript(const std::string& path, std::string& text) {
 // reaches another computer, a fetch hidden in a wrapper, a script that connects, or a command whose
 // program is decided while it runs. "" when none was found.
 std::string guardedRouteOnline(const std::string& asked, const std::map<std::string, std::string>& env,
-                               const std::string& cwd, const std::function<bool(const std::string&)>& lineGoesOnline,
-                               int depth = 0) {
-    const ShellJudgement judged = judgeShellCommand(asked, cwd, env, nullptr);
+                               const std::string& cwd, const std::function<bool(const std::string&)>& outsideShare,
+                               const std::function<bool(const std::string&)>& lineGoesOnline, int depth = 0) {
+    const ShellJudgement judged = judgeShellCommand(asked, cwd, env, nullptr, outsideShare);
     if (!judged.network.empty()) return "which reaches another computer (" + judged.network + ")";
     for (const auto& line : judged.resolvedLines) {
         if (decodesAndRuns(line)) return "which decodes text and runs it, so GAIA can't tell whether it goes online";
@@ -1317,6 +1319,9 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
         if (std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end()) {
             return "which writes " + path + " and then runs it, so GAIA can't read what will run";
         }
+        if (detail::offLimitsShare(path, cwd, outsideShare)) {
+            return "which runs " + path + ", a script on another computer, so GAIA can't read what will run";
+        }
         std::string text;
         if (!readScript(path, text)) continue;
         if (text.find('\0') != std::string::npos) continue;  // a compiled program
@@ -1330,7 +1335,7 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
         bool online = decodesAndRuns(text) || spawnsNetworkProgram(text);
         if (kind == "sh") {
             online = online || !tooLongToCheck(text).empty() || lineGoesOnline(text) ||
-                     (depth < 2 && !guardedRouteOnline(text, env, cwd, lineGoesOnline, depth + 1).empty());
+                     (depth < 2 && !guardedRouteOnline(text, env, cwd, outsideShare, lineGoesOnline, depth + 1).empty());
         } else if (!kind.empty()) {
             online = online || codeGoesOnline(kind, text, false);
         }
@@ -1397,7 +1402,8 @@ bool offlineLineGoesOnline(const std::string& asked) {
 }  // namespace
 
 std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
-                            const std::string& shellCwd) {
+                            const std::string& shellCwd,
+                            const std::function<bool(const std::string&)>& outsideShare) {
     if (tool.name == "web_search") {
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
@@ -1424,7 +1430,7 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return why + "`" + asked.substr(0, 80) + "`, which fetches from the web. Don't fetch it another way: "
                "answer from what is on this PC, or say what you could not read.";
     }
-    const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, [](const std::string& line) {
+    const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, outsideShare, [](const std::string& line) {
         CodeScan inner(line);
         return commandLineGoesOnline(line, inner, 1);
     });
@@ -1436,7 +1442,8 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
 }
 
 std::string internetRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
-                            const std::string& shellCwd) {
+                            const std::string& shellCwd,
+                            const std::function<bool(const std::string&)>& outsideShare) {
     const std::string& name = tool.name;
     const std::string why = "The internet is off for this chat, so GAIA didn't run ";
     if (tool.mcpServer) return why + "the " + *tool.mcpServer + " connector. Turn the internet on to use it.";
@@ -1456,7 +1463,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         const std::string unchecked = tooLongToCheck(asked);
         if (!unchecked.empty()) return why + unchecked;
         if (offlineLineGoesOnline(asked)) return why + "`" + asked.substr(0, 80) + "`, which goes online.";
-        const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, [](const std::string& line) {
+        const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, outsideShare, [](const std::string& line) {
             return !tooLongToCheck(line).empty() || offlineLineGoesOnline(line);
         });
         if (!route.empty()) return why + "`" + asked.substr(0, 80) + "`, " + route + ".";

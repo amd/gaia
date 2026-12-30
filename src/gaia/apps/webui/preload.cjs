@@ -111,6 +111,8 @@ contextBridge.exposeInMainWorld("gaiaWindow", {
   setColors: (colors) => ipcRenderer.invoke("window:set-titlebar-colors", colors),
   /** Quit GAIA, asking first when work would be lost. */
   quit: () => ipcRenderer.invoke("app:quit"),
+  /** An unsent message changed: write it to disk now rather than when Chromium gets to it. */
+  draftsChanged: () => ipcRenderer.send("drafts:changed"),
 });
 
 // ── Browser pane ─────────────────────────────────────────────────────────

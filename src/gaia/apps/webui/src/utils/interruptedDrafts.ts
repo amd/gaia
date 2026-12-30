@@ -22,6 +22,7 @@ export function keepInterrupted(item: Interrupted): Interrupted {
     try {
         const key = PREFIX + crypto.randomUUID();
         localStorage.setItem(key, JSON.stringify({ text: item.text, choices: item.choices, project: item.project, at: Date.now() }));
+        window.gaiaWindow?.draftsChanged?.();
         return { ...item, saved: key };
     } catch (err) {
         log.ui.warn('An interrupted message is only available in this window', err);
@@ -92,6 +93,7 @@ export function updateEditing(text: string, choices = editing?.choices): boolean
     editing = { ...editing, text, choices };
     try {
         localStorage.setItem(editing.saved!, JSON.stringify({ text, choices, project: editing.project, at: Date.now() }));
+        window.gaiaWindow?.draftsChanged?.();
         return true;
     } catch (err) {
         log.ui.warn('Could not update an interrupted draft', err);
@@ -103,6 +105,7 @@ export function forgetInterrupted(item: Interrupted): boolean {
     if (!item.saved) return true;
     try {
         localStorage.removeItem(item.saved);
+        window.gaiaWindow?.draftsChanged?.();
         return true;
     } catch (err) {
         log.ui.warn('Could not remove an interrupted message', err);

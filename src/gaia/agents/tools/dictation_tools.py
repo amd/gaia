@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -290,7 +291,11 @@ class DictationToolsMixin:
         if names_folder:
             output_path = strip_folder_separators(output_path)
         destination = _workspace_target(self, output_path)
-        if names_folder or destination.is_dir() or not destination.suffix:
+        if (
+            names_folder
+            or not destination.suffix
+            or (not is_off_this_pc(destination) and destination.is_dir())
+        ):
             destination = destination / f"{stem}{SPEECH_FILE_FORMATS[audio_format]}"
         else:
             named = format_of(destination)

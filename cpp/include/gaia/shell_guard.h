@@ -21,6 +21,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -109,8 +110,11 @@ struct ShellJudgement {
 /// Judge `command` as bash would run it standing in `cwd`, with `env` laid over
 /// this process's environment. With no workspace, paths are not judged: only
 /// `opaque`, `hidden`, `network`, `writes` and `compound` are filled.
+/// A network share outside the workspace's folders is never looked up. With no workspace,
+/// `outsideShare` says which those are; without it, any share the command would leave `cwd` for.
 GAIA_API ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
-                                          const std::map<std::string, std::string>& env, const Workspace* ws);
+                                          const std::map<std::string, std::string>& env, const Workspace* ws,
+                                          const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// The working directory at a script invocation (`cd sub && sh ../fix.sh`)
 /// or at a Black formatter target (language "black").
@@ -122,7 +126,8 @@ struct ShellScriptInvocation {
 /// Keep the original ShellJudgement layout for SDK callers.
 GAIA_API ShellJudgement judgeShellCommandWithScripts(
     const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
-    const Workspace* ws, std::vector<ShellScriptInvocation>* invocations);
+    const Workspace* ws, std::vector<ShellScriptInvocation>* invocations,
+    const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// One command of a line, in order, and whether the shell waits for it.
 struct ShellStep {

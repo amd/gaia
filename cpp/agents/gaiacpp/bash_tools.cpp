@@ -171,7 +171,9 @@ public:
             return;
         }
         std::vector<ShellScriptInvocation> scripts;
-        const auto judged = judgeShellCommandWithScripts(command, session.cwd(), session.environment(), nullptr, &scripts);
+        // Already approved, so what it changes on a share is looked up too.
+        const auto noneOff = [](const std::string&) { return false; };
+        const auto judged = judgeShellCommandWithScripts(command, session.cwd(), session.environment(), nullptr, &scripts, noneOff);
         complete_ = judged.writes.complete;
         plan(judged.writes, false);
         // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
@@ -200,7 +202,7 @@ public:
             if (language == "python" || (language == "file" && file.extension() == ".py"))
                 pythonWrites(body, cwd);
             if (language == "sh" || (language == "file" && file.extension() == ".sh")) {
-                const auto inner = judgeShellCommand(body, cwd, session.environment(), nullptr);
+                const auto inner = judgeShellCommand(body, cwd, session.environment(), nullptr, noneOff);
                 plan(inner.writes, true);
             }
         }
