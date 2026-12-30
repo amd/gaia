@@ -2400,25 +2400,23 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
-        "Search by name, content or age, skipping .git and ignored files, or measure disk use (largest). "
-        "Ordinary searches ignore case only when nothing matches exactly.";
+        "Find files by name, text or age. Skip .git and ignored files. Text ignores case if no exact match. "
+        "Use largest for disk usage.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
-         "Glob (*, ?, [abc], ** for folders) for the file name, or with '/' for the path under the search "
-         "folder, e.g. 'test_*' or 'src/**/*.h'. A full path searches that folder."},
+         "Name glob (*, ?, [abc]). Use / for paths and ** for folders, e.g. src/**/*.h. A full path sets the folder."},
         {"path", ToolParamType::STRING, /*required=*/false,
-         "Folder to search (default: current directory)"},
+         "Search folder (default current directory)"},
         {"content_pattern", ToolParamType::STRING, /*required=*/false,
-         "Literal text to find in the matched files"},
+         "Literal text to find in files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Default: 50"},
         {"recent_days", ToolParamType::INTEGER, false,
-         "Only files modified in the last 1-36500 days, newest first, with size and age. Not with "
-         "content_pattern. Limit 200 results."},
+         "Modified in the last 1-36500 days, newest first with size and age. No content_pattern. Limit 200."},
         {"largest", ToolParamType::BOOLEAN, /*required=*/false,
-         "List the biggest folders and files under path with sizes and counts in about 20 s. Includes ignored files. "
-         "Use a case-insensitive name pattern like '*' or '*.mp4', without content_pattern or recent_days."},
+         "Largest folders and files under path, sizes and counts in about 20 s. Includes ignored files. "
+         "Match names ignoring case (* or *.mp4). No content_pattern or recent_days."},
     };
     info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
