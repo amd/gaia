@@ -1523,7 +1523,7 @@ std::vector<Output> outputsNamed(const std::string& text, const std::vector<std:
     // Only the words right before "to" decide: "according to a.py", but "the matching rows to a.csv".
     static const std::regex refersTo = detail::longTextRegex(
         R"(\b(?:according|conform\w*|adher\w*|identical|similar|equal|equivalent|relative|related|compared|comparable|)"
-        R"(correspond\w*|refer\w*|respect|next|compare\s+(?:it|them|this|that|these|those|the\s+\w+))\s*$)",
+        R"(correspond\w*|refer\w*|respect|next|close|(?:that|which|it)\s+(?:links?|points?)|linking|pointing|compare\s+(?:it|them|this|that|these|those|the\s+\w+))\s*$)",
         std::regex::icase);
     static const std::regex sameAs = detail::longTextRegex(
         R"(\b(?:same|such|(?:in|with|using|has|have)\s+the\s+same\s+(?:\w+\s+){1,2})\s*$)", std::regex::icase);
@@ -1586,19 +1586,18 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
         R"(mak(?:e|ing)\s+(?:any\s+)?changes\s+(?:to|in)|writ(?:e|ing)\s+(?:(?:anything|files?)\s+)?(?:to|in|into)))";
     static const std::string other = R"((?:(?:delet|remov|creat|mov|renam|replac|writ)(?:e|ing)|add(?:ing)?))";
     static const std::string orElse = R"((?:\s*,\s*(?:or\s+)?|\s+or\s+))";
-    // Group 1: only "delete", "add" and the like, which rule out a change just for "anything in" a place.
-    // Group 2: "leave". Group 3: "else".
+    // "Don't delete anything in src/" still allows edits, so a verb that means change must be among them.
+    // Group 1: "leave". Group 2: "else".
     static const std::regex ban = detail::longTextRegex(
         R"((?:(?:)" + opens +
-            R"((?:do\s+not|don'?t|never|avoid|I\s+(?:do\s+not|don'?t)\s+want\s+you\s+to|)"
+            R"((?:do\s+(?:\*\*)?not|don'?t|never|avoid|I\s+(?:do\s+not|don'?t)\s+want\s+you\s+to|)"
             R"(you\s+(?:(?:must|should|may)\s+not|mustn't|shouldn't)|you(?:'re|\s+are)\s+not\s+(?:allowed\s+)?to|)"
-            R"((?:make|be)\s+sure\s+(?:you\s+(?:don't|do\s+not)|not\s+to))|\bwithout),?\s+(?:(?:you\s+)?(?:ever|even|dare)\s+)?)"
+            R"((?:make|be)\s+sure\s+(?:you\s+(?:don't|do\s+not)|not\s+to))|\bwithout)(?:\*\*)?,?\s+(?:(?:you\s+)?(?:ever|even|dare)\s+)?)"
             R"((?:(?:(?:)" + change + "|" + other + ")" + orElse + "){0,3}" + change +
-            "(?:" + orElse + "(?:" + change + "|" + other + R"()){0,3}|()" + other + "(?:" + orElse + other +
-            R"(){0,3})(?=\s+(?:anything|(?:any\s+|the\s+)?files?)\s+(?:else\s+)?(?:in|inside|under|within|to|from)\s))|)" +
-            opens + R"((leave))\s+)"
+            "(?:" + orElse + "(?:" + change + "|" + other + R"()){0,3})|)" +
+            opens + R"((leave))(?:\*\*)?\s+)"
             R"((?:(?:anything|(?:any(?:\s+of\s+the)?\s+|the\s+)?(?:files?|tests?|code))\s+(else\s+)?(?:in|inside|under|within|to|from)\s+)?)"
-            R"((?:(?:the|my|our)\s+)?(?:(?:file|folder|directory)\s+)?)",
+            R"((?:(?:the|my|our)\s+)?(?:(?:file|folder|directory)\s+)?(?:\*\*)?)",
         std::regex::icase);
     static const std::regex token(std::string(kPathToken) + R"((\s+(?:folder|directory)\b|\s+file\b)?)",
                                   std::regex::icase);
@@ -1635,10 +1634,6 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
         std::regex::icase);
     static const std::regex namedAllowed = detail::longTextRegex(
         R"(\b(?:but|though|although|however|only)\b)", std::regex::icase);
-    static const std::regex asksForChanges = detail::longTextRegex(
-        R"(\b(?:add|create|write|extend|save|put|update|edit|change|modify|fix|improve)\s+)"
-        R"((?:(?:some|any|a|the|all|new|more|missing|failing|old|unit|another)\s+){0,3})"
-        R"((?:tests?|files?|cases?|fixtures?|docs?|pages?|examples?)\b(?![/\\]))", std::regex::icase);
     static const std::regex aboutYou = detail::longTextRegex(
         R"(\b(?:want\s+you|you\s+(?:must|should|may)|you(?:'re|\s+are))\b)", std::regex::icase);
     static const std::regex onlyThat(R"(\s+alone\b)", std::regex::icase);  // "don't change a.py alone"
@@ -1662,12 +1657,6 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
         }
     }
 
-    bool changesFiles = false;
-    for (std::sregex_iterator i(text.begin(), text.end(), asksForChanges), end; i != end; ++i) {
-        const auto at = static_cast<size_t>(i->position());
-        changesFiles = changesFiles || (!insideAny(bans, at) && !forbids(lastClauseBefore(text, at)));
-    }
-
     std::vector<OffLimits> out;
     for (std::sregex_iterator i(text.begin(), text.end(), ban), end; i != end; ++i) {
         const auto at = static_cast<size_t>(i->position());
@@ -1679,8 +1668,6 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
         std::smatch m;
         if (std::regex_search(lead, leadCondition)) continue;
         if (mayDescribe && opening.find("please") == std::string::npos && describes(lead)) continue;
-        // "Don't delete anything in tests/. Add a test for discounts."
-        if ((*i)[1].matched && changesFiles) continue;
         // "Don't finish without updating docs/" asks for the update.
         if (without && forbids(clauseBefore(text, at))) continue;
 
@@ -1708,7 +1695,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
             afterComma = am.str().find(',') != std::string::npos;
             rest = am.suffix().str();
         }
-        if (named.empty() || !((*i)[2].matched ? matchesAtStart(rest, m, leftAlone()) : !matchesAtStart(rest, m, onlyThat))) continue;
+        if (named.empty() || !((*i)[1].matched ? matchesAtStart(rest, m, leftAlone()) : !matchesAtStart(rest, m, onlyThat))) continue;
         std::string sentence = rest;
         if (std::regex_search(rest, m, sentenceEnd)) {
             const std::string tail = rest.substr(static_cast<size_t>(m.position()));
@@ -1738,7 +1725,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
             }
         }
         if (vague) continue;
-        if ((*i)[3].matched) {  // "anything else in tests/": the files named elsewhere are fair game
+        if ((*i)[2].matched) {  // "anything else in tests/": the files named elsewhere are fair game
             const size_t before = allowed.size();
             for (auto& path : pathsNamedIn(text)) {
                 if (std::find(named.begin(), named.end(), path) == named.end()) allowed.push_back(std::move(path));

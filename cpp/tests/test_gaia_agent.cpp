@@ -7520,6 +7520,9 @@ TEST(GaiaAgentTest, OutputAskedForInARuledOutFolderIsAllowed) {
                                 "Create a table identical to data/clean.csv. Don't change data/.",
                                 "Write a table and compare it to data/clean.csv. Don't change data/.",
                                 "Write a table similar to data/clean.csv. Don't change data/.",
+                                "Write a readme that links to data/clean.csv. Don't change data/.",
+                                "Write a readme that points to data/clean.csv. Don't change data/.",
+                                "Write a script so its output is close to data/clean.csv. Don't change data/.",
                                 "Write a table in the same format as data/clean.csv. Don't change data/."}) {
         const auto places = task_checks::offLimitsPaths(request);
         ASSERT_EQ(places.size(), 1u) << request;
@@ -7538,11 +7541,12 @@ TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
                              "Don't change tests/ when fixing shop.py.",
                              "Leave tests/ alone.", "Fix shop.py, but leave tests/ alone.", "Please leave the files in tests/ unchanged.",
                              "You can change anything, but leave tests/ alone.",
-                             "Fix shop.py. Don't delete anything in tests/.",
+                             "**Do not** modify tests/.", "**Do not modify** tests/.", "Do **not** change **tests/**.",
+                             "Fix shop.py.\n\n- **Do not modify tests/**",
                              "Don't change tests/ in any way.", "Don't change tests/ because I haven't reviewed them yet.",
                              "Don't change tests/ to make them pass.", "Don't change tests/ just to make them pass.",
-                             "Don't add or change anything in tests/.", "Don't delete anything in tests/.",
-                             "Don't write to tests/.", "Don't write anything to tests/.", "Don't add anything to tests/.",
+                             "Don't add or change anything in tests/.",
+                             "Don't write to tests/.", "Don't write anything to tests/.",
                              "Do not create, modify or delete tests/.", "Do not modify, delete or write to tests/."}) {
         const auto places = task_checks::offLimitsPaths(firm);
         ASSERT_EQ(places.size(), 1u) << firm;
@@ -7562,6 +7566,11 @@ TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
                              "Don't change app.py to make the test pass, fix the bug in it.",
                              // Keeping a file is not freezing it.
                              "Don't delete config.json, update it.", "Don't move or rename config.json.",
+                             "Don't delete anything in tests/.", "Don't add anything to tests/.",
+                             "Fix the typos in report.md. Don't remove anything from report.md.",
+                             "Fix the bugs in src/. Don't delete any files in src/.",
+                             "Correct the grammar in essay.txt but don't remove anything from essay.txt.",
+                             "Organize downloads/ into folders by type. Don't delete anything in downloads/.",
                              "Don't delete anything in tests/. Add a test for discounts.",
                              "Don't delete anything in tests/, just fix the failing tests.",
                              "Leave tests/ for later.", "They fix the build and leave tests/ alone.", "Leave tests/ alone unless needed.",
