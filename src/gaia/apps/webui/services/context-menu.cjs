@@ -64,7 +64,7 @@ function buildContextMenuTemplate(params, actions, labels = LABELS.en) {
 }
 
 /** Show the menu on right-click in `window`'s own webContents. `locale` is the OS's, as `app.getLocale()` gives it. */
-function installContextMenu(window, { Menu, clipboard, locale }) {
+function installContextMenu(window, { Menu, clipboard, locale, onClose }) {
   const wc = window.webContents;
   const labels = menuLabels(locale);
   wc.on("context-menu", (_event, params) => {
@@ -75,7 +75,7 @@ function installContextMenu(window, { Menu, clipboard, locale }) {
       copyImageAt: (x, y) => wc.copyImageAt(x, y),
     }, labels);
     if (template.length === 0) return;
-    Menu.buildFromTemplate(template).popup({ window });
+    Menu.buildFromTemplate(template).popup({ window, callback: onClose });
   });
 }
 

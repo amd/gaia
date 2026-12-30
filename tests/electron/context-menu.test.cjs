@@ -151,6 +151,17 @@ describe("installContextMenu", () => {
     expect(clipboard.writeText).toHaveBeenCalledWith("https://amd-gaia.ai");
   });
 
+  test("tells the window when the menu closes, so a paste is saved", () => {
+    const { handlers, window, popup } = setup();
+    const onClose = jest.fn();
+    installContextMenu(window, {
+      Menu: { buildFromTemplate: () => ({ popup }) }, clipboard: { writeText: jest.fn() }, onClose,
+    });
+    handlers["context-menu"]({}, params({ isEditable: true, editFlags: allEdits }));
+    popup.mock.calls[0][0].callback();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   test("shows nothing where there is nothing to offer", () => {
     const { handlers, Menu, popup } = setup();
     handlers["context-menu"]({}, params());
