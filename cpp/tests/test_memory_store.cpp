@@ -2576,6 +2576,89 @@ TEST(ForgottenTurns, LaterTeachingNeverMakesAnEarlierUnquotedPrivateReplyVisible
     }
 }
 
+TEST(ForgottenTurns, UnquotedPrivateFactsAreHiddenOnBothSidesOfTheChat) {
+    ForgetCase c;
+    c.before("save", "user", "Remember privately: my marker is blue sky.");
+    c.before("colon", "assistant", "Here is your marker: blue sky.");
+    c.before("ending", "assistant", "Your marker is blue sky, as you told me.");
+    c.before("reverse", "assistant", "Blue sky is your marker.");
+    c.before("art", "assistant", "Use the blue sky marker to draw a sky.");
+    c.forget("My marker is 'blue sky'", true);
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_EQ(found, "Use the blue sky marker to draw a sky.\n");
+    }
+}
+
+TEST(ForgottenTurns, APrivateNameCanHaveAccentsAndLoseItsQuotes) {
+    ForgetCase c;
+    c.before("here", "assistant", "Your dog is Zoë.");
+    c.before("there", "assistant", "Your cat is Zoë.");
+    c.forget("My dog is 'Zoë'", true);
+    for (const auto& found : {c.find("Zoë"), c.all()}) {
+        EXPECT_FALSE(has(found, "Your dog")) << found;
+        EXPECT_TRUE(has(found, "Your cat")) << found;
+    }
+}
+
+TEST(ForgottenTurns, ReadingBackAPrivateFactCannotTeachItAgain) {
+    for (const std::string value : {"blue sky", "'blue sky'"}) {
+        SCOPED_TRACE(value);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("first", "assistant", "Your marker is blue sky.");
+        c.after("question", "user", "Is my marker blue sky?");
+        c.after("question", "assistant", "Again, your marker is blue sky.");
+        c.after("other", "user", "Their marker is blue sky.");
+        c.after("other", "assistant", "Before that, your marker is blue sky.");
+        c.after("direct", "user", "My marker is " + value + ".");
+        c.after("direct", "assistant", "Now your marker is blue sky.");
+        c.after("direct", "assistant", "With quotes, your marker is 'blue sky'.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker")) << found;
+            EXPECT_FALSE(has(found, "Is my marker")) << found;
+            EXPECT_FALSE(has(found, "Before that")) << found;
+            EXPECT_FALSE(has(found, "Again")) << found;
+            EXPECT_TRUE(has(found, "My marker is " + value)) << found;
+            EXPECT_TRUE(has(found, "With quotes")) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, SimilarOrNegatedPrivateValuesDoNotRestoreTheOldOne) {
+    for (const std::string entry : {"My marker is not blue sky.", "My friend's marker is blue sky.",
+                                    "My marker is blush sky."}) {
+        SCOPED_TRACE(entry);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", entry);
+        c.after("later", "assistant", "Your marker is blue sky.");
+        c.after("both", "assistant", "Your marker is blush sky, but your old marker was blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker")) << found;
+            EXPECT_FALSE(has(found, "old marker")) << found;
+        }
+        if (entry == "My marker is blush sky.") EXPECT_TRUE(has(c.find("blush"), entry));
+    }
+}
+
+TEST(ForgottenTurns, ARequestToRememberCanRestoreAnUnquotedPrivateAnswer) {
+    for (const std::string request : {"Remember that my marker is 'blue sky'.", "Please remember my marker is blue sky.",
+                                      "Can you remember that my marker is blue sky?"}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Originally, your marker was blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("new", "assistant", "Your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Originally")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Your marker is blue sky.")) << found;
+        }
+    }
+}
+
 TEST(ForgottenTurns, RewordingsAndShortAnswersAreLeftOut) {
     ForgetCase c;
     c.before("a", "user", "So the code word (for that locker) = VIOLET OTTER 92, ok?");
