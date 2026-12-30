@@ -7861,6 +7861,73 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesAccessChecksFromApproval) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleReadsTheSameConditionBeforeAndAfterAPath) {
+    for (const auto* request : {
+             "Fix the crash in src/a.py when the user clicks the Approve button.",
+             "When the user clicks the Approve button, the dialog freezes, so fix src/a.py.",
+             "When a user clicks the Confirm button, disable the button in src/a.py.",
+             "Fix the crash in src/a.py when the Approve button is clicked.",
+             "Fix the error in src/a.py when the confirmation button is pressed.",
+             "Fix the crash in src/a.py when the user confirms the order.",
+             "Fix the bug in src/a.py when permission is denied.",
+             "Fix the bug in src/a.py before the confirmation dialog opens.",
+             "Add a check to src/a.py before asking for confirmation.",
+             "Fix src/a.py and before committing ask me.",
+             "When the user confirms, the app crashes, so fix src/a.py.",
+             "When permissions change, refresh the cache in src/a.py.",
+             "If permission is denied, return 403 in src/a.py.",
+             "If the token is not authorized, return 403 in src/a.py.",
+             "If the confirmation dialog is open, disable the button in src/a.py.",
+             "Fix the crash in src/a.py when she clicks Approve.",
+             "Fix src/a.py when the user isn't authorized.",
+             "Fix the error in src/a.py if the request lacks permission.",
+             "Fix the bug in src/a.py when permissions change.",
+             "Add a check to src/a.py before requesting confirmation.",
+             "Fix the bug in src/a.py when the confirmation button is pressed.",
+             "Add input validation in src/a.py before the user confirms the order.",
+             "When I confirm, the app crashes, so fix src/a.py.",
+             "When users approve, the preview freezes, so fix src/a.py.",
+             "When the user confirms, the confirmation dialog hangs, so update src/a.py.",
+             "If the credentials are not authorised, return 403 in src/a.py.",
+             "When the permission dialog closes, enable the button in src/a.py.",
+             "When the authorization header changes, reset the state in src/a.py.",
+             "If the role lacks write permission, return 403 in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    // Approval of GAIA's edit is different from an action in the app.
+    for (const auto* request : {
+             "Update src/a.py after the user clicks the Approve button.",
+             "When the user clicks the Approve button, the patch is authorized, so update src/a.py.",
+             "Update src/a.py when the user clicks the Approve button.",
+             "After the user clicks the Approve button, edit src/a.py.",
+             "When I press the Confirm button, update src/a.py.",
+             "When the user confirms the order, the patch is authorized, so update src/a.py.",
+             "Update src/a.py after the Approve button is clicked.",
+             "Update src/a.py when the Confirm button is pressed.",
+             "After the Approve button is clicked, edit src/a.py.",
+             "When the Approve button is clicked, the patch is authorized, so edit src/a.py.",
+             "Update src/a.py after the reviewer confirms.",
+             "Update src/a.py when the user confirms.",
+             "Update src/a.py when the user confirms the change.",
+             "Change src/a.py when the user approves the patch.",
+             "Edit src/a.py if permission is granted.",
+             "Update src/a.py after I confirm the order of changes.",
+             "Update src/a.py if the user confirms the planned edits.",
+             "Update src/a.py when permissions change and I approve.",
+             "Update src/a.py when the user confirms the order and gives you permission.",
+             "Update src/a.py when the confirmation dialog grants permission.",
+             "Update src/a.py only if the user clicks Approve.",
+             "When the user confirms the patch, the app crashes, so fix src/a.py.",
+             "If permission is granted, update src/a.py.",
+             "When I confirm, the change is authorized, so update src/a.py.",
+             "When the user confirms the order of changes, update src/a.py.",
+             "When I click Approve, update src/a.py.",
+             "If you lack permission, edit src/a.py.",
+             "If the confirmation dialog grants approval, edit src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleKeepsAnOutputAfterAFilter) {
     // A condition on a row does not make the destination conditional.
     for (const auto* request : {
