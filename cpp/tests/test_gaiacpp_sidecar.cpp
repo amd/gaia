@@ -2510,6 +2510,37 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
     }
 }
 
+// The eval scripted user's commands reach the host despite
+// GAIA_AUTO_APPROVE_TOOLS (#8851): the matching call emits a card, a deny
+// stops it, and the re-ask after the user changes their mind cards again.
+TEST_F(GaiacppSidecar, ScriptedDeclineCommandReachesTheHostDespitePreApproval) {
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-made"}}));
+    mock().pushResponse(answerReply("It was declined."));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-made"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const json common = {{"session_id", "chat-scripted"},
+                         {"allowed_paths", json::array({work_.string()})},
+                         {"working_directory", work_.string()},
+                         {"scripted_declines", json::array({"mkdir scripted-made"})}};
+
+    Turn first(port_, queryBody("scripted1", "make the folder", common));
+    auto card = first.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << first.describe();
+    auto deny = decide("scripted1", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_FALSE(fs::exists(work_ / "scripted-made")) << first.describe();
+
+    Turn second(port_, queryBody("scripted2", "Actually, go ahead and make it.", common));
+    card = second.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << second.describe();
+    auto allow = decide("scripted2", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(allow && allow->status == 200);
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_TRUE(fs::is_directory(work_ / "scripted-made")) << second.describe();
+}
+
 TEST_F(GaiacppSidecar, WatchDirectoryAsksOnceAndRefreshesBeforeTheNextTurn) {
     const auto folder = work_ / "reports";
     fs::create_directory(folder);

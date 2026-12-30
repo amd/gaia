@@ -125,6 +125,11 @@
             "title": "Sampling",
             "type": "boolean"
           },
+          "scripted_declines": {
+            "default": false,
+            "title": "Scripted Declines",
+            "type": "boolean"
+          },
           "turns_complete": {
             "title": "Turns Complete",
             "type": "boolean"
@@ -933,6 +938,21 @@
           "sampling": {
             "$ref": "#/components/schemas/ChatSampling",
             "description": "Requires capabilities.sampling. A thinking switch cannot accompany a reasoning_effort string."
+          },
+          "scripted_declines": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Eval-only: shell commands the host's scripted user will decline. Matching calls are put to the host despite pre-approval. Needs the scripted_declines capability.",
+            "title": "Scripted Declines"
           },
           "session_id": {
             "anyOf": [

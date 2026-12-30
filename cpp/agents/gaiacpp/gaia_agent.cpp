@@ -2743,6 +2743,10 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
     });
 }
 
+void GaiaAgent::setForceAsk(std::function<bool(const ToolInfo& tool, const json& args)> ask) {
+    toolRegistry().setForceAsk(std::move(ask));
+}
+
 std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl,
                                          const std::string& cloudProvider) {
     const bool hosted = isHostedModel(modelId, baseUrl) || !cloudProvider.empty();

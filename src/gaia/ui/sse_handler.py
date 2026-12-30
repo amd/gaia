@@ -2964,7 +2964,9 @@ class SSEOutputHandler(OutputHandler):
             rerun_question = str(tool_args.pop(RERUN_QUESTION_ARG) or "") or None
 
         # Before auto-approve: the eval runs with it on, and this is its only no.
-        if scripted_user.declines(tool_name, tool_args):
+        # take_decline spends a limited script's one decline; a later re-ask
+        # of the same call then reaches the normal approval path below.
+        if scripted_user.take_decline(tool_name, tool_args):
             self._emit(
                 {
                     "type": "tool_confirm_denied",

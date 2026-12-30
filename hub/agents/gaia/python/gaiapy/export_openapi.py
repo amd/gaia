@@ -103,6 +103,14 @@ class QueryRequest(models.QueryRequest):
             "window this turn came from. Needs the browser_pane_file capability."
         ),
     )
+    scripted_declines: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Eval-only: shell commands the host's scripted user will decline. "
+            "Matching calls are put to the host despite pre-approval. Needs "
+            "the scripted_declines capability."
+        ),
+    )
     allowed_tools: Optional[List[str]] = Field(
         default=None,
         min_length=1,
@@ -158,6 +166,7 @@ class Capabilities(models._Strict):
     end_session: bool
     unlisted_documents: bool = False
     browser_pane_file: bool = False
+    scripted_declines: bool = False
 
 
 class HarnessSettings(models._Strict):

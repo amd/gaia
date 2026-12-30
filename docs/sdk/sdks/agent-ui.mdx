@@ -2496,7 +2496,11 @@ one else's:
     Scripts a user who declines the shell commands in `decline_commands` and
     answers no questions, so `gaia eval agent` can score what the agent does
     after a "no". An empty list turns it off. The runner sets it from a
-    scenario's `setup.decline_commands` and clears it afterwards.
+    scenario's `setup.decline_commands` and clears it afterwards. The optional
+    `decline_commands_times` (a positive integer, 422 otherwise) caps how many
+    times each named command is declined; leaving it out declines every time,
+    so `1` denies a call once and lets a later re-ask reach the normal
+    approval path.
   </Accordion>
 </AccordionGroup>
 

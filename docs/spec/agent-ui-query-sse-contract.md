@@ -97,6 +97,7 @@ net-new agent instrumentation.
 | `sampling` | object | no | **`gaiacpp` only** when `/version` reports `capabilities.sampling: true`. Omit for `gaiapy` and older agents. Each field overrides the model defaults for this turn only. Zero is explicit. The Agent UI sends the local model's saved overrides from `chat_sampling`. The optional boolean `enable_thinking` is for local Lemonade models only. Either value replaces a launch or saved effort. Combining it with a `reasoning_effort` string, sending null for sampling or a member, or sending unknown or invalid members returns 422. |
 | `ctx_size` | integer (tokens, 1024 or more) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.ctx_size: true`. The context window the turn's model is loaded with. `gaiacpp` loads its own model and, sent none, reloads it at its launch window (`--ctx-size`, else 32768) after an idle unload or a crash. With no window from the request, `--ctx-size`, `GAIA_CONTEXT_SIZE` or `GAIA_CPP_CTX_SIZE`, a local model loads at the size chosen in GAIA (`GAIA_CTX_SIZE`, then `context_sizes`), else never below its own smallest window (`min_ctx_size`). The Agent UI sends the window this PC gives the turn's model (`resolve_ctx_size`: sized to memory, or the size chosen in Settings) for a local model, and none for a cloud model. A model already loaded with a larger window is kept. One turn's window does not carry into the next. |
 | `browser_pane_file` | string (absolute path) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.browser_pane_file: true`. The discovery file of the GAIA desktop window the message came from, so the turn's browser tools use that window's browser pane. Absent, `gaiacpp` uses its own default. A relative path is a `422`. |
+| `scripted_declines` | array of strings | no | **`gaiacpp` only**, listed on `/version` as `capabilities.scripted_declines: true`. Eval-only: shell commands the host's scripted user will decline. A matching `bash_execute` call is put to the host despite pre-approval, grants, and the sandbox executor, so the scripted decline reaches the permission path. Send the current list (or `[]` to clear) on each turn while a script is active; omit when no script is set. |
 
 ```jsonc
 // JSON Schema (draft 2020-12) — request body
@@ -167,7 +168,8 @@ net-new agent instrumentation.
       }
     },
     "ctx_size": { "type": "integer", "minimum": 1024 },  // gaiacpp only
-    "browser_pane_file": { "type": "string" }  // gaiacpp only; absolute path
+    "browser_pane_file": { "type": "string" },  // gaiacpp only; absolute path
+    "scripted_declines": { "type": "array", "items": { "type": "string" } }  // gaiacpp only; eval scripted-user declines
   },
   "not": {
     "required": ["sampling", "reasoning_effort"],
