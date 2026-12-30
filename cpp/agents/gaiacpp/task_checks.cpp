@@ -1559,14 +1559,20 @@ bool grantsChange(const std::string& text, size_t at, const std::string& after, 
     // Keep the question in "Did you read and save ...?" even after a conjunction.
     const std::string sentence = sentenceBefore(text, at);
     std::smatch m;
-    // The condition can precede a comma, before the current clause.
+    // Carry an approval requirement across a comma. A bug report
+    // ("when I confirm the order, the app crashes, so fix ...")
+    // describes the program's behavior before the actual instruction.
     static const std::regex conditional = detail::longTextRegex(
-        R"((?:(?:only\s+)?(?:before|once|after|when|upon)\b[^,;.!?\n]{0,180}\b)"
-        R"((?:approv\w*|permission|authori[sz]\w*|confirm\w*|consent)|)"
-        R"(if|unless|until|when(?!\s+(?:\w+ing|done|finished|complete)\b)|)"
-        R"((?:before|after|once)(?=\s+(?:I|we|they|he|she|my|our|the\s+user)\b))\b)", std::regex::icase);
+        R"((?:unless|until|only\s+(?:if|when|after|once)|if\s+(?:needed|necessary|required|possible|ready)|)"
+        R"((?:before|once|after|when|upon|if)\b[^,;.!?\n]{0,180}\b)"
+        R"((?:approv\w*|permission|authori[sz]\w*|confirm\w*|consent|agree\w*|decide\w*|go[- ]ahead|)"
+        R"(sign(?:s|ed)?[- ]off|says?\s+(?:yes|ok(?:ay)?|so)|ask(?:ed)?))\b)", std::regex::icase);
+    static const std::regex symptom = detail::longTextRegex(
+        R"((?:when|after|if)\b[^,;.!?\n]{0,180},\s+(?:it|(?:the|my|our|this)\s+(?:[\w-]+\s+){0,3}[\w-]+)\s+)"
+        R"((?:crashes|fails|freezes|hangs|breaks|stops\s+working)\b[^,;.!?\n]{0,60}[,;])", std::regex::icase);
+    const auto opening = actionWords(sentence);
     if (matchesAtStart(sentence, m, question) || matchesAtStart(after, m, later) ||
-        matchesAtStart(actionWords(sentence), m, conditional)) return false;
+        (matchesAtStart(opening, m, conditional) && !matchesAtStart(opening, m, symptom))) return false;
     if (forbids(clause)) return matchesAtStart(after, m, unlessNeeded);
     return !std::regex_search(clause, condition) && !matchesAtStart(clause, m, question) &&
            (!std::regex_search(clause, someoneElse) || std::regex_search(clause, toGaia));
@@ -1617,6 +1623,12 @@ const std::regex& outputVerb() {
     return produces;
 }
 
+const std::regex& outputDeclaration() {
+    static const std::regex outputIs = detail::longTextRegex(
+        R"(\boutput(?:\s+(?:file|path))?\s*(?::|=|is|should\s+be)\s+)", std::regex::icase);
+    return outputIs;
+}
+
 // Where the message asks for output: "save the result to data/clean.csv" names data/clean.csv.
 std::vector<std::string> outputsNamed(const std::string& text,
                                       const std::vector<std::pair<size_t, size_t>>& bans) {
@@ -1640,8 +1652,7 @@ std::vector<std::string> outputsNamed(const std::string& text,
     static const std::regex fromInput = detail::longTextRegex(
         R"(\b(?:using|from|based\s+on|according\s+to|against|derived\s+from|matching)\s+)"
         R"((?:[\w-]+\s+){0,5}(?:input|output)(?:\s+file)?\s*$)", std::regex::icase);
-    static const std::regex outputIs = detail::longTextRegex(
-        R"(\boutput(?:\s+(?:file|path))?\s*(?::|=|is|should\s+be)\s+)", std::regex::icase);
+    const auto& outputIs = outputDeclaration();
     static const std::regex sentenceEnd = detail::longTextRegex(R"([.!?](?:\s|$)|\n)");
     std::vector<std::string> out;
     const auto take = [&](size_t verb, size_t at) {
@@ -1724,7 +1735,14 @@ std::vector<std::string> outputsNamed(const std::string& text,
         auto command = sentenceBefore(text, at);
         const auto separator = command.rfind(';');
         if (separator != std::string::npos) command.erase(0, separator + 1);
-        if (!matchesAtStart(lead, m, ensure) && inspectsOutput(actionWords(command))) continue;
+        // In "Read a.csv, output: b.csv" the read applies only to
+        // a.csv. A check or a question can govern both clauses.
+        static const std::regex verifies(
+            R"((?:check|verify|confirm|validate|assert|inspect|test|determine|tell\s+me|find\s+out)\b)", std::regex::icase);
+        static const std::regex question(R"(\b(?:whether|if|that)\b)", std::regex::icase);
+        const auto first = actionWords(command);
+        if (!matchesAtStart(lead, m, ensure) &&
+            (matchesAtStart(first, m, verifies) || (inspectsOutput(first) && std::regex_search(first, question)))) continue;
         take(at, at + static_cast<size_t>(i->length()));
     }
     return out;
@@ -2057,7 +2075,11 @@ FollowingFile followingFile(const std::string& text, size_t from, const FileGrou
     const auto tail = actionWords(lastClauseBefore(text, next.begin));
     std::smatch m;
     const auto after = text.substr(next.end, 100);
-    if (declaresOutput(tail) || (std::regex_match(tail, update) && matchesAtStart(after, m, withResult))) {
+    // A colon starts a new clause. Inspect the original words too,
+    // so "Load a.csv, clean it, output: b.csv" writes only b.csv.
+    const auto between = text.substr(from, next.begin - from);
+    if (declaresOutput(tail) || (std::regex_search(between, m, outputDeclaration()) && m.suffix().length() == 0) ||
+        (std::regex_match(tail, update) && matchesAtStart(after, m, withResult))) {
         return FollowingFile::Result;
     }
     // "Write up the fix" explains a change. "Write the fix to b.py"

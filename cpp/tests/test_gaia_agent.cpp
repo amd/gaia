@@ -7774,6 +7774,46 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesInputChecksFromRequestsToReadData) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleSeparatesBugReportsFromApprovalConditions) {
+    for (const auto* request : {
+             "When I run it, it crashes, so fix src/a.py.",
+             "If the input is empty, return an empty list in src/a.py.",
+             "When the list is empty, the app crashes; fix src/a.py.",
+             "After my last change, the tests fail, so fix src/a.py.",
+             "Before we release, update src/a.py.",
+             "When you get a chance, please update src/a.py.",
+             "When a user approves the order, the app crashes, so fix src/a.py.",
+             "When a user confirms the order, the app crashes, so fix src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "When you're done, save the results to src/result.csv.",
+             "Read src/input.csv, calculate the totals, and the output file is src/result.csv.",
+             "Extract the emails, output file: src/result.csv.",
+             "Load src/input.csv, clean it, output: src/result.csv.",
+             "Load src/input.csv, sort it, the CSV output should be src/result.csv."}) {
+        checkOtherFiles(request, "src/", {"src/result.csv"});
+    }
+    for (const auto* request : {
+             "When I approve, fix src/a.py.",
+             "After I approve, if the build fails, update src/a.py.",
+             "After I approve, investigate the crashes, then fix src/a.py.",
+             "When I confirm, check if the app fails, then update src/a.py.",
+             "After I confirm the plan, update src/a.py.",
+             "If I confirm the fix, update src/a.py.",
+             "Inspect whether the input is valid and the output is src/result.csv.",
+             "Report whether the input is valid and the CSV output is src/result.csv.",
+             "After I confirm the change, update src/a.py.",
+             "If I agree, update src/a.py.",
+             "Before I decide, fix src/a.py.",
+             "If necessary, validate the input in src/a.py.",
+             "When I say yes, update src/a.py.",
+             "If ready, update src/a.py.",
+             "Confirm the quantities match, and the output file is src/result.csv."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleKeepsConditionsAndReferences) {
     for (const auto* request : {
              "After I approve, the CSV output is src/result.csv.",
