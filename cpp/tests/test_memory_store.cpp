@@ -3204,6 +3204,10 @@ TEST(ForgottenTurns, ExplainingWhyIRepeatAFactDoesNotWithdrawIt) {
     for (const bool sensitive : {false, true}) {
         for (const std::string explanation : {"I always forget it.", "In case I forget it.",
                                               "In case we forget it.", "We often forget it.",
+                                              "Save it before I forget it.", "Write it down or I'll forget it.",
+                                              "Write it down or I’ll forget it.", "I’ll forget it.",
+                                              "Write it down in case you forget it.",
+                                              "In case you forget it.", "Save this before you forget it.",
                                               "Remind me if I forget it.", "My neighbor might forget it."}) {
             SCOPED_TRACE(explanation);
             ForgetCase c;
@@ -3226,6 +3230,9 @@ TEST(ForgottenTurns, WithdrawingThePreviousStatementStillKeepsItHidden) {
         for (const std::string request : {"Forget it.", "Can you forget it?", "Would you please forget that?",
                                           "Please erase this from your memory.", "Go ahead and forget it.",
                                           "Please permanently delete it.", "You should forget it.",
+                                          "You forget it.", "I think you should forget it.",
+                                          "Please confirm when you forget it.",
+                                          "Tell me when you forget it.",
                                           "Can we forget it", "I request that we forget it.",
                                           "I'd like you to forget it.", "I want you to forget it."}) {
             SCOPED_TRACE(request);
