@@ -23,7 +23,8 @@ def per_model_value(
     from gaia.config import GaiaConfig
     from gaia.llm.lemonade_client import _model_ids_match
 
-    for name, value in getattr(GaiaConfig.load(path), key).items():
+    config = GaiaConfig.load() if path is None else GaiaConfig.load(path)
+    for name, value in getattr(config, key).items():
         if _model_ids_match(name, model_id):
             return value
     return None
@@ -57,4 +58,7 @@ def set_per_model_value(
         else:
             doc.pop(key, None)
 
-    GaiaConfig.edit_doc(_apply, path)
+    if path is None:
+        GaiaConfig.edit_doc(_apply)
+    else:
+        GaiaConfig.edit_doc(_apply, path)

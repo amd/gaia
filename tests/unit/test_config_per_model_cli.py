@@ -393,3 +393,23 @@ def test_bare_set_points_to_dotted_cli_and_settings():
         cfg.get("context_sizes.   ")
     with pytest.raises(config_mod.GaiaConfigError, match="Unknown config key"):
         cfg.get("nope.bar")
+
+
+def test_per_model_config_keeps_default_arg_arity_when_path_is_none(monkeypatch):
+    from gaia.llm.per_model_config import per_model_value, set_per_model_value
+
+    seen = {}
+    monkeypatch.setattr(
+        config_mod.GaiaConfig,
+        "load",
+        lambda: config_mod.GaiaConfig(thinking_levels={"m": "high"}),
+    )
+    monkeypatch.setattr(
+        config_mod.GaiaConfig,
+        "edit_doc",
+        lambda fn: fn(seen),
+    )
+
+    assert per_model_value("thinking_levels", "m") == "high"
+    set_per_model_value("thinking_levels", "m", "low")
+    assert seen == {"thinking_levels": {"m": "low"}}
