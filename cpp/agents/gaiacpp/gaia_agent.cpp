@@ -5732,9 +5732,11 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
 // The former byte cutoffs dropped the same instruction when the user pasted
 // a long brief. Compact whitespace for the local intent checks only.
 std::string GaiaAgent::appBrief(const std::string& request) {
+    // Strip the desktop folder note and memory before flattening their line breaks.
+    const auto words = history_summary::userWords(request);
     std::string text;
-    text.reserve(request.size());
-    for (unsigned char ch : request) {
+    text.reserve(words.size());
+    for (unsigned char ch : words) {
         if (!std::isspace(ch)) text.push_back(static_cast<char>(ch));
         else if (!text.empty() && text.back() != ' ') text.push_back(' ');
     }

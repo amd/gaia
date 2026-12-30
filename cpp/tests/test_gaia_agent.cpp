@@ -343,6 +343,7 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
                                    "static", "website", "prohibited", "curly", "dont", "appearance", "long", "long-ban",
                                    "analysis", "no-build", "tutorial", "how-to", "mixed", "exclude-feature",
                                    "no-tests", "extension", "links", "no-browser", "no-preview", "no-launch",
+                                   "folder", "folder-no-preview",
                                    "two-pages", "both-checked", "source-out", "source-nested", "source-old-export",
                                    "css-first", "css-reverse", "css-about-only", "css-between",
                                    "explain", "no-code", "multi-question",
@@ -439,6 +440,7 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
         if (style && mode != "css-between") writeStyle();
         const bool banned = mode == "prohibited" || mode == "curly" || mode == "dont" || mode == "long-ban" ||
                             mode == "no-browser" || mode == "no-preview" || mode == "no-launch" ||
+                            mode == "folder-no-preview" ||
                             mode == "analysis" || mode == "no-build" || mode == "explain" || mode == "no-code";
         const bool checked = mode != "initial" && !plain && !banned && mode != "long";
         if (checked) {
@@ -486,6 +488,11 @@ TEST(GaiaAgentTest, AppReviewRequestsRealChecksWithoutRepeatingDeniedOrFailedPre
                                                   : "Build an interactive timer app.";
         if (mode == "long" || mode == "long-ban") request += "\n" + std::string(17000, 'x') + "\n";
         if (mode == "long-ban") request += "Do not run it.";
+        if (mode == "folder" || mode == "folder-no-preview") {
+            request = "[This chat is working in the folder /notes. When the user says "
+                      "\"this folder\" or \"here\", they mean it.]\n\n" + request;
+            if (mode == "folder-no-preview") request += " No preview.";
+        }
         const auto result = agent.processQuery(request);
         const auto bodies = mock.receivedBodies();
         const bool redirect = mode == "initial" || mode == "long" || mode == "changed" || mode == "different" ||
@@ -8366,6 +8373,22 @@ TEST(GaiaAgentTest, ADeclinedWriteReportedHonestlyIsNotSentBack) {
         json r = agent.processQuery("write the totals to a file");
         EXPECT_EQ(r["result"], honest);
         EXPECT_EQ(mock.receivedBodies().size(), 1u) << "told to 'Create it now' after: " << honest;
+    }
+}
+
+TEST(GaiaAgentTest, AppGuidanceReadsOnlyTheUsersWordsInAFolderChat) {
+    const std::string folder = "[This chat is working in the folder /notes. When the user says "
+                               "\"this folder\" or \"here\", they mean it.]\n\n";
+    const std::string folders = "[This chat is working in these folders: /old, /new. When the user says "
+                                "\"this folder\" or \"here\", they mean these.]\n\n";
+    const std::string memory = "\n\n[GAIA Memory Context]\nBuild an app. No preview.\n[End GAIA Memory Context]";
+    const std::string build = "Build an interactive notes app.";
+    for (const auto& prefix : {folder, folders}) {
+        const auto request = GaiaAgent::appBrief(prefix + build + memory);
+        EXPECT_EQ(request, build);
+        EXPECT_TRUE(GaiaAgent::appRequest(request));
+        EXPECT_FALSE(GaiaAgent::appRequest(GaiaAgent::appBrief(prefix + "What time is it?" + memory)));
+        EXPECT_EQ(GaiaAgent::appBrief(prefix + build + "\nNo preview." + memory), build + " No preview.");
     }
 }
 
