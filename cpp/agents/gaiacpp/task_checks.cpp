@@ -1461,7 +1461,7 @@ std::vector<std::string> objectsNamed(std::string& rest) {
     static const std::regex next(R"(\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)(?:the\s+)?)", std::regex::icase);
     static const std::regex closes(
         R"(\s*(?:$|[.,;:!?)\n-]|(?:and|but|or|so|to|with|then|too|also|after|now|as|if|when|though|instead|for|again|)"
-        R"(please|anyway|directly|in|because|since|that|where|wherever|whenever|only|unless|except|myself|once|until|from|using|via|under|inside|into|containing|holding|alone|unchanged|untouched|intact)\b))",
+        R"(please|anyway|directly|in|by|because|since|that|where|wherever|whenever|only|unless|except|myself|once|until|from|using|via|under|inside|into|containing|holding|alone|unchanged|untouched|intact)\b))",
         std::regex::icase);
     std::vector<std::string> out;
     std::string from = rest;
@@ -1509,18 +1509,24 @@ const std::regex& leftAlone() {
 
 const std::regex& fixRequest() {
     static const std::regex fixes = detail::longTextRegex(
-        std::string(R"(\bfix(?:\s+up)?\s+(?:(?:(?:any|the|all|some)\s+)?(?:files?|tests?|code)\s+(?:in|inside|under|within)\s+)?)") +
+        // A requested fix can describe the part of a file, e.g. "fix the bug in a.py".
+        // A path or punctuation ends this short description before the next clause.
+        // "Sort a.csv" has a direct object. "The sort order of a.csv" does not.
+        std::string(R"(\b(?:(?:sort|clean(?:\s+up)?)\s+|(?:fix(?:\s+up)?|correct|repair|refactor)\s+)"
+                    R"((?:(?:[\w-]+\s+){1,4}(?:in|inside|under|within)\s+)?))") +
             kArticles, std::regex::icase);
     return fixes;
 }
 
 bool grantsChange(const std::string& text, size_t at, const std::string& after) {
     static const std::regex condition = detail::longTextRegex(
-        R"(\b(?:if|before|unless|until|when|whenever|whether|once|after|how\s+to|(?:tried|trying|about|going|wanted|started)\s+to)\b)",
+        R"(\b(?:if|before|unless|until|when|whenever|whether|(?:once|after)(?!\s+(?:done|finished|complete)\b)|)"
+        R"(how\s+to|(?:tried|trying|about|going|wanted|started)\s+to)\b)",
         std::regex::icase);
     static const std::regex someoneElse = detail::longTextRegex(
         R"(\b(?:I|we'll|we're|they|he|she|let\s+me)\b)", std::regex::icase);
-    static const std::regex toGaia = detail::longTextRegex(R"(\b(?:you|ok|okay|fine|allowed)\b)", std::regex::icase);
+    static const std::regex toGaia = detail::longTextRegex(
+        R"(\b(?:you|ok|okay|fine|allowed|I(?:\s+(?:need|want)|(?:'d|\s+would)\s+like)\s+to)\b)", std::regex::icase);
     static const std::regex question(
         R"(\W*(?:did|does|do\s+(?:you|we|I|they)|is|are|was|were|should|why|how|what|who|has|have|would\s+it)\b)",
         std::regex::icase);
@@ -1687,16 +1693,21 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
     static const std::regex laterCondition(R"([.!?]?\s+(?:unless|except|only\s+if)\b)", std::regex::icase);
     static const std::regex exception = detail::longTextRegex(
         std::string(R"(\b(?:except(?:\s+for)?|other\s+than|apart\s+from|besides|aside\s+from)\s+)"
-                    R"((?:(?:to\s+)?(?:change|edit|modify|update|touch|fix|save|write|create)\s+)?)") +
+                    R"((?:(?:to\s+)?(?:(save|write|copy|export|convert|create)|change|edit|modify|update|touch|fix|add)\s+)?)"
+                    R"((?:(?:[\w-]+\s+){0,3}(?:in|of|to)\s+)?)") +
             kArticles, std::regex::icase);
     static const std::regex addingAllowed = detail::longTextRegex(
         R"(\b(?:but|though|although|however)\b[^.!?\n]{0,40}\b(?:you\s+(?:can|may)|feel\s+free\s+to)\s+(?:still\s+|also\s+)?)"
         R"((?:add|create|change|edit|modify|update)\s+(?:(?:some|any|a|the|new|more|missing)\s+){0,3}(?:tests?|ones?|files?|them|it|cases?|fixtures?)\b)",
         std::regex::icase);
-    // "But a.py is fine" grants an exception. "But read a.py" does not.
+    // "Only a.py" and "but a.py is fine" name exceptions. More detailed
+    // permissions after "but" follow the same rules as a later message.
     static const std::regex namedAllowed = detail::longTextRegex(
         std::string(R"(\b(?:but|though|although|however|only)\s+)") + kPathToken +
             R"(\s+(?:is|are)\s+(?:ok|okay|fine|allowed|fair\s+game)(?=\s*(?:$|[,;.!])))", std::regex::icase);
+    static const std::regex contrast = detail::longTextRegex(
+        R"(\b(?:but|though|although|however)\s+)", std::regex::icase);
+    static const std::regex onlyPath(R"(\s*,?\s*(?:but\s+)?only\s+)", std::regex::icase);
     static const std::regex aboutYou = detail::longTextRegex(
         R"(\b(?:want\s+you|you\s+(?:must|should|may)|you(?:'re|\s+are))\b)", std::regex::icase);
     static const std::regex onlyThat(R"(\s+alone\b)", std::regex::icase);  // "don't change a.py alone"
@@ -1784,34 +1795,51 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
         if (std::regex_search(terms, conditional) || matchesAtStart(sentence, m, ifNext) ||
             std::regex_search(sentence, addingAllowed)) continue;
         std::vector<std::string> allowed = requested;
+        const auto allow = [&](const std::string& name) {
+            auto path = pathNamed(name, false);
+            if (path.empty() || std::find(named.begin(), named.end(), path) != named.end()) return false;
+            if (std::find(allowed.begin(), allowed.end(), path) == allowed.end()) allowed.push_back(std::move(path));
+            return true;
+        };
         bool vague = false;
         for (const std::string& part : {lead, sentence}) {
             if (std::regex_search(part, m, exception)) {
                 // Stop at the end of the exception list, before "but read input.csv".
+                // In "except to save a copy of a.csv as b.csv", the copy is b.csv.
+                // A source alone is never a fallback destination.
+                if (m[1].matched) {
+                    const auto output = part.substr(static_cast<size_t>(m.position(1)));
+                    const auto destinations = outputsNamed(output, {});
+                    for (const auto& name : destinations) allow(name);
+                    std::smatch edit;
+                    if (destinations.empty() && matchesAtStart(output, edit, changeRequest())) {
+                        std::string direct = edit.suffix().str();
+                        for (const auto& name : objectsNamed(direct)) allow(name);
+                    }
+                    continue;
+                }
                 std::string restOfClause = m.suffix().str();
                 bool explicitPath = false;
-                for (const auto& name : objectsNamed(restOfClause)) {
-                    auto path = pathNamed(name, false);
-                    if (path.empty()) continue;
-                    explicitPath = true;
-                    if (std::find(allowed.begin(), allowed.end(), path) == allowed.end()) {
-                        allowed.push_back(std::move(path));
-                    }
-                }
+                for (const auto& name : objectsNamed(restOfClause)) explicitPath = allow(name) || explicitPath;
                 vague = vague || !explicitPath;
             } else if (std::regex_search(part, m, namedAllowed)) {
-                auto path = pathNamed(m[1].matched ? m[1].str() : m[2].str(), false);
-                if (!path.empty()) allowed.push_back(std::move(path));
+                allow(m[1].matched ? m[1].str() : m[2].str());
+            } else if (std::regex_search(part, m, contrast)) {
+                const auto permission = permittedChanges(m.suffix().str());
+                for (const auto& name : permission.names) allow(name);
             }
+        }
+        // "Don't change tests/, only a.py" names an exception. The word
+        // "only" in "Read only b.py" before the restriction never does.
+        if (matchesAtStart(sentence, m, onlyPath)) {
+            std::string following = m.suffix().str();
+            for (const auto& name : objectsNamed(following)) allow(name);
         }
         if (vague) continue;
         if ((*i)[2].matched || (*i)[3].matched) {
             // "Read a.csv. Write b.csv. Don't change any other file in data/." Only b.csv
             // is an exception. Include direct requests like "Fix test_a.py", never mere mentions.
-            for (const auto& path : fixes) {
-                if (std::find(named.begin(), named.end(), path) != named.end()) continue;
-                if (std::find(allowed.begin(), allowed.end(), path) == allowed.end()) allowed.push_back(path);
-            }
+            for (const auto& path : fixes) allow(path);
             if (allowed.empty()) continue;
         }
         for (auto& path : named) out.push_back({std::move(path), allowed});

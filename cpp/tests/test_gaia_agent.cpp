@@ -7469,6 +7469,50 @@ TEST(GaiaAgentTest, WhatTheUserAlsoAskedForStaysAllowed) {
     EXPECT_TRUE(allows("Fix test_a.py. Don't change anything else in tests/.", "test_a.py"));
 }
 
+TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
+    const auto check = [](const char* request, const char* folder, const char* target) {
+        const auto places = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(places.size(), 1u) << request;
+        EXPECT_EQ(places[0].path, folder) << request;
+        const auto& allowed = places[0].allowed;
+        EXPECT_GE(std::count(allowed.begin(), allowed.end(), target), 1) << request;
+        EXPECT_EQ(std::count(allowed.begin(), allowed.end(), "src/b.py"), 0) << request;
+        EXPECT_EQ(std::count(allowed.begin(), allowed.end(), "data/input.csv"), 0) << request;
+    };
+    for (const char* request : {
+             "Fix the bug in src/a.py. Don't change anything else in src/.",
+             "Fix the bug in src/a.py and update README.md. Don't change anything else in src/.",
+             "Fix the bug in src/a.py and update README.md. Don't change any other file in src/.",
+             "Read src/b.py. Fix the bug in src/a.py. Don't change any other file in src/.",
+             "Refactor the parser in src/a.py. Don't change anything else in src/."}) {
+        check(request, "src/", "src/a.py");
+    }
+    check("Sort data/a.csv by date. Don't change anything else in data/.", "data/", "data/a.csv");
+    for (const char* request : {
+             "Don't change tests/, only tests/test_a.py.",
+             "Don't change anything in tests/, but fix tests/test_a.py.",
+             "Don't change anything in tests/, but tests/test_a.py can be changed.",
+             "Don't change anything in tests/, but tests/test_a.py is okay to change.",
+             "Don't change anything in tests/ except in tests/test_a.py.",
+             "Don't change anything in tests/ except to add a case to tests/test_a.py."}) {
+        check(request, "tests/", "tests/test_a.py");
+    }
+    for (const char* request : {
+             "Don't change anything in data/ except the header of data/clean.csv.",
+             "Don't change anything in data/ except to save a copy of data/input.csv as data/clean.csv.",
+             "Don't change anything in data/ except to write data/clean.csv.",
+             "I need to save the matching rows to data/clean.csv. Don't change data/.",
+             "I'd like to save the matching rows to data/clean.csv. Don't change data/.",
+             "Once done save the matching rows to data/clean.csv. Don't change data/.",
+             "Don't change data/, but read data/input.csv and fix data/clean.csv.",
+             "Read only data/input.csv and save data/clean.csv, but don't change anything else in data/.",
+             "Save data/clean.csv using the sort order of data/input.csv. Don't change any other file in data/.",
+             "Don't change data/, but save a clean copy of data/input.csv to data/clean.csv.",
+             "Don't change data/, only data/clean.csv, but read data/input.csv."}) {
+        check(request, "data/", "data/clean.csv");
+    }
+}
+
 TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
     for (const char* rule : {"Don't change any other file in data/.", "Don't edit the other files in data/.",
                              "Leave all other files in data/ alone.", "Don't change anything else in data/."}) {
@@ -7511,6 +7555,9 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
     ASSERT_EQ(waiting.size(), 1u);
     EXPECT_TRUE(waiting[0].allowed.empty());
     EXPECT_TRUE(task_checks::permittedChanges(conditional).names.empty());
+    const auto copy = task_checks::offLimitsPaths("Don't change data/ except to save a copy of data/input.csv.");
+    ASSERT_EQ(copy.size(), 1u);
+    EXPECT_TRUE(copy[0].allowed.empty());
     const auto edit = task_checks::offLimitsPaths("Don't change anything in data/ except to update data/clean.csv.");
     ASSERT_EQ(edit.size(), 1u);
     EXPECT_EQ(edit[0].allowed, (std::vector<std::string>{"data/clean.csv"}));
