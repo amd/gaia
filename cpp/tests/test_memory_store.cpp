@@ -2662,7 +2662,10 @@ TEST(ForgottenTurns, ARequestToRememberCanRestoreAnUnquotedPrivateAnswer) {
 TEST(ForgottenTurns, PrivateValuesCanBeStatedWithATrailingRequestOrSetDirectly) {
     for (const std::string request : {"My marker is 'blue sky', please remember it.",
                                       "My marker is 'blue sky' now.", "Set my marker to 'blue sky'.",
-                                      "Please set my marker to blue sky."}) {
+                                      "Please set my marker to blue sky.", "My marker is 'blue sky', thanks.",
+                                      "My new marker is 'blue sky'.", "My current marker is blue sky.",
+                                      "My marker is blue sky; keep that in mind.", "Forget that. My marker is blue sky.",
+                                      "My marker is blue sky. Thanks. Forget that address."}) {
         SCOPED_TRACE(request);
         ForgetCase c;
         c.before("old", "assistant", "Before, your marker was blue sky.");
@@ -2678,7 +2681,8 @@ TEST(ForgottenTurns, PrivateValuesCanBeStatedWithATrailingRequestOrSetDirectly) 
 }
 
 TEST(ForgottenTurns, AShortAnswerRestoresOnlyThePrivateValueAskedForInTheSameChat) {
-    for (const std::string answer : {"'blue sky'", "blue sky"}) {
+    for (const std::string answer : {"'blue sky'", "blue sky", "It's 'blue sky'.", "It is blue sky.",
+                                     "That's **blue sky**.", "It's blue sky, thank you."}) {
         SCOPED_TRACE(answer);
         ForgetCase c;
         c.forget("My marker is 'blue sky'", true);
@@ -2699,6 +2703,11 @@ TEST(ForgottenTurns, AShortAnswerRestoresOnlyThePrivateValueAskedForInTheSameCha
             EXPECT_FALSE(has(found, "Their guess:")) << found;
             EXPECT_FALSE(has(found, "Another guess:")) << found;
             EXPECT_TRUE(has(found, "Noted:")) << found;
+        }
+        for (const auto& turns : {c.m->searchConversations("blue", 0, 50), c.m->searchConversations("", 7, 50)}) {
+            EXPECT_TRUE(std::any_of(turns.begin(), turns.end(), [&](const auto& turn) {
+                return turn.sessionId == "new" && turn.role == "user" && turn.content == answer;
+            }));
         }
     }
 }
@@ -2729,7 +2738,12 @@ TEST(ForgottenTurns, ShortPrivateRepliesCanAcknowledgeTheQuestionOrOmitAModifier
 
 TEST(ForgottenTurns, ARequestNotToSetThePrivateValueKeepsItHidden) {
     for (const std::string request : {"Do not set my marker to 'blue sky'.", "Set their marker to 'blue sky'.",
-                                      "My marker is 'blue sky', forget it.", "My marker is blue sky thinking."}) {
+                                      "My marker is 'blue sky', forget it.", "My marker is blue sky thinking.",
+                                      "My friend's new marker is 'blue sky'.", "My previous marker is blue sky.",
+                                      "My marker is red, the background is 'blue sky'.", "My new marker is not blue sky.",
+                                      "I read that my marker is 'blue sky'.", "My other marker is blue sky.",
+                                      "My marker is blue sky. Thanks. Delete it.", "My marker is blue sky. Forget it now.",
+                                      "My marker is 'blue sky, red sun'.", "My marker is blue sky, or maybe red."}) {
         SCOPED_TRACE(request);
         ForgetCase c;
         c.forget("My marker is 'blue sky'", true);
@@ -2757,8 +2771,15 @@ TEST(ForgottenTurns, AHintOrAWithdrawnReplyDoesNotRestoreThePrivateValue) {
     for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
              {"What is the hint for your locker code?", "Blue sky."},
              {"What is your locker code?", "Blue sky. Forget it."},
+             {"What is your locker code?", "Blue sky. Forget it now."},
              {"What is your locker code?", "Blue sky.\nForget it."},
              {"What is your locker code?", "Blue sky. Forget my locker code."},
+             {"What is your locker code?", "It's 'blue sky'. Thanks. Forget it."},
+             {"What is your locker code?", "Blue sky thinking."},
+             {"What is your locker code?", "I guess it's blue sky."},
+             {"What is your locker code?", "It's 'blue sky, red sun'."},
+             {"What is your locker code?", "His is blue sky."},
+             {"What is your locker code?", "It's blue sky, I guess."},
              {"What is your locker code?", "Set my locker code to 'blue sky'. Forget it."},
              {"What is your locker code?", "My locker code is blue sky. Please forget it."},
              {"What is your locker code?", "My locker code is blue sky. Delete it."}}) {

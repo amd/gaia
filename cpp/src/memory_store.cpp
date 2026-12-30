@@ -1820,14 +1820,38 @@ private:
         static const std::regex setValue = detail::longTextRegex(
             R"(^\s*(?:please\s+)?set\s+(?:my|our)\s+([^,;:!?=]+?)\s+to\s+(.+)$)", std::regex::icase);
         static const std::regex suffix = detail::longTextRegex(
-            R"((?:\s+now|,?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this))[.!?]*\s*$)",
+            R"((?:\s+now|[,;]?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this)|)"
+            R"([,;]\s*(?:thank(?:s|\s+you)(?:\s+(?:very\s+)?much)?|please|as\s+agreed|keep\s+that\s+in\s+mind)))"
+            R"([.!?]*\s*$)",
             std::regex::icase);
         if (negatedText(line)) return;
         std::smatch m;
         const bool stated = std::regex_search(line, m, assignment) || std::regex_search(line, m, setValue);
-        const auto literal = detail::lowerAscii(stated ? m.str(2) : line);
-        const auto subject = stated ? comparedStems(m.str(1)) : Stems{};
-        if (stated && (subject.empty() || shared(fact, subject) != subject)) return;
+        auto literal = detail::lowerAscii(stated ? m.str(2) : line);
+        Stems subject;
+        if (stated) {
+            const auto name = m.str(1);
+            subject = comparedStems(name);
+            // "My new marker" changes when the fact holds. Retain words
+            // that change whose marker it is or which one is meant.
+            static const std::regex recent(R"(^(?:new|current|updated|latest)\s+)", std::regex::icase);
+            if (shared(fact, subject) != subject && std::regex_search(name, m, recent)) {
+                subject = comparedStems(m.suffix().str());
+            }
+            if (subject.empty() || shared(fact, subject) != subject) return;
+        } else {
+            // An answer has to belong to the last question in this chat.
+            // Strip a pronoun only after checking its actual spelling:
+            // stemming drops "his" as well as "it".
+            const auto before = neighbour(turn, false);
+            if (!before || before->askedAbout.empty() || shared(fact, before->askedAbout) != before->askedAbout) {
+                return;
+            }
+            static const std::regex lead = detail::longTextRegex(
+                R"(^\s*(?:(?:yes|okay|sure|certainly)[, ]+\s*)?(?:it|that)(?:(?:'|’)s|\s+is)\s+)",
+                std::regex::icase);
+            if (std::regex_search(literal, m, lead)) literal = m.suffix().str();
+        }
         const auto accept = [&](const std::string& raw) {
             static const std::string trim = " \t\r\n'\"*`";
             const auto start = raw.find_first_not_of(trim);
@@ -1844,12 +1868,6 @@ private:
                     key.second = *subject.begin();
                 }
             } else {
-                // "Blue sky" is a new answer only when the preceding
-                // assistant question in this chat supplied the subject.
-                const auto before = neighbour(turn, false);
-                if (!before || before->askedAbout.empty() || shared(fact, before->askedAbout) != before->askedAbout) {
-                    return false;
-                }
                 TurnText answer;
                 answer.all = words;
                 auto given = words;
@@ -1859,7 +1877,7 @@ private:
             if (!added && when < it->second) it->second = when;
             return true;
         };
-        if (!accept(literal) && stated && std::regex_search(literal, m, suffix)) accept(m.prefix().str());
+        if (!accept(literal) && std::regex_search(literal, m, suffix)) accept(m.prefix().str());
     }
 
     // A reply can state both a new value and the old one. All matches
@@ -1956,22 +1974,27 @@ private:
                 if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
                 TurnText text;
                 const auto parts = sentences(turn.content);
-                for (size_t i = 0; i < parts.size(); ++i) {
+                // A later withdrawal in the same message can be separated
+                // from the answer by a newline or a courtesy. Statements
+                // following that withdrawal can still supply a new value.
+                size_t first = 0;
+                if (fact.keptQuotes) {
+                    static const std::regex withdraw = detail::longTextRegex(
+                        R"(^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:forget|delete|erase|remove)\s+)"
+                        R"((?:(?:it|everything)\b|(?:that|this)\s*(?:,?\s*(?:now|please))?[.?!]*\s*$))", std::regex::icase);
+                    for (size_t i = parts.size(); i > 0; --i) {
+                        const auto& part = parts[i - 1];
+                        if (MemoryStore::asksToForget(part) &&
+                            (std::regex_search(part, withdraw) || !shared(fact, comparedStems(part)).empty())) {
+                            first = i;
+                            break;
+                        }
+                    }
+                }
+                for (size_t i = first; i < parts.size(); ++i) {
                     const auto& sentence = parts[i];
                     if (asks(sentence)) continue;
-                    if (fact.keptQuotes) {
-                        // A short answer followed by "Forget it." is not a new statement.
-                        size_t next = i + 1;
-                        while (next < parts.size() && detail::trimAllSpace(parts[next]).empty()) ++next;
-                        if (next < parts.size() && MemoryStore::asksToForget(parts[next])) {
-                            static const std::regex withdraw = detail::longTextRegex(
-                                R"(^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:forget|delete|erase|remove)\s+)"
-                                R"((?:it|that|this|everything)\b)", std::regex::icase);
-                            if (std::regex_search(parts[next], withdraw) ||
-                                !shared(fact, comparedStems(parts[next])).empty()) continue;
-                        }
-                        rememberValue(fact, turn, sentence, {*said, turn.id});
-                    }
+                    if (fact.keptQuotes) rememberValue(fact, turn, sentence, {*said, turn.id});
                     add(text, sentence);
                 }
                 Stems given = shared(fact, text.all);
