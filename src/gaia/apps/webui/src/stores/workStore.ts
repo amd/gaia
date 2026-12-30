@@ -181,11 +181,13 @@ export const useWorkStore = create<WorkState>((set, get) => {
                     return false;
                 }
             };
+            const leftOpen = !!get().request;
             const pending = writes.then(run);
             writes = pending;
             return pending.finally(() => {
                 pendingWrites--;
                 if (!background && --pendingEdits === 0) set({ saving: false });
+                if (leftOpen && !pendingWrites && !get().request && get().problem === 'conflict') void get().load();
             });
         },
     };

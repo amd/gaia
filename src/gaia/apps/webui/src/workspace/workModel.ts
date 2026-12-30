@@ -109,8 +109,11 @@ export function workSources(sessions: Session[], documents: Document[], schedule
 
 /** Something only a private chat holds. It can still be let go of, but its name, folder and note stay hidden. */
 export function secret(source: Source, index: Sources): boolean {
-    return index.restricted.has(sourceKey(source)) || (source.kind === 'document' && !!index.unchecked
-        && (index.docs.get(source.id)?.sessions_using ?? 0) > 0);
+    if (index.restricted.has(sourceKey(source))) return true;
+    // Until the lists arrive, only what they last showed as public may be named.
+    if (source.kind === 'chat') return !!index.unchecked && !index.chats.has(source.id);
+    if (source.kind !== 'document') return false;
+    return index.unchecked ? !(index.lastPublic ?? index.publicFiles).has(source.id) : !!index.filesUnread && !index.docs.has(source.id);
 }
 
 /** A complete session list includes private and automated sessions. Keep

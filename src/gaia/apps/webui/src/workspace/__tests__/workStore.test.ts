@@ -154,6 +154,7 @@ describe('edits shared by windows', () => {
     });
 
     it('pauses edits after a conflict until the user reloads, without writing over another window', async () => {
+        setState({ request: { tab: 'projects' } });
         api.mockRejectedValueOnce(reject(409));
         expect(await Promise.all([getState().save(add('code')), getState().save(add('travel'))])).toEqual([false, false]);
         expect(getState().problem).toBe('conflict');
@@ -174,6 +175,15 @@ describe('edits shared by windows', () => {
         api.mockResolvedValueOnce({ ...blank(), projects: [original], revision: 2 });
         getState().close();
         await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, request: null, desk: { revision: 2 } }));
+    });
+
+    it('reads the newer copy when a save fails after My work was closed', async () => {
+        setState({ request: { tab: 'projects' } });
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce({ ...blank(), revision: 2 });
+        const saving = getState().save(add('code'));
+        getState().close();
+        expect(await saving).toBe(false);
+        await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, desk: { revision: 2 } }));
     });
 
     it('puts one task change on top of what another window saved', async () => {

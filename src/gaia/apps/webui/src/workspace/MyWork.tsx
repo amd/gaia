@@ -138,10 +138,12 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
     }, [desk, ready, index]);
     // Where the person was typing when asked about unsaved edits.
     const place = useRef<HTMLElement | null>(null);
+    const field = useRef<HTMLElement | null>(null);
     const ask = (go: () => void) => {
         if (!editing) return go();
         const at = document.activeElement as HTMLElement | null;
-        if (!confirm) place.current = at && body.current?.contains(at) ? at : body.current?.querySelector<HTMLElement>('form :is(input, textarea)') ?? null;
+        if (!confirm) place.current = at && body.current?.contains(at) ? at : field.current?.isConnected ? field.current
+            : body.current?.querySelector<HTMLElement>('form :is(input, textarea):enabled') ?? null;
         setConfirm({ go });
     };
     useLayoutEffect(() => {
@@ -333,7 +335,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
                         confirm.go();
                     }}>{t('work.discard')}</button>
                 </div>}
-                <div className="work-body" ref={body} tabIndex={-1}>
+                <div className="work-body" ref={body} tabIndex={-1} onFocusCapture={e => { field.current = e.target; }}>
                     {gateGroup && checking && <p role="status">{t('work.loading')}</p>}
                     {gateGroup && !checking && <div className="work-status" role="alert">
                         <span>{t(memory === 'unknown' ? 'work.memoryFailed' : 'work.noMemory')}</span>

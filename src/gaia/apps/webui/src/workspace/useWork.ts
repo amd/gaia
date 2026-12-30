@@ -4,13 +4,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { listDocuments } from '../services/api';
 import { log } from '../utils/logger';
-import { startDocumentRead, useChatStore } from '../stores/chatStore';
+import { onSessionRemoved, startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { useWorkStore } from '../stores/workStore';
 import { draftEditTimes, NEW_CHAT_DRAFT_KEY, readDraft, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
 import { takeDraftProject } from './projectLink';
 import { workSources, type Activity } from './workModel';
-import type { WorkDesk, WorkProject } from '../types/api.gen';
+import type { WorkDesk, WorkProject, WorkWatch } from '../types/api.gen';
 
 const NONE: WorkProject[] = [];
 
@@ -33,6 +33,14 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
         const work = useWorkStore.getState();
         if (next.currentSessionId && !work.drafting && !readDraft(NEW_CHAT_DRAFT_KEY)) takeDraftProject();
         if (work.jump && work.jump.id !== next.currentSessionId) work.reveal(null);
+    }), []);
+    // Once a private chat is gone, nothing else says that the note on its follow was private.
+    useEffect(() => onSessionRemoved((id, chat) => {
+        const { desk, save } = useWorkStore.getState();
+        const kept = (w: WorkWatch) => w.kind !== 'chat' || w.id !== id;
+        if (chat?.private && !desk?.watches.every(kept)) {
+            void save(d => d.watches.every(kept) ? d : { ...d, watches: d.watches.filter(kept) }, 'feedback');
+        }
     }), []);
     useEffect(() => {
         if (!ready || !connected) return;

@@ -292,6 +292,44 @@ describe('task list inside My work', () => {
         expect(document.body.textContent).not.toMatch(/Call lawyer|Divorce/);
     });
 
+    it('keeps an open follow form while the chat list is read again', () => {
+        const doc = { id: 'plan', filename: 'Plan.pdf', filepath: 'C:/Plan.pdf', indexed_at: '', indexing_status: 'complete', file_size: 1, sessions_using: 1 } as unknown as Document;
+        useChatStore.setState({ documents: [doc], sessions: [{ id: 'c', title: 'Trip', private: false, document_ids: ['plan'] } as unknown as Session] });
+        setState({ request: { watch: { kind: 'document', id: 'plan' } } });
+        show();
+        const note = screen.getByLabelText('Note to myself');
+        note.focus();
+        change('Note to myself', 'Half a tho');
+        act(() => setState({ sessionsReady: false }));
+        expect(screen.getByLabelText('Note to myself')).toBe(note);
+        expect(note).toHaveFocus();
+    });
+
+    it.each([['chat', 'p'], ['document', 'tax']] as const)('keeps the note of a followed %s hidden until the lists say it is not private', (kind, id) => {
+        setState({ sessionsReady: false, desk: { ...fixture(), watches: [{ kind, id, note: 'Call lawyer', seen: '1', due: 1000, paused: false, shelved: false }] }, request: { tab: 'watching' } });
+        const { unmount } = show();
+        expect(document.body.textContent).not.toContain('Call lawyer');
+        unmount();
+        setState({ request: { watch: { kind, id } } });
+        show();
+        expect(document.body.textContent).not.toContain('Call lawyer');
+    });
+
+    it('puts the cursor back in the note after leaving by the close button', () => {
+        setState({ request: { watch: { kind: 'project', id: project.id } } });
+        show();
+        const note = screen.getByLabelText('Note to myself');
+        note.focus();
+        change('Note to myself', 'Ask Sam');
+        const close = screen.getByRole('button', { name: 'Close' });
+        close.focus();
+        fireEvent.click(close);
+        const keep = screen.getByRole('button', { name: 'Keep editing' });
+        keep.focus();
+        fireEvent.click(keep);
+        expect(note).toHaveFocus();
+    });
+
     it('leaves a paused follow paused when only its note changes, and wakes it for a new date', async () => {
         const watch = { kind: 'project' as const, id: project.id, note: 'Old', seen: '', due: Date.now() + 9e8, paused: true, shelved: false };
         setState({ desk: { ...fixture(), watches: [watch] }, request: { watch: { kind: 'project', id: project.id } } });

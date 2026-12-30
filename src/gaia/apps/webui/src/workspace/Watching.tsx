@@ -69,8 +69,11 @@ export function activityDetail(source: Source, seen: string, index: Sources, t: 
     return '';
 }
 
-const shownTitle = (source: Source, index: Sources, t: Translate) =>
-    (secret(source, index) ? source.kind === 'document' && t('work.privateFile') : titleOf(source, index)) || t('work.unavailable');
+function shownTitle(source: Source, index: Sources, t: Translate): string {
+    if (!secret(source, index)) return titleOf(source, index) || t('work.unavailable');
+    if (!index.restricted.has(sourceKey(source))) return t('work.loading');
+    return t(source.kind === 'document' ? 'work.privateFile' : 'work.unavailable');
+}
 
 export function Watching() {
     const t = useT();
