@@ -36,6 +36,27 @@ afterEach(() => {
 });
 
 describe('Popover placement', () => {
+    it('tracks a button that moves before the first frame and stops tracking on close', () => {
+        let frame: FrameRequestCallback;
+        vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frame = cb; return 9; });
+        const cancel = vi.fn();
+        vi.stubGlobal('cancelAnimationFrame', cancel);
+        vi.stubGlobal('ResizeObserver', undefined);
+        layout(700, 730, 300);
+        const { unmount } = render(<Harness />);
+        const menu = screen.getByRole('dialog', { name: 'Menu' });
+        expect(menu).toHaveClass('popover-above');
+
+        vi.mocked(HTMLButtonElement.prototype.getBoundingClientRect).mockReturnValue(
+            { top: 80, bottom: 110 } as DOMRect,
+        );
+        act(() => frame(16));
+        expect(menu).toHaveClass('popover-below');
+        expect(menu.style.getPropertyValue('--popover-room')).toBe('836px');
+        unmount();
+        expect(cancel).toHaveBeenCalledWith(9);
+    });
+
     it('opens above when the menu fits there', () => {
         layout(700, 730, 300);
         render(<Harness />);
