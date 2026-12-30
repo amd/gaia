@@ -1940,7 +1940,7 @@ bool isWithin(const std::string& path, const std::string& folder) {
 }
 }  // namespace
 
-std::string credentialFolderOf(const std::string& path) {
+std::string credentialFolderOf(const std::string& path, bool bySpelling) {
     namespace fs = std::filesystem;
     const std::string home = paths::homeDir();
     if (home.empty() || path.empty()) return "";
@@ -1948,8 +1948,10 @@ std::string credentialFolderOf(const std::string& path) {
     const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec);
     if (ec) return "";
     std::vector<std::string> forms = {comparablePath(given)};
-    const fs::path real = fs::weakly_canonical(given, ec);
-    if (!ec) forms.push_back(comparablePath(real));
+    if (!bySpelling) {
+        const fs::path real = fs::weakly_canonical(given, ec);
+        if (!ec) forms.push_back(comparablePath(real));
+    }
     // Python's list in gaia.security._secret_directories.
     static const std::vector<std::vector<const char*>> folders = {
         {".ssh"}, {".gnupg"}, {".aws"}, {".azure"}, {".kube"}, {".docker"},
@@ -1969,17 +1971,17 @@ std::string credentialFolderOf(const std::string& path) {
     return "";
 }
 
-std::string credentialFileReason(const std::string& path) {
+std::string credentialFileReason(const std::string& path, bool bySpelling) {
     namespace fs = std::filesystem;
     const fs::path given = fs::u8path(path);
     std::error_code ec;
-    const fs::path real = fs::weakly_canonical(given, ec);
+    const fs::path real = bySpelling ? given : fs::weakly_canonical(given, ec);
     const std::string name = (ec ? given : real).filename().u8string();
     if (isCredentialFileName(name)) {
         return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
                "Open it yourself if you need its contents.";
     }
-    const std::string folder = credentialFolderOf(path);
+    const std::string folder = credentialFolderOf(path, bySpelling);
     if (folder.empty()) return "";
     return "'" + path + "' is inside " + folder + ", which holds credentials and tool configuration, so the agent "
            "may not read or change it. Open it yourself if you need its contents.";

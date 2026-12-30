@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlparse
 
 from gaia.agents.base.text_task import instruction_part
 from gaia.agents.base.tool_outcome import tool_result_dict
+from gaia.canonical_path import is_off_this_pc, lexical_abspath
 from gaia.home import gaia_home
 
 WRITE_TOOLS = frozenset(
@@ -824,10 +825,10 @@ def _normalize_key(path: str, base: str) -> str:
         return ntpath.normcase(ntpath.normpath(ntpath.join(base, path)))
     # Prose names folders as `%TEMP%` or `$HOME`; tools report them expanded.
     joined = os.path.join(base, os.path.expandvars(os.path.expanduser(path)))
-    if joined.startswith(("\\\\", "//")):
+    if joined.startswith(("\\\\", "//")) or is_off_this_pc(joined):
         # A network share: resolving it is a network round trip per mention,
         # and an unreachable server raises. Its identity is its text.
-        return os.path.normcase(os.path.normpath(joined))
+        return os.path.normcase(lexical_abspath(joined))
     # Write tools report resolved paths; junctions and macOS /tmp are symlinks.
     try:
         return os.path.normcase(os.path.realpath(joined))
@@ -963,6 +964,13 @@ class CompletionEvidence:
             path, root if isinstance(root, str) and root else self.root
         )
 
+    def _off_limits(self, key: str) -> bool:
+        """A place on another computer that this chat's folder does not hold."""
+        return is_off_this_pc(key) and not _inside(key, self.key(self.root))
+
+    def _is_file(self, key: str) -> bool:
+        return not self._off_limits(key) and os.path.isfile(key)
+
     def _request_path(self, path: str) -> str:
         """*path* as the request means it, not as GAIA's own folder resolves it."""
         if ntpath.basename(path) != path and not _absolute(path):
@@ -1088,7 +1096,9 @@ class CompletionEvidence:
     def _readable(self, path: str, validator: Any = None) -> bool:
         """Whether the read boundary allows inspecting *path*, without prompting."""
         unc = ("\\\\", "//")
-        if path.startswith(unc) and not self.root.startswith(unc):
+        if (path.startswith(unc) and not self.root.startswith(unc)) or self._off_limits(
+            path
+        ):
             # Never inside a local workspace, and asking a validator about it
             # resolves it: a network round trip that can raise.
             return False
@@ -1473,7 +1483,7 @@ class CompletionEvidence:
             for key in dict.fromkeys(keys)
             if key not in self.removed
             and not (scratch and key.startswith((scratch + "/", scratch + "\\")))
-            and os.path.isfile(key)
+            and self._is_file(key)
         ]
 
     def inputs_for(self, outputs: list[str]) -> list[str]:
@@ -1485,7 +1495,7 @@ class CompletionEvidence:
             for key in self.read_paths
             if key not in written
             and not (scratch and key.startswith((scratch + "/", scratch + "\\")))
-            and os.path.isfile(key)
+            and self._is_file(key)
         )
 
     def _find_executor_writes(self, key: str) -> None:
@@ -1498,6 +1508,8 @@ class CompletionEvidence:
             return
         readable = self._readable(key, self.validator)
         if not readable and not self._named_output(key, self.validator):
+            return
+        if self._off_limits(key):
             return
         if os.path.isfile(key):
             if key not in self.files:
@@ -2020,7 +2032,8 @@ class CompletionEvidence:
                 key = self.key(path)
                 # An absent, untouched path already agrees with the claim.
                 if key not in self.removed and (
-                    key in self.files or os.path.lexists(key)
+                    key in self.files
+                    or (not self._off_limits(key) and os.path.lexists(key))
                 ):
                     gaps.append(f"No removal of `{key}` was observed this turn.")
         return gaps

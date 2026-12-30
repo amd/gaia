@@ -848,6 +848,9 @@ private:
     std::optional<std::string> shellFolderState(const std::string& folder) const;
     /// Take the places the user ruled out, and record what they hold.
     void noteOffLimits(const std::vector<task_checks::OffLimits>& named);
+    /// Which paths lie on a network share outside the chat's folders (with full access, outside
+    /// `from`): those are compared as written and never looked up.
+    std::function<bool(const std::string&)> outsideShares(const std::string& from) const;
     /// The place the user ruled out that holds `path`, as they wrote it, or "".
     std::string offLimitsPlace(const std::string& path) const;
     /// Why a file tool or shell command may not run: it writes where the user said not to.
@@ -883,7 +886,8 @@ private:
         std::string root;                  // full path, or the tail to match when `anywhere`
         bool anywhere = false;             // nothing is at that path, so any folder of that name counts
         std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
-        void allow(const std::string& path, const std::string& here);
+        void allow(const std::string& path, const std::string& here,
+                   const std::function<bool(const std::string&)>& outsideShare);
         bool holds(const std::string& full, const std::string& here) const;
     };
     std::vector<OffLimitsPlace> turnOffLimits_;
