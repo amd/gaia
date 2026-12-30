@@ -495,6 +495,83 @@ def test_slow_native_chat_forgotten_before_reply_is_not_relearned(store):
 
 
 @pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "fact, reworded, replacement",
+    [
+        (
+            "Takes 20mg of fluoxetine every morning",
+            "Takes 20 mg of fluoxetine every morning",
+            "Takes 25 mg of fluoxetine every morning",
+        ),
+        ("Runs 20km daily", "Runs 20 km daily", "Runs 21 km daily"),
+        (
+            "Weekly piano lesson starts at 3pm in room 3",
+            "Weekly piano lesson starts at 3 pm in room 3",
+            "Weekly piano lesson starts at 4 pm in room 3",
+        ),
+        (
+            "Weekly piano lesson starts at 3 pm",
+            "Weekly piano lesson starts at 3pm",
+            "Weekly piano lesson starts at 4pm",
+        ),
+        (
+            "The target freezer temperature is -5C",
+            "The target freezer temperature is -5 C",
+            "The target freezer temperature is 5 C",
+        ),
+    ],
+)
+def test_number_spacing_does_not_restore_a_forgotten_fact(
+    store, fact, reworded, replacement, sensitive
+):
+    store.forget(store.store(category="fact", content=fact, sensitive=sensitive))
+    assert store.is_forgotten(reworded)
+    assert not store.is_forgotten(replacement)
+    store.store(
+        category="fact", content=replacement, source="user", sensitive=sensitive
+    )
+    assert store.is_forgotten(fact)
+    store.store(category="fact", content=reworded, source="user", sensitive=sensitive)
+    assert not store.is_forgotten(fact)
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_extraction_cannot_restore_a_number_with_a_space_before_its_unit(
+    store, sensitive
+):
+    fact = "Walks 20km before breakfast every Saturday"
+    summary = fact.replace("20km", "20 km")
+    host = _Host(store, [_add_op(summary)])
+    host._turn_said_at = _iso(1)
+    store.forget(store.store(category="fact", content=fact, sensitive=sensitive))
+    host._after_process_query(fact, "Understood.")
+    assert host.wait_for_memory_extraction(timeout=10)
+    assert summary not in _contents(store)
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("Weekly piano lesson starts at 3pm", "Weekly piano lesson starts at 3am"),
+        (
+            "Weekly piano lesson starts at 3pm in room 3",
+            "Weekly piano lesson starts at 3am in room 3",
+        ),
+        ("My office access code is A123", "My office access code is B123"),
+        ("My desk display height is 20cm", "My desk display height is 20mm"),
+    ],
+)
+def test_different_letters_on_the_same_number_do_not_restore_it(
+    store, old, new, sensitive
+):
+    store.forget(store.store(category="fact", content=old, sensitive=sensitive))
+    assert not store.is_forgotten(new)
+    store.store(category="fact", content=new, source="user", sensitive=sensitive)
+    assert store.is_forgotten(old)
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
 def test_a_summary_omitting_the_year_does_not_restore_the_fact(store, sensitive):
     old = "User owns blue kayak purchased in 2021"
     shorter = "User owns blue kayak purchased"

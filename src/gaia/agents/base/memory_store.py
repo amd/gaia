@@ -534,18 +534,34 @@ def _same_memory(a: set, b: set) -> bool:
     )
 
 
+_NUMBER_WITH_UNIT = re.compile(r"([+-]?[0-9]+)[a-z]+")
+
+
 def _same_forgotten_fact(stems: set, forgotten: set, *, restoring=False) -> bool:
     """A different number can leave nearly all the surrounding words unchanged."""
-    if not _same_memory(stems, forgotten):
+
+    def match_units(words: set, other: set) -> set:
+        # Compare "20mg" with "20 mg" as 20. When both sides attach a unit,
+        # keep it: 3pm in room 3 is different from 3am in room 3.
+        # If a new value appeared, only match against that difference. A
+        # second, unchanged "3" must not make "4 pm in room 3" match either.
+        added = other - words
+        bare = added if any(c.isdigit() for w in added for c in w) else other
+        result = set()
+        for word in words:
+            unit = _NUMBER_WITH_UNIT.fullmatch(word)
+            result.add(unit[1] if unit and unit[1] in bare else word)
+        return result
+
+    old = match_units(forgotten, stems)
+    new = match_units(stems, forgotten)
+    if not _same_memory(new, old):
         return False
-    # A summary may omit the number. Only an explicit restatement with the
-    # original number may clear the marker. A replacement number is a new fact.
-    missing = any(c.isdigit() for word in forgotten - stems for c in word)
+    # A summary may omit a number, but that must never clear the marker.
+    missing = any(c.isdigit() for word in old - new for c in word)
     if not missing:
         return True
-    return not restoring and not any(
-        c.isdigit() for word in stems - forgotten for c in word
-    )
+    return not restoring and not any(c.isdigit() for word in new - old for c in word)
 
 
 def _mentions(text: set, memory: set) -> bool:
