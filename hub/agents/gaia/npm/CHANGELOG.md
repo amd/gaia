@@ -61,6 +61,8 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   before every message. It now asks that only before a chat's first reply.
 - **A long paste no longer delays the first reply twice.** That question about stages
   read the whole message. It now gets the first and last 1,500 characters, in every mode.
+- **Ctrl+C while `gaia serve` is starting stops the agent too.** On Linux and macOS
+  the agent kept running and held its port, so the next `gaia serve` failed.
 - **`gaia serve` reports an agent that stopped on its own.** It ended silently with
   exit code 0, so a supervisor set to restart on failure never did. It now prints the
   agent's exit code or signal and exits 1.

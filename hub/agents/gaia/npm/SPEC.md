@@ -535,7 +535,11 @@ leave the listener alive on port `8141`. Teardown targets the process tree.
 
 `autoCleanup` (default `true`) also reaps on `exit`, `SIGINT`, `SIGTERM`,
 `SIGHUP`, `uncaughtException`, and `unhandledRejection`. A `SIGKILL` of the parent
-is the one case no in-process handler can catch.
+is the one case no in-process handler can catch. A host with its own handler for a
+signal keeps ownership of it, and the sidecar is left running for that handler.
+
+`gaia serve` uses both: Ctrl+C before it is ready kills the sidecar at once and
+ends `serve` by that signal; once ready, it shuts the sidecar down gracefully.
 
 `startSidecar()` shuts the sidecar down before rethrowing on any failure, so a
 failed start never leaks a process.
