@@ -13,6 +13,7 @@
 #include <iterator>
 #include <memory>
 #include <random>
+#include <map>
 #include <set>
 #include <regex>
 #include <sstream>
@@ -1544,7 +1545,7 @@ public:
             if (!s.isNull(3)) fact.origin = s.columnText(3);
             if (s.columnInt(1) && fact.stems.size() >= 2 &&
                 std::any_of(fact.stems.begin(), fact.stems.end(), [](const std::string& word) {
-                    return !word.empty() && word.front() == '\'';
+                    return !word.empty() && (word.front() == '\'' || word.back() == '\'');
                 })) {
                 fact.keptQuotes = true;
             }
@@ -1582,11 +1583,12 @@ private:
     using Stems = std::set<std::string>;
     // Chats can finish out of order. Break ties in request time with the insertion id.
     using Position = std::pair<std::int64_t, std::int64_t>;
+    using PrivateValue = std::pair<std::string, std::string>;  // literal value and any partial subject
     struct Fact {
         Stems stems;
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
         bool keptQuotes = false;
-        std::unordered_map<std::string, Position> values;  // first explicit re-teaching of each private value
+        std::map<PrivateValue, Position> values;  // first explicit re-teaching of each private value
         bool plain = false;              // nothing but common words
         std::optional<std::int64_t> at;  // when it was forgotten
         std::string origin;             // empty for older entries and deletions outside a chat
@@ -1597,6 +1599,8 @@ private:
         std::vector<Stems> sentences;
         Stems all;
         Stems question;  // only the final question in an assistant turn
+        Stems askedAbout;  // explicit subject of a question about the user
+        bool userQuestion = false;
     };
     using Text = std::shared_ptr<const TurnText>;
 
@@ -1702,16 +1706,33 @@ private:
     // A private record only kept the stems: "'blue sky'" gives "'blu"
     // and "sky'". Restore the punctuation for comparison, without changing
     // what is stored. Include the original accent folding, as for "Zoë".
-    static Stems privateWords(const std::string& value) {
+    static Stems privateWords(const Fact& fact, const std::string& value) {
         const auto text = "'" + value + "'";
         auto out = contentStems(text);
-        for (const auto& stem : scriptStems(text)) out.insert(withoutAccents(stem));
+        // Older entries kept just the ASCII fragments of a quoted name.
+        // Newer entries may include the letters with accents as well.
+        for (const auto& stem : scriptStems(text)) {
+            const auto word = withoutAccents(stem);
+            if (fact.stems.count(word)) out.insert(word);
+        }
         return out;
+    }
+
+    // A private entry stores an unordered set of word stems. If one
+    // qualifier is missing, keep the stated subject with the value. This
+    // lets "my marker is blue sky" restore the same statement without
+    // also restoring "my locker marker is blue sky" or "blue summer sky".
+    static bool abbreviatedPrivate(const Fact& fact, const Stems& subject, const Stems& value) {
+        if (subject.size() != 1 || !fact.core.count(*subject.begin()) || value.size() < 2 ||
+            !most(joined(subject, value).size(), fact)) return false;
+        return std::all_of(fact.stems.begin(), fact.stems.end(), [&](const auto& part) {
+            return part.empty() || part.back() != '\'' || value.count(part);
+        });
     }
 
     // Recover a value only when its words occur together. A blue marker
     // used to draw a sky does not tell us the marker is "blue sky".
-    std::set<std::string> privateValues(const Fact& fact, const ConversationTurn& turn, const std::string& line) {
+    std::set<PrivateValue> privateValues(const Fact& fact, const ConversationTurn& turn, const std::string& line) {
         static const std::string breaks = " \t\r\n,.!?;:='\"*`";
         static const std::regex relation = detail::longTextRegex(
             R"(\b(?:is|was|are|were|called|named)\b|[:=])", std::regex::icase);
@@ -1724,67 +1745,121 @@ private:
         const auto covers = [](const Stems& all, const Stems& part) {
             return std::includes(all.begin(), all.end(), part.begin(), part.end());
         };
-        std::set<std::string> matches;
+        // An abbreviated subject must introduce this value, not an earlier
+        // clause: "the marker is red and the background is blue sky".
+        static const std::regex stated = detail::longTextRegex(
+            R"(\b([\w-]+)\s*(?:\b(?:is|was|are|were|called|named)\b|[:=])[\s'"*`]*$)", std::regex::icase);
+        std::set<PrivateValue> matches;
         for (size_t start = next(0); start < low.size(); start = next(end(start))) {
-            // Only try spans starting with the word that kept its opening quote.
+            // An accented name can leave only its end and a closing quote.
             const bool begins = std::any_of(fact.stems.begin(), fact.stems.end(), [&](const std::string& word) {
-                if (word.size() < 2 || word.front() != '\'') return false;
+                if (word.size() < 2) return false;
+                if (word.front() != '\'') {
+                    if (word.back() != '\'') return false;
+                    const auto stop = end(start);
+                    const auto n = word.size() - 1;
+                    return n < stop - start && !low.compare(stop - n, n, word, 0, n);
+                }
                 const size_t n = word.size() - (word.back() == '\'' ? 2 : 1);
                 return !low.compare(start, n, word, 1, n);
             });
             if (!begins) continue;
             size_t at = start;
-            std::string match;
+            std::optional<PrivateValue> match;
             for (size_t left = fact.stems.size() + 1; left && at < low.size(); --left) {
                 const size_t stop = end(at);
                 const auto raw = low.substr(start, stop - start);
                 at = next(stop);
-                const auto value = privateWords(raw);
+                const auto value = privateWords(fact, raw);
                 if (value.empty() || !covers(fact.stems, value)) continue;
                 Stems subject = common;
                 const auto plain = comparedStems(raw);
                 for (const auto& word : plain) subject.erase(word);
                 for (const auto& word : value) subject.erase(word);
                 const auto parts = joined(joined(plain, value), subject);
+                bool fromQuestion = false;
                 if (subject.empty()) {
                     // "It is blue sky" needs the subject from the same chat.
-                    if (!onlyValue(parts, words)) continue;
+                    static const Stems assent = contentStems("sure certainly");
+                    if (!onlyValue(joined(parts, assent), words)) continue;
                     const auto before = neighbour(turn, false);
                     if (!before || before->sentences.empty()) continue;
                     subject = shared(fact, before->sentences.back());
+                    fromQuestion = before->userQuestion;
                 } else if (!linked && !onlyValue(parts, words)) {
                     continue;
                 }
-                if (!subject.empty() && covers(joined(subject, value), fact.core)) match = raw;
+                if (subject.empty()) continue;
+                const auto together = joined(subject, value);
+                // "Your marker is blue sky" can omit "locker". Keep the
+                // complete quoted value and use the usual three-quarter
+                // threshold only for a reply with an explicit subject.
+                if (covers(together, fact.core)) {
+                    match = PrivateValue{raw, ""};
+                } else if (turn.role == "assistant" && abbreviatedPrivate(fact, subject, value)) {
+                    std::smatch m;
+                    if (fromQuestion || (std::regex_search(low.cbegin(), low.cbegin() + start, m, stated) &&
+                                         subject == comparedStems(m.str(1)))) {
+                        match = PrivateValue{raw, *subject.begin()};
+                    }
+                }
             }
-            if (!match.empty()) matches.insert(std::move(match));
+            if (match) matches.insert(std::move(*match));
         }
         return matches;
     }
 
-    // A direct statement by the user can restore that exact value. Never
-    // authorize "blue sky" just because "blush sky" has the same stems.
-    static void rememberValue(Fact& fact, const std::string& line, Position when) {
+    // A direct statement restores only its exact value. "Blush sky" and
+    // "blue sky" can have the same saved stems. Keep their wording apart.
+    void rememberValue(Fact& fact, const ConversationTurn& turn, const std::string& line, Position when) {
         static const std::regex assignment = detail::longTextRegex(
             R"((?:^|[,;:])\s*(?:(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
             R"((?:remember|store|save|memori[sz]e)(?:\s+privately)?(?:\s+that)?\s+)?)"
             R"((?:my|our)\s+([^,;:!?=]+?)\s+(?:is|are)\s+(?:(?:named|called)\s+)?(.+)$)",
             std::regex::icase);
+        static const std::regex setValue = detail::longTextRegex(
+            R"(^\s*(?:please\s+)?set\s+(?:my|our)\s+([^,;:!?=]+?)\s+to\s+(.+)$)", std::regex::icase);
+        static const std::regex suffix = detail::longTextRegex(
+            R"((?:\s+now|,?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this))[.!?]*\s*$)",
+            std::regex::icase);
+        if (negatedText(line)) return;
         std::smatch m;
-        if (negatedText(line) || !std::regex_search(line, m, assignment)) return;
-        const auto subject = comparedStems(m.str(1));
-        if (subject.empty() || shared(fact, subject) != subject) return;
-        const auto literal = detail::lowerAscii(m.str(2));
-        const auto start = literal.find_first_not_of(" \t\r\n'\"*`");
-        if (start == std::string::npos) return;
-        const auto end = literal.find_last_not_of(" \t\r\n'\"*`.!?");
-        if (end == std::string::npos || end < start) return;
-        const auto value = literal.substr(start, end - start + 1);
-        const auto both = joined(subject, privateWords(value));
-        if (shared(fact, both) != both ||
-            !std::includes(both.begin(), both.end(), fact.core.begin(), fact.core.end())) return;
-        const auto [it, added] = fact.values.emplace(value, when);
-        if (!added && when < it->second) it->second = when;
+        const bool stated = std::regex_search(line, m, assignment) || std::regex_search(line, m, setValue);
+        const auto literal = detail::lowerAscii(stated ? m.str(2) : line);
+        const auto subject = stated ? comparedStems(m.str(1)) : Stems{};
+        if (stated && (subject.empty() || shared(fact, subject) != subject)) return;
+        const auto accept = [&](const std::string& raw) {
+            static const std::string trim = " \t\r\n'\"*`";
+            const auto start = raw.find_first_not_of(trim);
+            const auto end = raw.find_last_not_of(trim + ".!?");
+            if (start == std::string::npos || end == std::string::npos || end < start) return false;
+            const auto value = raw.substr(start, end - start + 1);
+            const auto words = privateWords(fact, value);
+            if (words.empty() || shared(fact, words) != words) return false;
+            PrivateValue key{value, ""};
+            if (stated) {
+                const auto both = joined(subject, words);
+                if (!std::includes(both.begin(), both.end(), fact.core.begin(), fact.core.end())) {
+                    if (!abbreviatedPrivate(fact, subject, words)) return false;
+                    key.second = *subject.begin();
+                }
+            } else {
+                // "Blue sky" is a new answer only when the preceding
+                // assistant question in this chat supplied the subject.
+                const auto before = neighbour(turn, false);
+                if (!before || before->askedAbout.empty() || shared(fact, before->askedAbout) != before->askedAbout) {
+                    return false;
+                }
+                TurnText answer;
+                answer.all = words;
+                auto given = words;
+                if (!answered(fact, turn, answer, given)) return false;
+            }
+            const auto [it, added] = fact.values.emplace(std::move(key), when);
+            if (!added && when < it->second) it->second = when;
+            return true;
+        };
+        if (!accept(literal) && stated && std::regex_search(literal, m, suffix)) accept(m.prefix().str());
     }
 
     // A reply can state both a new value and the old one. All matches
@@ -1799,8 +1874,11 @@ private:
             const Position here{*said, turn.id};
             if (!fact.told) toldAgain(fact, here);
             for (const auto& value : values) {
-                const auto found = fact.values.find(value);
-                if (found == fact.values.end() || here < found->second) return true;
+                const auto taught = [&](const PrivateValue& key) {
+                    const auto found = fact.values.find(key);
+                    return found != fact.values.end() && found->second <= here;
+                };
+                if (!taught(value) && (value.second.empty() || !taught({value.first, ""}))) return true;
             }
             matched = true;
         }
@@ -1877,10 +1955,24 @@ private:
                 const auto said = instantOf(s.columnText(5));
                 if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
                 TurnText text;
-                for (const auto& sentence : sentences(turn.content)) {
+                const auto parts = sentences(turn.content);
+                for (size_t i = 0; i < parts.size(); ++i) {
+                    const auto& sentence = parts[i];
                     if (asks(sentence)) continue;
+                    if (fact.keptQuotes) {
+                        // A short answer followed by "Forget it." is not a new statement.
+                        size_t next = i + 1;
+                        while (next < parts.size() && detail::trimAllSpace(parts[next]).empty()) ++next;
+                        if (next < parts.size() && MemoryStore::asksToForget(parts[next])) {
+                            static const std::regex withdraw = detail::longTextRegex(
+                                R"(^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:forget|delete|erase|remove)\s+)"
+                                R"((?:it|that|this|everything)\b)", std::regex::icase);
+                            if (std::regex_search(parts[next], withdraw) ||
+                                !shared(fact, comparedStems(parts[next])).empty()) continue;
+                        }
+                        rememberValue(fact, turn, sentence, {*said, turn.id});
+                    }
                     add(text, sentence);
-                    if (fact.keptQuotes) rememberValue(fact, sentence, {*said, turn.id});
                 }
                 Stems given = shared(fact, text.all);
                 if (given.empty()) continue;
@@ -1900,7 +1992,13 @@ private:
         if (!allAscii(content)) return true;
         const std::string low = detail::lowerAscii(content);
         return std::any_of(fact.stems.begin(), fact.stems.end(),
-                           [&](const std::string& w) { return low.find(w) != std::string::npos; });
+                           [&](const std::string& w) {
+                               if (low.find(w) != std::string::npos) return true;
+                               // The user can answer without the quotes saved in the private stems.
+                               if (!fact.keptQuotes || w.size() < 2 || w.front() != '\'') return false;
+                               const size_t n = w.size() - (w.back() == '\'' ? 2 : 1);
+                               return n && low.find(w.substr(1, n)) != std::string::npos;
+                           });
     }
 
     static bool questionMark(const std::string& text) {
@@ -1930,8 +2028,14 @@ private:
         auto text = std::make_shared<TurnText>();
         const auto parts = sentences(detail::trimAllSpace(turn.content));
         for (const auto& sentence : parts) add(*text, sentence);
+        text->userQuestion = turn.role == "user" && !parts.empty() && questionMark(parts.back());
         if (turn.role == "assistant" && !parts.empty() && questionMark(parts.back())) {
             text->question = comparedStems(parts.back());
+            static const std::regex personal = detail::longTextRegex(
+                R"(^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?tell\s+me\s+)?(?:what|which))"
+                R"((?:(?:'|’)s|\s+(?:is|was|are|were))\s+(?:your|our)\s+([^?]+)\?\s*$)", std::regex::icase);
+            std::smatch m;
+            if (std::regex_search(parts.back(), m, personal)) text->askedAbout = comparedStems(m.str(1));
         }
         if (texts_.size() >= 512) texts_.clear();
         texts_[turn.id] = text;

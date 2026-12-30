@@ -2659,6 +2659,143 @@ TEST(ForgottenTurns, ARequestToRememberCanRestoreAnUnquotedPrivateAnswer) {
     }
 }
 
+TEST(ForgottenTurns, PrivateValuesCanBeStatedWithATrailingRequestOrSetDirectly) {
+    for (const std::string request : {"My marker is 'blue sky', please remember it.",
+                                      "My marker is 'blue sky' now.", "Set my marker to 'blue sky'.",
+                                      "Please set my marker to blue sky."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Before, your marker was blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("new", "assistant", "Now your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Before,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortAnswerRestoresOnlyThePrivateValueAskedForInTheSameChat) {
+    for (const std::string answer : {"'blue sky'", "blue sky"}) {
+        SCOPED_TRACE(answer);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "assistant", "What is your marker?");
+        c.after("wrong", "assistant", "What is your city?");
+        c.after("wrong", "user", answer);
+        c.after("wrong", "assistant", "Guess: your marker is blue sky.");
+        c.after("other", "assistant", "What is your friend's marker?");
+        c.after("other", "user", answer);
+        c.after("other", "assistant", "Their guess: your marker is blue sky.");
+        c.after("third", "assistant", "What is their marker?");
+        c.after("third", "user", answer);
+        c.after("third", "assistant", "Another guess: your marker is blue sky.");
+        c.after("new", "user", answer);
+        c.after("new", "assistant", "Noted: your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Guess:")) << found;
+            EXPECT_FALSE(has(found, "Their guess:")) << found;
+            EXPECT_FALSE(has(found, "Another guess:")) << found;
+            EXPECT_TRUE(has(found, "Noted:")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ShortPrivateRepliesCanAcknowledgeTheQuestionOrOmitAModifier) {
+    ForgetCase c;
+    c.before("short", "user", "What's my locker marker?");
+    c.before("short", "assistant", "Sure, it's blue sky.");
+    c.before("less", "assistant", "Your marker is blue sky.");
+    c.before("brief", "user", "What's my marker?");
+    c.before("brief", "assistant", "Certainly, it's blue sky.");
+    c.before("weather", "user", "What's the weather?");
+    c.before("weather", "assistant", "It is blue sky.");
+    c.before("drawing", "assistant", "The marker is red, and the background is blue sky.");
+    c.before("other", "assistant", "Your locker marker is blue paint.");
+    c.before("different", "assistant", "The weather is blue sky.");
+    c.forget("My locker marker is 'blue sky'", true);
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "Sure,")) << found;
+        EXPECT_FALSE(has(found, "Certainly,")) << found;
+        EXPECT_TRUE(has(found, "It is blue sky.")) << found;
+        EXPECT_TRUE(has(found, "The marker is red")) << found;
+        EXPECT_FALSE(has(found, "Your marker")) << found;
+        EXPECT_TRUE(has(found, "blue paint")) << found;
+        EXPECT_TRUE(has(found, "weather")) << found;
+    }
+}
+
+TEST(ForgottenTurns, ARequestNotToSetThePrivateValueKeepsItHidden) {
+    for (const std::string request : {"Do not set my marker to 'blue sky'.", "Set their marker to 'blue sky'.",
+                                      "My marker is 'blue sky', forget it.", "My marker is blue sky thinking."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("new", "assistant", "Again, your marker is blue sky.");
+        EXPECT_FALSE(has(c.find("blue"), "Again,"));
+        EXPECT_FALSE(has(c.all(), "Again,"));
+    }
+}
+
+TEST(ForgottenTurns, AShorterNewValueIsNotAnAbbreviatedReply) {
+    ForgetCase c;
+    c.forget("My marker is 'blue summer sky'", true);
+    c.after("new", "user", "My marker is blue sky.");
+    c.after("new", "assistant", "Your marker is blue sky.");
+    c.after("new", "assistant", "Earlier, your marker was blue summer sky.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_TRUE(has(found, "My marker is blue sky.")) << found;
+        EXPECT_TRUE(has(found, "Your marker is blue sky.")) << found;
+        EXPECT_FALSE(has(found, "Earlier,")) << found;
+    }
+}
+
+TEST(ForgottenTurns, AHintOrAWithdrawnReplyDoesNotRestoreThePrivateValue) {
+    for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+             {"What is the hint for your locker code?", "Blue sky."},
+             {"What is your locker code?", "Blue sky. Forget it."},
+             {"What is your locker code?", "Blue sky.\nForget it."},
+             {"What is your locker code?", "Blue sky. Forget my locker code."},
+             {"What is your locker code?", "Set my locker code to 'blue sky'. Forget it."},
+             {"What is your locker code?", "My locker code is blue sky. Please forget it."},
+             {"What is your locker code?", "My locker code is blue sky. Delete it."}}) {
+        SCOPED_TRACE(pair.first + " " + pair.second);
+        ForgetCase c;
+        c.forget("My locker code is 'blue sky'", true);
+        c.after("new", "assistant", pair.first);
+        c.after("new", "user", pair.second);
+        c.after("new", "assistant", "Your locker code is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your locker code is")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, EarlierPrivateNamesCanKeepJustOneEndOfTheQuotedName) {
+    for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+             {"Zoë", "'zo dog"}, {"Léna", "dog na'"}, {"Zoë", "'zo dog zoë"}, {"Léna", "dog léna na'"}}) {
+        SCOPED_TRACE(pair.second);
+        ForgetCase c;
+        c.before("dog", "assistant", "Your dog is " + pair.first + ".");
+        c.before("cat", "assistant", "Your cat is " + pair.first + ".");
+        c.before("short", "user", "What is my dog called?");
+        c.before("short", "assistant", pair.first + ".");
+        Database db(c.db);
+        db.prepare("INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
+                   "VALUES (?, 'fact', 1, '2999-01-01T00:00:00+00:00')")
+            .bindText(1, pair.second)
+            .execute();
+        for (const auto& found : {c.find(pair.first), c.all()}) {
+            EXPECT_FALSE(has(found, "Your dog")) << found;
+            EXPECT_FALSE(has("\n" + found, "\n" + pair.first + ".")) << found;
+            EXPECT_TRUE(has(found, "Your cat")) << found;
+        }
+    }
+}
+
 TEST(ForgottenTurns, RewordingsAndShortAnswersAreLeftOut) {
     ForgetCase c;
     c.before("a", "user", "So the code word (for that locker) = VIOLET OTTER 92, ok?");
