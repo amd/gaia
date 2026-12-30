@@ -124,6 +124,31 @@ def test_larger_only_matches_the_code():
         assert expected == "All" or names <= withheld, f"split {feature}"
 
 
+def test_starting_settings_match_the_code():
+    words = {
+        "memory": "Memory",
+        "document_search": "documents",
+        "image_reading": "reading images",
+        "skills": "skills",
+        "media": "ictures and sound",
+        "helpers": "helpers",
+        "web": "web",
+    }
+    modes = json.loads(
+        (REPO_ROOT / "src" / "gaia" / "harness_modes.json").read_text(encoding="utf-8")
+    )
+    table = _section(FEATURES, "## What is on to start with", "- With skills off")
+    rows = {row[0].strip("*").lower(): row for row in _rows(table)}
+    auto = modes["auto"]
+    assert f"{auto['light_max_ram_gb']} GB or less" in rows["light"][1]
+    assert f"up to {auto['light_models_max_ram_gb']} GB" in rows["light"][1]
+    assert f"Up to {auto['balanced_max_ram_gb']} GB" in rows["balanced"][1]
+    assert f"More than {auto['balanced_max_ram_gb']} GB" in rows["full"][1]
+    for mode, row in rows.items():
+        for part, word in words.items():
+            assert (word in row[2]) != modes["modes"][mode][part], (mode, part)
+
+
 def test_no_app_column_asks_for_a_flag():
     # The desktop and terminal apps start gaiacpp themselves and pass none of these.
     table = _section(FEATURES, "## Every feature", "## Which models get what")

@@ -9,7 +9,7 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 - **Desktop** is the GAIA desktop app, **Terminal** is the [terminal app](/guides/tui), and **`-p`** is a [headless run](/cpp/gaia-agent#headless-runs) that answers once and exits.
 - Flags such as `--screenshots` also work when you run `gaiacpp` in a terminal yourself. The two apps don't pass them.
 - **Larger only** means the feature is held back from [smaller models](#which-models-get-what).
-- The table assumes a GAIA install with every feature on. The desktop app's **Light** and **Balanced** settings [switch some off](/guides/features) to save memory.
+- The table assumes a GAIA install with every feature on. PCs with up to 32 GB of memory [start with some switched off](#what-is-on-to-start-with).
 
 ## Every feature
 
@@ -23,7 +23,7 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 | Code index | Finds code by meaning. Smaller models search by name and text instead | Yes | Yes | Yes | Larger only |
 | List developer tools | Lists the shell, languages and libraries on the PC | Yes | Yes | Yes | Larger only |
 | Set up command-line tools | Checks whether a program such as `gh` is installed and signed in, and helps set it up | Yes | Yes | Check only | All |
-| Undo | Puts files back as they were before a turn, or before the whole chat | Yes | No | No | All |
+| Undo | Puts back files GAIA edited itself, for one turn or the whole chat. Changes made by a command may stay | Yes | No | No | All |
 | Bookmarks | Keeps a list of files and folders to come back to | Yes | Yes | No | All |
 | **Documents and data** | | | | | |
 | Ask about documents | Indexes PDF, Office and text files and answers from them | Yes | Yes | Yes | All |
@@ -87,6 +87,19 @@ Smaller models get mixed up when they see too many tools, so gaiacpp holds back 
 - **Helpers on a smaller model:** set `GAIA_MAX_HELPERS` to a number above 0 before starting GAIA, or pass `--max-helpers` to `gaiacpp`.
 - **Everything on a smaller model:** pass `--feature-tier full` to `gaiacpp`. In the desktop app, use [**Tools for small models**](/guides/agent-ui/settings) with developer mode on. Expect more mistakes.
 - Smaller models can use the other features in the table, but make more mistakes on long or many-step jobs. Mail, calendar and data tables work best with a larger one.
+
+## What is on to start with
+
+In the desktop and terminal apps, GAIA picks one of three settings from the PC's memory. You can [change it](/guides/features).
+
+| Setting | Picked for | Switched off |
+|---|---|---|
+| **Light** | 16 GB or less, or up to 32 GB with Qwen3.5 2B | Memory, documents, reading images, skills, pictures and sound, helpers |
+| **Balanced** | Up to 32 GB | Pictures and sound, helpers |
+| **Full** | More than 32 GB | Nothing |
+
+- With skills off, GAIA can't send mail, manage a calendar or use the Office file skills.
+- With a cloud model, GAIA never picks less than **Balanced**.
 
 ## What some features need
 
