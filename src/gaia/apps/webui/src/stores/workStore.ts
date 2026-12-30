@@ -115,7 +115,11 @@ export const useWorkStore = create<WorkState>((set, get) => {
     return {
         desk: null, problem: null, unavailable: false, sessionsReady: false, library: 'ready', loading: false, saving: false, request: null,
         open: (request = {}) => set({ request }),
-        close: () => set({ request: null }),
+        close: () => {
+            set({ request: null });
+            // No form is left to protect, so take the other window's copy.
+            if (get().problem === 'conflict') void get().load();
+        },
         held: false, jump: null, draftProject: null, drafting: false,
         reveal: (jump) => set({ jump }),
         load: () => {

@@ -27,6 +27,7 @@ import { NotificationPopover } from './components/NotificationPopover';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
+import { UnsavedNotice } from './workspace/UnsavedNotice';
 import { leaveWork, useWorkStore } from './stores/workStore';
 import { collectNewChat, takeDraftProject } from './workspace/projectLink';
 import { useWorkAccess } from './workspace/useWork';
@@ -1444,6 +1445,7 @@ function App() {
                         </button>
                     </div>
                 )}
+                <UnsavedNotice />
                 {storageFull && <div className="app-notice" role="alert">{t('newChat.unsavedStorage')}</div>}
                 {browserDraft && waitingForPage && browserDraft !== currentSessionId && !createError && (
                     <div className="app-notice page-return" role="status">

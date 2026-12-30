@@ -178,6 +178,8 @@ const messages: Messages = {
     'work.task.hiddenNotSaved': 'Uma tarefa de um projeto privado não foi salva. Abra o projeto para ver qual.',
     'work.task.notSaved': '“{title}” não foi atualizada. Tente de novo.',
     'work.task.gone': '“{title}” não foi atualizada. Ela foi excluída em outra janela.',
+    'work.task.unsavedAway': 'Uma tarefa em Meu trabalho não foi salva.',
+    'work.task.showUnsaved': 'Mostrar',
     'work.task.projectGone': 'Uma tarefa não foi salva porque o projeto dela foi excluído.',
     'work.task.saving': 'Salvando: {title}',
     'work.task.dueTomorrow': 'Prazo amanhã',

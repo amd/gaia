@@ -107,6 +107,12 @@ export function workSources(sessions: Session[], documents: Document[], schedule
         projects: new Map(projects.map((p) => [p.id, p])) };
 }
 
+/** Something only a private chat holds. It can still be let go of, but its name, folder and note stay hidden. */
+export function secret(source: Source, index: Sources): boolean {
+    return index.restricted.has(sourceKey(source)) || (source.kind === 'document' && !!index.unchecked
+        && (index.docs.get(source.id)?.sessions_using ?? 0) > 0);
+}
+
 /** A complete session list includes private and automated sessions. Keep
  * those links out of every search, even when the match is a project note.
  * A deleted source still leaves the user's project name searchable. */

@@ -178,6 +178,8 @@ const messages: Messages = {
     'work.task.hiddenNotSaved': 'Eine Aufgabe in einem privaten Projekt wurde nicht gespeichert. Öffne das Projekt, um sie zu sehen.',
     'work.task.notSaved': '„{title}“ wurde nicht geändert. Versuch es noch einmal.',
     'work.task.gone': '„{title}“ wurde nicht geändert. Die Aufgabe wurde in einem anderen Fenster gelöscht.',
+    'work.task.unsavedAway': 'Eine Aufgabe in „Meine Arbeit“ wurde nicht gespeichert.',
+    'work.task.showUnsaved': 'Anzeigen',
     'work.task.projectGone': 'Eine Aufgabe wurde nicht gespeichert, weil ihr Projekt gelöscht wurde.',
     'work.task.saving': 'Wird gespeichert: {title}',
     'work.task.dueTomorrow': 'Morgen fällig',

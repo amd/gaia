@@ -270,6 +270,59 @@ describe('task list inside My work', () => {
         expect(document.body.textContent).not.toMatch(/Tax\.pdf|Refund/);
     });
 
+    it.each([null, 1000])('opens a private file it follows without naming it (due %s)', async (due) => {
+        const doc = { id: 'tax', filename: 'Tax.pdf', filepath: 'C:/Home/Tax.pdf', indexed_at: '', indexing_status: 'complete', file_size: 1, sessions_using: 1 } as unknown as Document;
+        useChatStore.setState({ documents: [doc], sessions: [{ id: 'p', private: true, document_ids: ['tax'] } as unknown as Session] });
+        setState({ desk: { ...fixture(), watches: [{ kind: 'document', id: 'tax', note: 'Refund', seen: 'x', due, paused: false, shelved: false }] }, request: { tab: 'watching' } });
+        show();
+        click(/A file from a private chat/);
+        expect(screen.getByRole('heading', { name: 'A file from a private chat' })).toBeVisible();
+        expect(document.body.textContent).not.toMatch(/Tax\.pdf|Refund|Home/);
+        click(/^(Done|Stop following|Mark reviewed)$/);
+        await waitFor(() => expect(api).toHaveBeenCalled());
+        expect(document.body.textContent).not.toMatch(/Tax\.pdf|Refund|Home/);
+    });
+
+    it('keeps the note of a followed chat that turned private to itself', () => {
+        useChatStore.setState({ sessions: [{ id: 'p', title: 'Divorce', private: true, document_ids: [] } as unknown as Session] });
+        setState({ desk: { ...fixture(), watches: [{ kind: 'chat', id: 'p', note: 'Call lawyer', seen: '1', due: 1000, paused: false, shelved: false }] }, request: { tab: 'watching' } });
+        show();
+        expect(document.body.textContent).not.toMatch(/Call lawyer|Divorce/);
+        click(/Unavailable|no longer/i);
+        expect(document.body.textContent).not.toMatch(/Call lawyer|Divorce/);
+    });
+
+    it('leaves a paused follow paused when only its note changes, and wakes it for a new date', async () => {
+        const watch = { kind: 'project' as const, id: project.id, note: 'Old', seen: '', due: Date.now() + 9e8, paused: true, shelved: false };
+        setState({ desk: { ...fixture(), watches: [watch] }, request: { watch: { kind: 'project', id: project.id } } });
+        const { unmount } = show();
+        change('Note to myself', 'New');
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0].note).toBe('New'));
+        expect(getState().desk?.watches[0].paused).toBe(true);
+        unmount();
+        setState({ request: { watch: { kind: 'project', id: project.id } } });
+        show();
+        change('Bring back on', localDay(Date.now(), 3));
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0].paused).toBe(false));
+    });
+
+    it.each(['Keep editing', 'Escape'])('puts the cursor back in the form after %s', how => {
+        show();
+        click(/Review the brief/);
+        const field = screen.getByLabelText('Task');
+        field.focus();
+        change('Task', 'Changed');
+        fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+        const keep = screen.getByRole('button', { name: 'Keep editing' });
+        keep.focus();
+        if (how === 'Escape') fireEvent.keyDown(keep, { key: 'Escape' });
+        else fireEvent.click(keep);
+        expect(screen.queryByRole('button', { name: 'Keep editing' })).toBeNull();
+        expect(field).toHaveFocus();
+    });
+
     it('keeps a project on the list when its reminder moves to tomorrow', async () => {
         const watch = { kind: 'project' as const, id: project.id, note: '', seen: '', due: 1000, paused: false, shelved: false };
         setState({ desk: { ...fixture(), watches: [watch] }, request: { watch: { kind: 'project', id: project.id } } });

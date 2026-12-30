@@ -188,3 +188,37 @@ for (const [name, width, height, scheme] of [
         if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/sixty-${name.replace(/ /g, '-')}-end.png` });
     });
 }
+
+test('in a narrow panel the title, search, tabs and page share one edge', async ({ page }) => {
+    const { panel } = await tasks(page);
+    for (const width of [640, 500, 360]) {
+        await page.setViewportSize({ width, height: 640 });
+        const lefts = await panel.evaluate((el) => ['.work-head h1', '.work-search', '.work-tabs button', '.work-page']
+            .map((part) => Math.round(el.querySelector(part)!.getBoundingClientRect().left)));
+        expect(new Set(lefts).size, `${width}px: ${lefts}`).toBe(1);
+    }
+    expect(await panel.locator('.work-tabs').evaluate((el) => el.scrollWidth - el.clientWidth), 'every tab fits a 360px phone').toBeLessThanOrEqual(0);
+    await page.setViewportSize({ width: 300, height: 640 });
+    const last = panel.locator('.work-tabs button').last();
+    await last.focus();
+    const [tab, row] = [(await last.boundingBox())!, (await panel.locator('.work-tabs').boundingBox())!];
+    expect(row.x + row.width - tab.x - tab.width, 'the last tab touches the edge').toBeGreaterThanOrEqual(12);
+});
+
+for (const width of [1280, 360]) {
+    test(`a task refused after My work closed is said out loud (${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        const { panel, line } = await tasks(page, { onSave: async () => { await later(700); return { status: 500 }; } });
+        await page.setViewportSize({ width, height: 720 });
+        await line.fill('Pay the deposit');
+        await line.press('Enter');
+        await panel.getByRole('button', { name: 'Close' }).click();
+        await expect(panel).toHaveCount(0);
+        const notice = page.locator('.app-notice').filter({ hasText: 'wasn’t saved' });
+        await expect(notice).toBeVisible();
+        await expect(notice).not.toContainText('Pay the deposit');
+        if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/unsaved-away-${width}.png` });
+        await notice.getByRole('button').click();
+        await expect(panel.getByRole('alert').filter({ hasText: 'Pay the deposit' })).toBeVisible();
+    });
+}

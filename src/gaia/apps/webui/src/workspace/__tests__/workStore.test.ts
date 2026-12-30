@@ -167,6 +167,15 @@ describe('edits shared by windows', () => {
         expect(getState().desk).toEqual({ ...latest, revision: 3, choices: ['invoice'] });
     });
 
+    it('reads the newer copy once My work is closed, so reminders and saves work again', async () => {
+        setState({ request: { tab: 'projects' } });
+        api.mockRejectedValueOnce(reject(409));
+        expect(await getState().save(add('code'))).toBe(false);
+        api.mockResolvedValueOnce({ ...blank(), projects: [original], revision: 2 });
+        getState().close();
+        await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, request: null, desk: { revision: 2 } }));
+    });
+
     it('puts one task change on top of what another window saved', async () => {
         const latest = { ...blank(), projects: [original], revision: 2 };
         api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce(latest)

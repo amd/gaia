@@ -136,13 +136,20 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
             useQuickLine.setState({ known: desk.projects.filter(p => !p.archived && searchableProject(p, index)).map(p => p.id) });
         }
     }, [desk, ready, index]);
-    const guard = (go: () => void) => {
-        if (saving) return;
-        if (editing) setConfirm({ go });
-        else go();
+    // Where the person was typing when asked about unsaved edits.
+    const place = useRef<HTMLElement | null>(null);
+    const ask = (go: () => void) => {
+        if (!editing) return go();
+        const at = document.activeElement as HTMLElement | null;
+        if (!confirm) place.current = at && body.current?.contains(at) ? at : body.current?.querySelector<HTMLElement>('form :is(input, textarea)') ?? null;
+        setConfirm({ go });
     };
-    const leaving = useRef(guard);
-    leaving.current = (go) => editing ? setConfirm({ go }) : go();
+    useLayoutEffect(() => {
+        if (!confirm && place.current?.isConnected && document.activeElement === document.body) place.current.focus({ preventScroll: true });
+    }, [confirm]);
+    const guard = (go: () => void) => { if (!saving) ask(go); };
+    const leaving = useRef(ask);
+    leaving.current = ask;
     useEffect(() => onLeaveWork(go => leaving.current(go)), []);
     const navigate = useCallback((next: Page, replace = false) => {
         setEditing(false);

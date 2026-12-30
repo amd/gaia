@@ -181,6 +181,8 @@ const messages: Messages = {
     'work.task.hiddenNotSaved': 'لم تُحفظ مهمة في مشروع خاص. افتح المشروع لمعرفة أيها.',
     'work.task.notSaved': 'لم تُحدَّث «{title}». حاول مرة أخرى.',
     'work.task.gone': 'لم تُحدَّث المهمة «{title}». حُذفت في نافذة أخرى.',
+    'work.task.unsavedAway': 'لم تُحفظ مهمة في «أعمالي».',
+    'work.task.showUnsaved': 'عرضها',
     'work.task.projectGone': 'لم تُحفظ إحدى المهام لأن مشروعها حُذف.',
     'work.task.saving': 'جارٍ الحفظ: {title}',
     'work.task.dueTomorrow': 'مستحقة غدًا',

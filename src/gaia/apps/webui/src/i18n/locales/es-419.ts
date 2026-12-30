@@ -178,6 +178,8 @@ const messages: Messages = {
     'work.task.hiddenNotSaved': 'No se guardó una tarea de un proyecto privado. Abre el proyecto para ver cuál.',
     'work.task.notSaved': 'No se actualizó «{title}». Inténtalo de nuevo.',
     'work.task.gone': 'No se actualizó “{title}”. Se eliminó en otra ventana.',
+    'work.task.unsavedAway': 'No se guardó una tarea de Mi trabajo.',
+    'work.task.showUnsaved': 'Mostrar',
     'work.task.projectGone': 'Una tarea no se guardó porque se eliminó su proyecto.',
     'work.task.saving': 'Guardando: {title}',
     'work.task.dueTomorrow': 'Vence mañana',

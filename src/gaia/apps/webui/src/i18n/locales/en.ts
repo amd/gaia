@@ -182,6 +182,8 @@ export const enMessages = {
     'work.task.hiddenNotSaved': 'A task in a private project wasn’t saved. Open the project to see which one.',
     'work.task.notSaved': '“{title}” wasn’t updated. Try it again.',
     'work.task.gone': '“{title}” wasn’t updated. It was deleted in another window.',
+    'work.task.unsavedAway': 'A task in My work wasn’t saved.',
+    'work.task.showUnsaved': 'Show it',
     'work.task.projectGone': 'A task wasn’t saved because its project was deleted.',
     'work.task.saving': 'Saving: {title}',
     'work.task.dueTomorrow': 'Due tomorrow',

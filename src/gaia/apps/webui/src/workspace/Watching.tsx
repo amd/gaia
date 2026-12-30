@@ -14,7 +14,7 @@ import { useDesk } from './deskContext';
 import { offerFile } from './groups';
 import { Blank } from './ProjectStart';
 import { Forward, LinkedRow, Titled, WorkList, matches, when } from './WorkParts';
-import { changedLink, chatTag, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
+import { changedLink, chatTag, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, secret, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
 
 function localDay(time: number): string {
     const d = new Date(time);
@@ -69,6 +69,9 @@ export function activityDetail(source: Source, seen: string, index: Sources, t: 
     return '';
 }
 
+const shownTitle = (source: Source, index: Sources, t: Translate) =>
+    (secret(source, index) ? source.kind === 'document' && t('work.privateFile') : titleOf(source, index)) || t('work.unavailable');
+
 export function Watching() {
     const t = useT();
     const { desk, index, query, navigate, now, schedule, returnFilter } = useDesk();
@@ -108,16 +111,14 @@ export function Watching() {
                     const activity = state !== 'changed' ? '' : updates.length > 1
                         ? t('work.sourceChanges', { count: updates.length })
                         : updates.length ? titleOf(updates[0].link, index) : activityDetail(w, w.seen, index, t);
-                    // The person can still stop following it, but a private chat's file is not named here.
-                    const secret = w.kind === 'document' && (index.restricted.has(sourceKey(w))
-                        || (!!index.unchecked && (index.docs.get(w.id)?.sessions_using ?? 0) > 0));
-                    const title = secret ? t('work.privateFile') : titleOf(w, index);
+                    const hidden = secret(w, index);
+                    const title = shownTitle(w, index, t);
                     return <div className="work-row work-follows" key={sourceKey(w)}>
                         <button type="button" className="work-main" onClick={() => navigate({ view: 'watch', source: w })}>
                             <Eye size={17} />
                             <span className="work-row-text">
-                                <bdi>{title || t('work.unavailable')}</bdi>
-                                <small>{secret ? t(`work.kind.${w.kind}`) : [distinguish(w, index), w.shelved && t('work.away'), w.note, activity, when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
+                                <bdi>{title}</bdi>
+                                <small>{hidden ? t(`work.kind.${w.kind}`) : [distinguish(w, index), w.shelved && t('work.away'), w.note, activity, when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
                             </span>
                             <span className={due(w) ? 'work-changed' : 'work-caption'}>{t(`work.state.${state}`)}</span>
                         </button>
@@ -156,8 +157,10 @@ function FollowUp({ item, receipt, act, edit }: {
 }) {
     const t = useT();
     const { index, desk, navigate, saving, openChat, schedule } = useDesk();
-    const title = titleOf(item, index);
-    const file = item.kind === 'document' && index.docs.get(item.id);
+    const hidden = secret(item, index);
+    const title = hidden ? undefined : titleOf(item, index);
+    const note = hidden ? '' : item.note;
+    const file = !hidden && item.kind === 'document' && index.docs.get(item.id);
     const updated = projectChanges(item, index);
     const old = receipt && desk.revision !== receipt.revision;
     const due = receipt?.due ?? item.due;
@@ -192,11 +195,11 @@ function FollowUp({ item, receipt, act, edit }: {
                         { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}</time>}
                     {!date && !receipt && (updated.length > 1 ? t('work.sourceChanges', { count: updated.length }) : t('work.state.changed'))}
                 </span>
-                <h2 tabIndex={-1} ref={focus}><bdi>{receipt ? doneLabel : title || t('work.unavailable')}</bdi></h2>
-                {receipt && <p><bdi>{title}</bdi></p>}
+                <h2 tabIndex={-1} ref={focus}><bdi>{receipt ? doneLabel : shownTitle(item, index, t)}</bdi></h2>
+                {receipt && <p><bdi>{shownTitle(item, index, t)}</bdi></p>}
                 {detail && <small><bdi>{detail}</bdi></small>}
-                {!receipt && (item.note || !updated.length) && <p dir="auto" className="work-follow-note">{item.note || reason}</p>}
-                {!receipt && item.note && !date && !updated.length && <p className="work-hint">{reason}</p>}
+                {!receipt && (note || !updated.length) && <p dir="auto" className="work-follow-note">{note || reason}</p>}
+                {!receipt && note && !date && !updated.length && <p className="work-hint">{reason}</p>}
             </div>
         </div>
         {!receipt && updated.length > 0 && <fieldset className="work-fields" disabled={saving}>
@@ -237,7 +240,8 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const t = useT();
     const { desk, index, navigate, now, save, saving, dirty, cancel, openChat, schedule } = useDesk();
     const existing = desk.watches.find((w) => sourceKey(w) === sourceKey(source));
-    const title = titleOf(source, index);
+    const hidden = secret(source, index);
+    const title = hidden ? undefined : titleOf(source, index);
     const scheduled = source.kind === 'schedule' ? index.schedules.get(source.id) : undefined;
     const [note, setNote] = useState(existing?.note ?? '');
     const [away, setAway] = useState(shelve || !!existing?.shelved);
@@ -280,7 +284,9 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     };
     const submit = () => {
         if (invalid || saving || stale || !title) return;
-        void finish({ kind: source.kind, id: source.id, seen: baseline ?? '', due, note: note.trim(), paused: false, shelved: away });
+        // A new day or a new way to follow wakes a paused one. New words don't.
+        const paused = !!existing?.paused && !shelve && due === existing.due && away === existing.shelved;
+        void finish({ kind: source.kind, id: source.id, seen: baseline ?? '', due, note: note.trim(), paused, shelved: away });
     };
     const act = async (action: FollowAction | 'undo') => {
         if (saving) return;
@@ -314,15 +320,15 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         edit={() => setFormOpen(true)} act={(action) => void act(action)} />;
     return <section className="work-sheet">
         <span className="work-caption">{t(away ? 'work.shelve' : 'work.watch')}</span>
-        <h2><bdi>{title || t('work.unavailable')}</bdi></h2>
+        <h2><bdi>{shownTitle(source, index, t)}</bdi></h2>
         {source.kind === 'chat' && index.repeatedTitles.has(source.id) &&
             <small><bdi>{distinguish(source, index)}</bdi> · {when(index.chats.get(source.id)?.updated_at ?? null, t, true)}</small>}
-        {source.kind === 'document' && <small><bdi>{visibleName(index.docs.get(source.id)?.filepath ?? '')}</bdi></small>}
+        {source.kind === 'document' && !hidden && <small><bdi>{visibleName(index.docs.get(source.id)?.filepath ?? '')}</bdi></small>}
         {existing && <div className="work-status">
             <span>{t(`work.state.${state!}`)} {when(existing.due, t)}</span>
         </div>}
-        {!title && existing?.note && <p dir="auto" className="work-follow-note">{existing.note}</p>}
-        {change && !edited && !saving && <LinkedRow link={change} watch={false} />}
+        {!title && !hidden && existing?.note && <p dir="auto" className="work-follow-note">{existing.note}</p>}
+        {change && !hidden && !edited && !saving && <LinkedRow link={change} watch={false} />}
         {!edited && !saving && title && <div className="work-actions">
             {source.kind === 'project' && <button className="work-secondary"
                 onClick={() => navigate({ view: 'project', id: source.id })}>{t('work.reason.continueProject')}</button>}

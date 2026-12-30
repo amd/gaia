@@ -51,7 +51,7 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
             let failed = before.library !== 'ready';
             useWorkStore.setState({ library: 'checking' });
             try {
-                if (!before.request && before.problem !== 'conflict') await before.load();
+                if (!before.request) await before.load();
                 if (pending !== request) return;
                 const work = useWorkStore.getState();
                 const chat = useChatStore.getState();
@@ -100,7 +100,7 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
         };
         const work = useWorkStore.getState();
         if (!document.hidden && work.library === 'failed') void resume();
-        else if (!document.hidden && !work.request && work.problem !== 'conflict') void work.load();
+        else if (!document.hidden && !work.request) void work.load();
         window.addEventListener('focus', resume);
         window.addEventListener('gaia:check-work-files', resume);
         return () => {
