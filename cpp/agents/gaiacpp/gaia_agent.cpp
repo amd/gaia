@@ -5286,6 +5286,11 @@ const std::string kCodeKinds =
 const std::string kFileExts =
     "(?:md|mdx|csv|tsv|xlsx|xls|docx|pptx|epub|txt|json|html|py|pdf|png|jpg|svg|yaml|yml|sh|ics|xml|" + kCodeKinds + ")";
 
+// A word boundary can still be inside a filename. "audit.txt" is
+// neither the requested output nor a claimed edit in "audit.txt.bak".
+// Keep the full stop that ends a sentence separate from an extension.
+const std::string kFileEnd = R"(\b(?=\.*(?:$|[\s,;:!?`'"\])}*>])))";
+
 // Node.js, Vue.js: a library with a file's ending, not a file the answer says it made.
 bool isLibraryName(const std::string& name) {
     static const std::set<std::string> libraries = {"node.js",  "next.js",  "nuxt.js",  "vue.js",   "react.js",
@@ -5512,7 +5517,7 @@ ExtractedPath findNextClaimedPath(const std::string& prose, size_t from) {
     // 2. Bare/unquoted filename or path token.
     static const std::regex bare(
         R"(([A-Za-z]:[\\/][^\s`'"*<>|]+?|(?:[A-Za-z0-9_~./\\$&-][A-Za-z0-9_~./\\$&+@#%()-]*)?[A-Za-z0-9_~)&-])\.)" +
-            kFileExts + R"(\b)",
+            kFileExts + kFileEnd,
         std::regex::icase);
     for (auto it = std::sregex_iterator(window.begin(), window.end(), bare); it != std::sregex_iterator(); ++it) {
         const size_t start = static_cast<size_t>(it->position(0));
@@ -6595,7 +6600,7 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
     if (std::regex_search(request, advice, std::regex_constants::match_continuous)) return out;
     static const std::string name =
         R"([`'"]?((?:[\w.~-]+[\\/])*[\w~-][\w.~-]*\.(?:md|mdx|txt|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx|docx|pptx|pdf|epub)"
-        R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log))\b)";
+        R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log)))" + kFileEnd;
     // "write the summary to notes.md", "save it as out.csv": the file after to/into/as.
     static const std::string destination =
         R"(\b(?:write|save|put|export|output|store|dump|record)\b[^?!\n]{0,100}?\b(?:to|into|as|in)\s+)";

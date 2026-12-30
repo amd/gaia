@@ -372,6 +372,13 @@ TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     EXPECT_EQ(f[1], "out/summary.csv");
     EXPECT_EQ(f[2], "C:\\Users\\Me\\deck.pptx");
     EXPECT_TRUE(GaiaAgent::claimedFiles("The report covers 2025.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt.bak.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt-old.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt(1).").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt&copy.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt$old.").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved audit.txt. Next task."), std::vector<std::string>{"audit.txt"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved audit.txt.csv."), std::vector<std::string>{"audit.txt.csv"});
     EXPECT_EQ(GaiaAgent::claimedFiles("The `totals.csv` file has been created."), std::vector<std::string>{"totals.csv"});
     EXPECT_TRUE(GaiaAgent::claimedFiles("The `totals.csv` file has not been created.").empty());
     EXPECT_TRUE(GaiaAgent::claimedFiles("The `totals.csv` file was created by Alex.").empty());
@@ -3008,7 +3015,8 @@ TEST(GaiaAgentTest, RechecksAnUnresolvedPythonImportAfterAnUnrelatedPassingTest)
 
 TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) {
     for (const std::string mode : {"append", "edit", "elsewhere", "retry", "unchanged", "incidental",
-                                   "second", "later", "other-directory", "source", "log", "different-extension"}) {
+                                   "second", "later", "other-directory", "source", "log", "different-extension",
+                                   "first-extension", "backup-dash", "first-slash", "copy-number"}) {
         SCOPED_TRACE(mode);
         Workdir w;
         CwdGuard cwd(w.path);
@@ -3033,7 +3041,9 @@ TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) 
             mock.pushResponse(toolCallResponse("file_write", {{"path", mode == "retry" ? "./audit.txt" : "other.txt"},
                                                              {"append", true}, {"content", "!"}}, "next"));
         }
-        const bool incidental = mode == "incidental" || mode == "other-directory" || mode == "different-extension";
+        const bool incidental = mode == "incidental" || mode == "other-directory" || mode == "different-extension" ||
+                                mode == "first-extension" || mode == "backup-dash" || mode == "first-slash" ||
+                                mode == "copy-number";
         mock.pushResponse(answer(incidental ? "The task is complete." : "Appended text to " + name + "."));
         GaiaAgent agent(cfgFor(mock), optionsFor(w));
         agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
@@ -3044,6 +3054,10 @@ TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) 
             mode == "source" ? "Read notes.txt. Append the contents of notes.txt to audit.txt." :
             mode == "log" ? "Read notes.txt. Append text to audit.log." :
             mode == "different-extension" ? "Read notes.txt. Append text to audit.txt.bak." :
+            mode == "first-extension" ? "Append text to audit.txt.bak." :
+            mode == "backup-dash" ? "Append text to audit.txt-old." :
+            mode == "first-slash" ? "Append text to audit.txt/other.log." :
+            mode == "copy-number" ? "Append text to audit.txt(1)." :
             incidental ? "What is two plus two?" : "Append text to audit.txt.");
         const bool unresolved = !incidental && mode != "retry";
         EXPECT_EQ(result.value("status", ""), unresolved ? "incomplete" : "success") << result;
@@ -11208,6 +11222,9 @@ TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     EXPECT_EQ(GaiaAgent::requestedOutputs("create fib.py that prints the 20th Fibonacci number and run it"),
               V{"fib.py"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("make a file called plan.md with three steps"), V{"plan.md"});
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("Write the summary to audit.txt.bak.").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("Create audit.txt-old.").empty());
+    EXPECT_EQ(GaiaAgent::requestedOutputs("Create audit.txt.csv."), V{"audit.txt.csv"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("Create report.md with these sections:\n- Intro\n- Totals"), V{"report.md"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("Task:\nRead orders.csv and write the totals to totals.csv"), V{"totals.csv"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("save a copy of data.csv as data_backup.csv"), V{"data_backup.csv"});
