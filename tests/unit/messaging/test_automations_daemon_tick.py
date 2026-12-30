@@ -307,6 +307,26 @@ def test_a_repeating_run_waits_once_however_many_times_it_came_due():
     assert waiting[0].heading == "🗓️ **Digest**"
 
 
+def test_a_summary_covers_the_waiting_one_it_replaces():
+    now = float(int(time.time()))
+    _summary(now - 1)
+    run = daemon_tick.AutomationsTick()
+    run(now)
+    (first,) = outbox.pending()
+    assert first.since == pytest.approx(now - 600, abs=60)
+    run(now + 601)
+    run(now + 1202)
+    (waiting,) = outbox.pending()
+    assert waiting.since == first.since, "nobody read the ones it replaced"
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(first.since))
+    assert stamp in waiting.text
+
+    assert outbox.claim(waiting.id)
+    run(now + 1803)
+    newest = outbox.pending()[-1]
+    assert newest.since == now + 1202, "one being answered covers its own time"
+
+
 def test_an_alert_queued_for_later_keeps_its_filter():
     _paired()
     now = time.time()
