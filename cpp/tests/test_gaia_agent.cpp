@@ -7776,6 +7776,22 @@ TEST(GaiaAgentTest, ADeclinedWriteReportedHonestlyIsNotSentBack) {
     }
 }
 
+TEST(GaiaAgentTest, AppGuidanceReadsOnlyTheUsersWordsInAFolderChat) {
+    const std::string folder = "[This chat is working in the folder /notes. When the user says "
+                               "\"this folder\" or \"here\", they mean it.]\n\n";
+    const std::string folders = "[This chat is working in these folders: /old, /new. When the user says "
+                                "\"this folder\" or \"here\", they mean these.]\n\n";
+    const std::string memory = "\n\n[GAIA Memory Context]\nBuild an app. No preview.\n[End GAIA Memory Context]";
+    const std::string build = "Build an interactive notes app.";
+    for (const auto& prefix : {folder, folders}) {
+        const auto request = GaiaAgent::appBrief(prefix + build + memory);
+        EXPECT_EQ(request, build);
+        EXPECT_TRUE(GaiaAgent::appRequest(request));
+        EXPECT_FALSE(GaiaAgent::appRequest(GaiaAgent::appBrief(prefix + "What time is it?" + memory)));
+        EXPECT_EQ(GaiaAgent::appBrief(prefix + build + "\nNo preview." + memory), build + " No preview.");
+    }
+}
+
 TEST(GaiaAgentTest, AppGuidanceFollowsTheRequestedAction) {
     for (const auto* text : {"Write a job application.", "Write a README for this app.",
                              "What does this app's code do?", "Review this app's code for readability.",

@@ -6507,6 +6507,24 @@ TEST_F(GaiacppSidecar, AutomaticReplyLimitLeavesRoomForAppsAndRespectsTheChosenE
     EXPECT_EQ(sent[4].value("reasoning_effort", 0), 4096);
 }
 
+TEST_F(GaiacppSidecar, AutomaticAppEffortSurvivesTheDesktopFolderNote) {
+    fs::create_directories(root_ / "home");
+    const std::string task = "[This chat is working in the folder /notes. When the user says "
+                             "\"this folder\" or \"here\", they mean it.]\n\nBuild an interactive notes app.";
+    for (int i = 0; i < 2; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const std::string model : {"Qwen4-35B-A3B-UD-Q4_K_XL-Loom", "fireworks.deepseek-v4p1-flash-1214"}) {
+        const auto* id = model.front() == 'Q' ? "folder-local" : "folder-cloud";
+        Turn t(port_, queryBody(id, task, {{"session_id", id}, {"model", model}, {"ctx_size", 1048576}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "high");
+    EXPECT_EQ(sent[1].value("reasoning_effort", 0), 8192);
+}
+
 TEST_F(GaiacppSidecar, AutomaticLoomEffortIsOnlyForAppWorkOnTheTestedModel) {
     fs::create_directories(root_ / "home");
     const std::string model = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom";
