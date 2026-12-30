@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from gaia.agents.base.call_risk import DESTRUCTIVE, shell_command_risk
 from gaia.agents.base.command_wrappers import unwrap_command_argv
-from gaia.canonical_path import canonical_path
+from gaia.canonical_path import canonical_path, is_off_this_pc
 
 logger = logging.getLogger(__name__)
 
@@ -438,6 +438,9 @@ def _lexical_path(raw: str, cwd: str) -> Optional[str]:
         return None
     try:
         expanded = os.path.expanduser(os.path.expandvars(raw))
+        if os.name == "nt" and re.match(r"[\\/]\?\?[\\/]", expanded):
+            # The same place, in the spelling a join keeps.
+            expanded = "\\\\?\\" + expanded[4:]
         return os.path.normcase(os.path.abspath(os.path.join(cwd, expanded)))
     except (TypeError, ValueError):
         return None
@@ -2096,7 +2099,7 @@ def effects_of_script(script: str, cwd: str, depth: int = 0) -> Set[Effect]:
     if ext in (".py", ".pyw") and _TEST_SCRIPT_RE.match(stem):
         effects.add(Effect(COMMAND, TEST_SUITE))
     # Not written yet: the script path alone still identifies it.
-    if not os.path.isfile(path):
+    if is_off_this_pc(path) or not os.path.isfile(path):
         return effects
     try:
         if os.path.getsize(path) > _MAX_SCRIPT_BYTES:
@@ -2190,6 +2193,8 @@ def _file_in_words(path: str) -> str:
     folder = os.path.dirname(path.rstrip("/\\"))
     if not folder:
         return name
+    if is_off_this_pc(folder):
+        return f"{name} in {folder}"
     try:
         temp = os.path.realpath(tempfile.gettempdir())
         in_temp = os.path.commonpath(
@@ -2327,6 +2332,8 @@ def _only_an_output(
     so it is the program's output rather than the thing that was declined.
     """
     if effect.kind != PATH or not how or _DESTROYS in how:
+        return False
+    if is_off_this_pc(effect.target):
         return False
     if os.path.lexists(effect.target) and not (
         how == {_MAKES} and os.path.isdir(effect.target)

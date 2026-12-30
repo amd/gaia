@@ -19,6 +19,8 @@
 #include "gaia/types.h"
 #include "gaia/workspace.h"
 #include "long_option.h"
+#include "path_utils.h"
+#include "share_lookups.h"
 #include "text_util.h"
 
 namespace fs = std::filesystem;
@@ -953,8 +955,9 @@ class Judge {
 
 public:
     Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out,
-          std::vector<ShellScriptInvocation>* invocations)
-        : ws_(ws), env_(env), out_(out), invocations_(invocations) {
+          std::vector<ShellScriptInvocation>* invocations, const std::string& start,
+          const std::function<bool(const std::string&)>& outsideShare)
+        : ws_(ws), env_(env), out_(out), invocations_(invocations), start_(start), outsideShare_(outsideShare) {
         // The folders programs are looked up in, as this process will hand them to the shell.
         searchPath_ = searchPathFolders(getEnvVar("PATH"));
 #ifdef _WIN32
@@ -1187,6 +1190,17 @@ private:
                               (p.size() > 2 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':'));
     }
 
+    bool offLimits(const std::string& path) const {
+        return ws_ ? ws_->outsideShare(path) : detail::offLimitsShare(path, start_, outsideShare_);
+    }
+
+    // Asked before every lookup of a path the command names.
+    bool mayLook(const std::string& path) const {
+        if (offLimits(path)) return false;
+        if (const auto& watch = detail::beforeShellLookup()) watch(path);
+        return true;
+    }
+
     // Every existing path a wildcard pattern matches under `base`. False when there are too many to check.
     bool glob(const std::string& base, const std::string& pattern, std::vector<std::string>& found) {
         std::vector<std::string> components;
@@ -1212,6 +1226,10 @@ private:
                 for (const auto& dir : at) next.push_back((fs::u8path(dir) / fs::u8path(unescaped(component))).u8string());
             } else {
                 for (const auto& dir : at) {
+                    if (!mayLook(dir)) {
+                        if (ws_) continue;  // refused by place()
+                        return false;
+                    }
                     std::error_code ec;
                     // .* also matches the folder above.
                     if (component[0] == '.' && matches(component, 0, "..", 0)) next.push_back(dir + "/..");
@@ -1301,6 +1319,7 @@ private:
         for (const auto& base : bases) {
             const fs::path link = absolute ? fs::u8path(program) : fs::u8path(base) / fs::u8path(program);
             const fs::path bin = link.parent_path();
+            if (!mayLook(link.u8string())) continue;
             if (!isVenvScriptsFolder(bin.filename().u8string()) ||
                 !fs::is_regular_file(bin.parent_path() / "pyvenv.cfg", ec)) {
                 continue;
@@ -1323,7 +1342,7 @@ private:
         std::error_code ec;
         for (const auto& base : bases) {
             const fs::path link = absolute ? fs::u8path(program) : fs::u8path(base) / fs::u8path(program);
-            if (!fs::is_symlink(link, ec)) return false;
+            if (!mayLook(link.u8string()) || !fs::is_symlink(link, ec)) return false;
             const Workspace::Place bin = ws_->locate(link.parent_path().u8string(), "");
             if (!bin.allowed || bin.system || bin.real.empty()) return false;
             const fs::path binReal = fs::u8path(bin.real);
@@ -1590,7 +1609,7 @@ private:
                     folder = joined(base, f);
                 }
                 std::error_code ec;
-                if (!fs::is_directory(fs::u8path(folder), ec)) allThere = false;
+                if (!mayLook(folder) || !fs::is_directory(fs::u8path(folder), ec)) allThere = false;
                 next = merged(std::move(next), {folder});
             }
         }
@@ -1613,6 +1632,13 @@ private:
     };
 
     static bool isOption(const Field& f) { return !f.unknown && f.pattern.size() > 1 && f.pattern[0] == '-'; }
+
+    // Tells a share from text such as the regex `\\d+`, which names nothing below its first part.
+    static bool namesHostAndShare(const std::string& value) {
+        const size_t host = value.find_first_not_of("/\\");
+        const size_t end = host == std::string::npos ? host : value.find_first_of("/\\", host);
+        return end != std::string::npos && value.find_first_not_of("/\\", end) != std::string::npos;
+    }
 
     // Paths in the words of a program GAIA has a rule for: operands, and values attached to options.
     void operands(const std::vector<Field>& fields, size_t from, const State& st, bool write, bool skipFirst = false) {
@@ -1638,9 +1664,14 @@ private:
                     bool pathLike = value.size() > 1 && (value[0] == '/' || value.rfind("~/", 0) == 0 ||
                                                          value.rfind("../", 0) == 0 || value == ".." ||
                                                          value.find("/../") != std::string::npos);
+                    // In -eC:\\Users\\bob the tail after the drive is a place on it, not a share.
+                    const bool afterDrive = cut > 2 && t[cut - 1] == ':' && std::isalpha(static_cast<unsigned char>(t[cut - 2]));
+                    pathLike = pathLike || (!afterDrive && namesHostAndShare(value) && offLimits(value));
                     std::error_code ec;
                     for (const auto& base : st.folders) {
-                        pathLike = pathLike || fs::symlink_status(fs::u8path(base) / fs::u8path(value), ec).type() != fs::file_type::not_found;
+                        const fs::path at = fs::u8path(base) / fs::u8path(value);
+                        if (pathLike || !mayLook(at.u8string())) continue;
+                        pathLike = fs::symlink_status(at, ec).type() != fs::file_type::not_found;
                     }
                     if (pathLike) path({escaped(value), false, false}, st, write);
                 }
@@ -2719,7 +2750,8 @@ private:
                     if (fields[i].unknown || isOption(fields[i])) continue;
                     for (const auto& base : st.folders) {
                         const std::string real = (fs::u8path(base) / fs::u8path(fields[i].text())).u8string();
-                        if (Workspace::holdsLinks(isAbsolute(fields[i].text()) ? fields[i].text() : real)) movingLinks();
+                        const std::string source = isAbsolute(fields[i].text()) ? fields[i].text() : real;
+                        if (mayLook(source) && Workspace::holdsLinks(source)) movingLinks();
                     }
                 }
             }
@@ -2809,6 +2841,7 @@ private:
             for (const auto& base : st.folders) {
                 std::error_code ec;
                 fs::path linkDir = fs::u8path(isAbsolute(where.text()) ? where.text() : (fs::u8path(base) / fs::u8path(where.text())).u8string());
+                if (!mayLook(linkDir.u8string())) continue;
                 if (!fs::is_directory(linkDir, ec)) linkDir = linkDir.parent_path();
                 if (!isAbsolute(target)) place(target, linkDir.u8string(), target, true, false);
             }
@@ -3212,6 +3245,8 @@ private:
     const std::map<std::string, std::string>& env_;
     ShellJudgement& out_;
     std::vector<ShellScriptInvocation>* invocations_;
+    const std::string start_;  // the folder the shell is in
+    const std::function<bool(const std::string&)>& outsideShare_;
     int depth_ = 0;
     int nesting_ = 0;
     int commands_ = 0;
@@ -3252,14 +3287,35 @@ public:
 
 }  // namespace
 
+namespace detail {
+bool offLimitsShare(const std::string& path, const std::string& from,
+                    const std::function<bool(const std::string&)>& outsideShare) {
+    if (outsideShare) return outsideShare(path);
+    if (!paths::namesShare(path)) return false;
+    const auto spelled = [](const fs::path& p) { return lowerAscii(p.lexically_normal().generic_u8string()); };
+    std::error_code ec;
+    std::string folder = spelled(from.empty() ? fs::current_path(ec) : fs::u8path(from));
+    if (!paths::namesShare(folder)) return true;
+    if (folder.back() != '/') folder += '/';
+    return (spelled(fs::u8path(path)) + "/").rfind(folder, 0) != 0;
+}
+
+std::function<void(const std::string&)>& beforeShellLookup() {
+    static std::function<void(const std::string&)> watch;
+    return watch;
+}
+}  // namespace detail
+
 ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
-                                 const std::map<std::string, std::string>& env, const Workspace* ws) {
-    return judgeShellCommandWithScripts(command, cwd, env, ws, nullptr);
+                                 const std::map<std::string, std::string>& env, const Workspace* ws,
+                                 const std::function<bool(const std::string&)>& outsideShare) {
+    return judgeShellCommandWithScripts(command, cwd, env, ws, nullptr, outsideShare);
 }
 
 ShellJudgement judgeShellCommandWithScripts(
     const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
-    const Workspace* ws, std::vector<ShellScriptInvocation>* invocations) {
+    const Workspace* ws, std::vector<ShellScriptInvocation>* invocations,
+    const std::function<bool(const std::string&)>& outsideShare) {
     if (invocations) invocations->clear();
     ShellJudgement out;
     // Shells differ on a carriage return: a blank, a letter or nothing.
@@ -3290,7 +3346,7 @@ ShellJudgement judgeShellCommandWithScripts(
         if (steers(name)) out.opaque = "an earlier command changed " + named(name) + ", which decides what later commands do";
         (void)value;
     }
-    Judge judge(ws, env, out, invocations);
+    Judge judge(ws, env, out, invocations, start, outsideShare);
 #ifdef _WIN32
     judge.script(rewriteCmdNullRedirects(command), st, 0);  // as ShellSession hands it to bash
 #else

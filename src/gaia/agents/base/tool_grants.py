@@ -594,7 +594,7 @@ def _is_network_path(path: str) -> bool:
     if os.name != "nt":
         return False
     path = path.replace("/", "\\")
-    if path.startswith(("\\\\?\\", "\\\\.\\")):
+    if path.startswith(("\\\\?\\", "\\\\.\\", "\\??\\")):
         rest = path[4:]
         return rest[:4].upper() == "UNC\\" or not (len(rest) > 1 and rest[1] == ":")
     return path.startswith("\\\\")
@@ -1040,6 +1040,8 @@ def _folder_grant_is_safe(target: str, parent: str) -> bool:
     folder, or that shares its content with another name, is asked about on
     its own: a grant names one folder and covers nothing outside it.
     """
+    if _is_network_path(target) or _is_network_path(parent):
+        return False
     try:
         real_target = os.path.realpath(target)
         real_parent = os.path.realpath(parent)

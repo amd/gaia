@@ -71,6 +71,7 @@
 #include "text_util.h"
 #include "user_folders.h"
 #include "settings.h"
+#include "share_lookups.h"
 #include "shell_words.h"
 
 namespace gaia {
@@ -1085,8 +1086,9 @@ void GaiaAgent::registerTools() {
             const auto dest = fs::u8path(paths::expandUser(args.at("path").get<std::string>()));
             const auto source = fs::path(args.at("from_document").get<std::string>());
             std::error_code ec;
+            const bool share = workspace_ && workspace_->outsideShare(dest.u8string());  // decided below by its spelling
             if ((dest.extension() != ".txt" && dest.extension() != ".md") ||
-                fs::equivalent(source, dest, ec) || fs::absolute(dest, ec).lexically_normal() == source) {
+                (!share && fs::equivalent(source, dest, ec)) || fs::absolute(dest, ec).lexically_normal() == source) {
                 throw std::invalid_argument("Choose a different .txt or .md destination for the export");
             }
         };
@@ -1785,11 +1787,14 @@ void GaiaAgent::registerTools() {
                         {"hint", "Tell the user what is missing and give them that command. Do not reach the same "
                                  "result another way."}};
         }
+        // A network share outside the folders is judged by its spelling, before anything looks it up.
+        std::function<bool(const std::string&)> outsideShare;
+        if (ws) outsideShare = [readable = ws->forReading()](const std::string& p) { return readable->outsideShare(p); };
         // Refused before any card, in every mode: no approval lifts these.
         const bool writesFile = tool.name == "file_write" || tool.name == "file_edit" || tool.name == "download_file";
         if (writesFile && args.is_object() && args.contains("path") &&
             args["path"].is_string()) {
-            const std::string blocked = protectedWriteReason(args["path"].get<std::string>());
+            const std::string blocked = protectedWriteReason(args["path"].get<std::string>(), outsideShare);
             if (!blocked.empty()) return json{{"status", "error"}, {"error", blocked}, {"executed", false}};
         }
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
@@ -1806,7 +1811,7 @@ void GaiaAgent::registerTools() {
                                           "full suite did not finish."}};
                 }
             }
-            const std::string secret = shellCredentialReadRefusal(asRun, folder);
+            const std::string secret = shellCredentialReadRefusal(asRun, folder, outsideShare);
             if (!secret.empty()) {
                 return json{{"status", "error"},
                             {"error", secret},
@@ -1814,7 +1819,7 @@ void GaiaAgent::registerTools() {
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
             }
             // As on the Python agent, full access aside: no wildcard or search takes a credential file in.
-            const std::string swept = ws ? shellFolderWideCredentialRefusal(asRun, folder) : "";
+            const std::string swept = ws ? shellFolderWideCredentialRefusal(asRun, folder, outsideShare) : "";
             if (!swept.empty()) {
                 return json{{"status", "error"},
                             {"error", swept},
@@ -2062,7 +2067,7 @@ void GaiaAgent::registerTools() {
         // A full-path pattern replaces path as the place file_search looks, so that place is what is judged.
         const FileSearchScope searchScope =
             tool.name == "file_search" && args.contains("pattern") && args["pattern"].is_string()
-                ? fileSearchScope(".", args["pattern"].get<std::string>())
+                ? fileSearchScope(".", args["pattern"].get<std::string>(), outsideShare)
                 : FileSearchScope{};
         if (isShellTool(tool.name)) {
             why = ws->noFolderRefusal();
@@ -2529,7 +2534,8 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace
 std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
     if (!workspace_) return "";
     for (const auto& path : judgeShell(command).changed) {
-        const std::string folder = protectedFolderOf(path);
+        const std::string folder =
+            protectedFolderOf(path, [this](const std::string& p) { return workspace_->outsideShare(p); });
         if (!folder.empty()) return folder;
     }
     return "";
@@ -3003,18 +3009,22 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     // What an earlier command exported decides which program a later `$TOOL` is.
     std::map<std::string, std::string> shellEnv;
     std::string shellDir;
-    if (tool.name == "bash_execute" &&
-        ((options_.internetOff && options_.internetOff->load()) || options_.webOff)) {
+    std::function<bool(const std::string&)> outsideShare;
+    const bool offline = (options_.internetOff && options_.internetOff->load()) || options_.webOff;
+    if (offline && tool.name == "bash_execute") {
         ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
         shellEnv = session.environment();
         shellDir = session.cwd();
     }
+    if (offline && workspace_ && isShellTool(tool.name)) {
+        outsideShare = [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
+    }
     if (options_.internetOff && options_.internetOff->load()) {
-        const std::string why = internetRefusal(tool, args, shellEnv, shellDir);
+        const std::string why = internetRefusal(tool, args, shellEnv, shellDir, outsideShare);
         if (!why.empty()) return refuse(why);
     }
     if (options_.webOff) {
-        const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
+        const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir, outsideShare);
         if (!why.empty()) return refuse(why);
     }
     static const std::set<std::string> reads = {"recall", "search_past_conversations"};
@@ -3223,7 +3233,9 @@ bool GaiaAgent::looksInGaiaDocuments(const std::string& name, const json& args) 
     const std::string pattern = text("pattern");
     std::string path = text("path");
     if (path.empty()) path = workingFolder();
-    const FileSearchScope scope = fileSearchScope(path, pattern);
+    const auto outsideShare = [this](const std::string& p) { return workspace_ && workspace_->outsideShare(p); };
+    const FileSearchScope scope = fileSearchScope(path, pattern, outsideShare);
+    if (outsideShare(scope.target)) return false;
     fs::path target = fs::u8path(scope.target);
     if (target.is_relative()) target = fs::u8path(workingFolder()) / target;
     return atOrUnder(pathKey(target), folder);
@@ -11757,10 +11769,15 @@ void GaiaAgent::snapshotShellTargets(const std::string& command, const std::stri
     for (const auto& path : namedTaskFiles()) {
         if (taskPath(path)) check.files.push_back(path);
     }
-    const auto judged = judgeShellCommand(command, folder, {}, nullptr);
+    std::function<bool(const std::string&)> outsideShare;
+    if (workspace_) outsideShare = [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
+    const auto mayLook = [&](const std::string& path) {
+        return taskPath(path) && !detail::offLimitsShare(path, folder, outsideShare);
+    };
+    const auto judged = judgeShellCommand(command, folder, {}, nullptr, outsideShare);
     for (const auto& path : judged.writes.paths) {
         const auto target = paths::fromShellPath(path);
-        if (needsFileCheckForPath(target) && taskPath(target)) check.files.push_back(target);
+        if (needsFileCheckForPath(target) && mayLook(target)) check.files.push_back(target);
     }
     // cp and mv into an existing directory can overwrite a child without
     // changing the directory itself. For a whole subtree there is no single
@@ -11768,10 +11785,10 @@ void GaiaAgent::snapshotShellTargets(const std::string& command, const std::stri
     for (const auto& [dest, names] : judged.writes.into) {
         const auto target = paths::fromShellPath(dest);
         std::error_code ec;
-        if (!taskPath(target) || !fs::is_directory(fs::u8path(target), ec)) continue;
+        if (!mayLook(target) || !fs::is_directory(fs::u8path(target), ec)) continue;
         for (const auto& name : names) {
             const auto child = fs::u8path(target) / fs::u8path(name);
-            if (!taskPath(child.u8string())) continue;
+            if (!mayLook(child.u8string())) continue;
             if (name.empty() || fs::is_directory(child, ec)) check.editCommand = true;
             else if (needsFileCheckForPath(name)) check.files.push_back(child.u8string());
         }
@@ -12251,6 +12268,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         if (run == calls.end()) return std::nullopt;
         for (const auto& named : requestPaths(turnRequest())) {
             const fs::path input = fs::u8path(nativeOutputPath(named));
+            if (workspace_ && workspace_->outsideShare(input.u8string())) continue;
             for (const fs::path& folder : {input, input.parent_path()}) {
                 const fs::path candidate = folder / name;
                 if (!fs::is_regular_file(candidate, ec)) continue;
@@ -12265,6 +12283,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     auto locate = [&](std::string p) -> std::optional<fs::path> {
         p = nativeOutputPath(std::move(p));
         const fs::path path(p);
+        if (workspace_ && workspace_->outsideShare(p)) return std::nullopt;
         if (path.is_absolute()) return fs::exists(path, ec) ? std::optional<fs::path>(path) : std::nullopt;
         const std::string name = path.filename().string();
         for (const auto& root : roots) {
@@ -12285,6 +12304,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     };
 
     auto exists = [&](const std::string& p) {
+        // Not looked up, so no claim is made about it.
+        if (workspace_ && workspace_->outsideShare(nativeOutputPath(p))) return true;
         if (createdByCommand(p) || locate(p)) return true;
         const fs::path path(nativeOutputPath(p));
         return !path.has_parent_path() && writtenBesideNamedInput(path).has_value();

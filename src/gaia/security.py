@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-from gaia.canonical_path import UncheckablePathError, canonical_path
+from gaia.canonical_path import UncheckablePathError, canonical_path, is_off_this_pc
 from gaia.home import chat_data_dirs, default_gaia_home, env_path
 from gaia.utils.sizes import format_size
 from gaia.utils.terminal import stdin_is_interactive
@@ -687,6 +687,10 @@ def credential_file_read(word: str, cwd: str) -> Optional[str]:
         return None
     expanded = os.path.expandvars(os.path.expanduser(word))
     for spelling in dict.fromkeys((word, expanded)):
+        if is_off_this_pc(spelling):
+            if names_credential_file(spelling):
+                return spelling
+            continue
         try:
             target = Path(cwd).joinpath(spelling)
             present = os.path.lexists(target)

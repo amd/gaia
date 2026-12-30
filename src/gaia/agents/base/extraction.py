@@ -24,6 +24,7 @@ from gaia.agents.base.completion import (
     _scan_paths,
     named_outputs,
 )
+from gaia.canonical_path import is_off_this_pc
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,10 @@ def read_snapshot(path, validator, limit=None, *, prompt_user=False):
     limit = MAX_CHARS if limit is None else limit
     if validator is None:
         raise ValueError("File permission validator is unavailable")
-    real = os.path.realpath(os.path.expanduser(path))
+    real = os.path.expanduser(path)
+    # A network path stays as written: the validator refuses it unopened.
+    if not is_off_this_pc(real):
+        real = os.path.realpath(real)
     allowed, reason = validator.validate_read(real, prompt_user=prompt_user)
     if not allowed:
         raise ValueError(reason)
@@ -766,6 +770,7 @@ class ExtractionLedger:
             p
             for p in source_paths(source_clause)
             if os.path.splitext(p)[1].lower() not in _BINARY_SUFFIXES | _DATA_EXTENSIONS
+            and not is_off_this_pc(p)
             and os.path.lexists(self.key(p))
             # A folder is where the work happens, not a document to inventory.
             and not os.path.isdir(self.key(p))

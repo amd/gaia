@@ -194,6 +194,22 @@ def canonical_path(path: Any, *, for_comparison: bool = False) -> str:
     return real
 
 
+def is_off_this_pc(path: Any) -> bool:
+    r"""Whether Windows would look for *path* on another computer or a device.
+
+    Read from the spelling alone, so a check can decide about ``//host/share``
+    before anything opens it. False everywhere but Windows.
+    """
+    if os.name != "nt":
+        return False
+    raw = os.path.expanduser(os.fsdecode(os.fspath(path)))
+    try:
+        _windows_local_spelling(raw, raw, True)
+    except UncheckablePathError:
+        return True
+    return False
+
+
 def join_under(base: Any, path: Any) -> str:
     r"""*path* relative to *base*, unless it already names a place on its own.
 

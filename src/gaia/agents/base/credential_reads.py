@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterable, Optional, Tuple
 
 from gaia.agents.base.denied_effects import PYTHON_READ_CALLS, python_file_reads
 from gaia.agents.base.verification import NOT_EXECUTED
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -139,6 +140,8 @@ def script_credential(file_path: str, cwds: list) -> Optional[str]:
         found = security.credential_file_read(file_path, cwd)
         if found is not None:
             return found
+    if is_off_this_pc(file_path):
+        return None
     for cwd in cwds:
         script = Path(cwd).joinpath(os.path.expanduser(file_path))
         if not script.is_file():

