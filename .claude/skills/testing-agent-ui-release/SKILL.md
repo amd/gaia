@@ -21,7 +21,7 @@ permission checks don't apply to them. All are standard-library Python and print
 | `test_report.py` | The live report: items, findings, rounds, benchmark, `gate` |
 | `launch_isolated.py` | Download an RC, unpack it without installing, run it on a throwaway profile, stop it, check for leaks |
 | `capture_window.py` | Save the window to disk for evidence (`--cdp` = a fresh frame) |
-| `cdp.py` | Drive the isolated desktop page with `shot`, `click "<text>"`, `eval` and `text` |
+| `cdp.py` | Drive the isolated desktop page over DevTools with `type`, `press`, `click "<text>"`, `eval`, `shot` and `text` |
 | `app_state.py` | Read the backend behind the window: answer text, tool steps, idle/busy |
 | `pc_evals.py` | Optional ai-pc-evals benchmark through the window |
 
@@ -66,8 +66,9 @@ These come from earlier passes that went wrong:
 - **Never block on a long run.** A batch of real-model runs, one after another in the
   foreground, once took 43 minutes with no word to the person. Run anything longer than a
   few minutes in the background and keep reporting while it runs.
-- **Newest first.** The report and every update to the person open with what changed
-  since the last one: new findings, fixes landed, and the current verdict.
+- **Lead each update with what changed.** Summarize new findings, fixes that landed
+  and the current verdict in the message accompanying the report. The report itself
+  opens with the verdict and counts.
 
 ## 1. Scope the build
 
@@ -337,14 +338,21 @@ findings into issues:
 ## 7. Fix in parallel
 
 **Check for existing work before starting a fix and again before opening a PR.**
-A bug label may start triage. It does not promise a branch or a fix. Check the
-author's work as well as bot PRs. Replace `N` and the search terms below.
+Opening an issue starts triage. Adding the `bug` label or reopening a bug can start
+an automated fix. Check the author's work as well as bot PRs. Replace `N` and the
+search terms below.
 
 ```bash
 gh issue view N -R amd/gaia --json state,closedByPullRequestsReferences,comments
+gh pr list -R amd/gaia --state all --head autofix/issue-N
 gh pr list -R amd/gaia --state all --search 'N in:body'
 gh pr list -R amd/gaia --state all --search '<key terms> in:title'
 ```
+
+Before assigning a session, check the [workflow runs](https://github.com/amd/gaia/actions/workflows/claude.yml)
+for this issue. Triage can start a separate run. If `auto-fix` or `auto-fix-publish`
+is queued or running, work on other findings while it finishes, then check again
+for a PR. The run can also end without a fix.
 
 Read the diff and verify the affected client, including other readers of the same
 format. For #11592 the closing link found the Python change. A second PR fixed the
