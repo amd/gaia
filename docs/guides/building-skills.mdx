@@ -206,11 +206,11 @@ adds it to the agent's bundle.
 
 ## 7. Updating a published skill
 
-Hub versions are immutable. Change anything in a published skill, including a
-typo in `tools.py`, and **bump `version:` in `SKILL.md`** in the same PR. If you
-don't, the release fails for that skill ("already published with different
-contents") and the change never reaches users. The audit re-runs on every PR, so
-a new version earns its verdict again.
+Hub versions are immutable. Whenever you change a published skill, **bump
+`version:` in `SKILL.md`** and set **`metadata.gaia.min_gaia_version`** to the
+oldest GAIA version you tested with that update. The PR check flags a missing
+minimum or a version that needs compatibility review. The audit runs again
+for each update.
 
 <CardGroup cols={2}>
   <Card title="Starter Skills" icon="puzzle-piece" href="/guides/starter-skills">

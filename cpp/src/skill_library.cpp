@@ -1776,8 +1776,12 @@ std::string installBundle(const std::string& source, const std::string& destRoot
         verifySkillBundle(src.u8string(), skill.name, skill.version.value_or(""), destRoot);
     const auto minimum = skill.gaia.extra.value("min_gaia_version", std::string());
     if (!minimum.empty() && !meetsSkillMinimum(minimum)) {
+        std::string running = GAIA_CORE_VERSION;
+#ifdef GAIA_CORE_PRERELEASE
+        running += " (prerelease)";
+#endif
         throw SkillError("Skill '" + skill.name + "' requires GAIA " + minimum +
-                         " or later. Update GAIA first, then try again.");
+                         " or later. You're running " + running + ". Update GAIA first, then try again.");
     }
     const std::string tier = hub ? effectiveTier(skill.securityTier(), sig.tier()) : sig.tier();
     if (tierOut) *tierOut = tier;

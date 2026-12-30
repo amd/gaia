@@ -9,6 +9,7 @@
 #include "../agents/gaiacpp/skill_suggester.h"
 
 #include <gaia/agent_events.h>
+#include <gaia/api_server.h>
 #include <gaia/automation_store.h>
 #include <gaia/browser_pane.h>
 #include <gaia/model_registry.h>
@@ -967,7 +968,10 @@ TEST(SkillLibraryTest, InstallChecksMinimumGaiaVersionBeforeReplacing) {
         SkillLibrary::installFromFolder(source, dest, true);
         FAIL() << "A newer core was required.";
     } catch (const SkillError& e) {
-        EXPECT_NE(std::string(e.what()).find("Update GAIA first"), std::string::npos);
+        const std::string message = e.what();
+        EXPECT_NE(message.find("requires GAIA 99.0.0"), std::string::npos);
+        EXPECT_NE(message.find(std::string("You're running ") + ApiServer::version()), std::string::npos);
+        EXPECT_NE(message.find("Update GAIA first"), std::string::npos);
     }
     for (const auto* invalid : {"null", "false", "0.28", "v0.28.3", "'>=0.28.3'"}) {
         write(invalid, "Invalid");

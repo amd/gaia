@@ -817,6 +817,7 @@ def test_declared_tools_without_a_tools_module_fails_loudly(roots):
         ("import gaia.missing_module_for_test", True),
         ("from gaia.skills.errors import MissingClassForTest", True),
         ("import gaia_third_party_missing_for_test", False),
+        ("raise ImportError('unnamed import')", False),
     ],
 )
 def test_tools_import_remedy_matches_the_missing_dependency(roots, statement, internal):
@@ -833,6 +834,7 @@ def test_tools_import_remedy_matches_the_missing_dependency(roots, statement, in
         register_skill_tools(skill)
     assert isinstance(failure.value.__cause__, ImportError)
     assert ("Update GAIA" in str(failure.value)) is internal
+    assert ("check the import name" in str(failure.value)) is internal
     assert ("third-party" in str(failure.value)) is not internal
     assert _TOOL_REGISTRY == before
 

@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from gaia.skills.errors import SkillValidationError
 from gaia.skills.publish import publish_skill
 from gaia.skills.signing import BUILTIN_TRUSTED_KEYS
 from tests.unit.skills_helpers import fake_hub, make_key, write_audit_report
@@ -28,6 +29,68 @@ if str(UTIL_DIR) not in sys.path:
     sys.path.insert(0, str(UTIL_DIR))
 
 import verify_published_skills as vps  # noqa: E402  (path set above)
+
+
+def test_all_starter_versions_pass_the_offline_release_check():
+    vps.check_starter_versions(vps.DEFAULT_SKILLS_DIR, vps.DEFAULT_SKILLS_DIR)
+
+
+@pytest.mark.parametrize(
+    ("version", "error"), [("", "has no 'version:'"), ("version: 0.0.0\n", "reserved")]
+)
+def test_pr_requires_a_publishable_starter_version(tmp_path, version, error):
+    directory = tmp_path / "skills" / "coding"
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(
+        f"---\nname: coding\ndescription: Write code.\n{version}"
+        "metadata:\n  gaia:\n    min_gaia_version: 0.28.2\n---\nWrite code.\n",
+        "utf-8",
+    )
+    with pytest.raises(SkillValidationError, match=error):
+        vps.check_starter_versions(directory.parent, tmp_path / "base")
+
+
+def test_pr_refuses_a_removed_held_skill(tmp_path, monkeypatch):
+    current = tmp_path / "skills"
+    for name in vps.HELD_VERSIONS.keys() - {"log-triage"}:
+        directory = current / name
+        directory.mkdir(parents=True)
+        shutil.copyfile(
+            vps.DEFAULT_SKILLS_DIR / name / "SKILL.md", directory / "SKILL.md"
+        )
+    monkeypatch.setattr(vps, "DEFAULT_SKILLS_DIR", current)
+    with pytest.raises(SkillValidationError, match="log-triage"):
+        vps.check_starter_versions(current, tmp_path / "base")
+
+
+def test_pr_requires_a_compatible_minimum_for_new_versions(tmp_path):
+    base = tmp_path / "base"
+    current = tmp_path / "current"
+    manifest = current / "coding" / "SKILL.md"
+    manifest.parent.mkdir(parents=True)
+    header = "---\nname: coding\ndescription: Write code.\nversion: 0.2.6\n"
+    body = "---\nWrite code.\n"
+    manifest.write_text(header + body, "utf-8")
+    with pytest.raises(SkillValidationError, match="min_gaia_version"):
+        vps.check_starter_versions(current, base)
+
+    previous = base / "coding" / "SKILL.md"
+    previous.parent.mkdir(parents=True)
+    previous.write_text(header + body, "utf-8")
+    vps.check_starter_versions(current, base)
+    minimum = "metadata:\n  gaia:\n    min_gaia_version: 0.28.3\n"
+    previous.write_text(header + minimum + body, "utf-8")
+    with pytest.raises(SkillValidationError, match="min_gaia_version"):
+        vps.check_starter_versions(current, base)
+    previous.write_text(header.replace("0.2.6", "0.2.5") + body, "utf-8")
+    with pytest.raises(SkillValidationError, match="min_gaia_version"):
+        vps.check_starter_versions(current, base)
+
+    manifest.write_text(header + minimum + body, "utf-8")
+    with pytest.raises(SkillValidationError, match="Review compatibility"):
+        vps.check_starter_versions(current, base)
+    manifest.write_text(header + minimum.replace("0.28.3", "0.28.2") + body, "utf-8")
+    vps.check_starter_versions(current, base)
 
 
 @pytest.fixture

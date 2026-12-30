@@ -77,6 +77,30 @@ def release_version(skill) -> str:
     return str(skill.version)
 
 
+def check_starter_versions(skills_dir: Path, base_dir: Path) -> None:
+    """Apply release policy offline, comparing versions with the PR's base."""
+    from gaia.skills.errors import SkillValidationError
+    from gaia.skills.format import parse_skill_file
+    from gaia.skills.publish import require_publishable_version
+
+    for directory in discover(skills_dir, ()):
+        skill = parse_skill_file(directory)
+        require_publishable_version(skill, directory)
+        release_version(skill)
+        if skill.gaia.min_gaia_version:
+            continue
+        # Grandfather only existing versions whose signed files omit the field.
+        previous = base_dir / directory.name / "SKILL.md"
+        if previous.is_file():
+            old = parse_skill_file(previous)
+            if old.version == skill.version and not old.gaia.min_gaia_version:
+                continue
+        raise SkillValidationError(
+            f"Set metadata.gaia.min_gaia_version in {directory / 'SKILL.md'} "
+            "to the oldest GAIA version tested with this skill."
+        )
+
+
 @dataclass
 class Check:
     name: str
