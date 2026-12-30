@@ -797,7 +797,7 @@ std::vector<MemoryEntry> MemoryStore::recall(const std::string& query, const std
 
 namespace {
 
-std::set<std::string> contentStems(const std::string& text);
+std::set<std::string> contentStems(const std::string& text, bool wholeWords = false);
 std::set<std::string> scriptStems(const std::string& text);
 
 // The category of memory `id`, or nullopt; a profile memory only changes under Memory.
@@ -1583,17 +1583,18 @@ public:
             Stems own = shared(fact, text->all);
             if (own.empty() && !fact.quoted) continue;
             const bool ran = ranForget(fact, turn, said);
-            if (ran && fact.quoted) own = joined(own, deletionTerms(fact, plain->all));
+            if (ran && fact.quoted) own = joined(own, matchingTerms(fact, plain->all));
             if (own.empty() || (!ran && !says(fact, *text) &&
                                 !saysWith(fact, *text, neighbour(turn, false).get()) &&
                                 !saysWith(fact, *text, neighbour(turn, true).get()))) {
-                const auto repeated = oldForgetExchange(fact, turn, *plain);
+                auto repeated = oldForgetExchange(fact, turn, *plain);
+                if (repeated.empty() && fact.quoted) repeated = quotedStatement(fact, turn, *plain);
                 if (repeated.empty()) continue;
                 own = joined(own, repeated);
             }
             if (!said || !fact.at || *said <= *fact.at) return true;
-            const Stems again = toldAgain(fact, {*said, turn.id});
-            if (!std::includes(again.begin(), again.end(), own.begin(), own.end())) return true;
+            if (fact.quoted) own = matchingWords(fact, contentStems(turn.content, true));
+            if (own.empty() || !toldAgain(fact, {*said, turn.id}, own)) return true;
         }
         return false;
     }
@@ -1609,29 +1610,29 @@ private:
         bool quoted = false;
         std::optional<std::int64_t> at;  // when it was forgotten
         std::string origin;             // empty for older entries and deletions outside a chat
-        // The turns since in which the user told GAIA again, and the stems each one gave; unset until needed.
+        // Stems taught by each user turn, or whole words for a private fact with shortened quoted stems.
         std::optional<std::vector<std::pair<Position, Stems>>> told;
     };
     struct TurnText {
         std::vector<Stems> sentences;
         Stems all;
         bool assistant = false;
-        Stems question;  // only the final question in an assistant turn
+        Stems question;  // only a question at the end of a turn
+        Stems questionWords;  // keep the exact subject for a private answer
         Stems explicitTargets;  // only subjects of a request to forget
     };
     using Text = std::shared_ptr<const TurnText>;
 
-    static bool completesDeletion(const Fact& fact, const Stems& subject, const Stems& value) {
+    static bool coversFact(const Fact& fact, const Stems& subject, const Stems& value) {
         const Stems both = joined(subject, value);
-        // The request must identify the subject, but it may already name the value.
+        // The subject must add information, but a deletion request may already name the value.
         return both.size() > value.size() &&
                std::includes(both.begin(), both.end(), fact.core.begin(), fact.core.end());
     }
 
-    // A private record can retain only "'mar" for 'marigold'. Compare
-    // that shorter spelling only for a deletion exchange. Ordinary
-    // conversations and other facts keep their own spelling.
-    static Stems deletionTerms(const Fact& fact, const Stems& words, Stems* extra = nullptr) {
+    // A private record can retain only "'mar" for 'marigold'. Return the stored
+    // spellings so that a confirmed exchange and a later teaching use the same keys.
+    static Stems matchingTerms(const Fact& fact, const Stems& words, Stems* extra = nullptr) {
         Stems found;
         for (const auto& word : words) {
             if (fact.stems.count(word)) {
@@ -1643,11 +1644,26 @@ private:
                 found.insert("'" + word);
             } else if (fact.quoted && fact.stems.count(word + "'")) {
                 found.insert(word + "'");
-            } else if (fact.quoted && word.size() >= 3 && fact.stems.count("'" + word.substr(0, 3))) {
+            } else if (fact.quoted && word.size() >= 3 && word.find_first_of("0123456789") == std::string::npos &&
+                       fact.stems.count("'" + word.substr(0, 3))) {
                 found.insert("'" + word.substr(0, 3));
             } else if (extra) {
                 extra->insert(word);
             }
+        }
+        return found;
+    }
+
+    // "'gre" can stand for both "green" and "grey". Only the actual words in a
+    // later teaching can release an answer. These never go into the database.
+    static Stems matchingWords(const Fact& fact, const Stems& words) {
+        Stems found;
+        for (const auto& raw : words) {
+            const auto first = raw.find_first_not_of('\'');
+            if (first == std::string::npos) continue;
+            const auto word = raw.substr(first, raw.find_last_not_of('\'') - first + 1);
+            const auto stem = word.find_first_of("0123456789+#") == std::string::npos ? word.substr(0, 4) : word;
+            if (!matchingTerms(fact, {stem}).empty()) found.insert(word);
         }
         return found;
     }
@@ -1667,7 +1683,7 @@ private:
             // A request can spell a private 'blue sky' without quotes. Only match
             // those shorter stored stems if it names the whole fact and GAIA confirms it.
             if (!fact.quoted || text.explicitTargets.empty()) return {};
-            named = deletionTerms(fact, text.explicitTargets);
+            named = matchingTerms(fact, text.explicitTargets);
             if (!std::includes(named.begin(), named.end(), fact.core.begin(), fact.core.end())) return {};
         }
         const auto beside = neighbour(turn, !text.assistant);
@@ -1684,8 +1700,8 @@ private:
         for (const auto& sentence : reply.sentences) {
             if (!std::any_of(sentence.begin(), sentence.end(), confirms)) continue;
             Stems extra;
-            const Stems value = deletionTerms(fact, sentence, &extra);
-            if (std::none_of(value.begin(), value.end(), namesValue) || !completesDeletion(fact, subject, value)) continue;
+            const Stems value = matchingTerms(fact, sentence, &extra);
+            if (std::none_of(value.begin(), value.end(), namesValue) || !coversFact(fact, subject, value)) continue;
             for (const auto& w : verbs) extra.erase(w);
             for (const auto& w : filler) extra.erase(w);
             if (extra.empty()) return text.assistant ? value : named;
@@ -1694,7 +1710,7 @@ private:
             static const Stems directive = contentStems("please forget erase remove delete both");
             for (const auto& other : facts_) {
                 if (!other.origin.empty() || &other == &fact) continue;
-                const Stems secondValue = deletionTerms(other, extra);
+                const Stems secondValue = matchingTerms(other, extra);
                 if (secondValue.empty()) continue;
                 const Stems second = shared(other, targets);
                 if (std::includes(subject.begin(), subject.end(), second.begin(), second.end()) ||
@@ -1702,7 +1718,7 @@ private:
                 const auto requested = [&](const std::string& w) {
                     return subject.count(w) || second.count(w) || directive.count(w);
                 };
-                if (completesDeletion(other, second, secondValue) && std::all_of(targets.begin(), targets.end(), requested))
+                if (coversFact(other, second, secondValue) && std::all_of(targets.begin(), targets.end(), requested))
                     return text.assistant ? value : named;
             }
         }
@@ -1834,14 +1850,58 @@ private:
         return false;
     }
 
+    // "My marker is blue sky" assigns a value. Using a marker to draw a blue sky doesn't.
+    static bool statesFact(const Fact& fact, const std::string& sentence) {
+        static const std::regex link(R"(\b(?:is|are|was|were|called|named)\b|[:=])", std::regex::icase);
+        std::smatch at;
+        if (!std::regex_search(sentence, at, link)) return false;
+        const auto subject = shared(fact, comparedStems(at.prefix().str()));
+        if (subject.empty()) return false;
+        Stems extra;
+        const auto value = matchingTerms(fact, comparedStems(at.suffix().str(), true), &extra);
+        return extra.empty() && !value.empty() && coversFact(fact, subject, value) &&
+               !std::includes(subject.begin(), subject.end(), value.begin(), value.end());
+    }
+
+    // A shortened quoted stem alone is ambiguous. Require the full fact in one
+    // sentence or a value answering the other speaker's question in this chat.
+    Stems quotedStatement(const Fact& fact, const ConversationTurn& turn, const TurnText& text) {
+        if (!text.explicitTargets.empty()) return {};  // deletions need their own confirmation
+        for (const auto& sentence : text.sentences) {
+            auto here = matchingTerms(fact, sentence);
+            if (here.empty()) continue;
+            if (here.size() >= 2 && here.size() == fact.stems.size()) {
+                if (text.assistant) return here;
+                for (const auto& part : sentences(turn.content)) {
+                    if (comparedStems(part) == sentence && (asks(part) || statesFact(fact, part))) return here;
+                }
+            }
+            // Even one word can answer "What is my locker code word?".
+            Stems extra;
+            matchingTerms(fact, sentence, &extra);
+            if (onlyValue({}, extra) && answered(fact, turn, joined(here, extra), here)) return here;
+            // Numbers are stored whole even when quoted. A distinctive code
+            // such as A7BX3 still identifies the value without a question.
+            for (const auto& w : sentence) {
+                if (w.find_first_of("0123456789") != std::string::npos &&
+                    (here.count("'" + w) || here.count(w + "'") || here.count("'" + w + "'")) &&
+                    givesValue({w}, sentence)) return here;
+            }
+        }
+        return {};
+    }
+
     // "My code is B7K2X9" can answer "What is your garage code?". Repeating "code"
     // is fine, but the user must contribute the missing value, not a different subject.
-    bool answered(const Fact& fact, const ConversationTurn& turn, const TurnText& text, Stems& given) {
+    bool answered(const Fact& fact, const ConversationTurn& turn, const Stems& words, Stems& given,
+                  Stems* exactSubject = nullptr) {
         if (given.size() >= fact.stems.size()) return false;
         const auto asked = neighbour(turn, false);
-        if (!asked || asked->question.empty()) return false;
+        if (!asked || asked->assistant == (turn.role == "assistant") || asked->question.empty() ||
+            !asked->explicitTargets.empty()) return false;
         const auto subject = shared(fact, asked->question);
         if (subject.empty() || givesValue(subject, asked->question)) return false;
+        if (fact.quoted && matchingTerms(fact, asked->question).size() > subject.size()) return false;
         Stems answer = given;
         if (fact.core.size() != fact.stems.size()) {
             // "Who is Ana Belmonte?" / "Ana is my sister" gives only the relationship.
@@ -1851,18 +1911,31 @@ private:
             static const Stems naming = contentStems("name called she's he's they're");
             answer.insert(naming.begin(), naming.end());
         }
-        if (!onlyValue(answer, text.all)) return false;
+        if (!onlyValue(answer, words)) return false;
         const auto covers = [&](const Stems& words) {
             return std::includes(words.begin(), words.end(), fact.core.begin(), fact.core.end());
         };
         if (covers(subject) || !covers(joined(given, subject))) return false;
+        if (exactSubject) *exactSubject = matchingWords(fact, asked->questionWords);
         given = fact.stems;
         return true;
     }
 
-    // The fact's stems the user has given again since the forget, up to turn `upTo`. A question tells GAIA
+    // Keep the originally quoted stems: unquoting 'the sky' drops "the" as a stop word.
+    Stems quotedTeaching(const Fact& fact, const ConversationTurn& turn, const std::string& sentence) {
+        Stems extra;
+        auto given = matchingTerms(fact, comparedStems(sentence, true), &extra);
+        if (given.empty() || negatedText(sentence)) return {};
+        auto words = matchingWords(fact, contentStems(sentence, true));
+        if (given.size() == fact.stems.size() && statesFact(fact, sentence)) return words;
+        Stems subject;
+        if (!answered(fact, turn, joined(given, extra), given, &subject)) return {};
+        return joined(words, subject);
+    }
+
+    // Whether the user gave the needed parts again after the forget, up to this turn. A question tells GAIA
     // nothing ("Where does Ana live?"), and neither does asking to forget it.
-    Stems toldAgain(Fact& fact, Position upTo) {
+    bool toldAgain(Fact& fact, Position upTo, const Stems& needed) {
         if (!fact.told) {
             fact.told.emplace();
             // The stored text sorts by local time, so start two days early and compare instants.
@@ -1885,27 +1958,41 @@ private:
                         const auto next = forgetCommands(parts[i + 1]);
                         if (std::any_of(next.begin(), next.end(), refersToPrevious)) continue;
                     }
-                    add(text, parts[i], fact.quoted);
+                    if (fact.quoted) {
+                        auto words = quotedTeaching(fact, turn, parts[i]);
+                        if (!words.empty()) fact.told->emplace_back(Position{*said, turn.id}, std::move(words));
+                    } else {
+                        add(text, parts[i]);
+                    }
                 }
+                if (fact.quoted) continue;
                 Stems given = shared(fact, text.all);
                 if (given.empty()) continue;
-                if (!answered(fact, turn, text, given) && !says(fact, text)) continue;
+                if (!answered(fact, turn, text.all, given) && !says(fact, text)) continue;
                 fact.told->emplace_back(Position{*said, turn.id}, std::move(given));
             }
         }
         Stems out;
         for (const auto& [when, given] : *fact.told) {
-            if (when <= upTo) out.insert(given.begin(), given.end());
+            if (when > upTo) continue;
+            if (fact.quoted) {
+                // Don't assemble a private phrase from two different values.
+                if (std::includes(given.begin(), given.end(), needed.begin(), needed.end())) return true;
+            } else {
+                out.insert(given.begin(), given.end());
+            }
         }
-        return out;
+        return std::includes(out.begin(), out.end(), needed.begin(), needed.end());
     }
 
     // A cheap look before reading a turn: every stem of plain ASCII text is a piece of it.
     static bool mayHold(const Fact& fact, const std::string& content) {
         if (!allAscii(content)) return true;
         const std::string low = detail::lowerAscii(content);
-        return std::any_of(fact.stems.begin(), fact.stems.end(),
-                           [&](const std::string& w) { return low.find(w) != std::string::npos; });
+        return std::any_of(fact.stems.begin(), fact.stems.end(), [&](const std::string& w) {
+            if (low.find(w) != std::string::npos) return true;
+            return fact.quoted && !w.empty() && w.front() == '\'' && low.find(w.substr(1, 3)) != std::string::npos;
+        });
     }
 
     static bool questionMark(const std::string& text) {
@@ -1974,8 +2061,9 @@ private:
                 }
             }
         }
-        if (text->assistant && !parts.empty() && questionMark(parts.back())) {
+        if ((text->assistant || (hasQuoted_ && turn.role == "user")) && !parts.empty() && questionMark(parts.back())) {
             text->question = comparedStems(parts.back());
+            if (hasQuoted_ && text->assistant) text->questionWords = contentStems(parts.back(), true);
         }
         if (texts_.size() >= 512) texts_.clear();
         texts_[turn.id] = text;
@@ -2243,7 +2331,7 @@ bool MemoryStore::asksToStore(const std::string& userText) {
 namespace {
 // Python's content_stems: content words cut to four letters; numbers, signed numbers and
 // C++/C# style words kept whole.
-std::set<std::string> contentStems(const std::string& text) {
+std::set<std::string> contentStems(const std::string& text, bool wholeWords) {
     static const std::set<std::string> stop = {
         "the", "and", "for", "are", "was", "were", "has", "have", "had", "not", "but", "with", "this", "that",
         "from", "they", "their", "them", "you", "your", "yours", "our", "its", "his", "her", "she", "him", "who",
@@ -2258,7 +2346,7 @@ std::set<std::string> contentStems(const std::string& text) {
     const auto add = [&](const std::string& w) {
         const bool digit = w.find_first_of("0123456789") != std::string::npos;
         if (digit || w.back() == '+' || w.back() == '#') stems.insert(w);
-        else if (w.size() >= 3 && !stop.count(w)) stems.insert(w.substr(0, 4));
+        else if (w.size() >= 3 && !stop.count(w)) stems.insert(wholeWords ? w : w.substr(0, 4));
     };
     std::size_t i = 0;
     while (i < low.size()) {

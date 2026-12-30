@@ -2756,6 +2756,166 @@ TEST(ForgottenTurns, AConfirmedOldRequestCanSpellAPrivatePhraseWithoutQuotes) {
     }
 }
 
+TEST(ForgottenTurns, EarlierAnswersCanSpellAPrivatePhraseWithoutQuotes) {
+    for (const std::string phrase : {"blue sky", "blue marigold", "A7BX3 blue", "blue summer marigold", "O'Neil blue"}) {
+        for (const char* origin : {"", "erase"}) {
+            SCOPED_TRACE(phrase);
+            SCOPED_TRACE(origin);
+            ForgetCase c;
+            const auto fact = "My marker is '" + phrase + "'";
+            c.before("remember", "user", "Remember that " + fact + ".");
+            c.before("full", "user", "What is my marker?");
+            c.before("full", "assistant", "Your marker is " + phrase + ".");
+            c.before("short", "user", "What is my marker?");
+            c.before("short", "assistant", "It is " + phrase + ".");
+            c.before("statement", "user", "I said my marker is " + phrase + ".");
+            c.before("garden", "user", "When should I plant flowers?");
+            c.before("garden", "assistant", "Plant blue seeds in April.");
+            ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", true), origin));
+            c.m.reset();
+            c.m = std::make_unique<MemoryStore>(c.db);
+            EXPECT_EQ(c.find("blue"), "Plant blue seeds in April.\n");
+            c.after("guess", "user", "Is my marker " + phrase + "?");
+            c.after("guess", "assistant", "Before teaching, your marker is " + phrase + ".");
+            c.after("new", "user", "My marker is " + phrase + ".");
+            c.after("new", "assistant", "Now your marker is " + phrase + ".");
+            for (const auto& found : {c.find("blue"), c.all()}) {
+                for (const char* old : {"Remember that", "Your marker is", "It is ", "I said", "Is my", "Before teaching"})
+                    EXPECT_FALSE(has(found, old)) << found;
+                EXPECT_TRUE(has(found, "My marker is " + phrase)) << found;
+                EXPECT_TRUE(has(found, "Now your marker")) << found;
+                EXPECT_TRUE(has(found, "Plant blue seeds")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, APrivatePhraseNeedsItsOwnQuestionOrAnExplicitStatement) {
+    ForgetCase c;
+    c.before("other", "user", "What color is the wallpaper?");
+    c.before("other", "assistant", "It is blue sky.");
+    c.before("here", "user", "What is my marker?");
+    c.before("here", "assistant", "Plant blue sky seeds in April.");
+    c.before("elsewhere", "assistant", "Blue sky.");
+    c.forget("My marker is 'blue sky'", true);
+    const auto before = c.find("blue");
+    EXPECT_TRUE(has(before, "It is blue sky.")) << before;
+    EXPECT_TRUE(has(before, "Plant blue sky seeds")) << before;
+    EXPECT_TRUE(has(before, "Blue sky.")) << before;
+    c.after("guess", "assistant", "Is your marker blue sky?");
+    c.after("guess", "user", "Blue sky.");
+    c.after("guess", "assistant", "Guessed your marker is blue sky.");
+    c.after("later", "assistant", "What is your marker?");
+    c.after("later", "user", "It is blue sky.");
+    c.after("later", "assistant", "Noted that your marker is 'blue sky'.");
+    const auto found = c.find("blue");
+    EXPECT_FALSE(has(found, "Guessed")) << found;
+    EXPECT_TRUE(has(found, "Noted that")) << found;
+}
+
+TEST(ForgottenTurns, OneUnquotedWordCanAnswerAQuestionAboutAPrivateFact) {
+    ForgetCase c;
+    c.before("old", "user", "What is my locker code word?");
+    c.before("old", "assistant", "It is marigold.");
+    c.before("garden", "user", "Which flower should I plant?");
+    c.before("garden", "assistant", "Marigold.");
+    c.before("partial", "user", "What is in my locker?");
+    c.before("partial", "assistant", "A marigold.");
+    c.forget("My locker code word is 'marigold'", true);
+    for (const auto& found : {c.find("marigold"), c.all()}) {
+        EXPECT_FALSE(has(found, "It is marigold.")) << found;
+        EXPECT_TRUE(has(found, "Marigold.")) << found;
+        EXPECT_TRUE(has(found, "A marigold.")) << found;
+    }
+    c.after("new", "assistant", "What is your locker code word?");
+    c.after("new", "user", "MARIGOLD.");
+    c.after("new", "assistant", "Your locker code word is 'marigold'.");
+    const auto found = c.find("marigold");
+    EXPECT_TRUE(has(found, "Your locker code word")) << found;
+    EXPECT_FALSE(has(found, "It is marigold.")) << found;
+}
+
+TEST(ForgottenTurns, AnInstructionUsingAllTheWordsDoesNotTeachAPrivatePhrase) {
+    ForgetCase c;
+    c.before("old", "user", "Hello. My marker is blue sky.");
+    c.before("other", "user", "My room is sunny. I use a marker to draw a blue sky.");
+    c.forget("My marker is 'blue sky'", true);
+    c.after("draw", "user", "Draw a blue sky with a marker.");
+    c.after("use", "user", "I use a marker to draw a blue sky.");
+    c.after("old", "assistant", "Your marker is blue sky.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "Hello.")) << found;
+        EXPECT_TRUE(has(found, "My room is sunny.")) << found;
+        EXPECT_TRUE(has(found, "Draw a blue sky")) << found;
+        EXPECT_TRUE(has("\n" + found, "\nI use a marker")) << found;
+        EXPECT_FALSE(has(found, "Your marker")) << found;
+    }
+    c.after("new", "user", "Remember my marker is blue sky.");
+    c.after("new", "assistant", "Saved your marker as blue sky.");
+    EXPECT_TRUE(has(c.find("blue"), "Saved your marker"));
+    EXPECT_FALSE(has(c.find("blue"), "Your marker is blue sky."));
+}
+
+TEST(ForgottenTurns, ExactPrivateTeachingKeepsAQuotedStopWord) {
+    ForgetCase c;
+    c.before("old", "assistant", "Before, your marker is 'the sky'.");
+    c.forget("My marker is 'the sky'", true);
+    c.after("partial", "user", "My marker is sky.");
+    c.after("partial", "assistant", "Guessed your marker is 'the sky'.");
+    c.after("new", "user", "My marker is 'the sky'.");
+    c.after("new", "assistant", "Now your marker is 'the sky'.");
+    for (const auto& found : {c.find("sky"), c.all()}) {
+        EXPECT_FALSE(has(found, "Before,")) << found;
+        EXPECT_FALSE(has(found, "Guessed")) << found;
+        EXPECT_TRUE(has(found, "My marker is 'the sky'.")) << found;
+        EXPECT_TRUE(has(found, "Now your marker")) << found;
+    }
+}
+
+TEST(ForgottenTurns, TeachingAnotherPrivateValueWithTheSamePrefixDoesNotReleaseAnOldOne) {
+    for (const std::string changed : {"grey sky", "greenery sky"}) {
+        SCOPED_TRACE(changed);
+        ForgetCase c;
+        c.forget("My marker is 'green sky'", true);
+        c.after("new", "user", "My marker is " + changed + ".");
+        c.after("new", "assistant", "Your marker is " + changed + ".");
+        c.after("leak", "assistant", "Your marker is green sky.");
+        c.after("short", "user", "What is my marker?");
+        c.after("short", "assistant", "It is green sky.");
+        c.after("later", "user", "My marker is 'GREEN sky'.");
+        c.after("later", "assistant", "Now your marker is green sky.");
+        for (const auto& found : {c.find("sky"), c.all()}) {
+            EXPECT_TRUE(has(found, "Your marker is " + changed)) << found;
+            EXPECT_FALSE(has(found, "Your marker is green sky.")) << found;
+            EXPECT_FALSE(has(found, "It is green sky.")) << found;
+            EXPECT_TRUE(has(found, "Now your marker is green sky.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, TwoDifferentPrivateValuesCannotSupplyOneWordEach) {
+    ForgetCase c;
+    c.forget("My marker is 'green marigold'", true);
+    c.after("one", "user", "My marker is grey marigold.");
+    c.after("two", "user", "My marker is green mariner.");
+    c.after("leak", "assistant", "Your marker is green marigold.");
+    const auto found = c.find("marker");
+    EXPECT_TRUE(has(found, "grey marigold")) << found;
+    EXPECT_TRUE(has(found, "green mariner")) << found;
+    EXPECT_FALSE(has(found, "green marigold")) << found;
+}
+
+TEST(ForgottenTurns, QuotedCodeWordsKeepTheirWholeNumber) {
+    ForgetCase c;
+    c.before("repeat", "assistant", "Please send A7BX3 to Bob.");
+    c.before("other", "assistant", "Please send A7BX4 to Bob.");
+    c.before("garden", "assistant", "Plant blue seeds in April.");
+    c.forget("My marker is 'A7BX3 blue'", true);
+    EXPECT_TRUE(c.find("A7BX3").empty());
+    EXPECT_TRUE(has(c.find("A7BX4"), "to Bob"));
+    EXPECT_TRUE(has(c.find("blue"), "Plant blue seeds"));
+}
+
 TEST(ForgottenTurns, ShortPrivateStemsNeedTheWholeRequestAndItsAssistantReply) {
     ForgetCase c;
     c.forget("My marker is 'blue sky'", true);
