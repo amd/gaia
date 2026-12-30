@@ -808,6 +808,8 @@ SCRATCH_PREFIX = "gaia-scratch-"
 def is_scratch_path(path: Path) -> bool:
     """True when *path* lies in an agent scratch directory: under the temp
     dir, or one GAIA made in a chat's folder."""
+    if is_off_this_pc(path):
+        return False
     temp = Path(tempfile.gettempdir()).resolve()
     return any(
         (parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX))

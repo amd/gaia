@@ -496,14 +496,67 @@ def _turn(agent, tool, args, answer):
         ("run_shell_command", {"command": f"cat {SLASHED}"}),
         ("run_shell_command", {"command": f"echo x > {SLASHED}"}),
         ("run_shell_command", {"command": "dir", "working_directory": FOLDER}),
+        ("download_file", {"url": "https://example.com/a", "save_to": SLASHED}),
+        ("download_file", {"url": "https://example.com/a", "save_to": FOLDER}),
+        ("transcribe_media", {"file_path": SLASHED}),
+        ("transcribe_media", {"file_path": "notes.txt", "output_path": SLASHED}),
+        ("refine_transcript", {"transcript_path": SLASHED}),
+        (
+            "refine_transcript",
+            {"transcript_path": "notes.txt", "output_path": SLASHED},
+        ),
+        ("analyze_transcript", {"transcript_path": SLASHED, "request": "Names?"}),
+        ("export_transcript", {"transcript_path": SLASHED}),
+        ("dictate_document", {"file_path": SLASHED}),
+        (
+            "dictate_document",
+            {"file_path": "notes.txt", "output_path": f"{FOLDER}/a.mp3"},
+        ),
     ],
 )
 def test_a_refused_call_is_never_looked_up_in_the_whole_turn(
     agent, touched, tool, args
 ):
+    agent._web_client = MagicMock()
+
     result = _turn(agent, tool, args, f"I could not reach {SLASHED}, line 3.")
 
-    assert "Access denied" in result
+    assert f"network share of another computer ('{HOST}')" in result or (
+        "Access denied" in result
+    )
+    agent._web_client.download.assert_not_called()
+
+
+@windows_only
+@pytest.mark.parametrize("path", [f"{FOLDER}/a.png", FOLDER, *SHARES])
+def test_an_image_is_never_saved_to_a_share(host, touched, path):
+    from gaia.sd.mixin import SDToolsMixin
+
+    target, _, refusal = SDToolsMixin._image_output_destination(host, path)
+
+    assert target is None and refusal["status"] == "error"
+
+
+@windows_only
+@pytest.mark.parametrize("path", SHARES)
+def test_an_upload_from_a_share_is_refused_unopened(folder, touched, path, monkeypatch):
+    from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
+    from gaia.browser import driver
+
+    monkeypatch.setattr(driver, "installed", lambda: True)
+
+    host = type("_Host", (BrowserUseToolsMixin,), {})()
+    host.path_validator = PathValidator(allowed_paths=[str(folder)])
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        host.register_browser_use_tools()
+        upload = _TOOL_REGISTRY["browser_upload"]["function"]
+        result = upload(ref="e1", paths=[path])
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+    assert "Upload blocked" in str(result)
 
 
 @windows_only

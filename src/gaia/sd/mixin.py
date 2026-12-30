@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from gaia.agents.base.file_snapshots import SnapshotError, before_change
 from gaia.agents.tools import path_access
+from gaia.canonical_path import is_off_this_pc
 from gaia.llm.lemonade_client import (
     LemonadeClient,
     LemonadeClientError,
@@ -755,7 +756,11 @@ class SDToolsMixin:
             strip_folder_separators(output_path) if names_folder else output_path
         )
         destination = _workspace_target(self, target_arg)
-        is_folder = names_folder or destination.is_dir() or not destination.suffix
+        is_folder = (
+            names_folder
+            or not destination.suffix
+            or (not is_off_this_pc(destination) and destination.is_dir())
+        )
         if not is_folder and destination.suffix.lower() != ".png":
             return (
                 None,
