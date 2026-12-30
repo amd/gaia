@@ -475,7 +475,7 @@ protected:
         so.memory = s.memory;
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
-        so.launchEffort = s.launchEffort;
+        so.chat.effort = s.launchEffort;
         so.unsetWindow = s.unsetWindow;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
@@ -3569,6 +3569,38 @@ TEST_F(GaiacppStdio, ModelSwitchTakesTheContextSizeAndCloudEffortTheUserChoseInG
     ASSERT_EQ(waitTerminal(queries_)["type"], "final");
     EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).contains("reasoning_effort"));
     finish();
+}
+
+TEST_F(GaiacppStdio, SamplingFollowsModelSwitchesAndResetsOnTheNextTurn) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << R"({"chat_sampling":{"user.Gufo":{"temperature":0,"enable_thinking":true},)"
+                          R"("other":{"top_k":42,"reasoning_effort":"medium"}}})";
+    configGuard_.set(cfg.string());
+    mock_.setModelsList(R"({"data":[{"id":"Gufo","downloaded":true},{"id":"other","downloaded":true}]})");
+    for (int i = 0; i < 3; ++i) mock_.pushResponse(answer("ok"));
+    Start s;
+    s.model = "Gufo";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (const char* text : {"hello", "/model other", "hello again"}) {
+        ask(text);
+        ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    }
+    std::ofstream(cfg) << "{}";
+    ask("reset");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const auto first = json::parse(bodies[0]);
+    const auto second = json::parse(bodies[1]);
+    const auto last = json::parse(bodies[2]);
+    EXPECT_EQ(first.at("temperature"), 0);
+    EXPECT_EQ(first.at("chat_template_kwargs").at("enable_thinking"), true);
+    EXPECT_FALSE(second.contains("chat_template_kwargs"));
+    EXPECT_EQ(second.at("top_k"), 42);
+    EXPECT_EQ(second.at("reasoning_effort"), "medium");
+    EXPECT_FALSE(last.contains("top_k"));
+    EXPECT_FALSE(last.contains("reasoning_effort"));
 }
 
 TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {

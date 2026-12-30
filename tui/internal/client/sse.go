@@ -232,11 +232,13 @@ func NewSSEClient(agentID string, dc *daemon.Client, opts SSEOptions) *SSEClient
 }
 
 type queryRequest struct {
-	Query    string `json:"query"`
-	RunID    string `json:"run_id"`
-	Context  []Turn `json:"context"`
-	Model    string `json:"model,omitempty"`
-	MaxSteps int    `json:"max_steps,omitempty"`
+	Sampling map[string]any `json:"sampling,omitempty"`
+	Effort   string         `json:"reasoning_effort,omitempty"`
+	Query    string         `json:"query"`
+	RunID    string         `json:"run_id"`
+	Context  []Turn         `json:"context"`
+	Model    string         `json:"model,omitempty"`
+	MaxSteps int            `json:"max_steps,omitempty"`
 	// A POINTER, so nil omits the key entirely. Sidecar request models are
 	// strict: a peer that predates this field 422s EVERY request carrying it,
 	// including `false`. Only set once negotiation proves the peer accepts it,
@@ -338,7 +340,13 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 		return nil, err
 	}
 
+	sampling, effort, err := s.turnSampling(peer, model)
+	if err != nil {
+		return nil, err
+	}
 	payload, err := json.Marshal(queryRequest{
+		Sampling:           sampling,
+		Effort:             effort,
 		Query:              query,
 		RunID:              runID,
 		Context:            history,

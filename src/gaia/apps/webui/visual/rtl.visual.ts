@@ -6918,6 +6918,10 @@ for (const locale of ['ar', 'en']) {
             await openModelPage(page, locale, { section: 'agent' });
             await expect(page.locator('#ctx-size')).toBeVisible();
             await expect(page.locator('#thinking-level')).toBeVisible();
+            await expect(page.locator('.model-sampling input')).toHaveCount(5);
+            await page.locator('#sampling-temperature').fill('0');
+            await expect(page.locator('.model-sampling .btn-primary')).toBeEnabled();
+            await scrollPane(page, 'top');
             const pane = await page.locator('.settings-scroll').boundingBox();
             const context = await page.locator('#ctx-size').boundingBox();
             expect(context!.y + context!.height).toBeLessThan(pane!.y + pane!.height);

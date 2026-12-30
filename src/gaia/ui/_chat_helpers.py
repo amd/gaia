@@ -3788,6 +3788,42 @@ def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str
     return level
 
 
+def _relayed_sampling(
+    proxy, agent_type: str, model_id: str | None, level: str | None
+) -> tuple[str | None, dict]:
+    """Keep chat sampling out of other agents, cloud routes and auxiliary calls."""
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.chat_sampling import overrides
+    from gaia.llm.thinking_choice import ThinkingChoiceError
+
+    if not model_id or _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return level, {}
+    settings = overrides(model_id)
+    if (not settings and not level) or _ui_cloud_provider(model_id):
+        return level, {}
+    effort = settings.pop("reasoning_effort", None)
+    if level and (effort or "enable_thinking" in settings):
+        raise ThinkingChoiceError(
+            f"Conflicting thinking settings for {model_id}. Choose Automatic in Settings › Models."
+        )
+    if effort or level:
+        from gaia.ui.routers.providers import _reported_levels
+
+        offered = _reported_levels(model_id)
+        if offered and (effort or level) not in offered:
+            raise ThinkingChoiceError(
+                f"{model_id} no longer offers {effort or level}. Reset its thinking level in Settings › Models."
+            )
+    caps = proxy.capabilities()
+    if (settings and caps.get("sampling") is not True) or (
+        effort and caps.get("reasoning_effort") is not True
+    ):
+        raise ThinkingChoiceError(
+            f"The installed agent cannot apply the chat settings for {model_id}. Update GAIA or reset them in Settings › Models."
+        )
+    return effort or level, settings
+
+
 def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | None:
     """The window gaiacpp should load *model_id* with this turn, as this PC sizes it.
 
@@ -4242,6 +4278,9 @@ def _dispatch_sidecar_query(
 
     try:
         thinking_level = _relayed_thinking_level(proxy, agent_type, model_id)
+        thinking_level, sampling = _relayed_sampling(
+            proxy, agent_type, model_id, thinking_level
+        )
     except ThinkingChoiceError as exc:
         sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
         return
@@ -4443,6 +4482,7 @@ def _dispatch_sidecar_query(
             vision_model=vision_model,
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
+            sampling=sampling or None,
             ctx_size=ctx_size,
             browser_pane_file=browser_pane_file,
             max_steps=max_steps,

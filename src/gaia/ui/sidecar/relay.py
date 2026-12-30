@@ -1298,6 +1298,7 @@ def relay_query(
     vision_model: Optional[str] = None,
     vision_unavailable: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
+    sampling: Optional[dict] = None,
     ctx_size: Optional[int] = None,
     browser_pane_file: Optional[str] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
@@ -1341,6 +1342,8 @@ def relay_query(
     *vision_model* — the model that reads pictures this turn, and
     *vision_unavailable* — why none can, for a sidecar that lists
     ``capabilities.vision_model`` (gaiacpp). At most one is set.
+    *sampling* — explicit local chat overrides after per-model defaults.
+
     *reasoning_effort* — how hard the model thinks this turn, for a sidecar
     that lists ``capabilities.reasoning_effort`` (gaiacpp).
 
@@ -1461,6 +1464,8 @@ def relay_query(
         body["vision_model"] = vision_model
     if vision_unavailable is not None:
         body["vision_unavailable"] = vision_unavailable
+    if sampling:
+        body["sampling"] = sampling
     if reasoning_effort is not None:
         body["reasoning_effort"] = reasoning_effort
     if ctx_size is not None:

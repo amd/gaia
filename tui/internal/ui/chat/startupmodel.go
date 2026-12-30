@@ -132,6 +132,16 @@ func (m ChatModel) WithExpectedModel(id string) ChatModel {
 	}
 	m.modelDisplay = gate
 	m.modelBackend = "lemonade"
+	// The gate knows which local model it loaded. An unbound relay must
+	// name that same model when it sends saved overrides on the first turn.
+	if sw, ok := m.relayedSwitcher(); ok && sw.TurnModel() == "" && m.supportsSampling() && !lemonade.IsCloudID(gate) {
+		values, err := lemonade.ReadSampling(gate)
+		if err != nil || len(values) > 0 {
+			// On a read error, Send will surface it instead of silently
+			// starting this model with the wrong settings.
+			sw.SetTurnModel(gate)
+		}
+	}
 	return m
 }
 

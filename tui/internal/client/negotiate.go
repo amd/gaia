@@ -157,6 +157,8 @@ type peerContract struct {
 	// supportsWorkingDirectory is true only when the peer is the gaia agent at >= 2.24.
 	supportsWorkingDirectory bool
 	// gaiacpp advertises workspace support separately from its contract version.
+	supportsSampling     bool
+	supportsEffort       bool
 	supportsWorkspace    bool
 	workspaceCommandsAsk string
 	// answered is true only when the /version probe actually heard from the
@@ -262,6 +264,8 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		APIVersion   string `json:"apiVersion"`
 		Version      string `json:"version"`
 		Capabilities struct {
+			Sampling    bool   `json:"sampling"`
+			Effort      bool   `json:"reasoning_effort"`
 			Workspace   bool   `json:"workspace_folders"`
 			CommandsAsk string `json:"workspace_commands_ask"`
 		} `json:"capabilities"`
@@ -302,6 +306,8 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		answered:                 true,
 		supportsWorkingDirectory: supportsWorkingDirectory,
 		supportsWorkspace:        supportsWorkspace,
+		supportsSampling:         payload.Capabilities.Sampling,
+		supportsEffort:           payload.Capabilities.Effort,
 		workspaceCommandsAsk:     payload.Capabilities.CommandsAsk,
 	}
 }

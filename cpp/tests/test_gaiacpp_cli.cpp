@@ -1574,6 +1574,12 @@ TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     refused(" --max-tokens 99999999999", {}, "--max-tokens", "99999999999");
     refused(" --max-steps -5", {}, "--max-steps", "-5");
     refused(" --max-steps 5x", {}, "--max-steps", "5x");
+    refused(" --top-p 1.5", {}, "--top-p", "1.5");
+    refused(" --min-p nan", {}, "--min-p", "nan");
+    refused(" --top-k 1.5", {}, "--top-k", "1.5");
+    refused(" --repeat-penalty -1", {}, "--repeat-penalty", "-1");
+    refused(" --thinking maybe", {}, "--thinking", "maybe");
+    refused(" --thinking off --effort low", {}, "--thinking", "low");
     refused(" --temperature nan", {}, "--temperature", "nan");
     refused(" --temperature 2.5", {}, "--temperature", "2.5");
     refused(" --temperature 0.5c", {}, "--temperature", "0.5c");
@@ -3605,6 +3611,7 @@ TEST_F(GaiacppCli, PrintModeHonorsSavedThinkingLevelAndFlagOverridesIt) {
     auto runModel = [&](const std::string& model, const std::string& extraArgs = "") {
         bench::MockLlmServer mock;
         mock.setModelsList(R"({"data":[
+            {"id":"Gufo","downloaded":true},
             {"id":"Qwen4-35B-A3B-GGUF","downloaded":true},
             {"id":"Gemma-4-E4B-it-GGUF","downloaded":true}]})");
         mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("ok")}}})}}.dump());
@@ -3640,6 +3647,19 @@ TEST_F(GaiacppCli, PrintModeHonorsSavedThinkingLevelAndFlagOverridesIt) {
         EXPECT_DOUBLE_EQ(body["presence_penalty"].get<double>(), 1.5);
     }
 
+    // A temperature override keeps every other field from the selected card.
+    {
+        const auto [r, bodies] = runModel("Qwen4-35B-A3B-GGUF", " --temperature 0 --thinking off");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_FALSE(body.contains("reasoning_effort"));
+        EXPECT_EQ(body.at("temperature"), 0);
+        EXPECT_EQ(body.at("top_p"), 0.8);
+        EXPECT_EQ(body.at("top_k"), 20);
+        EXPECT_EQ(body.at("presence_penalty"), 1.5);
+    }
+
     // Another model with no saved level sends no reasoning_effort.
     {
         const auto [r, bodies] = runModel("Gemma-4-E4B-it-GGUF");
@@ -3647,6 +3667,51 @@ TEST_F(GaiacppCli, PrintModeHonorsSavedThinkingLevelAndFlagOverridesIt) {
         ASSERT_EQ(bodies.size(), 1u);
         const json body = json::parse(bodies[0]);
         EXPECT_FALSE(body.contains("reasoning_effort"));
+    }
+
+    // A custom model can opt into thinking without a static card. CLI overrides do not edit the file.
+    std::ofstream(cfg) << R"({"chat_sampling":{"user.GUFO":{"temperature":0.25,"top_p":0.6,"top_k":10,)"
+                          R"("min_p":0.1,"repeat_penalty":1.2,"enable_thinking":true}}})";
+    {
+        const auto [r, bodies] = runModel("Gufo");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_EQ(body.at("temperature"), 0.25);
+        EXPECT_EQ(body.at("enable_thinking"), true);
+        EXPECT_EQ(body.at("top_p"), 0.6);
+        EXPECT_EQ(body.at("top_k"), 10);
+        EXPECT_EQ(body.at("min_p"), 0.1);
+        EXPECT_EQ(body.at("repeat_penalty"), 1.2);
+        EXPECT_EQ(body.at("chat_template_kwargs").at("enable_thinking"), true);
+    }
+    {
+        const auto [r, bodies] = runModel("Gufo", " --temperature 0 --top-p 1 --top-k 0 --min-p 0"
+                                                   " --repeat-penalty 1 --thinking off");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_EQ(body.at("temperature"), 0);
+        EXPECT_EQ(body.at("top_p"), 1);
+        EXPECT_EQ(body.at("top_k"), 0);
+        EXPECT_EQ(body.at("min_p"), 0);
+        EXPECT_EQ(body.at("repeat_penalty"), 1);
+        EXPECT_EQ(body.at("chat_template_kwargs").at("enable_thinking"), false);
+    }
+    {
+        const auto [r, bodies] = runModel("Gufo", " --thinking auto");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_FALSE(body.contains("chat_template_kwargs"));
+        EXPECT_EQ(body.at("temperature"), 0.25);
+    }
+    std::ofstream(cfg) << R"({"chat_sampling":{"Gufo":{"top_p":2}}})";
+    {
+        const auto [r, bodies] = runModel("Gufo");
+        EXPECT_NE(r.exitCode, 0);
+        EXPECT_NE(r.stderr_output.find("top_p"), std::string::npos);
+        EXPECT_TRUE(bodies.empty());
     }
 
     // Stale/invalid saved level fails loudly before any request reaches the model.

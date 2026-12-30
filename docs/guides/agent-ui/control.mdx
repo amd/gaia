@@ -123,11 +123,20 @@ a local model supports, the card tells you and the model
 keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
 
-Some models can think more or less before they answer. For those the card also
-has **Thinking level**: a lower level answers sooner, a higher one takes longer
-and can help on hard problems, and **Automatic** is the model's own level. The
-choice is kept for that model and applies from your next message, in the
-terminal UI too. Only levels GAIA has tested on that model are listed.
+For a local model, **Thinking level** lists the levels Lemonade reports while
+the model is loaded. Without a list, GAIA shows the levels it knows for that
+model or an **On** and **Off** switch. Some model templates ignore the switch.
+**Automatic** uses the model default.
+
+Under **Sampling**, a lower **Temperature** makes answers more predictable.
+**Top-p**, **Top-k** and **Min-p** narrow the choice of the next token.
+A **Repeat penalty** above 1 discourages repetition. Leave a field blank for
+its default, then press **Save sampling**. A zero is an explicit choice.
+
+GAIA remembers these choices per model across restarts. They apply from the
+next message in the Agent UI, the terminal UI and local `gaiacpp -p` runs.
+**Reset to defaults** clears both thinking and sampling for this model.
+It leaves the context size, context cap and other models alone.
 
 </Accordion>
 

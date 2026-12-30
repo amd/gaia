@@ -1052,6 +1052,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case updateSavedMsg:
 		return m.handleUpdateSaved(msg)
 
+	case samplingLevelsMsg:
+		return m.showSamplingLevels(msg)
+
 	case imageResultMsg:
 		return m.handleImageResult(msg)
 
@@ -1887,7 +1890,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	if isUpdateCommand(query) {
 		return m.runUpdateCommand(updateCommandArg(query))
 	}
-	// `/image` takes free-form arguments too: a model id, a size.
+	if word, ok := commandWord(query); ok && word == samplingCommand {
+		return m.runSamplingCommand(commandArg(query, samplingCommand))
+	}
 	if isImageCommand(query) {
 		return m.runImageCommand(query)
 	}

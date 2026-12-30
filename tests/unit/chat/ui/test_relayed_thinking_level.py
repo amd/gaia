@@ -70,6 +70,9 @@ class _Proxy:
 
 @pytest.fixture(autouse=True)
 def graded_model(monkeypatch):
+    monkeypatch.setattr(
+        "gaia.ui.routers.providers._lemonade", lambda *a, **kw: (200, {})
+    )
     real = find_model_requirement
     graded = dataclasses.replace(
         real(DEFAULT_MODEL_NAME), model_id=GRADED, thinking_levels=("low", "xhigh")
@@ -149,3 +152,63 @@ def test_a_saved_level_the_model_dropped_stops_the_turn_and_says_why(monkeypatch
     )
     assert bodies == []
     assert "Reset it, or choose another level" in error["content"]
+
+
+def test_sampling_reaches_the_native_turn_without_replacing_defaults(monkeypatch):
+    values = {
+        "temperature": 0,
+        "top_p": 0.9,
+        "top_k": 18,
+        "min_p": 0,
+        "repeat_penalty": 1.2,
+    }
+    [body], errors = _turn(
+        monkeypatch,
+        _Proxy({**CAN, "sampling": True}),
+        chat_sampling={GRADED: values},
+        thinking_levels={GRADED: "low"},
+    )
+    assert (
+        not errors and body["sampling"] == values and body["reasoning_effort"] == "low"
+    )
+
+
+def test_a_binary_switch_reaches_chat_without_an_effort(monkeypatch):
+    [body], errors = _turn(
+        monkeypatch,
+        _Proxy({**CAN, "sampling": True}),
+        chat_sampling={GRADED: {"enable_thinking": False}},
+    )
+    assert not errors and body["sampling"] == {"enable_thinking": False}
+    assert "reasoning_effort" not in body
+
+
+def test_old_native_agent_refuses_explicit_sampling(monkeypatch):
+    bodies, [error] = _turn(
+        monkeypatch, _Proxy(CAN), chat_sampling={GRADED: {"temperature": 0}}
+    )
+    assert not bodies and "Update GAIA" in error["content"]
+
+
+def test_native_effort_does_not_become_a_binary_switch(monkeypatch):
+    from gaia.ui.routers import providers
+
+    monkeypatch.setattr(providers, "_reported_levels", lambda _: ["none", "medium"])
+    [body], errors = _turn(
+        monkeypatch, _Proxy(CAN), chat_sampling={GRADED: {"reasoning_effort": "none"}}
+    )
+    assert body["reasoning_effort"] == "none" and "sampling" not in body and not errors
+    bodies, [error] = _turn(
+        monkeypatch, _Proxy(CAN), chat_sampling={GRADED: {"reasoning_effort": "max"}}
+    )
+    assert not bodies and "no longer offers" in error["content"]
+
+
+def test_conflicting_settings_stop_before_sending(monkeypatch):
+    bodies, [error] = _turn(
+        monkeypatch,
+        _Proxy({**CAN, "sampling": True}),
+        thinking_levels={GRADED: "low"},
+        chat_sampling={GRADED: {"enable_thinking": False}},
+    )
+    assert not bodies and "Conflicting" in error["content"]

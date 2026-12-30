@@ -64,6 +64,7 @@ type ServerInfo struct {
 }
 
 type loadedEntry struct {
+	Efforts       []any           `json:"reasoning_effort_levels"`
 	ModelName     string          `json:"model_name"`
 	Type          string          `json:"type"`
 	Recipe        string          `json:"recipe"`
