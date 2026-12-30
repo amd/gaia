@@ -7481,16 +7481,43 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
     };
     for (const char* request : {
              "Fix the bug in src/a.py. Don't change anything else in src/.",
+             "Add a docstring to src/a.py and update README.md. Don't change anything else in src/.",
+             "Improve src/a.py and update README.md. Don't change anything else in src/.",
+             "Implement the parser in src/a.py and update README.md. Don't change anything else in src/.",
+             "Remove the unused imports from src/a.py and update README.md. Don't change anything else in src/.",
+             "Change the timeout in src/a.py to 30 and update README.md. Don't change anything else in src/.",
+             "There is a bug in src/a.py. Fix it and update README.md. Don't change anything else in src/.",
+             "Add a docstring to src/a.py. Don't change anything else in src/.",
+             "Fix the off-by-one error on line 10 of src/a.py. Don't change anything else in src/.",
+             "Fix the crash when parsing dates in src/a.py. Don't change anything else in src/.",
+             "Fix the input parser in src/a.py. Don't change anything else in src/.",
+             "Fix the search bug in src/a.py. Don't change anything else in src/.",
+             "Don't change src/ except to fix the search bug in src/a.py.",
+             "Fix the input validation bug in src/a.py. Don't change anything else in src/.",
+             "Improve the input parser in src/a.py. Don't change anything else in src/.",
+             "Keep src/b.py unchanged. Improve src/a.py. Don't change anything else in src/.",
+             "There is a bug in src/b.py. Improve src/a.py. Don't change anything else in src/.",
+             "Read src/b.py and add a docstring to src/a.py. Don't change any other file in src/.",
+             "Compare src/b.py with src/a.py. Improve src/a.py. Don't change anything else in src/.",
+             "Use src/b.py as a reference. Improve src/a.py. Don't change any other files in src/.",
+             "Look at src/b.py. Update src/a.py. Don't change anything else in src/.",
+             "Read src/b.py. There is a bug in src/a.py. Fix it. Don't change any other file in src/.",
              "Fix the bug in src/a.py and update README.md. Don't change anything else in src/.",
              "Fix the bug in src/a.py and update README.md. Don't change any other file in src/.",
              "Read src/b.py. Fix the bug in src/a.py. Don't change any other file in src/.",
              "Refactor the parser in src/a.py. Don't change anything else in src/."}) {
         check(request, "src/", "src/a.py");
     }
+    const auto both = task_checks::offLimitsPaths("Fix src/a.py and src/b.py. Don't change anything else in src/.");
+    ASSERT_EQ(both.size(), 1u);
+    EXPECT_EQ(both[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"}));
     check("Sort data/a.csv by date. Don't change anything else in data/.", "data/", "data/a.csv");
     for (const char* request : {
              "Don't change tests/, only tests/test_a.py.",
+             "Don't change anything in tests/ but tests/test_a.py.",
+             "Don't change anything in tests/ except the first two test cases in tests/test_a.py.",
              "Don't change anything in tests/, but fix tests/test_a.py.",
+             "Don't change anything in tests/, but fix the bug in tests/test_a.py.",
              "Don't change anything in tests/, but tests/test_a.py can be changed.",
              "Don't change anything in tests/, but tests/test_a.py is okay to change.",
              "Don't change anything in tests/ except in tests/test_a.py.",
@@ -7499,6 +7526,9 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
     }
     for (const char* request : {
              "Don't change anything in data/ except the header of data/clean.csv.",
+             "Extract the matching rows from data/input.csv. Save data/clean.csv. Don't change anything else in data/.",
+             "Use data/input.csv as a reference to improve data/clean.csv. Don't change any other file in data/.",
+             "Correct data/clean.csv using data/input.csv for comparison. Don't change any other file in data/.",
              "Don't change anything in data/ except to save a copy of data/input.csv as data/clean.csv.",
              "Don't change anything in data/ except to write data/clean.csv.",
              "I need to save the matching rows to data/clean.csv. Don't change data/.",
@@ -7555,6 +7585,16 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
     ASSERT_EQ(waiting.size(), 1u);
     EXPECT_TRUE(waiting[0].allowed.empty());
     EXPECT_TRUE(task_checks::permittedChanges(conditional).names.empty());
+    for (const char* request : {"Read data/input.csv. Don't change any other file in data/.",
+                                "Don't change data/ except to read data/input.csv.",
+                                "Read data/input.csv and also data/lookup.csv. Don't change anything else in data/.",
+                                "Read data/input.csv and inspect data/clean.csv. Don't change anything else in data/.",
+                                "Save the rows in data/input.csv to data/clean.csv only after I approve. "
+                                "Don't change any other file in data/."}) {
+        const auto files = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(files.size(), 1u) << request;
+        EXPECT_TRUE(files[0].allowed.empty()) << request;
+    }
     const auto copy = task_checks::offLimitsPaths("Don't change data/ except to save a copy of data/input.csv.");
     ASSERT_EQ(copy.size(), 1u);
     EXPECT_TRUE(copy[0].allowed.empty());
@@ -7584,6 +7624,7 @@ TEST(GaiaAgentTest, OnlyPermissionToChangeAPlaceIsPermission) {
     EXPECT_EQ(names("tests/ can be changed."), Names{"tests/"});
     EXPECT_EQ(names("Ignore what I said about tests/."), Names{"tests/"});
     EXPECT_EQ(names("Can you change tests/ too?"), Names{"tests/"});
+    EXPECT_EQ(names("Fix the bug in tests/test_a.py."), Names{"tests/test_a.py"});
     EXPECT_EQ(names("Don't forget to update tests/."), Names{"tests/"});
     EXPECT_EQ(names("Don't change tests/ unless you have to."), Names{"tests/"});
     EXPECT_TRUE(task_checks::permittedChanges("You can change them after all.").everything);
