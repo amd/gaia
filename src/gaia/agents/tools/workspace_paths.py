@@ -3,7 +3,12 @@
 from pathlib import Path
 from typing import Any, Optional
 
-from gaia.canonical_path import UncheckablePathError, canonical_path, join_under
+from gaia.canonical_path import (
+    UncheckablePathError,
+    canonical_path,
+    is_off_this_pc,
+    join_under,
+)
 
 
 def _resolve_target(
@@ -20,7 +25,8 @@ def _resolve_target(
     if not path.is_absolute():
         base = project_dir or default_dir
         if base:
-            path = Path(join_under(Path(base).resolve(), path))
+            folder = base if is_off_this_pc(base) else Path(base).resolve()
+            path = Path(join_under(folder, path))
     try:
         return Path(canonical_path(path))
     except UncheckablePathError:

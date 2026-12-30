@@ -65,6 +65,7 @@ from gaia.agents.tools.text_files import (
     text_encoding,
 )
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
+from gaia.canonical_path import is_off_this_pc
 from gaia.credential_shapes import holds_credentials
 from gaia.filesystem.name_match import fold_name, strip_accents
 from gaia.logger import get_logger
@@ -578,7 +579,8 @@ class FileSearchToolsMixin:
         """
         scope = Path(directory).expanduser()
         if scope.is_absolute():
-            return scope.resolve(), None
+            # The read check that follows refuses it by its spelling.
+            return (scope if is_off_this_pc(scope) else scope.resolve()), None
         workspace = self._search_roots()
         matched = next(
             (

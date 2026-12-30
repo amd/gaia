@@ -9,12 +9,14 @@ path on ``server.invalid``, so no test looks for that name on a network.
 from __future__ import annotations
 
 import builtins
+import json
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -410,6 +412,112 @@ def test_a_git_pointer_to_a_share_is_not_followed(folder, touched):
     (folder / ".git").write_text(f"gitdir: //{HOST}/share/repo", encoding="utf-8")
 
     assert _git_dirs(str(folder)) is None
+
+
+# ── A whole turn ─────────────────────────────────────────────────────────
+
+FOLDER = f"//{HOST}/share"
+
+
+@pytest.fixture
+def agent(folder, monkeypatch):
+    """The Python agent with a scripted model; a prompt fails the test."""
+    chat_agent = pytest.importorskip("gaia_reference.chat_agent")
+
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    saved = dict(_TOOL_REGISTRY)
+    with (
+        patch("gaia_reference.chat_agent.RAGSDK"),
+        patch("gaia.agents.base.agent.AgentSDK"),
+    ):
+        agent = chat_agent.ChatAgent(
+            chat_agent.ChatAgentConfig(silent_mode=True, allowed_paths=[str(folder)])
+        )
+    agent.streaming = False
+    agent.console.confirm_tool_execution = lambda tool, args, *_, **__: pytest.fail(
+        f"asked: {tool} {args}"
+    )
+    yield agent
+    _TOOL_REGISTRY.clear()
+    _TOOL_REGISTRY.update(saved)
+
+
+def _turn(agent, tool, args, answer):
+    """The result of *tool* in a turn where the model calls it, then answers."""
+    call = {"name": tool, "arguments": json.dumps(args)}
+    replies = [
+        json.dumps(
+            {"__tool_calls__": [{"id": "c1", "type": "function", "function": call}]}
+        )
+    ]
+
+    def send(*_args, **_kwargs):
+        text = replies.pop(0) if replies else answer
+        return MagicMock(text=text, stats={}, finish_reason="stop")
+
+    agent.chat = MagicMock()
+    agent.chat.send_messages.side_effect = send
+    turn = agent.process_query("Do it.", max_steps=4)
+    results = [m for m in turn["conversation"] if m.get("role") == "tool"]
+    assert results, turn
+    return str(results[0]["content"])
+
+
+@windows_only
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("read_file", {"file_path": SLASHED}),
+        ("read_file", {"file_path": SHARES[-1]}),
+        ("get_file_info", {"file_path": SLASHED}),
+        ("write_file", {"file_path": SLASHED, "content": "x"}),
+        ("write_file", {"file_path": f"{FOLDER}/a.py", "content": "x = 1"}),
+        (
+            "write_file",
+            {"file_path": "a.txt", "content": "x", "project_dir": FOLDER},
+        ),
+        ("edit_file", {"file_path": SLASHED, "old_content": "a", "new_content": "b"}),
+        (
+            "edit_file",
+            {
+                "file_path": "a.txt",
+                "old_content": "a",
+                "new_content": "b",
+                "project_dir": FOLDER,
+            },
+        ),
+        ("list_files", {"path": FOLDER}),
+        ("browse_directory", {"directory_path": FOLDER}),
+        ("tree", {"path": FOLDER}),
+        ("search_file", {"file_pattern": "*.txt", "directory": FOLDER}),
+        ("search_directory", {"directory_name": "x", "search_root": FOLDER}),
+        ("search_file_content", {"pattern": "x", "directory": FOLDER}),
+        ("find_files", {"query": "x", "scope": FOLDER}),
+        ("run_shell_command", {"command": f"cat {SLASHED}"}),
+        ("run_shell_command", {"command": f"echo x > {SLASHED}"}),
+        ("run_shell_command", {"command": "dir", "working_directory": FOLDER}),
+    ],
+)
+def test_a_refused_call_is_never_looked_up_in_the_whole_turn(
+    agent, touched, tool, args
+):
+    result = _turn(agent, tool, args, f"I could not reach {SLASHED}, line 3.")
+
+    assert "Access denied" in result
+
+
+@windows_only
+@pytest.mark.parametrize("path", SHARES)
+def test_a_share_is_never_an_edit_inside_the_workspace(folder, touched, path):
+    from gaia.agents.base.console import edit_is_inside
+    from gaia.skills.saves import _only_new
+
+    validator = PathValidator(allowed_paths=[str(folder)])
+    host = SimpleNamespace(path_validator=validator, allowed_paths=[str(folder)])
+
+    assert edit_is_inside(str(folder / "new.txt"), (str(folder),))
+    assert not edit_is_inside(path, (str(folder),))
+    assert _only_new(host, [path]) == []
 
 
 # ── Python code ──────────────────────────────────────────────────────────

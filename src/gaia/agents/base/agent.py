@@ -10558,8 +10558,10 @@ Do NOT wrap conversational replies in JSON.
 
     def _note_private_read(self, tool_name: str, tool_args: Any, result: Any) -> None:
         """Keep what a private read returned, for the egress check."""
+        if tool_result_failed(result, FAILED_STATUSES):
+            return
         source = Agent._private_source(self, tool_name, tool_args)
-        if source is None or tool_result_failed(result, FAILED_STATUSES):
+        if source is None:
             return
         text = (
             result
