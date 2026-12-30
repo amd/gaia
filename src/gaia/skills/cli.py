@@ -1421,7 +1421,8 @@ def _handle_publish(args: argparse.Namespace) -> int:
     from gaia.skills.publish import publish_skill
 
     try:
-        token = get_hub_token() or ""
+        # A dry run uploads nothing, so an unreadable keyring must not stop it.
+        token = "" if args.dry_run else get_hub_token() or ""
     except PublisherError as exc:
         sys.stderr.write(f"❌ {exc}\n")
         return EXIT_INVALID
