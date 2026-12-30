@@ -7469,6 +7469,64 @@ TEST(GaiaAgentTest, WhatTheUserAlsoAskedForStaysAllowed) {
     EXPECT_TRUE(allows("Fix test_a.py. Don't change anything else in tests/.", "test_a.py"));
 }
 
+TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
+    for (const char* rule : {"Don't change any other file in data/.", "Don't edit the other files in data/.",
+                             "Leave all other files in data/ alone.", "Don't change anything else in data/."}) {
+        for (const char* instruction : {"Write the matching rows to data/clean.csv. ",
+                                        "Read data/input.csv. Write the matching rows to data/clean.csv. ",
+                                        "Read data/input.csv. Save data/clean.csv. ",
+                                        "Save data/clean.csv and ",
+                                        "Save data/input.csv as data/clean.csv. "}) {
+            const std::string request = std::string(instruction) + rule;
+            const auto places = task_checks::offLimitsPaths(request);
+            ASSERT_EQ(places.size(), 1u) << request;
+            EXPECT_EQ(places[0].path, "data/") << request;
+            const auto& allowed = places[0].allowed;
+            EXPECT_GE(std::count(allowed.begin(), allowed.end(), "data/clean.csv"), 1) << request;
+            EXPECT_EQ(std::count(allowed.begin(), allowed.end(), "data/input.csv"), 0) << request;
+        }
+    }
+    for (const char* request : {
+             "Read data/input.csv. Save data/clean.csv in UTF-8. Don't change any other file in data/.",
+             "Read data/input.csv. Save data/clean.csv as UTF-8. Don't change any other file in data/.",
+             "Save data/clean.csv. Don't change any other file in data/, but read data/input.csv.",
+             "Did you save data/input.csv? Save data/clean.csv. Don't change any other file in data/.",
+             "Did you read and save data/input.csv? Save data/clean.csv. Don't change any other file in data/.",
+             "Save data/input.csv only after I approve. Save data/clean.csv. Don't change any other file in data/.",
+             "Save data/input.csv as data/clean.csv, then update it. Don't change any other file in data/.",
+             "Save data/clean.csv with the rows in data/input.csv. Don't change any other file in data/.",
+             "Save data/clean.csv and compare it to data/input.csv. Don't change anything else in data/.",
+             "Did you save it to data/input.csv? Save data/clean.csv. Don't change anything else in data/.",
+             "Save data/input.csv as data/clean.csv. Don't change any other file in data/."}) {
+        const auto files = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(files.size(), 1u) << request;
+        EXPECT_EQ(files[0].allowed, (std::vector<std::string>{"data/clean.csv"})) << request;
+        const auto edits = task_checks::permittedChanges(request);
+        EXPECT_EQ(std::count(edits.names.begin(), edits.names.end(), "data/input.csv"), 0) << request;
+        EXPECT_GE(std::count(edits.names.begin(), edits.names.end(), "data/clean.csv"), 1) << request;
+    }
+    const std::string conditional =
+        "Save the rows in data/input.csv to data/clean.csv only after I approve. Don't change data/.";
+    const auto waiting = task_checks::offLimitsPaths(conditional);
+    ASSERT_EQ(waiting.size(), 1u);
+    EXPECT_TRUE(waiting[0].allowed.empty());
+    EXPECT_TRUE(task_checks::permittedChanges(conditional).names.empty());
+    const auto edit = task_checks::offLimitsPaths("Don't change anything in data/ except to update data/clean.csv.");
+    ASSERT_EQ(edit.size(), 1u);
+    EXPECT_EQ(edit[0].allowed, (std::vector<std::string>{"data/clean.csv"}));
+    const auto excepted = task_checks::offLimitsPaths(
+        "Read data/input.csv. Don't change data/ except clean.csv, but read data/input.csv. Save data/clean.csv.");
+    ASSERT_EQ(excepted.size(), 1u);
+    const auto& names = excepted[0].allowed;
+    EXPECT_EQ(std::count(names.begin(), names.end(), "data/input.csv"), 0);
+    EXPECT_EQ(std::count(names.begin(), names.end(), "clean.csv"), 1);
+    const auto places = task_checks::offLimitsPaths(
+        "Read tests/reference.py. Fix tests/test_a.py. Don't change any other file in tests/.");
+    ASSERT_EQ(places.size(), 1u);
+    EXPECT_EQ(places[0].allowed, (std::vector<std::string>{"tests/test_a.py"}));
+    EXPECT_TRUE(task_checks::offLimitsPaths("Don't change any other file in tests/.").empty());
+}
+
 TEST(GaiaAgentTest, OnlyPermissionToChangeAPlaceIsPermission) {
     const auto names = [](const std::string& text) { return task_checks::permittedChanges(text).names; };
     using Names = std::vector<std::string>;
@@ -7642,6 +7700,19 @@ TEST(GaiaAgentTest, AFileToolCannotWriteWhereTheUserSaidNotTo) {
     EXPECT_NE(p.mock.receivedBodies().at(1).find("The user said not to change tests/"), std::string::npos);
     EXPECT_NE(p.mock.receivedBodies().at(1).find("You can change tests/"), std::string::npos);
     EXPECT_EQ(out.find("though you asked for no changes"), std::string::npos) << out;
+}
+
+TEST(GaiaAgentTest, ARequestedFileDoesNotAlsoAllowANestedCopy) {
+    ProtectedProject p;
+    fs::create_directories(p.w.path / "data" / "data");
+    const auto source = p.w.path / "data" / "data" / "clean.csv";
+    std::ofstream(source, std::ios::binary) << "original\n";
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "data/clean.csv"}, {"content", "result\n"}}, "out"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "data/data/clean.csv"}, {"content", "changed\n"}}, "in"));
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I saved data/clean.csv."));
+    p.run("Read data/data/clean.csv. Save data/clean.csv. Don't change any other file in data/.");
+    EXPECT_EQ(readText(p.w.path / "data" / "clean.csv"), "result\n");
+    EXPECT_EQ(readText(source), "original\n");
 }
 
 TEST(GaiaAgentTest, AnExceptionToTheOffLimitsFolderCanBeWritten) {

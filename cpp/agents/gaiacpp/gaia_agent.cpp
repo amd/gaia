@@ -11875,7 +11875,11 @@ void GaiaAgent::OffLimitsPlace::allow(const std::string& path, const std::string
     }
     // "Update src/, but don't change src/a.py" still rules out src/a.py.
     const std::string full = resolvedPath(path, fs::u8path(here));
-    if (samePlaceOrUnder(full, root)) allowed.push_back(full);
+    if (samePlaceOrUnder(full, root)) {
+        allowed.push_back(full);
+        return;  // "data/clean.csv" never also means "data/data/clean.csv".
+    }
+    // A bare exception such as "except clean.csv" may be relative to the protected folder.
     const std::string inside = resolvedPath(path, fs::u8path(root));
     if (samePlaceOrUnder(inside, root) && comparablePath(inside) != comparablePath(root)) allowed.push_back(inside);
 }
