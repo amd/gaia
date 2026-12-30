@@ -1437,14 +1437,29 @@ std::string lastClauseBefore(const std::string& text, size_t at) {
 // "Don't ever" does; "don't forget to" and "don't just" don't.
 bool forbids(const std::string& clause) {
     static const std::regex no = detail::longTextRegex(
-        // "Stop editing a.py" forbids a change. "Stop the crash in a.py" requests one.
         R"(\b(?:not|never|ever|without|avoid|avoiding|cannot|nor|)"
-        R"(stop(?!\s+(?:(?:the|a|an|this|that)\s+)?(?:crash|hang|freeze|error|failure)\s+(?:in|inside|under|within)\b)|)"
         R"(dont|instead\s+of|rather\s+than|\w+n't|)"
         R"(no\s+(?:need|reason|circumstances))\b)", std::regex::icase);
     static const std::regex yes = detail::longTextRegex(
         R"(\b(?:not|never|don'?t)\s+(?:forget|hesitate|worry|be\s+afraid|mind|just|only)\b)", std::regex::icase);
-    return std::regex_search(clause, no) && !std::regex_search(clause, yes);
+    static const std::regex stop(R"(\bstop\b)", std::regex::icase);
+    std::smatch m;
+    if (std::regex_search(clause, no)) return !std::regex_search(clause, yes);
+    if (!std::regex_search(clause, m, stop) || std::regex_search(clause, yes)) return false;
+
+    // "Stop the memory leak in a.py" names a problem at a location.
+    // Keep "stop" as a ban for work on the file, including "stop fixing the leak in a.py".
+    static const std::regex located = detail::longTextRegex(
+        R"(^\s+((?:[\w-]+\s+){0,4})(?:crash(?:es|ing)?|hangs?|freezes?|errors?|failures?|exceptions?|)"
+        R"(leaks?|timeouts?|deadlocks?|loops?|race\s+conditions?|flicker(?:ing)?|duplicate\s+(?:[\w-]+\s+)?requests?)\s+)"
+        R"((?:in|inside|under|within)\b)", std::regex::icase);
+    // Only inspect the modifiers. "Flickering" can itself be the symptom,
+    // but "fixing" in "stop fixing the flickering" is an instruction to stop.
+    static const std::regex work = detail::longTextRegex(
+        R"(\b(?:[\w-]+ing|edits?|changes?|patch(?:es)?|updates?|fix(?:es)?|work|revisions?|modifications?|refactors?|rewrites?)\b)",
+        std::regex::icase);
+    const auto target = m.suffix().str();
+    return !std::regex_search(target, m, located) || std::regex_search(m[1].first, m[1].second, work);
 }
 
 // "The scripts run nightly" describes; "fix the package" and "I want you to fix it" ask.
@@ -1608,7 +1623,20 @@ bool requiresEditApproval(const std::string& condition, bool fault) {
     static const std::regex approver = detail::longTextRegex(
         R"(\b(?:only|I|we|(?:my|our|your|their)\s+)"
         R"((?:consent|approval|permission|confirmation|authori[sz]ation|go[- ]ahead))\b)", std::regex::icase);
-    if (namesProposedEdit(condition, fault) || std::regex_search(condition, approver)) return true;
+    if (std::regex_search(condition, approver)) return true;
+    // A program accepting an incoming change describes its behavior. A person
+    // accepting the work, or a reference to our proposed edit, still gates it.
+    static const std::regex acceptsData = detail::longTextRegex(
+        R"((?:if|when)\s+(?:(?:a|an|the)\s+)?(?:(?:local|remote|web|mobile|desktop)\s+)?)"
+        R"((?:app(?:lication)?|form|server|service|(client)|socket|browser|API|endpoint|parser|handler|UI)\s+accepts?\s+)"
+        R"((?:(?:a|an|the|incoming)\s+)?(?:changes?|updates?)(?:\s+(?:without\s+\w+ing|)"
+        R"(from\s+(?:(?:a|an|the)\s+)?(?:client|server|service|app|browser|API|socket|network)))?)",
+        std::regex::icase);
+    // "Client" may mean the person who commissioned the work. Only treat it
+    // as software when the condition describes how to reproduce a fault.
+    std::smatch accepted;
+    if (std::regex_match(condition, accepted, acceptsData) && (!accepted[1].matched || fault)) return false;
+    if (namesProposedEdit(condition, fault)) return true;
     // "You" can be the person using the app. When reporting a fault,
     // distinguish granting access in the app from receiving permission to edit.
     static const std::regex addressed(R"(\byou\b)", std::regex::icase);
@@ -1719,7 +1747,7 @@ bool approvalClause(const std::string& text, const std::string& edit = {}, bool 
     // a location and a repair or symptom. "Make changes in a.py when I
     // click Approve" also has a location, but it still needs approval.
     static const std::regex repairAction = detail::longTextRegex(
-        R"((?:fix|correct|repair|resolve|address|prevent|patch|debug|handle)\b)", std::regex::icase);
+        R"((?:fix|correct|repair|resolve|address|prevent|patch|debug|handle|stop)\b)", std::regex::icase);
     static const std::regex symptomInFile = detail::longTextRegex(
         R"(\b(?:bug|crash|failure|error|hang|freeze|issue|problem|exception)\s+)"
         R"((?:in|inside|under|within|caused\s+by)\b)", std::regex::icase);

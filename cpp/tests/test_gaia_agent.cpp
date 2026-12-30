@@ -7861,6 +7861,53 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesAccessChecksFromApproval) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleSeparatesApplicationChangesFromAnInstructionToStop) {
+    for (const auto* request : {
+             "Fix the bug in src/a.py when the form accepts changes without saving.",
+             "Fix the crash in src/a.py when the app accepts changes from the server.",
+             "Fix the crash in src/a.py when the socket accepts updates.",
+             "Fix the crash in src/a.py when the client accepts the update.",
+             "Update src/a.py when the server accepts changes.",
+             "Stop the memory leak in src/a.py.",
+             "Stop the timeout in src/a.py.",
+             "Stop the flickering in src/a.py.",
+             "Stop the duplicate requests in src/a.py.",
+             "Stop the app crash in src/a.py.",
+             "Stop the crashes in src/a.py.",
+             "Stop duplicate requests in src/a.py.",
+             "Stop the app from crashing in src/a.py.",
+             "Fix the crash in src/a.py when the client accepts changes from the server.",
+             "Stop the memory leak in src/a.py when you grant permission.",
+             "Fix the crash in src/a.py when the API accepts an update."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+
+    for (const auto* request : {
+             "Stop the memory leak in src/a.py after I approve.",
+             "Stop fixing the leak in src/a.py.",
+             "Stop making changes in src/a.py.",
+             "Stop any further edits in src/a.py.",
+             "Stop adding comments in src/a.py.",
+             "Stop adding debug logs in src/a.py.",
+             "Stop all further revisions in src/a.py.",
+             "Stop renaming variables in src/a.py.",
+             "Stop fixing the flickering in src/a.py.",
+             "Stop the edits for the leak in src/a.py.",
+             "Update src/a.py when the client accepts the changes from you.",
+             "Fix the crash in src/a.py when the client accepts changes from you.",
+             "Update src/a.py when the client accepts the changes.",
+             "Stop the pending patch in src/a.py.",
+             "Don't stop the timeouts in src/a.py.",
+             "Fix the crash in src/a.py when the user accepts the changes.",
+             "Update src/a.py when the server accepts the proposed changes.",
+             "Update src/a.py only when the server accepts the changes.",
+             "Update src/a.py when I accept the update.",
+             "Fix the crash in src/a.py after the client accepts the changes.",
+             "Fix the crash in src/a.py when the client accepts your changes."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleChecksWhosePermissionIsNeeded) {
     for (const auto* request : {
              "Fix the crash in src/a.py when you grant permission.",
