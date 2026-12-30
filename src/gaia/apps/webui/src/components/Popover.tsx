@@ -51,9 +51,11 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
         const el = ref.current;
         if (!open || !el) return;
         const columns = clippingColumns(el);
+        let placedAt: DOMRect | undefined;
         const place = () => {
             const a = anchor.current?.getBoundingClientRect();
             if (!a) return;
+            placedAt = a;
             // Fit the chat before measuring: narrowing the menu can wrap rows and move its inline end.
             let from = 0;
             let to = window.innerWidth;
@@ -100,13 +102,10 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
         }
         window.addEventListener('resize', place);
         // A growing message box or an arriving notice moves the anchor without resizing anything above.
-        let at = '';
         let frame = 0;
         const follow = () => {
             const box = anchor.current?.getBoundingClientRect();
-            const now = `${box?.left},${box?.top}`;
-            if (at && now !== at) place();
-            at = now;
+            if (box && (box.left !== placedAt?.left || box.top !== placedAt?.top)) place();
             frame = requestAnimationFrame(follow);
         };
         frame = requestAnimationFrame(follow);

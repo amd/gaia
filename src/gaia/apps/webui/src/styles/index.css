@@ -680,7 +680,8 @@ textarea:focus-visible {
     display: none;
     position: fixed;
     inset: 0;
-    z-index: 50;
+    /* Catch clicks above chat menus (50) but below the open drawer (60). */
+    z-index: 51;
     background: var(--bg-modal-overlay);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
@@ -693,7 +694,8 @@ textarea:focus-visible {
     position: fixed;
     top: 10px;
     inset-inline-start: 10px;
-    z-index: 51;
+    /* Above the chat header, below popovers and the slash menu (50). */
+    z-index: 49;
     width: 38px;
     height: 38px;
     border-radius: var(--radius-md);
@@ -707,8 +709,6 @@ textarea:focus-visible {
     backdrop-filter: blur(12px);
 }
 .sidebar-toggle:hover { background: var(--bg-hover); }
-/* An open menu can reach the corner on a small window and must stay readable. */
-.app:has(.popover) .sidebar-toggle { z-index: 0; }
 
 /* ── Loading Spinner ─────────────────────────────────────────────── */
 

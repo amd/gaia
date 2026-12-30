@@ -433,6 +433,31 @@ for (const [width, height] of [[360, 510], [820, 424], [1024, 640]]) {
 const nextFrames = (page: Page) =>
     page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
+// At phone width the button stays above the chat header, and only an overlapping menu can cover it.
+async function expectMenuAboveSidebarButton(menu: Locator) {
+    await expect.poll(() => menu.evaluate((el) => {
+        const toggle = document.querySelector('.sidebar-toggle');
+        if (!toggle) return 'missing sidebar button';
+        const b = toggle.getBoundingClientRect();
+        const m = el.getBoundingClientRect();
+        const x = (b.left + b.right) / 2;
+        const y = (b.top + b.bottom) / 2;
+        if (x < m.left || x > m.right || y < m.top || y > m.bottom) {
+            if (!toggle.contains(document.elementFromPoint(x, y))) return 'sidebar button is hidden';
+        }
+        // Probe the overlap even when it only covers part of the button.
+        const left = Math.max(b.left, m.left);
+        const right = Math.min(b.right, m.right);
+        const top = Math.max(b.top, m.top);
+        const bottom = Math.min(b.bottom, m.bottom);
+        if (right - left > 12 && bottom - top > 12
+            && !el.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))) {
+            return 'sidebar button covers the menu';
+        }
+        return 'clear';
+    })).toBe('clear');
+}
+
 const audit = async (page: Page): Promise<string[]> => {
     await nextFrames(page);
     // A state that just landed (a fetch resolving) is mid-transition, and an inherited
@@ -1267,20 +1292,25 @@ for (const locale of ['en', 'ar']) {
         }, 'the list is clipped after a position change').toBe(true);
     });
 
-    for (const [width, height] of [[1280, 800], [390, 844], [1280, 420]]) {
+    for (const [width, height] of [[1280, 800], [390, 844], [390, 420], [1280, 420]]) {
         test(`a long skill list stays inside a ${width}x${height} window (${locale})`, async ({ page }) => {
             await page.setViewportSize({ width, height });
             const skills = Array.from({ length: 24 }, (_, i) => ({ ...SKILL_LIST[0], name: `skill-${String(i).padStart(2, '0')}` }));
-            await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/skills', (route) =>
+            // In a short existing chat the list opens above the composer, into the button's corner.
+            const inChat = width === 390 && height === 420;
+            await open(page, inChat ? `#${ANSWER_SESSION}` : '', locale, (p) => p.route((url) => url.pathname === '/api/skills', (route) =>
                 route.fulfill({ json: { skills, invalid: {} } })));
-            const box = page.locator('.new-chat textarea').first();
+            if (inChat) await expect(page.locator('.task-header')).toBeVisible();
+            const composer = page.locator('.main-content .composer');
+            const box = composer.locator('textarea').first();
             await box.fill('/');
             const menu = page.locator('.skill-menu');
             await expect(menu.getByRole('option')).toHaveCount(24);
             await nextFrames(page);
+            if (width === 390) await expectMenuAboveSidebarButton(menu);
             await shot(page, `skill-menu-long-${width}x${height}-${locale}`);
 
-            const [menuBox, composerBox] = [(await menu.boundingBox())!, (await page.locator('.new-chat .composer').boundingBox())!];
+            const [menuBox, composerBox] = [(await menu.boundingBox())!, (await composer.boundingBox())!];
             expect(menuBox.y, 'the list runs off the top of the window').toBeGreaterThanOrEqual(0);
             expect(menuBox.y + menuBox.height, 'the list runs off the bottom of the window').toBeLessThanOrEqual(height);
             const clear = menuBox.y + menuBox.height <= composerBox.y + 1 || menuBox.y >= composerBox.y + composerBox.height - 1;
@@ -1301,6 +1331,15 @@ for (const locale of ['en', 'ar']) {
             await expect.poll(() => inView('/skill-23'), { message: 'the selected skill is out of view', timeout: 20_000 }).toBe(true);
             // At phone width the closed sidebar sits off screen by design.
             if (width >= 1280) expect(await audit(page)).toEqual([]);
+            if (width === 390 && !inChat) {
+                // The strip next to the open drawer dismisses it, even with a selectable row underneath.
+                const row = (await menu.getByRole('option', { name: '/skill-23' }).boundingBox())!;
+                await page.locator('.sidebar-toggle').click();
+                const overlay = page.locator('.sidebar-overlay.visible');
+                await overlay.click({ position: { x: locale === 'ar' ? 55 : width - 55, y: row.y + row.height / 2 } });
+                await expect(overlay).toHaveCount(0);
+                await expect(box).toHaveValue('/');
+            }
         });
     }
 }
@@ -14029,6 +14068,12 @@ for (const locale of ['en', 'ar'] as const) {
                         }).map((el) => el.textContent));
                     expect(spills).toEqual([]);
                 }
+                if (width === 390) {
+                    await expectMenuAboveSidebarButton(menu);
+                    if (await menu.evaluate((el) => el.matches('.add-menu'))) {
+                        await shot(page, `add-menu-existing-chat-390-${locale}`);
+                    }
+                }
                 if (width === 1000 && isModel) {
                     await shot(page, `model-menu-${locale}-${pane ? 'with-browser' : 'chat'}`);
                 }
@@ -14045,6 +14090,17 @@ for (const locale of ['en', 'ar'] as const) {
         });
     }
 }
+
+test('the Add menu and sidebar button share the corner of a new chat', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 640 });
+    await open(page, '', 'en');
+    await page.locator('.composer-add').click();
+    const menu = page.locator('.add-menu');
+    await expect(menu).toBeVisible();
+    await nextFrames(page);
+    await expectMenuAboveSidebarButton(menu);
+    await shot(page, 'add-menu-new-chat-390');
+});
 
 test('an open menu stays in the window when the message box grows', async ({ page }) => {
     await page.setViewportSize({ width: 760, height: 560 });
