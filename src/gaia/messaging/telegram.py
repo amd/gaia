@@ -39,6 +39,7 @@ from gaia.mcp.ports import TELEGRAM_HEALTH_PORT
 from gaia.messaging.bridge import split_reply, turn_idle_message
 from gaia.messaging.ingest import ingest_document_to_rag, ingest_image_to_vlm
 from gaia.messaging.telegram_api import (
+    TELEGRAM_MESSAGE_LIMIT,
     TelegramAPIError,
     TelegramBotAPI,
     TelegramFileTooBig,
@@ -47,6 +48,7 @@ from gaia.messaging.telegram_api import (
     TelegramTimedOut,
     TelegramUpdate,
     require_token,
+    telegram_length,
 )
 from gaia.stream_timeout import stream_timeout_from_env
 
@@ -61,9 +63,6 @@ _MAX_BACKOFF = 30.0
 #: How long a background start waits for getMe/deleteWebhook before giving up.
 _STARTUP_WAIT = 60.0
 
-#: Telegram rejects a longer message. It counts UTF-16 units, so most emoji
-#: count as two.
-TELEGRAM_MESSAGE_LIMIT = 4096
 #: Seconds between progress edits of one reply.
 EDIT_INTERVAL = 1.0
 #: The longest one message waits out Telegram's rate limit before giving up.
@@ -95,11 +94,6 @@ def get_or_create_session(user_id: int) -> AgentSDK:
 
 
 _SAFE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,10}")
-
-
-def telegram_length(text: str) -> int:
-    """*text*'s length as Telegram counts it: UTF-16 code units."""
-    return len(text) + sum(ord(char) > 0xFFFF for char in text)
 
 
 def _preview(text: str) -> str:
