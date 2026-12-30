@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 from gaia.llm.hybrid import HybridConfigError, is_hybrid_model
 from gaia.llm.local_only import (
@@ -3437,58 +3437,135 @@ _CLOUD_THINKING_DETAIL = (
 )
 
 
-def _thinking_view(model_id: str) -> Dict[str, Any]:
-    from gaia.config import GaiaConfigError
-    from gaia.llm.thinking_choice import stored_thinking_level, thinking_levels
+def _reported_levels(model_id: str) -> List[str]:
+    """Lemonade advertises native efforts only on the loaded model in /health."""
+    from gaia.llm.chat_sampling import native_levels
 
+    try:
+        status, health = _lemonade("GET", "health", timeout=2)
+    except ProviderError as exc:
+        logger.info("Cannot read Lemonade thinking levels for %s: %s", model_id, exc)
+        return []
+    if status >= 400:
+        logger.info("Lemonade thinking discovery returned HTTP %s", status)
+        return []
+    return native_levels(health, model_id)
+
+
+def _thinking_options(model_id: str) -> Tuple[List[str], bool]:
+    from gaia.llm.lemonade_client import find_model_requirement
+    from gaia.llm.thinking_choice import thinking_levels
+
+    if not model_id:
+        raise HTTPException(status_code=422, detail="No model given.")
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_THINKING_DETAIL)
+
+    # The small Qwen3.5 models looped in GAIA's benchmark with thinking on.
+    requirement = find_model_requirement(model_id)
+    if requirement is not None and requirement.thinking is False:
+        return ["off"], False
+    native = _reported_levels(model_id)
+    # Match Lemonade App's binary switch for ungraded models. Older servers
+    # can still use the verified levels registered in GAIA.
+    return native or list(thinking_levels(model_id)) or ["on", "off"], bool(native)
+
+
+def _thinking_view(model_id: str, options: List[str], native: bool) -> Dict[str, Any]:
+    from gaia.config import GaiaConfigError
+    from gaia.llm.chat_sampling import LIMITS, overrides
+    from gaia.llm.lemonade_client import (
+        MODEL_SAMPLING_PROFILES,
+        _model_ids_match,
+        requested_thinking,
+    )
+    from gaia.llm.thinking_choice import stored_thinking_level
+
     try:
-        stored = stored_thinking_level(model_id)
+        settings = overrides(model_id)
+        stored = settings.get("reasoning_effort") or stored_thinking_level(model_id)
     except GaiaConfigError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
-    options = list(thinking_levels(model_id))
+    if "enable_thinking" in settings:
+        stored = "on" if settings["enable_thinking"] else "off"
+    # Loading a model can replace the binary choices with native levels.
+    # Never mislabel a saved switch as an effort or mark it stale. Conversely,
+    # unloading loses the native list, not the user's last native choice.
+    if "enable_thinking" in settings or (not native and "reasoning_effort" in settings):
+        if stored not in options:
+            options = [*options, stored]
+    chosen = stored if stored in options else None
+    defaults = {}
+    for name, profile in MODEL_SAMPLING_PROFILES.items():
+        if _model_ids_match(name, model_id):
+            mode = (
+                requested_thinking(model_id)
+                if chosen is None
+                else chosen not in ("off", "none")
+            )
+            defaults = {k: v for k, v in profile.for_mode(mode).items() if k in LIMITS}
+            break
     return {
         "model": model_id,
         "display_name": display_name(model_id),
-        "chosen": stored if stored in options else None,
-        # A saved level the model no longer takes: chat refuses it until it is reset.
-        "stale": stored if stored is not None and stored not in options else None,
+        "chosen": chosen,
+        "stale": stored if stored is not None and not chosen else None,
         "options": options,
+        "sampling": {k: v for k, v in settings.items() if k in LIMITS},
+        "defaults": defaults,
     }
 
 
 @router.get("/api/providers/local/thinking")
 def get_thinking(model: str) -> Dict[str, Any]:
-    """The thinking levels *model* may be set to, and the one in force."""
-    return _thinking_view(model.strip())
+    """Thinking modes and chat sampling for a local model."""
+    model_id = model.strip()
+    options, native = _thinking_options(model_id)
+    return _thinking_view(model_id, options, native)
 
 
-class ThinkingRequest(BaseModel):
-    """``level`` None returns the model to its own default."""
+class ThinkingRequest(BaseModel, extra="forbid"):
+    """Replace one group at a time. Empty sampling resets only that group."""
 
     model: str
     level: Optional[str] = None
+    sampling: Optional[Dict[str, Any]] = None
+    reset: StrictBool = False
 
 
 @router.put("/api/providers/local/thinking")
 def set_thinking(body: ThinkingRequest) -> Dict[str, Any]:
-    """Remember a thinking level for a model; it applies from the next message."""
+    """Remember the choice for the next Agent UI turn."""
     from gaia.config import GaiaConfigError
-    from gaia.llm.thinking_choice import ThinkingChoiceError, save_thinking_level
+    from gaia.llm.chat_sampling import save_chat_choice, validate_sampling
 
     model_id = body.model.strip()
-    if not model_id:
-        raise HTTPException(status_code=422, detail="No model given.")
-    if _is_cloud(model_id):
-        raise HTTPException(status_code=422, detail=_CLOUD_THINKING_DETAIL)
+    options, native = _thinking_options(model_id)
     try:
-        save_thinking_level(model_id, body.level)
-    except ThinkingChoiceError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
+        if body.model_fields_set == {"model", "reset"} and not body.reset:
+            raise ValueError("Use reset: true to restore this model's defaults.")
+        if body.reset and body.model_fields_set.intersection({"level", "sampling"}):
+            raise ValueError("Reset cannot be combined with other changes.")
+        if "sampling" in body.model_fields_set:
+            if "level" in body.model_fields_set:
+                raise ValueError("Save thinking and sampling separately.")
+            validate_sampling(body.sampling)
+        elif body.level is not None and body.level not in options:
+            raise ValueError(
+                f"Invalid thinking level for {model_id}. Choose one of: {', '.join(options)}."
+            )
+        save_chat_choice(
+            model_id,
+            sampling=body.sampling,
+            level=body.level,
+            native=native,
+            reset=body.reset,
+        )
     except GaiaConfigError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
-    return _thinking_view(model_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return _thinking_view(model_id, options, native)
 
 
 #: Models whose chosen context size waits for the model to stop being busy.

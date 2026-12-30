@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from gaia.canonical_path import is_off_this_pc
 from gaia.skills import context as skill_context
 from gaia.skills.errors import SkillPermissionError
 
@@ -123,6 +124,13 @@ def resolve_inputs(
 
     for raw in paths:
         p = Path(os.path.expanduser(str(raw).strip().strip('"')))
+        if is_off_this_pc(p):
+            # A share is checked before it is looked up.
+            try:
+                skill_context.check_read(p)
+            except SkillPermissionError as exc:
+                skipped.append({"file": str(p), "reason": str(exc)})
+                continue
         if p.is_dir():
             # list_readable returns resolved paths; match the glob against the resolved folder.
             root = p.resolve()

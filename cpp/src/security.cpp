@@ -687,6 +687,7 @@ bool namesDotPath(const std::string& word, bool backslashBreaks, const std::file
             if (backslashBreaks) return true;
             const std::string prefix = paths::fromShellPath(word.substr(0, stop));
             for (const std::string& spelled : {prefix, paths::expandUser(prefix)}) {
+                if (paths::namesShare(spelled)) return true;  // decided without looking it up
                 std::error_code ec;
                 fs::path named = fs::u8path(spelled);
                 if (named.is_relative()) named = cwd / named;
@@ -913,11 +914,13 @@ size_t programIndex(const std::vector<std::string>& seg) {
 namespace {
 
 // Why the file `word` names from `cwd` is a credential file; "" when it isn't one.
-std::string credentialWord(const std::string& word, const std::filesystem::path& cwd) {
+std::string credentialWord(const std::string& word, const std::filesystem::path& cwd,
+                           const std::function<bool(const std::string&)>& outsideShare) {
     namespace fs = std::filesystem;
     if (word.empty() || word.find_first_of("*?[") != std::string::npos) return "";
     fs::path p = fs::u8path(paths::expandUser(word));
     if (p.is_relative()) p = cwd / p;
+    if (outsideShare && outsideShare(p.u8string())) return credentialFileReason(p.u8string(), /*bySpelling=*/true);
     // A bare word may be a search pattern or a name: it counts once a file by that name is there.
     if (word.find_first_of("/\\") == std::string::npos && word[0] != '~') {
         std::error_code ec;
@@ -925,9 +928,24 @@ std::string credentialWord(const std::string& word, const std::filesystem::path&
     }
     return credentialFileReason(p.u8string());
 }
+
+// The file a curl-style word uploads: after a leading or attached @ (`@f`, `-d@f`, `part=@f`), or `part=<f`.
+std::string attachedUpload(const std::string& word) {
+    const size_t contents = word.find("=<");
+    const size_t mark = (std::min)(word.find('@'), contents == std::string::npos ? contents : contents + 1);
+    if (mark == std::string::npos) return "";
+    const auto partOfName = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || std::string("-_.=[]:").find(c) != std::string::npos;
+    };
+    // Anything else before the mark is text or a web address.
+    if (!std::all_of(word.begin(), word.begin() + static_cast<std::ptrdiff_t>(mark), partOfName)) return "";
+    const std::string file = word.substr(mark + 1);
+    return !file.empty() && file[0] == '"' ? file.substr(1) : file;
+}
 }  // namespace
 
-std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd) {
+std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd,
+                                       const std::function<bool(const std::string&)>& outsideShare) {
     namespace fs = std::filesystem;
     // gaiapy's _CREDENTIAL_READERS plus `source` and `.`; test_gaiacpp_credential_readers_parity.py pins it.
     static const std::set<std::string> readers = {
@@ -945,7 +963,7 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
     };
     const detail::ShellWords parsed = detail::shellWords(command);
     for (const auto& word : parsed.inputs) {
-        const std::string why = credentialWord(word, base);
+        const std::string why = credentialWord(word, base, outsideShare);
         if (!why.empty()) return refusal("reading", word, why);
     }
     for (const auto& seg : parsed.segments) {
@@ -957,9 +975,13 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
         const bool uploads = uploaders.count(program) != 0;
         if (!reads && !uploads) continue;
         std::vector<std::string> operands;
+        std::vector<std::string> sent;
         for (size_t i = at + 1; i < seg.size(); ++i) {
             const std::string& w = seg[i];
             if (uploads) {
+                // curl sends the value of these two as typed, @ and all.
+                const bool asTyped = w[0] != '-' && (seg[i - 1] == "--data-raw" || seg[i - 1] == "--form-string");
+                if (!asTyped) sent.push_back(attachedUpload(w));
                 // curl -F f=@x, -d @x, --data-binary @x, -T x
                 const size_t mark = w.find('@');
                 if (mark != std::string::npos && mark + 1 < w.size()) operands.push_back(w.substr(mark + 1));
@@ -967,9 +989,12 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
                 const bool sends = w == "-T" || detail::mayBeLongOption(w, "--upload-file") ||
                                    detail::mayBeLongOption(w, "--post-file") || detail::mayBeLongOption(w, "--body-file");
                 const size_t eq = w.find('=');
-                if (sends && eq != std::string::npos) operands.push_back(w.substr(eq + 1));
-                else if (sends && i + 1 < seg.size()) operands.push_back(seg[i + 1]);
-                else if (w.size() > 2 && w.rfind("-T", 0) == 0) operands.push_back(w.substr(2));
+                std::string whole;
+                if (sends && eq != std::string::npos) whole = w.substr(eq + 1);
+                else if (sends && i + 1 < seg.size()) whole = seg[i + 1];
+                else if (w.size() > 2 && w.rfind("-T", 0) == 0) whole = w.substr(2);
+                if (!whole.empty()) operands.push_back(whole);
+                sent.push_back(whole);
                 continue;
             }
             if (w == "--") continue;
@@ -980,10 +1005,16 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
             }
             operands.push_back(w);
         }
+        for (const auto& file : sent) {
+            if (file.empty() || !outsideShare || !outsideShare(file)) continue;
+            return "Not run: `" + seg[at] + "` would send '" + file + "', a file on a network share outside the folders "
+                   "this chat may use. Shell commands may not upload it, even after approval. The user can copy "
+                   "the file into one of those folders, or add its folder to this chat.";
+        }
         // A copy's last operand is where it writes.
         if (copiers.count(program) && operands.size() > 1) operands.pop_back();
         for (const auto& word : operands) {
-            const std::string why = credentialWord(word, base);
+            const std::string why = credentialWord(word, base, outsideShare);
             if (!why.empty()) return refusal("`" + seg[at] + "` reading", word, why);
         }
     }

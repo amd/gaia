@@ -54,7 +54,9 @@ Environment:
       (``~/.config``), and that it carries some sign GAIA owns it —
       see :func:`_assert_purgeable_home`.
     * ``HF_HUB_CACHE`` / ``HF_HOME`` — standard HuggingFace cache overrides,
-      respected by ``--purge-hf-cache``.
+      respected by ``--purge-hf-cache``. The folder one of them names is
+      refused when it is a drive root, holds the user's home directory, or
+      has contents Hugging Face didn't create. See :func:`_assert_purgeable_hub`.
 
 Exit codes:
     * 0  — success, dry-run, or no-op
@@ -1021,6 +1023,79 @@ def _configured_models_folder(home: Optional[Path]) -> Optional[Path]:
     return Path(chosen) if chosen else None
 
 
+# What Hugging Face libraries create at the top of a hub cache, plus the files
+# Windows and macOS drop in any folder.
+_HUB_REPO = re.compile(r"(?:models|datasets|spaces|kernels)--.+")
+_HUB_FILE = re.compile(
+    r"version(?:_\w+)?\.txt|CACHEDIR\.TAG|tmp\w{8}"
+    r"|\.DS_Store|desktop\.ini|Thumbs\.db",
+    re.IGNORECASE,
+)
+
+
+def _assert_purgeable_hub(home: Optional[Path]) -> None:
+    """Refuse to delete a folder ``HF_HUB_CACHE`` or ``HF_HOME`` names by mistake.
+
+    A ``models--*`` folder is not proof on its own: Hugging Face creates one
+    wherever the variable points, a documents folder included. So anything it
+    did not create there stops the purge.
+
+    Raises:
+        _ModelCleanupBlocked: with a message naming the variable to fix.
+    """
+    variable = next(
+        (name for name in ("HF_HUB_CACHE", "HF_HOME") if os.environ.get(name)), None
+    )
+    if variable is None:
+        return
+    hub = _huggingface_cache_dir(home)
+    user_home = home if home is not None else Path.home()
+    hint = (
+        f"{variable} is set to {os.environ[variable]!r}. Point {variable} at your "
+        "Hugging Face cache, or rerun without --purge-hf-cache."
+    )
+    try:
+        resolved = hub.resolve(strict=False)
+        user_home = user_home.resolve(strict=False)
+        reason = unsafe_gaia_home_reason(resolved, user_home)
+        if reason == GAIA_HOME_IS_FS_ROOT:
+            raise _ModelCleanupBlocked(
+                f"Refusing to delete {resolved}: it is the root of a drive. {hint}"
+            )
+        if reason == GAIA_HOME_HOLDS_USER_HOME:
+            raise _ModelCleanupBlocked(
+                f"Refusing to delete {resolved}: it is your home directory, or "
+                f"contains it. {hint}"
+            )
+        if resolved == user_home / ".cache" / "huggingface" / "hub":
+            return
+        with os.scandir(hub) as entries:
+            foreign = sorted(
+                entry.name
+                for entry in entries
+                if not (
+                    (entry.name == ".locks" or _HUB_REPO.fullmatch(entry.name))
+                    if entry.is_dir()
+                    else _HUB_FILE.fullmatch(entry.name)
+                )
+            )
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise _ModelCleanupBlocked(
+            f"Cannot inspect {hub}. {exc.strerror or exc}. {hint}"
+        ) from exc
+    if foreign:
+        shown = ", ".join(foreign[:3])
+        if len(foreign) > 3:
+            shown += f" and {len(foreign) - 3} more"
+        raise _ModelCleanupBlocked(
+            f"Refusing to delete {hub}: it holds files that are not part of a "
+            f"Hugging Face cache ({shown}). {hint} If this is your cache, move "
+            "those files out first."
+        )
+
+
 def _has_entries(folder: Path) -> bool:
     """Even non-model files matter when checking for overlapping paths."""
     try:
@@ -1178,7 +1253,8 @@ def build_plan(
 
     Raises:
         _ModelCleanupBlocked: when model cleanup would miss all shared
-            downloads or could remove data the user expects to keep.
+            downloads or could remove data the user expects to keep, or the
+            Hugging Face folder to delete is not a Hugging Face cache.
         UnsafeGaiaHomeError: when a tier would delete inside a GAIA home that
             is really the user's home directory, a drive root, or a directory
             with no sign that GAIA owns it.
@@ -1219,6 +1295,7 @@ def build_plan(
         plan.purge_lemonade = True
 
     if purge_hf_cache:
+        _assert_purgeable_hub(home)
         plan.purge_hf_cache_path = _huggingface_cache_dir(home)
 
     if purge_models:

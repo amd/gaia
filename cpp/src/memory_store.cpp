@@ -10,10 +10,13 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <iterator>
+#include <memory>
 #include <random>
 #include <set>
 #include <regex>
 #include <sstream>
+#include <unordered_map>
 
 #include "gaia/json_utils.h"
 #include "gaia/secrets.h"
@@ -21,8 +24,10 @@
 #include "gaia/visible_text.h"
 #include "gaia/security.h"
 #include "path_utils.h"
+#include "search_fold.h"
 #include "text_regex.h"
 #include "text_util.h"
+#include "utf8_encode.h"
 
 namespace fs = std::filesystem;
 
@@ -30,7 +35,7 @@ namespace gaia {
 
 namespace {
 
-// The tables this store uses, exactly as the Python store's v9 schema writes them
+// The tables this store uses, exactly as the Python store's v10 schema writes them
 // (_SCHEMA_SQL in src/gaia/agents/base/memory_store.py). tests/unit/test_cpp_memory_schema.py
 // holds the two to each other.
 constexpr const char* kSharedSchema = R"sql(
@@ -45,7 +50,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     content     TEXT NOT NULL,
     context     TEXT DEFAULT 'global',
     timestamp   TEXT NOT NULL,
-    consolidated_at TEXT
+    consolidated_at TEXT,
+    asked_at    TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts USING fts5(
     content,
@@ -127,7 +133,8 @@ CREATE TABLE IF NOT EXISTS forgotten (
     content      TEXT NOT NULL,
     category     TEXT,
     sensitive    INTEGER NOT NULL DEFAULT 0,
-    forgotten_at TEXT NOT NULL
+    forgotten_at TEXT NOT NULL,
+    origin_session TEXT
 );
 CREATE TABLE IF NOT EXISTS deleted_sessions (
     session_id  TEXT PRIMARY KEY,
@@ -144,7 +151,7 @@ END;
 
 // The version a fresh database is stamped with: the Python store's _SCHEMA_VERSION when
 // kSharedSchema was copied. Below kOldestShared the knowledge table lacks superseded_by.
-constexpr int kSchemaVersion = 9;
+constexpr int kSchemaVersion = 11;
 constexpr int kOldestShared = 2;
 
 // Columns Python's migrations after kOldestShared add to tables an older file already has.
@@ -157,6 +164,8 @@ constexpr AddedColumn kAddedColumns[] = {
     {"knowledge", "decayed_at", "TEXT"},
     {"tool_history", "executed", "INTEGER NOT NULL DEFAULT 1"},
     {"knowledge", "fact_id", "TEXT"},
+    {"conversations", "asked_at", "TEXT"},
+    {"forgotten", "origin_session", "TEXT"},
 };
 
 constexpr size_t kMaxFact = 2000;  // MAX_CONTENT_LENGTH
@@ -235,21 +244,61 @@ std::string localIso(std::chrono::system_clock::time_point tp) {
 
 std::string nowIso() { return localIso(std::chrono::system_clock::now()); }
 
+// Days since 1970-01-01 for a proleptic Gregorian date (H. Hinnant's days_from_civil).
+long long daysFromCivil(long y, unsigned mon, unsigned day) {
+    y -= mon <= 2;
+    const long era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (mon > 2 ? mon - 3 : mon + 9) + 2) / 5 + day - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097LL + static_cast<long long>(doe) - 719468;
+}
+
+// A stored timestamp in microseconds since 1970, so times written under different UTC offsets
+// compare; one with no offset is local time. nullopt when it is not a date and time.
+std::optional<std::int64_t> instantOf(const std::string& iso) {
+    int y = 0, mon = 0, day = 0, h = 0, min = 0, sec = 0, used = 0;
+    if (std::sscanf(iso.c_str(), "%4d-%2d-%2d%*1[T ]%2d:%2d:%2d%n", &y, &mon, &day, &h, &min, &sec, &used) != 6 ||
+        mon < 1 || mon > 12 || day < 1 || day > 31) {
+        return std::nullopt;
+    }
+    size_t i = static_cast<size_t>(used);
+    std::int64_t micros = 0;
+    if (i < iso.size() && iso[i] == '.') {
+        std::int64_t unit = 100000;
+        for (++i; i < iso.size() && iso[i] >= '0' && iso[i] <= '9'; ++i, unit /= 10) micros += (iso[i] - '0') * unit;
+    }
+    long offset = 0;
+    if (i == iso.size()) {
+        std::tm tm{};
+        tm.tm_year = y - 1900;
+        tm.tm_mon = mon - 1;
+        tm.tm_mday = day;
+        tm.tm_hour = h;
+        tm.tm_min = min;
+        tm.tm_sec = sec;
+        tm.tm_isdst = -1;
+        offset = utcOffsetSeconds(std::mktime(&tm));
+    } else if (iso[i] == '+' || iso[i] == '-') {
+        int oh = 0, om = 0;
+        if (std::sscanf(iso.c_str() + i + 1, "%2d:%2d", &oh, &om) != 2) return std::nullopt;
+        offset = (iso[i] == '-' ? -1L : 1L) * (oh * 3600L + om * 60L);
+    } else if (iso[i] != 'Z') {
+        return std::nullopt;
+    }
+    const long long secs = daysFromCivil(y, static_cast<unsigned>(mon), static_cast<unsigned>(day)) * 86400 +
+                           h * 3600LL + min * 60LL + sec - offset;
+    return secs * 1000000 + micros;
+}
+
 // The old gaiacpp store wrote UTC as "...Z"; rewrite it as local time with an offset so it
 // sorts and filters with every other row. Anything else is already in that shape.
 std::string localFromUtcZ(const std::string& iso) {
     static const std::regex shape(R"(^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$)");
     std::smatch m;
     if (!std::regex_match(iso, m, shape)) return iso;
-    // Days since 1970-01-01 for a proleptic Gregorian date (H. Hinnant's days_from_civil).
-    long y = std::stol(m[1]);
-    const unsigned mon = static_cast<unsigned>(std::stoi(m[2])), day = static_cast<unsigned>(std::stoi(m[3]));
-    y -= mon <= 2;
-    const long era = (y >= 0 ? y : y - 399) / 400;
-    const unsigned yoe = static_cast<unsigned>(y - era * 400);
-    const unsigned doy = (153 * (mon > 2 ? mon - 3 : mon + 9) + 2) / 5 + day - 1;
-    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    const long long days = era * 146097LL + static_cast<long long>(doe) - 719468;
+    const long long days = daysFromCivil(std::stol(m[1]), static_cast<unsigned>(std::stoi(m[2])),
+                                         static_cast<unsigned>(std::stoi(m[3])));
     const long long secs = days * 86400 + std::stoll(m[4]) * 3600 + std::stoll(m[5]) * 60 + std::stoll(m[6]);
     return localIso(std::chrono::system_clock::time_point(std::chrono::seconds(secs)));
 }
@@ -335,6 +384,17 @@ std::string ftsQuery(const std::string& text, const char* joiner = " OR ") {
 const char* kEntryCols =
     "k.id, k.category, k.content, k.domain, k.entity, k.sensitive, k.created_at, k.updated_at, "
     "k.context, k.source, k.due_at";
+
+// A row of: id, session_id, role, content, timestamp.
+ConversationTurn rowToTurn(Statement& s) {
+    ConversationTurn t;
+    t.id = s.columnInt64(0);
+    t.sessionId = s.columnText(1);
+    t.role = s.columnText(2);
+    t.content = s.columnText(3);
+    t.timestamp = s.columnText(4);
+    return t;
+}
 
 std::string textOrEmpty(Statement& s, int col) { return s.isNull(col) ? "" : s.columnText(col); }
 
@@ -738,6 +798,7 @@ std::vector<MemoryEntry> MemoryStore::recall(const std::string& query, const std
 namespace {
 
 std::set<std::string> contentStems(const std::string& text);
+std::set<std::string> scriptStems(const std::string& text);
 
 // The category of memory `id`, or nullopt; a profile memory only changes under Memory.
 std::optional<std::string> chatWritableCategory(Database& db, const std::string& id, const char* doing) {
@@ -1036,7 +1097,7 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
     return true;
 }
 
-std::optional<MemoryEntry> MemoryStore::forget(const std::string& id) {
+std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std::string& sessionId) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction txn(*db_, Transaction::Behavior::Immediate);
     if (!chatWritableCategory(*db_, id, "forget")) return std::nullopt;
@@ -1159,14 +1220,17 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id) {
         std::string tombstone = m.content;
         if (groupSensitive) {
             tombstone.clear();
-            for (const auto& stem : contentStems(m.content)) {
+            std::set<std::string> stems = contentStems(m.content);
+            stems.merge(scriptStems(m.content));
+            for (const auto& stem : stems) {
                 if (!tombstone.empty()) tombstone.push_back(' ');
                 tombstone += stem;
             }
         }
         db_->prepare(
-               "INSERT INTO forgotten (content, category, sensitive, forgotten_at) VALUES (?, ?, ?, ?)")
-            .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now)
+               "INSERT INTO forgotten (content, category, sensitive, forgotten_at, origin_session) "
+               "VALUES (?, ?, ?, ?, NULLIF(?, ''))")
+            .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now, sessionId)
             .execute();
         db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
             .bindAll(m.id)
@@ -1219,16 +1283,19 @@ std::optional<MemoryEntry> MemoryStore::entryById(const std::string& id) {
     return rowToEntry(s);
 }
 
-void MemoryStore::storeTurn(const std::string& sessionId, const std::string& role, const std::string& content) {
+void MemoryStore::storeTurn(const std::string& sessionId, const std::string& role, const std::string& content,
+                            std::chrono::system_clock::time_point endedAt,
+                            std::optional<std::chrono::system_clock::time_point> askedAt) {
     if (content.find_first_not_of(" \t\r\n") == std::string::npos) return;
     // As Python's _mask_credentials does before store_turn; URL credentials go too.
     const std::string masked = redactCredentials(maskCredentials(content));
     std::lock_guard<std::mutex> lock(mutex_);
-    db_->prepare(
-           "INSERT INTO conversations (session_id, role, content, context, timestamp) "
-           "SELECT ?, ?, ?, 'global', ? WHERE NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?)")
-        .bindAll(sessionId, role, firstChars(masked, kMaxTurn), nowIso(), sessionId)
-        .execute();
+    auto insert = db_->prepare(
+        "INSERT INTO conversations (session_id, role, content, context, timestamp, asked_at) "
+        "SELECT ?, ?, ?, 'global', ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?)");
+    insert.bindAll(sessionId, role, firstChars(masked, kMaxTurn), localIso(endedAt));
+    bindTextOrNull(insert, 5, askedAt ? localIso(*askedAt) : "");
+    insert.bindText(6, sessionId).execute();
 }
 
 namespace {
@@ -1300,9 +1367,489 @@ void MemoryStore::logToolCall(const std::string& sessionId, const std::string& t
     txn.commit();
 }
 
+namespace {
+
+bool within(char32_t cp, std::initializer_list<std::pair<char32_t, char32_t>> ranges) {
+    return std::any_of(ranges.begin(), ranges.end(), [&](const auto& r) { return cp >= r.first && cp <= r.second; });
+}
+
+// Letters, digits and joined marks of any script; the ranges are the Unicode punctuation and symbol blocks.
+// Python's _SCRIPT_BREAK holds the same ranges.
+bool wordCodePoint(char32_t cp) {
+    if (cp < 0x80) return std::isalnum(static_cast<int>(cp)) != 0;
+    return !within(cp, {{0x80, 0xBF}, {0xD7, 0xD7}, {0xF7, 0xF7}, {0x5BE, 0x5BE}, {0x60C, 0x60D}, {0x61B, 0x61F},
+                        {0x66A, 0x66D}, {0x6D4, 0x6D4}, {0x964, 0x965}, {0x2000, 0x2BFF}, {0x3000, 0x3004},
+                        {0x3008, 0x3030}, {0x30FB, 0x30FB}, {0xE000, 0xF8FF}, {0xFE00, 0xFE6F}, {0xFF00, 0xFF0F},
+                        {0xFFF0, 0xFFFF}, {0x1F000, 0x1FAFF}});
+}
+
+// Scripts written without spaces between words, where a pair of characters stands in for a word.
+bool unspacedScript(char32_t cp) {
+    return within(cp, {{0xE00, 0xEFF}, {0x1000, 0x109F}, {0x1780, 0x17FF}, {0x3005, 0x3007}, {0x3040, 0x30FF},
+                       {0x3400, 0x9FFF}, {0xAC00, 0xD7AF}, {0xF900, 0xFAFF}, {0x20000, 0x3FFFF}});
+}
+
+bool allAscii(const std::string& s) {
+    return std::none_of(s.begin(), s.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; });
+}
+
+// The stems contentStems leaves out: words with a letter outside a-z, cut to four characters, and pairs of
+// neighbouring characters in scripts without spaces. Python's _script_stems is the same rule.
+std::set<std::string> scriptStems(const std::string& text) {
+    if (allAscii(text)) return {};
+    const std::string folded = detail::searchFold(text);
+    std::set<std::string> stems = contentStems(folded);  // digits and wide letters of other scripts
+    std::vector<char32_t> run;
+    bool unspaced = false, marked = false;
+    const auto add = [&](size_t from, size_t count) {
+        std::string stem;
+        for (size_t i = from; i < from + count; ++i) detail::appendUtf8(stem, static_cast<std::uint32_t>(run[i]));
+        stems.insert(std::move(stem));
+    };
+    const auto flush = [&] {
+        if (unspaced) {
+            for (size_t i = 0; i + 1 < run.size(); ++i) add(i, 2);
+            if (run.size() == 1) add(0, 1);
+        } else if (run.size() >= 3 &&
+                   (marked || std::any_of(run.begin(), run.end(), [](char32_t c) { return c >= 0x80; }))) {
+            add(0, std::min<size_t>(run.size(), 4));
+        }
+        run.clear();
+        marked = false;
+    };
+    for (size_t i = 0; i < folded.size();) {
+        const auto [cp, len] = decodeUtf8At(folded, i);
+        i += len ? len : 1;
+        // A separate accent, a joiner or a soft hyphen sits inside a word.
+        if (len && within(cp, {{0xAD, 0xAD}, {0x300, 0x36F}, {0x200B, 0x200D}, {0x2060, 0x2060}, {0xFEFF, 0xFEFF}})) {
+            marked = !run.empty();
+            continue;
+        }
+        if (!len || !wordCodePoint(cp)) {
+            flush();
+            continue;
+        }
+        if (unspacedScript(cp) != unspaced) flush();
+        unspaced = unspacedScript(cp);
+        run.push_back(cp);
+    }
+    flush();
+    return stems;
+}
+
+// "josé" as someone types it without the accent. The table is the base letter of U+00C0 to U+017F, "." for none.
+std::string withoutAccents(const std::string& stem) {
+    static const std::string base =
+        "AAAAAA.CEEEEIIII.NOOOOO..UUUUY..aaaaaa.ceeeeiiii.nooooo..uuuuy.y"
+        "AaAaAaCcCcCcCcDd..EeEeEeEeEeGgGgGgGgHh..IiIiIiIiI...JjKk.LlLlLl."
+        "...NnNnNn...OoOoOo..RrRrRrSsSsSsSsTtTt..UuUuUuUuUuUuWwYyYZzZzZz.";
+    if (allAscii(stem)) return stem;
+    std::string out;
+    for (size_t i = 0; i < stem.size();) {
+        const auto [cp, len] = decodeUtf8At(stem, i);
+        const char plain = cp >= 0xC0 && cp <= 0x17F ? base[cp - 0xC0] : '.';
+        if (len && plain != '.') out.push_back(plain);
+        else out.append(stem, i, len ? len : 1);
+        i += len ? len : 1;
+    }
+    return detail::lowerAscii(std::move(out));
+}
+
+// Everything a text is compared by against what the user forgot.
+std::set<std::string> comparedStems(const std::string& text) {
+    std::set<std::string> stems = contentStems(text);
+    for (const auto& stem : scriptStems(text)) stems.insert(withoutAccents(stem));
+    // contentStems drops "like" but keeps "likes": "I like tea" states "Likes tea", and "tea" alone does not.
+    static const std::string like = "like";
+    const std::string low = detail::lowerAscii(text);
+    for (size_t at = low.find(like); at != std::string::npos; at = low.find(like, at + 1)) {
+        const auto letter = [&](size_t i) { return i < low.size() && std::isalnum(static_cast<unsigned char>(low[i])); };
+        if ((at == 0 || !letter(at - 1)) && !letter(at + like.size())) {
+            stems.insert(like);
+            break;
+        }
+    }
+    return stems;
+}
+
+// Words too common to say what a memory is about: Python's _FRAME_WORDS and _RELATION_WORDS.
+constexpr const char* kPlainWords = R"(
+    be am is are was were been being have has had having do does did doing done
+    get got gotten go goes went gone going take took taken make made see saw
+    seen use need want like love prefer hate enjoy work live stay keep kept
+    give gave given put say said tell told know knew known think thought feel
+    felt find found come came call name mean let try tried start begin began
+    stop finish end plan hope wait help ask look seem become became move run
+    ran bring brought buy bought pay paid meet met eat ate drink drank sleep
+    slept wake woke read write wrote play watch listen visit talk speak spoke
+    walk drive drove attend meeting appointment session
+    time day daily today tonight tomorrow yesterday week weekly weekday
+    weekend month monthly year yearly annual hour minute morning afternoon
+    evening night nightly noon midnight monday tuesday wednesday thursday
+    friday saturday sunday january february march april may june july august
+    september october november december spring summer autumn fall winter
+    always usually often sometimes rarely never once twice again still already
+    now currently recently lately soon later early late ago since before after
+    during until while every each per next last past first second third
+    one two three four five six seven eight nine ten dozen half couple few
+    several many much more most less least some lot number amount around
+    approximately roughly nearly almost over under only too very really quite
+    thing something anything everything nothing someone anyone everyone person
+    people way kind sort part new old good bad big small little long short own
+    same other another different current main sure able because out off down
+    near between through within myself mine yes
+    mother mom mum father dad parent sister brother sibling wife husband spouse
+    partner girlfriend boyfriend fiance fiancee son daughter child children kid
+    baby grandmother grandma grandfather grandpa aunt uncle cousin niece nephew
+    friend roommate neighbor neighbour boss manager coworker colleague dog cat
+    pet
+)";
+
+// Whether a stem says nothing on its own: a common word, a short number or a year.
+bool plainStem(const std::string& stem) {
+    static const std::set<std::string> plain = [] {
+        std::set<std::string> words = contentStems(kPlainWords);
+        words.insert("like");
+        return words;
+    }();
+    const auto digits = std::count_if(stem.begin(), stem.end(), [](char c) { return c >= '0' && c <= '9'; });
+    if (digits == 0) return plain.count(stem) > 0;
+    const bool year = stem.size() == 4 && digits == 4 && stem >= "1900" && stem <= "2100";
+    return stem.size() <= 4 && (digits <= 3 || year);
+}
+
+// Which past turns repeat something the user has since asked GAIA to forget.
+class ForgottenFacts {
+public:
+    explicit ForgottenFacts(Database& db) : db_(db) {
+        auto s = db_.prepare("SELECT content, sensitive, forgotten_at, origin_session FROM forgotten");
+        while (s.step()) {
+            Fact fact;
+            const std::string kept = s.columnText(0);
+            if (!s.isNull(1) && s.columnInt(1) != 0) {
+                // Only stems are kept of a private memory. Stemming them again would drop "abou" or "with".
+                for (const auto& stem : detail::splitNonEmpty(kept, ' ')) {
+                    // Python may have saved a private stem before folding Persian letter variants.
+                    fact.stems.insert(withoutAccents(detail::searchFold(stem)));
+                }
+            } else {
+                fact.stems = comparedStems(kept);
+            }
+            if (fact.stems.empty()) continue;
+            fact.plain = std::all_of(fact.stems.begin(), fact.stems.end(), plainStem);
+            fact.core = fact.stems;
+            fact.core.erase("call");
+            fact.core.erase("name");
+            fact.at = instantOf(s.columnText(2));
+            if (!s.isNull(3)) fact.origin = s.columnText(3);
+            facts_.push_back(std::move(fact));
+        }
+    }
+
+    bool empty() const { return facts_.empty(); }
+
+    // Said before the forget, or since then with a part of the fact the user has not told GAIA again.
+    bool hides(const ConversationTurn& turn, const std::string& askedAt) {
+        const auto text = read(turn);
+        const auto said = instantOf(askedAt);
+        for (auto& fact : facts_) {
+            const Stems own = shared(fact, text->all);
+            if (own.empty()) continue;
+            if (!says(fact, *text) && !saysWith(fact, *text, neighbour(turn, false).get()) &&
+                !saysWith(fact, *text, neighbour(turn, true).get()) && !ranForget(fact, turn, said)) {
+                continue;
+            }
+            if (!said || !fact.at || *said <= *fact.at) return true;
+            const Stems again = toldAgain(fact, {*said, turn.id});
+            if (!std::includes(again.begin(), again.end(), own.begin(), own.end())) return true;
+        }
+        return false;
+    }
+
+private:
+    using Stems = std::set<std::string>;
+    // Chats can finish out of order. Break ties in request time with the insertion id.
+    using Position = std::pair<std::int64_t, std::int64_t>;
+    struct Fact {
+        Stems stems;
+        Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
+        bool plain = false;              // nothing but common words
+        std::optional<std::int64_t> at;  // when it was forgotten
+        std::string origin;             // empty for older entries and deletions outside a chat
+        // The turns since in which the user told GAIA again, and the stems each one gave; unset until needed.
+        std::optional<std::vector<std::pair<Position, Stems>>> told;
+    };
+    struct TurnText {
+        std::vector<Stems> sentences;
+        Stems all;
+        Stems question;  // only the final question in an assistant turn
+    };
+    using Text = std::shared_ptr<const TurnText>;
+
+    // Other chats may be answering at the same instant. Only the chat that actually
+    // invoked forget can identify the request and reply by their shared interval.
+    static bool ranForget(const Fact& fact, const ConversationTurn& turn,
+                          const std::optional<std::int64_t>& asked) {
+        if (fact.origin.empty() || fact.origin != turn.sessionId || !asked || !fact.at) return false;
+        const auto ended = instantOf(turn.timestamp);
+        return ended && *asked <= *fact.at && *fact.at <= *ended;
+    }
+
+    static Stems shared(const Fact& fact, const Stems& stems) {
+        Stems out;
+        std::copy_if(fact.stems.begin(), fact.stems.end(), std::inserter(out, out.end()),
+                     [&](const std::string& w) { return stems.count(w) > 0; });
+        return out;
+    }
+
+    static Stems joined(const Stems& a, const Stems& b) {
+        Stems out = a;
+        out.insert(b.begin(), b.end());
+        return out;
+    }
+
+    // Python's _mentions: three quarters of the memory's stems, two at least when it has two.
+    static bool most(size_t count, const Fact& fact) {
+        return count >= std::min<size_t>(2, fact.stems.size()) && 4 * count >= 3 * fact.stems.size();
+    }
+
+    // The value alone, like "violet-otter-92": half the memory, with a number and a telling word.
+    static bool value(const Stems& present, const Fact& fact) {
+        if (present.size() < 3 || 2 * present.size() < fact.stems.size()) return false;
+        return std::any_of(present.begin(), present.end(),
+                           [](const std::string& w) { return w.find_first_of("0123456789") != std::string::npos; }) &&
+               std::any_of(present.begin(), present.end(), [](const std::string& w) { return !plainStem(w); });
+    }
+
+    // "Saved: ABC123" gives only the value. "Install python311" has a topic of its own.
+    static bool onlyValue(const Stems& common, const Stems& text) {
+        static const Stems acknowledgments =
+            contentStems("it's that's i've we've i'll we'll okay yes saved noted stored recorded "
+                         "remembered got forgotten erased");
+        return std::all_of(text.begin(), text.end(), [&](const std::string& w) {
+            return common.count(w) || acknowledgments.count(w);
+        });
+    }
+
+    // Whether a sentence gives the fact's value without its subject, as "Forget the code B7K2X9." does.
+    // Ordinary words never count alone, so "code" or "marigold" in another chat is still found.
+    // Python's _gives_value is the same rule for a whole text.
+    static bool givesValue(const Stems& here, const Stems& sentence) {
+        const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+        const bool mostly = 2 * here.size() >= sentence.size();
+        const auto telling = std::count_if(here.begin(), here.end(), [](const std::string& w) { return !plainStem(w); });
+        for (const auto& w : here) {
+            const auto digits = static_cast<size_t>(std::count_if(w.begin(), w.end(), digit));
+            if (digits == 0) continue;
+            if (mostly && here.size() >= 3 && telling > 0) return true;  // "Saved: violet-otter-92."
+            size_t switches = 0;  // between letters and digits: many in a code, one in "python3"
+            // Two digits can identify A7BX3, but not a name with longer words like wav2vec2.
+            size_t letters = 0;
+            bool shortGroups = true;
+            for (size_t i = 0; i < w.size(); ++i) {
+                if (i && digit(w[i]) != digit(w[i - 1])) ++switches;
+                letters = digit(w[i]) ? 0 : letters + 1;
+                if (letters && (letters > 2 || w[i] < 'a' || w[i] > 'z')) shortGroups = false;
+            }
+            if (digits == 2 && w.size() >= 4 && switches >= 2 && shortGroups) return true;
+            if (plainStem(w)) continue;
+            if (digits == w.size() && mostly) return true;
+            if (onlyValue(here, sentence) || (digits >= 3 && switches >= 2) || (digits >= 2 && telling >= 2)) return true;
+        }
+        return false;
+    }
+
+    // Whether neighbouring sentences state the fact. Python compares a whole text, but the words of a
+    // memory scattered over a long answer say nothing about it.
+    static bool says(const Fact& fact, const TurnText& text) {
+        const size_t n = fact.stems.size();
+        Stems before, last;  // the fact's stems in the two sentences ahead of this one
+        for (const auto& sentence : text.sentences) {
+            const Stems here = shared(fact, sentence);
+            if (fact.plain && n <= 2) {
+                // Common words turn up everywhere; they state the fact only as much of one sentence.
+                if ((here.size() == n && (n + 1) * n >= sentence.size()) || givesValue(here, sentence)) return true;
+                continue;
+            }
+            const Stems two = joined(last, here);
+            const Stems three = joined(before, two);
+            const Stems& close = n == 2 ? two : three;
+            if (most(close.size(), fact) || value(close, fact) || givesValue(here, sentence)) return true;
+            // A name that is also a word hides too much: with a daughter May, "my daughter may join". Safer than too little.
+            if (fact.core.size() >= 2 && std::includes(two.begin(), two.end(), fact.core.begin(), fact.core.end())) {
+                return true;
+            }
+            before = std::move(last);
+            last = here;
+        }
+        return false;
+    }
+
+    // Whether the turn says the fact once read with the one beside it, as "Calgary." answers "Where do I live?".
+    static bool saysWith(const Fact& fact, const TurnText& text, const TurnText* beside) {
+        if (!beside) return false;
+        if (says(fact, *beside)) {
+            const Stems common = shared(fact, text.all);
+            // "Saved: marigold." next to the full fact gives the value back. Years and small counts do not.
+            const bool telling = std::any_of(common.begin(), common.end(), [](const std::string& w) { return !plainStem(w); });
+            if (telling && onlyValue(common, text.all)) return true;
+            return common.size() >= 2 && 2 * common.size() >= fact.stems.size();
+        }
+        for (const auto& a : text.sentences) {
+            const size_t own = shared(fact, a).size();
+            if (own == 0) continue;
+            for (const auto& b : beside->sentences) {
+                const size_t other = shared(fact, b).size();
+                if (other == 0 || own + other < std::min<size_t>(2, fact.stems.size())) continue;
+                const Stems both = joined(a, b);
+                const size_t count = shared(fact, both).size();
+                if (count > own && count > other && most(count, fact) && (fact.plain ? 2 : 3) * count >= both.size()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // "My code is B7K2X9" can answer "What is your garage code?". Repeating "code"
+    // is fine, but the user must contribute the missing value, not a different subject.
+    bool answered(const Fact& fact, const ConversationTurn& turn, const TurnText& text, Stems& given) {
+        if (given.size() >= fact.stems.size()) return false;
+        const auto asked = neighbour(turn, false);
+        if (!asked || asked->question.empty()) return false;
+        const auto subject = shared(fact, asked->question);
+        if (subject.empty() || givesValue(subject, asked->question)) return false;
+        Stems answer = given;
+        if (fact.core.size() != fact.stems.size()) {
+            // "Who is Ana Belmonte?" / "Ana is my sister" gives only the relationship.
+            const auto newDetail = [&](const std::string& w) { return !plainStem(w) && !subject.count(w); };
+            if (!fact.plain && std::none_of(given.begin(), given.end(), newDetail)) return false;
+            // "Her name is Ana" and "She's called Ana" answer the same question.
+            static const Stems naming = contentStems("name called she's he's they're");
+            answer.insert(naming.begin(), naming.end());
+        }
+        if (!onlyValue(answer, text.all)) return false;
+        const auto covers = [&](const Stems& words) {
+            return std::includes(words.begin(), words.end(), fact.core.begin(), fact.core.end());
+        };
+        if (covers(subject) || !covers(joined(given, subject))) return false;
+        given = fact.stems;
+        return true;
+    }
+
+    // The fact's stems the user has given again since the forget, up to turn `upTo`. A question tells GAIA
+    // nothing ("Where does Ana live?"), and neither does asking to forget it.
+    Stems toldAgain(Fact& fact, Position upTo) {
+        if (!fact.told) {
+            fact.told.emplace();
+            // The stored text sorts by local time, so start two days early and compare instants.
+            const auto from = std::chrono::system_clock::time_point(
+                std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::microseconds(*fact.at)));
+            auto s = db_.prepare(
+                "SELECT id, session_id, role, content, timestamp, COALESCE(asked_at, timestamp) FROM conversations "
+                "WHERE role = 'user' AND timestamp >= ? ORDER BY id");
+            s.bindText(1, localIso(from - std::chrono::hours(48)));
+            while (s.step()) {
+                const ConversationTurn turn = rowToTurn(s);
+                const auto said = instantOf(s.columnText(5));
+                if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
+                TurnText text;
+                for (const auto& sentence : sentences(turn.content)) {
+                    if (!asks(sentence)) add(text, sentence);
+                }
+                Stems given = shared(fact, text.all);
+                if (given.empty()) continue;
+                if (!answered(fact, turn, text, given) && !says(fact, text)) continue;
+                fact.told->emplace_back(Position{*said, turn.id}, std::move(given));
+            }
+        }
+        Stems out;
+        for (const auto& [when, given] : *fact.told) {
+            if (when <= upTo) out.insert(given.begin(), given.end());
+        }
+        return out;
+    }
+
+    // A cheap look before reading a turn: every stem of plain ASCII text is a piece of it.
+    static bool mayHold(const Fact& fact, const std::string& content) {
+        if (!allAscii(content)) return true;
+        const std::string low = detail::lowerAscii(content);
+        return std::any_of(fact.stems.begin(), fact.stems.end(),
+                           [&](const std::string& w) { return low.find(w) != std::string::npos; });
+    }
+
+    static bool questionMark(const std::string& text) {
+        const std::string s = detail::trimAllSpace(text);
+        return detail::endsWith(s, "?") || detail::endsWith(s, "\xEF\xBC\x9F") || detail::endsWith(s, "\xD8\x9F");
+    }
+
+    static bool asks(const std::string& sentence) {
+        return (questionMark(sentence) && !MemoryStore::asksToStore(sentence)) || MemoryStore::asksToForget(sentence);
+    }
+
+    // The turn before or after this one in its chat, null when there is none.
+    Text neighbour(const ConversationTurn& turn, bool after) {
+        auto& slot = beside_[after ? 1 : 0];
+        if (slot.first == turn.id) return slot.second;
+        // The id bounds keep this quick in a store without an index on the chat.
+        auto s = db_.prepare(std::string("SELECT id, session_id, role, content, timestamp FROM conversations "
+                                         "WHERE session_id = ? AND id ") +
+                             (after ? "> ? AND id < ? ORDER BY id" : "< ? AND id > ? ORDER BY id DESC") + " LIMIT 1");
+        s.bindText(1, turn.sessionId).bindInt64(2, turn.id).bindInt64(3, turn.id + (after ? 500 : -500));
+        slot = {turn.id, s.step() ? read(rowToTurn(s)) : nullptr};
+        return slot.second;
+    }
+
+    Text read(const ConversationTurn& turn) {
+        if (const auto it = texts_.find(turn.id); it != texts_.end()) return it->second;
+        auto text = std::make_shared<TurnText>();
+        const auto parts = sentences(detail::trimAllSpace(turn.content));
+        for (const auto& sentence : parts) add(*text, sentence);
+        if (turn.role == "assistant" && !parts.empty() && questionMark(parts.back())) {
+            text->question = comparedStems(parts.back());
+        }
+        if (texts_.size() >= 512) texts_.clear();
+        texts_[turn.id] = text;
+        return text;
+    }
+
+    static void add(TurnText& text, const std::string& sentence) {
+        Stems stems = comparedStems(sentence);
+        if (stems.empty()) return;
+        text.all.insert(stems.begin(), stems.end());
+        text.sentences.push_back(std::move(stems));
+    }
+
+    // Sentences with their closing mark. "3.11" and "sam@example.com" hold a stop that ends nothing.
+    static std::vector<std::string> sentences(const std::string& c) {
+        std::vector<std::string> out;
+        size_t from = 0;
+        for (size_t i = 0; i < c.size(); ++i) {
+            const bool stop = c[i] == '.' || c[i] == '!' || c[i] == '?';
+            const bool space = i + 1 == c.size() || std::isspace(static_cast<unsigned char>(c[i + 1]));
+            const bool wide = c.compare(i, 3, "\xE3\x80\x82") == 0 || c.compare(i, 3, "\xEF\xBC\x9F") == 0;
+            if (c[i] != '\n' && !(stop && space) && !wide) continue;
+            const size_t to = i + (wide ? 3 : 1);
+            out.push_back(c.substr(from, to - from));
+            from = to;
+            i = to - 1;
+        }
+        if (from < c.size()) out.push_back(c.substr(from));
+        return out;
+    }
+
+    Database& db_;
+    std::vector<Fact> facts_;
+    std::unordered_map<std::int64_t, Text> texts_;
+    std::pair<std::int64_t, Text> beside_[2];
+};
+
+}  // namespace
+
 std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string& query, int days, int limit,
                                                                const std::string& timeFrom,
-                                                               const std::string& timeTo) {
+                                                               const std::string& timeTo,
+                                                               size_t* forgottenHidden) {
     limit = std::clamp(limit, 1, 50);
     std::string low = timeFrom;
     if (days > 0) {
@@ -1318,33 +1865,44 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
         if (!timeTo.empty()) s.bindText(next++, timeTo);
         return next;
     };
-    auto read = [](Statement& s) {
-        ConversationTurn t;
-        t.id = s.columnInt64(0);
-        t.sessionId = s.columnText(1);
-        t.role = s.columnText(2);
-        t.content = s.columnText(3);
-        t.timestamp = s.columnText(4);
-        return t;
-    };
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<ConversationTurn> out;
+    ForgottenFacts forgotten(*db_);
+    std::set<std::int64_t> hidden;  // ids, as the any-word search meets the every-word matches again
+    // Takes turns until the limit is met, so one left out never costs a result behind it. The ordered
+    // statement carries ids alone: sorting every match with its text would hold a long history in memory.
+    const auto take = [&](Statement& ids) {
+        auto one = db_->prepare("SELECT id, session_id, role, content, timestamp, COALESCE(asked_at, timestamp) "
+                                "FROM conversations WHERE id = ?");
+        while (out.size() < static_cast<size_t>(limit) && ids.step()) {
+            one.reset();
+            one.bindInt64(1, ids.columnInt64(0));
+            if (!one.step()) continue;
+            ConversationTurn turn = rowToTurn(one);
+            if (!forgotten.empty() && forgotten.hides(turn, one.columnText(5))) {
+                hidden.insert(turn.id);
+            } else {
+                out.push_back(std::move(turn));
+            }
+        }
+        if (forgottenHidden) *forgottenHidden = hidden.size();
+    };
+    if (forgottenHidden) *forgottenHidden = 0;
     if (ftsQuery(query).empty()) {
-        auto s = db_->prepare("SELECT c.id, c.session_id, c.role, c.content, c.timestamp FROM conversations c "
-                              "WHERE 1=1" + window + " ORDER BY c.id DESC LIMIT ?");
-        s.bindInt64(bindWindow(s, 1), limit);
-        while (s.step()) out.push_back(read(s));
+        auto s = db_->prepare("SELECT c.id FROM conversations c WHERE 1=1" + window + " ORDER BY c.id DESC");
+        bindWindow(s, 1);
+        take(s);
         return out;
     }
     // Every word first; any word when that finds nothing, as the Python agent searches.
     for (const char* joiner : {" AND ", " OR "}) {
         auto s = db_->prepare(
-            "SELECT c.id, c.session_id, c.role, c.content, c.timestamp FROM conversations c "
+            "SELECT c.id FROM conversations c "
             "JOIN conversations_fts f ON c.id = f.rowid WHERE conversations_fts MATCH ?" + window +
-            " ORDER BY rank LIMIT ?");
+            " ORDER BY rank");
         s.bindText(1, ftsQuery(query, joiner));
-        s.bindInt64(bindWindow(s, 2), limit);
-        while (s.step()) out.push_back(read(s));
+        bindWindow(s, 2);
+        take(s);
         if (!out.empty()) break;
     }
     return out;
@@ -2315,7 +2873,8 @@ bool mayQuote(const MemoryEntry& entry) { return !entry.sensitive && !MemoryStor
 }  // namespace
 
 void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText,
-                                 std::function<std::string()> material, std::function<bool()> writesAllowed) {
+                                 std::function<std::string()> material, std::function<bool()> writesAllowed,
+                                 std::function<std::string()> sessionId) {
     ToolInfo remember;
     remember.name = "remember";
     remember.description =
@@ -2537,9 +3096,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     forget.policy = ToolPolicy::CONFIRM;
     if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
     forget.usesWorkingFolder = false;
-    forget.callback = [this](const json& a) -> json {
+    forget.callback = [this, sessionId](const json& a) -> json {
         try {
-            const auto gone = this->forget(a.value("id", ""));
+            const auto gone = this->forget(a.value("id", ""), sessionId ? sessionId() : std::string{});
             if (!gone) return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
             // The Agent UI names what went; a private or credential-like memory's text stays out of the result and its logs.
             if (!mayQuote(*gone)) return {{"status", "success"}, {"sensitive", true}};
@@ -2604,16 +3163,24 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             return {{"status", "error"}, {"message", "Provide query (keywords), days (time range), or time_from/time_to."}};
         }
         json results = json::array();
-        for (const auto& t : searchConversations(query, days, a.value("limit", 10), from, to)) {
+        size_t hidden = 0;
+        for (const auto& t : searchConversations(query, days, a.value("limit", 10), from, to, &hidden)) {
             // A turn stored before turns were masked is withheld whole, as Python's _redact_credentials does.
             const std::string content =
                 holdsUnmaskedCredential(t.content) ? kCredentialTurnWithheld : redactCredentials(t.content);
             results.push_back(
                 {{"session_id", t.sessionId}, {"role", t.role}, {"content", content}, {"timestamp", t.timestamp}});
         }
-        if (!results.empty()) return {{"status", "found"}, {"count", results.size()}, {"results", results}};
-        return {{"status", "empty"}, {"count", 0}, {"results", results},
-                {"message", "No stored conversation matched."}};
+        json reply = {{"status", results.empty() ? "empty" : "found"}, {"count", results.size()}, {"results", results}};
+        if (hidden > 0) reply["forgotten_hidden"] = hidden;
+        if (results.empty()) {
+            // "Nothing matched" would have GAIA deny a chat the user remembers.
+            reply["message"] = hidden > 0 ? std::to_string(hidden) +
+                                                " matching turn(s) mention something the user asked GAIA to forget, "
+                                                "so they are not shown."
+                                          : "No stored conversation matched.";
+        }
+        return reply;
     };
     registry.registerTool(std::move(past));
 }

@@ -96,6 +96,7 @@ from gaia.agents.base.memory_store import (
     VALID_CATEGORIES,
     MemoryContentError,
     MemoryScrubError,
+    _as_datetime,
     content_stems,
     fact_words,
 )
@@ -4270,7 +4271,10 @@ class MemoryMixin(ProceduralMemoryMixin):
 
                     # Forgotten after the window began, so a forget later in
                     # the same chat counts; the model is told, to skip rewordings.
-                    window_start = turns[0]["timestamp"]
+                    window_start = min(
+                        (t.get("asked_at") or t["timestamp"] for t in turns),
+                        key=_as_datetime,
+                    )
                     forgotten = store.get_forgotten(said_before=window_start)
                     prompt = _CONSOLIDATION_PROMPT.format(
                         n_turns=len(turns),
@@ -7824,10 +7828,11 @@ class MemoryMixin(ProceduralMemoryMixin):
             # hand the forgotten memory straight back.
             store = mixin._memory_store
             kept = [
-                r
+                {key: value for key, value in r.items() if key != "asked_at"}
                 for r in results
                 if not store.mentions_forgotten(
-                    r.get("content", ""), said_before=r.get("timestamp") or None
+                    r.get("content", ""),
+                    said_before=r.get("asked_at") or r.get("timestamp") or None,
                 )
             ]
             hidden = len(results) - len(kept)

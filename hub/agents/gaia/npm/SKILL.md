@@ -85,7 +85,8 @@ before downloading that component. A pre-release checkout can have a
 placeholder for an unpublished wrapper. Use `fetchGaiacpp()` when the host
 only needs the native HTTP API.
 
-A trusted local engine can be selected with `GAIA_GAIACPP_PATH`. Keep that
+A trusted local engine can be selected with `GAIA_GAIACPP_PATH`. If it names
+no executable file, `fetchGaiacpp()` raises `BinaryNotFoundError`. Keep that
 decision explicit. Never work around a failed checksum by launching the
 unverified download.
 

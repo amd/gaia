@@ -18,6 +18,8 @@ import shutil
 from functools import lru_cache
 from typing import Dict, Iterable, Iterator, List, Optional
 
+from gaia.canonical_path import is_off_this_pc
+
 
 def is_too_broad_folder(folder: str) -> bool:
     """A home folder or a drive root holds everything the user owns."""
@@ -119,6 +121,8 @@ def lists_mcp_servers(path: str) -> bool:
     list near it (:func:`_lists_near`) links to."""
     if name_parts(path)[-1:] == [PROJECT_MCP_FILE]:
         return True
+    if is_off_this_pc(path):
+        return False
     real = os.path.realpath(path)
     for listed in _lists_near(real):
         if not os.path.lexists(listed):

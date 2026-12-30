@@ -2006,9 +2006,7 @@ async def query(request: QueryRequest):
             final = _cli_denial_verdict(final, handler)
         if run.result is None and thread.is_alive() and run.received_turns is not None:
             # Timings are sealed only when the loop returns, and only a caller
-            # that sent ``turns`` is owed them: the TUI's final keeps its
-            # earlier bound, because the record and the measurement no longer
-            # wait on this tail either.
+            # that sent ``turns`` is owed them.
             await asyncio.to_thread(thread.join, _RUN_RESULT_WAIT_SECONDS)
         performance = turn_record(run.result)
         if performance is not None:

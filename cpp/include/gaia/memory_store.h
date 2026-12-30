@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -104,7 +105,8 @@ public:
     /// credential, model tool-call markup, or a memory the user set up under Memory › Profile setup.
     bool update(const std::string& id, const std::string& content);
     /// The memory as it was before it was deleted; nullopt when there is no such memory.
-    std::optional<MemoryEntry> forget(const std::string& id);
+    /// Supply the chat that ran the tool, or leave it empty for a deletion outside a chat.
+    std::optional<MemoryEntry> forget(const std::string& id, const std::string& sessionId = {});
     /// Erases all of memory as Python's clear_all does: every knowledge row
     /// (sensitive and profile included), tool history and conversations, the
     /// forgotten list, staged skill deltas and synthesis goals; approved
@@ -115,8 +117,11 @@ public:
     size_t count();
 
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and
-    /// a chat the user has deleted, keep nothing.
-    void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content);
+    /// a chat the user has deleted, keep nothing. Chat deletion matches both messages by end time.
+    /// Only the forget filter needs the time the request began.
+    void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content,
+                   std::chrono::system_clock::time_point endedAt = std::chrono::system_clock::now(),
+                   std::optional<std::chrono::system_clock::time_point> askedAt = std::nullopt);
 
     /// Records one non-memory tool call in the shared `tool_history` table for
     /// Memory › Advanced stats. Skips deleted sessions and drops writes if all
@@ -127,10 +132,13 @@ public:
                      std::optional<std::int64_t> eraseCount = std::nullopt);
 
     /// Turns matching every word of `query` (else any word), newest-first
-    /// when there is no query; `days` and the ISO bounds narrow by time.
+    /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat
+    /// something the user has since forgotten are left out, unless the user told GAIA again;
+    /// `forgottenHidden` gets how many of the matches read were.
     std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,
                                                       const std::string& timeFrom = "",
-                                                      const std::string& timeTo = "");
+                                                      const std::string& timeTo = "",
+                                                      size_t* forgottenHidden = nullptr);
 
     // ---- learned skill changes: the skill_deltas table, shared with the Python agent ----
 
@@ -176,10 +184,12 @@ public:
     /// recall lists entries marked sensitive only when `userText` asks for them, and shows a
     /// notice in place of an entry that looks like a credential. Without `userText` nothing
     /// sensitive is listed. When `writesAllowed` returns false (e.g. a private chat), `recall`
-    /// still reads memories without incrementing their retrieval counters.
+    /// still reads memories without incrementing their retrieval counters. Resolve
+    /// `sessionId` at tool invocation, since the active chat may have changed.
     void registerTools(ToolRegistry& registry, std::function<std::string()> userText = {},
                        std::function<std::string()> material = {},
-                       std::function<bool()> writesAllowed = {});
+                       std::function<bool()> writesAllowed = {},
+                       std::function<std::string()> sessionId = {});
 
     /// Whether the user's message asks to keep something ("remember that...", "note this down").
     static bool asksToStore(const std::string& userText);

@@ -41,7 +41,10 @@ GAIA_API bool isVenvScriptsFolder(const std::string& name);
 /// file and a search down a folder that holds one (grep -r, rg, find -exec), as well as one
 /// too large to check or aimed at a folder written as a shell expansion ($HOME, ${X},
 /// $(pwd), %USERPROFILE%). No approval lifts this refusal.
-GAIA_API std::string shellFolderWideCredentialRefusal(const std::string& command, const std::string& cwd);
+/// A word `outsideShare` is true for is judged by its spelling and never opened or listed.
+GAIA_API std::string shellFolderWideCredentialRefusal(
+    const std::string& command, const std::string& cwd,
+    const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// Private, user-owned scratch directory (`gaia-scratch-<12-hex>`) inside the
 /// OS temp directory, stable for `(current user, anchor)`. Created with 0700
@@ -153,6 +156,10 @@ public:
 
     /// True when `path` (relative to the working directory) lies inside a root.
     bool contains(const std::string& path) const;
+
+    /// True when `path` names a network share that lies under no root. Decided by the
+    /// spelling alone, without looking the path up.
+    bool outsideShare(const std::string& path) const;
 
     /// Where a path leads, and whether a shell command may use it.
     struct Place {

@@ -274,8 +274,10 @@ class LifetimeWatch:
         apps_closed: Optional[Callable[[], Optional[float]]] = None,
         interval: float = CHECK_SECONDS,
     ) -> None:
-        if interval <= 0:
-            raise ValueError(f"interval must be > 0, got {interval}")
+        if not 0 < interval <= threading.TIMEOUT_MAX:
+            raise ValueError(
+                f"interval must be > 0 and <= {threading.TIMEOUT_MAX:g}, got {interval}"
+            )
         self._on_exit = on_exit
         self._exit_with_pid = exit_with_pid
         self._idle = idle
@@ -302,7 +304,7 @@ class LifetimeWatch:
         self._stop.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=self._interval + 1)
+            thread.join(timeout=min(self._interval + 1, threading.TIMEOUT_MAX))
 
     @staticmethod
     def _probe(probe: Optional[Callable[[], Optional[float]]]) -> Optional[float]:

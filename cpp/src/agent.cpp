@@ -218,6 +218,7 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
                 "this addition: it replaces your previous draft above, which the user will not see.";
         }
         messages.push_back(std::move(m));
+        onFollowupTaken(text);
         if (followupTakenCallback_) followupTakenCallback_(text);
         console_->printInfo("Picked up your follow-up: " + text);
     }
@@ -1440,13 +1441,18 @@ void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
     } else {
         lemonade_.ensureModelLoaded(cfg.modelId);
     }
+    if (cpuNoticeModel_ == cfg.modelId) return;
+    cpuNoticeModel_ = cfg.modelId;
+    if (const auto notice = lemonade_.cpuOnlyNotice(cfg.modelId)) {
+        console_->printKeyedWarning(notice->message, notice->key, notice->params);
+    }
 }
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
                                 std::optional<bool> thinkingOverride,
                                 std::optional<std::chrono::steady_clock::time_point> deadline,
-                                const std::vector<std::string>& newFiles) {
+                                const std::vector<std::string>& newFiles, const ChatSampling* sampling) {
     lastReasoning_.clear();
     lastReasoningField_.clear();
     lastToolSchemaBytes_ = 0;
@@ -1545,14 +1551,22 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    if (!thinkingOverride && sampling) thinkingOverride = sampling->enableThinking;
     const std::optional<bool> thinking =
         thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
     if (cfg.cardSampling) {
-        if (const auto sampling = knownSampling(cfg.modelId, thinking)) {
-            for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
+        if (const auto card = knownSampling(cfg.modelId, thinking)) {
+            for (const auto& [key, value] : card->items()) requestBody[key] = value;
         }
     }
     if (cfg.topP) requestBody["top_p"] = *cfg.topP;
+    if (sampling) {
+        if (sampling->temperature) requestBody["temperature"] = *sampling->temperature;
+        if (sampling->topP) requestBody["top_p"] = *sampling->topP;
+        if (sampling->topK) requestBody["top_k"] = *sampling->topK;
+        if (sampling->minP) requestBody["min_p"] = *sampling->minP;
+        if (sampling->repeatPenalty) requestBody["repeat_penalty"] = *sampling->repeatPenalty;
+    }
     if (thinking.has_value()) {
         // A summary call wants its few hundred tokens of notes, not a reasoning run.
         requestBody["chat_template_kwargs"] = {{"enable_thinking", sideCallTimeoutSec_ > 0 ? false : *thinking}};
@@ -1644,6 +1658,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
     // Silence from a hosted model means it is stuck; a local one can be reading a long prompt.
     const bool hosted = runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty() || !resolveCloudProvider(cfg).empty();
+    if (sampling && sampling->enableThinking.has_value()) {
+        if (hosted) throw std::invalid_argument("The thinking switch is only available for local Lemonade models.");
+        // Lemonade consumes the top-level switch. Templates also need the same value
+        // (including a retry with thinking disabled) to select the correct mode.
+        requestBody["enable_thinking"] = *thinking;
+    }
     const int silenceSec = cfg.streaming && hosted ? hostedSilenceSec() : 0;
 
     // A new NPU chat can take a long time to read its first prompt. Report it here,
@@ -2573,7 +2593,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         try {
             // Keep the ordinary request by reference. Only a crash retry needs a copy.
             const auto send = [&](const std::vector<Message>& request) {
-                return callLlm(request, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
+                return callLlm(request, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride,
+                               std::nullopt, {}, &cfg.chatSampling);
             };
             LlmResult r = sendLonger ? send(lengthened(messages)) : send(messages);
             // Asking again with the history as it is would leave the reply no more room than this one had.
@@ -3987,7 +4008,11 @@ std::string Agent::askModelPlain(const std::vector<Message>& messages, const std
     // Streaming them would expose private document text as the user's chat answer.
     auto cfg = config();
     cfg.streaming = false;
-    if (cfg.reasoningEffortOptional) cfg.reasoningEffort.clear();
+    // This local call forces thinking off. A model can reject the switch alongside an effort.
+    if (!cfg.reasoningEffort.empty() && (cfg.reasoningEffortOptional ||
+        (!runsOnHostedProvider(cfg) && cloudServerName(cfg.baseUrl).empty() && resolveCloudProvider(cfg).empty()))) {
+        cfg.reasoningEffort.clear();
+    }
     // A fresh text request has no historical tool calls to validate. Leave
     // space for the source material instead of resending the tool catalog.
     if (messages.size() == 1 && messages.front().role == MessageRole::USER)
@@ -6142,7 +6167,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool retryWithoutThinking = false;    // the next call runs with thinking off
     const auto canRetryWithoutThinking = [&] {
         return !retriedWithoutThinking && resolveCloudProvider(cfg).empty() &&
-               knownThinking(cfg.modelId, cfg.reasoningEffort) != std::optional<bool>(false);
+               cfg.chatSampling.enableThinking.value_or(knownThinking(cfg.modelId, cfg.reasoningEffort).value_or(true));
     };
     const auto startNoThinkingRetry = [&] {
         retriedWithoutThinking = true;
@@ -6932,7 +6957,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const int retriesBefore = turnLlmRetries_;
         const int rateLimitedBefore = turnRateLimited_;
         try {
-            const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext &&
+            const bool thinkFirst = !cfg.chatSampling.enableThinking.has_value() && cfg.reasoningEffort.empty() &&
+                                    !firstReplyDone && !thinkingCutOff && !shortNext &&
                                     knownThinking(cfg.modelId) == std::optional<bool>(false) &&
                                     knownThinkFirstReply(cfg.modelId);
             firstReplyDone = true;

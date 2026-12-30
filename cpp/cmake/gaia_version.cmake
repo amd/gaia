@@ -18,12 +18,13 @@ endif()
 
 file(STRINGS "${_gaia_release_version_py}" _gaia_release_version_line
      REGEX "^__version__ = \"[0-9]+\\.[0-9]+\\.[0-9]+")
-if(NOT _gaia_release_version_line MATCHES "^__version__ = \"([0-9]+\\.[0-9]+\\.[0-9]+)")
+if(NOT _gaia_release_version_line MATCHES "^__version__ = \"([0-9]+\\.[0-9]+\\.[0-9]+)((a|b|rc|\\.dev)[0-9]+)?")
     message(FATAL_ERROR
         "No __version__ = \"X.Y.Z...\" line in ${_gaia_release_version_py}; gaia_core reads "
         "its CMake version from it. Restore that line (util/release_tag.py writes it).")
 endif()
 set(GAIA_RELEASE_VERSION "${CMAKE_MATCH_1}")
+set(GAIA_PRERELEASE_SUFFIX "${CMAKE_MATCH_2}")
 
 # Re-run configure when a release bumps the version.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_gaia_release_version_py}")
