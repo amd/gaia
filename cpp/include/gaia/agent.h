@@ -584,6 +584,9 @@ public:
     static CallOutcome callOutcome(const json& result, bool brokeOff = false);
 
 protected:
+    /// Whether this request goes to a hosted model, directly or through Lemonade.
+    bool hostedRequest(const AgentConfig& cfg);
+
     /// Chat and tools that call the same model share a temporary window through the end of the turn.
     void ensureTurnModelLoaded(const AgentConfig& cfg);
 

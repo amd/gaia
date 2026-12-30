@@ -226,7 +226,7 @@ std::optional<bool> knownThinking(const std::string& modelId, const std::string&
     if (first == std::string::npos) return base;
     std::string effort = reasoningEffort.substr(first, reasoningEffort.find_last_not_of(" \t\r\n") - first + 1);
     effort = detail::lowerAscii(std::move(effort));
-    return effort != "off";
+    return effort != "off" && effort != "none";  // "none" is OpenAI's word for it
 }
 
 const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) {

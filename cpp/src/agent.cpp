@@ -1431,6 +1431,13 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
                                           cfg.modelId, ContextCount::Provider, lastToolSchemaBytes_));
 }
 
+// A direct provider can serve the same model as a local engine. Only the
+// local engine accepts template switches, including on internal calls.
+bool Agent::hostedRequest(const AgentConfig& cfg) {
+    return cfg.modelId.rfind("accounts/fireworks/", 0) == 0 || !cloudServerName(cfg.baseUrl).empty() ||
+           runsOnHostedProvider(cfg) || !resolveCloudProvider(cfg).empty();
+}
+
 void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
     if (cancelRequested()) throw std::runtime_error("Cancelled before loading the model");
     // A refused resize can leave the model unloaded and clear the client's model name.
@@ -1550,18 +1557,23 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         requestBody["max_tokens"] = std::min(cfg.replyTokenLimit(), std::max(1, window / 2));
     }
     requestBody["temperature"] = cfg.temperature;
-    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
-    const std::optional<bool> thinking =
-        thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
+    // A hosted model takes no template switch, and its provider may refuse a request that has one.
+    const bool hosted = hostedRequest(cfg);
+    std::optional<bool> thinking;
+    if (!hosted) thinking = thinkingOverride.has_value() ? thinkingOverride : cfg.requestedThinking();
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId, thinking)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
         }
     }
+    // A summary call wants its few hundred tokens of notes: a model that reasons first, listed here
+    // or not, can spend them all and return nothing, and the older turns are lost.
+    const bool summaryCall = sideCallTimeoutSec_ > 0 && !hosted;
+    if (summaryCall) thinking = false;
+    if (cfg.sendReasoningEffort(hosted, thinking)) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     if (cfg.topP) requestBody["top_p"] = *cfg.topP;
     if (thinking.has_value()) {
-        // A summary call wants its few hundred tokens of notes, not a reasoning run.
-        requestBody["chat_template_kwargs"] = {{"enable_thinking", sideCallTimeoutSec_ > 0 ? false : *thinking}};
+        requestBody["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
     }
 
     json msgArray = json::array();
@@ -1649,7 +1661,6 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
     // Silence from a hosted model means it is stuck; a local one can be reading a long prompt.
-    const bool hosted = runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty() || !resolveCloudProvider(cfg).empty();
     const int silenceSec = cfg.streaming && hosted ? hostedSilenceSec() : 0;
 
     // A new NPU chat can take a long time to read its first prompt. Report it here,
@@ -3582,7 +3593,8 @@ bool Agent::localEngineDied(const std::exception& e, const AgentConfig& cfg) {
 }
 
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
-    return cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
+    return cfg.matchesHostedTarget() || cfg.modelId.rfind("fireworks.", 0) == 0 ||
+           cfg.modelId.rfind("amd.", 0) == 0 ||
            lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty();
 }
 
@@ -5164,7 +5176,7 @@ std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig
                    std::find(labels->begin(), labels->end(), want) != labels->end();
         };
         ServerModelInfo info;
-        info.cloud = model.value("recipe", "") == "cloud" || hasLabel("cloud");
+        info.cloud = catalogModelIsCloud(model);
         info.local = !info.cloud && isLocalRecipe(model.value("recipe", ""));
         if (info.cloud) {
             info.cloudProvider = model.value("cloud_provider", "");
@@ -6020,8 +6032,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool retriedWithoutThinking = false;  // once a turn
     bool retryWithoutThinking = false;    // the next call runs with thinking off
     const auto canRetryWithoutThinking = [&] {
-        return !retriedWithoutThinking && resolveCloudProvider(cfg).empty() &&
-               knownThinking(cfg.modelId, cfg.reasoningEffort) != std::optional<bool>(false);
+        return !retriedWithoutThinking && !hostedRequest(cfg) &&
+               cfg.requestedThinking() != std::optional<bool>(false);
     };
     const auto startNoThinkingRetry = [&] {
         retriedWithoutThinking = true;
@@ -6094,7 +6106,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Only where thinking can be turned off: elsewhere a reasoning model can spend the 140 tokens thinking.
     const auto stageCheckFits = [&] {
         const std::string provider = resolveCloudProvider(cfg);
-        return provider.empty() || provider == "venice";
+        return provider == "venice" || !hostedRequest(cfg);
     };
     // With one slot, the check would push the chat out of the model server's memory.
     const auto stageCheckEvictsChat = [&] {
@@ -6157,7 +6169,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                  })},
             };
             const std::string provider = resolveCloudProvider(cfg);
-            if (provider.empty()) gateReq["chat_template_kwargs"] = {{"enable_thinking", false}};
+            if (provider.empty() && !hostedRequest(cfg)) gateReq["chat_template_kwargs"] = {{"enable_thinking", false}};
             // Left at its default, DeepSeek on Venice reasons for tens of seconds before the JSON.
             if (provider == "venice") gateReq["reasoning_effort"] = "none";
             const int gateTimeout =
@@ -6800,9 +6812,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const int retriesBefore = turnLlmRetries_;
         const int rateLimitedBefore = turnRateLimited_;
         try {
-            const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext &&
+            const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext && cfg.thinking == "auto" &&
+                                    cfg.reasoningEffort != "off" && cfg.reasoningEffort != "none" &&
                                     knownThinking(cfg.modelId) == std::optional<bool>(false) &&
-                                    knownThinkFirstReply(cfg.modelId);
+                                    knownThinkFirstReply(cfg.modelId) && !hostedRequest(cfg);
             firstReplyDone = true;
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
             if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
