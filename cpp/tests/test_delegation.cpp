@@ -764,6 +764,60 @@ TEST(DelegateTask, AHelperWhoseQuoteIsNotInItsFileIsAskedAgainOnce) {
     EXPECT_EQ(r["summary"].get<std::string>().find("unconfirmed"), std::string::npos);
 }
 
+TEST(DelegateTask, AHelperRetryKeepsTheMeasuredPartOfBothAttempts) {
+    struct InspectAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using GaiaAgent::sideUsage;
+    };
+    Workdir w;
+    const auto notes = writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    RoutedServer server([&](const json& body) {
+        const std::string last = contentOf(body["messages"].back());
+        if (has(last, "could not be confirmed")) {
+            auto fixed = json::parse(answer("notes_01.md: \"Owner: Diego Alvarez\"", 130, 7));
+            fixed["usage"]["prompt_tokens_details"] = {{"cached_tokens", 60}};
+            return RoutedServer::Reply{fixed.dump()};
+        }
+        if (has(last, "notes_01.md") && body["messages"].size() <= 3) {
+            return RoutedServer::Reply{call("file_read", {{"path", notes}})};
+        }
+        // The provider counted this prompt but never reported its output.
+        auto partial = json::parse(answer("notes_01.md: \"Owner: Somebody Invented\"", 400, 9));
+        partial["usage"] = {{"prompt_tokens", 400}};
+        return RoutedServer::Reply{partial.dump()};
+    });
+    InspectAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    const auto result = delegate(
+        agent, {{"tasks", json::array({{{"task", "Who owns it?"}, {"paths", json::array({notes})}}})}});
+    ASSERT_TRUE(result["helpers"][0]["evidence"].value("asked_again", false)) << result.dump();
+    const auto usage = agent.sideUsage();
+    EXPECT_EQ(usage.promptTokens, 630);  // all three requests count toward the run budget
+    EXPECT_TRUE(usage.estimated);
+    const json measured = {{"input_tokens", 230}, {"output_tokens", 17}, {"cached_tokens", 60}};
+    EXPECT_EQ(usage.toJson()["reported"], measured);
+    for (const auto& record : {result["usage"], result["helpers"][0], agent.helperStats()}) {
+        EXPECT_TRUE(record.value("estimated", false));
+        EXPECT_EQ(record["reported"], measured);
+        EXPECT_EQ(record["input_tokens"], 230);
+    }
+}
+
+TEST(DelegateTask, AHelperWithNoCountsDoesNotReportAConfirmedCost) {
+    Workdir w;
+    RoutedServer server([](const json&) {
+        auto reply = json::parse(answer("Owner: Ada"));
+        reply.erase("usage");
+        return RoutedServer::Reply{reply.dump()};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    const auto result = delegate(agent, tasksFor({"Find the owner"}));
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    for (const auto& record : {result["usage"], result["helpers"][0], agent.helperStats()}) {
+        EXPECT_TRUE(record.value("estimated", false));
+        EXPECT_FALSE(record.contains("reported"));
+    }
+}
+
 TEST(DelegateTask, AHelpersRelativePathIsCheckedInTheChatsFolder) {
     Workdir w;
     writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");

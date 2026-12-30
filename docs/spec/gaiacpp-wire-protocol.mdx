@@ -154,12 +154,16 @@ Only these event types are written, one JSON object per line:
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview`. A `web_fetch` result's `data.contacted_urls` lists, in order, every URL whose request began; an address refused before its request is not listed. |
 | `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool; hidden, reordering and control characters written as `[U+XXXX]`, as in `summary`), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer. Several new files written in one step to a folder outside the allowed ones are one event with `action` `write_files`, whose `summary` lists them all |
-| `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared; a zero count is left out |
+| `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared. See the rules below for zero and partial counts |
 | `needs_input` | With `--stdio-questions` only. Includes `request_id`, `question`, `options`, `allow_free_text`, `sensitive` (false) and `timeout_seconds`. Reply with `question_answer` |
 | `context_usage` | After a counted model call. Includes `used`, `window`, `reply_reserve`, and `measured` with the `source` (`provider` or `lemonade`), `model`, `prompt_tokens` and `completion_tokens` |
 | `error` | `detail` |
 
 **Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; native runs include `status` and, when available, `stop_reason`. Older engines omit both.
+
+On both stdio and the desktop sidecar, a counted request can have zero output tokens and billable input. A zero cache count can also be explicit. Missing counts do not mean zero cost.
+
+If any call lacks complete counts, including a helper or a retry, `final.usage.estimated` is true. The optional `final.usage.reported` object holds `input_tokens`, `cached_tokens` and `output_tokens` from fully measured calls. The flat token fields repeat this subtotal for older clients, with `tokens` for output. Count it once as a minimum. Without a measured subtotal, the cost is unknown. Step counts remain available.
 
 A provider refusal during streaming ends in a `final` with `failed: true`. On
 both stdio and HTTP, `provider_error.model` names the exact model including its
@@ -308,7 +312,7 @@ hash before restoring, including after a restart.
 
 In a messaging session, the call names the resolved media tool in `args.name`. The bridge requires `chat_attachment: true` on the matching result and a successful output before sending the generated file.
 
-When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
+When a `final` carries `usage`, the same rules for zero and partial counts apply as on stdio. `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
 
 A turn nobody can answer for (no `session_id`, or `can_answer_questions: false`) never waits on an approval: it ends at the first gated tool with a failed `final` that names it.
 
