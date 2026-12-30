@@ -176,6 +176,11 @@ def _import_tools_module(
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
+        if isinstance(exc, ImportError) and (exc.name or "").split(".")[0] == "gaia":
+            raise SkillValidationError(
+                f"Skill '{skill.name}' could not import from GAIA: {exc}. "
+                "Update GAIA, then reload the skill."
+            ) from exc
         raise SkillValidationError(
             f"Skill '{skill.name}': importing {tools_path} raised "
             f"{type(exc).__name__}: {exc}. Fix the module (its imports must resolve "

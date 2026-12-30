@@ -952,6 +952,31 @@ TEST(SkillLibraryTest, InstallValidatesCopiesAndReplaces) {
     EXPECT_THROW(SkillLibrary::removeInstalled("../etc", dest), SkillError);
 }
 
+TEST(SkillLibraryTest, InstallChecksMinimumGaiaVersionBeforeReplacing) {
+    TempTree t;
+    const auto dest = (t.path() / "installed").u8string();
+    const auto source = (t.path() / "src" / "notes").u8string();
+    auto write = [&](const std::string& minimum, const std::string& body) {
+        t.raw("src", "notes", "---\nname: notes\ndescription: Read notes.\nmetadata:\n  gaia:\n"
+                              "    min_gaia_version: " + minimum + "\n---\n" + body + "\n");
+    };
+    write("0.28.3-rc.1", "Original");
+    SkillLibrary::installFromFolder(source, dest, true);
+    write("99.0.0", "Incompatible");
+    try {
+        SkillLibrary::installFromFolder(source, dest, true);
+        FAIL() << "A newer core was required.";
+    } catch (const SkillError& e) {
+        EXPECT_NE(std::string(e.what()).find("Update GAIA first"), std::string::npos);
+    }
+    for (const auto* invalid : {"null", "false", "0.28", "v0.28.3", "'>=0.28.3'"}) {
+        write(invalid, "Invalid");
+        EXPECT_THROW(SkillLibrary::installFromFolder(source, dest, true), SkillValidationError);
+    }
+    SkillLibrary lib({SkillRoot{"user", dest, true, false}});
+    EXPECT_EQ(lib.loadFull("notes").body, "Original");
+}
+
 #ifdef _WIN32
 TEST(SkillLibraryTest, InstallAndRemoveUnderANonAsciiUserProfile) {
     testsupport::EnvGuard gaia("GAIA_HOME");

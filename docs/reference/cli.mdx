@@ -3426,6 +3426,10 @@ Skills are discovered from these roots, highest precedence first:
     release; only when none exists does it select the highest prerelease.
     `any` and an empty range behave the same way.
 
+    From GAIA v0.28.3, install, import and capture check `metadata.gaia.min_gaia_version`.
+    If the selected version needs newer GAIA, update GAIA first or pin a
+    compatible skill version. Even `--force` leaves the existing copy intact.
+
     Install verifies the artifact's SHA-256 against the published manifest, verifies the
     bundle's `SIGNATURE.json` over every file, then installs at
     `min(claimed tier, tier the signature earned)`. Nothing is written until every

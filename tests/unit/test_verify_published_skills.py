@@ -9,12 +9,14 @@ checksum and verify.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from gaia.skills.publish import publish_skill
 from gaia.skills.signing import BUILTIN_TRUSTED_KEYS
@@ -114,6 +116,24 @@ def test_a_stale_hub_version_fails(tmp_path, hub, skills_dir, amd_key):
     assert checks["summarize"].detail == f"hub lists {published}"
 
 
+@pytest.mark.parametrize("native", [True, False])
+def test_stale_catalogue_cannot_hide_a_newer_unpinned_install(
+    tmp_path, hub, skills_dir, amd_key, native
+):
+    directory = skills_dir / "summarize"
+    _publish(tmp_path, hub, directory, "amd-skills")
+    url = f"{hub.BASE_URL}/skills/summarize/manifest.json"
+    manifest = json.loads(hub.objects[url])
+    if native:
+        manifest["latest_version"] = "99.0.0"
+    else:
+        manifest["versions"]["99.0.0"] = {}
+    hub.objects[url] = json.dumps(manifest).encode("utf-8")
+    checks = {c.name: c for c in _run(skills_dir, hub, tmp_path)}
+    assert not checks["summarize"].ok
+    assert "99.0.0" in checks["summarize"].detail
+
+
 def test_a_skill_signed_by_another_key_fails(tmp_path, hub, skills_dir):
     for d in skills_dir.iterdir():
         _publish(tmp_path, hub, d, "someone-else")
@@ -122,6 +142,16 @@ def test_a_skill_signed_by_another_key_fails(tmp_path, hub, skills_dir):
 
     assert not any(c.ok for c in checks)
     assert all("untrusted key" in c.detail for c in checks)
+
+
+def test_website_reads_the_hub_only_after_release_verification():
+    workflow = REPO_ROOT / ".github" / "workflows" / "release_skills.yml"
+    jobs = yaml.safe_load(workflow.read_text("utf-8"))["jobs"]
+    assert jobs["verify"]["needs"] == "publish"
+    assert "needs.publish.outputs.dry_run == 'false'" in jobs["verify"]["if"]
+    website = jobs["redeploy-website"]
+    assert website["needs"] == "verify"
+    assert "needs.verify.result == 'success'" in website["if"]
 
 
 def test_an_unreachable_hub_fails_loudly(tmp_path, skills_dir):
