@@ -7933,6 +7933,20 @@ TEST(GaiaAgentTest, OtherFilesRuleDistinguishesStopControlsAndRequestsToStopEdit
              "Stop the regression in src/a.py.",
              "- Stop logging passwords in src/a.py.",
              "You must immediately stop logging passwords in src/a.py.",
+             "Stop the app from saving duplicates in src/a.py.",
+             "Stop the app from creating duplicate rows in src/a.py.",
+             "Stop the script from deleting logs in src/a.py.",
+             "Stop the timer from updating twice in src/a.py.",
+             "Stop src/a.py from writing debug output.",
+             "Stop src/a.py from creating temp files.",
+             "Stop the script from updating a preview in src/a.py.",
+             "Stop the browser extension from logging passwords in src/a.py.",
+             "Stop the script from writing bad headers in src/a.py.",
+             "Stop the script from saving the report as plain text in src/a.py.",
+             "Add play and stop controls to src/a.py.",
+             "Read src/other.py and stop buttons from submitting twice in src/a.py.",
+             "Add stop and start buttons to src/a.py.",
+             "Remove start and stop buttons from src/a.py.",
              "Add a stop button to src/a.py.",
              "Stop my app from crashing in src/a.py.",
              "Stop our server from hanging in src/a.py.",
@@ -7983,6 +7997,27 @@ TEST(GaiaAgentTest, OtherFilesRuleDistinguishesStopControlsAndRequestsToStopEdit
              "You should now stop editing src/a.py.",
              "Stop src/a.py from crashing only with my permission.",
              "Stop src/a.py from printing debug output with my approval.",
+             "Stop the refactor of src/a.py.",
+             "Stop the rewrite of src/a.py.",
+             "Stop the update of src/a.py.",
+             "Stop the repair of src/a.py.",
+             "Stop the rename of src/a.py.",
+             "Stop the refactor of the parser in src/a.py.",
+             "Stop the script from editing files in src/a.py.",
+             "Stop the program from writing debug output in src/a.py unless I approve.",
+             "Change src/a.py unless I approve.",
+             "Stop src/a.py from saving duplicates until I approve.",
+             "Stop yourself from editing the parser in src/a.py.",
+             "Stop the assistant from editing anything in src/a.py.",
+             "Stop the script from writing to src/a.py.",
+             "Stop the script from saving the report to src/a.py.",
+             "Stop the script from removing comments from src/a.py.",
+             "Stop the script from saving the report as src/a.py.",
+             "Stop the script from saving the output at src/a.py.",
+             "Don't add start and stop buttons to src/a.py.",
+             "Do not add play and stop controls to src/a.py.",
+             "Don't add stop and start buttons to src/a.py.",
+             "Don't remove start and stop buttons from src/a.py.",
              "Stop our attempts to debug the crash in src/a.py.",
              "Stop silently correcting timeouts in src/a.py.",
              "Stop all debugging warnings in src/a.py.",
@@ -9403,6 +9438,17 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
     ASSERT_EQ(places.size(), 1u);
     EXPECT_EQ(places[0].allowed, (std::vector<std::string>{"tests/test_a.py"}));
     EXPECT_TRUE(task_checks::offLimitsPaths("Don't change any other file in tests/.").empty());
+}
+
+TEST(GaiaAgentTest, CancellingAChangeDoesNotGrantPermissionInAFollowUp) {
+    for (const char* request : {"Stop the refactor of src/a.py.", "Stop the rewrite of src/a.py.",
+                                "Stop the repair of the parser in src/a.py.", "Stop the rename of src/a.py.",
+                                "Stop your update of src/a.py.", "Stop yourself from editing anything in src/a.py."}) {
+        const auto permitted = task_checks::permittedChanges(request);
+        EXPECT_TRUE(permitted.names.empty() && !permitted.everything) << request;
+    }
+    const auto allowed = task_checks::permittedChanges("Refactor src/a.py.");
+    EXPECT_NE(std::find(allowed.names.begin(), allowed.names.end(), "src/a.py"), allowed.names.end());
 }
 
 TEST(GaiaAgentTest, OnlyPermissionToChangeAPlaceIsPermission) {

@@ -1425,7 +1425,13 @@ std::string clauseBefore(const std::string& text, size_t at) {
 }
 
 std::vector<std::string> joinedClauses(const std::string& text) {
-    static const std::regex joint = detail::longTextRegex(R"(\b(?:and|but|then|so)\b|[,;:]\s)", std::regex::icase);
+    // A pair of controls in "don't add start and stop buttons"
+    // shares one verb. "Read a.py and stop buttons from submitting
+    // twice in b.py" gives two instructions.
+    static const std::regex joint = detail::longTextRegex(
+        R"(\b(?:and(?!\s+(?:a\s+)?(?:start|stop|pause|play|record)\s+)"
+        R"((?:buttons?|controls?|options?|actions?|icons?|commands?)\b(?!\s+from\s+[\w-]+ing\b))|but|then|so)\b|[,;:]\s)",
+        std::regex::icase);
     const std::sregex_token_iterator first(text.begin(), text.end(), joint, -1), last;
     return std::vector<std::string>(first, last);
 }
@@ -1481,7 +1487,7 @@ bool forbids(const std::string& clause, const std::string& after = {}) {
     // bug or feature. In "stop the update loop", update modifies "loop".
     static const std::regex work = detail::longTextRegex(
         R"(\b(?:(?:edit|update|patch|change|formatting)(?!\s+(?:loops?|errors?|bugs?|warnings?|crash(?:es)?|failures?)\b)|)"
-        R"(edits|changes|patches|updates|fix(?:es)?|work|revisions?|modifications?|refactors?|rewrites?|)"
+        R"(renames?|creation|extension\s+of|edits|changes|patches|updates|fix(?:es)?|work|revisions?|modifications?|refactors?|rewrites?|)"
         R"(from\s+(?:being|getting)\s+(?:edited|changed|modified|rewritten|deleted|updated|removed|patched)|)"
         R"(deletion|insertion|removal|replacement|correction|cleanup|reorganization|repair|investigation|analysis|)"
         R"(search\s+for|(?:attempts?|efforts?|trying)\s+to|dealing\s+with|working\s+(?:on|in|under|with)|)"
@@ -1489,17 +1495,34 @@ bool forbids(const std::string& clause, const std::string& after = {}) {
         R"(overwriting|replacing|moving|altering|extending|(?:re)?generating|creating|saving|copying|appending|)"
         R"(adding|removing|renaming|deleting|inserting|patching|correcting|optimizing|improving|reformatting|coding)\b)",
         std::regex::icase);
-    const auto target = m.suffix().str();
-    if (target.find_first_not_of(" \t") != std::string::npos) return std::regex_search(target, work);
-
-    // "Stop a.py" gives no permission. "Stop a.py from printing debug
-    // output" names a behavior. Keep the action complete so a trailing
-    // condition cannot be mistaken for part of the problem description.
+    // "Stop the app from deleting logs" describes a bug. Only the
+    // subject before "from" can cancel our work. A passive target like
+    // "from being edited", a bare "from changing" or a condition on the
+    // change itself gives no permission to edit.
     static const std::regex behavior = detail::longTextRegex(
-        R"(\s+from\s+(?!(?:being|getting)\b)[\w-]+ing(?:\s+(?!(?:if|when|after|once|until|unless|before|but|only)\b))"
-        R"([\w-]+){0,5}\s*(?:$|[.!?](?:\s|$)))", std::regex::icase);
-    if (!matchesAtStart(after, m, behavior)) return true;
-    return std::regex_search(m.str(), work) || std::regex_search(m.str(), approvalWords());
+        R"(\s+from\s+(?!(?:being|getting)\b)([\w-]+ing))"
+        R"(((?:\s+(?!(?:if|when|after|once|until|unless|before|but|only)\b)[\w-]+){0,8}))"
+        R"(\s*(?:$|[.!?](?:\s|$)))", std::regex::icase);
+    const auto target = m.suffix().str();
+    const bool direct = target.find_first_not_of(" \t") == std::string::npos;
+    const auto& description = direct ? after : target;
+    if (std::regex_search(description, m, behavior) && (!direct || m.position() == 0)) {
+        static const std::regex actor(R"(\b(?:you|yourself|yourselves|assistant|agent|GAIA)\b)", std::regex::icase);
+        if (std::regex_search(m.prefix().first, m.prefix().second, work) ||
+            std::regex_search(m.prefix().first, m.prefix().second, actor) ||
+            std::regex_search(m[0].first, m[0].second, approvalWords())) return true;
+        static const std::regex files = detail::longTextRegex(
+            R"(\s+(?:(?:(?:all|any|the|these|those)\s+)?(?:files?|code|tests?)\s+)?(?:in|inside|under|within)\s*)",
+            std::regex::icase);
+        // A destination still belongs to the stopped operation:
+        // "stop the script from writing to a.py" rules that file out.
+        static const std::regex stoppedDestination = detail::longTextRegex(
+            R"(\s+(?:to|into|as|at|onto|over|from)(?:\s+the)?(?:\s+file)?\s*$)", std::regex::icase);
+        if (!direct && std::regex_search(m[2].first, m[2].second, stoppedDestination)) return true;
+        const bool bare = !m[2].length() || std::regex_match(m[2].first, m[2].second, files);
+        return bare && std::regex_search(m[1].first, m[1].second, work);
+    }
+    return direct || std::regex_search(target, work);
 }
 
 // "The scripts run nightly" describes; "fix the package" and "I want you to fix it" ask.
@@ -1757,7 +1780,7 @@ bool describesInteraction(const std::string& condition, const std::string& rest,
 // Apply the same test to the condition before an edit and after the file name.
 bool approvalClause(const std::string& text, const std::string& edit = {}, bool postponed = false) {
     static const std::regex qualifier = detail::longTextRegex(
-        R"(\s*,?\s*(?:(?:but|and)\s+)?((?:only\s+)?(?:before|once|after|when|upon|if|until|with\s+(?:my|our|their))\b)"
+        R"(\s*,?\s*(?:(?:but|and)\s+)?((?:only\s+)?(?:before|once|after|when|upon|if|unless|until|with\s+(?:my|our|their))\b)"
         R"([^,;.!?\n]{0,180}))", std::regex::icase);
     std::smatch m;
     if (!matchesAtStart(text, m, qualifier) || !std::regex_search(m[1].first, m[1].second, approvalWords())) return postponed;
@@ -1850,7 +1873,11 @@ bool grantsChange(const std::string& text, size_t at, const std::string& after, 
     const bool postponed = matchesAtStart(after, m, later);
     if (matchesAtStart(sentence, m, question) || approvalClause(after, command.empty() ? clause : command, postponed) ||
         awaitsApproval(actionWords(sentence))) return false;
-    if (forbids(clause, after)) return matchesAtStart(after, m, unlessNeeded);
+    // Include the matched action for both a new task and a follow-up.
+    // "Stop the" alone loses the cancellation in "stop the refactor of a.py".
+    if (forbids(command.empty() ? clause : clause + command, after)) {
+        return matchesAtStart(after, m, unlessNeeded);
+    }
     return !std::regex_search(clause, condition) && !matchesAtStart(clause, m, question) &&
            (!std::regex_search(clause, someoneElse) || std::regex_search(clause, toGaia));
 }
