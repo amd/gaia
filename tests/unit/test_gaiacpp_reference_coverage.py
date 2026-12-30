@@ -122,3 +122,12 @@ def test_larger_only_matches_the_code():
         expected = "Larger only" if names & withheld else "All"
         assert models[feature] == expected, feature
         assert expected == "All" or names <= withheld, f"split {feature}"
+
+
+def test_no_app_column_asks_for_a_flag():
+    # The desktop and terminal apps start gaiacpp themselves and pass none of these.
+    table = _section(FEATURES, "## Every feature", "## Which models get what")
+    asks = [
+        row[0] for row in _rows(table) if len(row) == 6 and "`--" in row[2] + row[3]
+    ]
+    assert not asks, "say No, or name the app's own setting"

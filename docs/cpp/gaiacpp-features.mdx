@@ -7,6 +7,7 @@ icon: "table-list"
 gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp -p`. This page lists everything it can do and what it can't.
 
 - **Desktop** is the GAIA desktop app, **Terminal** is the [terminal app](/guides/tui), and **`-p`** is a [headless run](/cpp/gaia-agent#headless-runs) that answers once and exits.
+- Flags such as `--screenshots` also work when you run `gaiacpp` in a terminal yourself. The two apps don't pass them.
 - **Larger only** means the feature is held back from [smaller models](#which-models-get-what).
 - The table assumes a GAIA install with every feature on. The desktop app's **Light** and **Balanced** settings [switch some off](/guides/features) to save memory.
 
@@ -48,14 +49,14 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 | Learn from corrections | Suggests a change to a skill after you correct it. Off by default | When switched on | No | No | Larger only |
 | **Pictures and sound** | | | | | |
 | Read images | Describes pictures, screenshots and scans | Yes | Yes | Yes | All |
-| Create images | Makes a picture from a description. Smaller models can with `--image-model` | Yes | Yes | Yes | Larger only |
+| Create images | Makes a picture from a description. [Smaller models](#which-models-get-what) need a setting | Yes | Yes | Yes | Larger only |
 | Create music and sound effects | Makes a WAV from a description | Yes | Yes | Yes | Larger only |
 | Speech from text | Reads text or a whole document into an MP3 or WAV. Windows and Linux | Yes | Yes | Yes | All |
-| Transcribe recordings | Turns speech into text | Yes | With `--transcribe-model` | With `--transcribe-model` | All |
+| Transcribe recordings | Turns speech into text | Yes | With `transcribeModel` in the [settings file](/cpp/gaiacpp-reference#settings-file) | With `--transcribe-model` | All |
 | Work on a transcript | Cleans up a timed transcript, analyzes it and makes subtitles | Yes | Yes | Yes | All |
-| Edit and enlarge images | Changes or upscales a picture on this PC | With `--enable-sd-edit-tools` | With `--enable-sd-edit-tools` | With `--enable-sd-edit-tools` | All |
-| 3D model from a picture | Makes a GLB file from an image | With `--enable-3d-tools` | With `--enable-3d-tools` | With `--enable-3d-tools` | All |
-| Screenshots | Captures the screen, asking each time | With `--screenshots` | With `--screenshots` | With `--screenshots` | All |
+| Edit and enlarge images | Changes or upscales a picture on this PC | No | No | With `--enable-sd-edit-tools` | All |
+| 3D model from a picture | Makes a GLB file from an image | No | No | With `--enable-3d-tools` | All |
+| Screenshots | Captures the screen, asking each time | No | No | With `--screenshots` | All |
 | **Longer jobs** | | | | | |
 | Helpers | Splits reading among several read-only copies of the agent | Yes | Yes | Yes | Larger only |
 | Step list | Shows the stages of a long job and ticks them off | Yes | Yes | No | All |
@@ -79,11 +80,12 @@ Smaller models get mixed up when they see too many tools, so gaiacpp holds back 
 | | Models |
 |---|---|
 | **Larger** | Qwen4 35B and other large local models, and cloud models |
-| **Smaller** | Gemma 4 E4B and E2B, Qwen3.5 4B and 2B, and other small local models, on the GPU or the NPU |
+| **Smaller** | Gemma 4 E4B and E2B, Qwen3.5 4B and 2B, and a few other small models GAIA has tested, on the GPU or the NPU |
 
-- To give a smaller model image creation, pass `--image-model` or set `imageModel` in the [settings file](/cpp/gaiacpp-reference).
-- To give it helpers, pass `--max-helpers` with a number above 0.
-- `--feature-tier full` offers a smaller model everything. Expect more mistakes.
+- **A small model GAIA hasn't tested** gets everything. Pass `--feature-tier compact` to `gaiacpp` to hold features back.
+- **Image creation on a smaller model:** set `imageModel` in the [settings file](/cpp/gaiacpp-reference#settings-file) for the terminal app, or pass `--image-model` to `gaiacpp`. In the desktop app, choose a larger chat model.
+- **Helpers on a smaller model:** set `GAIA_MAX_HELPERS` to a number above 0 before starting GAIA, or pass `--max-helpers` to `gaiacpp`.
+- **Everything on a smaller model:** pass `--feature-tier full` to `gaiacpp`. In the desktop app, use [**Tools for small models**](/guides/agent-ui/settings) with developer mode on. Expect more mistakes.
 - Smaller models can use the other features in the table, but make more mistakes on long or many-step jobs. Mail, calendar and data tables work best with a larger one.
 
 ## What some features need
