@@ -7702,6 +7702,145 @@ void checkOtherFiles(const char* task, const char* folder, const std::set<std::s
 }
 }  // namespace
 
+TEST(GaiaAgentTest, OtherFilesRuleRecognizesOutputLabelsAndQuestions) {
+    for (const auto* request : {
+             "- Output: src/result.csv.",
+             "* Output path: src/result.csv.",
+             "The CSV output is src/result.csv.",
+             "The program's output file is src/result.csv.",
+             "* CSV output: src/result.csv.",
+             "+ Output path = src/result.csv.",
+             "The JSON output should be src/result.csv.",
+             "Your output is src/result.csv.",
+             "1. Output: src/result.csv.",
+             "The merged CSV output is src/result.csv.",
+             "- Output the results in src/result.csv."}) {
+        checkOtherFiles(request, "src/", {"src/result.csv"});
+    }
+    for (const auto* request : {
+             "- Check that the output is src/result.csv.",
+             "* Verify that the CSV output file is src/result.csv.",
+             "Please confirm that the output is src/result.csv.",
+             "- Please inspect whether the output is src/result.csv.",
+             "Validate that the program's output is src/result.csv.",
+             "Check the output in src/result.csv.",
+             "* Read the output in src/result.csv.",
+             "Describe how the program's output is src/result.csv.",
+             "Please check the CSV output in src/result.csv.",
+             "The output should be src/result.csv only after I approve."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
+TEST(GaiaAgentTest, OtherFilesRuleSeparatesInputChecksFromRequestsToReadData) {
+    for (const auto* request : {
+             "Use a regex to validate the input in src/a.py.",
+             "Use a helper to parse the input in src/a.py.",
+             "Fix the infinite loop with empty input in src/a.py.",
+             "Prevent SQL injection from user input in src/a.py.",
+             "Raise an error when the input is empty in src/a.py.",
+             "Fix the crash when the input is too long in src/a.py.",
+             "Check for empty input in src/a.py.",
+             "Use a regular expression to check for missing input in src/a.py.",
+             "Use a helper to sanitize malformed input in src/a.py.",
+             "Use a default value for missing input in src/a.py.",
+             "Check for blank input in src/a.py.",
+             "Fix the infinite loop with long user input in src/a.py.",
+             "Raise a ValueError when the input is too short in src/a.py.",
+             "Return an empty list when the input is blank in src/a.py.",
+             "Fix the crash when the input is not valid in src/a.py.",
+             "Fix the hang when the input is extremely long in src/a.py.",
+             "Handle the case when input is an empty string in src/a.py.",
+             "Report an error when input is too long in src/a.py.",
+             "Throw an exception when the input is missing in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Use a tool to check the input in src/a.py.",
+             "Use a helper to read the input in src/a.py.",
+             "Use a tool to display the input in src/a.py.",
+             "Use a helper to extract the input in src/a.py.",
+             "Use a helper to validate the supplied input in src/a.py.",
+             "Check for errors in the input in src/a.py.",
+             "Check for the input in src/a.py.",
+             "Check for invalid records in the input in src/a.py.",
+             "Check for empty input in src/a.py without changing it.",
+             "Fix the parser with the supplied input in src/a.py.",
+             "Fix the bug when the input is ready in src/a.py.",
+             "Notify me when the input is too long in src/a.py.",
+             "Tell me when input is empty in src/a.py.",
+             "If I approve, check for blank input in src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
+TEST(GaiaAgentTest, OtherFilesRuleKeepsConditionsAndReferences) {
+    for (const auto* request : {
+             "After I approve, the CSV output is src/result.csv.",
+             "After you get my approval, the CSV output is src/result.csv.",
+             "Once you have my permission, the CSV output is src/result.csv.",
+             "After receiving approval, the CSV output is src/result.csv.",
+             "Upon receiving consent, the CSV output is src/result.csv.",
+             "After the editor confirms, the CSV output is src/result.csv.",
+             "Once the owner has authorized it, the CSV output is src/result.csv.",
+             "Before you get my approval, the CSV output is src/result.csv.",
+             "Verify that the input is valid, and the CSV output is src/result.csv.",
+             "Verify that the input is valid, the rows match, and the CSV output is src/result.csv.",
+             "Check the input, and the CSV output is src/result.csv.",
+             "Confirm the input is valid, and the CSV output is src/result.csv.",
+             "Once I approve, the CSV output is src/result.csv.",
+             "When I approve, the CSV output is src/result.csv.",
+             "Once approved, the final output file is src/result.csv.",
+             "After you get approval, save a copy to src/result.csv.",
+             "Before I decide, save the results to src/result.csv.",
+             "If I agree, save the results to src/result.csv.",
+             "Verify that the input is valid and the CSV output is src/result.csv.",
+             "Verify that the input is valid and the CSV output should be src/result.csv.",
+             "Check the input and the output is src/result.csv.",
+             "Check the input and the JSON output path should be src/result.csv.",
+             "Confirm the input is valid and the CSV output file is src/result.csv.",
+             "- Verify that the input is correct and the output is src/result.csv.",
+             "Verify the input and output is src/result.csv."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+    for (const auto* request : {
+             "Before you finish, save the results to src/result.csv.",
+             "Before returning, save the results to src/result.csv.",
+             "After reading the data, save the results to src/result.csv.",
+             "After you read the input, save the output to src/result.csv.",
+             "Check the input. The CSV output is src/result.csv.",
+             "Read src/input.csv; Output: src/result.csv.",
+             "Check the input; the output is src/result.csv.",
+             "Read src/input.csv; the CSV output is src/result.csv.",
+             "Verify the input and save the output to src/result.csv.",
+             "Check the input and ensure the output is src/result.csv.",
+             "Verify the input and make sure the CSV output is src/result.csv.",
+             "Check the input. Output: src/result.csv.",
+             "Make sure the output is src/result.csv.",
+             "- The CSV output should be src/result.csv."}) {
+        checkOtherFiles(request, "src/", {"src/result.csv"});
+    }
+    for (const auto* request : {
+             "Fix the parser with the JSON input in src/fixture.py.",
+             "Correct the report from the recorded input in src/fixture.py.",
+             "Correct the report from our saved input in src/fixture.py.",
+             "Handle a test with input in src/fixture.py.",
+             "Use a tool to check the output in src/a.py.",
+             "- If I approve, check for blank input in src/a.py.",
+             "If I approve, the CSV output is src/result.csv.",
+             "Verify that the input is valid and that the CSV output is src/result.csv.",
+             "Verify that the input is valid and that the CSV output should be src/result.csv.",
+             "* Until I approve, the result output is src/result.csv.",
+             "Check whether the input matches and whether the CSV output is src/result.csv.",
+             "Use a helper to inspect the output in src/fixture.py.",
+             "If I approve, output the table in src/result.csv.",
+             "Before I decide, output path: src/result.csv.",
+             "Report when the input is empty in src/a.py.",
+             "Report the size when input is too long in src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleDistinguishesOutputAsACommandFromOutputAsData) {
     const auto check = checkOtherFiles;
     check("Describe how the output is src/fixture.py.",

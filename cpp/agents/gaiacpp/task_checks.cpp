@@ -1527,6 +1527,18 @@ const std::regex& fixRequest() {
     return fixes;
 }
 
+// Identify the action, rather than treating every word in the request as a
+// command. "Implement search" edits a file. "Search for the bug" reads it.
+std::string actionWords(const std::string& clause) {
+    static const std::regex opener(
+        R"(\s*(?:(?:[-+*]|\d+[.)])\s+)?)"
+        R"((?:(?:please|also|now|first|just|both|then|to|always|(?!apply\b|supply\b)\w+ly|)"
+        R"(make\s+sure\s+to|(?:can|could|would|will)\s+you|)"
+        R"((?:I|we)\s+(?:need|want)(?:\s+you)?\s+to|I'd\s+like\s+to)\s+){0,5})", std::regex::icase);
+    std::smatch start;
+    return matchesAtStart(clause, start, opener) ? start.suffix().str() : clause;
+}
+
 bool grantsChange(const std::string& text, size_t at, const std::string& after, const std::string& clause) {
     static const std::regex condition = detail::longTextRegex(
         R"(\b(?:if|before|unless|until|when(?!\s+\w+ing\b)|whenever|whether|(?:once|after)(?!\s+(?:done|finished|complete)\b)|)"
@@ -1547,7 +1559,14 @@ bool grantsChange(const std::string& text, size_t at, const std::string& after, 
     // Keep the question in "Did you read and save ...?" even after a conjunction.
     const std::string sentence = sentenceBefore(text, at);
     std::smatch m;
-    if (matchesAtStart(sentence, m, question) || matchesAtStart(after, m, later)) return false;
+    // The condition can precede a comma, before the current clause.
+    static const std::regex conditional = detail::longTextRegex(
+        R"((?:(?:only\s+)?(?:before|once|after|when|upon)\b[^,;.!?\n]{0,180}\b)"
+        R"((?:approv\w*|permission|authori[sz]\w*|confirm\w*|consent)|)"
+        R"(if|unless|until|when(?!\s+(?:\w+ing|done|finished|complete)\b)|)"
+        R"((?:before|after|once)(?=\s+(?:I|we|they|he|she|my|our|the\s+user)\b))\b)", std::regex::icase);
+    if (matchesAtStart(sentence, m, question) || matchesAtStart(after, m, later) ||
+        matchesAtStart(actionWords(sentence), m, conditional)) return false;
     if (forbids(clause)) return matchesAtStart(after, m, unlessNeeded);
     return !std::regex_search(clause, condition) && !matchesAtStart(clause, m, question) &&
            (!std::regex_search(clause, someoneElse) || std::regex_search(clause, toGaia));
@@ -1557,15 +1576,37 @@ bool grantsChange(const std::string& text, size_t at, const std::string& after) 
     return grantsChange(text, at, after, lastClauseBefore(text, at));
 }
 
-// Identify the action, rather than treating every word in the request as a
-// command. "Implement search" edits a file. "Search for the bug" reads it.
-std::string actionWords(const std::string& clause) {
-    static const std::regex opener(
-        R"(\s*(?:(?:please|also|now|first|just|both|then|to|always|(?!apply\b|supply\b)\w+ly|)"
-        R"(make\s+sure\s+to|(?:can|could|would|will)\s+you|)"
-        R"((?:I|we)\s+(?:need|want)(?:\s+you)?\s+to|I'd\s+like\s+to)\s+){0,5})", std::regex::icase);
-    std::smatch start;
-    return matchesAtStart(clause, start, opener) ? start.suffix().str() : clause;
+// Keep the same distinction between a command and an observation for
+// both output declarations and a file named as the location of input.
+bool readsFile(const std::string& action) {
+    static const std::regex reference = detail::longTextRegex(
+        R"((?:read|review|inspect|examine|view|open|show|print|look|list|search|find|check|verify|summarize|)"
+        R"(compare|compared|comparing|consult|see|refer|use|load|extract|take|fetch|collect|gather|pull|derive|)"
+        R"(parse|analyze|study|scan|keep|leave|preserve|run|execute|explain|test|audit)\b)", std::regex::icase);
+    std::smatch m;
+    return matchesAtStart(action, m, reference);
+}
+
+bool asksForInformation(const std::string& action) {
+    static const std::regex observe(
+        R"((?:describe|display|discuss|evaluate|tell|give|count|calculate|estimate|notify|alert|illustrate|remind|)"
+        R"(report|measure|identify|quote|summarise|determine|confirm|what|where|who|when|why|how|is|are)\b)", std::regex::icase);
+    std::smatch m;
+    return matchesAtStart(action, m, observe);
+}
+
+bool specifiesResponse(const std::string& action) {
+    static const std::regex showError(
+        R"((?:(?:show|print|display|report)\s+(?:(?:a|an|the)\s+)?(?:error|warning|message)|use\s+(?:[\w-]+\s+){0,4}[\w-]+))"
+        R"(\s+(?:on|for|when)\s+)", std::regex::icase);
+    std::smatch m;
+    return matchesAtStart(action, m, showError);
+}
+
+bool inspectsOutput(const std::string& action) {
+    static const std::regex verify(R"((?:validate|assert|that|whether|if)\b)", std::regex::icase);
+    std::smatch m;
+    return readsFile(action) || asksForInformation(action) || matchesAtStart(action, m, verify);
 }
 
 const std::regex& outputVerb() {
@@ -1668,44 +1709,48 @@ std::vector<std::string> outputsNamed(const std::string& text,
         // "Save b.csv" names its output directly. In "Save a.csv as b.csv" the first path is an input.
         if (!destination && savingFile) take(verb, from + direct);
     }
-    // "The output is a.py" declares a target. "Verify that the output
-    // is a.py" asks a question about it.
-    static const std::regex label(
-        R"((?:(?:ensure|make\s+sure)\s+(?:that\s+)?)?)"
-        R"((?:(?:the|my|our|your|its|final|expected|requested|desired|new|only)\s+){0,4})",
-        std::regex::icase);
+    // "The CSV output is a.csv" declares a target, whatever the format.
+    // "Verify that the CSV output is a.csv" only asks about the file.
     for (std::sregex_iterator i(text.begin(), text.end(), outputIs), end; i != end; ++i) {
         const auto at = static_cast<size_t>(i->position());
-        if (std::regex_match(actionWords(lastClauseBefore(text, at)), label)) {
-            take(at, at + static_cast<size_t>(i->length()));
-        }
+        // In "Verify X and the CSV output is Y", the second clause
+        // shares the first verb. A new sentence or command starts over.
+        const auto lead = actionWords(lastClauseBefore(text, at));
+        static const std::regex ensure(R"((?:ensure|make\s+sure)\b)", std::regex::icase);
+        std::smatch m;
+        if (inspectsOutput(lead)) continue;
+        // A semicolon starts an independent command. A comma can
+        // still connect several items governed by "verify".
+        auto command = sentenceBefore(text, at);
+        const auto separator = command.rfind(';');
+        if (separator != std::string::npos) command.erase(0, separator + 1);
+        if (!matchesAtStart(lead, m, ensure) && inspectsOutput(actionWords(command))) continue;
+        take(at, at + static_cast<size_t>(i->length()));
     }
     return out;
 }
 
 // Distinguish the source of the data ("using the input in a.py") from
 // where handling changes ("raise an error on bad input in a.py").
-enum class FileUse { Other, Reference, InputData, InputHandling, InputTests };
+enum class FileUse { Other, Reference, ReadOnly, InputHandling, InputTests };
 
 FileUse fileUse(const std::string& lead) {
-    static const std::regex reference = detail::longTextRegex(
-        R"((?:read|review|inspect|examine|view|open|show|print|look|list|search|find|check|verify|summarize|)"
-        R"(compare|compared|comparing|consult|see|refer|use|load|extract|take|fetch|collect|gather|pull|derive|)"
-        R"(parse|analyze|study|scan|keep|leave|preserve|run|execute|explain|test|audit)\b)", std::regex::icase);
     static const std::regex relation = detail::longTextRegex(
         R"(\b(?:using|based\s+on|according\s+to|referring\s+to|compared\s+(?:with|to)|against|like|with|)"
         R"((?:input|source|reference)(?:\s+file)?)\s+(?:(?:the|this|file|in|from)\s+)*$)", std::regex::icase);
     const auto action = actionWords(lead);
     std::smatch m;
-    const bool reads = matchesAtStart(action, m, reference);
     static const std::regex inputLocation = detail::longTextRegex(
         R"(\binput\s+in\s+(?:the\s+)?$)", std::regex::icase);
     if (!std::regex_search(action, inputLocation)) {
         static const std::regex inspectOutput = detail::longTextRegex(
-            R"(^(?:display|describe|validate|report|measure|evaluate|count|tell)\s+)"
-            R"((?:[\w-]+\s+){0,5}output(?:\s+(?:file|path))?\s+)"
-            R"((?:in|is|should\s+be)\s+(?:the\s+)?$)", std::regex::icase);
-        if (reads || std::regex_search(lead, relation) || std::regex_search(action, inspectOutput)) {
+            R"(\boutput(?:\s+(?:file|path))?\s+(?:in|(is|should\s+be))\s+(?:the\s+)?$)", std::regex::icase);
+        // Only outputsNamed can grant a declaration. Inferring it again
+        // here would lose the verb governing a compound question.
+        if (std::regex_search(action, m, inspectOutput) && (m[1].matched || inspectsOutput(action))) {
+            return FileUse::ReadOnly;
+        }
+        if (readsFile(action) || std::regex_search(lead, relation)) {
             return FileUse::Reference;
         }
         return FileUse::Other;
@@ -1726,19 +1771,24 @@ FileUse fileUse(const std::string& lead) {
         R"(\b(?:from|against|with)\s+(?:[\w-]+\s+){0,5}input\s+in\s+(?:the\s+)?$)", std::regex::icase);
     static const std::regex operation = detail::longTextRegex(
         R"((?:(?:strip|remove|trim|delete|discard|drop|filter)\s+(?:[\w-]+\s+){0,5}from|)"
-        R"((?:guard|protect|defend)\s+against|(?:fix|resolve|correct|prevent|handle)\s+)"
-        R"((?:[\w-]+\s+){0,3}(?:crash|error|failure|bug|issue|problem)\s+with))"
-        R"(\s+(?:[\w-]+\s+){0,3}input\s+in\s+(?:the\s+)?)", std::regex::icase);
-    static const std::regex observe(
-        R"((?:describe|display|discuss|evaluate|tell|give|count|calculate|estimate|notify|alert|illustrate|)"
-        R"(report|measure|identify|quote|summarise|what|where|who|when|why|how|is|are)\b)", std::regex::icase);
-    static const std::regex showError(
-        R"((?:(?:show|print|display|report)\s+(?:(?:a|an|the)\s+)?(?:error|warning|message)|use\s+[\w-]+))"
-        R"(\s+(?:on|for)\s+)", std::regex::icase);
-    if (((reads || matchesAtStart(action, m, observe)) && !matchesAtStart(action, m, showError)) ||
+        R"((?:guard|protect|defend)\s+against|(?:fix|repair|resolve|correct|prevent|handle|avoid)\s+)"
+        R"((?:[\w-]+\s+){1,7}(?:with|from)\s+(?!(?:the|this|that|your|my|our|an?|input)\b)[\w-]+))"
+        R"(\s+(?:[\w-]+\s+){0,5}input\s+in\s+(?:the\s+)?)", std::regex::icase);
+    // "Use a helper to parse the input" chooses an implementation.
+    // "Use the input" and "use a tool to read the input" only read it.
+    static const std::regex method(R"(use\s+(?:[\w-]+\s+){1,6}to\s+)", std::regex::icase);
+    static const std::regex parse(R"(parse\b)", std::regex::icase);
+    static const std::regex checkFor = detail::longTextRegex(
+        R"(check\s+for\s+(?!(?:the|this|that)\b)(?:(?!(?:in|of|from|with|the)\b)[\w-]+\s+){1,5}input\s+in\s+(?:the\s+)?)",
+        std::regex::icase);
+    const bool usesMethod = matchesAtStart(action, m, method);
+    const auto work = usesMethod ? m.suffix().str() : action;
+    const bool inspect = readsFile(work) || asksForInformation(work);
+    if ((inspect && !specifiesResponse(work) && !std::regex_match(work, checkFor) &&
+         !(usesMethod && matchesAtStart(work, m, parse))) ||
         std::regex_search(action, supplied) ||
-        (std::regex_search(action, related) && !std::regex_match(action, operation))) {
-        return FileUse::InputData;
+        (std::regex_search(work, related) && !std::regex_match(work, operation))) {
+        return FileUse::ReadOnly;
     }
     static const std::regex inputKind = detail::longTextRegex(
         R"(\btests?(?:\s+cases?)?\s+for\s+(?:[\w-]+\s+){1,6}input\s+in\s+(?:the\s+)?$)", std::regex::icase);
@@ -1765,11 +1815,13 @@ std::string implementationClause(std::string clause) {
     // The failure in "fix the crash when the input is empty in a.py"
     // is part of the request. A leading condition still gates the edit.
     static const std::regex failureState = detail::longTextRegex(
-        R"(^((?:(?:fix|correct|prevent|handle|repair|avoid|use)\s+)(?:[\w-]+\s+){1,7}))"
-        R"(when\s+(?:the\s+)?input\s+is\s+([\w-]+)\s+(in\s+(?:the\s+)?)$)", std::regex::icase);
-    if (std::regex_match(action, m, failureState)) {
+        R"(^((?:[\w-]+\s+){1,10})when\s+(?:the\s+)?input\s+is\s+)"
+        R"((?!(?:not\s+)?(?:ready|available|provided|approved|uploaded|received)\b)(?:not\s+)?)"
+        R"(((?:[\w-]+\s+){1,6})(in\s+(?:the\s+)?)$)",
+        std::regex::icase);
+    if (std::regex_match(action, m, failureState) && (!asksForInformation(action) || specifiesResponse(action))) {
         clause.replace(clause.size() - action.size(), action.size(),
-                       m.str(1) + "on " + m.str(2) + " input " + m.str(3));
+                       m.str(1) + "on " + m.str(2) + "input " + m.str(3));
     }
     return clause;
 }
@@ -2230,9 +2282,6 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         const bool testInput = use == FileUse::InputTests;
         const bool inputWork = testInput || use == FileUse::InputHandling;
         if (inputWork) {
-            static const std::regex conditional(R"(\s*(?:if|unless|until|before|when)\b)", std::regex::icase);
-            const auto sentence = sentenceBefore(text, group.begin);
-            if (matchesAtStart(sentence, match, conditional)) continue;
             // "Validate the input in a.py without changing it" preserves
             // a.py. "Without crashing" and "without changing anything else"
             // do not refer to the named file.
@@ -2264,7 +2313,7 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         const FileMention file{last > group.first + 1, words.empty(), code, following};
         // "Use pathlib in a.py" changes the code. "Use the helper in a.py
         // as a reference" only reads it.
-        const bool implement = file.code && use != FileUse::InputData &&
+        const bool implement = file.code && use != FileUse::ReadOnly &&
                                matchesAtStart(words, match, implementation) &&
                                !matchesAtStart(after, match, referenceUse) && file.following != FollowingFile::Result;
         const bool inputTarget = inputWork && (file.following == FollowingFile::Other ||
