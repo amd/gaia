@@ -7861,6 +7861,51 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesAccessChecksFromApproval) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleUsesTheFileLocationToRecognizeReproductionSteps) {
+    for (const auto* request : {
+             "Resolve the crash in src/a.py when the user denies permission.",
+             "Address the crash in src/a.py when the user denies permission.",
+             "Prevent the crash in src/a.py when the user denies permission.",
+             "Patch the crash in src/a.py when the user denies permission.",
+             "Debug the crash in src/a.py when the user denies permission.",
+             "Handle the error in src/a.py when the user denies permission.",
+             "Handle the crash in src/a.py when clicking the confirm button.",
+             "Resolve the crash in src/a.py when clicking the confirm button.",
+             "Fix the crash caused by login in src/a.py when the user denies permission.",
+             "Fix the crash in src/a.py when you click the confirm button.",
+             "Fix the crash in src/a.py when you deny permission.",
+             "Fix the bug in src/a.py when you confirm an order.",
+             "Handle the login failure in src/a.py if you deny permission.",
+             "Fix the issue in src/a.py when you click Approve.",
+             "Clear the error in src/a.py when you deny permission.",
+             "Eliminate the crash caused by logging in twice in src/a.py when the user denies permission.",
+             "Resolve the crash in src/a.py when you reject a permission request.",
+             "Prevent a freeze in src/a.py when you confirm your email.",
+             "Address the crash in the file src/a.py when you press Confirm."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Fix the bug in src/a.py if the plan is approved.",
+             "Fix the bug in src/a.py when the PR is approved.",
+             "Resolve the crash in src/a.py if the plan has been approved.",
+             "Address the issue in src/a.py if the design gets approved.",
+             "Handle the error in src/a.py when you have permission.",
+             "Resolve the crash in src/a.py if permission is given to make changes.",
+             "Address the error in src/a.py if permission has been granted to make changes.",
+             "Handle the error in src/a.py when you request permission.",
+             "Handle the error in src/a.py when you confirm the change.",
+             "Handle the issue in src/a.py when the reviewer clicks Confirm.",
+             "Fix the crash in src/a.py when you click Confirm to approve the changes.",
+             "Fix the crash in src/a.py when you approve the code.",
+             "Make the changes in src/a.py when I click Approve.",
+             "Update the settings in src/a.py if the user grants permission.",
+             "Edit the code in src/a.py when you click the confirm button.",
+             "Update src/a.py when you click the confirm button.",
+             "Resolve the crash in src/a.py only when you approve an order."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleRecognizesConditionsDescribingARepair) {
     for (const auto* request : {
              "Fix the issue in src/a.py when the user denies permission.",

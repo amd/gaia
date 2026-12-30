@@ -1565,7 +1565,8 @@ bool applicationAccessCheck(const std::string& condition) {
 bool namesProposedEdit(const std::string& condition, bool fault = false) {
     static const std::regex editTarget = detail::longTextRegex(
         R"(\b(?:edits?|fix(?:es)?|patch(?:es)?|diffs?|refactors?|rewrites?|proposed|everything|(?:code|work)\s+(?:is|has|was|gets)|)"
-        R"((?:approv(?:e[sd]?|ing)|confirm(?:s|ed|ing)?|authori[sz](?:e[sd]?|ing)|of|for|permission\s+to)\s+)"
+        R"((?:approv(?:e[sd]?|ing)|confirm(?:s|ed|ing)?|authori[sz](?:e[sd]?|ing)|of|for|)"
+        R"(permission\s+(?:(?:(?:is|was|has\s+been)\s+)?(?:given|granted)\s+)?to)\s+)"
         R"((?:(?:the|your|our|this)\s+(?:[\w-]+\s+){0,4}(?:code|work)|(?:[\w-]+\s+){0,8}(?:changes?|updates?))|)"
         R"((?:changes?|updates?)\s+(?:is|are|was|were|has|have|get|gets)|)"
         R"((?:may|can|to)\s+(?:proceed|go\s+ahead))\b)",
@@ -1578,14 +1579,18 @@ bool namesProposedEdit(const std::string& condition, bool fault = false) {
         R"(\b(?:plans?|modifications?|revisions?|commits?|designs?|PRs?|pull\s+requests?|proposals?|)"
         R"(migrations?|approach(?:es)?|implementations?|solutions?)\b)", std::regex::icase);
     static const std::regex participant(R"(\b(?:team|this|our|your|my)\b)", std::regex::icase);
-    return std::regex_search(condition, project) && (!fault || std::regex_search(condition, participant));
+    // In "if the plan is approved" the plan itself is waiting on approval.
+    static const std::regex passive = detail::longTextRegex(
+        R"(\b(?:is|are|gets?|(?:has|have)\s+been)\s+(?:approved|confirmed|authori[sz]ed)\b)", std::regex::icase);
+    return std::regex_search(condition, project) &&
+           (!fault || std::regex_search(condition, participant) || std::regex_search(condition, passive));
 }
 
 // "The user confirms" waits for the user. "The user confirms their email"
 // already has an object in the application.
 bool requiresEditApproval(const std::string& condition, bool fault) {
     static const std::regex approver = detail::longTextRegex(
-        R"(\b(?:only|I|we|(?:my|our|your|their)\s+)"
+        R"(\b(?:only|I|we|you|(?:my|our|your|their)\s+)"
         R"((?:consent|approval|permission|confirmation|authori[sz]ation|go[- ]ahead))\b)", std::regex::icase);
     if (namesProposedEdit(condition, fault) || std::regex_search(condition, approver)) return true;
 
@@ -1631,12 +1636,19 @@ bool describesInteraction(const std::string& condition, const std::string& rest,
     if (std::regex_match(condition, click) && !namesProposedEdit(condition) &&
         (fault || matchesAtStart(rest, m, response))) return true;
 
+    // A refusal inside the app is a reproduction step. Keep "you have
+    // permission" and "you request permission" as conditions on the work.
+    static const std::regex refusedAccess = detail::longTextRegex(
+        R"((?:when|if)\s+(?:I|we|you|they)\s+(?:deny|refuse|decline|reject|revoke)\s+)"
+        R"((?:(?:a|the)\s+)?permissions?(?:\s+request)?)", std::regex::icase);
+    if (fault && std::regex_match(condition, refusedAccess)) return true;
+
     // Even the requester can be the actor in a reproduction step, e.g.
     // "when I confirm my email". Keep "when I confirm the patch" gated.
     static const std::regex approvalSubject(
         R"(\b(?:(?:change|edit|fix|plan|patch|request)s?|and|then|once|when|if|after|before|until|unless)\b)", std::regex::icase);
     static const std::regex personalAction = detail::longTextRegex(
-        R"((?:when|if)\s+(?:I|we|they)\s+(?:confirm\s+(?:my|our|their|an?|the)|approve\s+an?)\s+)"
+        R"((?:when|if)\s+(?:I|we|you|they)\s+(?:confirm\s+(?:my|our|your|their|an?|the)|approve\s+an?)\s+)"
         R"(([\w-]+(?:\s+[\w-]+){0,2}))", std::regex::icase);
     if (fault && std::regex_match(condition, m, personalAction) && !namesProposedEdit(condition) &&
         !std::regex_search(m[1].first, m[1].second, approvalWords()) &&
@@ -1676,11 +1688,21 @@ bool approvalClause(const std::string& text, const std::string& edit = {}, bool 
         R"(before\s+(?:(?:asking|requesting)(?:\s+(?:(?:the|a)\s+)?users?)?(?:\s+for)?\s+)"
         R"((?:confirmation|permission)(?:\s+from\s+(?:(?:the|a)\s+)?users?)?|committing\s+ask\s+me))", std::regex::icase);
     const auto rest = m.suffix().str();
-    static const std::regex repair = detail::longTextRegex(
-        R"(\b(?:fix(?:\s+up)?|correct|repair)\s+(?:[\w-]+\s+){1,4}(?:in|inside|under|within)\b)", std::regex::icase);
+    // "Resolve the crash in a.py when ..." describes a fault. Require both
+    // a location and a repair or symptom. "Make changes in a.py when I
+    // click Approve" also has a location, but it still needs approval.
+    static const std::regex repairAction = detail::longTextRegex(
+        R"((?:fix|correct|repair|resolve|address|prevent|patch|debug|handle)\b)", std::regex::icase);
+    static const std::regex symptomInFile = detail::longTextRegex(
+        R"(\b(?:bug|crash|failure|error|hang|freeze|issue|problem|exception)\s+)"
+        R"((?:in|inside|under|within|caused\s+by)\b)", std::regex::icase);
+    static const std::regex faultLocation = detail::longTextRegex(
+        std::string(R"(\b(?:in|inside|under|within)\s+)") + kArticles + "$", std::regex::icase);
     static const std::regex scenario(R"((?:when|if|after\s+(?:clicking|pressing|tapping|selecting))\b)", std::regex::icase);
-    const bool fault = std::regex_search(edit, repair) && matchesAtStart(condition, m, scenario);
-    static const std::regex reviewer(R"(\b(?:you|GAIA|reviewers?|maintainers?)\b)", std::regex::icase);
+    const auto action = actionWords(edit);
+    const bool fault = matchesAtStart(condition, m, scenario) && std::regex_search(edit, faultLocation) &&
+                       (matchesAtStart(action, m, repairAction) || std::regex_search(action, symptomInFile));
+    static const std::regex reviewer(R"(\b(?:GAIA|reviewers?|maintainers?)\b)", std::regex::icase);
     if (std::regex_search(condition, reviewer)) return true;
     if (std::regex_match(condition, separateAction) || describesInteraction(condition, rest, fault)) return false;
     if (postponed) return true;
